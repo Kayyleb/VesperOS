@@ -1,0 +1,16 @@
+#!/bin/sh
+# Branding. Keeps ID_LIKE=debian so tooling still recognizes the base.
+set -e
+
+cat > /etc/os-release <<'EOF'
+PRETTY_NAME="YourOS 0.1 (Debian 13 base)"
+NAME="YourOS"
+VERSION_ID="0.1"
+VERSION="0.1"
+ID=youros
+ID_LIKE=debian
+HOME_URL="https://example.invalid/youros"
+VERSION_CODENAME=trixie
+EOF
+
+echo "YourOS" > /etc/hostname

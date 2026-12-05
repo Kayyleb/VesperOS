@@ -1,0 +1,34 @@
+# Roadmap
+
+## Milestone 0: first boot
+- [ ] `make iso` succeeds on a clean machine
+- [ ] ISO boots in QEMU and on one real laptop (UEFI)
+- [ ] Live session reaches the Plasma desktop with the YourOS Dark scheme
+- [ ] Calamares installs to disk, with encryption
+
+## Milestone 1: look and feel
+- [ ] Look-and-feel package (light and dark) built from `docs/DESIGN.md`
+- [ ] Wallpaper set (moon and ridges, light and dark)
+- [ ] Floating dock configured through Plasma panel defaults
+- [ ] Settings: accent color picker works from System Settings
+
+## Milestone 2: launcher and search
+- [ ] Launcher widget (QML): search bar, category chips, app grid, results list
+- [ ] Wired to Baloo and KRunner
+- [ ] Measure search latency on a real home folder
+
+## Milestone 3: own index
+- [ ] Rust indexing daemon, incremental, idle and plugged-in only
+- [ ] D-Bus interface used by the launcher
+- [ ] Settings page for what gets indexed
+
+## Milestone 4: optional AI
+- [ ] Tier detection at first boot
+- [ ] Model manager (download, swap, remove)
+- [ ] Semantic search and file tagging on mid and high tiers
+- [ ] Opt-in cloud mode with a visible indicator
+
+## Milestone 5: public release
+- [ ] License chosen, project named
+- [ ] Docs site, issue templates, contribution guide
+- [ ] Signed APT repo for project packages, update path tested
