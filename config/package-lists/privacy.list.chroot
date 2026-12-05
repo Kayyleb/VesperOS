@@ -1,0 +1,5 @@
+# Privacy and security defaults
+ufw
+apparmor
+apparmor-utils
+cryptsetup

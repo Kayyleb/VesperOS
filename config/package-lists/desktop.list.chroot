@@ -1,0 +1,23 @@
+# KDE Plasma 6 desktop (Wayland). The custom shell (launcher, dock) will be
+# added from our own packages later; see docs/ARCHITECTURE.md.
+kde-plasma-desktop
+sddm
+plasma-nm
+plasma-pa
+pipewire-audio
+xdg-desktop-portal-kde
+plasma-discover
+plasma-discover-backend-flatpak
+dolphin
+konsole
+kate
+gwenview
+okular
+ark
+spectacle
+
+# Fonts and icons
+fonts-inter
+fonts-noto
+fonts-noto-color-emoji
+papirus-icon-theme

@@ -1,0 +1,40 @@
+name: Build ISO
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install live-build
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            live-build debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
+            mtools dosfstools syslinux syslinux-common isolinux ca-certificates
+
+      - name: Lint scripts
+        run: |
+          for f in auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/*; do sh -n "$f" || exit 1; done
+
+      - name: Build ISO
+        run: |
+          chmod +x auto/* config/hooks/live/*
+          lb config
+          lb build
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: youros-iso
+          path: "*.iso"
+          if-no-files-found: error

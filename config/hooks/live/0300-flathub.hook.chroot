@@ -1,0 +1,4 @@
+#!/bin/sh
+# Register Flathub as a system remote so Discover can install apps.
+set -e
+flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true

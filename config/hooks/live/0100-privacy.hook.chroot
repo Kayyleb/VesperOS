@@ -1,0 +1,17 @@
+#!/bin/sh
+# Privacy defaults: no telemetry, firewall on, no incoming connections.
+set -e
+
+# No usage-statistics package, ever.
+apt-get purge -y popularity-contest 2>/dev/null || true
+
+# Firewall: enabled at boot, default deny incoming.
+# (Written to config files because iptables is not usable inside the chroot.)
+if [ -f /etc/ufw/ufw.conf ]; then
+	sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
+fi
+if [ -f /etc/default/ufw ]; then
+	sed -i 's/^DEFAULT_INPUT_POLICY=.*/DEFAULT_INPUT_POLICY="DROP"/' /etc/default/ufw
+fi
+systemctl enable ufw 2>/dev/null || true
+systemctl enable apparmor 2>/dev/null || true

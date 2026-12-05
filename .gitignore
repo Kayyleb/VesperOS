@@ -1,0 +1,18 @@
+# live-build output
+/chroot/
+/binary/
+/cache/
+/.build/
+/config/binary
+/config/bootstrap
+/config/chroot
+/config/common
+/config/source
+/auto/.*
+*.iso
+*.img
+*.contents
+*.files
+*.packages
+*.log
+build.log

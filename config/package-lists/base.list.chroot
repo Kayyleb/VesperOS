@@ -1,0 +1,27 @@
+# Core system
+live-boot
+live-config
+live-config-systemd
+systemd-sysv
+linux-image-amd64
+firmware-linux
+firmware-misc-nonfree
+network-manager
+sudo
+curl
+git
+ca-certificates
+
+# Speed and resilience
+zram-tools
+btrfs-progs
+snapper
+systemd-oomd
+
+# Installer
+calamares
+calamares-settings-debian
+
+# Apps
+flatpak
+firefox-esr

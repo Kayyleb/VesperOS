@@ -1,0 +1,40 @@
+#!/bin/sh
+# Prints the hardware tier used to decide which AI features to offer:
+#   low  - no local model; classic keyword search only
+#   mid  - small on-device models (about 1-4B parameters, quantized)
+#   high - larger on-device models
+# Use --verbose to see the numbers behind the decision.
+# Thresholds are a first guess; tune them against real machines.
+
+mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+mem_gb=$(( (mem_kb + 524288) / 1048576 ))
+cores=$(nproc 2>/dev/null || echo 1)
+
+gpu=none
+for dev in /sys/class/drm/card[0-9]*/device; do
+	[ -r "$dev/vendor" ] || continue
+	vendor=$(cat "$dev/vendor")
+	case "$vendor" in
+	0x10de) gpu=discrete ;;
+	0x1002)
+		vram=$(cat "$dev/mem_info_vram_total" 2>/dev/null || echo 0)
+		if [ "$vram" -ge 3221225472 ]; then gpu=discrete
+		elif [ "$gpu" = none ]; then gpu=integrated; fi
+		;;
+	*) [ "$gpu" = none ] && gpu=integrated ;;
+	esac
+done
+
+if [ "$mem_gb" -lt 8 ] || [ "$cores" -lt 4 ]; then
+	tier=low
+elif [ "$gpu" = discrete ] || [ "$mem_gb" -ge 16 ]; then
+	tier=high
+else
+	tier=mid
+fi
+
+if [ "$1" = "--verbose" ]; then
+	echo "memory_gb=$mem_gb cores=$cores gpu=$gpu tier=$tier"
+else
+	echo "$tier"
+fi
