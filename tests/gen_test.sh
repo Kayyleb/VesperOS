@@ -144,16 +144,21 @@ def check_format(scheme, text, name, mode, accent):
 
 def check_palette(scheme, name, mode, accent):
     palette = modes[mode]
+    accent_color = palette['accent'][accent]
     surface = palette['surface']
     dark_surface = modes['dark']['surface']
     expected = {
-        'Selection': {'BackgroundNormal': palette['accent'][accent],
+        'Selection': {'BackgroundNormal': accent_color, 'BackgroundAlternate': accent_color,
                       'ForegroundNormal': palette['on_accent']},
         'Window': {'BackgroundNormal': surface['window'], 'ForegroundNormal': palette['text']},
         'Tooltip': {'BackgroundNormal': surface['tooltip'], 'BackgroundAlternate': surface['tooltip']},
         'Complementary': {'BackgroundNormal': dark_surface['window'],
                           'BackgroundAlternate': dark_surface['window_alt']},
     }
+    for section in scheme.sections():
+        prefix, _, group = section.partition(':')
+        if prefix == 'Colors' and group not in ('Tooltip', 'Complementary'):
+            expected.setdefault(group, {}).update(DecorationFocus=accent_color, DecorationHover=accent_color)
     for group, roles in expected.items():
         for role, value in roles.items():
             context = f'{name} [Colors:{group}] {role}'
@@ -168,21 +173,19 @@ def luminance(channels):
 
 
 def check_contrast(scheme, name):
-    text_roles = ('Normal', 'Inactive', 'Link', 'Visited', 'Negative', 'Neutral', 'Positive')
-    minimums = {f'Foreground{role}': 4.5 for role in text_roles}
-    minimums['ForegroundActive'] = 3.0
+    text_roles = ('Normal', 'Inactive', 'Active', 'Link', 'Visited', 'Negative', 'Neutral', 'Positive')
     for section in scheme.sections():
         if not section.startswith('Colors:'):
             continue
         group = scheme[section]
-        roles = {'ForegroundNormal': 4.5, 'ForegroundInactive': 3.0} if section == 'Colors:Selection' else minimums
         for background in ('BackgroundNormal', 'BackgroundAlternate'):
             bg = luminance(rgb(group[background], f'{name} [{section}] {background}'))
-            for role, minimum in roles.items():
+            for suffix in text_roles:
+                role = f'Foreground{suffix}'
                 context = f'{name} [{section}] {role}'
                 fg = luminance(rgb(group[role], context))
                 ratio = (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05)
-                assert ratio >= minimum, f'{context} on {background}: {ratio:.4f}:1 < {minimum}:1'
+                assert ratio >= 4.5, f'{context} on {background}: {ratio:.4f}:1 < 4.5:1'
 
 
 for mode in ('light', 'dark'):
@@ -431,6 +434,7 @@ PY
 
 lookandfeel_defaults() {
     python3 - "$lookandfeel" "$share" "$committed_lookandfeel" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -472,15 +476,31 @@ for package, scheme, icons in (
     assert scheme_file.is_file(), f'missing committed color scheme: {scheme_file}'
     assert wallpaper.is_dir(), f'missing committed wallpaper package: {wallpaper}'
 
-path = Path('config/includes.chroot/etc/xdg/kdeglobals')
-package = read_settings(path).get(('[KDE]', 'LookAndFeelPackage'))
-assert package == 'org.vesper.desktop.light', f'{path} [KDE]: wrong LookAndFeelPackage: {package!r}'
-assert (committed / package).is_dir(), f'missing committed look-and-feel package: {committed / package}'
+etc = Path('config/includes.chroot/etc')
+skel = etc / 'skel/.config/kdeglobals'
+if skel.exists():
+    pinned = re.search(r'^\s*(?:(?:ColorScheme|AccentColor|widgetStyle)\s*=|\[Icons\])',
+                       skel.read_text(), re.MULTILINE)
+    assert pinned is None, f'{skel}: pins appearance with {pinned.group().strip()!r}'
+
+path = etc / 'xdg/kdeglobals'
+settings = read_settings(path)
+for key, package in (
+    ('LookAndFeelPackage', 'org.vesper.desktop.light'),
+    ('DefaultLightLookAndFeel', 'org.vesper.desktop.light'),
+    ('DefaultDarkLookAndFeel', 'org.vesper.desktop'),
+):
+    actual = settings.get(('[KDE]', key))
+    assert actual == package, f'{path} [KDE]: expected {key}={package!r}, got {actual!r}'
+    assert (committed / package).is_dir(), f'missing committed look-and-feel package: {committed / package}'
+font = settings.get(('[General]', 'font'), '')
+assert font.startswith('Inter,'), f"{path} [General]: expected font to start with 'Inter,', got {font!r}"
 PY
 }
 
 check_layout() {
     python3 - "$tokens" "$@" <<'PY'
+import ast
 import json
 import re
 import subprocess
@@ -499,7 +519,8 @@ properties = {
              'alignment': 'center'},
 }
 bar_widgets = ['org.kde.plasma.panelspacer', 'org.kde.plasma.systemtray', 'org.kde.plasma.digitalclock']
-kickoff, tasks = 'org.kde.plasma.kickoff', 'org.kde.plasma.icontasks'
+dock_widgets = ['org.kde.plasma.kickoff', 'org.kde.plasma.icontasks']
+tasks = dock_widgets[1]
 expected_launchers = [
     'applications:org.kde.dolphin.desktop',
     'preferred://browser',
@@ -512,11 +533,8 @@ paths = [out / package / 'contents/layouts/org.kde.plasma.desktop-layout.js'
 
 
 def check_widgets(path, bar, dock):
-    assert 'org.kde.plasma.appmenu' not in bar + dock, f'{path}: adds an appmenu widget'
-    for widget in bar_widgets:
-        assert widget in bar, f'{path}: missing bar widget {widget}'
-    assert kickoff in dock and tasks in dock, f'{path}: missing dock widgets: {dock}'
-    assert dock.index(kickoff) < dock.index(tasks), f'{path}: kickoff must precede icontasks'
+    assert bar == bar_widgets, f'{path}: expected bar widgets {bar_widgets!r}, got {bar!r}'
+    assert dock == dock_widgets, f'{path}: expected dock widgets {dock_widgets!r}, got {dock!r}'
 
 
 if mode == 'node':
@@ -533,7 +551,9 @@ Panel.prototype.addWidget = function (id) {
         id,
         currentConfigGroup: [],
         writes: [],
-        writeConfig(key, value) { this.writes.push({key, value}); }
+        writeConfig(key, value) {
+            this.writes.push({group: this.currentConfigGroup.slice(), key, value});
+        }
     };
     this.widgets.push(widget);
     return widget;
@@ -558,9 +578,19 @@ Panel.prototype.addWidget = function (id) {
         top = by_location['top']['widgets']
         bottom = by_location['bottom']['widgets']
         check_widgets(path, [widget['id'] for widget in top], [widget['id'] for widget in bottom])
-        launchers = [write['value'] for widget in bottom if widget['id'] == tasks
-                     for write in widget['writes'] if write['key'] == 'launchers']
-        assert launchers == [expected_launchers], f'{path}: wrong icontasks launchers: {launchers!r}'
+        clock = top[-1]['writes']
+        expected_clock = [{'group': ['Appearance'], 'key': key, 'value': value} for key, value in (
+            ('showDate', True), ('dateFormat', 'custom'), ('customDateFormat', 'ddd d MMM'),
+            ('dateDisplayFormat', 1), ('use24hFormat', 0),
+        )]
+        # JSON distinguishes boolean writes from numbers, which compare equal in Python.
+        assert json.dumps(clock, sort_keys=True) == json.dumps(expected_clock, sort_keys=True), (
+            f'{path}: expected clock writes {expected_clock!r}, got {clock!r}'
+        )
+        launchers = [write for write in bottom[-1]['writes'] if write['key'] == 'launchers']
+        assert launchers == [{'group': ['General'], 'key': 'launchers', 'value': expected_launchers}], (
+            f'{path}: wrong icontasks launchers write: {launchers!r}'
+        )
     sys.exit(0)
 
 if mode == 'static':
@@ -578,7 +608,8 @@ for path in paths:
     if mode == 'resized':
         continue
     assert 'org.kde.plasma.appmenu' not in script, f'{path}: contains appmenu'
-    widgets = [re.findall(rf'\b{panel}\.addWidget\(\s*"([^"]+)"\s*\)', script)
+    widgets = [[ast.literal_eval(argument.strip())
+                for argument in re.findall(rf'\b{panel}\s*\.\s*addWidget\s*\(([^)]*)\)', script)]
                for panel in ('bar', 'dock')]
     check_widgets(path, *widgets)
     task_widgets = re.findall(rf'\b([\w$]+)\s*=\s*dock\.addWidget\(\s*"{re.escape(tasks)}"\s*\)', script)
@@ -619,6 +650,15 @@ lookandfeel_deterministic() {
     compare_outputs "$lookandfeel" "$work/look-and-feel-second"
 }
 
+python39_generators() {
+    /usr/bin/python3 tools/gen/colorschemes.py --out "$work/py39-colors"
+    /usr/bin/python3 tools/gen/wallpaper.py --out "$work/py39-wallpapers"
+    /usr/bin/python3 tools/gen/lookandfeel.py --out "$work/py39-look-and-feel"
+    compare_outputs "$work/py39-colors" "$share/color-schemes" 'Vesper*.colors'
+    compare_outputs "$work/py39-wallpapers" "$share/wallpapers/Vesper"
+    compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
+}
+
 run_hook() {
     VESPER_WALLPAPER_DIR="$1" sh "$hook"
 }
@@ -641,16 +681,19 @@ PY
 hook_render() {
     for folder in images images_dark; do
         mkdir -p "$work/rendered/$folder"
-        cp "$wallpapers/contents/$folder/1440x900.svg" "$work/rendered/$folder/"
+        cp "$wallpapers/contents/$folder/1440x900.svg" \
+           "$wallpapers/contents/$folder/1920x1080.svg" "$work/rendered/$folder/"
     done
     run_hook "$work/rendered"
     for folder in images images_dark; do
         set -- "$work/rendered/$folder/"*
-        [ "$#" -eq 1 ] && [ "$1" = "$work/rendered/$folder/1440x900.png" ] || {
-            printf 'expected only %s/1440x900.png, found: %s\n' "$folder" "$*"
+        [ "$#" -eq 2 ] && [ "$1" = "$work/rendered/$folder/1440x900.png" ] &&
+            [ "$2" = "$work/rendered/$folder/1920x1080.png" ] || {
+            printf 'expected two rendered PNGs in %s, found: %s\n' "$folder" "$*"
             return 1
         }
         check_png_size "$1" 1440 900
+        check_png_size "$2" 1920 1080
     done
 }
 
@@ -660,36 +703,56 @@ hook_idempotent() {
     compare_outputs "$work/rendered" "$work/hook-before-repeat"
 }
 
+reject_hook() {
+    if run_hook "$1" 2>"$work/hook.stderr"; then
+        printf 'hook accepted %s\n' "$1"
+        return 1
+    fi
+    if ! grep -F -- "$2" "$work/hook.stderr"; then
+        printf 'hook stderr did not mention %s\n' "$2"
+        cat "$work/hook.stderr"
+        return 1
+    fi
+}
+
 hook_empty_dark() {
     mkdir -p "$work/empty-dark/images" "$work/empty-dark/images_dark"
     cp "$work/rendered/images/1440x900.png" "$work/empty-dark/images/"
-    if run_hook "$work/empty-dark" >"$work/empty-dark.log" 2>&1; then
-        echo 'hook accepted an empty images_dark directory'
-        return 1
-    fi
-    if ! grep -F images_dark "$work/empty-dark.log"; then
-        echo 'hook failed without mentioning images_dark'
-        cat "$work/empty-dark.log"
-        return 1
-    fi
+    reject_hook "$work/empty-dark" images_dark
+}
+
+hook_mismatched_sizes() {
+    cp -R "$work/rendered" "$work/mismatched-sizes"
+    rm "$work/mismatched-sizes/images_dark/1920x1080.png"
+    reject_hook "$work/mismatched-sizes" 'different sizes'
+}
+
+hook_empty_png() {
+    cp -R "$work/rendered" "$work/truncated-png"
+    : >"$work/truncated-png/images/1920x1080.png"
+    reject_hook "$work/truncated-png" empty
 }
 
 hook_space_in_name() {
     change_token "$work/small.json" wallpaper.sizes '[[64,40]]'
     gen_wallpaper "$work/small" --tokens "$work/small.json"
     cp -R "$work/rendered" "$work/hook-space"
-    cp "$work/small/contents/images/64x40.svg" "$work/hook-space/images/a b.svg"
+    for folder in images images_dark; do
+        cp "$work/small/contents/$folder/64x40.svg" "$work/hook-space/$folder/a b.svg"
+    done
     run_hook "$work/hook-space"
-    [ ! -e "$work/hook-space/images/a b.svg" ] || { echo 'a b.svg remains'; return 1; }
-    check_png_size "$work/hook-space/images/a b.png" 64 40
+    for folder in images images_dark; do
+        [ ! -e "$work/hook-space/$folder/a b.svg" ] || { echo "$folder/a b.svg remains"; return 1; }
+        check_png_size "$work/hook-space/$folder/a b.png" 64 40
+    done
 }
 
 # Collect failures across cases while keeping errexit enabled inside each case.
 set +e
 run_case 'colors: generates exactly ten named schemes' colors_generate
 run_case 'colors: scheme names, sections and RGB values' check_colors format
-run_case 'colors: selection, window, tooltip and complementary palettes' check_colors palette
-run_case 'colors: WCAG contrast for both backgrounds' check_colors contrast
+run_case 'colors: palettes and exact accent fills and decorations' check_colors palette
+run_case 'colors: every text role has 4.5:1 contrast on both backgrounds' check_colors contrast
 run_case 'colors: low contrast reports roles and leaves an empty output directory empty' colors_reject_empty
 run_case 'colors: low contrast preserves existing outputs byte-for-byte' colors_reject_seeded
 run_case 'colors: prunes stale Vesper schemes and preserves Breeze' colors_prune
@@ -712,21 +775,29 @@ run_case 'wallpaper: deterministic across output directories' wallpaper_determin
 
 run_case 'look-and-feel: generates exactly six package files' lookandfeel_generate
 run_case 'look-and-feel: valid Plasma metadata for both themes' lookandfeel_metadata
-run_case 'look-and-feel: theme defaults and system default reference installed assets' lookandfeel_defaults
+run_case 'look-and-feel: appearance defaults, installed assets and skel' lookandfeel_defaults
 run_case 'look-and-feel: identical layouts with expected panels, widgets and packaged launchers' check_layout "$lookandfeel" static
 run_case 'look-and-feel: size overrides produce panel heights of 40 and 80' lookandfeel_resize
 if command -v node >/dev/null 2>&1; then
-    run_case 'look-and-feel: both layouts create the expected panels in Node' check_layout "$lookandfeel" node
+    run_case 'look-and-feel: both layouts create the expected panels and widget settings in Node' check_layout "$lookandfeel" node
 else
     echo 'SKIP: node not installed'
 fi
 run_case 'look-and-feel: matches the committed packages' compare_outputs "$lookandfeel" "$committed_lookandfeel"
 run_case 'look-and-feel: deterministic across output directories' lookandfeel_deterministic
 
+if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info >= (3, 10))' >/dev/null 2>&1; then
+    run_case 'generators: /usr/bin/python3 outputs match the committed files' python39_generators
+else
+    echo 'SKIP: no Python 3.9 at /usr/bin/python3'
+fi
+
 if command -v rsvg-convert >/dev/null 2>&1; then
     run_case 'hook: renders both modes to correctly sized PNGs and removes SVGs' hook_render
     run_case 'hook: second run preserves the rendered outputs' hook_idempotent
     run_case 'hook: rejects empty images_dark and names the directory' hook_empty_dark
+    run_case 'hook: rejects different PNG names in images and images_dark' hook_mismatched_sizes
+    run_case 'hook: rejects an empty PNG in images' hook_empty_png
     run_case 'hook: renders a filename containing a space' hook_space_in_name
 else
     echo 'SKIP: rsvg-convert not installed'
