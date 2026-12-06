@@ -10,6 +10,8 @@ DefaultLightLookAndFeel=org.vesper.desktop.light
 DefaultDarkLookAndFeel=org.vesper.desktop
 
 [General]
+# Default browser (the dock's preferred://browser and links opened from KDE apps).
+BrowserApplication=brave-origin.desktop
 fixed=Noto Mono,10,-1,5,50,0,0,0,0,0
 font=Inter,10,-1,5,50,0,0,0,0,0
 menuFont=Inter,10,-1,5,50,0,0,0,0,0

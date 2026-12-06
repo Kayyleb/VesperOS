@@ -1,0 +1,7 @@
+# System-wide default apps (lowest priority; a user's ~/.config/mimeapps.list wins).
+# Brave Origin is Vesper's only browser (owner, 2026-12-06).
+[Default Applications]
+text/html=brave-origin.desktop
+application/xhtml+xml=brave-origin.desktop
+x-scheme-handler/http=brave-origin.desktop
+x-scheme-handler/https=brave-origin.desktop

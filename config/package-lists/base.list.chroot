@@ -24,4 +24,4 @@ calamares-settings-debian
 
 # Apps
 flatpak
-firefox-esr
+# Browser: Brave Origin, from Brave's apt repo (0250-brave.hook.chroot), not Debian.
