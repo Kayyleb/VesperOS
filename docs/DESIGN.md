@@ -40,6 +40,8 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 - `tools/gen/plasmatheme.py` writes the `Vesper` Plasma theme: the translucent dock and top
   bar frames (with an opaque variant for when a window covers them), task highlights and
   popup frames. Their colors follow the active color scheme.
+- `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, "Vesper", version) and
+  the GRUB and isolinux menu colors.
 
 CI fails if `make gen` would change a committed file.
 

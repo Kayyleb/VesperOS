@@ -41,8 +41,9 @@ def viewbox(canvas, size):
     return (cw - vw) / 2, (ch - vh) / 2, vw, vh
 
 
-def scene(tokens, mode_name):
-    """The prototype scene's elements (sky, moon, stars, ridges) in canvas coordinates."""
+def scene(tokens, mode_name, keep_star=None):
+    """The prototype scene's elements (sky, moon, stars, ridges) in canvas coordinates.
+    keep_star(x, y, r), if given, decides which stars are drawn."""
     wp = tokens["wallpaper"]
     mode = tokens["modes"][mode_name]
     cw, ch = wp["canvas"]
@@ -55,7 +56,8 @@ def scene(tokens, mode_name):
     ]
     if mode["stars_opacity"] > 0:
         lines.append(f'<g fill="{mode["moon"]}" fill-opacity="{num(mode["stars_opacity"])}">')
-        lines += [f'<circle cx="{num(sx)}" cy="{num(sy)}" r="{num(r)}"/>' for sx, sy, r in wp["stars"]]
+        lines += [f'<circle cx="{num(sx)}" cy="{num(sy)}" r="{num(r)}"/>' for sx, sy, r in wp["stars"]
+                  if keep_star is None or keep_star(sx, sy, r)]
         lines.append("</g>")
     if len(wp["ridges"]) != len(mode["ridge"]):
         raise ValueError(f"{mode_name}: {len(wp['ridges'])} ridge paths but {len(mode['ridge'])} ridge colors")
