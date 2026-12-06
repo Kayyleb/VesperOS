@@ -14,11 +14,20 @@ cd "$(dirname "$0")/.."
 
 set -- config/package-lists/*.list.chroot
 [ -e "$1" ] || { echo "no package lists in config/package-lists/" >&2; exit 1; }
-pkgs=$(cat "$@" | grep -vE '^[[:space:]]*(#|$)' | tr '\n' ' ')
+# One awk over the files, so an unreadable list fails the check (set -e) and a
+# file without a trailing newline does not run into the next one.
+pkgs=$(awk '!/^[[:space:]]*(#|$)/ { for (i = 1; i <= NF; i++) print $i }' "$@")
 [ -n "$pkgs" ] || { echo "package lists contain no packages" >&2; exit 1; }
 
-# Same archive areas as auto/config.
+# Same archive areas and suites as auto/config (which enables backports).
 sed -i 's/^Components: main$/Components: main contrib non-free-firmware/' /etc/apt/sources.list.d/debian.sources
+cat >/etc/apt/sources.list.d/backports.sources <<'SRC'
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie-backports
+Components: main contrib non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+SRC
 apt-get update -qq
 
 # shellcheck disable=SC2086 # one word per package

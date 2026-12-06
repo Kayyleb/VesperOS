@@ -65,11 +65,13 @@ jobs:
 
       # Boot test: UEFI boot of the fresh ISO in QEMU, with screenshots every 30 s.
       # GitHub's Linux runners expose /dev/kvm but only to root until this udev rule.
+      # Without /dev/kvm this step is skipped and the boot test falls back to TCG.
       - name: Enable KVM
         run: |
+          if [ ! -c /dev/kvm ]; then echo "no /dev/kvm; boot test will use TCG"; exit 0; fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          sudo udevadm trigger --settle --name-match=kvm
 
       - name: Install QEMU and UEFI firmware
         run: |
