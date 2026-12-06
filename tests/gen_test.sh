@@ -12,9 +12,11 @@ tokens=design/tokens.json
 colors="$work/colors"
 wallpapers="$work/wallpapers"
 lookandfeel="$work/look-and-feel"
+plasmatheme="$work/Vesper"
 installer="$work/installer"
 share=config/includes.chroot/usr/share
 committed_lookandfeel="$share/plasma/look-and-feel"
+committed_plasmatheme="$share/plasma/desktoptheme/Vesper"
 committed_branding=config/includes.chroot/etc/calamares/branding/vesper
 committed_icons="$share/icons/hicolor/scalable/apps"
 hook=config/hooks/live/0150-wallpaper.hook.chroot
@@ -24,8 +26,11 @@ run_case() {
     label=$1
     shift
     # Run each case with errexit outside an if condition so it stops at its first failure.
+    set +e
     (set -e; "$@") >"$work/case.log" 2>&1
-    case $? in
+    status=$?
+    set -e
+    case $status in
         0) printf 'PASS: %s\n' "$label" ;;
         *) printf 'FAIL: %s\n' "$label"
            cat "$work/case.log"
@@ -51,6 +56,12 @@ gen_lookandfeel() {
     python3 tools/gen/lookandfeel.py --out "$output" "$@"
 }
 
+gen_plasmatheme() {
+    output=$1
+    shift
+    python3 tools/gen/plasmatheme.py --out "$output" "$@"
+}
+
 gen_installer() {
     output=$1
     shift
@@ -58,7 +69,7 @@ gen_installer() {
 }
 
 change_token() {
-    python3 - "$tokens" "$@" <<'PY'
+    python3 -I - "$tokens" "$@" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -77,7 +88,7 @@ PY
 }
 
 compare_outputs() {
-    python3 - "$@" <<'PY'
+    python3 -I - "$@" <<'PY'
 import sys
 from pathlib import Path
 
@@ -442,7 +453,7 @@ PY
 }
 
 lookandfeel_defaults() {
-    python3 - "$lookandfeel" "$share" "$committed_lookandfeel" <<'PY'
+    python3 -I - "$lookandfeel" "$share" "$committed_lookandfeel" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -475,6 +486,7 @@ for package, scheme, icons in (
     expected = {
         ('[kdeglobals][General]', 'ColorScheme'): scheme,
         ('[kdeglobals][Icons]', 'Theme'): icons,
+        ('[plasmarc][Theme]', 'name'): 'Vesper',
         ('[Wallpaper]', 'Image'): 'Vesper',
     }
     for (section, key), value in expected.items():
@@ -486,6 +498,9 @@ for package, scheme, icons in (
     assert wallpaper.is_dir(), f'missing committed wallpaper package: {wallpaper}'
 
 etc = Path('config/includes.chroot/etc')
+path = etc / 'xdg/plasmarc'
+assert read_settings(path).get(('[Theme]', 'name')) == 'Vesper', f'{path}: expected [Theme] name=Vesper'
+
 skel = etc / 'skel/.config/kdeglobals'
 if skel.exists():
     pinned = re.search(r'^\s*(?:(?:ColorScheme|AccentColor|widgetStyle)\s*=|\[Icons\])',
@@ -659,6 +674,256 @@ lookandfeel_deterministic() {
     compare_outputs "$lookandfeel" "$work/look-and-feel-second"
 }
 
+plasmatheme_generate() {
+    gen_plasmatheme "$plasmatheme"
+    python3 -I - "$plasmatheme" <<'PY'
+import configparser
+import json
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+expected = {
+    'metadata.json', 'plasmarc', 'widgets/panel-background.svg',
+    'solid/widgets/panel-background.svg', 'widgets/tasks.svg', 'dialogs/background.svg',
+}
+actual = {path.relative_to(out).as_posix() for path in out.rglob('*') if not path.is_dir()}
+assert actual == expected, f'{out}: missing {sorted(expected - actual)}, extra {sorted(actual - expected)}'
+assert all((out / path).is_file() for path in expected), f'{out}: expected six regular files'
+
+metadata = json.loads((out / 'metadata.json').read_text())
+assert metadata['KPackageStructure'] == 'Plasma/Theme', 'wrong KPackageStructure'
+assert metadata['KPlugin']['Id'] == out.name == 'Vesper', 'KPlugin.Id must match the Vesper directory'
+assert metadata['X-Plasma-API'] == '5.0', 'expected string X-Plasma-API="5.0"'
+settings = configparser.ConfigParser()
+settings.read_string((out / 'plasmarc').read_text())
+for section in ('AdaptiveTransparency', 'BlurBehindEffect'):
+    assert settings[section].get('enabled') == 'true', f'plasmarc [{section}]: expected enabled=true'
+PY
+}
+
+plasmatheme_deterministic() {
+    gen_plasmatheme "$work/plasma-theme-second"
+    compare_outputs "$plasmatheme" "$work/plasma-theme-second"
+}
+
+check_plasmatheme_svg() {
+    python3 -I - "$plasmatheme" "$tokens" "$lookandfeel" "$@" <<'PY'
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+out, token_file, lookandfeel = map(Path, sys.argv[1:4])
+check = sys.argv[4]
+tokens = json.loads(token_file.read_text())
+radius, size = tokens['radius'], tokens['size']
+svg = '{http://www.w3.org/2000/svg}'
+sides = ('top', 'bottom', 'left', 'right')
+corners = ('topleft', 'topright', 'bottomleft', 'bottomright')
+pieces = ('center',) + sides + corners
+panel_paths = ('widgets/panel-background.svg', 'solid/widgets/panel-background.svg')
+
+
+def style(element):
+    return dict(tuple(part.strip() for part in rule.split(':', 1))
+                for rule in element.get('style', '').split(';') if rule.strip())
+
+
+def has_color_class(element):
+    return any(name.startswith('ColorScheme-') for name in element.get('class', '').split())
+
+
+def read_svg(path):
+    root = ET.parse(path).getroot()
+    assert root.tag == svg + 'svg', f'{path}: expected an SVG root'
+    ids = {}
+    for element in root.iter():
+        ident = element.get('id')
+        if ident is not None:
+            assert ident not in ids, f'{path}: duplicate id {ident}'
+            ids[ident] = element
+    schemes = [element for element in root.iter(svg + 'style')
+               if element.get('id') == 'current-color-scheme']
+    assert len(schemes) == 1, f'{path}: expected one current-color-scheme style'
+    colored = [element for element in root.iter() if has_color_class(element)]
+    assert colored, f'{path}: expected ColorScheme-* classes'
+    for element in colored:
+        assert style(element).get('fill') == 'currentColor', f'{path}: expected fill:currentColor on {element.attrib}'
+    return root, ids
+
+
+def bounds(element):
+    if element.tag == svg + 'rect':
+        x, y, width, height = (float(element.get(attr, '0')) for attr in ('x', 'y', 'width', 'height'))
+        return x, y, x + width, y + height
+    if element.tag == svg + 'path':
+        commands = re.split(r'([MALZ])', element.attrib['d'])
+        assert not commands[0].strip(), f'unexpected path data: {element.attrib["d"]}'
+        points = []
+        for command, args in zip(commands[1::2], commands[2::2]):
+            numbers = tuple(map(float, args.replace(',', ' ').split()))
+            if command == 'Z':
+                assert not numbers, 'unexpected arguments to closepath'
+                continue
+            if command == 'A':
+                rx, ry, rotation, large_arc, _, x, y = numbers
+                px, py = points[-1]
+                # The emitted axis-aligned quarter arcs have their extrema at the endpoints.
+                assert (rotation, large_arc, abs(x - px), abs(y - py)) == (0, 0, rx, ry), (
+                    f'expected a quarter arc in {element.attrib["d"]}'
+                )
+            else:
+                x, y = numbers
+            points.append((x, y))
+        xs, ys = zip(*points)
+        return min(xs), min(ys), max(xs), max(ys)
+    assert element.tag == svg + 'g' and len(element), f'expected a rect, path or nonempty group: {element.tag}'
+    left, top, right, bottom = zip(*(bounds(child) for child in element))
+    return min(left), min(top), max(right), max(bottom)
+
+
+def dimensions(element):
+    left, top, right, bottom = bounds(element)
+    return right - left, bottom - top
+
+
+def tile_depth(ids, ident, side):
+    width, height = dimensions(ids[ident])
+    return height if side in ('top', 'bottom') else width
+
+
+def check_size(ids, ident, expected):
+    actual = dimensions(ids[ident])
+    assert actual == expected, f'{ident}: size {actual}, expected {expected}'
+
+
+def check_tiles(ids, prefix, r):
+    for piece in pieces:
+        assert prefix + piece in ids, f'missing {prefix + piece}'
+    for corner in corners:
+        check_size(ids, prefix + corner, (r, r))
+    for side in sides:
+        ident = prefix + side
+        assert tile_depth(ids, ident, side) == r, f'{ident}: expected depth {r}'
+
+
+def margins(ids, prefix):
+    result = {}
+    for side in sides:
+        ident = f'{prefix}hint-{side}-margin'
+        assert ids[ident].tag == svg + 'rect', f'{ident}: expected a rect'
+        result[side] = tile_depth(ids, ident, side)
+    return result
+
+
+def check_frame(ids, prefix, r):
+    check_tiles(ids, prefix, r)
+    return margins(ids, prefix)
+
+
+def check_shadows(ids, r):
+    padding = margins(ids, 'shadow-')
+    for side, depth in padding.items():
+        assert tile_depth(ids, f'shadow-{side}', side) == depth > 0, (
+            f'shadow-{side}: expected depth equal to its positive hint margin ({depth})'
+        )
+    for corner in corners:
+        for side in sides:
+            if side in corner:
+                length = r + padding[side]
+                check_size(ids, f'shadow-{corner}', (length, length))
+    return padding
+
+
+if check == 'recolor':
+    for rel in (*panel_paths, 'widgets/tasks.svg', 'dialogs/background.svg'):
+        read_svg(out / rel)
+elif check == 'panels':
+    for rel in panel_paths:
+        _, ids = read_svg(out / rel)
+        for prefix, r in (('south-', radius['dock']), ('north-', radius['button']), ('', radius['button'])):
+            padding = check_frame(ids, prefix, r)
+            check_tiles(ids, 'mask-' + prefix, r)
+            if prefix == 'south-':
+                assert padding == dict.fromkeys(sides, size['dock_padding']), f'{rel}: wrong south margins {padding}'
+            if prefix == 'north-':
+                bar_padding = (size['top_bar'] - 24) // 2
+                assert padding['top'] == padding['bottom'] == bar_padding, f'{rel}: wrong north margins {padding}'
+        assert 'floating-center' in ids, f'{rel}: missing floating-center'
+        assert margins(ids, 'floating-') == dict.fromkeys(sides, size['dock_margin']), f'{rel}: wrong floating gap'
+        check_shadows(ids, radius['dock'])
+
+    for package in ('org.vesper.desktop.light', 'org.vesper.desktop'):
+        layout = lookandfeel / package / 'contents/layouts/org.kde.plasma.desktop-layout.js'
+        heights = re.findall(r'^\s*dock\.height\s*=\s*(\d+)\s*;', layout.read_text(), re.MULTILINE)
+        dock_height = size['dock_button'] + 2 * size['dock_padding']
+        assert dock_height == 72 and heights == [str(dock_height)], (
+            f'{layout}: expected 72 px from dock_button plus twice dock_padding; got {dock_height}, {heights}'
+        )
+elif check == 'opacity':
+    normalized = []
+    for rel, opacity in zip(panel_paths, (tokens['modes']['light']['panel']['alpha'], 1)):
+        root, ids = read_svg(out / rel)
+        for prefix in ('south-', 'north-', ''):
+            for piece in pieces:
+                ident = prefix + piece
+                fills = [element for element in ids[ident].iter()
+                         if 'ColorScheme-Background' in element.get('class', '').split()]
+                assert fills, f'{rel}: missing background fill in {ident}'
+        for element in root.iter():
+            if 'ColorScheme-Background' in element.get('class', '').split():
+                properties = style(element)
+                actual = float(properties.pop('fill-opacity', '1'))
+                assert actual == opacity, f'{rel}: background opacity {actual}, expected {opacity}'
+                element.set('style', ';'.join(f'{name}:{value}' for name, value in sorted(properties.items())))
+        normalized.append(ET.canonicalize(ET.tostring(root), strip_text=True))
+    assert normalized[0] == normalized[1], 'translucent and solid panel SVGs differ beyond background fill-opacity'
+elif check == 'tasks':
+    _, ids = read_svg(out / 'widgets/tasks.svg')
+    opacity = {}
+    for state in ('normal', 'hover', 'focus', 'minimized', 'attention', 'progress'):
+        prefix = state + '-'
+        check_frame(ids, prefix, radius['button'])
+        if state in ('attention', 'progress'):
+            continue
+        for piece in pieces:
+            ident = prefix + piece
+            fills = [element for element in ids[ident].iter() if has_color_class(element)]
+            assert fills, f'{ident}: missing task fill'
+            for element in fills:
+                alpha = float(style(element).get('fill-opacity', '1'))
+                assert opacity.setdefault(state, alpha) == alpha, f'{ident}: inconsistent fill opacity'
+    assert opacity['normal'] == 0, f'normal task opacity must be zero: {opacity}'
+    assert 0 < opacity['minimized'] < opacity['hover'] < opacity['focus'] <= 1, f'wrong task opacities: {opacity}'
+elif check == 'dialogs':
+    _, ids = read_svg(out / 'dialogs/background.svg')
+    check_frame(ids, '', radius['window'])
+    check_tiles(ids, 'mask-', radius['window'])
+    for piece in sides + corners:
+        assert 'shadow-' + piece in ids, f'missing shadow-{piece}'
+elif check == 'mutation':
+    mutated = Path(sys.argv[5])
+    for rel in panel_paths:
+        _, original_ids = read_svg(out / rel)
+        _, ids = read_svg(mutated / rel)
+        for corner in corners:
+            check_size(ids, 'south-' + corner, (30, 30))
+        assert check_shadows(ids, 30) == check_shadows(original_ids, radius['dock']), (
+            f'{rel}: shadow side depth changed with dock radius'
+        )
+else:
+    raise AssertionError(f'unknown SVG check: {check}')
+PY
+}
+
+plasmatheme_resize() {
+    change_token "$work/dock-radius.json" radius.dock 30
+    gen_plasmatheme "$work/plasma-theme-resized" --tokens "$work/dock-radius.json"
+    check_plasmatheme_svg mutation "$work/plasma-theme-resized"
+}
+
 installer_generate() {
     gen_installer "$installer"
     python3 - "$installer" "$tokens" <<'PY'
@@ -738,7 +1003,7 @@ installer_reject_low_contrast() {
     compare_outputs "$rejected/icons" "$work/installer-empty"
 }
 
-make_gen_installer() {
+make_gen_outputs() {
     staging=$work/make-gen
     mkdir -p "$staging/tools/gen" "$staging/design"
     cp Makefile "$staging/"
@@ -746,6 +1011,7 @@ make_gen_installer() {
     cp "$tokens" "$staging/design/"
     (cd "$staging" && make gen)
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
+    compare_outputs "$staging/$committed_plasmatheme" "$committed_plasmatheme"
 }
 
 python39_generators() {
@@ -753,10 +1019,12 @@ python39_generators() {
     /usr/bin/python3 tools/gen/wallpaper.py --out "$work/py39-wallpapers"
     /usr/bin/python3 tools/gen/lookandfeel.py --out "$work/py39-look-and-feel"
     /usr/bin/python3 tools/gen/installer.py --out "$work/py39-branding" --icons "$work/py39-icons"
+    /usr/bin/python3 tools/gen/plasmatheme.py --out "$work/py39-plasma-theme"
     compare_outputs "$work/py39-colors" "$share/color-schemes" 'Vesper*.colors'
     compare_outputs "$work/py39-wallpapers" "$share/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
     installer_committed "$work/py39-branding" "$work/py39-icons"
+    compare_outputs "$work/py39-plasma-theme" "$committed_plasmatheme"
 }
 
 run_hook() {
@@ -765,7 +1033,7 @@ run_hook() {
 
 check_png_size() {
     header=$(od -A n -t x1 -N 24 "$1")
-    python3 - "$header" "$@" <<'PY'
+    python3 -I - "$header" "$@" <<'PY'
 import struct
 import sys
 
@@ -776,6 +1044,28 @@ actual = struct.unpack('>II', data[16:24])
 expected = (int(width), int(height))
 assert actual == expected, f'{path}: pixel dimensions {actual}, expected {expected}'
 PY
+}
+
+plasmatheme_render() {
+    panel="$work/panel-light.svg"
+    python3 -I - "$plasmatheme/widgets/panel-background.svg" "$panel" >"$work/panel-size" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+namespace = 'http://www.w3.org/2000/svg'
+ET.register_namespace('', namespace)
+source, destination = sys.argv[1:]
+tree = ET.parse(source)
+scheme = tree.find(f'.//{{{namespace}}}style[@id="current-color-scheme"]')
+assert scheme is not None, f'{source}: missing current-color-scheme style'
+scheme.text = '.ColorScheme-Background{color:#fafafb}.ColorScheme-Text{color:#17181b}'
+tree.write(destination, encoding='utf-8')
+root = tree.getroot()
+print(root.attrib['width'], root.attrib['height'])
+PY
+    read -r width height <"$work/panel-size"
+    rsvg-convert -o "$work/panel-light.png" "$panel"
+    check_png_size "$work/panel-light.png" "$width" "$height"
 }
 
 hook_render() {
@@ -875,7 +1165,7 @@ run_case 'wallpaper: deterministic across output directories' wallpaper_determin
 
 run_case 'look-and-feel: generates exactly six package files' lookandfeel_generate
 run_case 'look-and-feel: valid Plasma metadata for both themes' lookandfeel_metadata
-run_case 'look-and-feel: appearance defaults, installed assets and skel' lookandfeel_defaults
+run_case 'look-and-feel: appearance defaults, Vesper Plasma theme selection, installed assets and skel' lookandfeel_defaults
 run_case 'look-and-feel: identical layouts with expected panels, widgets and packaged launchers' check_layout "$lookandfeel" static
 run_case 'look-and-feel: size overrides produce panel heights of 40 and 80' lookandfeel_resize
 if command -v node >/dev/null 2>&1; then
@@ -886,11 +1176,21 @@ fi
 run_case 'look-and-feel: matches the committed packages' compare_outputs "$lookandfeel" "$committed_lookandfeel"
 run_case 'look-and-feel: deterministic across output directories' lookandfeel_deterministic
 
+run_case 'Plasma theme: exactly six files, package metadata and effect settings' plasmatheme_generate
+run_case 'Plasma theme: matches the committed package' compare_outputs "$plasmatheme" "$committed_plasmatheme"
+run_case 'Plasma theme: deterministic across output directories' plasmatheme_deterministic
+run_case 'Plasma theme: valid SVGs, unique ids and currentColor styling' check_plasmatheme_svg recolor
+run_case 'Plasma theme: panel frames, masks, margins, dock layout height and shadows' check_plasmatheme_svg panels
+run_case 'Plasma theme: solid and translucent panels differ only in background opacity' check_plasmatheme_svg opacity
+run_case 'Plasma theme: task state frames, margins and highlight opacities' check_plasmatheme_svg tasks
+run_case 'Plasma theme: dialog frame, margins, masks and shadow tiles' check_plasmatheme_svg dialogs
+run_case 'Plasma theme: a 30 px dock radius resizes the frame and shadow corners' plasmatheme_resize
+
 run_case 'installer: exact output files, branding fields, token colors and slideshow' installer_generate
 run_case 'installer: branding and icon match the committed files' installer_committed "$installer/branding" "$installer/icons"
 run_case 'installer: deterministic across output directories' installer_deterministic
 run_case 'installer: rejects low sidebar text contrast without writing files' installer_reject_low_contrast
-run_case 'make gen: generates installer branding and icon' make_gen_installer
+run_case 'make gen: generates installer branding, icon and Plasma theme' make_gen_outputs
 
 if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 9))' >/dev/null 2>&1; then
     run_case 'generators: /usr/bin/python3 outputs match the committed files' python39_generators
@@ -899,6 +1199,7 @@ else
 fi
 
 if command -v rsvg-convert >/dev/null 2>&1; then
+    run_case 'Plasma theme: recolored light panel renders at the SVG dimensions' plasmatheme_render
     run_case 'hook: renders both modes to correctly sized PNGs and removes SVGs' hook_render
     run_case 'hook: second run preserves the rendered outputs' hook_idempotent
     run_case 'hook: rejects empty images_dark and names the directory' hook_empty_dark
