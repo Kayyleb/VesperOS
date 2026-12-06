@@ -2,8 +2,9 @@
 # Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR]]
 # QEMU must stay up for the full duration. With EXPECT_COLOR (#rrggbb), any
 # captured frame with >=10% of pixels within 6 per RGB channel qualifies, and
-# final.png must qualify too: the desktop is still showing at the end, not a
-# lock screen or a blank display.
+# final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
+# bar) under half the pixels may be bare sky. An idle lock screen shows only the
+# wallpaper there, a blank display no sky at all.
 # Without EXPECT_COLOR, final.png must differ in bytes
 # from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
 # runs the 30 s and final frames are taken moments apart).
@@ -16,6 +17,7 @@ desktop_at=
 best_fraction=-1
 best_shot=
 final_fraction=
+final_bar=
 elapsed=0
 shots=0
 reason='unexpected error'
@@ -162,7 +164,11 @@ capture() {
     if [ -n "$expect_color" ] && { [ -z "$desktop_at" ] || [ "$1" = final.png ]; }; then
         fraction=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$1" "$expect_color") ||
             fail "cannot measure desktop color in $1"
-        if [ "$1" = final.png ]; then final_fraction=$fraction; fi
+        if [ "$1" = final.png ]; then
+            final_fraction=$fraction
+            final_bar=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$1" "$expect_color" 4 28) ||
+                fail "cannot measure the top bar in $1"
+        fi
         if [ -n "$desktop_at" ]; then
             :
         elif LC_ALL=C awk -v f="$fraction" 'BEGIN { exit !(f >= 0.10) }'; then
@@ -212,6 +218,8 @@ if [ -n "$expect_color" ]; then
         fail "desktop not reached: no frame has >=10% pixels near $expect_color (best fraction $best_fraction at $best_shot)"
     LC_ALL=C awk -v f="$final_fraction" 'BEGIN { exit !(f >= 0.10) }' ||
         fail "desktop lost: reached at ${desktop_at}s, but final.png has fraction $final_fraction near $expect_color (lock screen or display off?)"
+    LC_ALL=C awk -v f="$final_bar" 'BEGIN { exit !(f < 0.5) }' ||
+        fail "desktop lost: final.png top bar rows are $final_bar bare sky (idle lock screen?)"
     reason="pass, desktop reached at ${desktop_at}s and still showing at the end"
 else
     check_final 0

@@ -67,10 +67,26 @@ png("interlaced.png", 1, 1, 8, 2, bytes(4), interlace=1)
 png("palette.png", 1, 1, 8, 3, bytes(2), palette=chunk(b"PLTE", bytes(target)))
 png("unknown-filter.png", 1, 1, 8, 2, bytes([5, *target]))
 
-# Use fixtures on both sides of the boot harness's 10% cutoff.
-for name, matches in [("dark", 0), ("desktop", 10), ("below-threshold", 9)]:
-    pixels = bytes(target) * matches + bytes(3 * (100 - matches))
-    png(f"{name}.png", 100, 1, 8, 2, b"\0" + pixels)
+# 100x40 frames for the boot harness. Every pixel is black except the given number
+# of target-colored pixels in rows 0-3, rows 4-27 (the top bar rows boot-smoke
+# checks) and rows 28-39, each counted from the start of that band.
+def frame(name, above, bar, below):
+    pixels = bytearray()
+    for count, rows in [(above, 4), (bar, 24), (below, 12)]:
+        assert 0 <= count <= rows * 100
+        pixels += bytes(target) * count + bytes(3 * (rows * 100 - count))
+    raw = b"".join(b"\0" + pixels[y * 300:(y + 1) * 300] for y in range(40))
+    png(f"{name}.png", 100, 40, 8, 2, raw)
+
+# Overall fraction cutoff is 10% (400 of 4000 pixels); the top bar must be under half
+# sky (under 1200 of its 2400 pixels).
+frame("dark", 0, 0, 0)
+# Overall 2790/4000; bar 1190/2400 = 0.4958. Counting row 3 or row 28 as bar would
+# give 1290/2500 = 0.516 and fail, so the row range is checked exactly.
+frame("desktop", 400, 1190, 1200)
+frame("below-threshold", 0, 0, 399)        # overall 399/4000, bar 0
+frame("bar-half", 0, 1200, 0)              # overall 0.30, bar exactly 0.5
+frame("lock-screen", 400, 2400, 1200)      # bare wallpaper everywhere
 PY
 
 fraction() {
@@ -106,6 +122,44 @@ reject interlaced 'interlace=1'
 reject palette 'color type=3'
 reject unknown-filter 'row filter 5'
 echo 'PASS: malformed signature and unsupported PNG formats rejected'
+
+rows() {
+    python3 -I tests/boot/frame_color.py "$work/desktop.png" '#eceef1' "$@"
+}
+for args in '4 28:0.49583333333333335' '0 4:1.0' '28 40:1.0' '0 40:0.6975' '3 28:0.516' '4 29:0.516'; do
+    actual=$(rows ${args%%:*}) || actual="error (exit $?)"
+    if [ "$actual" != "${args#*:}" ]; then
+        echo "FAIL: rows ${args%%:*} gave $actual, expected ${args#*:}" >&2
+        exit 1
+    fi
+done
+echo 'PASS: row range counts only rows FIRST_ROW <= y < END_ROW'
+
+# Each bad range must fail cleanly: non-zero exit, nothing on stdout, the expected
+# message on stderr and no Python traceback.
+reject_rows() {
+    expected=$1
+    shift
+    if rows "$@" >"$work/out" 2>"$work/error"; then
+        echo "FAIL: accepted rows '$*'" >&2
+        exit 1
+    fi
+    if [ -s "$work/out" ] || grep -q Traceback "$work/error" ||
+       ! grep -Fq -- "$expected" "$work/error"; then
+        echo "FAIL: rows '$*' did not fail with: $expected" >&2
+        cat "$work/out" "$work/error" >&2
+        exit 1
+    fi
+}
+reject_rows usage: 4
+reject_rows usage: 4 28 40
+reject_rows "outside the image's 40 rows" 28 4
+reject_rows "outside the image's 40 rows" 4 4
+reject_rows "outside the image's 40 rows" 0 41
+reject_rows 'rows must be non-negative integers' -1 28
+reject_rows 'rows must be non-negative integers' 4 x
+reject_rows 'rows must be non-negative integers' 4.0 28
+echo 'PASS: malformed, empty, reversed and out-of-range row ranges rejected'
 
 grub=/private/tmp/claude-501/s/708556092533/scratchpad/m1shots/shot-0060s.png
 if [ -f "$grub" ]; then
@@ -201,4 +255,8 @@ boot_case() {
 boot_case 'desktop stays visible' desktop desktop 0 \
     '^pass, desktop reached at 30s and still showing at the end$'
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
+boot_case 'idle lock screen at the end' desktop lock-screen 1 \
+    '^desktop lost: final\.png top bar rows are 1\.0 bare sky'
+boot_case 'top bar half sky at the end' desktop bar-half 1 \
+    '^desktop lost: final\.png top bar rows are 0\.5 bare sky'
 boot_case 'desktop never appears' dark dark 1 '^desktop not reached:'

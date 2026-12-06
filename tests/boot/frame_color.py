@@ -1,4 +1,8 @@
-"""Print the fraction of a QEMU PNG within 6 per RGB channel of #rrggbb."""
+"""Print the fraction of a QEMU PNG within 6 per RGB channel of #rrggbb.
+
+Usage: frame_color.py FRAME.png '#rrggbb' [FIRST_ROW END_ROW]
+With rows, only pixel rows FIRST_ROW <= y < END_ROW are counted.
+"""
 
 import re
 import struct
@@ -80,7 +84,7 @@ def unfilter(kind, row, previous, channels):
         raise ValueError(f"unsupported PNG row filter {kind}")
 
 
-def color_fraction(path, color):
+def color_fraction(path, color, rows=None):
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         raise ValueError("expected color in #rrggbb format")
     red, green, blue = bytes.fromhex(color[1:])
@@ -91,22 +95,35 @@ def color_fraction(path, color):
     stride = width * channels
     if len(raw) != height * (stride + 1):
         raise ValueError("PNG pixel data length disagrees with IHDR")
+    first, end = (0, height) if rows is None else rows
+    if not 0 <= first < end <= height:
+        raise ValueError(f"rows {first}..{end} outside the image's {height} rows")
     previous = bytearray(stride)
     matches = 0
-    for offset in range(0, len(raw), stride + 1):
+    for y, offset in enumerate(range(0, len(raw), stride + 1)):
         row = bytearray(raw[offset + 1 : offset + 1 + stride])
         unfilter(raw[offset], row, previous, channels)
+        if y >= end:
+            break
+        if y < first:
+            previous = row
+            continue
         pixels = zip(row[0::channels], row[1::channels], row[2::channels])
         matches += sum(rmin <= r <= rmax and gmin <= g <= gmax and bmin <= b <= bmax
                        for r, g, b in pixels)
         previous = row
-    return matches / (width * height)
+    return matches / (width * (end - first))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: frame_color.py FRAME.png '#rrggbb'")
+    if len(sys.argv) not in (3, 5):
+        sys.exit("usage: frame_color.py FRAME.png '#rrggbb' [FIRST_ROW END_ROW]")
     try:
-        print(color_fraction(Path(sys.argv[1]), sys.argv[2]))
+        rows = None
+        if len(sys.argv) == 5:
+            if not all(re.fullmatch(r"[0-9]+", a) for a in sys.argv[3:]):
+                raise ValueError("rows must be non-negative integers")
+            rows = (int(sys.argv[3]), int(sys.argv[4]))
+        print(color_fraction(Path(sys.argv[1]), sys.argv[2], rows))
     except (OSError, ValueError, zlib.error) as error:
         sys.exit(f"{sys.argv[1]}: {error}")
