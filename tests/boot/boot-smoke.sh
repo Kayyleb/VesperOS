@@ -1,12 +1,15 @@
 #!/bin/sh
 # Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS]
+# QEMU must stay up for the full duration, and final.png must differ in bytes
+# from shot-0000s.png and, for runs of at least 30 s, shot-0030s.png.
 # Compare only frames captured by this run, even when reusing OUTDIR.
+# A black screen that changes once or a desktop can both pass. Content checks
+# come in M1.
 accel=none
 firmware=none
 duration=${3-420}
 elapsed=0
 shots=0
-changed=no
 reason='unexpected error'
 tmp=
 pid=
@@ -141,12 +144,13 @@ capture() {
     [ "$signature" = 89504e470d0a1a0a ] || fail 'screendump produced no PNG'
     mv -f frame.png "artifacts/$1" || fail 'cannot save screenshot'
     shots=$((shots + 1))
-    if [ "$shots" -gt 1 ] && [ "$changed" = no ]; then
-        cmp -s artifacts/shot-0000s.png "artifacts/$1" || {
-            [ "$?" -eq 1 ] || fail 'cannot compare screenshots'
-            changed=yes
-        }
-    fi
+}
+
+check_final() {
+    reference=$(printf 'shot-%04ds.png' "$1")
+    cmp -s artifacts/final.png "artifacts/$reference" &&
+        fail "screen stuck: final frame matches the $1 s frame"
+    [ "$?" -eq 1 ] || fail 'cannot compare screenshots'
 }
 
 capture shot-0000s.png
@@ -175,6 +179,7 @@ done
 if alive; then kill -KILL "$pid" 2>/dev/null || :; fi
 wait "$pid" 2>/dev/null || :
 pid=
-[ "$changed" = yes ] || fail 'all screenshots are identical'
+check_final 0
+if [ "$next" -gt 30 ]; then check_final 30; fi
 reason=pass
 exit 0
