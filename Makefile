@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(wildcard *.iso))
 
-.PHONY: iso clean run lint test
+.PHONY: iso clean run lint test check-packages
 
 iso:
 	docker run --rm --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
@@ -13,6 +13,10 @@ iso:
 			mtools dosfstools syslinux syslinux-common isolinux ca-certificates && \
 		chmod +x auto/* config/hooks/live/* && \
 		lb config && lb build'
+
+# Fast preflight: do all listed packages resolve on trixie? (about a minute)
+check-packages:
+	docker run --rm -v "$(CURDIR)":/work -w /work $(IMAGE) sh tools/check-packages.sh
 
 clean:
 	docker run --rm --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\

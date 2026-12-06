@@ -14,18 +14,20 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
       - name: Run tests
         run: make test
+      - name: Check package lists resolve on trixie
+        run: make check-packages
 
   build:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The runner starts with little free disk; a Plasma live image needs ~15 GB.
       - name: Free disk space
@@ -40,14 +42,14 @@ jobs:
 
       - name: Upload build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log
           path: build.log
           if-no-files-found: ignore
 
       - name: Upload ISO
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vesper-iso
           path: "*.iso"
