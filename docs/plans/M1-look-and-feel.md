@@ -46,6 +46,8 @@ floating dock, and light/dark plus five accents selectable in System Settings. T
 | 9 | Login screen | Install `sddm-theme-breeze`. `/etc/sddm.conf.d/vesper.conf`: `[Theme] Current=breeze`, `Font=Inter`. `/usr/share/sddm/themes/breeze/theme.conf.user`: `[General] type=image`, `background=` the light 1920x1080 PNG. Checked with `sddm-greeter-qt6 --test-mode` (live autologin skips the greeter). |
 | 10 | Apps | Add `marknote`. Browser per the open decision: Firefox Flatpak and/or Brave Origin via `config/archives/brave.list.chroot` plus its key. Drop `firefox-esr` once a replacement is in. |
 | 12 | Boot menu splash | live-build hard-codes "Debian GNU/Linux" in its splash title. Supply `config/bootloaders/splash.svg` (generated from tokens: light sky, moon, ridges, "Vesper" and `@VERSION@`, which live-build fills from our os-release). Keep the 800x600 GRUB canvas. |
+| 13 | Live session behavior | Seen in the first boot: the live session locked itself after 5 min idle, then turned the display off. In the live session only (not installed systems), turn off auto-lock (`kscreenlockerrc` `[Daemon] Autolock=false`) and display dimming and turn-off (PowerDevil settings), via a live-config hook for the live user. Also check whether the Plasma Welcome Center should open on the live session at all. |
+| 14 | Installer branding | The desktop shows "Install Debian" (Calamares with `calamares-settings-debian`). Add a Vesper Calamares branding (`/etc/calamares/branding/vesper/`, `settings.conf` `branding: vesper`) and a desktop launcher named "Install Vesper". Encryption stays offered. Verifying the install itself is the remaining M0 item. |
 | 11 | Boot check with a pass condition | The M0 harness boots and screenshots. M1 adds: wait until the frame shows the light Vesper sky color over most of the top half (desktop reached) or time out with the last frame and logs; then switch to dark as the logged-in user and wait for the dark sky color. A test-only guest probe over virtio-serial is the stronger option if color checks prove flaky; it must stay out of the release image. Also fix `make run`: probe `/dev/kvm` instead of forcing `-enable-kvm`, and boot with OVMF. |
 
 ## Out of scope for M1
@@ -59,6 +61,6 @@ plasmoid, dock icon-size slider, custom icon set, Plymouth splash.
 2. Items 1, 2, 4 (pure generators, testable without a VM).
 3. Items 6, 7, 8 together, to prove one clean-profile light, dark, light round trip with
    wallpaper and dock (needs item 11's checks).
-4. Items 5, 3, 9, 10, 12.
+4. Items 5, 3, 9, 10, 12, 13, 14.
 
 Each item is one or two commits; the milestone is one draft PR.
