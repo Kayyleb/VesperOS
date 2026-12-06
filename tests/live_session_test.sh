@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
+export TMPDIR="$work"
 
 live_config=config/includes.chroot/usr/lib/live/config
 component=$live_config/2000-vesper-session
@@ -103,6 +104,16 @@ if command -v dash >/dev/null 2>&1; then
     run_session dash clean
     run_session dash seeded
 fi
+
+root=$work/blocked-locker
+mkdir -p "$root/etc/xdg/kscreenlockerrc"
+if VESPER_LIVE_ROOT="$root" sh "$component" >"$root/stdout" 2>"$root/stderr"; then
+    fail 'live-session component succeeded with a directory at kscreenlockerrc'
+fi
+state=$root/var/lib/live/config/vesper-session
+[ ! -e "$state" ] && [ ! -L "$state" ] ||
+    fail 'live-session component recorded completion after the kscreenlockerrc write failed'
+echo 'PASS: failed kscreenlockerrc write exits non-zero without recording completion'
 
 python3 -I - "$work" "$welcome" <<'PY'
 import re

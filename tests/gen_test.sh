@@ -12,8 +12,11 @@ tokens=design/tokens.json
 colors="$work/colors"
 wallpapers="$work/wallpapers"
 lookandfeel="$work/look-and-feel"
+installer="$work/installer"
 share=config/includes.chroot/usr/share
 committed_lookandfeel="$share/plasma/look-and-feel"
+committed_branding=config/includes.chroot/etc/calamares/branding/vesper
+committed_icons="$share/icons/hicolor/scalable/apps"
 hook=config/hooks/live/0150-wallpaper.hook.chroot
 failed=0
 
@@ -46,6 +49,12 @@ gen_lookandfeel() {
     output=$1
     shift
     python3 tools/gen/lookandfeel.py --out "$output" "$@"
+}
+
+gen_installer() {
+    output=$1
+    shift
+    python3 tools/gen/installer.py --out "$output/branding" --icons "$output/icons" "$@"
 }
 
 change_token() {
@@ -650,13 +659,104 @@ lookandfeel_deterministic() {
     compare_outputs "$lookandfeel" "$work/look-and-feel-second"
 }
 
+installer_generate() {
+    gen_installer "$installer"
+    python3 - "$installer" "$tokens" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "tools/gen")
+from installer import SLIDES
+
+out, token_file = map(Path, sys.argv[1:])
+expected = {
+    "branding/branding.desc", "branding/show.qml", "branding/logo.svg", "branding/welcome.svg",
+    "icons/vesper-installer.svg",
+}
+expected_paths = expected | {"branding", "icons"}
+actual = {path.relative_to(out).as_posix() for path in out.rglob("*")}
+assert actual == expected_paths, (
+    f"missing {sorted(expected_paths - actual)}, extra {sorted(actual - expected_paths)}"
+)
+assert all((out / path).is_file() for path in expected), "expected branding and icon files"
+
+tokens = json.loads(token_file.read_text())
+light = tokens["modes"]["light"]
+description = (out / "branding/branding.desc").read_text()
+expected_keys = {
+    "componentName": "vesper",
+    "bootloaderEntryName": "Vesper",
+    "productLogo": "logo.png",
+    "productIcon": "logo.png",
+    "productWelcome": "welcome.png",
+    "slideshowAPI": "2",
+    "SidebarBackground": light["surface"]["window_alt"],
+    "SidebarText": light["text"],
+    "SidebarBackgroundCurrent": light["accent"][tokens["default_accent"]],
+    "SidebarTextCurrent": light["on_accent"],
+}
+for key, value in expected_keys.items():
+    matches = re.findall(rf"^ *{key}: *([^\n]+)$", description, re.MULTILINE)
+    assert len(matches) == 1 and matches[0].strip().strip('"\'') == value, (key, value, matches)
+
+qml = (out / "branding/show.qml").read_text()
+assert re.search(r"^import calamares\.slideshow 1\.0$", qml, re.MULTILINE)
+slides = re.split(r"^\s*Slide\s*\{", qml, flags=re.MULTILINE)[1:]
+assert len(slides) == len(SLIDES), f"expected {len(SLIDES)} Slide blocks, got {len(slides)}"
+for slide, (title, body) in zip(slides, SLIDES):
+    assert all(f'qsTr("{text}")' in slide for text in (title, body)), f"missing content for {title}"
+PY
+}
+
+installer_committed() {
+    compare_outputs "$1" "$committed_branding"
+    compare_outputs "$2" "$committed_icons" 'vesper-installer.svg'
+}
+
+installer_deterministic() {
+    gen_installer "$work/installer-second"
+    compare_outputs "$installer" "$work/installer-second"
+}
+
+installer_reject_low_contrast() {
+    background=$(python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["modes"]["light"]["surface"]["window_alt"]))' <"$tokens")
+    change_token "$work/installer-low-contrast.json" modes.light.text "$background"
+    rejected=$work/installer-rejected
+    mkdir -p "$rejected/branding" "$rejected/icons" "$work/installer-empty"
+    status=0
+    gen_installer "$rejected" --tokens "$work/installer-low-contrast.json" \
+        2>"$work/installer.stderr" || status=$?
+    if [ "$status" -ne 1 ]; then
+        printf 'installer.py exited %s for low contrast, expected 1\n' "$status"
+        cat "$work/installer.stderr"
+        return 1
+    fi
+    grep -E 'SidebarText .*1\.00:1.*4\.5:1' "$work/installer.stderr"
+    compare_outputs "$rejected/branding" "$work/installer-empty"
+    compare_outputs "$rejected/icons" "$work/installer-empty"
+}
+
+make_gen_installer() {
+    staging=$work/make-gen
+    mkdir -p "$staging/tools/gen" "$staging/design"
+    cp Makefile "$staging/"
+    cp tools/gen/*.py "$staging/tools/gen/"
+    cp "$tokens" "$staging/design/"
+    (cd "$staging" && make gen)
+    installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
+}
+
 python39_generators() {
     /usr/bin/python3 tools/gen/colorschemes.py --out "$work/py39-colors"
     /usr/bin/python3 tools/gen/wallpaper.py --out "$work/py39-wallpapers"
     /usr/bin/python3 tools/gen/lookandfeel.py --out "$work/py39-look-and-feel"
+    /usr/bin/python3 tools/gen/installer.py --out "$work/py39-branding" --icons "$work/py39-icons"
     compare_outputs "$work/py39-colors" "$share/color-schemes" 'Vesper*.colors'
     compare_outputs "$work/py39-wallpapers" "$share/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
+    installer_committed "$work/py39-branding" "$work/py39-icons"
 }
 
 run_hook() {
@@ -786,7 +886,13 @@ fi
 run_case 'look-and-feel: matches the committed packages' compare_outputs "$lookandfeel" "$committed_lookandfeel"
 run_case 'look-and-feel: deterministic across output directories' lookandfeel_deterministic
 
-if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info >= (3, 10))' >/dev/null 2>&1; then
+run_case 'installer: exact output files, branding fields, token colors and slideshow' installer_generate
+run_case 'installer: branding and icon match the committed files' installer_committed "$installer/branding" "$installer/icons"
+run_case 'installer: deterministic across output directories' installer_deterministic
+run_case 'installer: rejects low sidebar text contrast without writing files' installer_reject_low_contrast
+run_case 'make gen: generates installer branding and icon' make_gen_installer
+
+if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 9))' >/dev/null 2>&1; then
     run_case 'generators: /usr/bin/python3 outputs match the committed files' python39_generators
 else
     echo 'SKIP: no Python 3.9 at /usr/bin/python3'
