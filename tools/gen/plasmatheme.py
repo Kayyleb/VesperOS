@@ -234,6 +234,9 @@ def panel_background(tokens, opacity):
     body.append(rect(0, y, SIDE, SIDE, 'style="fill:none"', "floating-center"))
     body += margins("floating", SIDE + 8, y, dict(top=gap, bottom=gap, left=gap, right=gap))
     y += SIDE + gap + 24
+    # One set of shadow tiles serves every panel, so it follows the dock's corners (the
+    # only floating panel by default). A floating panel with smaller corners (a floated
+    # top bar) gets a small unshadowed wedge at each corner.
     defs, shadow = shadows(0, y, tokens["radius"]["dock"])
     body += shadow
     y += 2 * (tokens["radius"]["dock"] + SHADOW) + SIDE + 8

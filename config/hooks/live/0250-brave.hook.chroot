@@ -7,7 +7,9 @@
 #   /usr/share/keyrings/brave-browser-archive-keyring.gpg (Brave Linux Release keys
 #     DBF1A116..20038257, 47D32A74..6A73CD96, B2A3DCA3..E4B0DCA0)
 # Both stay in the image, so installed systems keep getting Brave updates; the
-# brave-keyring package (a dependency) then owns and refreshes the keyring.
+# brave-keyring package (a dependency, 1.20 in Dec 2026) then owns and refreshes the
+# keyring. Its postinst deletes /etc/apt/trusted.gpg.d/brave-browser-release.gpg when the
+# source uses Signed-By, so Brave's key is never trusted for Debian's own sources.
 # Origin is free on Linux.
 set -e
 
@@ -30,5 +32,7 @@ update-alternatives --set x-www-browser /usr/bin/brave-origin-stable
 	{ echo "brave: no /usr/share/applications/brave-origin.desktop" >&2; exit 1; }
 [ "$(readlink -f /usr/bin/x-www-browser)" = "$(readlink -f /usr/bin/brave-origin-stable)" ] ||
 	{ echo "brave: x-www-browser is not Brave Origin" >&2; exit 1; }
+[ ! -e /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] && [ ! -L /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] ||
+	{ echo "brave: Brave's key is in trusted.gpg.d, trusted for every apt source" >&2; exit 1; }
 ! dpkg-query -W -f '${Status}\n' firefox-esr 2>/dev/null | grep -q '^install ok installed$' ||
 	{ echo "brave: firefox-esr is installed; Brave Origin should be the only browser" >&2; exit 1; }
