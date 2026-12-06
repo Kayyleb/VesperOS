@@ -130,9 +130,7 @@ def check(name, groups):
     for gname, g in groups.items():
         for bg_role in ("BackgroundNormal", "BackgroundAlternate"):
             bg = g[bg_role]
-            roles = ["ForegroundNormal", "ForegroundInactive"] if gname == "Selection" \
-                else text_roles + ["ForegroundActive"]
-            for role in roles:
+            for role in text_roles + ["ForegroundActive"]:
                 minimum = TEXT_MIN
                 ratio = T.contrast(g[role], bg)
                 if ratio < minimum:

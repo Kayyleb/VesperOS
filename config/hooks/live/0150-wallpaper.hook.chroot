@@ -24,9 +24,12 @@ for folder in images images_dark; do
 		[ -s "$png" ] || { echo "wallpaper: empty $png" >&2; exit 1; }
 	done
 done
-light=$(cd "$dir/images" && ls -- *.png)
-dark=$(cd "$dir/images_dark" && ls -- *.png)
-[ "$light" = "$dark" ] || {
-	echo "wallpaper: images and images_dark have different sizes" >&2
-	exit 1
-}
+for pair in "images images_dark" "images_dark images"; do
+	set -- $pair
+	for png in "$dir/$1"/*.png; do
+		[ -e "$dir/$2/${png##*/}" ] || {
+			echo "wallpaper: images and images_dark have different sizes (${png##*/})" >&2
+			exit 1
+		}
+	done
+done
