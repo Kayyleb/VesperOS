@@ -14,13 +14,14 @@ iso:
 		chmod +x auto/* config/hooks/live/* && \
 		lb config && lb build'
 
-# Regenerate color schemes, wallpaper SVGs, global themes and installer branding from design/tokens.json (Python stdlib only).
+# Regenerate color schemes, wallpaper SVGs, global themes, installer branding and the Plasma theme from design/tokens.json (Python stdlib only).
 # Outputs are committed; CI fails if running this changes any file.
 gen:
 	python3 tools/gen/colorschemes.py
 	python3 tools/gen/wallpaper.py
 	python3 tools/gen/lookandfeel.py
 	python3 tools/gen/installer.py
+	python3 tools/gen/plasmatheme.py
 
 # Fast preflight: do all listed packages resolve on trixie? (about a minute)
 check-packages:

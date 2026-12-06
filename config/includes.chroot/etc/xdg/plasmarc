@@ -1,0 +1,6 @@
+# System-wide Plasma theme (lowest priority; a user's ~/.config/plasmarc wins).
+# plasmashell reads [Theme] name from plasmarc and otherwise falls back to Breeze
+# ("default"); the global theme's own [plasmarc] default is only applied when someone
+# picks the global theme in System Settings, so a new user needs it set here.
+[Theme]
+name=Vesper

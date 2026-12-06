@@ -64,7 +64,7 @@ ColorScheme={scheme}
 Theme={info['icons']}
 
 [plasmarc][Theme]
-name=default
+name=Vesper
 
 [Wallpaper]
 Image=Vesper

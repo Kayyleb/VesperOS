@@ -37,6 +37,9 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 - `tools/gen/installer.py` writes the installer (Calamares) branding: sidebar colors,
   slideshow, logo and welcome image. The logo is a placeholder, the dark wallpaper scene
   in a rounded square, until Vesper has a real mark.
+- `tools/gen/plasmatheme.py` writes the `Vesper` Plasma theme: the translucent dock and top
+  bar frames (with an opaque variant for when a window covers them), task highlights and
+  popup frames. Their colors follow the active color scheme.
 
 CI fails if `make gen` would change a committed file.
 
