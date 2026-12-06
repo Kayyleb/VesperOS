@@ -1,8 +1,14 @@
 #!/bin/sh
 # Branding. Keeps ID_LIKE=debian so tooling still recognizes the base.
+#
+# /etc/os-release is a symlink to /usr/lib/os-release, which the base-files
+# package owns. Writing through the symlink would be undone by the next
+# base-files upgrade, so divert Debian's copy aside and install ours in its place.
 set -e
 
-cat > /etc/os-release <<'EOF'
+dpkg-divert --local --rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release
+
+cat > /usr/lib/os-release <<'EOF'
 PRETTY_NAME="Vesper 0.1 (Debian 13 base)"
 NAME="Vesper"
 VERSION_ID="0.1"
@@ -12,5 +18,11 @@ ID_LIKE=debian
 HOME_URL="https://example.invalid/vesper"
 VERSION_CODENAME=trixie
 EOF
+ln -sf ../usr/lib/os-release /etc/os-release
 
+# Fail the build here, not at first boot, if something replaced it.
+grep -qx 'ID=vesper' /etc/os-release
+
+# The live session's hostname comes from the hostname= boot option (auto/config);
+# this is the default for installed systems.
 echo "vesper" > /etc/hostname

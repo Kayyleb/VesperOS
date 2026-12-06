@@ -6,7 +6,7 @@ ISO   ?= $(firstword $(wildcard *.iso))
 .PHONY: iso clean run lint test check-packages
 
 iso:
-	docker run --rm --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 			live-build debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
@@ -16,10 +16,10 @@ iso:
 
 # Fast preflight: do all listed packages resolve on trixie? (about a minute)
 check-packages:
-	docker run --rm -v "$(CURDIR)":/work -w /work $(IMAGE) sh tools/check-packages.sh
+	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh tools/check-packages.sh
 
 clean:
-	docker run --rm --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && apt-get install -y live-build && lb clean --purge'
 
 # Boot the ISO in QEMU (needs qemu-system-x86_64; remove -enable-kvm if unsupported).

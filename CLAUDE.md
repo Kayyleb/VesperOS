@@ -99,7 +99,7 @@ are cheaper done inline.
 ### Commits
 
 Commit early and often in small steps, on a branch off `main`. Every push runs the
-**Build ISO** workflow. Ask the owner when a decision is theirs to make.
+**Build ISO** workflow (pushes that only touch docs or Markdown skip it). Ask the owner when a decision is theirs to make.
 
 Commit messages end with exactly one trailer, `Co-Authored-By: Claude Opus 5.5
 <noreply@anthropic.com>`; no session link or other trailers (the owner's rule). When Codex
