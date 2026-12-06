@@ -1,6 +1,5 @@
 #!/bin/sh
 # live-build configuration. Run `lb config` (the Makefile does this) to apply.
-# Rename the project with ./tools/rename.sh <NewName>.
 set -e
 
 lb config noauto \

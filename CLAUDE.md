@@ -8,7 +8,8 @@ A Debian-based desktop OS called **Vesper**.
 
 Naming: inside the system the name is "Vesper" (display) and `vesper` (ids, file names,
 os-release `ID`). "VesperOS" is the public brand: the repo name, the website, and how the
-project is presented to people. `./tools/rename.sh NewName` renames the in-system name.
+project is presented to people.
+
 Goals: fast, private, good design, optional on-device AI. Inspired in structure by
 LunariaOS (Debian base, launcher with search, category chips and app grid, Settings
 with an Index page) plus Fedora's defaults and macOS-style polish. The look is our own.

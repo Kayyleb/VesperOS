@@ -34,16 +34,9 @@ attaches the ISO as a downloadable artifact.
 | `config/package-lists/` | What gets installed: base, desktop, privacy |
 | `config/hooks/live/` | Scripts run inside the image build: privacy, branding, Flathub |
 | `config/includes.chroot/` | Files copied into the image as-is: color schemes, default settings, tools |
-| `tools/rename.sh` | Rename the project everywhere |
+| `tools/check-packages.sh` | Preflight: do all listed packages resolve on trixie? (`make check-packages`) |
+| `tests/` | Tests for the scripts (`make test`) |
 | `docs/` | Architecture, roadmap, design tokens |
-
-## Rename it
-
-The in-system name (Vesper, `vesper`) can be changed in one step; path renames are staged.
-
-```sh
-./tools/rename.sh NewName
-```
 
 ## License
 
