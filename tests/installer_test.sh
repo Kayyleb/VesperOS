@@ -270,7 +270,7 @@ EOF
     diff -u "$work/settings.expected" "$cal/settings.conf"
 
     grep '^efiBootloaderId:' "$cal/modules/bootloader.conf" >"$work/efi-id"
-    printf '%s\n' 'efiBootloaderId: "debian"' >"$work/efi-id.expected"
+    printf '%s\n' 'efiBootloaderId: "vesper"' >"$work/efi-id.expected"
     diff -u "$work/efi-id.expected" "$work/efi-id"
 
     sed -E 's/^(show(Support|KnownIssues|ReleaseNotes)Url:[[:space:]]*)true$/\1false/' \
@@ -354,6 +354,8 @@ reject_hook() {
         missing-logo) rm "$target/etc/calamares/branding/vesper/logo.svg" ;;
         unexpected-efi-id)
             printf '%s\n' 'efiBootloaderId: "other"' >>"$target/etc/calamares/modules/bootloader.conf" ;;
+        debian-efi-id)
+            printf '%s\n' 'efiBootloaderId: "debian"' >>"$target/etc/calamares/modules/bootloader.conf" ;;
     esac
 
     if run_hook "$target" 2>"$work/hook.stderr"; then
@@ -415,6 +417,7 @@ run_case 'installer: rejects a slash in VERSION_ID' reject_hook version-with-sla
 run_case 'installer: rejects an unexpected launcher name' reject_hook unexpected-launcher 'launcher name not set'
 run_case 'installer: rejects a missing icon' reject_hook missing-icon 'missing vesper-installer.svg'
 run_case 'installer: rejects missing logo SVG and PNG' reject_hook missing-logo 'missing or empty '"$work/missing-logo/etc/calamares/branding/vesper/logo.png"
-run_case 'installer: rejects a different EFI bootloader ID' reject_hook unexpected-efi-id 'efiBootloaderId is not "debian"'
+run_case 'installer: rejects a different EFI bootloader ID' reject_hook unexpected-efi-id 'efiBootloaderId is not "vesper"'
+run_case 'installer: rejects an upstream EFI bootloader ID of debian' reject_hook debian-efi-id 'efiBootloaderId is not "vesper"'
 run_case 'installer: cleanup module removes the live-session component in the target chroot' check_cleanup_module
 exit "$failed"

@@ -82,19 +82,23 @@ grep -qx 'branding: vesper' "$settings" || fail "branding not set in $settings"
 [ -f "$cal/modules/shellprocess_vesper_cleanup.conf" ] ||
 	fail "missing $cal/modules/shellprocess_vesper_cleanup.conf"
 
-# bootloader.conf: without efiBootloaderId, Calamares names the EFI directory after
-# the branding's bootloaderEntryName ("Vesper"). Debian's signed GRUB (Secure Boot)
-# only looks in EFI/debian, so keep that name.
+# bootloader.conf: install GRUB to EFI/vesper. Calamares' grubcfg already writes
+# GRUB_DISTRIBUTOR="Vesper", and Debian's grub-efi postinst re-runs grub-install into
+# EFI/<first word of GRUB_DISTRIBUTOR, lowercased> on every GRUB update, so this keeps
+# the install and the updates in one folder. Debian's signed GRUB is built with prefix
+# /EFI/debian; when that folder is absent it reads grub.cfg from the folder it was
+# started from (build-efi-images in grub2 2.12), which grub-install writes. Set the id
+# explicitly: Calamares' default would be "Vesper", not the postinst's "vesper".
 bootloader=$cal/modules/bootloader.conf
 if ! grep -q '^efiBootloaderId:' "$bootloader"; then
 	cat >> "$bootloader" <<'EOF'
 
-# Vesper: Debian's signed GRUB looks for EFI/debian.
-efiBootloaderId: "debian"
+# Vesper: matches GRUB_DISTRIBUTOR, so GRUB updates install to the same folder.
+efiBootloaderId: "vesper"
 EOF
 fi
-[ "$(grep -c '^efiBootloaderId: "debian"$' "$bootloader")" -eq 1 ] ||
-	fail "efiBootloaderId is not \"debian\" in $bootloader"
+[ "$(grep -c '^efiBootloaderId: "vesper"$' "$bootloader")" -eq 1 ] ||
+	fail "efiBootloaderId is not \"vesper\" in $bootloader"
 
 # welcome.conf: Vesper has no support, known-issues or release-notes pages yet.
 welcome=$cal/modules/welcome.conf
