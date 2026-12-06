@@ -1,7 +1,8 @@
 #!/bin/sh
 # Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS]
 # QEMU must stay up for the full duration, and final.png must differ in bytes
-# from shot-0000s.png and, for runs of at least 30 s, shot-0030s.png.
+# from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
+# runs the 30 s and final frames are taken moments apart).
 # Compare only frames captured by this run, even when reusing OUTDIR.
 # A black screen that changes once or a desktop can both pass. Content checks
 # come in M1.
@@ -180,6 +181,6 @@ if alive; then kill -KILL "$pid" 2>/dev/null || :; fi
 wait "$pid" 2>/dev/null || :
 pid=
 check_final 0
-if [ "$next" -gt 30 ]; then check_final 30; fi
+if [ "$next" -gt 30 ] && [ "$duration" -ge 60 ]; then check_final 30; fi
 reason=pass
 exit 0
