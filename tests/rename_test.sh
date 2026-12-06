@@ -117,6 +117,17 @@ case_untracked() {
         [ ! -f youros-dir/tracked ] && [ ! -f vesperos-dir/VesperOS-untracked ]
 }
 
+case_rename_test_excluded() {
+    mkdir tests &&
+        printf 'YourOS youros\n' >tests/rename_test.sh &&
+        printf 'YourOS youros\n' >tests/YourOS_other.sh &&
+        commit_fixture &&
+        rename_project VesperOS &&
+        has_bytes tests/rename_test.sh 'YourOS youros\n' &&
+        has_bytes tests/VesperOS_other.sh 'VesperOS vesperos\n' &&
+        [ ! -f tests/YourOS_other.sh ]
+}
+
 case_binary() {
     printf 'YourOS\000youros\n' >YourOS.bin &&
         commit_fixture &&
@@ -197,6 +208,7 @@ run_case 'accepts the current name without changes' expect_unchanged success You
 run_case 'updates tracked text case-sensitively from another directory' case_text
 run_case 'renames tracked files and nested directories and removes empty old directories' case_paths
 run_case 'leaves untracked paths and contents intact' case_untracked
+run_case 'preserves the tracked rename test while renaming and rewriting another test' case_rename_test_excluded
 run_case 'renames a tracked binary path and preserves its bytes' case_binary
 run_case 'preserves executable permissions and accepts a digit after the first letter' case_permissions
 run_case 'does not replace text introduced by either substitution' case_overlapping_replacement
