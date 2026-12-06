@@ -4,6 +4,9 @@ Python 3 standard library only; works with the python3 in Debian trixie (3.13) a
 """
 import json
 import os
+import re
+
+HEX = re.compile(r"#[0-9a-fA-F]{6}")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOKENS = os.path.join(ROOT, "design", "tokens.json")
@@ -16,10 +19,9 @@ def load(path=TOKENS):
 
 def rgb(hex_color):
     """'#rrggbb' -> (r, g, b) ints. Raises ValueError on anything else."""
-    h = hex_color[1:] if hex_color.startswith("#") else None
-    if h is None or len(h) != 6:
+    if not isinstance(hex_color, str) or not HEX.fullmatch(hex_color):
         raise ValueError(f"not a #rrggbb color: {hex_color!r}")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
 
 
 def mix(a, b, t):

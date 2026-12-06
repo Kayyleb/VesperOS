@@ -47,6 +47,8 @@ def svg(tokens, mode_name, size):
     cw, ch = wp["canvas"]
     x, y, vw, vh = viewbox(wp["canvas"], size)
     moon = wp["moon"]
+    for color in [mode["sky"], mode["moon"], *mode["ridge"]]:
+        T.rgb(color)  # raises ValueError on anything but #rrggbb
     lines = [
         '<svg xmlns="http://www.w3.org/2000/svg" '
         f'width="{size[0]}" height="{size[1]}" viewBox="{num(x)} {num(y)} {num(vw)} {num(vh)}">',
