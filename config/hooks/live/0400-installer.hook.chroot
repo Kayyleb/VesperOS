@@ -90,7 +90,7 @@ grep -qx 'branding: vesper' "$settings" || fail "branding not set in $settings"
 # started from (build-efi-images in grub2 2.12), which grub-install writes. Set the id
 # explicitly: Calamares' default would be "Vesper", not the postinst's "vesper".
 bootloader=$cal/modules/bootloader.conf
-if ! grep -q '^efiBootloaderId:' "$bootloader"; then
+if ! grep -q '^[[:space:]]*efiBootloaderId:' "$bootloader"; then
 	cat >> "$bootloader" <<'EOF'
 
 # Vesper: matches GRUB_DISTRIBUTOR, so GRUB updates install to the same folder.

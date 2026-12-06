@@ -326,6 +326,16 @@ success_and_repeat() {
     diff -r "$work/before-repeat" "$target"
 }
 
+upstream_vesper_id() {
+    target=$work/upstream-vesper
+    cp -R "$baseline" "$target"
+    conf=$target/etc/calamares/modules/bootloader.conf
+    printf '%s\n' 'efiBootloaderId: "vesper"' >>"$conf"
+    cp "$conf" "$work/bootloader.upstream"
+    run_hook "$target"
+    diff -u "$work/bootloader.upstream" "$conf"
+}
+
 space_in_path() {
     target="$work/root with spaces"
     cp -R "$baseline" "$target"
@@ -356,6 +366,11 @@ reject_hook() {
             printf '%s\n' 'efiBootloaderId: "other"' >>"$target/etc/calamares/modules/bootloader.conf" ;;
         debian-efi-id)
             printf '%s\n' 'efiBootloaderId: "debian"' >>"$target/etc/calamares/modules/bootloader.conf" ;;
+        duplicate-vesper-efi-id)
+            printf '%s\n' 'efiBootloaderId: "vesper"' 'efiBootloaderId: "vesper"' \
+                >>"$target/etc/calamares/modules/bootloader.conf" ;;
+        indented-efi-id)
+            printf '%s\n' '  efiBootloaderId: "vesper"' >>"$target/etc/calamares/modules/bootloader.conf" ;;
     esac
 
     if run_hook "$target" 2>"$work/hook.stderr"; then
@@ -419,5 +434,8 @@ run_case 'installer: rejects a missing icon' reject_hook missing-icon 'missing v
 run_case 'installer: rejects missing logo SVG and PNG' reject_hook missing-logo 'missing or empty '"$work/missing-logo/etc/calamares/branding/vesper/logo.png"
 run_case 'installer: rejects a different EFI bootloader ID' reject_hook unexpected-efi-id 'efiBootloaderId is not "vesper"'
 run_case 'installer: rejects an upstream EFI bootloader ID of debian' reject_hook debian-efi-id 'efiBootloaderId is not "vesper"'
+run_case 'installer: rejects two vesper EFI bootloader ID lines' reject_hook duplicate-vesper-efi-id 'efiBootloaderId is not "vesper"'
+run_case 'installer: rejects an indented EFI bootloader ID instead of adding a second' reject_hook indented-efi-id 'efiBootloaderId is not "vesper"'
+run_case 'installer: keeps an upstream vesper EFI bootloader ID unchanged' upstream_vesper_id
 run_case 'installer: cleanup module removes the live-session component in the target chroot' check_cleanup_module
 exit "$failed"
