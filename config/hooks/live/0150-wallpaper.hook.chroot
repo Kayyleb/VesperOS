@@ -15,8 +15,18 @@ for svg in "$dir"/images/*.svg "$dir"/images_dark/*.svg; do
 	rm "$svg"
 done
 
-# Fail the build rather than ship an empty or half-rendered package.
+# Fail the build rather than ship an empty or half-rendered package: every
+# PNG must be non-empty, and light and dark must have the same set of sizes.
 for folder in images images_dark; do
 	set -- "$dir/$folder"/*.png
-	[ -s "$1" ] || { echo "wallpaper: no PNGs in $dir/$folder" >&2; exit 1; }
+	[ -e "$1" ] || { echo "wallpaper: no PNGs in $dir/$folder" >&2; exit 1; }
+	for png in "$@"; do
+		[ -s "$png" ] || { echo "wallpaper: empty $png" >&2; exit 1; }
+	done
 done
+light=$(cd "$dir/images" && ls -- *.png)
+dark=$(cd "$dir/images_dark" && ls -- *.png)
+[ "$light" = "$dark" ] || {
+	echo "wallpaper: images and images_dark have different sizes" >&2
+	exit 1
+}

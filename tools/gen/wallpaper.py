@@ -59,7 +59,9 @@ def svg(tokens, mode_name, size):
         lines.append(f'<g fill="{mode["moon"]}" fill-opacity="{num(mode["stars_opacity"])}">')
         lines += [f'<circle cx="{num(sx)}" cy="{num(sy)}" r="{num(r)}"/>' for sx, sy, r in wp["stars"]]
         lines.append("</g>")
-    for d, fill in zip(wp["ridges"], mode["ridge"], strict=True):
+    if len(wp["ridges"]) != len(mode["ridge"]):
+        raise ValueError(f"{mode_name}: {len(wp['ridges'])} ridge paths but {len(mode['ridge'])} ridge colors")
+    for d, fill in zip(wp["ridges"], mode["ridge"]):
         lines.append(f'<path d="{d}" fill="{fill}"/>')
     lines.append("</svg>")
     return "\n".join(lines) + "\n"

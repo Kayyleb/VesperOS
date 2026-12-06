@@ -1,6 +1,6 @@
 """Shared helpers for the generators: load design/tokens.json, color math, file output.
 
-Python 3 standard library only; works with the python3 in Debian trixie (3.13) and newer.
+Python 3 standard library only; works with Python 3.9 (macOS's /usr/bin/python3) and newer.
 """
 import json
 import os

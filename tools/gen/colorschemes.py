@@ -4,9 +4,11 @@
 Usage: python3 tools/gen/colorschemes.py [--tokens FILE] [--out DIR]
 
 Every scheme sets its own selection, focus and on-accent colors, so nothing needs an
-AccentColor override in kdeglobals. Text roles are contrast-checked (WCAG 2): at least
-4.5:1 against both backgrounds of their group, 3:1 for ForegroundActive and the inactive
-selection text. A failing check prints every failure and writes nothing.
+AccentColor override in kdeglobals. Every text role is contrast-checked (WCAG 2): at least
+4.5:1 against both backgrounds of its group. Where an accent is too light for text on a
+background (light Amber on buttons), its text color is the accent darkened toward the
+text color just enough to pass; fills and focus lines keep the exact accent.
+A failing check prints every failure and writes nothing.
 Stale Vesper*.colors files in the output directory are removed.
 """
 import argparse
@@ -19,7 +21,6 @@ import tokens as T  # noqa: E402
 OUT = os.path.join(T.ROOT, "config", "includes.chroot", "usr", "share", "color-schemes")
 
 TEXT_MIN = 4.5
-UI_MIN = 3.0
 
 # Plasma's defaults for disabled and inactive effects, as in Breeze.
 EFFECTS = """[ColorEffects:Disabled]
@@ -48,15 +49,25 @@ def kde(hex_color):
     return ",".join(str(c) for c in T.rgb(hex_color))
 
 
+def readable(color, toward, backgrounds):
+    """color, moved toward `toward` in 5% steps until it has TEXT_MIN contrast on every background."""
+    for step in range(21):
+        candidate = T.mix(color, toward, step / 20)
+        if all(T.contrast(candidate, bg) >= TEXT_MIN for bg in backgrounds):
+            return candidate
+    return T.mix(color, toward, 1)
+
+
 def group(bg, bg_alt, mode, accent):
     """Roles of one color group on the given backgrounds, using a mode's text palette."""
     s = mode["semantic"]
+    accent_text = readable(accent, mode["text"], (bg, bg_alt))
     return {
         "BackgroundAlternate": bg_alt,
         "BackgroundNormal": bg,
         "DecorationFocus": accent,
         "DecorationHover": accent,
-        "ForegroundActive": accent,
+        "ForegroundActive": accent_text,
         "ForegroundInactive": mode["sub"],
         "ForegroundLink": s["link"],
         "ForegroundNegative": s["negative"],
@@ -91,7 +102,7 @@ def scheme(tokens, mode_name, accent_name):
             "DecorationFocus": accent,
             "DecorationHover": accent,
             "ForegroundActive": on,
-            "ForegroundInactive": T.mix(on, accent, 0.25),
+            "ForegroundInactive": readable(T.mix(on, accent, 0.25), on, (accent,)),
             "ForegroundLink": on,
             "ForegroundNegative": on,
             "ForegroundNeutral": on,
@@ -119,11 +130,10 @@ def check(name, groups):
     for gname, g in groups.items():
         for bg_role in ("BackgroundNormal", "BackgroundAlternate"):
             bg = g[bg_role]
-            if gname == "Selection":
-                wanted = [("ForegroundNormal", TEXT_MIN), ("ForegroundInactive", UI_MIN)]
-            else:
-                wanted = [(r, TEXT_MIN) for r in text_roles] + [("ForegroundActive", UI_MIN)]
-            for role, minimum in wanted:
+            roles = ["ForegroundNormal", "ForegroundInactive"] if gname == "Selection" \
+                else text_roles + ["ForegroundActive"]
+            for role in roles:
+                minimum = TEXT_MIN
                 ratio = T.contrast(g[role], bg)
                 if ratio < minimum:
                     failures.append(f"{name} [Colors:{gname}] {role} {g[role]} on {bg_role} {bg}: "
