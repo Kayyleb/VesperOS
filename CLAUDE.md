@@ -75,7 +75,10 @@ Codex is the second reviewer, so work is checked from an angle other than Claude
   listing Codex's findings and what was done about each (fixed, or why not).
 - Codex wrote the tests, so it does not get the last word on them: Claude reviews tests, and
   an Opus subagent can give a second opinion on a large or risky test suite.
-- Claude never merges; the owner does.
+- PR flow: Claude opens every PR as a **draft**. Once Claude and Codex have both reviewed it,
+  the findings are handled and CI is green, Claude marks it ready for review and tells the
+  owner. The owner reviews it and either merges it or tells Claude to. Claude never merges
+  without being told to.
 
 ### Models and effort
 
@@ -97,6 +100,10 @@ are cheaper done inline.
 
 Commit early and often in small steps, on a branch off `main`. Every push runs the
 **Build ISO** workflow. Ask the owner when a decision is theirs to make.
+
+Commit messages end with exactly one trailer, `Co-Authored-By: Claude Opus 5.5
+<noreply@anthropic.com>`; no session link or other trailers (the owner's rule). When Codex
+wrote the change (tests), say so in the body: "Written by Codex, reviewed by Claude."
 
 ## Useful commands
 
