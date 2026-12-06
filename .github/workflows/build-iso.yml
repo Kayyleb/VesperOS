@@ -2,39 +2,54 @@ name: Build ISO
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
+# A newer push to the same branch cancels the build in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
-    container:
-      image: debian:trixie
-      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint scripts (sh -n and shellcheck)
+        run: make lint
+      - name: Run tests
+        run: make test
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install live-build
+      # The runner starts with little free disk; a Plasma live image needs ~15 GB.
+      - name: Free disk space
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            live-build debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
-            mtools dosfstools syslinux syslinux-common isolinux ca-certificates
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af
+          df -h /
 
-      - name: Lint scripts
-        run: |
-          for f in auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/*; do sh -n "$f" || exit 1; done
-
+      # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
-        run: |
-          chmod +x auto/* config/hooks/live/*
-          lb config
-          lb build
+        run: make iso
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
-          name: youros-iso
+          name: vesperos-iso
           path: "*.iso"
           if-no-files-found: error
+          retention-days: 3

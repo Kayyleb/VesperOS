@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(wildcard *.iso))
 
-.PHONY: iso clean run lint
+.PHONY: iso clean run lint test
 
 iso:
 	docker run --rm --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
@@ -22,5 +22,14 @@ clean:
 run:
 	qemu-system-x86_64 -enable-kvm -m 4G -smp 2 -cdrom "$(ISO)" -boot d -vga virtio
 
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* tools/*.sh $(wildcard tests/*.sh)
+
+# Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:
-	for f in auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/*; do sh -n "$$f" || exit 1; done
+	for f in $(SCRIPTS); do sh -n "$$f" || exit 1; done
+	if command -v shellcheck >/dev/null; then shellcheck -S warning $(SCRIPTS); \
+	else echo "shellcheck not installed, skipped"; fi
+
+# Each tests/*.sh is a standalone POSIX sh script that exits non-zero on failure.
+test:
+	@set -e; for t in tests/*.sh; do [ -e "$$t" ] || continue; echo "== $$t"; sh "$$t"; done
