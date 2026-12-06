@@ -21,3 +21,6 @@ fonts-inter
 fonts-noto
 fonts-noto-color-emoji
 papirus-icon-theme
+
+# Renders the wallpaper SVGs to PNG during the build (0150-wallpaper hook)
+librsvg2-bin

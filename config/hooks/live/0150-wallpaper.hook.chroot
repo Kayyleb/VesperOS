@@ -1,0 +1,21 @@
+#!/bin/sh
+# Render the Vesper wallpaper package: every WxH.svg that tools/gen/wallpaper.py
+# wrote becomes WxH.png, and the SVG is removed (Plasma's picker would list it too).
+# The SVGs are committed; the PNGs are only made here, so the repo holds no binaries.
+# Idempotent: a second run finds no SVGs left and checks the PNGs instead.
+set -e
+
+dir=/usr/share/wallpapers/Vesper/contents
+for svg in "$dir"/images/*.svg "$dir"/images_dark/*.svg; do
+	[ -e "$svg" ] || continue
+	png=${svg%.svg}.png
+	rsvg-convert -o "$png.tmp" "$svg"
+	mv "$png.tmp" "$png"
+	rm "$svg"
+done
+
+# Fail the build rather than ship an empty or half-rendered package.
+for folder in images images_dark; do
+	set -- "$dir/$folder"/*.png
+	[ -s "$1" ] || { echo "wallpaper: no PNGs in $dir/$folder" >&2; exit 1; }
+done

@@ -26,10 +26,12 @@ floating dock, and light/dark plus five accents selectable in System Settings. T
 1. **`design/tokens.json`**: the single source for every color, radius, blur and size in
    `DESIGN.md` and `PROTOTYPE-SPEC.md` section 0. `DESIGN.md` keeps the human table.
 2. **`tools/gen/`** (Python 3 stdlib): generators that read the tokens and write assets into
-   `config/includes.chroot/`. Outputs are committed. `make gen` regenerates inside a pinned
-   `debian:trixie` container (same `rsvg-convert` from `librsvg2-bin` every time). CI runs
-   `make gen` and fails if `git status --porcelain` shows any change, which also catches
-   missing and unexpected outputs. Plain `.svg` (not `.svgz`) to avoid gzip timestamps.
+   `config/includes.chroot/`. Text outputs (`.colors`, `.svg`, `.json`) are committed. `make
+   gen` runs on the host (pure Python, deterministic), and CI fails if `git status
+   --porcelain` shows any change, which also catches missing and unexpected outputs.
+   PNGs are not committed: a chroot hook renders the wallpaper SVGs with trixie's
+   `rsvg-convert` during the image build, so the repo holds no binaries and no container is
+   needed to regenerate. Plain `.svg` (not `.svgz`) to avoid gzip timestamps.
 3. Codex tests the generators in portable `tests/*.sh`, Claude reviews the tests.
 
 ## Work items

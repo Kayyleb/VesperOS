@@ -19,6 +19,11 @@ jobs:
         run: make lint
       - name: Run tests
         run: make test
+      - name: Generated files match design/tokens.json
+        run: |
+          make gen
+          git status --porcelain
+          test -z "$(git status --porcelain)" || { echo "run make gen and commit the result"; exit 1; }
       - name: Check package lists resolve on trixie
         run: make check-packages
 

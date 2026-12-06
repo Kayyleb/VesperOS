@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(wildcard *.iso))
 
-.PHONY: iso clean run lint test check-packages
+.PHONY: iso clean run lint test check-packages gen
 
 iso:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
@@ -13,6 +13,12 @@ iso:
 			mtools dosfstools syslinux syslinux-common isolinux ca-certificates && \
 		chmod +x auto/* config/hooks/live/* && \
 		lb config && lb build'
+
+# Regenerate color schemes and wallpaper SVGs from design/tokens.json (Python stdlib only).
+# Outputs are committed; CI fails if running this changes any file.
+gen:
+	python3 tools/gen/colorschemes.py
+	python3 tools/gen/wallpaper.py
 
 # Fast preflight: do all listed packages resolve on trixie? (about a minute)
 check-packages:

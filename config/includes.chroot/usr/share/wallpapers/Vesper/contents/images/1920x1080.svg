@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 45 1440 810">
+<rect width="1440" height="900" fill="#eceef1"/>
+<circle cx="1090" cy="230" r="70" fill="#ffffff"/>
+<path d="M0 640 C200 560 340 600 520 540 S860 470 1060 540 S1300 590 1440 520 L1440 900 L0 900Z" fill="#dfe1e5"/>
+<path d="M0 720 C240 650 420 700 640 650 S1000 610 1200 660 S1380 700 1440 670 L1440 900 L0 900Z" fill="#d1d3d8"/>
+<path d="M0 790 C300 740 500 790 760 750 S1150 720 1440 780 L1440 900 L0 900Z" fill="#c1c4ca"/>
+</svg>
