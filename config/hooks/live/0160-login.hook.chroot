@@ -1,0 +1,26 @@
+#!/bin/sh
+# Check the login screen setup (config/includes.chroot/etc/sddm.conf.d/vesper.conf and
+# /usr/share/sddm/themes/breeze/theme.conf.user) against the built image, so a missing
+# theme, background or a competing theme setting fails the build.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+theme=$root/usr/share/sddm/themes/breeze
+
+fail() {
+	echo "login: $*" >&2
+	exit 1
+}
+
+[ -f "$theme/Main.qml" ] || fail "Breeze SDDM theme missing (package sddm-theme-breeze)"
+bg=$(sed -n 's/^background=//p' "$theme/theme.conf.user")
+[ -n "$bg" ] || fail "no background= in $theme/theme.conf.user"
+[ -s "$root$bg" ] || fail "background $bg missing or empty"
+
+# SDDM reads /usr/lib/sddm/sddm.conf.d, then /etc/sddm.conf.d (each in name order), then
+# /etc/sddm.conf; the last Current= wins.
+current=$(for f in "$root"/usr/lib/sddm/sddm.conf.d/*.conf "$root"/etc/sddm.conf.d/*.conf "$root"/etc/sddm.conf; do
+	[ -f "$f" ] && sed -n 's/^[[:space:]]*Current[[:space:]]*=[[:space:]]*//p' "$f"
+done | tail -n 1)
+[ "$current" = breeze ] || fail "SDDM theme is '$current', not breeze"

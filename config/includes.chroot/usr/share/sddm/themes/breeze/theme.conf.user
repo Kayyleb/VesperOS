@@ -1,0 +1,6 @@
+# Vesper: the dark wallpaper, because the greeter draws white text over the background.
+# Rendered from SVG during the build (0150-wallpaper.hook.chroot); checked by
+# 0160-login.hook.chroot.
+[General]
+type=image
+background=/usr/share/wallpapers/Vesper/contents/images_dark/3840x2160.png

@@ -2,6 +2,7 @@
 # added from our own packages later; see docs/ARCHITECTURE.md.
 kde-plasma-desktop
 sddm
+sddm-theme-breeze
 plasma-nm
 plasma-pa
 pipewire-audio
