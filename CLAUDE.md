@@ -114,6 +114,14 @@ Commit messages end with exactly one trailer, `Co-Authored-By: Claude Opus 5.5
 <noreply@anthropic.com>`; no session link or other trailers (the owner's rule). When Codex
 wrote the change (tests), say so in the body: "Written by Codex, reviewed by Claude."
 
+### Private notes
+
+`docs/notes/` holds the owner's private project notes (git-ignored, on the owner's Mac
+only): decisions, design choices, gotchas and open questions, one topic per short `.md`
+file with an index in `docs/notes/README.md`. When a decision is made or revisited, update
+the matching note in the same session. Keep notes short; add a new file rather than
+growing one note too far.
+
 ## Useful commands
 
 ```sh
