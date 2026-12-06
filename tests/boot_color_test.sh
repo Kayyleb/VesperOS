@@ -66,6 +66,11 @@ png("16-bit.png", 1, 1, 16, 2, bytes(7))
 png("interlaced.png", 1, 1, 8, 2, bytes(4), interlace=1)
 png("palette.png", 1, 1, 8, 3, bytes(2), palette=chunk(b"PLTE", bytes(target)))
 png("unknown-filter.png", 1, 1, 8, 2, bytes([5, *target]))
+
+# Use fixtures on both sides of the boot harness's 10% cutoff.
+for name, matches in [("dark", 0), ("desktop", 10), ("below-threshold", 9)]:
+    pixels = bytes(target) * matches + bytes(3 * (100 - matches))
+    png(f"{name}.png", 100, 1, 8, 2, b"\0" + pixels)
 PY
 
 fraction() {
@@ -111,3 +116,89 @@ if [ -f "$grub" ]; then
     }
     echo "PASS: GRUB fraction $actual is below 0.10"
 fi
+
+firmware_available=false
+for suffix in _4M ''; do
+    if [ -r "/usr/share/OVMF/OVMF_CODE${suffix}.fd" ] &&
+       [ -r "/usr/share/OVMF/OVMF_VARS${suffix}.fd" ]; then
+        firmware_available=true
+        break
+    fi
+done
+if [ "$firmware_available" = false ]; then
+    echo 'SKIP: boot-smoke desktop checks require a readable OVMF CODE/VARS pair in /usr/share/OVMF'
+    exit 0
+fi
+
+mkdir "$work/bin"
+BOOT_TEST_MKTEMP=$(command -v mktemp)
+BOOT_TEST_WORK=$work
+export BOOT_TEST_MKTEMP BOOT_TEST_WORK
+
+# Keep boot-smoke's hard-coded /tmp workspace under this test's temp directory.
+cat >"$work/bin/mktemp" <<'SH'
+#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -d ] && [ "$2" = /tmp/vesper-boot.XXXXXXXX ]; then
+    set -- -d "$BOOT_TEST_WORK/vesper-boot.XXXXXXXX"
+fi
+exec "$BOOT_TEST_MKTEMP" "$@"
+SH
+
+cat >"$work/bin/qemu-system-x86_64" <<'PY'
+#!/usr/bin/env python3
+import os
+import shutil
+import socket
+from pathlib import Path
+
+fixtures = Path(os.environ["BOOT_TEST_WORK"])
+frames = iter(("dark", os.environ["BOOT_TEST_AT_30"], os.environ["BOOT_TEST_FINAL"]))
+prompt = b"\r\n(qemu) "
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind("monitor.sock")
+    server.listen()
+    while True:
+        conn, _ = server.accept()
+        with conn, conn.makefile("rb") as stream:
+            conn.sendall(b"QEMU test monitor" + prompt)
+            command = stream.readline().rstrip(b"\r\n")
+            if command == b"quit":
+                break
+            if command != b"screendump frame.png -f png":
+                raise ValueError(f"unexpected HMP command: {command!r}")
+            shutil.copyfile(fixtures / f"{next(frames)}.png", "frame.png")
+            conn.sendall(prompt)
+PY
+chmod +x "$work/bin/mktemp" "$work/bin/qemu-system-x86_64"
+: >"$work/live.iso"
+
+boot_case() {
+    name=$1
+    desktop_at_30=$2
+    final_frame=$3
+    expected_status=$4
+    expected_reason=$5
+    output=$work/$name
+    status=0
+    PATH="$work/bin:$PATH" TMPDIR="$work" BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
+        sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" 31 '#eceef1' \
+        >"$work/boot.log" 2>&1 || status=$?
+    reason=$(sed -n 's/^boot-smoke: .* result=//p' "$work/boot.log")
+    if [ "$status" -ne "$expected_status" ] ||
+       ! printf '%s\n' "$reason" | grep -Eq "$expected_reason" ||
+       ! cmp -s "$work/dark.png" "$output/shot-0000s.png" ||
+       ! cmp -s "$work/$desktop_at_30.png" "$output/shot-0030s.png" ||
+       ! cmp -s "$work/$final_frame.png" "$output/final.png"; then
+        printf 'FAIL: %s (expected status %s and reason "%s", got status %s)\n' \
+            "$name" "$expected_status" "$expected_reason" "$status" >&2
+        cat "$work/boot.log" >&2
+        if [ -s "$output/qemu.log" ]; then cat "$output/qemu.log" >&2; fi
+        exit 1
+    fi
+    printf 'PASS: %s\n' "$name"
+}
+
+boot_case 'desktop stays visible' desktop desktop 0 \
+    '^pass, desktop reached at 30s and still showing at the end$'
+boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
+boot_case 'desktop never appears' dark dark 1 '^desktop not reached:'
