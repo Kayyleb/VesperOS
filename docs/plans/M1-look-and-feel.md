@@ -1,0 +1,63 @@
+# Plan: Milestone 1, look and feel
+
+Status: v2, revised after Codex's review (against the Plasma 6.3.6 source trixie ships) and the
+owner's decisions. Visual target: `docs/PROTOTYPE-SPEC.md`.
+
+## Goal
+
+A fresh live session looks like the prototype as far as stock Plasma 6.3 allows, without
+custom C++ or custom QML apps: Vesper wallpaper, colors, translucent panels, a top bar and a
+floating dock, and light/dark plus five accents selectable in System Settings. The launcher
+(M2) and our own Settings app come later.
+
+## Owner decisions that shape M1
+
+- **Light mode is the default** (the prototype starts dark). Neutral accent.
+- **Top bar without app menus**: 32px, tray and clock only. No global menu.
+- **Standard window buttons**: minimize, maximize, close on the right (Breeze defaults).
+- **Notes app is Marknote** (in trixie main, `marknote`). Kate stays installed as the editor.
+- **Browser**: Firefox from Flathub instead of Firefox ESR; Brave Origin (free on Linux, from
+  Brave's apt repo, package `brave-origin`) as the default or alongside. **Open**: which one
+  is default, and whether Flatpak apps are preinstalled in the ISO or installed on first boot.
+
+## Approach: one token file, generated assets, committed outputs
+
+1. **`design/tokens.json`**: the single source for every color, radius, blur and size in
+   `DESIGN.md` and `PROTOTYPE-SPEC.md` section 0. `DESIGN.md` keeps the human table.
+2. **`tools/gen/`** (Python 3 stdlib): generators that read the tokens and write assets into
+   `config/includes.chroot/`. Outputs are committed. `make gen` regenerates inside a pinned
+   `debian:trixie` container (same `rsvg-convert` from `librsvg2-bin` every time). CI runs
+   `make gen` and fails if `git status --porcelain` shows any change, which also catches
+   missing and unexpected outputs. Plain `.svg` (not `.svgz`) to avoid gzip timestamps.
+3. Codex tests the generators in portable `tests/*.sh`, Claude reviews the tests.
+
+## Work items
+
+| # | Item | How (key facts from the review) |
+|---|---|---|
+| 1 | Tokens | All values into `design/tokens.json`, including prototype-only tokens (hover, scrim, switch-off, shadow, selection alpha 0.24, radius and blur scales). |
+| 2 | Color schemes | **Ten generated schemes**, `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`. Each sets the exact selection, focus and on-accent roles itself. Semantic roles (links, visited, negative, positive) are mapped and contrast-checked, at least 4.5:1 for text roles (the current light link color is 2.2:1). Accent setting is left at "From current color scheme"; no `AccentColor` override anywhere. |
+| 3 | Mode and accent switching | Users pick any of the ten in System Settings, Colors, which covers the roadmap's accent picker. A thin `vesper-appearance` CLI (mode only, accent only, or both) derives the current mode and accent from the active scheme name and applies the matching scheme and global theme. It never touches the wallpaper or the panel layout. Tested: dark Sage to light Sage, accent-only change, a change made in System Settings, logout and login. |
+| 4 | Wallpaper | Package `/usr/share/wallpapers/Vesper/` with `metadata.json` (`KPlugin.Id`, `Name`) and `contents/images/WxH.png` (light) plus `contents/images_dark/WxH.png` (dark), at 1440x900, 1920x1080, 1920x1200, 2560x1440, 3840x2160. Plasma's image wallpaper picks the dark set itself when the window color is dark, so mode switches never rewrite the wallpaper and a user's own wallpaper survives. Check the moon and ridges at 16:9 and 16:10. |
+| 5 | Plasma theme | Desktop theme `Vesper`, starting from trixie's Breeze frames: `widgets/panel-background.svg` with a nine-slice frame and a matching opaque `mask-*` silhouette (`mask-south-center` for edge-prefixed frames; `floating-*` elements for floating margins), `solid/widgets/panel-background.svg`, `widgets/tasks.svg` (14px item highlight), `dialogs/background.svg`. Colors follow the palette via `current-color-scheme` classes. The theme's `plasmarc` sets `[BlurBehindEffect] enabled=true`. The 32px top bar gets its own frame so the 24px corners do not force its shape. KWin, not the theme, decides blur strength, and 6.3 disables blur on software rendering, so the panels must stay readable unblurred. |
+| 6 | Global themes and dock | Two look-and-feel packages, `org.vesper.desktop.light` (default) and `org.vesper.desktop` (dark): `metadata.json` with `KPackageStructure: "Plasma/LookAndFeel"` and matching `KPlugin.Id`; `contents/defaults` sets `[kdeglobals][General] ColorScheme`, `[plasmarc][Theme] name=Vesper`, `[Wallpaper] Image=Vesper`. Layout in `contents/layouts/org.kde.plasma.desktop-layout.js` (shared source): dock panel `location="bottom"`, `floating=true`, `lengthMode="fit"`, `alignment="center"`, `height=72`, visibility normal (to be tuned). Widgets: `org.kde.plasma.kickoff` (stand-in for the M2 launcher), then `org.kde.plasma.icontasks` with `launchers` = `applications:` URLs for Dolphin, the default browser, Konsole, Marknote, System Settings. |
+| 7 | Top bar | Same layout script: non-floating top panel, `lengthMode="fill"`, `height=32`, an expanding `org.kde.plasma.panelspacer`, `org.kde.plasma.systemtray`, `org.kde.plasma.digitalclock` (`showDate=true`, `dateFormat=custom`, `customDateFormat=ddd d MMM`, `dateDisplayFormat=1`, `use24hFormat=0`). No `appmenu`. |
+| 8 | Defaults | `/etc/xdg/kdeglobals`: `[KDE] LookAndFeelPackage=org.vesper.desktop.light`. Remove overlapping entries from `/etc/skel/.config/kdeglobals` (it currently pins `ColorScheme`, `AccentColor` and `Papirus-Dark`, which outrank the theme defaults); keep fonts. Icons follow the mode (Papirus / Papirus-Dark). Tested with an empty home and with a home whose dock was rearranged. |
+| 9 | Login screen | Install `sddm-theme-breeze`. `/etc/sddm.conf.d/vesper.conf`: `[Theme] Current=breeze`, `Font=Inter`. `/usr/share/sddm/themes/breeze/theme.conf.user`: `[General] type=image`, `background=` the light 1920x1080 PNG. Checked with `sddm-greeter-qt6 --test-mode` (live autologin skips the greeter). |
+| 10 | Apps | Add `marknote`. Browser per the open decision: Firefox Flatpak and/or Brave Origin via `config/archives/brave.list.chroot` plus its key. Drop `firefox-esr` once a replacement is in. |
+| 11 | Boot check with a pass condition | The M0 harness boots and screenshots. M1 adds: wait until the frame shows the light Vesper sky color over most of the top half (desktop reached) or time out with the last frame and logs; then switch to dark as the logged-in user and wait for the dark sky color. A test-only guest probe over virtio-serial is the stronger option if color checks prove flaky; it must stay out of the release image. Also fix `make run`: probe `/dev/kvm` instead of forcing `-enable-kvm`, and boot with OVMF. |
+
+## Out of scope for M1
+
+Custom window decoration (18px radius, 46px titlebar), QML launcher, our Settings app, AI pill
+plasmoid, dock icon-size slider, custom icon set, Plymouth splash.
+
+## Order
+
+1. M0 first: an unthemed Plasma Wayland boot confirmed by the boot screenshots.
+2. Items 1, 2, 4 (pure generators, testable without a VM).
+3. Items 6, 7, 8 together, to prove one clean-profile light, dark, light round trip with
+   wallpaper and dock (needs item 11's checks).
+4. Items 5, 3, 9, 10.
+
+Each item is one or two commits; the milestone is one draft PR.

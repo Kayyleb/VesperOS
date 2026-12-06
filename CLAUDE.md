@@ -28,6 +28,10 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 - AI: optional and off the critical path. `vesper-ai-tier` picks low, mid or high. Local
   models via llama.cpp. Cloud only by opt-in with a visible indicator.
 - Privacy: no telemetry, ufw deny-incoming, AppArmor, LUKS.
+- Defaults (owner, 2026-12-06): light mode first, Neutral accent; top bar with tray and clock
+  but no global menu; standard minimize/maximize/close buttons; Marknote as the notes app;
+  Firefox from Flathub rather than ESR, with Brave Origin as default or alongside (open).
+- Open: license (owner researching), browser default, commit email (owner will change it).
 
 ## Status
 
