@@ -32,4 +32,7 @@
 ## Milestone 5: public release
 - [ ] License chosen
 - [ ] Docs site, issue templates, contribution guide
+- [ ] "Welcome to Vesper" app for first login and the live session, built from the core of KDE's
+      Welcome Center (install button in the live session, network, app store, settings tour).
+      KDE's Welcome Center stays off until then.
 - [ ] Signed APT repo for project packages, update path tested

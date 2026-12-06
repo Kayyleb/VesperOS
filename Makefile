@@ -33,7 +33,7 @@ clean:
 run:
 	qemu-system-x86_64 -enable-kvm -m 4G -smp 2 -cdrom "$(ISO)" -boot d -vga virtio
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:

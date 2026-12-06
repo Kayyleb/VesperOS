@@ -1,0 +1,10 @@
+# KDE's Welcome Center does not open by itself (owner, 2026-12-06): Vesper will have
+# its own welcome app later. It stays installed and can be opened from the launcher.
+#
+# plasma-welcome's KDE daemon module opens the app at login when the user's
+# LastSeenVersion is empty (first login), or after a Plasma minor or major upgrade
+# when ShowUpdatePage is true. A system-wide LastSeenVersion skips the first-login
+# case; ShowUpdatePage=false skips the upgrade case.
+[General]
+LastSeenVersion=6.3.6
+ShowUpdatePage=false

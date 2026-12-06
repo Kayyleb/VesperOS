@@ -1,7 +1,9 @@
 #!/bin/sh
 # Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR]]
 # QEMU must stay up for the full duration. With EXPECT_COLOR (#rrggbb), any
-# captured frame with >=10% of pixels within 6 per RGB channel qualifies.
+# captured frame with >=10% of pixels within 6 per RGB channel qualifies, and
+# final.png must qualify too: the desktop is still showing at the end, not a
+# lock screen or a blank display.
 # Without EXPECT_COLOR, final.png must differ in bytes
 # from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
 # runs the 30 s and final frames are taken moments apart).
@@ -13,6 +15,7 @@ expect_color=${4-}
 desktop_at=
 best_fraction=-1
 best_shot=
+final_fraction=
 elapsed=0
 shots=0
 reason='unexpected error'
@@ -156,10 +159,13 @@ capture() {
     [ "$signature" = 89504e470d0a1a0a ] || fail 'screendump produced no PNG'
     mv -f frame.png "artifacts/$1" || fail 'cannot save screenshot'
     shots=$((shots + 1))
-    if [ -n "$expect_color" ] && [ -z "$desktop_at" ]; then
+    if [ -n "$expect_color" ] && { [ -z "$desktop_at" ] || [ "$1" = final.png ]; }; then
         fraction=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$1" "$expect_color") ||
             fail "cannot measure desktop color in $1"
-        if LC_ALL=C awk -v f="$fraction" 'BEGIN { exit !(f >= 0.10) }'; then
+        if [ "$1" = final.png ]; then final_fraction=$fraction; fi
+        if [ -n "$desktop_at" ]; then
+            :
+        elif LC_ALL=C awk -v f="$fraction" 'BEGIN { exit !(f >= 0.10) }'; then
             desktop_at=$2
         elif LC_ALL=C awk -v f="$fraction" -v best="$best_fraction" 'BEGIN { exit !(f > best) }'; then
             best_fraction=$fraction
@@ -204,7 +210,9 @@ pid=
 if [ -n "$expect_color" ]; then
     [ -n "$desktop_at" ] ||
         fail "desktop not reached: no frame has >=10% pixels near $expect_color (best fraction $best_fraction at $best_shot)"
-    reason="pass, desktop reached at ${desktop_at}s"
+    LC_ALL=C awk -v f="$final_fraction" 'BEGIN { exit !(f >= 0.10) }' ||
+        fail "desktop lost: reached at ${desktop_at}s, but final.png has fraction $final_fraction near $expect_color (lock screen or display off?)"
+    reason="pass, desktop reached at ${desktop_at}s and still showing at the end"
 else
     check_final 0
     if [ "$next" -gt 30 ] && [ "$duration" -ge 60 ]; then check_final 30; fi
