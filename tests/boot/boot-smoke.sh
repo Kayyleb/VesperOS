@@ -1,0 +1,180 @@
+#!/bin/sh
+# Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS]
+# Compare only frames captured by this run, even when reusing OUTDIR.
+accel=none
+firmware=none
+duration=${3-420}
+elapsed=0
+shots=0
+changed=no
+reason='unexpected error'
+tmp=
+pid=
+start=
+
+fail() {
+    reason=$1
+    exit 1
+}
+
+alive() {
+    kill -0 "$pid" 2>/dev/null
+}
+
+finish() {
+    status=$?
+    trap - 0
+    trap '' HUP INT TERM
+    if [ -n "$start" ]; then elapsed=$(( $(date +%s) - start )); fi
+    if [ -n "$pid" ]; then
+        kill -KILL "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+    printf 'boot-smoke: accel=%s firmware=%s duration=%ss shots=%s result=%s\n' \
+        "$accel" "$firmware" "$elapsed" "$shots" "$reason" >&2
+    exit "$status"
+}
+trap finish 0
+trap 'fail "interrupted (HUP)"' HUP
+trap 'fail "interrupted (INT)"' INT
+trap 'fail "interrupted (TERM)"' TERM
+
+[ "$#" -ge 2 ] && [ "$#" -le 3 ] || fail 'usage: boot-smoke.sh ISO OUTDIR [SECONDS]'
+case $duration in ''|*[!0-9]*) fail 'SECONDS must be a positive integer';; esac
+[ "$duration" -gt 0 ] 2>/dev/null || fail 'SECONDS must be a positive integer in range'
+[ -f "$1" ] && [ -r "$1" ] || fail 'ISO must be a readable regular file'
+case $1 in /*) iso=$1;; *) iso=$PWD/$1;; esac
+[ -n "$2" ] || fail 'OUTDIR must be a directory path'
+case $2 in /*) out=$2;; *) out=$PWD/$2;; esac
+mkdir -p "$out" || fail 'cannot create OUTDIR'
+command -v qemu-system-x86_64 >/dev/null || fail 'qemu-system-x86_64 missing'
+command -v python3 >/dev/null || fail 'python3 missing'
+for suffix in _4M ''; do
+    code=/usr/share/OVMF/OVMF_CODE${suffix}.fd
+    vars=/usr/share/OVMF/OVMF_VARS${suffix}.fd
+    if [ -r "$code" ] && [ -r "$vars" ]; then firmware=$code; break; fi
+done
+[ "$firmware" != none ] || fail 'no readable OVMF CODE/VARS pair in /usr/share/OVMF'
+
+tmp=$(mktemp -d /tmp/vesper-boot.XXXXXXXX) || fail 'cannot create temporary directory'
+cd "$tmp" || fail 'cannot enter temporary directory'
+cp "$vars" vars.fd && chmod u+w vars.fd || fail 'cannot prepare writable firmware variables'
+# Simple relative names also avoid QEMU option and HMP quoting of user paths.
+ln -s "$iso" live.iso && ln -s "$out" artifacts || fail 'cannot link ISO or OUTDIR'
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    accel=kvm
+    set -- -enable-kvm -cpu host
+else
+    accel=tcg
+    printf '%s\n' 'boot-smoke: warning: /dev/kvm unavailable, using TCG' >&2
+    set -- -accel tcg
+fi
+
+qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
+    -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
+    -drive if=pflash,format=raw,file=vars.fd -cdrom live.iso -boot order=d \
+    -vga none -device virtio-vga,xres=1280,yres=800 -nic none -display none -no-reboot \
+    -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log \
+    </dev/null > /dev/null 2>artifacts/qemu.log &
+pid=$!
+start=$(date +%s)
+
+# Each HMP connection consumes the greeting before sending its command. The
+# next prompt marks completion of screendump, even for a slow software guest.
+monitor() {
+    python3 - "$1" "$pid" <<'PY'
+import os
+import socket
+import sys
+import time
+
+command, pid = sys.argv[1], int(sys.argv[2])
+deadline = time.monotonic() + 10
+
+def prompt(sock):
+    tail = b""
+    while not tail.endswith(b"\n(qemu) "):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out waiting for HMP prompt")
+        sock.settimeout(remaining)
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise ConnectionError("monitor closed")
+        tail = (tail + chunk)[-32:]
+
+try:
+    with socket.socket(socket.AF_UNIX) as sock:
+        while True:
+            try:
+                sock.connect("monitor.sock")
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                os.kill(pid, 0)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("monitor socket unavailable")
+                time.sleep(0.1)
+        prompt(sock)
+        sock.sendall(command.encode("ascii") + b"\n")
+        if command != "quit":
+            prompt(sock)
+except OSError as error:
+    sys.exit(f"HMP: {error}")
+PY
+}
+
+check_alive() {
+    alive && return
+    if [ "$shots" -eq 0 ]; then fail 'QEMU exited during startup (see qemu.log)'; fi
+    fail 'QEMU exited early (see qemu.log and serial.log)'
+}
+
+capture() {
+    check_alive
+    monitor 'screendump frame.png -f png' || {
+        check_alive
+        fail 'monitor unreachable or screendump did not complete'
+    }
+    # QEMU may return a prompt after an error. Require a fresh PNG each time.
+    signature=$(od -An -N8 -tx1 frame.png 2>/dev/null | tr -d ' \n')
+    [ "$signature" = 89504e470d0a1a0a ] || fail 'screendump produced no PNG'
+    mv -f frame.png "artifacts/$1" || fail 'cannot save screenshot'
+    shots=$((shots + 1))
+    if [ "$shots" -gt 1 ] && [ "$changed" = no ]; then
+        cmp -s artifacts/shot-0000s.png "artifacts/$1" || {
+            [ "$?" -eq 1 ] || fail 'cannot compare screenshots'
+            changed=yes
+        }
+    fi
+}
+
+capture shot-0000s.png
+next=30
+while :; do
+    check_alive
+    elapsed=$(( $(date +%s) - start ))
+    if [ "$elapsed" -ge "$next" ] && [ "$next" -le "$duration" ]; then
+        capture "$(printf 'shot-%04ds.png' "$next")"
+        next=$((next + 30))
+    elif [ "$elapsed" -ge "$duration" ]; then
+        break
+    else
+        sleep 1
+    fi
+done
+capture final.png
+check_alive
+monitor quit || fail 'could not quit QEMU through monitor'
+start=  # Exclude the shutdown grace period from the measured boot duration.
+grace=0
+while alive && [ "$grace" -lt 10 ]; do
+    sleep 1
+    grace=$((grace + 1))
+done
+if alive; then kill -KILL "$pid" 2>/dev/null || :; fi
+wait "$pid" 2>/dev/null || :
+pid=
+[ "$changed" = yes ] || fail 'all screenshots are identical'
+reason=pass
+exit 0

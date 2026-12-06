@@ -55,3 +55,28 @@ jobs:
           path: "*.iso"
           if-no-files-found: error
           retention-days: 3
+
+      # Boot test: UEFI boot of the fresh ISO in QEMU, with screenshots every 30 s.
+      # GitHub's Linux runners expose /dev/kvm but only to root until this udev rule.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install QEMU and UEFI firmware
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf
+
+      - name: Boot ISO in QEMU
+        run: sh tests/boot/boot-smoke.sh "$(ls -1 *.iso | head -n 1)" boot-shots 420
+
+      - name: Upload boot screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-shots
+          path: boot-shots/
+          if-no-files-found: ignore
+          retention-days: 14
