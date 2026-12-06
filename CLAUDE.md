@@ -30,10 +30,60 @@ Scaffold only. Nothing has been built or booted yet. Expect fixes to package nam
 live-build options on the first real build. The first job is Milestone 0 in
 `docs/ROADMAP.md`: get `make iso` to succeed, boot it in QEMU, and reach the desktop.
 
+## How we work
+
+These are the owner's standing instructions for every session.
+
+### Claude writes code, Codex tests it
+
+1. Claude writes the change and a short spec: what it must do, inputs, outputs, edge cases.
+2. Claude hands the spec to Codex (OpenAI Codex CLI, the owner's subscription). Codex writes
+   the tests from the spec, runs them, and reports results. Codex does not edit
+   implementation files; if it thinks the code is wrong it says so in its report.
+3. Claude reviews Codex's tests: they assert real behavior, cover the edge cases in the spec,
+   are not skipped or vacuous, and leave no files behind outside a temp dir.
+4. A failing test means Claude fixes the code, unless review shows the test is wrong, in
+   which case it goes back to Codex with the reason.
+
+Invoke Codex non-interactively from the repo root, writing its report to the scratchpad:
+
+```sh
+codex exec -C "$PWD" -s workspace-write -m gpt-6.2-sol -c model_reasoning_effort='"medium"' \
+  -o <scratchpad>/codex-report.md "<spec and instructions>"
+```
+
+- `gpt-6.2-sol` is the default. Use `gpt-6.2-astra` for harder test work (Rust daemon, QML,
+  boot or integration harnesses). Pick the reasoning effort to fit the task.
+- Test conventions: `tests/*.sh`, POSIX `sh`, no extra dependencies, must pass on macOS and
+  Debian, each script exits non-zero on failure, all writes go to a `mktemp -d` dir that is
+  cleaned up. `make test` runs them; CI runs `make lint` and `make test` before the ISO build.
+
+### Models and effort
+
+The main session runs Opus 5.5, at high effort for design, debugging and reviewing tests and
+at medium for routine edits (the owner sets this with `/model` or `/effort`). The owner has
+asked Claude to choose the model and effort of each subagent from this table, using only
+Opus, Sonnet and Haiku:
+
+| Work | Model, effort |
+|---|---|
+| File searches, reading build logs, package-name lookups | Haiku, low |
+| Well-specified implementation, triaging build failures, docs | Sonnet, medium |
+| Design decisions, hard debugging, second-opinion reviews | Opus, medium or high |
+
+Use a subagent when work can run in parallel or would flood the main context; small tasks
+are cheaper done inline.
+
+### Commits
+
+Commit early and often in small steps, on a branch off `main`. Every push runs the
+**Build ISO** workflow. Ask the owner when a decision is theirs to make.
+
 ## Useful commands
 
 ```sh
-make lint   # sh -n over all scripts
+make lint   # sh -n over all scripts, plus shellcheck if installed
+make test   # run tests/*.sh
 make iso    # build the ISO in a trixie container (needs Docker, ~15 GB disk)
 make run    # boot the newest ISO in QEMU
 ```
