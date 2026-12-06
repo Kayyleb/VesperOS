@@ -14,11 +14,13 @@ wallpapers="$work/wallpapers"
 lookandfeel="$work/look-and-feel"
 plasmatheme="$work/Vesper"
 installer="$work/installer"
+bootsplash="$work/bootsplash"
 share=config/includes.chroot/usr/share
 committed_lookandfeel="$share/plasma/look-and-feel"
 committed_plasmatheme="$share/plasma/desktoptheme/Vesper"
 committed_branding=config/includes.chroot/etc/calamares/branding/vesper
 committed_icons="$share/icons/hicolor/scalable/apps"
+committed_bootloaders=config/bootloaders
 hook=config/hooks/live/0150-wallpaper.hook.chroot
 failed=0
 
@@ -66,6 +68,12 @@ gen_installer() {
     output=$1
     shift
     python3 tools/gen/installer.py --out "$output/branding" --icons "$output/icons" "$@"
+}
+
+gen_bootsplash() {
+    output=$1
+    shift
+    python3 -I -B tools/gen/bootsplash.py --out "$output" "$@"
 }
 
 change_token() {
@@ -347,14 +355,19 @@ wallpaper_square_crop() {
 }
 
 wallpaper_scene() {
-    python3 - "$wallpapers" "$tokens" <<'PY'
+    python3 -I -B - "$wallpapers" "$tokens" <<'PY'
 import json
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path('tools/gen').resolve()))
+import wallpaper
+
 out, token_file = map(Path, sys.argv[1:])
-modes = json.loads(token_file.read_text())['modes']
+tokens = json.loads(token_file.read_text())
+modes = tokens['modes']
 ns = {'svg': 'http://www.w3.org/2000/svg'}
 
 for mode, folder in (('light', 'images'), ('dark', 'images_dark')):
@@ -383,6 +396,13 @@ for mode, folder in (('light', 'images'), ('dark', 'images_dark')):
             assert any(group.get('fill-opacity') == '0.5' and
                        set(group.findall('.//svg:circle', ns)) == stars
                        for group in root.findall('.//svg:g', ns)), f'{path}: missing star group with opacity 0.5'
+
+scene = ET.fromstring('<svg>' + '\n'.join(wallpaper.scene(tokens, 'dark', keep_star=None)) + '</svg>')
+stars = Counter(tuple(float(circle.attrib[attr]) for attr in ('cx', 'cy', 'r'))
+                for circle in scene.findall('.//g/circle'))
+assert stars == Counter(map(tuple, tokens['wallpaper']['stars'])), (
+    f'wallpaper.scene(keep_star=None): expected every token star, got {stars}'
+)
 PY
 }
 
@@ -1003,6 +1023,251 @@ installer_reject_low_contrast() {
     compare_outputs "$rejected/icons" "$work/installer-empty"
 }
 
+bootsplash_committed() {
+    python3 -I - "$1" "$committed_bootloaders" <<'PY'
+import sys
+from pathlib import Path
+
+out, committed = map(Path, sys.argv[1:])
+files = {'splash.svg', 'grub-pc/live-theme/theme.txt', 'isolinux/stdmenu.cfg'}
+directories = {'grub-pc', 'grub-pc/live-theme', 'isolinux'}
+expected = files | directories
+actual = {path.relative_to(out).as_posix() for path in out.rglob('*')}
+assert actual == expected, f'missing {sorted(expected - actual)}, extra {sorted(actual - expected)}'
+assert all((out / path).is_dir() for path in directories), f'{out}: expected bootloader directories'
+for path in sorted(files):
+    assert (out / path).is_file(), f'{out / path}: expected a file'
+    assert (out / path).read_bytes() == (committed / path).read_bytes(), f'{out / path}: differs from committed file'
+PY
+}
+
+bootsplash_generate() {
+    gen_bootsplash "$bootsplash"
+    bootsplash_committed "$bootsplash"
+}
+
+bootsplash_deterministic() {
+    gen_bootsplash "$work/bootsplash-second"
+    compare_outputs "$bootsplash" "$work/bootsplash-second"
+}
+
+check_bootsplash_svg() {
+    python3 -I -B - "$@" <<'PY'
+import json
+import sys
+import xml.etree.ElementTree as ET
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path('tools/gen').resolve()))
+import wallpaper
+
+svg, token_file = map(Path, sys.argv[1:])
+tokens = json.loads(token_file.read_text())
+wp = tokens['wallpaper']
+dark = tokens['modes']['dark']
+ns = {'svg': 'http://www.w3.org/2000/svg'}
+root = ET.parse(svg).getroot()
+assert root.tag == f'{{{ns["svg"]}}}svg', f'{svg}: missing SVG root'
+size = (800, 600)
+assert (root.get('width'), root.get('height')) == ('800', '600'), f'{svg}: wrong dimensions'
+box = tuple(map(float, root.attrib['viewBox'].split()))
+expected_box = wallpaper.viewbox(wp['canvas'], size)
+assert box == expected_box, f'{svg}: viewBox {box}, expected {expected_box}'
+x, y, width, height = box
+
+assert any(rect.get('fill') == dark['sky'] and
+           tuple(float(rect.attrib[attr]) for attr in ('width', 'height')) == tuple(wp['canvas'])
+           for rect in root.findall('.//svg:rect', ns)), f'{svg}: missing dark sky'
+assert [path.get('fill') for path in root.findall('.//svg:path', ns)] == dark['ridge'], (
+    f'{svg}: wrong dark ridge fills'
+)
+
+circles = root.findall('.//svg:circle', ns)
+moon = tuple(wp['moon'][attr] for attr in ('cx', 'cy', 'r'))
+positions = {circle: tuple(float(circle.attrib[attr]) for attr in ('cx', 'cy', 'r'))
+             for circle in circles}
+moons = [circle for circle in circles if positions[circle] == moon and circle.get('fill') == dark['moon']]
+assert len(moons) == 1, f'{svg}: expected one moon with token geometry and dark fill'
+
+texts = root.findall('.//svg:text', ns)
+assert Counter(text.text for text in texts) == Counter(('Vesper', '@VERSION@')), f'{svg}: wrong title or version'
+fills = {'Vesper': dark['text'], '@VERSION@': dark['sub']}
+for text in texts:
+    assert text.get('font-family') == tokens['font']['family'], f'{svg}: wrong font for {text.text}'
+    assert text.get('fill') == fills[text.text], f'{svg}: wrong fill for {text.text}'
+
+
+def in_title_box(star):
+    sx, sy, _ = star
+    px, py = (sx - x) * size[0] / width, (sy - y) * size[1] / height
+    return 48 <= px <= 320 and 56 <= py <= 172
+
+
+stars = Counter(positions[circle] for circle in circles if circle not in moons)
+inside = [star for star in stars if in_title_box(star)]
+assert not inside, f'{svg}: star centers in the title box: {inside}'
+expected = Counter(tuple(star) for star in wp['stars'] if not in_title_box(star))
+assert stars == expected, f'{svg}: missing stars {expected - stars}, extra stars {stars - expected}'
+PY
+}
+
+bootsplash_title_edges() {
+    # For the default canvas, the title box spans x=192..600 and y=84..258.
+    # Put one star on each edge and one just outside each edge.
+    change_token "$work/title-edges.json" wallpaper.stars \
+        '[[192,150,2],[600,150,2],[300,84,2],[300,258,2],[191,150,2],[601,150,2],[300,83,2],[300,259,2]]'
+    gen_bootsplash "$work/bootsplash-edges" --tokens "$work/title-edges.json"
+    check_bootsplash_svg "$work/bootsplash-edges/splash.svg" "$work/title-edges.json"
+}
+
+bootsplash_grub_theme() {
+    # live-build 1:20250505+deb13u1, share/bootloaders/grub-pc/live-theme/theme.txt
+    cat >"$work/upstream-theme.txt" <<'GRUB'
+desktop-image: "../splash.png"
+title-color: "#ffffff"
+title-font: "Unifont Regular 16"
+title-text: "Live Boot Menu with GRUB"
+message-font: "Unifont Regular 16"
+terminal-font: "Unifont Regular 16"
+
+#help bar at the bottom
++ label {
+        top = 100%-50
+        left = 0
+        width = 100%
+        height = 20
+        text = "@KEYMAP_SHORT@"
+        align = "center"
+        color = "#ffffff"
+	font = "Unifont Regular 16"
+}
+
+#boot menu
++ boot_menu {
+        left = 10%
+        width = 80%
+        top = 52%
+        height = 48%-80
+        item_color = "#a8a8a8"
+	item_font = "Unifont Regular 16"
+        selected_item_color= "#ffffff"
+	selected_item_font = "Unifont Regular 16"
+        item_height = 16
+        item_padding = 0
+        item_spacing = 4
+	icon_width = 0
+	icon_heigh = 0
+	item_icon_space = 0
+}
+
+#progress bar
++ progress_bar {
+        id = "__timeout__"
+        left = 15%
+        top = 100%-80
+        height = 16
+        width = 70%
+        font = "Unifont Regular 16"
+        text_color = "#000000"
+        fg_color = "#ffffff"
+        bg_color = "#a8a8a8"
+        border_color = "#ffffff"
+        text = "@TIMEOUT_NOTIFICATION_LONG@"
+}
+GRUB
+    python3 -I - "$bootsplash/grub-pc/live-theme/theme.txt" "$work/upstream-theme.txt" "$tokens" <<'PY'
+import json
+import re
+import sys
+from itertools import dropwhile
+from pathlib import Path
+
+theme, reference, token_file = map(Path, sys.argv[1:])
+dark = json.loads(token_file.read_text())['modes']['dark']
+palette = {dark[role] for role in ('text', 'sub', 'sky')}
+colors = {'title-color', 'color', 'item_color', 'selected_item_color',
+          'text_color', 'fg_color', 'bg_color', 'border_color'}
+expected = reference.read_bytes().decode('utf-8').splitlines(keepends=True)
+actual = list(dropwhile(lambda line: line.startswith('#'),
+                        theme.read_bytes().decode('utf-8').splitlines(keepends=True)))
+assert len(actual) == len(expected), f'{theme}: expected {len(expected)} template lines, got {len(actual)}'
+values = {}
+for number, (before, after) in enumerate(zip(expected, actual), 1):
+    key = re.match(r'^\s*([\w-]+)\s*[:=]', before)
+    key = key[1] if key else None
+    context = f'{theme}: template line {number}'
+    if key in colors or key == 'title-text':
+        prefix, _, rest = before.partition('"')
+        old_value, _, suffix = rest.partition('"')
+        match = re.fullmatch(re.escape(prefix) + r'"([^"]*)"' + re.escape(suffix), after)
+        assert match, f'{context}: expected only the {key} value to change, got {after!r}'
+        value = match[1]
+        assert value != old_value, f'{context}: upstream {key} value remains'
+        if key == 'title-text':
+            assert value == '', f'{context}: expected an empty title, got {value!r}'
+        else:
+            assert re.fullmatch(r'#[0-9a-fA-F]{6}', value) and value in palette, (
+                f'{context}: {key} must use a dark text, sub or sky color, got {value!r}'
+            )
+            values[key] = value
+    else:
+        assert after == before, f'{context}: expected {before!r}, got {after!r}'
+assert values['selected_item_color'] != values['item_color'], f'{theme}: selection matches regular text'
+PY
+}
+
+bootsplash_isolinux_menu() {
+    # live-build 1:20250505+deb13u1, share/bootloaders/syslinux_common/stdmenu.cfg
+    cat >"$work/upstream-stdmenu.cfg" <<'ISOLINUX'
+menu background splash.png
+menu color title	* #FFFFFFFF *
+menu color border	* #00000000 #00000000 none
+menu color sel		* #ffffffff #76a1d0ff *
+menu color hotsel	1;7;37;40 #ffffffff #76a1d0ff *
+menu color tabmsg	* #ffffffff #00000000 *
+menu color help		37;40 #ffdddd00 #00000000 none
+menu vshift 12
+menu rows 10
+menu helpmsgrow 15
+# The command line must be at least one line from the bottom.
+menu cmdlinerow 16
+menu timeoutrow 16
+menu tabmsgrow 18
+menu tabmsg Press ENTER to boot or TAB to edit a menu entry
+ISOLINUX
+    python3 -I - "$bootsplash/isolinux/stdmenu.cfg" "$work/upstream-stdmenu.cfg" "$tokens" <<'PY'
+import json
+import re
+import sys
+from itertools import dropwhile
+from pathlib import Path
+
+menu, reference, token_file = map(Path, sys.argv[1:])
+dark = json.loads(token_file.read_text())['modes']['dark']
+text = menu.read_bytes().decode('utf-8')
+assert '76a1d0' not in text.lower(), f'{menu}: Debian blue remains'
+expected = reference.read_bytes().decode('utf-8').splitlines(keepends=True)
+actual = list(dropwhile(lambda line: line.startswith('#'), text.splitlines(keepends=True)))
+assert len(actual) == len(expected), f'{menu}: expected {len(expected)} template lines, got {len(actual)}'
+argb = re.compile(r'#[0-9a-fA-F]{8}(?=\s|$)')
+for number, (before, after) in enumerate(zip(expected, actual), 1):
+    context = f'{menu}: template line {number}'
+    if before.startswith('menu color '):
+        assert argb.sub('#AARRGGBB', after) == argb.sub('#AARRGGBB', before), (
+            f'{context}: expected the template with #AARRGGBB colors, got {after!r}'
+        )
+        colors = argb.findall(after)
+        assert len(colors) == len(argb.findall(before)), f'{context}: malformed #AARRGGBB color'
+        role = before.split()[2]
+        if role in ('sel', 'hotsel'):
+            background = '#33' + dark['text'][1:].lower()
+            assert colors[1].lower() == background, f'{context}: expected {role} background {background}'
+    else:
+        assert after == before, f'{context}: expected {before!r}, got {after!r}'
+PY
+}
+
 make_gen_outputs() {
     staging=$work/make-gen
     mkdir -p "$staging/tools/gen" "$staging/design"
@@ -1012,6 +1277,7 @@ make_gen_outputs() {
     (cd "$staging" && make gen)
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
     compare_outputs "$staging/$committed_plasmatheme" "$committed_plasmatheme"
+    bootsplash_committed "$staging/$committed_bootloaders"
 }
 
 python39_generators() {
@@ -1020,11 +1286,13 @@ python39_generators() {
     /usr/bin/python3 tools/gen/lookandfeel.py --out "$work/py39-look-and-feel"
     /usr/bin/python3 tools/gen/installer.py --out "$work/py39-branding" --icons "$work/py39-icons"
     /usr/bin/python3 tools/gen/plasmatheme.py --out "$work/py39-plasma-theme"
+    /usr/bin/python3 -I -B tools/gen/bootsplash.py --out "$work/py39-bootsplash"
     compare_outputs "$work/py39-colors" "$share/color-schemes" 'Vesper*.colors'
     compare_outputs "$work/py39-wallpapers" "$share/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
     installer_committed "$work/py39-branding" "$work/py39-icons"
     compare_outputs "$work/py39-plasma-theme" "$committed_plasmatheme"
+    bootsplash_committed "$work/py39-bootsplash"
 }
 
 run_hook() {
@@ -1044,6 +1312,14 @@ actual = struct.unpack('>II', data[16:24])
 expected = (int(width), int(height))
 assert actual == expected, f'{path}: pixel dimensions {actual}, expected {expected}'
 PY
+}
+
+bootsplash_render() {
+    sed 's/@VERSION@/0.1/g' "$bootsplash/splash.svg" >"$work/boot-version.svg"
+    rsvg-convert -w 800 -h 600 -o "$work/boot-grub.png" "$work/boot-version.svg"
+    check_png_size "$work/boot-grub.png" 800 600
+    rsvg-convert -w 640 -h 480 -o "$work/boot-isolinux.png" "$work/boot-version.svg"
+    check_png_size "$work/boot-isolinux.png" 640 480
 }
 
 plasmatheme_render() {
@@ -1156,7 +1432,7 @@ run_case 'colors: rejects a hex accent with leading whitespace' colors_bad_hex '
 run_case 'wallpaper: generates ten SVGs and valid Plasma metadata' wallpaper_generate
 run_case 'wallpaper: SVG dimensions and centered viewBoxes' check_wallpaper_geometry "$wallpapers"
 run_case 'wallpaper: square output crops the sides' wallpaper_square_crop
-run_case 'wallpaper: sky, moon, ridges and mode-specific stars' wallpaper_scene
+run_case 'wallpaper: sky, moon, ridges, mode-specific stars and unfiltered scene' wallpaper_scene
 run_case 'wallpaper: prunes stale SVGs and preserves unrelated files' wallpaper_prune
 run_case 'wallpaper: rejects a zero-width size' wallpaper_bad_size
 run_case 'wallpaper: rejects a dark sky color with an embedded plus sign' wallpaper_bad_hex
@@ -1190,7 +1466,14 @@ run_case 'installer: exact output files, branding fields, token colors and slide
 run_case 'installer: branding and icon match the committed files' installer_committed "$installer/branding" "$installer/icons"
 run_case 'installer: deterministic across output directories' installer_deterministic
 run_case 'installer: rejects low sidebar text contrast without writing files' installer_reject_low_contrast
-run_case 'make gen: generates installer branding, icon and Plasma theme' make_gen_outputs
+
+run_case 'boot splash: exactly three files that match the committed outputs' bootsplash_generate
+run_case 'boot splash: deterministic across output directories' bootsplash_deterministic
+run_case 'boot splash: SVG geometry, dark scene, title, version and stars' check_bootsplash_svg "$bootsplash/splash.svg" "$tokens"
+run_case 'boot splash: excludes star centers on all four title box edges' bootsplash_title_edges
+run_case 'boot splash: GRUB template changes only the title and dark palette colors' bootsplash_grub_theme
+run_case 'boot splash: ISOLINUX template changes only ARGB colors and uses translucent selection' bootsplash_isolinux_menu
+run_case 'make gen: generates installer branding, icon, Plasma theme and boot splash' make_gen_outputs
 
 if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 9))' >/dev/null 2>&1; then
     run_case 'generators: /usr/bin/python3 outputs match the committed files' python39_generators
@@ -1199,6 +1482,7 @@ else
 fi
 
 if command -v rsvg-convert >/dev/null 2>&1; then
+    run_case 'boot splash: renders with a version at 800x600 and 640x480' bootsplash_render
     run_case 'Plasma theme: recolored light panel renders at the SVG dimensions' plasmatheme_render
     run_case 'hook: renders both modes to correctly sized PNGs and removes SVGs' hook_render
     run_case 'hook: second run preserves the rendered outputs' hook_idempotent
