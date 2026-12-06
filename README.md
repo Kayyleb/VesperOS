@@ -1,6 +1,7 @@
-# YourOS (working name)
+# VesperOS
 
 A fast, private, good-looking Debian-based desktop with optional on-device AI.
+Inside the system it is simply called **Vesper**.
 
 - **Base:** Debian 13 "trixie" (stable)
 - **Desktop:** KDE Plasma 6 on Wayland, with a custom neutral light/dark theme
@@ -16,7 +17,7 @@ A fast, private, good-looking Debian-based desktop with optional on-device AI.
 Requires Docker (or Podman with the same flags) and about 15 GB of free disk.
 
 ```sh
-make iso      # builds youros-*.iso in this folder (10-40 minutes the first time)
+make iso      # builds vesper-*.iso in this folder (10-40 minutes the first time)
 make run      # boots it in QEMU (needs qemu-system-x86_64)
 make clean    # removes build output
 make lint     # syntax-checks the shell scripts
@@ -38,8 +39,10 @@ attaches the ISO as a downloadable artifact.
 
 ## Rename it
 
+The in-system name (Vesper, `vesper`) can be changed in one step; path renames are staged.
+
 ```sh
-./tools/rename.sh Lunaria
+./tools/rename.sh NewName
 ```
 
 ## License

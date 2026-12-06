@@ -35,12 +35,12 @@ RN_REPL='s/(\Q$ENV{RN_OLD}\E|\Q$ENV{RN_OLD_L}\E)/$1 eq $ENV{RN_OLD} ? $ENV{RN_NE
 export RN_REPL
 
 # Contents. perl -i keeps each file's permissions.
-git grep -lIz -e "$RN_OLD" -e "$RN_OLD_L" -- . |
+git grep -lIz -e "$RN_OLD" -e "$RN_OLD_L" -- . ':(exclude)tests/rename_test.sh' |
 	perl -0 -ne 'chomp; push @f, $_; END { exec "perl", "-i", "-pe", $ENV{RN_REPL}, "--", @f if @f }'
 
 # Paths, including directories.
 # shellcheck disable=SC2016 # perl code
-git ls-files -z | perl -0 -ne '
+git ls-files -z -- . ':(exclude)tests/rename_test.sh' | perl -0 -ne '
 	use File::Basename qw(dirname);
 	use File::Path qw(make_path);
 	chomp; my $from = $_; my $to = $from;
