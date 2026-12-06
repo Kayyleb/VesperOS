@@ -16,9 +16,10 @@ floating dock, and light/dark plus five accents selectable in System Settings. T
 - **Top bar without app menus**: 32px, tray and clock only. No global menu.
 - **Standard window buttons**: minimize, maximize, close on the right (Breeze defaults).
 - **Notes app is Marknote** (in trixie main, `marknote`). Kate stays installed as the editor.
-- **Browser**: Firefox from Flathub instead of Firefox ESR; Brave Origin (free on Linux, from
-  Brave's apt repo, package `brave-origin`) as the default or alongside. **Open**: which one
-  is default, and whether Flatpak apps are preinstalled in the ISO or installed on first boot.
+- **Browser**: Brave Origin is the only browser and the default (free on Linux, from Brave's
+  apt repo, package `brave-origin`). No Firefox.
+- **Flatpak apps** that Vesper ships are preinstalled in the ISO, so a fresh install works
+  offline. That makes the ISO bigger, by about 1 GB if a runtime is needed.
 
 ## Approach: one token file, generated assets, committed outputs
 
@@ -44,7 +45,7 @@ floating dock, and light/dark plus five accents selectable in System Settings. T
 | 7 | Top bar | Same layout script: non-floating top panel, `lengthMode="fill"`, `height=32`, an expanding `org.kde.plasma.panelspacer`, `org.kde.plasma.systemtray`, `org.kde.plasma.digitalclock` (`showDate=true`, `dateFormat=custom`, `customDateFormat=ddd d MMM`, `dateDisplayFormat=1`, `use24hFormat=0`). No `appmenu`. |
 | 8 | Defaults | `/etc/xdg/kdeglobals`: `[KDE] LookAndFeelPackage=org.vesper.desktop.light`. Remove overlapping entries from `/etc/skel/.config/kdeglobals` (it currently pins `ColorScheme`, `AccentColor` and `Papirus-Dark`, which outrank the theme defaults); keep fonts. Icons follow the mode (Papirus / Papirus-Dark). Tested with an empty home and with a home whose dock was rearranged. |
 | 9 | Login screen | Install `sddm-theme-breeze`. `/etc/sddm.conf.d/vesper.conf`: `[Theme] Current=breeze`, `Font=Inter`. `/usr/share/sddm/themes/breeze/theme.conf.user`: `[General] type=image`, `background=` the light 1920x1080 PNG. Checked with `sddm-greeter-qt6 --test-mode` (live autologin skips the greeter). |
-| 10 | Apps | Add `marknote`. Browser per the open decision: Firefox Flatpak and/or Brave Origin via `config/archives/brave.list.chroot` plus its key. Drop `firefox-esr` once a replacement is in. |
+| 10 | Apps | Add `marknote`. Brave Origin from `config/archives/brave.list.chroot` plus its signing key (also `.key.chroot`, so the installed system keeps getting updates), set as the default browser (`x-www-browser` alternative and `mimeapps.list` for http, https and text/html). Drop `firefox-esr`. Any Flatpak apps are installed into the image at build time (`flatpak install --system` in a chroot hook), not on first boot. |
 | 12 | Boot menu splash | live-build hard-codes "Debian GNU/Linux" in its splash title. Supply `config/bootloaders/splash.svg` (generated from tokens: light sky, moon, ridges, "Vesper" and `@VERSION@`, which live-build fills from our os-release). Keep the 800x600 GRUB canvas. |
 | 13 | Live session behavior | Seen in the first boot: the live session locked itself after 5 min idle, then turned the display off. In the live session only (not installed systems), turn off auto-lock (`kscreenlockerrc` `[Daemon] Autolock=false`) and display dimming and turn-off (PowerDevil settings), via a live-config hook for the live user. Also check whether the Plasma Welcome Center should open on the live session at all. |
 | 14 | Installer branding | The desktop shows "Install Debian" (Calamares with `calamares-settings-debian`). Add a Vesper Calamares branding (`/etc/calamares/branding/vesper/`, `settings.conf` `branding: vesper`) and a desktop launcher named "Install Vesper". Encryption stays offered. Verifying the install itself is the remaining M0 item. |

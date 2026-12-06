@@ -30,8 +30,9 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 - Privacy: no telemetry, ufw deny-incoming, AppArmor, LUKS.
 - Defaults (owner, 2026-12-06): light mode first, Neutral accent; top bar with tray and clock
   but no global menu; standard minimize/maximize/close buttons; Marknote as the notes app;
-  Firefox from Flathub rather than ESR, with Brave Origin as default or alongside (open).
-- Open: license (owner researching), browser default, commit email (owner will change it).
+  Brave Origin (Brave's apt repo) as the only and default browser. Flatpak apps we ship are
+  preinstalled in the ISO, not installed on first boot.
+- Open: license (owner researching), commit email (owner will change it).
 
 ## Status
 
