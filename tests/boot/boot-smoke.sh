@@ -1,14 +1,18 @@
 #!/bin/sh
-# Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS]
-# QEMU must stay up for the full duration, and final.png must differ in bytes
+# Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR]]
+# QEMU must stay up for the full duration. With EXPECT_COLOR (#rrggbb), any
+# captured frame with >=10% of pixels within 6 per RGB channel qualifies.
+# Without EXPECT_COLOR, final.png must differ in bytes
 # from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
 # runs the 30 s and final frames are taken moments apart).
 # Compare only frames captured by this run, even when reusing OUTDIR.
-# A black screen that changes once or a desktop can both pass. Content checks
-# come in M1.
 accel=none
 firmware=none
 duration=${3-420}
+expect_color=${4-}
+desktop_at=
+best_fraction=-1
+best_shot=
 elapsed=0
 shots=0
 reason='unexpected error'
@@ -44,7 +48,14 @@ trap 'fail "interrupted (HUP)"' HUP
 trap 'fail "interrupted (INT)"' INT
 trap 'fail "interrupted (TERM)"' TERM
 
-[ "$#" -ge 2 ] && [ "$#" -le 3 ] || fail 'usage: boot-smoke.sh ISO OUTDIR [SECONDS]'
+[ "$#" -ge 2 ] && [ "$#" -le 4 ] || fail 'usage: boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR]]'
+if [ "$#" -eq 4 ]; then
+    case $expect_color in
+        '#'[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]) ;;
+        *) fail 'EXPECT_COLOR must be #rrggbb' ;;
+    esac
+    harness_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd) || fail 'cannot locate frame_color.py'
+fi
 case $duration in ''|*[!0-9]*) fail 'SECONDS must be a positive integer';; esac
 [ "$duration" -gt 0 ] 2>/dev/null || fail 'SECONDS must be a positive integer in range'
 [ -f "$1" ] && [ -r "$1" ] || fail 'ISO must be a readable regular file'
@@ -145,6 +156,16 @@ capture() {
     [ "$signature" = 89504e470d0a1a0a ] || fail 'screendump produced no PNG'
     mv -f frame.png "artifacts/$1" || fail 'cannot save screenshot'
     shots=$((shots + 1))
+    if [ -n "$expect_color" ] && [ -z "$desktop_at" ]; then
+        fraction=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$1" "$expect_color") ||
+            fail "cannot measure desktop color in $1"
+        if LC_ALL=C awk -v f="$fraction" 'BEGIN { exit !(f >= 0.10) }'; then
+            desktop_at=$2
+        elif LC_ALL=C awk -v f="$fraction" -v best="$best_fraction" 'BEGIN { exit !(f > best) }'; then
+            best_fraction=$fraction
+            best_shot=$1
+        fi
+    fi
 }
 
 check_final() {
@@ -154,13 +175,13 @@ check_final() {
     [ "$?" -eq 1 ] || fail 'cannot compare screenshots'
 }
 
-capture shot-0000s.png
+capture shot-0000s.png 0
 next=30
 while :; do
     check_alive
     elapsed=$(( $(date +%s) - start ))
     if [ "$elapsed" -ge "$next" ] && [ "$next" -le "$duration" ]; then
-        capture "$(printf 'shot-%04ds.png' "$next")"
+        capture "$(printf 'shot-%04ds.png' "$next")" "$next"
         next=$((next + 30))
     elif [ "$elapsed" -ge "$duration" ]; then
         break
@@ -168,7 +189,7 @@ while :; do
         sleep 1
     fi
 done
-capture final.png
+capture final.png "$elapsed"
 check_alive
 monitor quit || fail 'could not quit QEMU through monitor'
 start=  # Exclude the shutdown grace period from the measured boot duration.
@@ -180,7 +201,13 @@ done
 if alive; then kill -KILL "$pid" 2>/dev/null || :; fi
 wait "$pid" 2>/dev/null || :
 pid=
-check_final 0
-if [ "$next" -gt 30 ] && [ "$duration" -ge 60 ]; then check_final 30; fi
-reason=pass
+if [ -n "$expect_color" ]; then
+    [ -n "$desktop_at" ] ||
+        fail "desktop not reached: no frame has >=10% pixels near $expect_color (best fraction $best_fraction at $best_shot)"
+    reason="pass, desktop reached at ${desktop_at}s"
+else
+    check_final 0
+    if [ "$next" -gt 30 ] && [ "$duration" -ge 60 ]; then check_final 30; fi
+    reason=pass
+fi
 exit 0

@@ -1,0 +1,112 @@
+"""Print the fraction of a QEMU PNG within 6 per RGB channel of #rrggbb."""
+
+import re
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+
+def read_png(path):
+    with path.open("rb") as stream:
+        if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("bad PNG signature")
+        header = None
+        compressed = bytearray()
+        while True:
+            prefix = stream.read(8)
+            if len(prefix) != 8:
+                raise ValueError("missing or truncated PNG chunk")
+            size, kind = struct.unpack(">I4s", prefix)
+            data = stream.read(size)
+            if len(data) != size or stream.read(4) != struct.pack(">I", zlib.crc32(kind + data)):
+                raise ValueError(f"incomplete or corrupt {kind!r} chunk")
+            if kind == b"IHDR":
+                if size != 13 or header is not None:
+                    raise ValueError("invalid IHDR")
+                width, height, depth, color, compression, filtering, interlace = struct.unpack(
+                    ">IIBBBBB", data
+                )
+                if depth != 8 or color not in (2, 6) or interlace != 0:
+                    raise ValueError(
+                        "expected non-interlaced 8-bit RGB or RGBA PNG "
+                        f"(got depth={depth}, color type={color}, interlace={interlace})"
+                    )
+                if not width or not height or compression or filtering:
+                    raise ValueError("invalid PNG dimensions or unsupported compression/filter method")
+                header = width, height, 3 if color == 2 else 4
+            elif header is None:
+                raise ValueError("expected IHDR first")
+            elif kind == b"IDAT":
+                compressed.extend(data)
+            elif kind == b"IEND":
+                break
+            elif kind != b"PLTE" and kind[:1].isupper():
+                raise ValueError(f"unsupported critical PNG chunk {kind!r}")
+
+    return (*header, zlib.decompress(compressed))
+
+
+def paeth(left, above, corner):
+    guess = left + above - corner
+    a = abs(guess - left)
+    b = abs(guess - above)
+    c = abs(guess - corner)
+    if a <= b and a <= c:
+        return left
+    return above if b <= c else corner
+
+
+def unfilter(kind, row, previous, channels):
+    if kind == 0:
+        return
+    if kind == 1:  # Sub
+        for i in range(channels, len(row)):
+            row[i] = (row[i] + row[i - channels]) & 255
+    elif kind == 2:  # Up
+        for i, above in enumerate(previous):
+            row[i] = (row[i] + above) & 255
+    elif kind == 3:  # Average
+        for i, above in enumerate(previous):
+            left = row[i - channels] if i >= channels else 0
+            row[i] = (row[i] + (left + above) // 2) & 255
+    elif kind == 4:  # Paeth
+        for i in range(channels):
+            row[i] = (row[i] + previous[i]) & 255
+        for i in range(channels, len(row)):
+            predictor = paeth(row[i - channels], previous[i], previous[i - channels])
+            row[i] = (row[i] + predictor) & 255
+    else:
+        raise ValueError(f"unsupported PNG row filter {kind}")
+
+
+def color_fraction(path, color):
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise ValueError("expected color in #rrggbb format")
+    red, green, blue = bytes.fromhex(color[1:])
+    rmin, rmax = red - 6, red + 6
+    gmin, gmax = green - 6, green + 6
+    bmin, bmax = blue - 6, blue + 6
+    width, height, channels, raw = read_png(path)
+    stride = width * channels
+    if len(raw) != height * (stride + 1):
+        raise ValueError("PNG pixel data length disagrees with IHDR")
+    previous = bytearray(stride)
+    matches = 0
+    for offset in range(0, len(raw), stride + 1):
+        row = bytearray(raw[offset + 1 : offset + 1 + stride])
+        unfilter(raw[offset], row, previous, channels)
+        pixels = zip(row[0::channels], row[1::channels], row[2::channels])
+        matches += sum(rmin <= r <= rmax and gmin <= g <= gmax and bmin <= b <= bmax
+                       for r, g, b in pixels)
+        previous = row
+    return matches / (width * height)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: frame_color.py FRAME.png '#rrggbb'")
+    try:
+        print(color_fraction(Path(sys.argv[1]), sys.argv[2]))
+    except (OSError, ValueError, zlib.error) as error:
+        sys.exit(f"{sys.argv[1]}: {error}")

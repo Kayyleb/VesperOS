@@ -79,7 +79,8 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf
 
       - name: Boot ISO in QEMU
-        run: sh tests/boot/boot-smoke.sh "$(ls -1 *.iso | head -n 1)" boot-shots 420
+        run: |
+          sh tests/boot/boot-smoke.sh "$(ls -1 *.iso | head -n 1)" boot-shots 420 '#eceef1'
 
       - name: Upload boot screenshots
         if: always()
