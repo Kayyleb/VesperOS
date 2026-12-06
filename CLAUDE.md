@@ -120,7 +120,8 @@ wrote the change (tests), say so in the body: "Written by Codex, reviewed by Cla
 only): decisions, design choices, gotchas and open questions, one topic per short `.md`
 file with an index in `docs/notes/README.md`. When a decision is made or revisited, update
 the matching note in the same session. Keep notes short; add a new file rather than
-growing one note too far.
+growing one note too far. Codex and subagent prompts must say not to read `docs/notes/`
+(Codex sends what it reads to OpenAI).
 
 ## Useful commands
 
