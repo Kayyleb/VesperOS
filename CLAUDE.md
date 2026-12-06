@@ -62,6 +62,21 @@ codex exec -C "$PWD" -s workspace-write -m gpt-6.2-sol -c model_reasoning_effort
   Debian, each script exits non-zero on failure, all writes go to a `mktemp -d` dir that is
   cleaned up. `make test` runs them; CI runs `make lint` and `make test` before the ISO build.
 
+### Codex reviews plans and pull requests
+
+Codex is the second reviewer, so work is checked from an angle other than Claude's.
+
+- **Plans:** before a milestone or any sizable change, Claude writes the plan and Codex
+  critiques it (`codex exec`, read-only sandbox) before implementation starts.
+- **Pull requests:** before a PR is ready to merge, run Codex read-only over the diff
+  (`codex exec review --base main` takes no custom instructions, so use plain `exec`):
+  `codex exec -C "$PWD" -s read-only -m gpt-6.2-astra -c model_reasoning_effort='"high"' -o <scratchpad>/review.md "Review git diff main...HEAD ..."`.
+  Claude checks each finding against the code, fixes the real ones, and posts a PR comment
+  listing Codex's findings and what was done about each (fixed, or why not).
+- Codex wrote the tests, so it does not get the last word on them: Claude reviews tests, and
+  an Opus subagent can give a second opinion on a large or risky test suite.
+- Claude never merges; the owner does.
+
 ### Models and effort
 
 The main session runs Opus 5.5, at high effort for design, debugging and reviewing tests and
