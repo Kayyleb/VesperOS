@@ -15,6 +15,13 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends brave-origin
 
+# kde-plasma-desktop recommends webext-plasma-browser-integration, which recommends
+# "firefox-esr | firefox | chromium", so live-build installs Firefox. Remove it (an apt
+# pin would only make apt pick Chromium instead), and whatever only Firefox needed.
+# Recommends are not reinstalled on upgrades, so it stays gone on installed systems.
+apt-get purge -y firefox-esr
+apt-get autoremove --purge -y
+
 # brave-origin registers itself as x-www-browser; it is the only browser, but pin it.
 update-alternatives --set x-www-browser /usr/bin/brave-origin-stable
 
