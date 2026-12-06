@@ -54,8 +54,11 @@ Invoke Codex non-interactively from the repo root, writing its report to the scr
 
 ```sh
 codex exec -C "$PWD" -s workspace-write -m gpt-6.2-sol -c model_reasoning_effort='"medium"' \
-  -o <scratchpad>/codex-report.md "<spec and instructions>"
+  -o <scratchpad>/codex-report.md "<spec and instructions>" </dev/null
 ```
+
+Always redirect stdin from `/dev/null`: when stdin is an open pipe (a background shell),
+`codex exec` waits for more input after the prompt and never starts.
 
 - `gpt-6.2-sol` is the default. Use `gpt-6.2-astra` for harder test work (Rust daemon, QML,
   boot or integration harnesses). Pick the reasoning effort to fit the task.
@@ -71,7 +74,7 @@ Codex is the second reviewer, so work is checked from an angle other than Claude
   critiques it (`codex exec`, read-only sandbox) before implementation starts.
 - **Pull requests:** before a PR is ready to merge, run Codex read-only over the diff
   (`codex exec review --base main` takes no custom instructions, so use plain `exec`):
-  `codex exec -C "$PWD" -s read-only -m gpt-6.2-astra -c model_reasoning_effort='"high"' -o <scratchpad>/review.md "Review git diff main...HEAD ..."`.
+  `codex exec -C "$PWD" -s read-only -m gpt-6.2-astra -c model_reasoning_effort='"high"' -o <scratchpad>/review.md "Review git diff main...HEAD ..." </dev/null`.
   Claude checks each finding against the code, fixes the real ones, and posts a PR comment
   listing Codex's findings and what was done about each (fixed, or why not).
 - Codex wrote the tests, so it does not get the last word on them: Claude reviews tests, and
