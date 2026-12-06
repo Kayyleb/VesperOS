@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Vesper project"
+            }
+        ],
+        "Category": "",
+        "Description": "Vesper Light: Vesper colors, wallpaper, top bar and dock",
+        "Id": "org.vesper.desktop.light",
+        "Name": "Vesper Light",
+        "Version": "0.1"
+    },
+    "X-Plasma-APIVersion": "2"
+}
