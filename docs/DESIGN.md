@@ -29,9 +29,14 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 
 - `tools/gen/colorschemes.py` writes ten Plasma color schemes,
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
-  text color falls under 4.5:1 contrast against its background (3:1 for accent text).
+  text color falls under 4.5:1 contrast against its background.
 - `tools/gen/wallpaper.py` writes the `Vesper` wallpaper package as SVGs, one per screen
   size for light and dark; the image build renders them to PNG.
+- `tools/gen/lookandfeel.py` writes the Vesper Light and Vesper Dark global themes and
+  their desktop layout (top bar and dock).
+- `tools/gen/installer.py` writes the installer (Calamares) branding: sidebar colors,
+  slideshow, logo and welcome image. The logo is a placeholder, the dark wallpaper scene
+  in a rounded square, until Vesper has a real mark.
 
 CI fails if `make gen` would change a committed file.
 

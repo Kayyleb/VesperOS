@@ -41,17 +41,15 @@ def viewbox(canvas, size):
     return (cw - vw) / 2, (ch - vh) / 2, vw, vh
 
 
-def svg(tokens, mode_name, size):
+def scene(tokens, mode_name):
+    """The prototype scene's elements (sky, moon, stars, ridges) in canvas coordinates."""
     wp = tokens["wallpaper"]
     mode = tokens["modes"][mode_name]
     cw, ch = wp["canvas"]
-    x, y, vw, vh = viewbox(wp["canvas"], size)
     moon = wp["moon"]
     for color in [mode["sky"], mode["moon"], *mode["ridge"]]:
         T.rgb(color)  # raises ValueError on anything but #rrggbb
     lines = [
-        '<svg xmlns="http://www.w3.org/2000/svg" '
-        f'width="{size[0]}" height="{size[1]}" viewBox="{num(x)} {num(y)} {num(vw)} {num(vh)}">',
         f'<rect width="{cw}" height="{ch}" fill="{mode["sky"]}"/>',
         f'<circle cx="{num(moon["cx"])}" cy="{num(moon["cy"])}" r="{num(moon["r"])}" fill="{mode["moon"]}"/>',
     ]
@@ -63,6 +61,14 @@ def svg(tokens, mode_name, size):
         raise ValueError(f"{mode_name}: {len(wp['ridges'])} ridge paths but {len(mode['ridge'])} ridge colors")
     for d, fill in zip(wp["ridges"], mode["ridge"]):
         lines.append(f'<path d="{d}" fill="{fill}"/>')
+    return lines
+
+
+def svg(tokens, mode_name, size):
+    x, y, vw, vh = viewbox(tokens["wallpaper"]["canvas"], size)
+    lines = ['<svg xmlns="http://www.w3.org/2000/svg" '
+             f'width="{size[0]}" height="{size[1]}" viewBox="{num(x)} {num(y)} {num(vw)} {num(vh)}">']
+    lines += scene(tokens, mode_name)
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
 
