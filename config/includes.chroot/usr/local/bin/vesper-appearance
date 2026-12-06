@@ -1,0 +1,114 @@
+#!/bin/sh
+# vesper-appearance: show or change Vesper's mode (light or dark) and accent color.
+#
+# Usage:
+#   vesper-appearance                      print the current mode and accent
+#   vesper-appearance --mode light|dark|toggle
+#   vesper-appearance --accent ACCENT      (one of the installed Vesper schemes)
+#   vesper-appearance --mode dark --accent sage
+#   vesper-appearance --list               print the available accents
+#
+# The current mode and accent come from the active color scheme's name
+# (Vesper<Mode><Accent>, e.g. VesperDarkSage); a non-Vesper scheme counts as light Neutral.
+# Changing them applies the matching color scheme and the icon theme of the matching
+# global theme (Vesper Light or Vesper Dark), and records that global theme. It does not
+# apply the whole global theme, because that would also reset the wallpaper; the Vesper
+# wallpaper switches to its dark images by itself. The panel layout is never touched.
+#
+# VESPER_SCHEMES_DIR and VESPER_LNF_DIR override where schemes and global themes are
+# looked up (tests use them).
+set -eu
+
+schemes=${VESPER_SCHEMES_DIR:-/usr/share/color-schemes}
+lnf_dir=${VESPER_LNF_DIR:-/usr/share/plasma/look-and-feel}
+
+usage() {
+	sed -n 's/^#   //p' "$0" >&2
+	exit 2
+}
+
+die() {
+	echo "vesper-appearance: $*" >&2
+	exit 1
+}
+
+# Capitalize the first letter: sage -> Sage.
+cap() {
+	first=$(printf '%s' "$1" | cut -c1 | tr '[:lower:]' '[:upper:]')
+	printf '%s%s' "$first" "$(printf '%s' "$1" | cut -c2- | tr '[:upper:]' '[:lower:]')"
+}
+
+accents() {
+	for f in "$schemes"/VesperLight*.colors; do
+		[ -e "$f" ] || continue
+		name=${f##*/VesperLight}
+		name=${name%.colors}
+		[ -e "$schemes/VesperDark$name.colors" ] && printf '%s\n' "$name" | tr '[:upper:]' '[:lower:]'
+	done
+}
+
+mode=
+accent=
+list=false
+while [ "$#" -gt 0 ]; do
+	case $1 in
+		--mode) [ "$#" -ge 2 ] || usage; mode=$2; shift 2 ;;
+		--accent) [ "$#" -ge 2 ] || usage; accent=$2; shift 2 ;;
+		--list) list=true; shift ;;
+		-h|--help) usage ;;
+		*) usage ;;
+	esac
+done
+
+if [ "$list" = true ]; then
+	accents
+	exit 0
+fi
+
+# Current state from the active scheme.
+current=$(kreadconfig6 --file kdeglobals --group General --key ColorScheme 2>/dev/null || :)
+case $current in
+	VesperLight?*) cur_mode=light; cur_accent=${current#VesperLight} ;;
+	VesperDark?*) cur_mode=dark; cur_accent=${current#VesperDark} ;;
+	*) cur_mode=light; cur_accent=Neutral ;;
+esac
+cur_accent=$(printf '%s' "$cur_accent" | tr '[:upper:]' '[:lower:]')
+
+if [ -z "$mode" ] && [ -z "$accent" ]; then
+	printf 'mode=%s accent=%s\n' "$cur_mode" "$cur_accent"
+	exit 0
+fi
+
+case ${mode:-$cur_mode} in
+	light|dark) new_mode=${mode:-$cur_mode} ;;
+	toggle) if [ "$cur_mode" = dark ]; then new_mode=light; else new_mode=dark; fi ;;
+	*) die "unknown mode '$mode' (light, dark or toggle)" ;;
+esac
+new_accent=$(printf '%s' "${accent:-$cur_accent}" | tr '[:upper:]' '[:lower:]')
+case $new_accent in
+	''|*[!a-z]*) die "unknown accent '$accent' (try --list)" ;;
+esac
+
+scheme="Vesper$(cap "$new_mode")$(cap "$new_accent")"
+[ -f "$schemes/$scheme.colors" ] || die "unknown accent '$new_accent' (no $scheme; try --list)"
+
+if [ "$new_mode" = light ]; then package=org.vesper.desktop.light; else package=org.vesper.desktop; fi
+defaults=$lnf_dir/$package/contents/defaults
+[ -f "$defaults" ] || die "global theme $package not found"
+icons=$(kreadconfig6 --file "$defaults" --group kdeglobals --group Icons --key Theme)
+[ -n "$icons" ] || die "no icon theme in $defaults"
+
+plasma-apply-colorscheme "$scheme" >/dev/null
+
+changeicons=
+for f in /usr/lib/*/libexec/plasma-changeicons /usr/libexec/plasma-changeicons; do
+	if [ -x "$f" ]; then changeicons=$f; break; fi
+done
+if [ -n "$changeicons" ]; then
+	"$changeicons" "$icons" >/dev/null
+else
+	kwriteconfig6 --file kdeglobals --group Icons --key Theme "$icons"
+fi
+
+kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage "$package"
+printf 'mode=%s accent=%s\n' "$new_mode" "$new_accent"
