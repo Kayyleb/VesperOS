@@ -10,6 +10,8 @@
 #
 # VESPER_LIVE_ROOT (default empty) prefixes every path; tests use it.
 
+set -e
+
 root=${VESPER_LIVE_ROOT:-}
 state="$root/var/lib/live/config/vesper-session"
 
