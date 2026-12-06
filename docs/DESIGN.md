@@ -24,7 +24,7 @@ same radii, same panel opacity. Accent is a setting; Neutral is the default.
 Text on an accent fill: `#111113` in dark mode, `#ffffff` in light mode.
 
 Implemented so far as Plasma color schemes:
-`config/includes.chroot/usr/share/color-schemes/YourOSDark.colors` and
-`YourOSLight.colors`.
+`config/includes.chroot/usr/share/color-schemes/VesperDark.colors` and
+`VesperLight.colors`.
 
 Type: Inter. Icons: Papirus for now; a custom set later.

@@ -10,7 +10,7 @@
 | Desktop | KDE Plasma 6, Wayland | Built-in accent colors and light/dark |
 | Shell | Custom Plasma look-and-feel, QML launcher widget, floating panel as dock | Qt 6, QML, some C++ |
 | Search | Phase 1: Baloo + KRunner. Phase 2: Rust indexing daemon (Tantivy or SQLite FTS5) as a systemd user service | Exposed over D-Bus |
-| AI | llama.cpp for local models, small embedding model for semantic search | Opt-in, tiered, see `youros-ai-tier` |
+| AI | llama.cpp for local models, small embedding model for semantic search | Opt-in, tiered, see `vesper-ai-tier` |
 | Apps | APT plus Flatpak (Flathub) | Discover as the store |
 | Updates | Btrfs snapshots with Snapper for rollback | Atomic updates are a later option |
 | Security | AppArmor, ufw (deny incoming), LUKS | No telemetry packages |
@@ -18,7 +18,7 @@
 
 ## AI tiers
 
-`youros-ai-tier` prints `low`, `mid` or `high`:
+`vesper-ai-tier` prints `low`, `mid` or `high`:
 
 | Tier | Typical hardware | Behavior |
 |---|---|---|

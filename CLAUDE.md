@@ -4,7 +4,11 @@ Context for working on this repo in a Claude Code session.
 
 ## What this is
 
-A Debian-based desktop OS (working name "YourOS", rename with `./tools/rename.sh`).
+A Debian-based desktop OS called **Vesper**.
+
+Naming: inside the system the name is "Vesper" (display) and `vesper` (ids, file names,
+os-release `ID`). "VesperOS" is the public brand: the repo name, the website, and how the
+project is presented to people. `./tools/rename.sh NewName` renames the in-system name.
 Goals: fast, private, good design, optional on-device AI. Inspired in structure by
 LunariaOS (Debian base, launcher with search, category chips and app grid, Settings
 with an Index page) plus Fedora's defaults and macOS-style polish. The look is our own.
@@ -20,7 +24,7 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
   `config/includes.chroot/usr/share/color-schemes/`.
 - Search: phase 1 Baloo + KRunner behind a custom QML launcher; phase 2 a Rust indexing
   daemon (Tantivy or SQLite FTS5) as a systemd user service over D-Bus.
-- AI: optional and off the critical path. `youros-ai-tier` picks low, mid or high. Local
+- AI: optional and off the critical path. `vesper-ai-tier` picks low, mid or high. Local
   models via llama.cpp. Cloud only by opt-in with a visible indicator.
 - Privacy: no telemetry, ufw deny-incoming, AppArmor, LUKS.
 
