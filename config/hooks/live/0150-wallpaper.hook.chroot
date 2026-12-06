@@ -5,7 +5,8 @@
 # Idempotent: a second run finds no SVGs left and checks the PNGs instead.
 set -e
 
-dir=/usr/share/wallpapers/Vesper/contents
+# VESPER_WALLPAPER_DIR lets tests run the hook on a temporary copy.
+dir=${VESPER_WALLPAPER_DIR:-/usr/share/wallpapers/Vesper/contents}
 for svg in "$dir"/images/*.svg "$dir"/images_dark/*.svg; do
 	[ -e "$svg" ] || continue
 	png=${svg%.svg}.png

@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
+      - name: Install test tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin
       - name: Run tests
         run: make test
       - name: Generated files match design/tokens.json
