@@ -21,8 +21,8 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 - Image build: live-build inside a `debian:trixie` container (`make iso`) and GitHub Actions.
 - Installer: Calamares, with encryption offered.
 - Theme: one neutral zinc scale, mirrored light and dark. Accent is a user setting, Neutral
-  is the default. Tokens are in `docs/DESIGN.md` and implemented in
-  `config/includes.chroot/usr/share/color-schemes/`.
+  is the default. Tokens are in `design/tokens.json` (table in
+  `docs/DESIGN.md`); `make gen` turns them into color schemes and wallpapers.
 - Search: phase 1 Baloo + KRunner behind a custom QML launcher; phase 2 a Rust indexing
   daemon (Tantivy or SQLite FTS5) as a systemd user service over D-Bus.
 - AI: optional and off the critical path. `vesper-ai-tier` picks low, mid or high. Local

@@ -16,3 +16,6 @@
 *.packages
 *.log
 build.log
+
+# Python bytecode from tools/gen
+__pycache__/

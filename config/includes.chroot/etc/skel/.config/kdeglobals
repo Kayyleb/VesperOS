@@ -1,8 +1,8 @@
 [General]
-ColorScheme=VesperDark
-# Accent color (r,g,b). Plasma 6 lets the user change this in System Settings;
-# this is the neutral default from the prototype.
-AccentColor=228,228,231
+# Light mode with the Neutral accent is the default. The scheme sets its own
+# accent colors, so there is no AccentColor override. (M1 item 8 moves this
+# into the Vesper global theme.)
+ColorScheme=VesperLightNeutral
 fixed=Noto Mono,10,-1,5,50,0,0,0,0,0
 font=Inter,10,-1,5,50,0,0,0,0,0
 menuFont=Inter,10,-1,5,50,0,0,0,0,0
@@ -10,7 +10,7 @@ smallestReadableFont=Inter,8,-1,5,50,0,0,0,0,0
 toolBarFont=Inter,10,-1,5,50,0,0,0,0,0
 
 [Icons]
-Theme=Papirus-Dark
+Theme=Papirus
 
 [KDE]
 widgetStyle=Breeze
