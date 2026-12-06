@@ -32,9 +32,10 @@ clean:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && apt-get install -y live-build && lb clean --purge'
 
-# Boot the ISO in QEMU (needs qemu-system-x86_64; remove -enable-kvm if unsupported).
+# Boot the newest ISO in QEMU with UEFI, like CI (KVM if available, else emulation).
 run:
-	qemu-system-x86_64 -enable-kvm -m 4G -smp 2 -cdrom "$(ISO)" -boot d -vga virtio
+	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
+	sh tools/run-iso.sh "$(ISO)"
 
 SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
 
