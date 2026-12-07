@@ -8,6 +8,10 @@ firmware-linux
 firmware-misc-nonfree
 network-manager
 sudo
+# Network time. Without it the clock is never corrected: a laptop whose hardware clock
+# is hours off (Windows keeps it in local time) gets apt and Discover refusing Debian's
+# "not yet valid" signatures. Uses Debian's NTP pool, the stock default.
+systemd-timesyncd
 curl
 git
 ca-certificates
