@@ -1,0 +1,3 @@
+# BIOS boot for the target system. A separate list because grub-pc conflicts with
+# grub-efi-amd64, and live-build downloads each list in one apt run.
+grub-pc

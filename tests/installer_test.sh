@@ -411,6 +411,46 @@ EOF
     fi
 }
 
+list_packages() {
+    awk '{ sub(/#.*/, ""); for (i = 1; i <= NF; i++) print $i }' "$1"
+}
+
+check_installer_package_lists() {
+    lists=config/package-lists
+    efi_list=$lists/installer-efi.list.binary
+    bios_list=$lists/installer-bios.list.binary
+    for list in "$efi_list" "$bios_list"; do
+        [ -f "$list" ] || { printf 'missing %s\n' "$list" >&2; return 1; }
+    done
+
+    list_packages "$efi_list" >"$work/efi.packages"
+    list_packages "$bios_list" >"$work/bios.packages"
+
+    # calamares-bootloader-config installs these when booting via UEFI or using encryption.
+    for package in grub-efi cryptsetup-initramfs cryptsetup keyutils; do
+        grep -Fxq "$package" "$work/efi.packages" || {
+            printf '%s is missing Calamares package %s\n' "$efi_list" "$package" >&2
+            return 1
+        }
+    done
+    printf '%s\n' cryptsetup cryptsetup-initramfs grub-efi grub-efi-amd64 \
+        grub-efi-amd64-signed keyutils shim-signed >"$work/efi.expected"
+    LC_ALL=C sort "$work/efi.packages" >"$work/efi.sorted"
+    diff -u "$work/efi.expected" "$work/efi.sorted"
+
+    printf '%s\n' grub-pc >"$work/bios.expected"
+    diff -u "$work/bios.expected" "$work/bios.packages"
+    # Each binary list is resolved in one apt run. grub-pc conflicts with grub-efi-amd64.
+    for list in "$lists"/*.list.binary; do
+        [ "$list" != "$bios_list" ] || continue
+        list_packages "$list" >"$work/binary.packages"
+        if grep -Fxq grub-pc "$work/binary.packages"; then
+            printf 'grub-pc belongs only in %s (also found in %s)\n' "$bios_list" "$list" >&2
+            return 1
+        fi
+    done
+}
+
 check_cleanup_module() {
     set -- "$includes"/usr/lib/live/config/[0-9][0-9][0-9][0-9]-*-session
     [ "$#" -eq 1 ] && [ -f "$1" ] || {
@@ -507,6 +547,7 @@ run_case() {
 
 failed=0
 set +e
+run_case 'installer: offline EFI and BIOS package lists cover Calamares and keep conflicting GRUB packages apart' check_installer_package_lists
 run_case 'installer: brands the Debian fixtures, renders PNGs and preserves the tree on repeat' success_and_repeat
 run_case 'installer: handles a root path with spaces' space_in_path
 run_case 'installer: rejects missing settings.conf' reject_hook missing-settings 'missing '"$work/missing-settings/etc/calamares/settings.conf"

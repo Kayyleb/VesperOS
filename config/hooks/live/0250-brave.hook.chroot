@@ -20,8 +20,10 @@ apt-get install -y --no-install-recommends brave-origin
 # kde-plasma-desktop recommends webext-plasma-browser-integration, which recommends
 # "firefox-esr | firefox | chromium", so live-build installs Firefox. Remove it (an apt
 # pin would only make apt pick Chromium instead), and whatever only Firefox needed.
-# Recommends are not reinstalled on upgrades, so it stays gone on installed systems.
-apt-get purge -y firefox-esr
+# kde-plasma-desktop also depends on kde-baseapps, which recommends Konqueror, a
+# second web browser. Recommends are not reinstalled on upgrades, so both stay gone
+# on installed systems.
+apt-get purge -y firefox-esr konqueror
 apt-get autoremove --purge -y
 
 # brave-origin registers itself as x-www-browser; it is the only browser, but pin it.
@@ -34,5 +36,7 @@ update-alternatives --set x-www-browser /usr/bin/brave-origin-stable
 	{ echo "brave: x-www-browser is not Brave Origin" >&2; exit 1; }
 [ ! -e /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] && [ ! -L /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] ||
 	{ echo "brave: Brave's key is in trusted.gpg.d, trusted for every apt source" >&2; exit 1; }
-! dpkg-query -W -f '${Status}\n' firefox-esr 2>/dev/null | grep -q '^install ok installed$' ||
-	{ echo "brave: firefox-esr is installed; Brave Origin should be the only browser" >&2; exit 1; }
+for other in firefox-esr konqueror; do
+	! dpkg-query -W -f '${Status}\n' "$other" 2>/dev/null | grep -q '^install ok installed$' ||
+		{ echo "brave: $other is installed; Brave Origin should be the only browser" >&2; exit 1; }
+done
