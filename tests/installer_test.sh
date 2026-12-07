@@ -477,8 +477,16 @@ check_cleanup_module() {
     grep -qx 'dontChroot: false' "$module"
     check_cleanup_path "$1"
 
+    live_config=$includes/etc/live/config.conf.d/vesper.conf
+    [ -f "$live_config" ] || {
+        printf 'missing live-config fixture %s\n' "$live_config" >&2
+        return 1
+    }
+    check_cleanup_path "$live_config"
+
     find "$includes/etc/live" \( -type f -o -type l \) -print >"$work/live-files"
     while IFS= read -r file; do
+        [ "$file" != "$live_config" ] || continue
         check_cleanup_path "$file" || return 1
     done <"$work/live-files"
 }
