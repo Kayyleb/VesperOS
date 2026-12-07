@@ -1,15 +1,15 @@
 # Plan: dual-boot beside Debian
 
-Status: option A chosen by the owner (2026-12-07). Next: a VM prototype of the two-ESP layout,
-then the installer plan.
+Status: option A chosen by the owner (2026-12-07), prototyped in a VM the same day. Installer
+design v2 below, revised after Codex's critique.
 Fixes the known limitation in M1 item 14.
 
 ## Problem
 
 Debian's signed GRUB only looks for `/EFI/debian/grub.cfg`, which is compiled into the
 binary.
-- On a disk that has Debian (or Ubuntu or Mint, which also sign GRUB this way), Vesper's
-  GRUB reads Debian's config.
+- On a disk whose ESP already has Debian's `EFI/debian/grub.cfg` (Debian, or a derivative
+  that uses Debian's signed GRUB), Vesper's GRUB reads Debian's config.
 - Vesper's menu is never reached.
 
 This can't be configured away while we use Debian's signed GRUB, and we can't sign our own
@@ -21,7 +21,7 @@ GRUB.
 (recommended).
 - Debian's signed GRUB reads `EFI/vesper/grub.cfg` when *its* ESP has no `EFI/debian`.
   This was tested in the VM in M1.
-- So when the chosen ESP already has `EFI/debian/grub.cfg` (or `ubuntu`…), the installer
+- So when the chosen ESP already has `EFI/debian/grub.cfg`, the installer
   makes a second, Vesper-only ESP (512 MiB) and installs GRUB there.
 - The encrypted layout stays as tested: kernel and initramfs inside the encrypted disk,
   one passphrase prompt (in GRUB).
@@ -29,8 +29,108 @@ GRUB.
   similar), or from Debian's GRUB if the user enables os-prober there.
 - Two ESPs on one disk are allowed by UEFI. Some tools dislike it, notably Windows'
   installer, which only matters if Windows is installed later.
-- Still to prove in a VM: a second ESP on the same disk, a decoy `EFI/debian` on the first
-  one, Secure Boot on.
+- Proven in a VM (below).
+
+Only `EFI/debian/grub.cfg` collides. Ubuntu and Mint sign their own GRUB with the prefix
+`/EFI/ubuntu`, so Vesper can share their ESP as it is. The collision is with Debian itself
+and with derivatives that use Debian's signed GRUB.
+
+### Option A prototype (2026-12-07, QEMU, OVMF with Microsoft keys, Secure Boot on)
+
+Setup:
+1. An encrypted erase-disk install from CI build `8f13781`.
+2. Its swap partition replaced by a second ESP (`vda3`), holding Debian's signed shim and
+   GRUB in `EFI/debian` with a decoy `grub.cfg` menu.
+3. A firmware entry "debian" for that ESP, first in BootOrder.
+
+Results:
+- The "debian" entry showed the decoy menu: the second ESP works as Debian's would.
+- Choosing "vesper" in the firmware's Boot Manager reached Vesper's GRUB passphrase prompt
+  and the Vesper desktop, and never showed the decoy. `mokutil`: Secure Boot enabled. No
+  failed units. `loglevel=3` appeared once on the command line.
+
+### Installer design (option A), v2
+
+Calamares can't create a second ESP in its automatic modes: "Install alongside" and "Replace
+a partition" reuse an existing ESP, and offer a chooser when there are several. Calamares
+publishes the partition layout only when installation starts, after the confirmation. So a
+job can't check it before the disk is changed.
+
+1. **Warn before the installer opens.**
+   - The "Install Vesper" icon runs a small `vesper-install` wrapper. It finds every ESP
+     (`lsblk` partition type), mounts each read-only in a temp dir and looks for
+     `EFI/debian/grub.cfg`.
+   - If it finds one, a dialog (`kdialog`) names the disk and partition, explains the
+     problem and gives the manual steps:
+     1. choose Manual partitioning;
+     2. create a 512 MiB FAT32 partition, mount point `/boot/efi`, boot flag;
+     3. leave the existing EFI partition unmounted and unformatted.
+   - Buttons: Continue to the installer, or Cancel.
+   - It changes nothing on disk, and works with AI and network off.
+   - Wording: "An EFI partition with a Debian boot loader". The dialog doesn't claim which
+     system owns it.
+2. **Backstop job, `vesper-espcheck`.**
+   - A Calamares Python job, in the exact order `partition → mount → vesper-espcheck →
+     unpackfs`. The hook asserts that order, and that the job appears exactly once.
+   - It finds the `partitions[]` row whose `mountPoint` is `/boot/efi`, and checks with
+     `findmnt` that this device is the one mounted under `rootMountPoint/boot/efi`.
+   - It fails if:
+     - the mount is missing, ambiguous or a different device;
+     - the ESP holds `EFI/debian/grub.cfg`.
+   - It skips only confirmed BIOS installs.
+   - Its message says the disk may already have been changed, to reboot the live system
+     before retrying (Calamares' emergency unmount doesn't close LUKS mappings), and the
+     manual steps.
+3. **Don't overwrite another system's fallback loader.** This applies to every UEFI install,
+   and fixes a gap in today's installer.
+   - Today `installEFIFallback` (Debian's Calamares config) and our `vesper_efi_fallback`
+     step write `EFI/BOOT/BOOTX64.EFI` even on a shared ESP. On a Windows disk that
+     replaces the copy Windows uses after an NVRAM reset.
+   - New rule: set `installEFIFallback: false`. Write the fallback (and keep
+     `force_efi_extra_removable` for upgrades) only when `EFI/BOOT/BOOTX64.EFI` is absent
+     or already Vesper's shim.
+   - The step's errors stop the install instead of being ignored.
+4. **The manual path.** Calamares lets the user create the ESP and continue.
+   - `grub-install --efi-directory=/boot/efi` targets the mounted partition.
+   - `fstab` mounts only Vesper's ESP.
+5. **Docs.** The dual-boot steps go in the README's install section, with a screenshot of
+   the manual partition page.
+6. **Later (optional):** a Debian entry in Vesper's GRUB menu.
+   - A chainload of `/EFI/debian/shimx64.efi`, found by filesystem UUID.
+   - Needs its own Secure Boot test through to Debian's kernel, including current
+     SBAT/dbx revocations.
+   - Picking Debian from Vesper's menu still needs Vesper's passphrase first, because
+     GRUB is behind it.
+
+Tests (Codex):
+- `vesper-install`, with fake `lsblk` and `mount` on the PATH and fixture ESP trees:
+  - warns on `EFI/debian/grub.cfg`;
+  - stays silent for `EFI/ubuntu`, `EFI/Microsoft`, no ESP, and an unreadable ESP (it
+    warns that it couldn't check);
+  - always unmounts and removes its temp dir.
+- `vesper-espcheck`, with a fake target root and a `findmnt` stub:
+  - fails on `EFI/debian/grub.cfg`, on a missing or mismatched mount, and on two
+    `/boot/efi` rows;
+  - passes on an empty ESP, `EFI/ubuntu` and `EFI/Microsoft`;
+  - skips BIOS installs.
+- Fallback rule:
+  - writes when `EFI/BOOT` is absent or holds Vesper's shim;
+  - leaves a foreign `BOOTX64.EFI` byte-for-byte unchanged.
+- Hook: the exact sequence order, and `installEFIFallback: false`.
+
+VM (Claude), in the order users will meet it:
+1. Install real Debian 13 first, encrypted, with Secure Boot.
+2. Run Vesper's installer: the warning appears.
+3. Manual partitioning with a new ESP:
+   - both systems boot;
+   - Vesper's `fstab` has the new ESP's UUID;
+   - `efibootmgr -v` shows the new ESP's PARTUUID with `\EFI\vesper\shimx64.efi`;
+   - Debian's `EFI/BOOT` is untouched.
+4. Run Debian's `grub-install` and `apt upgrade` afterwards: Vesper still boots from the
+   firmware menu.
+5. Clear the NVRAM entries: what each ESP's fallback does (recorded, not pass/fail).
+6. Erase disk: unchanged.
+7. A Windows-style `EFI/BOOT/BOOTX64.EFI` on a shared ESP stays unchanged after install.
 
 **B. shim + systemd-boot for all UEFI installs.** One ESP and a menu listing both systems,
 but a security step back (below), and more installer work. Details follow for the record.
@@ -196,9 +296,5 @@ These are possible later on this base, but not needed for dual-boot.
 
 ## Owner decision
 
-1. Option A, a separate Vesper ESP when the chosen ESP already has another distro's GRUB
-   (recommended)?
-   - Next step: a VM prototype of the two-ESP layout, then an installer plan for detecting
-     the collision and creating the second ESP.
-2. Or option B, systemd-boot, accepting that the initramfs on the ESP is unchecked?
-3. Or document "not supported" for now.
+Decided: option A (owner, 2026-12-07). Still open: the optional Debian entry in Vesper's GRUB
+menu (item 6), now or later. Recommendation: later.
