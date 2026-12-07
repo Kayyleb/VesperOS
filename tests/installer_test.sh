@@ -451,15 +451,8 @@ check_installer_package_lists() {
     done
 }
 
-check_cleanup_module() {
-    set -- "$includes"/usr/lib/live/config/[0-9][0-9][0-9][0-9]-*-session
-    [ "$#" -eq 1 ] && [ -f "$1" ] || {
-        echo 'expected one live-session component under usr/lib/live/config' >&2
-        return 1
-    }
+check_cleanup_path() {
     path=${1#"$includes"}
-    module=$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf
-    grep -qx 'dontChroot: false' "$module"
     awk -v command="- \"rm -f $path\"" '
         /^script: *$/ { script = 1; next }
         /^[[:alpha:]]/ { script = 0 }
@@ -472,6 +465,22 @@ check_cleanup_module() {
         printf 'cleanup module script does not remove %s\n' "$path" >&2
         return 1
     }
+}
+
+check_cleanup_module() {
+    set -- "$includes"/usr/lib/live/config/[0-9][0-9][0-9][0-9]-*-session
+    [ "$#" -eq 1 ] && [ -f "$1" ] || {
+        echo 'expected one live-session component under usr/lib/live/config' >&2
+        return 1
+    }
+    module=$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf
+    grep -qx 'dontChroot: false' "$module"
+    check_cleanup_path "$1"
+
+    find "$includes/etc/live" \( -type f -o -type l \) -print >"$work/live-files"
+    while IFS= read -r file; do
+        check_cleanup_path "$file" || return 1
+    done <"$work/live-files"
 }
 
 check_efi_fallback_module() {
@@ -568,6 +577,6 @@ run_case 'installer: rejects two vesper EFI bootloader ID lines' reject_hook dup
 run_case 'installer: rejects both vesper and debian EFI bootloader ID lines' reject_hook mixed-efi-ids 'efiBootloaderId is not "vesper"'
 run_case 'installer: rejects an indented EFI bootloader ID instead of adding a second' reject_hook indented-efi-id 'efiBootloaderId is not "vesper"'
 run_case 'installer: keeps an upstream vesper EFI bootloader ID unchanged' upstream_vesper_id
-run_case 'installer: cleanup module removes the live-session component in the target chroot' check_cleanup_module
+run_case 'installer: cleanup module removes the live-session component and every shipped file under /etc/live in the target chroot' check_cleanup_module
 run_case 'installer: EFI fallback installs to the target ESP on EFI and skips both commands on BIOS' check_efi_fallback_module
 exit "$failed"
