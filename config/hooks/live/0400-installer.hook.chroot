@@ -56,31 +56,46 @@ case $version in *[!0-9A-Za-z.~+-]*) fail "unexpected VERSION_ID '$version'" ;; 
 edit "$brand/branding.desc" "s/@VERSION@/$version/g"
 ! grep -q '@VERSION@' "$brand/branding.desc" || fail "@VERSION@ left in branding.desc"
 
-# settings.conf: use the Vesper branding, and run the cleanup step (below) on the
-# installed system before Calamares unmounts it.
+# settings.conf: use the Vesper branding, and run two steps on the installed system
+# before Calamares unmounts it (after the bootloader step): the UEFI fallback boot
+# path (shellprocess_vesper_efi_fallback.conf) and the cleanup of live-session files.
 settings=$cal/settings.conf
 edit "$settings" 's/^branding: debian$/branding: vesper/'
 if ! grep -qx '  - shellprocess@vesper_cleanup' "$settings"; then
 	[ "$(grep -c '^  - umount$' "$settings")" -eq 1 ] || fail "no single '  - umount' step in $settings"
-	awk '$0 == "  - umount" { print "  - shellprocess@vesper_cleanup" } { print }' "$settings" > "$settings.tmp"
+	awk '$0 == "  - umount" { print "  - shellprocess@vesper_efi_fallback"; print "  - shellprocess@vesper_cleanup" } { print }' \
+		"$settings" > "$settings.tmp"
 	cat "$settings.tmp" > "$settings"
 	rm "$settings.tmp"
 fi
 if ! grep -qx 'instances:' "$settings"; then
 	cat >> "$settings" <<'EOF'
 
-# Vesper: remove live-session-only files from the installed system.
+# Vesper: UEFI fallback boot path, and remove live-session-only files from the
+# installed system.
 instances:
+- id: vesper_efi_fallback
+  module: shellprocess
+  config: shellprocess_vesper_efi_fallback.conf
 - id: vesper_cleanup
   module: shellprocess
   config: shellprocess_vesper_cleanup.conf
 EOF
 fi
 grep -qx 'branding: vesper' "$settings" || fail "branding not set in $settings"
-[ "$(grep -c '^  - shellprocess@vesper_cleanup$' "$settings")" -eq 1 ] ||
-	fail "cleanup step not added exactly once in $settings"
-[ -f "$cal/modules/shellprocess_vesper_cleanup.conf" ] ||
-	fail "missing $cal/modules/shellprocess_vesper_cleanup.conf"
+for step in efi_fallback cleanup; do
+	[ "$(grep -c "^  - shellprocess@vesper_$step\$" "$settings")" -eq 1 ] ||
+		fail "$step step not added exactly once in $settings"
+	# An instances: block that was already there (not ours) would skip ours above.
+	[ "$(grep -c "^- id: vesper_$step\$" "$settings")" -eq 1 ] ||
+		fail "instance vesper_$step not defined exactly once in $settings"
+	[ -f "$cal/modules/shellprocess_vesper_$step.conf" ] ||
+		fail "missing $cal/modules/shellprocess_vesper_$step.conf"
+done
+order=$(awk '/^  - (bootloader|shellprocess@vesper_efi_fallback|shellprocess@vesper_cleanup|umount)$/ {
+	sub(/^  - /, ""); printf "%s ", $0 }' "$settings")
+[ "$order" = "bootloader shellprocess@vesper_efi_fallback shellprocess@vesper_cleanup umount " ] ||
+	fail "Vesper steps are not between bootloader and umount in $settings (order: $order)"
 
 # bootloader.conf: install GRUB to EFI/vesper. Calamares' grubcfg already writes
 # GRUB_DISTRIBUTOR="Vesper", and Debian's grub-efi postinst re-runs grub-install into
@@ -97,7 +112,8 @@ if ! grep -q '^[[:space:]]*efiBootloaderId:' "$bootloader"; then
 efiBootloaderId: "vesper"
 EOF
 fi
-[ "$(grep -c '^efiBootloaderId: "vesper"$' "$bootloader")" -eq 1 ] ||
+[ "$(grep -c '^[[:space:]]*efiBootloaderId:' "$bootloader")" -eq 1 ] &&
+	[ "$(grep -c '^efiBootloaderId: "vesper"$' "$bootloader")" -eq 1 ] ||
 	fail "efiBootloaderId is not \"vesper\" in $bootloader"
 
 # welcome.conf: Vesper has no support, known-issues or release-notes pages yet.

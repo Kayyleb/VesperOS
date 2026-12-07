@@ -257,19 +257,24 @@ check_success() {
     # Compare the entire settings file, including the unchanged show and exec lists.
     sed -e 's/^branding: debian$/branding: vesper/' \
         -e '/^  - umount$/i\
+  - shellprocess@vesper_efi_fallback\
   - shellprocess@vesper_cleanup
 ' "$baseline/etc/calamares/settings.conf" >"$work/settings.expected"
     cat >>"$work/settings.expected" <<'EOF'
 
-# Vesper: remove live-session-only files from the installed system.
+# Vesper: UEFI fallback boot path, and remove live-session-only files from the
+# installed system.
 instances:
+- id: vesper_efi_fallback
+  module: shellprocess
+  config: shellprocess_vesper_efi_fallback.conf
 - id: vesper_cleanup
   module: shellprocess
   config: shellprocess_vesper_cleanup.conf
 EOF
     diff -u "$work/settings.expected" "$cal/settings.conf"
 
-    grep '^efiBootloaderId:' "$cal/modules/bootloader.conf" >"$work/efi-id"
+    grep '^[[:blank:]]*efiBootloaderId:' "$cal/modules/bootloader.conf" >"$work/efi-id"
     printf '%s\n' 'efiBootloaderId: "vesper"' >"$work/efi-id.expected"
     diff -u "$work/efi-id.expected" "$work/efi-id"
 
@@ -354,6 +359,20 @@ reject_hook() {
         duplicate-umount)
             sed '/^  - umount$/p' "$settings" >"$work/settings.edited"
             mv "$work/settings.edited" "$settings" ;;
+        wrong-order)
+            awk '$0 == "  - bootloader" { next } { print } $0 == "  - umount" { print "  - bootloader" }' \
+                "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
+        unrelated-instances)
+            cat >>"$settings" <<'EOF'
+
+instances:
+- id: unrelated
+  module: shellprocess
+  config: shellprocess_unrelated.conf
+EOF
+            ;;
+        missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         missing-version) printf '%s\n' 'ID=vesper' >"$target/$os_release" ;;
         version-with-space) printf '%s\n' 'VERSION_ID="0.1 beta"' >"$target/$os_release" ;;
         version-with-slash) printf '%s\n' 'VERSION_ID="0.1/beta"' >"$target/$os_release" ;;
@@ -369,8 +388,13 @@ reject_hook() {
         duplicate-vesper-efi-id)
             printf '%s\n' 'efiBootloaderId: "vesper"' 'efiBootloaderId: "vesper"' \
                 >>"$target/etc/calamares/modules/bootloader.conf" ;;
+        mixed-efi-ids)
+            printf '%s\n' 'efiBootloaderId: "vesper"' 'efiBootloaderId: "debian"' \
+                >>"$target/etc/calamares/modules/bootloader.conf" ;;
         indented-efi-id)
-            printf '%s\n' '  efiBootloaderId: "vesper"' >>"$target/etc/calamares/modules/bootloader.conf" ;;
+            conf=$target/etc/calamares/modules/bootloader.conf
+            printf '%s\n' '  efiBootloaderId: "vesper"' >>"$conf"
+            cp "$conf" "$work/bootloader.before-rejection" ;;
     esac
 
     if run_hook "$target" 2>"$work/hook.stderr"; then
@@ -381,6 +405,9 @@ reject_hook() {
         printf 'hook stderr did not mention %s\n' "$2" >&2
         cat "$work/hook.stderr" >&2
         return 1
+    fi
+    if [ "$1" = indented-efi-id ]; then
+        diff -u "$work/bootloader.before-rejection" "$conf"
     fi
 }
 
@@ -407,6 +434,65 @@ check_cleanup_module() {
     }
 }
 
+check_efi_fallback_module() {
+    module=$includes/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf
+    grep -qx 'dontChroot: false' "$module"
+    mkdir "$work/efi-bin"
+    cat >"$work/efi-bin/debconf-set-selections" <<'SH'
+#!/bin/sh
+printf 'debconf %s\n' "$#" >>"$EFI_CALLS"
+/bin/cat >>"$EFI_CALLS"
+SH
+    cat >"$work/efi-bin/grub-install" <<'SH'
+#!/bin/sh
+printf 'grub %s\n' "$#" >>"$EFI_CALLS"
+printf '%s\n' "$@" >>"$EFI_CALLS"
+SH
+    chmod +x "$work/efi-bin/"*
+    python3 -I - "$module" "$work" <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+module, work = map(Path, sys.argv[1:])
+# The module uses one double-quoted scalar per script item.
+block = re.search(r"^script:[ \t]*\n((?:[ \t]+[^\n]*\n?)+)", module.read_text(), re.M)
+assert block, "missing script list"
+commands = []
+for line in block[1].splitlines():
+    marker, scalar = line.strip().split(None, 1)
+    command = json.loads(scalar)
+    assert marker == "-" and command.startswith("-"), f"expected an ignored-failure command: {line}"
+    commands.append(command[1:])
+assert len(commands) == 2, commands
+
+calls = work / "efi.calls"
+env = dict(os.environ, PATH=str(work / "efi-bin"), EFI_CALLS=str(calls))
+
+
+def shell_quote(value):
+    # Calamares expands shellprocess macros with expandMacrosShellQuote.
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+for firmware, esp in (("efi", "/mnt/test-esp"), ("efi", "/mnt/test esp"), ("bios", "/mnt/test-esp")):
+    efi_calls = [
+        b"debconf 0\ngrub-efi-amd64 grub2/force_efi_extra_removable boolean true\n",
+        f"grub 4\n--target=x86_64-efi\n--efi-directory={esp}\n--bootloader-id=vesper\n--force-extra-removable\n".encode(),
+    ]
+    for command, expected in zip(commands, efi_calls):
+        calls.write_bytes(b"")
+        script = command.replace("${gs[firmwareType]}", shell_quote(firmware))
+        script = script.replace("${gs[efiSystemPartition]}", shell_quote(esp))
+        subprocess.run(["/bin/sh", "-c", script], cwd=work, env=env, stdin=subprocess.DEVNULL, check=True)
+        actual = calls.read_bytes()
+        assert actual == (expected if firmware == "efi" else b""), (firmware, esp, command, actual)
+PY
+}
+
 run_case() {
     label=$1
     shift
@@ -426,6 +512,9 @@ run_case 'installer: handles a root path with spaces' space_in_path
 run_case 'installer: rejects missing settings.conf' reject_hook missing-settings 'missing '"$work/missing-settings/etc/calamares/settings.conf"
 run_case 'installer: rejects a missing unmount step' reject_hook no-umount "no single '  - umount' step"
 run_case 'installer: rejects duplicate unmount steps' reject_hook duplicate-umount "no single '  - umount' step"
+run_case 'installer: rejects bootloader after umount' reject_hook wrong-order 'Vesper steps are not between bootloader and umount'
+run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_efi_fallback not defined exactly once'
+run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
 run_case 'installer: rejects missing VERSION_ID' reject_hook missing-version 'no VERSION_ID'
 run_case 'installer: rejects a space in VERSION_ID' reject_hook version-with-space "unexpected VERSION_ID '0.1 beta'"
 run_case 'installer: rejects a slash in VERSION_ID' reject_hook version-with-slash "unexpected VERSION_ID '0.1/beta'"
@@ -435,7 +524,9 @@ run_case 'installer: rejects missing logo SVG and PNG' reject_hook missing-logo 
 run_case 'installer: rejects a different EFI bootloader ID' reject_hook unexpected-efi-id 'efiBootloaderId is not "vesper"'
 run_case 'installer: rejects an upstream EFI bootloader ID of debian' reject_hook debian-efi-id 'efiBootloaderId is not "vesper"'
 run_case 'installer: rejects two vesper EFI bootloader ID lines' reject_hook duplicate-vesper-efi-id 'efiBootloaderId is not "vesper"'
+run_case 'installer: rejects both vesper and debian EFI bootloader ID lines' reject_hook mixed-efi-ids 'efiBootloaderId is not "vesper"'
 run_case 'installer: rejects an indented EFI bootloader ID instead of adding a second' reject_hook indented-efi-id 'efiBootloaderId is not "vesper"'
 run_case 'installer: keeps an upstream vesper EFI bootloader ID unchanged' upstream_vesper_id
 run_case 'installer: cleanup module removes the live-session component in the target chroot' check_cleanup_module
+run_case 'installer: EFI fallback installs to the target ESP on EFI and skips both commands on BIOS' check_efi_fallback_module
 exit "$failed"
