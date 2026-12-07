@@ -3,7 +3,8 @@
 ## Milestone 0: first boot
 - [x] `make iso` succeeds on a clean machine (GitHub Actions runner)
 - [x] ISO boots in QEMU with UEFI (CI boot test with screenshots)
-- [ ] ISO boots on one real laptop (UEFI)
+- [x] ISO boots on one real laptop (UEFI): Lenovo, Ryzen 6000 with Radeon 680M; Wi-Fi,
+      Bluetooth, sound, video, USB and brightness work
 - [x] Live session reaches the Plasma desktop with the Vesper Dark scheme (about 60 s in QEMU)
 - [x] Calamares installs to disk, with encryption (QEMU: UEFI, Secure Boot, offline)
 
