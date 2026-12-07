@@ -101,9 +101,11 @@ order=$(awk '/^  - (bootloader|shellprocess@vesper_efi_fallback|shellprocess@ves
 # GRUB_DISTRIBUTOR="Vesper", and Debian's grub-efi postinst re-runs grub-install into
 # EFI/<first word of GRUB_DISTRIBUTOR, lowercased> on every GRUB update, so this keeps
 # the install and the updates in one folder. Debian's signed GRUB is built with prefix
-# /EFI/debian, yet an install with no EFI/debian boots from EFI/vesper: GRUB reads the
-# grub.cfg that grub-install writes next to it (checked in a QEMU install; the
-# CD image's $cmdpath fallback in build-efi-images is a different image). Set the id
+# /EFI/debian. When the ESP has no EFI/debian it reads the grub.cfg grub-install writes
+# next to it in EFI/vesper (QEMU installs, with and without Secure Boot). Limitation:
+# if the ESP already has EFI/debian/grub.cfg (Debian on the same disk, or a leftover
+# reused through manual partitioning) GRUB reads that file and Vesper's menu is not
+# reached. Erase-disk installs make a new ESP. Set the id
 # explicitly: Calamares' default would be "Vesper", not the postinst's "vesper".
 bootloader=$cal/modules/bootloader.conf
 if ! grep -q '^[[:space:]]*efiBootloaderId:' "$bootloader"; then

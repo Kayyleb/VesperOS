@@ -9,7 +9,9 @@ called **Vesper**.
 </p>
 
 > **Status: early development.** The live ISO is built and booted to the desktop in CI on
-> every push that changes more than docs. Installing to a real computer has not been tested yet.
+> every push that changes more than docs. Installing has been tested in a VM (UEFI,
+> Secure Boot, encrypted, offline), not yet on real hardware. Dual-booting with Debian
+> on the same disk does not work yet.
 
 ## What works now
 
