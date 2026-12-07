@@ -1,10 +1,14 @@
 #!/bin/sh
-# Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR]]
+# Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR [DARK_COLOR]]]
 # QEMU must stay up for the full duration. With EXPECT_COLOR (#rrggbb), any
 # captured frame with >=10% of pixels within 6 per RGB channel qualifies, and
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
 # bar) under half the pixels may be bare sky. An idle lock screen shows only the
 # wallpaper there, a blank display no sky at all.
+# With DARK_COLOR too, once those checks pass the harness switches the desktop to dark
+# the way a user can: Escape, then Alt+F2 opens KRunner, Ctrl+A clears it, then it types
+# "vesper-appearance --mode dark" and Enter. dark.png (polled every 5 s for up to 90 s)
+# must reach >=10% of pixels near DARK_COLOR; one retry if the first attempt does not.
 # Without EXPECT_COLOR, final.png must differ in bytes
 # from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
 # runs the 30 s and final frames are taken moments apart).
@@ -13,6 +17,8 @@ accel=none
 firmware=none
 duration=${3-420}
 expect_color=${4-}
+dark_color=${5-}
+dark_at=
 desktop_at=
 best_fraction=-1
 best_shot=
@@ -53,12 +59,18 @@ trap 'fail "interrupted (HUP)"' HUP
 trap 'fail "interrupted (INT)"' INT
 trap 'fail "interrupted (TERM)"' TERM
 
-[ "$#" -ge 2 ] && [ "$#" -le 4 ] || fail 'usage: boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR]]'
-if [ "$#" -eq 4 ]; then
+[ "$#" -ge 2 ] && [ "$#" -le 5 ] || fail 'usage: boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR [DARK_COLOR]]]'
+if [ "$#" -ge 4 ]; then
     case $expect_color in
         '#'[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]) ;;
         *) fail 'EXPECT_COLOR must be #rrggbb' ;;
     esac
+    if [ "$#" -eq 5 ]; then
+        case $dark_color in
+            '#'[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]) ;;
+            *) fail 'DARK_COLOR must be #rrggbb' ;;
+        esac
+    fi
     harness_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd) || fail 'cannot locate frame_color.py'
 fi
 case $duration in ''|*[!0-9]*) fail 'SECONDS must be a positive integer';; esac
@@ -202,17 +214,6 @@ while :; do
     fi
 done
 capture final.png "$elapsed"
-check_alive
-monitor quit || fail 'could not quit QEMU through monitor'
-start=  # Exclude the shutdown grace period from the measured boot duration.
-grace=0
-while alive && [ "$grace" -lt 10 ]; do
-    sleep 1
-    grace=$((grace + 1))
-done
-if alive; then kill -KILL "$pid" 2>/dev/null || :; fi
-wait "$pid" 2>/dev/null || :
-pid=
 if [ -n "$expect_color" ]; then
     [ -n "$desktop_at" ] ||
         fail "desktop not reached: no frame has >=10% pixels near $expect_color (best fraction $best_fraction at $best_shot)"
@@ -226,4 +227,64 @@ else
     if [ "$next" -gt 30 ] && [ "$duration" -ge 60 ]; then check_final 30; fi
     reason=pass
 fi
+
+# Type text through HMP sendkey, one key per call (US layout, the characters below).
+type_text() {
+    text=$1
+    while [ -n "$text" ]; do
+        rest=${text#?}
+        char=${text%"$rest"}
+        text=$rest
+        case $char in
+            [a-z0-9]) key=$char ;;
+            -) key=minus ;;
+            ' ') key=spc ;;
+            *) fail "cannot type '$char'" ;;
+        esac
+        monitor "sendkey $key" || fail 'sendkey failed'
+    done
+}
+
+if [ -n "$dark_color" ]; then
+    switch_start=$(date +%s)
+    for attempt in 1 2; do
+        check_alive
+        printf 'boot-smoke: switching to dark mode, attempt %s\n' "$attempt" >&2
+        # Escape first: Alt+F2 toggles KRunner, so close one left open by attempt 1.
+        monitor 'sendkey esc' || fail 'sendkey failed'
+        sleep 1
+        monitor 'sendkey alt-f2' || fail 'sendkey failed'
+        sleep 5
+        monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+        type_text 'vesper-appearance --mode dark'
+        monitor 'sendkey ret' || fail 'sendkey failed'
+        waited=0
+        while [ "$waited" -lt 90 ]; do
+            sleep 5
+            waited=$((waited + 5))
+            capture dark.png 0
+            dark_fraction=$(python3 -I "$harness_dir/frame_color.py" artifacts/dark.png "$dark_color") ||
+                fail 'cannot measure dark color in dark.png'
+            if LC_ALL=C awk -v f="$dark_fraction" 'BEGIN { exit !(f >= 0.10) }'; then
+                dark_at=$(( $(date +%s) - switch_start ))
+                break 2
+            fi
+        done
+    done
+    [ -n "$dark_at" ] ||
+        fail "dark mode not reached: dark.png has fraction $dark_fraction near $dark_color after two attempts"
+    reason="pass, desktop reached at ${desktop_at}s, still showing at the end, dark mode after ${dark_at}s"
+fi
+
+check_alive
+monitor quit || fail 'could not quit QEMU through monitor'
+start=  # Exclude the shutdown grace period from the measured boot duration.
+grace=0
+while alive && [ "$grace" -lt 10 ]; do
+    sleep 1
+    grace=$((grace + 1))
+done
+if alive; then kill -KILL "$pid" 2>/dev/null || :; fi
+wait "$pid" 2>/dev/null || :
+pid=
 exit 0
