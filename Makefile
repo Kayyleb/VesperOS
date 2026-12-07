@@ -9,7 +9,7 @@ iso:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-			live-build debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
+			live-build apt-utils debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
 			mtools dosfstools syslinux syslinux-common isolinux ca-certificates && \
 		chmod +x auto/* config/hooks/live/* && \
 		lb config && lb build'
