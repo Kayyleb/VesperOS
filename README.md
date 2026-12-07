@@ -1,44 +1,56 @@
 # VesperOS
 
-A fast, private, good-looking Debian-based desktop with optional on-device AI.
-Inside the system it is simply called **Vesper**.
+A fast, private, good-looking desktop built on Debian. Inside the system it is simply
+called **Vesper**.
 
-- **Base:** Debian 13 "trixie" (stable)
-- **Desktop:** KDE Plasma 6 on Wayland, with a custom neutral light/dark theme
-- **Signature feature:** a Spotlight-style launcher backed by a local search index
-- **AI:** optional, on-device first, tiered by hardware, cloud only if you opt in
-- **Privacy:** no telemetry, firewall on by default, encrypted installs
+<p>
+  <img src="docs/screenshots/desktop-light.png" alt="Vesper desktop in light mode" width="49%">
+  <img src="docs/screenshots/desktop-dark.png" alt="Vesper desktop in dark mode" width="49%">
+</p>
 
-> Status: scaffold. The configuration has not been built or booted yet, so expect
-> package-name or option fixes on the first real build. See `docs/ROADMAP.md`.
+> **Status: early development.** The live ISO is built and booted to the desktop in CI on
+> every push. Installing to a real computer has not been tested yet.
 
-## Build an ISO
+## What works now
 
-Requires Docker (or Podman with the same flags) and about 15 GB of free disk.
+- **Debian 13 "trixie"** with **KDE Plasma 6** on Wayland, as a live image for USB or DVD (UEFI boot is tested in CI).
+- **The Vesper look:** light mode by default and dark mode, five accent colors, a
+  wallpaper with light and dark versions, a translucent top bar with tray and clock, and
+  a floating dock. The boot menu, login screen and installer are themed to match.
+- **Switching appearance** from a terminal or KRunner:
+  `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
+  System Settings, Colors also lists all ten Vesper color schemes.
+- **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
+  Discover with Flathub.
+- **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
+  disk encryption offered in the installer.
+- **Installer:** "Install Vesper" on the live desktop (Calamares).
+
+Planned next: a Spotlight-style launcher with local search, then optional on-device AI.
+See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+
+## Try it
+
+Every push to GitHub runs the **Build ISO** workflow; download the ISO from the run's
+artifacts. Or build it yourself (Docker and about 15 GB of free disk):
 
 ```sh
-make iso      # builds vesper-*.iso in this folder (10-40 minutes the first time)
-make run      # boots it in QEMU (needs qemu-system-x86_64)
-make clean    # removes build output
-make lint     # syntax-checks the shell scripts
+make iso      # build vesper-*.iso (10-40 minutes the first time)
+make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
+make test     # run the tests (also: make lint)
 ```
-
-No local Docker? Push to GitHub and the **Build ISO** workflow builds it and
-attaches the ISO as a downloadable artifact.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `auto/config` | live-build settings (distribution, installer, bootloader, ISO name) |
-| `config/package-lists/` | What gets installed: base, desktop, privacy |
-| `config/hooks/live/` | Scripts run inside the image build: privacy, branding, Flathub |
-| `config/includes.chroot/` | Files copied into the image as-is: color schemes, default settings, tools |
-| `tools/check-packages.sh` | Preflight: do all listed packages resolve on trixie? (`make check-packages`) |
-| `tests/` | Tests for the scripts (`make test`) |
-| `docs/` | Architecture, roadmap, design tokens |
+| `auto/config` | live-build settings |
+| `config/` | Package lists, build hooks, and files copied into the image |
+| `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
+| `tools/` | Generators and helper scripts |
+| `tests/` | Tests (`make test`) and the QEMU boot check |
+| `docs/` | Design, roadmap and plans |
 
 ## License
 
-Not chosen yet. Suggested: GPL-3.0-or-later for code, CC BY-SA 4.0 for artwork.
-Pick one before the first public release.
+Not chosen yet; it will be decided before the first public release.
