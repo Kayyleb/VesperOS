@@ -193,23 +193,16 @@ for invalid in '17181b' '#17181' '#17181bf' '#17181g' ''; do
 done
 echo 'PASS: malformed DARK_COLOR rejected'
 
-firmware_available=false
-for suffix in _4M ''; do
-    if [ -r "/usr/share/OVMF/OVMF_CODE${suffix}.fd" ] &&
-       [ -r "/usr/share/OVMF/OVMF_VARS${suffix}.fd" ]; then
-        firmware_available=true
-        break
-    fi
-done
-if [ "$firmware_available" = false ]; then
-    echo 'SKIP: boot-smoke desktop checks require a readable OVMF CODE/VARS pair in /usr/share/OVMF'
-    exit 0
-fi
-
-mkdir "$work/bin"
+ovmf=$work/ovmf
+incomplete_ovmf=$work/ovmf-incomplete
+mkdir "$work/bin" "$ovmf" "$incomplete_ovmf"
+: >"$ovmf/OVMF_CODE_4M.fd"
+: >"$ovmf/OVMF_VARS_4M.fd"
+: >"$incomplete_ovmf/OVMF_CODE_4M.fd"
 BOOT_TEST_MKTEMP=$(command -v mktemp)
+BOOT_TEST_PYTHON=$(command -v python3)
 BOOT_TEST_WORK=$work
-export BOOT_TEST_MKTEMP BOOT_TEST_WORK
+export BOOT_TEST_MKTEMP BOOT_TEST_PYTHON BOOT_TEST_WORK
 
 # Keep boot-smoke's hard-coded /tmp workspace under this test's temp directory.
 cat >"$work/bin/mktemp" <<'SH'
@@ -232,6 +225,46 @@ read -r now <"$BOOT_TEST_WORK/clock"
 echo "$((now + $1))" >"$BOOT_TEST_WORK/clock"
 SH
 
+# Use an anonymous socket pair so the HMP exchange works in sandboxes that
+# prohibit binding Unix sockets. Only the monitor's Python invocation uses it.
+cat >"$work/hmp.py" <<'PY'
+import os
+import socket
+import subprocess
+import sys
+
+if sys.argv[1] == "launch":
+    client, server = socket.socketpair()
+    with client, server:
+        env = dict(os.environ, BOOT_TEST_HMP_CLIENT=str(client.fileno()),
+                   BOOT_TEST_HMP_SERVER=str(server.fileno()))
+        sys.exit(subprocess.call(sys.argv[2:], env=env,
+                                 pass_fds=(client.fileno(), server.fileno())))
+
+
+class MonitorSocket(socket.socket):
+    def connect(self, address):
+        assert address == "monitor.sock", address
+        self.sendall(b"\n")  # Tell the server to send a new connection's greeting.
+
+
+def monitor_socket(family):
+    assert family == socket.AF_UNIX, family
+    return MonitorSocket(fileno=os.dup(int(os.environ["BOOT_TEST_HMP_CLIENT"])))
+
+
+socket.socket = monitor_socket
+sys.argv = sys.argv[1:]
+exec(compile(sys.stdin.buffer.read(), "<boot-smoke monitor>", "exec"), {"__name__": "__main__"})
+PY
+cat >"$work/bin/python3" <<'SH'
+#!/bin/sh
+if [ "${1-}" = - ]; then
+    exec "$BOOT_TEST_PYTHON" -I "$BOOT_TEST_WORK/hmp.py" "$@"
+fi
+exec "$BOOT_TEST_PYTHON" "$@"
+SH
+
 cat >"$work/bin/qemu-system-x86_64" <<'PY'
 #!/usr/bin/env python3
 import os
@@ -245,36 +278,45 @@ dark_on = int(os.environ["BOOT_TEST_DARK_ON"])
 attempt = 0
 submitted = 0
 prompt = b"\r\n(qemu) "
-with socket.socket(socket.AF_UNIX) as server:
-    server.bind("monitor.sock")
-    server.listen()
-    while True:
-        conn, _ = server.accept()
-        with conn, conn.makefile("rb") as stream:
-            conn.sendall(b"QEMU test monitor" + prompt)
-            command = stream.readline().rstrip(b"\r\n")
-            if command == b"quit":
-                break
-            if command.startswith(b"sendkey "):
-                with (fixtures / "keys").open("ab") as log:
-                    log.write(command + b"\n")
-                if command == b"sendkey ret":
-                    attempt += 1
-                    submitted = int((fixtures / "clock").read_text())
-            elif command == b"screendump frame.png -f png":
-                if attempt:
-                    elapsed = int((fixtures / "clock").read_text()) - submitted
-                    with (fixtures / "polls").open("a") as log:
-                        print(attempt, elapsed, file=log)
-                    frame = "dark-desktop" if attempt == dark_on else "dark-pending"
-                else:
-                    frame = next(frames)
-                shutil.copyfile(fixtures / f"{frame}.png", "frame.png")
+with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn.makefile("rb") as stream:
+    for greeting_request in stream:
+        assert greeting_request == b"\n", greeting_request
+        conn.sendall(b"QEMU test monitor" + prompt)
+        command = stream.readline().rstrip(b"\r\n")
+        if command == b"quit":
+            break
+        if command.startswith(b"sendkey "):
+            with (fixtures / "keys").open("ab") as log:
+                log.write(command + b"\n")
+            if command == b"sendkey ret":
+                attempt += 1
+                submitted = int((fixtures / "clock").read_text())
+        elif command == b"screendump frame.png -f png":
+            if attempt:
+                elapsed = int((fixtures / "clock").read_text()) - submitted
+                with (fixtures / "polls").open("a") as log:
+                    print(attempt, elapsed, file=log)
+                frame = "dark-desktop" if attempt == dark_on else "dark-pending"
             else:
-                raise ValueError(f"unexpected HMP command: {command!r}")
-            conn.sendall(prompt)
+                frame = next(frames)
+            shutil.copyfile(fixtures / f"{frame}.png", "frame.png")
+        else:
+            raise ValueError(f"unexpected HMP command: {command!r}")
+        conn.sendall(prompt)
 PY
 chmod +x "$work/bin/"*
+
+if PATH="$work/bin:$PATH" OVMF_DIR="$incomplete_ovmf" \
+    sh tests/boot/boot-smoke.sh "$work/live.iso" "$work/missing-firmware" 1 \
+    >"$work/out" 2>"$work/error"; then
+    echo 'FAIL: accepted an OVMF directory with missing VARS firmware' >&2
+    exit 1
+fi
+if ! grep -Fq "result=no readable OVMF CODE/VARS pair in $incomplete_ovmf" "$work/error"; then
+    cat "$work/error" >&2
+    exit 1
+fi
+echo 'PASS: rejects an OVMF directory with an incomplete firmware pair'
 
 boot_case() {
     name=$1
@@ -288,8 +330,10 @@ boot_case() {
     echo 0 >"$work/clock"
     : >"$work/keys"
     : >"$work/polls"
-    PATH="$work/bin:$PATH" BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
+    PATH="$work/bin:$PATH" OVMF_DIR="$ovmf" \
+        BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
         BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" \
+        "$BOOT_TEST_PYTHON" -I "$work/hmp.py" launch \
         sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" 31 '#eceef1' "$@" \
         >"$work/out" 2>"$work/boot.log" || status=$?
     reason=$(sed -n 's/^boot-smoke: .* result=//p' "$work/boot.log")

@@ -9,7 +9,7 @@ called **Vesper**.
 </p>
 
 > **Status: early development.** The live ISO is built and booted to the desktop in CI on
-> every push. Installing to a real computer has not been tested yet.
+> every push that changes more than docs. Installing to a real computer has not been tested yet.
 
 ## What works now
 
@@ -31,7 +31,7 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Try it
 
-Every push to GitHub runs the **Build ISO** workflow; download the ISO from the run's
+Every push to GitHub that changes more than docs runs the **Build ISO** workflow; download the ISO from the run's
 artifacts. Or build it yourself (Docker and about 15 GB of free disk):
 
 ```sh

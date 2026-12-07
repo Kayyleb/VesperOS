@@ -101,7 +101,8 @@ icons=$(kreadconfig6 --file "$defaults" --group kdeglobals --group Icons --key T
 plasma-apply-colorscheme "$scheme" >/dev/null
 
 changeicons=
-for f in /usr/lib/*/libexec/plasma-changeicons /usr/libexec/plasma-changeicons; do
+# VESPER_CHANGEICONS replaces the helper search (tests; empty means no helper).
+for f in ${VESPER_CHANGEICONS-/usr/lib/*/libexec/plasma-changeicons /usr/libexec/plasma-changeicons}; do
 	if [ -x "$f" ]; then changeicons=$f; break; fi
 done
 if [ -n "$changeicons" ]; then

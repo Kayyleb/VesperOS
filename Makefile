@@ -1,7 +1,7 @@
 # Build the ISO inside a Debian 13 (trixie) container so your host distro
 # does not matter. Needs Docker (or Podman with the same flags).
 IMAGE ?= debian:trixie
-ISO   ?= $(firstword $(wildcard *.iso))
+ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
 .PHONY: iso clean run lint test check-packages gen
 

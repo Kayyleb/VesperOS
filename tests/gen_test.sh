@@ -1482,6 +1482,8 @@ else
 fi
 
 if command -v rsvg-convert >/dev/null 2>&1; then
+    export HOME="$work/home" XDG_CACHE_HOME="$work/cache"
+    mkdir -p "$HOME" "$XDG_CACHE_HOME"
     run_case 'boot splash: renders with a version at 800x600 and 640x480' bootsplash_render
     run_case 'Plasma theme: recolored light panel renders at the SVG dimensions' plasmatheme_render
     run_case 'hook: renders both modes to correctly sized PNGs and removes SVGs' hook_render

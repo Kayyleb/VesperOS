@@ -28,14 +28,10 @@ MAKE
 grep -Fxq "$script" "$work/lint" || fail 'make lint SCRIPTS must include vesper-appearance'
 echo 'PASS: git mode, shebang, shell syntax, and make lint coverage'
 
-# The absolute plasma-changeicons path cannot be intercepted by PATH.
-for helper in /usr/lib/*/libexec/plasma-changeicons /usr/libexec/plasma-changeicons; do
-    [ ! -x "$helper" ] || fail "the icon fallback test requires a host without $helper"
-done
-
 share=$root/config/includes.chroot/usr/share
 VESPER_SCHEMES_DIR=$share/color-schemes
 VESPER_LNF_DIR=$share/plasma/look-and-feel
+VESPER_CHANGEICONS=''
 HOME=$work/home
 XDG_CONFIG_HOME=$HOME/.config
 APPEARANCE_CALLS=$work/calls
@@ -43,6 +39,7 @@ kdeglobals=$XDG_CONFIG_HOME/kdeglobals
 applets=$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc
 mkdir -p "$work/bin" "$XDG_CONFIG_HOME" "$work/no-themes"
 export VESPER_SCHEMES_DIR VESPER_LNF_DIR HOME XDG_CONFIG_HOME APPEARANCE_CALLS
+export VESPER_CHANGEICONS
 
 cat >"$work/bin/plasma-stub" <<'SH'
 #!/bin/sh
@@ -62,6 +59,7 @@ if [ "$command" = plasma-apply-colorscheme ]; then
 fi
 
 case $command in
+    plasma-changeicons) exit 0 ;;
     plasma-apply-lookandfeel) exit 2 ;;
     kreadconfig6|kwriteconfig6|plasma-apply-colorscheme) ;;
     *) exit 2 ;;
@@ -123,7 +121,7 @@ else
 fi
 SH
 chmod +x "$work/bin/plasma-stub"
-for tool in kreadconfig6 kwriteconfig6 plasma-apply-colorscheme plasma-apply-lookandfeel; do
+for tool in kreadconfig6 kwriteconfig6 plasma-apply-colorscheme plasma-apply-lookandfeel plasma-changeicons; do
     ln -s plasma-stub "$work/bin/$tool"
 done
 
@@ -289,5 +287,16 @@ for mode in light dark; do
         check_change "$mode" "$accent" --mode "$mode" --accent "$accent"
     done <"$work/accents"
 done
+
+label='icon helper override'
+VESPER_CHANGEICONS="$work/bin/plasma-changeicons" run_appearance --mode dark --accent sage
+expect_success
+printf '%s\n' 'plasma-changeicons <Papirus-Dark>' >"$work/expected-helper"
+grep '^plasma-changeicons ' "$APPEARANCE_CALLS" >"$work/helper-calls" || :
+diff -u "$work/expected-helper" "$work/helper-calls" || fail "$label used unexpected helper arguments"
+if grep -Fq 'kwriteconfig6 <--file> <kdeglobals> <--group> <Icons> <--key> <Theme>' "$APPEARANCE_CALLS"; then
+    fail "$label also wrote the icon theme through the fallback"
+fi
+printf 'PASS: %s\n' "$label"
 
 echo 'PASS: changes preserve wallpaper and applet layout without applying a global theme'

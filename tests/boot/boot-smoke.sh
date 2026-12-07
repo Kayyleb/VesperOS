@@ -82,12 +82,14 @@ case $2 in /*) out=$2;; *) out=$PWD/$2;; esac
 mkdir -p "$out" || fail 'cannot create OUTDIR'
 command -v qemu-system-x86_64 >/dev/null || fail 'qemu-system-x86_64 missing'
 command -v python3 >/dev/null || fail 'python3 missing'
+# OVMF_DIR overrides Debian's firmware folder (tests point it at stub files).
+ovmf_dir=${OVMF_DIR:-/usr/share/OVMF}
 for suffix in _4M ''; do
-    code=/usr/share/OVMF/OVMF_CODE${suffix}.fd
-    vars=/usr/share/OVMF/OVMF_VARS${suffix}.fd
+    code=$ovmf_dir/OVMF_CODE${suffix}.fd
+    vars=$ovmf_dir/OVMF_VARS${suffix}.fd
     if [ -r "$code" ] && [ -r "$vars" ]; then firmware=$code; break; fi
 done
-[ "$firmware" != none ] || fail 'no readable OVMF CODE/VARS pair in /usr/share/OVMF'
+[ "$firmware" != none ] || fail "no readable OVMF CODE/VARS pair in $ovmf_dir"
 
 tmp=$(mktemp -d /tmp/vesper-boot.XXXXXXXX) || fail 'cannot create temporary directory'
 cd "$tmp" || fail 'cannot enter temporary directory'
