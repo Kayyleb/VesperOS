@@ -1,6 +1,7 @@
 # Plan: dual-boot beside Debian
 
-Status: draft v2, after a VM prototype and Codex's critique. Waiting for the owner's decision.
+Status: option A chosen by the owner (2026-12-07). Next: a VM prototype of the two-ESP layout,
+then the installer plan.
 Fixes the known limitation in M1 item 14.
 
 ## Problem
