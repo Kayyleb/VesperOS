@@ -1,9 +1,10 @@
 # Roadmap
 
 ## Milestone 0: first boot
-- [ ] `make iso` succeeds on a clean machine
-- [ ] ISO boots in QEMU and on one real laptop (UEFI)
-- [ ] Live session reaches the Plasma desktop with the YourOS Dark scheme
+- [x] `make iso` succeeds on a clean machine (GitHub Actions runner)
+- [x] ISO boots in QEMU with UEFI (CI boot test with screenshots)
+- [ ] ISO boots on one real laptop (UEFI)
+- [x] Live session reaches the Plasma desktop with the Vesper Dark scheme (about 60 s in QEMU)
 - [ ] Calamares installs to disk, with encryption
 
 ## Milestone 1: look and feel
@@ -29,6 +30,6 @@
 - [ ] Opt-in cloud mode with a visible indicator
 
 ## Milestone 5: public release
-- [ ] License chosen, project named
+- [ ] License chosen
 - [ ] Docs site, issue templates, contribution guide
 - [ ] Signed APT repo for project packages, update path tested

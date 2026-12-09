@@ -1,3 +1,12 @@
 #!/bin/sh
+# Run lb build, keep a copy of the output in build.log, and exit with
+# lb build's status (a plain pipe into tee would report tee's status).
 set -e
-lb build noauto "${@}" 2>&1 | tee build.log
+status_file=$(mktemp)
+trap 'rm -f "$status_file"' EXIT
+{
+	set +e
+	lb build noauto "${@}" 2>&1
+	echo $? >"$status_file"
+} | tee build.log
+exit "$(cat "$status_file")"

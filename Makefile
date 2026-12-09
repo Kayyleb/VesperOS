@@ -3,10 +3,10 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(wildcard *.iso))
 
-.PHONY: iso clean run lint
+.PHONY: iso clean run lint test check-packages
 
 iso:
-	docker run --rm --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 			live-build debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
@@ -14,13 +14,26 @@ iso:
 		chmod +x auto/* config/hooks/live/* && \
 		lb config && lb build'
 
+# Fast preflight: do all listed packages resolve on trixie? (about a minute)
+check-packages:
+	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh tools/check-packages.sh
+
 clean:
-	docker run --rm --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && apt-get install -y live-build && lb clean --purge'
 
 # Boot the ISO in QEMU (needs qemu-system-x86_64; remove -enable-kvm if unsupported).
 run:
 	qemu-system-x86_64 -enable-kvm -m 4G -smp 2 -cdrom "$(ISO)" -boot d -vga virtio
 
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
+
+# Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:
-	for f in auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/*; do sh -n "$$f" || exit 1; done
+	for f in $(SCRIPTS); do sh -n "$$f" || exit 1; done
+	if command -v shellcheck >/dev/null; then shellcheck -S warning $(SCRIPTS); \
+	else echo "shellcheck not installed, skipped"; fi
+
+# Each tests/*.sh is a standalone POSIX sh script that exits non-zero on failure.
+test:
+	@set -e; for t in tests/*.sh; do [ -e "$$t" ] || continue; echo "== $$t"; sh "$$t"; done
