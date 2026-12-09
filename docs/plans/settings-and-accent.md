@@ -1,6 +1,6 @@
 # Plan: a calmer System Settings and a visible accent
 
-Status: draft v2, revised after Codex's critique; waiting for the owner's decisions. Comes after M1 (#2, #4).
+Status: v2, revised after Codex's critique; owner decided 2026-12-09 (below). Comes after M1 (#2, #4).
 
 ## Why
 
@@ -87,12 +87,13 @@ Items:
 3. **Login screen and boot menu:** stay neutral.
 4. **Accent title bar:** not planned. Plasma's Colors page offers it for users who want it.
 
-## Owner decisions
+## Owner decisions (2026-12-09)
 
 1. Vesper Settings as the dock's Settings button, with KDE's full settings one tile away:
-   yes or no?
-2. Keep Neutral (grey) as the default accent, or default to a color (for example Blue)?
-3. The active-app mark: a bar or a dot?
+   **yes**.
+2. Default accent: **Neutral**. The aim is a neutral look; users choose a color if they
+   want one.
+3. Active-app mark: **a bar**.
 
 ## Out of scope
 
