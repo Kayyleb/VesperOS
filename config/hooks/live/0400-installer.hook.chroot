@@ -105,7 +105,8 @@ order=$(awk '/^  - (bootloader|shellprocess@vesper_efi_fallback|shellprocess@ves
 # next to it in EFI/vesper (QEMU installs, with and without Secure Boot). Limitation:
 # if the ESP already has EFI/debian/grub.cfg (Debian on the same disk, or a leftover
 # reused through manual partitioning) GRUB reads that file and Vesper's menu is not
-# reached. Erase-disk installs make a new ESP. Set the id
+# reached. Erase-disk installs make a new ESP; vesper-install warns and vesper-espcheck
+# stops the install when the chosen ESP has one (below). Set the id
 # explicitly: Calamares' default would be "Vesper", not the postinst's "vesper".
 bootloader=$cal/modules/bootloader.conf
 if ! grep -q '^[[:space:]]*efiBootloaderId:' "$bootloader"; then
@@ -119,6 +120,42 @@ fi
 	[ "$(grep -c '^efiBootloaderId: "vesper"$' "$bootloader")" -eq 1 ] ||
 	fail "efiBootloaderId is not \"vesper\" in $bootloader"
 
+# bootloader.conf: Calamares' own UEFI fallback copies GRUB over EFI/BOOT/BOOTX64.EFI
+# on every install, even on an EFI partition shared with Windows or another Linux, whose
+# fallback loader it replaces. Turn it off; the vesper_efi_fallback step writes the
+# fallback only when it is missing or already Vesper's (usr/lib/vesper/installer/efi-fallback).
+if grep -q '^[[:space:]]*installEFIFallback:' "$bootloader"; then
+	edit "$bootloader" 's/^[[:space:]]*installEFIFallback:.*$/installEFIFallback: false/'
+else
+	printf '\n# Vesper: see vesper_efi_fallback.\ninstallEFIFallback: false\n' >>"$bootloader"
+fi
+if [ "$(grep -c '^[[:space:]]*installEFIFallback:' "$bootloader")" -ne 1 ] ||
+	! grep -qx 'installEFIFallback: false' "$bootloader"; then
+	fail "installEFIFallback is not false in $bootloader"
+fi
+[ -x "$root/usr/lib/vesper/installer/efi-fallback" ] ||
+	fail "missing $root/usr/lib/vesper/installer/efi-fallback"
+
+# settings.conf: the vesper-espcheck job checks the EFI partition right after the
+# installer mounts it and before anything is copied (it stops an install whose EFI
+# partition has Debian's GRUB config: usr/lib/calamares/modules/vesper-espcheck).
+if ! grep -qx '  - vesper-espcheck' "$settings"; then
+	[ "$(grep -c '^  - mount$' "$settings")" -eq 1 ] || fail "no single '  - mount' step in $settings"
+	awk '{ print } $0 == "  - mount" { print "  - vesper-espcheck" }' "$settings" >"$settings.tmp"
+	cat "$settings.tmp" >"$settings"
+	rm "$settings.tmp"
+fi
+[ "$(grep -c '^  - vesper-espcheck$' "$settings")" -eq 1 ] ||
+	fail "vesper-espcheck step not added exactly once in $settings"
+order=$(awk '/^- exec:$/ { on = 1; next } /^- / { on = 0 }
+	on && /^  - / { sub(/^  - /, ""); printf "%s ", $0; if (++n == 4) exit }' "$settings")
+[ "$order" = "partition mount vesper-espcheck unpackfs " ] ||
+	fail "install steps don't start partition, mount, vesper-espcheck, unpackfs in $settings (order: $order)"
+for f in module.desc main.py; do
+	[ -f "$root/usr/lib/calamares/modules/vesper-espcheck/$f" ] ||
+		fail "missing $root/usr/lib/calamares/modules/vesper-espcheck/$f"
+done
+
 # welcome.conf: Vesper has no support, known-issues or release-notes pages yet.
 welcome=$cal/modules/welcome.conf
 for key in showSupportUrl showKnownIssuesUrl showReleaseNotesUrl; do
@@ -131,11 +168,15 @@ edit "$launcher" \
 	-e 's/^Name=Install Debian$/Name=Install Vesper/' \
 	-e 's/^Comment=.*/Comment=Install Vesper on this computer/' \
 	-e 's/^Icon=install-debian$/Icon=vesper-installer/' \
-	-e 's/^Keywords=calamares;system;install;debian;installer$/Keywords=calamares;system;install;vesper;installer/'
+	-e 's/^Keywords=calamares;system;install;debian;installer$/Keywords=calamares;system;install;vesper;installer/' \
+	-e 's/^Exec=calamares-install-debian$/Exec=vesper-install/'
 grep -qx 'Name=Install Vesper' "$launcher" || fail "launcher name not set in $launcher"
 grep -qx 'Icon=vesper-installer' "$launcher" || fail "launcher icon not set in $launcher"
-# Exec=calamares-install-debian is Debian's wrapper script; only that line may say Debian.
-left=$(grep -i 'debian' "$launcher" | grep -vx 'Exec=calamares-install-debian' || :)
+# vesper-install checks the EFI partitions, then runs Debian's calamares-install-debian.
+grep -qx 'Exec=vesper-install' "$launcher" || fail "launcher Exec not set in $launcher"
+[ -x "$root/usr/local/bin/vesper-install" ] || fail "missing $root/usr/local/bin/vesper-install"
+[ -x "$root/usr/bin/kdialog" ] || fail "missing $root/usr/bin/kdialog (vesper-install's dialog)"
+left=$(grep -i 'debian' "$launcher" || :)
 [ -z "$left" ] || fail "launcher still says Debian: $left"
 [ -f "$root/usr/share/icons/hicolor/scalable/apps/vesper-installer.svg" ] ||
 	fail "missing vesper-installer.svg icon"

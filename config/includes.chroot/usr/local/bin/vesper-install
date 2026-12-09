@@ -1,0 +1,119 @@
+#!/bin/sh
+# vesper-install: the live session's "Install Vesper" launcher. Checks the computer's EFI
+# partitions before the installer opens, then starts it (Debian's calamares-install-debian).
+#
+# Debian's signed GRUB always reads EFI/debian/grub.cfg on its own EFI partition (ESP) if
+# that file exists. If Vesper is installed to an ESP that already has one (Debian, or a
+# leftover), the computer starts Debian's menu and Vesper is never reached. The installer
+# reuses an existing ESP in its automatic modes, and only shows the layout once it starts
+# writing, so the check runs here, before anything is changed. It is read-only: each ESP
+# is mounted read-only in a temp dir and unmounted again. The live medium's own disk is
+# skipped (its boot partition has an EFI/debian/grub.cfg of its own).
+#
+# If it finds one, or can't read an ESP, a dialog explains how to give Vesper its own
+# ESP, with Continue and Cancel. The installer's vesper-espcheck step checks again once
+# the disks are mounted.
+#
+# VESPER_LIVE_MEDIUM overrides the live medium's mount point (tests use it).
+set -u
+
+medium=${VESPER_LIVE_MEDIUM:-/run/live/medium}
+esp_gpt=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+tmp=
+mounted=
+cleanup() {
+	if [ -n "$mounted" ]; then
+		sudo -n umount "$mounted" 2>/dev/null && rmdir "$mounted" 2>/dev/null
+		mounted=
+	fi
+	[ -z "$tmp" ] || rmdir "$tmp" 2>/dev/null
+	tmp=
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# The disk the live system runs from: an ESP there is the live medium's own.
+skip_disk=
+src=$(findmnt -rno SOURCE "$medium" 2>/dev/null | head -n 1)
+if [ -n "$src" ]; then
+	skip_disk=$(lsblk -rnpo PKNAME "$src" 2>/dev/null | head -n 1)
+	[ -n "$skip_disk" ] || skip_disk=$src
+fi
+
+found=
+unreadable=
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/vesper-install.XXXXXX") || tmp=
+n=0
+# list_esps: print each ESP's device, except those on the live medium's disk.
+# lsblk prints NAME PKNAME PARTTYPE; whole disks have no PKNAME or PARTTYPE.
+list_esps() {
+	lsblk -rnpo NAME,PKNAME,PARTTYPE 2>/dev/null | while read -r name disk type; do
+		case $(printf '%s' "$type" | tr 'A-F' 'a-f') in
+		"$esp_gpt" | 0xef) ;;
+		*) continue ;;
+		esac
+		[ -n "$skip_disk" ] && [ "$disk" = "$skip_disk" ] && continue
+		printf '%s\n' "$name"
+	done
+}
+esps=$(list_esps)
+
+for dev in $esps; do
+	n=$((n + 1))
+	dir=$tmp/$n
+	if [ -z "$tmp" ] || ! mkdir "$dir" 2>/dev/null; then
+		unreadable="$unreadable $dev"
+		continue
+	fi
+	if ! sudo -n mount -o ro,nodev,nosuid,noexec -t vfat "$dev" "$dir" 2>/dev/null; then
+		rmdir "$dir" 2>/dev/null
+		unreadable="$unreadable $dev"
+		continue
+	fi
+	mounted=$dir
+	# FAT is case-insensitive, so this also matches efi/Debian/GRUB.CFG.
+	[ ! -e "$dir/EFI/debian/grub.cfg" ] || found="$found $dev"
+	if sudo -n umount "$dir" 2>/dev/null; then
+		rmdir "$dir" 2>/dev/null
+		mounted=
+	else
+		# Still mounted: stop here rather than mount the next one; cleanup retries.
+		unreadable="$unreadable $dev"
+		break
+	fi
+done
+cleanup
+
+steps='To install Vesper beside it:
+1. In the installer, choose "Manual partitioning".
+2. Create a 512 MiB FAT32 partition, set its mount point to /boot/efi and give it the "boot" flag.
+3. Leave the existing EFI partition as it is: no mount point, not formatted.
+
+After installing, pick which system to start from your computer'"'"'s boot menu (often F12, F11 or Esc when it powers on).'
+
+msg=
+if [ -n "$found" ]; then
+	msg="An EFI partition on this computer has a Debian boot loader:$found
+
+If Vesper shares that partition, the computer starts Debian's boot menu instead of Vesper's, and Vesper won't start.
+
+$steps"
+	[ -z "$unreadable" ] || msg="$msg
+
+Vesper also couldn't check:$unreadable"
+elif [ -n "$unreadable" ]; then
+	msg="Vesper couldn't check these EFI partitions for another system's boot loader:$unreadable
+
+If one of them has a Debian boot loader and Vesper shares it, the computer starts Debian's boot menu instead of Vesper's.
+
+$steps"
+fi
+
+if [ -n "$msg" ]; then
+	kdialog --title "Install Vesper" --warningcontinuecancel "$msg" \
+		--continue-label "Continue to the installer" || exit 0
+fi
+
+trap - EXIT INT TERM HUP
+exec calamares-install-debian "$@"
