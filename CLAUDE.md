@@ -21,13 +21,18 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 - Image build: live-build inside a `debian:trixie` container (`make iso`) and GitHub Actions.
 - Installer: Calamares, with encryption offered.
 - Theme: one neutral zinc scale, mirrored light and dark. Accent is a user setting, Neutral
-  is the default. Tokens are in `docs/DESIGN.md` and implemented in
-  `config/includes.chroot/usr/share/color-schemes/`.
+  is the default. Tokens are in `design/tokens.json` (table in
+  `docs/DESIGN.md`); `make gen` turns them into color schemes and wallpapers.
 - Search: phase 1 Baloo + KRunner behind a custom QML launcher; phase 2 a Rust indexing
   daemon (Tantivy or SQLite FTS5) as a systemd user service over D-Bus.
 - AI: optional and off the critical path. `vesper-ai-tier` picks low, mid or high. Local
   models via llama.cpp. Cloud only by opt-in with a visible indicator.
 - Privacy: no telemetry, ufw deny-incoming, AppArmor, LUKS.
+- Defaults (owner, 2026-12-06): light mode first, Neutral accent; top bar with tray and clock
+  but no global menu; standard minimize/maximize/close buttons; Marknote as the notes app;
+  Brave Origin (Brave's apt repo) as the only and default browser. Flatpak apps we ship are
+  preinstalled in the ISO, not installed on first boot.
+- Open: license (owner researching), commit email (owner will change it).
 
 ## Status
 
@@ -108,6 +113,15 @@ Commit early and often in small steps, on a branch off `main`. Every push runs t
 Commit messages end with exactly one trailer, `Co-Authored-By: Claude Opus 5.5
 <noreply@anthropic.com>`; no session link or other trailers (the owner's rule). When Codex
 wrote the change (tests), say so in the body: "Written by Codex, reviewed by Claude."
+
+### Private notes
+
+`docs/notes/` holds the owner's private project notes (git-ignored, on the owner's Mac
+only): decisions, design choices, gotchas and open questions, one topic per short `.md`
+file with an index in `docs/notes/README.md`. When a decision is made or revisited, update
+the matching note in the same session. Keep notes short; add a new file rather than
+growing one note too far. Codex and subagent prompts must say not to read `docs/notes/`
+(Codex sends what it reads to OpenAI).
 
 ## Useful commands
 

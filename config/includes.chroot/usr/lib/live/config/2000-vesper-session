@@ -1,0 +1,52 @@
+#!/bin/sh
+# Vesper live session: no automatic screen lock, dimming, display off or sleep, so
+# someone trying the system or running the installer is not locked out or put to sleep.
+#
+# live-config runs every file in /usr/lib/live/config at boot, only when the kernel
+# command line has boot=live, before the display manager starts. The settings go into
+# the live system's RAM overlay, so an installed system (copied from the squashfs by
+# Calamares) never gets them. They are appended to the system-wide KDE config files,
+# which have the lowest priority, so the live user can still change them.
+#
+# VESPER_LIVE_ROOT (default empty) prefixes every path; tests use it.
+
+set -e
+
+root=${VESPER_LIVE_ROOT:-}
+state="$root/var/lib/live/config/vesper-session"
+
+# live-config runs each component once per boot; the state file records it.
+if [ -e "$state" ]
+then
+	exit 0
+fi
+
+printf " vesper-session"
+
+mkdir -p "$root/etc/xdg" "$(dirname "$state")"
+
+# kscreenlocker: no lock after idle, none on resume.
+cat >> "$root/etc/xdg/kscreenlockerrc" <<'CONF'
+
+[Daemon]
+Autolock=false
+LockOnResume=false
+CONF
+
+# PowerDevil (Plasma 6 profiles): on AC and on battery, never dim, turn off the
+# display or suspend when idle (AutoSuspendAction 0 = no action). LowBattery keeps
+# Plasma's defaults, so a nearly empty battery still saves itself.
+for profile in AC Battery
+do
+	cat >> "$root/etc/xdg/powerdevilrc" <<CONF
+
+[$profile][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+
+[$profile][SuspendAndShutdown]
+AutoSuspendAction=0
+CONF
+done
+
+touch "$state"

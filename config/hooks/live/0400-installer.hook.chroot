@@ -1,0 +1,141 @@
+#!/bin/sh
+# Installer branding: Calamares shows Vesper, the launcher says "Install Vesper".
+#
+# calamares-settings-debian ships Debian's installer config in /etc/calamares and
+# the launcher in /usr/share/applications. This hook edits those files in place
+# rather than replacing them, so Debian's install steps stay as they are. The live
+# image is never upgraded, and the installer removes calamares-settings-debian from
+# installed systems, so dpkg never has to merge these edits.
+#
+# The Vesper branding itself (tools/gen/installer.py) is in
+# /etc/calamares/branding/vesper; this hook renders its SVGs to PNG and fills in
+# the version from os-release. Every edit is checked afterwards, so a change in
+# Debian's files fails the build here instead of shipping Debian's installer.
+# Idempotent: a second run changes nothing.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+cal=$root/etc/calamares
+brand=$cal/branding/vesper
+launcher=$root/usr/share/applications/calamares-install-debian.desktop
+
+fail() {
+	echo "installer: $*" >&2
+	exit 1
+}
+
+# edit FILE SED-ARGS...: sed in place, portable (GNU and BSD sed differ on -i).
+edit() {
+	file=$1
+	shift
+	sed "$@" "$file" > "$file.tmp"
+	cat "$file.tmp" > "$file"
+	rm "$file.tmp"
+}
+
+for f in "$cal/settings.conf" "$cal/modules/bootloader.conf" "$cal/modules/welcome.conf" \
+	"$launcher" "$brand/branding.desc" "$brand/show.qml"; do
+	[ -f "$f" ] || fail "missing $f"
+done
+
+# Images: logo.png and welcome.png from the generated SVGs.
+for name in logo welcome; do
+	if [ -e "$brand/$name.svg" ]; then
+		rsvg-convert -o "$brand/$name.png.tmp" "$brand/$name.svg"
+		mv "$brand/$name.png.tmp" "$brand/$name.png"
+		rm "$brand/$name.svg"
+	fi
+	[ -s "$brand/$name.png" ] || fail "missing or empty $brand/$name.png"
+done
+
+# Version: VERSION_ID from os-release (0200-branding.hook.chroot writes it).
+version=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$root/usr/lib/os-release")
+[ -n "$version" ] || fail "no VERSION_ID in $root/usr/lib/os-release"
+case $version in *[!0-9A-Za-z.~+-]*) fail "unexpected VERSION_ID '$version'" ;; esac
+edit "$brand/branding.desc" "s/@VERSION@/$version/g"
+! grep -q '@VERSION@' "$brand/branding.desc" || fail "@VERSION@ left in branding.desc"
+
+# settings.conf: use the Vesper branding, and run two steps on the installed system
+# before Calamares unmounts it (after the bootloader step): the UEFI fallback boot
+# path (shellprocess_vesper_efi_fallback.conf) and the cleanup of live-session files.
+settings=$cal/settings.conf
+edit "$settings" 's/^branding: debian$/branding: vesper/'
+if ! grep -qx '  - shellprocess@vesper_cleanup' "$settings"; then
+	[ "$(grep -c '^  - umount$' "$settings")" -eq 1 ] || fail "no single '  - umount' step in $settings"
+	awk '$0 == "  - umount" { print "  - shellprocess@vesper_efi_fallback"; print "  - shellprocess@vesper_cleanup" } { print }' \
+		"$settings" > "$settings.tmp"
+	cat "$settings.tmp" > "$settings"
+	rm "$settings.tmp"
+fi
+if ! grep -qx 'instances:' "$settings"; then
+	cat >> "$settings" <<'EOF'
+
+# Vesper: UEFI fallback boot path, and remove live-session-only files from the
+# installed system.
+instances:
+- id: vesper_efi_fallback
+  module: shellprocess
+  config: shellprocess_vesper_efi_fallback.conf
+- id: vesper_cleanup
+  module: shellprocess
+  config: shellprocess_vesper_cleanup.conf
+EOF
+fi
+grep -qx 'branding: vesper' "$settings" || fail "branding not set in $settings"
+for step in efi_fallback cleanup; do
+	[ "$(grep -c "^  - shellprocess@vesper_$step\$" "$settings")" -eq 1 ] ||
+		fail "$step step not added exactly once in $settings"
+	# An instances: block that was already there (not ours) would skip ours above.
+	[ "$(grep -c "^- id: vesper_$step\$" "$settings")" -eq 1 ] ||
+		fail "instance vesper_$step not defined exactly once in $settings"
+	[ -f "$cal/modules/shellprocess_vesper_$step.conf" ] ||
+		fail "missing $cal/modules/shellprocess_vesper_$step.conf"
+done
+order=$(awk '/^  - (bootloader|shellprocess@vesper_efi_fallback|shellprocess@vesper_cleanup|umount)$/ {
+	sub(/^  - /, ""); printf "%s ", $0 }' "$settings")
+[ "$order" = "bootloader shellprocess@vesper_efi_fallback shellprocess@vesper_cleanup umount " ] ||
+	fail "Vesper steps are not between bootloader and umount in $settings (order: $order)"
+
+# bootloader.conf: install GRUB to EFI/vesper. Calamares' grubcfg already writes
+# GRUB_DISTRIBUTOR="Vesper", and Debian's grub-efi postinst re-runs grub-install into
+# EFI/<first word of GRUB_DISTRIBUTOR, lowercased> on every GRUB update, so this keeps
+# the install and the updates in one folder. Debian's signed GRUB is built with prefix
+# /EFI/debian. When the ESP has no EFI/debian it reads the grub.cfg grub-install writes
+# next to it in EFI/vesper (QEMU installs, with and without Secure Boot). Limitation:
+# if the ESP already has EFI/debian/grub.cfg (Debian on the same disk, or a leftover
+# reused through manual partitioning) GRUB reads that file and Vesper's menu is not
+# reached. Erase-disk installs make a new ESP. Set the id
+# explicitly: Calamares' default would be "Vesper", not the postinst's "vesper".
+bootloader=$cal/modules/bootloader.conf
+if ! grep -q '^[[:space:]]*efiBootloaderId:' "$bootloader"; then
+	cat >> "$bootloader" <<'EOF'
+
+# Vesper: matches GRUB_DISTRIBUTOR, so GRUB updates install to the same folder.
+efiBootloaderId: "vesper"
+EOF
+fi
+[ "$(grep -c '^[[:space:]]*efiBootloaderId:' "$bootloader")" -eq 1 ] &&
+	[ "$(grep -c '^efiBootloaderId: "vesper"$' "$bootloader")" -eq 1 ] ||
+	fail "efiBootloaderId is not \"vesper\" in $bootloader"
+
+# welcome.conf: Vesper has no support, known-issues or release-notes pages yet.
+welcome=$cal/modules/welcome.conf
+for key in showSupportUrl showKnownIssuesUrl showReleaseNotesUrl; do
+	edit "$welcome" "s/^\($key:[[:space:]]*\)true[[:space:]]*$/\1false/"
+	grep -q "^$key:[[:space:]]*false[[:space:]]*$" "$welcome" || fail "$key not false in $welcome"
+done
+
+# Launcher (menu entry, and the desktop icon add-calamares-desktop-icon copies from it).
+edit "$launcher" \
+	-e 's/^Name=Install Debian$/Name=Install Vesper/' \
+	-e 's/^Comment=.*/Comment=Install Vesper on this computer/' \
+	-e 's/^Icon=install-debian$/Icon=vesper-installer/' \
+	-e 's/^Keywords=calamares;system;install;debian;installer$/Keywords=calamares;system;install;vesper;installer/'
+grep -qx 'Name=Install Vesper' "$launcher" || fail "launcher name not set in $launcher"
+grep -qx 'Icon=vesper-installer' "$launcher" || fail "launcher icon not set in $launcher"
+# Exec=calamares-install-debian is Debian's wrapper script; only that line may say Debian.
+left=$(grep -i 'debian' "$launcher" | grep -vx 'Exec=calamares-install-debian' || :)
+[ -z "$left" ] || fail "launcher still says Debian: $left"
+[ -f "$root/usr/share/icons/hicolor/scalable/apps/vesper-installer.svg" ] ||
+	fail "missing vesper-installer.svg icon"

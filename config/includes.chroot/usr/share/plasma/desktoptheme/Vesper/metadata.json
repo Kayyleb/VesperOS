@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/Theme",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Vesper project"
+            }
+        ],
+        "Description": "Vesper: translucent floating dock and top bar, colors from the active scheme",
+        "EnabledByDefault": true,
+        "Id": "Vesper",
+        "Name": "Vesper",
+        "Version": "0.1"
+    },
+    "X-Plasma-API": "5.0"
+}

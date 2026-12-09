@@ -1,0 +1,408 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+export TMPDIR="$work"
+
+python3 -I - "$work" <<'PY'
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+work = Path(sys.argv[1])
+signature = b"\x89PNG\r\n\x1a\n"
+
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+def png(name, width, height, depth, color, raw, interlace=0, palette=b""):
+    header = struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, interlace)
+    data = zlib.compress(raw)
+    mid = len(data) // 2
+    (work / name).write_bytes(signature + chunk(b"IHDR", header) + palette
+                              + chunk(b"IDAT", data[:mid]) + chunk(b"IDAT", data[mid:])
+                              + chunk(b"IEND", b""))
+
+def encode(row, above, channels, kind):
+    encoded = bytearray([kind])
+    for i, value in enumerate(row):
+        a = row[i - channels] if i >= channels else 0
+        b = above[i]
+        c = above[i - channels] if i >= channels else 0
+        p = a + b - c
+        nearest = min((a, b, c), key=lambda x: abs(x - p))
+        predictor = (0, a, b, (a + b) // 2, nearest)[kind]
+        encoded.append((value - predictor) % 256)
+    return encoded
+
+target = (236, 238, 241)
+for color, channels in [(2, 3), (6, 4)]:
+    for kind in range(5):
+        raw = bytearray()
+        above = bytes(10 * channels)
+        for y in range(10):
+            row = bytearray()
+            for x in range(10):
+                # Permute 0..99 so the 37 matches cross row boundaries.
+                n = ((10 * y + x) * 17) % 100
+                sign = 1 if n % 2 else -1
+                rgb = list(target)
+                if n < 37:
+                    rgb = [v + sign * 6 for v in target]
+                else:
+                    rgb[n % 3] += sign * 7
+                row.extend(rgb)
+                if channels == 4:
+                    row.append((n * 31) % 256)
+            raw.extend(encode(row, above, channels, kind))
+            above = row
+        png(f"{color}-{kind}.png", 10, 10, 8, color, raw)
+
+(work / "signature.png").write_bytes(b"not PNG!")
+png("16-bit.png", 1, 1, 16, 2, bytes(7))
+png("interlaced.png", 1, 1, 8, 2, bytes(4), interlace=1)
+png("palette.png", 1, 1, 8, 3, bytes(2), palette=chunk(b"PLTE", bytes(target)))
+png("unknown-filter.png", 1, 1, 8, 2, bytes([5, *target]))
+
+# 100x40 frames for the boot harness. Every pixel is black except the given number
+# of target-colored pixels in rows 0-3, rows 4-27 (the top bar rows boot-smoke
+# checks) and rows 28-39, each counted from the start of that band.
+def frame(name, above, bar, below, rgb=target):
+    pixels = bytearray()
+    for count, rows in [(above, 4), (bar, 24), (below, 12)]:
+        assert 0 <= count <= rows * 100
+        pixels += bytes(rgb) * count + bytes(3 * (rows * 100 - count))
+    raw = b"".join(b"\0" + pixels[y * 300:(y + 1) * 300] for y in range(40))
+    png(f"{name}.png", 100, 40, 8, 2, raw)
+
+# Overall fraction cutoff is 10% (400 of 4000 pixels); the top bar must be under half
+# sky (under 1200 of its 2400 pixels).
+frame("dark", 0, 0, 0)
+# Overall 2790/4000; bar 1190/2400 = 0.4958. Counting row 3 or row 28 as bar would
+# give 1290/2500 = 0.516 and fail, so the row range is checked exactly.
+frame("desktop", 400, 1190, 1200)
+frame("below-threshold", 0, 0, 399)        # overall 399/4000, bar 0
+frame("at-threshold", 0, 0, 400)
+# Exactly half the bar is sky, including both boundary rows. Dropping rows 4
+# and 27 together must not turn this rejection into a pass.
+sky_row = b"\0" + bytes(target) * 100
+black_row = bytes(301)
+png("bar-half.png", 100, 40, 8, 2,
+    black_row * 4 + sky_row * 6 + black_row * 12 + sky_row * 6 + black_row * 12)
+frame("lock-screen", 400, 2400, 1200)      # bare wallpaper everywhere
+# Each colored pixel is at the tolerance boundary for the test color #27384A.
+frame("dark-pending", 0, 0, 399, (45, 50, 80))
+frame("dark-desktop", 0, 0, 400, (45, 50, 80))
+PY
+
+fraction() {
+    python3 -I tests/boot/frame_color.py "$1" '#eceef1'
+}
+
+for color in 2 6; do
+    for filter in 0 1 2 3 4; do
+        name="$color-$filter.png"
+        actual=$(fraction "$work/$name")
+        if [ "$actual" != 0.37 ]; then
+            echo "FAIL: $name gave $actual, expected 0.37" >&2
+            exit 1
+        fi
+    done
+done
+echo 'PASS: all five PNG filters in RGB and RGBA, inclusive per-channel tolerance'
+
+reject() {
+    if fraction "$work/$1.png" >"$work/out" 2>"$work/error"; then
+        echo "FAIL: accepted $1.png" >&2
+        exit 1
+    fi
+    if ! grep -Fq "$2" "$work/error"; then
+        echo "FAIL: $1.png did not report $2" >&2
+        cat "$work/error" >&2
+        exit 1
+    fi
+}
+reject signature 'bad PNG signature'
+reject 16-bit 'depth=16'
+reject interlaced 'interlace=1'
+reject palette 'color type=3'
+reject unknown-filter 'row filter 5'
+echo 'PASS: malformed signature and unsupported PNG formats rejected'
+
+rows() {
+    python3 -I tests/boot/frame_color.py "$work/desktop.png" '#eceef1' "$@"
+}
+check_rows() {
+    actual=$(python3 -I tests/boot/frame_color.py "$work/$1.png" '#eceef1' "$2" "$3")
+    if ! LC_ALL=C awk -v f="$actual" -v matches="$4" -v total="$5" 'BEGIN {
+        error = f * total - matches
+        exit !(f ~ /^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/ && error > -0.001 && error < 0.001)
+    }'; then
+        echo "FAIL: $1 rows [$2,$3) gave $actual, expected $4/$5" >&2
+        exit 1
+    fi
+}
+check_rows desktop 4 28 1190 2400
+check_rows desktop 0 4 400 400
+check_rows desktop 28 40 1200 1200
+check_rows desktop 0 40 2790 4000
+check_rows desktop 3 28 1290 2500
+check_rows desktop 4 29 1290 2500
+# Row 2 of the Up-filtered RGBA fixture needs the decoded row above it.
+check_rows 6-2 2 3 2 10
+echo 'PASS: row range counts only rows FIRST_ROW <= y < END_ROW'
+
+# Each bad range must fail cleanly: non-zero exit, nothing on stdout, the expected
+# message on stderr and no Python traceback.
+reject_rows() {
+    expected=$1
+    shift
+    if rows "$@" >"$work/out" 2>"$work/error"; then
+        echo "FAIL: accepted rows '$*'" >&2
+        exit 1
+    fi
+    if [ -s "$work/out" ] || grep -q Traceback "$work/error" ||
+       ! grep -Fq -- "$expected" "$work/error"; then
+        echo "FAIL: rows '$*' did not fail with: $expected" >&2
+        cat "$work/out" "$work/error" >&2
+        exit 1
+    fi
+}
+reject_rows usage: 4
+reject_rows usage: 4 28 40
+reject_rows "outside the image's 40 rows" 28 4
+reject_rows "outside the image's 40 rows" 4 4
+reject_rows "outside the image's 40 rows" 0 41
+reject_rows 'rows must be non-negative integers' -1 28
+reject_rows 'rows must be non-negative integers' 4 x
+reject_rows 'rows must be non-negative integers' 4.0 28
+echo 'PASS: malformed, empty, reversed and out-of-range row ranges rejected'
+
+: >"$work/live.iso"
+for invalid in '17181b' '#17181' '#17181bf' '#17181g' ''; do
+    if sh tests/boot/boot-smoke.sh "$work/live.iso" "$work/invalid" 1 '#eceef1' "$invalid" \
+        >"$work/out" 2>"$work/error"; then
+        echo "FAIL: accepted DARK_COLOR '$invalid'" >&2
+        exit 1
+    fi
+    grep -q 'result=DARK_COLOR must be #rrggbb$' "$work/error" || { cat "$work/error" >&2; exit 1; }
+done
+echo 'PASS: malformed DARK_COLOR rejected'
+
+ovmf=$work/ovmf
+incomplete_ovmf=$work/ovmf-incomplete
+mkdir "$work/bin" "$ovmf" "$incomplete_ovmf"
+: >"$ovmf/OVMF_CODE_4M.fd"
+: >"$ovmf/OVMF_VARS_4M.fd"
+: >"$incomplete_ovmf/OVMF_CODE_4M.fd"
+BOOT_TEST_MKTEMP=$(command -v mktemp)
+BOOT_TEST_PYTHON=$(command -v python3)
+BOOT_TEST_WORK=$work
+export BOOT_TEST_MKTEMP BOOT_TEST_PYTHON BOOT_TEST_WORK
+
+# Keep boot-smoke's hard-coded /tmp workspace under this test's temp directory.
+cat >"$work/bin/mktemp" <<'SH'
+#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -d ] && [ "$2" = /tmp/vesper-boot.XXXXXXXX ]; then
+    set -- -d "$BOOT_TEST_WORK/vesper-boot.XXXXXXXX"
+fi
+exec "$BOOT_TEST_MKTEMP" "$@"
+SH
+
+# Advance only the harness clock. The monitor still uses real I/O deadlines.
+cat >"$work/bin/date" <<'SH'
+#!/bin/sh
+[ "$1" = '+%s' ] || exit 1
+cat "$BOOT_TEST_WORK/clock"
+SH
+cat >"$work/bin/sleep" <<'SH'
+#!/bin/sh
+read -r now <"$BOOT_TEST_WORK/clock"
+echo "$((now + $1))" >"$BOOT_TEST_WORK/clock"
+SH
+
+# Use an anonymous socket pair so the HMP exchange works in sandboxes that
+# prohibit binding Unix sockets. Only the monitor's Python invocation uses it.
+cat >"$work/hmp.py" <<'PY'
+import os
+import socket
+import subprocess
+import sys
+
+if sys.argv[1] == "launch":
+    client, server = socket.socketpair()
+    with client, server:
+        env = dict(os.environ, BOOT_TEST_HMP_CLIENT=str(client.fileno()),
+                   BOOT_TEST_HMP_SERVER=str(server.fileno()))
+        sys.exit(subprocess.call(sys.argv[2:], env=env,
+                                 pass_fds=(client.fileno(), server.fileno())))
+
+
+class MonitorSocket(socket.socket):
+    def connect(self, address):
+        assert address == "monitor.sock", address
+        self.sendall(b"\n")  # Tell the server to send a new connection's greeting.
+
+
+def monitor_socket(family):
+    assert family == socket.AF_UNIX, family
+    return MonitorSocket(fileno=os.dup(int(os.environ["BOOT_TEST_HMP_CLIENT"])))
+
+
+socket.socket = monitor_socket
+sys.argv = sys.argv[1:]
+exec(compile(sys.stdin.buffer.read(), "<boot-smoke monitor>", "exec"), {"__name__": "__main__"})
+PY
+cat >"$work/bin/python3" <<'SH'
+#!/bin/sh
+if [ "${1-}" = - ]; then
+    exec "$BOOT_TEST_PYTHON" -I "$BOOT_TEST_WORK/hmp.py" "$@"
+fi
+exec "$BOOT_TEST_PYTHON" "$@"
+SH
+
+cat >"$work/bin/qemu-system-x86_64" <<'PY'
+#!/usr/bin/env python3
+import os
+import shutil
+import socket
+from pathlib import Path
+
+fixtures = Path(os.environ["BOOT_TEST_WORK"])
+frames = iter(("dark", os.environ["BOOT_TEST_AT_30"], os.environ["BOOT_TEST_FINAL"]))
+dark_on = int(os.environ["BOOT_TEST_DARK_ON"])
+attempt = 0
+submitted = 0
+prompt = b"\r\n(qemu) "
+with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn.makefile("rb") as stream:
+    for greeting_request in stream:
+        assert greeting_request == b"\n", greeting_request
+        conn.sendall(b"QEMU test monitor" + prompt)
+        command = stream.readline().rstrip(b"\r\n")
+        if command == b"quit":
+            break
+        if command.startswith(b"sendkey "):
+            with (fixtures / "keys").open("ab") as log:
+                log.write(command + b"\n")
+            if command == b"sendkey ret":
+                attempt += 1
+                submitted = int((fixtures / "clock").read_text())
+        elif command == b"screendump frame.png -f png":
+            if attempt:
+                elapsed = int((fixtures / "clock").read_text()) - submitted
+                with (fixtures / "polls").open("a") as log:
+                    print(attempt, elapsed, file=log)
+                frame = "dark-desktop" if attempt == dark_on else "dark-pending"
+            else:
+                frame = next(frames)
+            shutil.copyfile(fixtures / f"{frame}.png", "frame.png")
+        else:
+            raise ValueError(f"unexpected HMP command: {command!r}")
+        conn.sendall(prompt)
+PY
+chmod +x "$work/bin/"*
+
+if PATH="$work/bin:$PATH" OVMF_DIR="$incomplete_ovmf" \
+    sh tests/boot/boot-smoke.sh "$work/live.iso" "$work/missing-firmware" 1 \
+    >"$work/out" 2>"$work/error"; then
+    echo 'FAIL: accepted an OVMF directory with missing VARS firmware' >&2
+    exit 1
+fi
+if ! grep -Fq "result=no readable OVMF CODE/VARS pair in $incomplete_ovmf" "$work/error"; then
+    cat "$work/error" >&2
+    exit 1
+fi
+echo 'PASS: rejects an OVMF directory with an incomplete firmware pair'
+
+boot_case() {
+    name=$1
+    desktop_at_30=$2
+    final_frame=$3
+    expected_status=$4
+    expected_reason=$5
+    shift 5
+    output=$work/$name
+    status=0
+    echo 0 >"$work/clock"
+    : >"$work/keys"
+    : >"$work/polls"
+    PATH="$work/bin:$PATH" OVMF_DIR="$ovmf" \
+        BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
+        BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" \
+        "$BOOT_TEST_PYTHON" -I "$work/hmp.py" launch \
+        sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" 31 '#eceef1' "$@" \
+        >"$work/out" 2>"$work/boot.log" || status=$?
+    reason=$(sed -n 's/^boot-smoke: .* result=//p' "$work/boot.log")
+    if [ "$status" -ne "$expected_status" ] ||
+       ! printf '%s\n' "$reason" | grep -Eq "$expected_reason" ||
+       ! cmp -s "$work/dark.png" "$output/shot-0000s.png" ||
+       ! cmp -s "$work/$desktop_at_30.png" "$output/shot-0030s.png" ||
+       ! cmp -s "$work/$final_frame.png" "$output/final.png"; then
+        printf 'FAIL: %s (expected status %s and reason "%s", got status %s)\n' \
+            "$name" "$expected_status" "$expected_reason" "$status" >&2
+        cat "$work/boot.log" >&2
+        if [ -s "$output/qemu.log" ]; then cat "$output/qemu.log" >&2; fi
+        exit 1
+    fi
+    if [ "$#" -eq 0 ]; then
+        check_switch ''
+    fi
+}
+
+# Expected dark frame (empty if no switch), then five-second polls per attempt.
+check_switch() {
+    dark_frame=$1
+    shift
+    : >"$work/keys.expected"
+    : >"$work/polls.expected"
+    : >"$work/attempts.expected"
+    attempt=0
+    for polls do
+        attempt=$((attempt + 1))
+        printf 'boot-smoke: switching to dark mode, attempt %s\n' "$attempt" >>"$work/attempts.expected"
+        printf 'sendkey %s\n' esc alt-f2 ctrl-a v e s p e r minus a p p e a r a n c e \
+            spc minus minus m o d e spc d a r k ret >>"$work/keys.expected"
+        poll=1
+        while [ "$poll" -le "$polls" ]; do
+            printf '%s %s\n' "$attempt" "$((poll * 5))" >>"$work/polls.expected"
+            poll=$((poll + 1))
+        done
+    done
+    sed -n '/^boot-smoke: switching to dark mode/p' "$work/boot.log" >"$work/attempts"
+    for log in keys polls attempts; do
+        diff -u "$work/$log.expected" "$work/$log"
+    done
+    if [ -n "$dark_frame" ]; then
+        cmp "$work/$dark_frame.png" "$output/dark.png"
+    elif [ -e "$output/dark.png" ]; then
+        echo "FAIL: unexpected dark.png in $name" >&2
+        exit 1
+    fi
+    printf 'PASS: %s\n' "$name"
+}
+
+boot_case 'desktop stays visible' desktop desktop 0 \
+    '^pass, desktop reached at 30s and still showing at the end$'
+boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
+boot_case 'idle lock screen at the end' desktop lock-screen 1 \
+    '^desktop lost: final\.png top bar rows are 1\.0 bare sky'
+boot_case 'top bar half sky at the end' desktop bar-half 1 \
+    '^desktop lost: final\.png top bar rows are 0\.5 bare sky'
+boot_case 'desktop never appears' dark dark 1 '^desktop not reached:'
+boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
+    '^pass, desktop reached at 30s and still showing at the end$'
+
+dark_pass='^pass, desktop reached at 30s, still showing at the end, dark mode after [0-9]+s$'
+dark_on_attempt=1 boot_case 'dark on first attempt' desktop desktop 0 "$dark_pass" '#27384A'
+check_switch dark-desktop 1
+dark_on_attempt=2 boot_case 'dark on retry' desktop desktop 0 "$dark_pass" '#27384A'
+check_switch dark-desktop 18 1
+dark_on_attempt=0 boot_case 'dark never appears' desktop desktop 1 \
+    '^dark mode not reached: dark\.png has fraction 0\.09975 near #27384A after two attempts$' '#27384A'
+check_switch dark-pending 18 18
+boot_case 'light failure before dark switch' dark dark 1 '^desktop not reached:' '#27384A'
+check_switch ''

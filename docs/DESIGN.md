@@ -23,8 +23,26 @@ same radii, same panel opacity. Accent is a setting; Neutral is the default.
 
 Text on an accent fill: `#111113` in dark mode, `#ffffff` in light mode.
 
-Implemented so far as Plasma color schemes:
-`config/includes.chroot/usr/share/color-schemes/VesperDark.colors` and
-`VesperLight.colors`.
+The values live in `design/tokens.json`, which also holds the prototype-only tokens
+(hover, scrim, shadow, selection alpha), the window surfaces and the semantic colors
+(link, visited, negative, neutral, positive). Change a value there, then run `make gen`:
+
+- `tools/gen/colorschemes.py` writes ten Plasma color schemes,
+  `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
+  text color falls under 4.5:1 contrast against its background.
+- `tools/gen/wallpaper.py` writes the `Vesper` wallpaper package as SVGs, one per screen
+  size for light and dark; the image build renders them to PNG.
+- `tools/gen/lookandfeel.py` writes the Vesper Light and Vesper Dark global themes and
+  their desktop layout (top bar and dock).
+- `tools/gen/installer.py` writes the installer (Calamares) branding: sidebar colors,
+  slideshow, logo and welcome image. The logo is a placeholder, the dark wallpaper scene
+  in a rounded square, until Vesper has a real mark.
+- `tools/gen/plasmatheme.py` writes the `Vesper` Plasma theme: the translucent dock and top
+  bar frames (with an opaque variant for when a window covers them), task highlights and
+  popup frames. Their colors follow the active color scheme.
+- `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, "Vesper", version) and
+  the GRUB and isolinux menu colors.
+
+CI fails if `make gen` would change a committed file.
 
 Type: Inter. Icons: Papirus for now; a custom set later.

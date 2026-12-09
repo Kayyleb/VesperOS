@@ -1,0 +1,302 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+export LC_ALL=C
+
+script=config/includes.chroot/usr/local/bin/vesper-appearance
+root=$PWD
+test_shell=${APPEARANCE_TEST_SHELL:-sh}
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    exit 1
+}
+
+[ "$(git ls-files -s -- "$script" | awk '{print $1}')" = 100755 ] ||
+    fail 'vesper-appearance must be executable in git (100755)'
+[ "$(head -n 1 "$script")" = '#!/bin/sh' ] || fail 'expected a #!/bin/sh shebang'
+sh -n "$script" || fail 'vesper-appearance failed sh -n'
+make -s -f Makefile -f - appearance-test-scripts >"$work/lint" <<'MAKE'
+.PHONY: appearance-test-scripts
+appearance-test-scripts:
+	@printf '%s\n' $(wildcard $(SCRIPTS))
+MAKE
+grep -Fxq "$script" "$work/lint" || fail 'make lint SCRIPTS must include vesper-appearance'
+echo 'PASS: git mode, shebang, shell syntax, and make lint coverage'
+
+share=$root/config/includes.chroot/usr/share
+VESPER_SCHEMES_DIR=$share/color-schemes
+VESPER_LNF_DIR=$share/plasma/look-and-feel
+VESPER_CHANGEICONS=''
+HOME=$work/home
+XDG_CONFIG_HOME=$HOME/.config
+APPEARANCE_CALLS=$work/calls
+kdeglobals=$XDG_CONFIG_HOME/kdeglobals
+applets=$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc
+mkdir -p "$work/bin" "$XDG_CONFIG_HOME" "$work/no-themes"
+export VESPER_SCHEMES_DIR VESPER_LNF_DIR HOME XDG_CONFIG_HOME APPEARANCE_CALLS
+export VESPER_CHANGEICONS
+
+cat >"$work/bin/plasma-stub" <<'SH'
+#!/bin/sh
+set -eu
+
+command=${0##*/}
+{
+    printf '%s' "$command"
+    printf ' <%s>' "$@"
+    printf '\n'
+} >>"$APPEARANCE_CALLS"
+
+config=$XDG_CONFIG_HOME/kdeglobals
+if [ "$command" = plasma-apply-colorscheme ]; then
+    [ "$#" -eq 1 ] || exit 2
+    set -- --file kdeglobals --group General --key ColorScheme "$1"
+fi
+
+case $command in
+    plasma-changeicons) exit 0 ;;
+    plasma-apply-lookandfeel) exit 2 ;;
+    kreadconfig6|kwriteconfig6|plasma-apply-colorscheme) ;;
+    *) exit 2 ;;
+esac
+
+[ "$#" -ge 6 ] && [ "$1" = --file ] && [ "$3" = --group ] || exit 2
+case $2 in
+    kdeglobals) file=$config ;;
+    /*) file=$2 ;;
+    *) exit 2 ;;
+esac
+section=[$4]
+shift 4
+while [ "$1" = --group ]; do
+    section=$section\[$2\]
+    shift 2
+done
+[ "$1" = --key ] || exit 2
+key=$2
+shift 2
+
+if [ "$command" = kreadconfig6 ]; then
+    [ "$#" -eq 0 ] || exit 2
+    awk -v section="$section" -v key="$key" '
+        /^\[/ { in_section = ($0 == section) }
+        in_section && index($0, key "=") == 1 {
+            print substr($0, length(key) + 2)
+            exit
+        }
+    ' "$file"
+else
+    [ "$#" -eq 1 ] && [ "$file" = "$config" ] || exit 2
+    awk -v section="$section" -v key="$key" -v value="$1" '
+        function add_missing_key() {
+            if (in_section && !written) {
+                print key "=" value
+                written = 1
+            }
+        }
+        /^\[/ {
+            add_missing_key()
+            in_section = ($0 == section)
+        }
+        in_section && index($0, key "=") == 1 {
+            print key "=" value
+            written = 1
+            next
+        }
+        { print }
+        END {
+            add_missing_key()
+            if (!written) {
+                print section
+                print key "=" value
+            }
+        }
+    ' "$file" >"$file.new"
+    mv "$file.new" "$file"
+fi
+SH
+chmod +x "$work/bin/plasma-stub"
+for tool in kreadconfig6 kwriteconfig6 plasma-apply-colorscheme plasma-apply-lookandfeel plasma-changeicons; do
+    ln -s plasma-stub "$work/bin/$tool"
+done
+
+printf '[Containments][1][Wallpaper][org.kde.image][General]\nImage=file:///custom-wallpaper.png\n[Containments][2]\nformfactor=2\n' >"$applets"
+cp "$applets" "$work/applets.original"
+touch -t 200001010000 "$applets" "$work/applets.original"
+
+seed_scheme() {
+    printf '[General]\n' >"$kdeglobals"
+    if [ "$#" -gt 0 ]; then
+        printf 'ColorScheme=%s\n' "$1" >>"$kdeglobals"
+    fi
+}
+
+run_appearance() {
+    : >"$APPEARANCE_CALLS"
+    status=0
+    (cd "$work" && PATH="$work/bin:$PATH" "$test_shell" "$root/$script" "$@") \
+        >"$work/stdout" 2>"$work/stderr" || status=$?
+    if grep -Eq '^plasma-apply-lookandfeel |^kwriteconfig6 .*([Ww]allpaper|plasma-org\.kde\.plasma\.desktop-appletsrc)' "$APPEARANCE_CALLS"; then
+        cat "$APPEARANCE_CALLS" >&2
+        fail "$label invoked a global-theme, wallpaper, or applet layout change"
+    fi
+    cmp -s "$applets" "$work/applets.original" &&
+        [ -z "$(find "$applets" -newer "$work/applets.original" -print)" ] ||
+        fail "$label touched plasma-org.kde.plasma.desktop-appletsrc"
+}
+
+expect_success() {
+    if [ "$status" -ne 0 ]; then
+        cat "$work/stderr" >&2
+        fail "$label exited $status"
+    fi
+}
+
+expect_stdout() {
+    diff -u "$1" "$work/stdout" || fail "$label produced unexpected stdout"
+}
+
+expect_no_writes() {
+    if grep -Ev '^kreadconfig6 ' "$APPEARANCE_CALLS"; then
+        fail "$label made an apply or write call"
+    fi
+}
+
+check_status() {
+    label=$1
+    printf '%s\n' "$2" >"$work/expected"
+    run_appearance
+    expect_success
+    expect_stdout "$work/expected"
+    expect_no_writes
+    printf 'PASS: %s\n' "$label"
+}
+
+seed_scheme
+check_status 'no arguments with no ColorScheme' 'mode=light accent=neutral'
+seed_scheme VesperDarkSage
+check_status 'no arguments with VesperDarkSage' 'mode=dark accent=sage'
+seed_scheme BreezeDark
+check_status 'no arguments with BreezeDark' 'mode=light accent=neutral'
+
+# Use the same Python standard library available to the generators to read JSON.
+python3 -I - >"$work/accents" <<'PY'
+import json
+from pathlib import Path
+
+accents = json.loads(Path("design/tokens.json").read_text())["accents"]
+if len(accents) != 5 or len(set(accents)) != 5:
+    raise SystemExit("FAIL: expected five distinct accents in design/tokens.json")
+print(*sorted(accents), sep="\n")
+PY
+label='--list'
+run_appearance --list
+expect_success
+expect_stdout "$work/accents"
+expect_no_writes
+echo 'PASS: --list prints the five token accents in sorted order'
+
+capitalize() {
+    printf '%s%s' "$(printf '%s' "$1" | cut -c1 | tr '[:lower:]' '[:upper:]')" \
+        "$(printf '%s' "$1" | cut -c2-)"
+}
+
+check_change() {
+    expected_mode=$1
+    expected_accent=$2
+    shift 2
+    label="$* -> $expected_mode/$expected_accent"
+    scheme=Vesper$(capitalize "$expected_mode")$(capitalize "$expected_accent")
+    case $expected_mode in
+        dark) package=org.vesper.desktop; icons=Papirus-Dark ;;
+        light) package=org.vesper.desktop.light; icons=Papirus ;;
+    esac
+    defaults=$VESPER_LNF_DIR/$package/contents/defaults
+    [ -f "$VESPER_SCHEMES_DIR/$scheme.colors" ] || fail "missing $scheme.colors"
+
+    run_appearance "$@"
+    expect_success
+    printf 'mode=%s accent=%s\n' "$expected_mode" "$expected_accent" >"$work/expected"
+    expect_stdout "$work/expected"
+    grep -Fxq "kreadconfig6 <--file> <$defaults> <--group> <kdeglobals> <--group> <Icons> <--key> <Theme>" \
+        "$APPEARANCE_CALLS" || fail "$label did not read the matching global theme's icon default"
+
+    cat >"$work/expected-writes" <<EOF
+plasma-apply-colorscheme <$scheme>
+kwriteconfig6 <--file> <kdeglobals> <--group> <Icons> <--key> <Theme> <$icons>
+kwriteconfig6 <--file> <kdeglobals> <--group> <KDE> <--key> <LookAndFeelPackage> <$package>
+EOF
+    grep -v '^kreadconfig6 ' "$APPEARANCE_CALLS" >"$work/writes" || :
+    sort "$work/writes" >"$work/sorted-writes"
+    sort "$work/expected-writes" >"$work/sorted-expected"
+    diff -u "$work/sorted-expected" "$work/sorted-writes" || fail "$label made unexpected apply or write calls"
+
+    for setting in "General:ColorScheme:$scheme" "Icons:Theme:$icons" "KDE:LookAndFeelPackage:$package"; do
+        group=${setting%%:*}
+        entry=${setting#*:}
+        key=${entry%%:*}
+        value=${entry#*:}
+        awk -v section="[$group]" -v entry="$key=$value" '
+            /^\[/ { in_section = ($0 == section) }
+            in_section && $0 == entry { found = 1 }
+            END { exit !found }
+        ' "$kdeglobals" || fail "$label did not persist [$group] $key=$value"
+    done
+    printf 'PASS: %s\n' "$label"
+}
+
+seed_scheme
+check_change dark sage --mode dark --accent sage
+check_change light sage --mode light
+check_change light amber --accent amber
+check_change dark amber --mode toggle
+check_change light amber --mode toggle
+check_change light sage --accent SAGE
+
+check_error() {
+    diagnostic=$1
+    shift
+    label=$*
+    cp "$kdeglobals" "$work/kdeglobals.before"
+    run_appearance "$@"
+    [ "$status" -ne 0 ] || fail "$label unexpectedly succeeded"
+    if ! grep -Fq "$diagnostic" "$work/stderr"; then
+        cat "$work/stderr" >&2
+        fail "$label should report '$diagnostic' on stderr"
+    fi
+    expect_no_writes
+    cmp -s "$kdeglobals" "$work/kdeglobals.before" || fail "$label modified kdeglobals"
+    printf 'PASS: rejects %s before applying or writing\n' "$label"
+}
+
+check_error 'unknown mode' --mode blue
+check_error 'unknown accent' --accent purple
+check_error 'unknown accent' --accent 'sa ge'
+check_error 'unknown accent' --accent ../x
+check_error 'vesper-appearance' --mode
+check_error 'vesper-appearance' --unknown
+(VESPER_LNF_DIR=$work/no-themes check_error 'global theme org.vesper.desktop not found' --mode dark)
+
+for mode in light dark; do
+    while IFS= read -r accent; do
+        check_change "$mode" "$accent" --mode "$mode" --accent "$accent"
+    done <"$work/accents"
+done
+
+label='icon helper override'
+VESPER_CHANGEICONS="$work/bin/plasma-changeicons" run_appearance --mode dark --accent sage
+expect_success
+printf '%s\n' 'plasma-changeicons <Papirus-Dark>' >"$work/expected-helper"
+grep '^plasma-changeicons ' "$APPEARANCE_CALLS" >"$work/helper-calls" || :
+diff -u "$work/expected-helper" "$work/helper-calls" || fail "$label used unexpected helper arguments"
+if grep -Fq 'kwriteconfig6 <--file> <kdeglobals> <--group> <Icons> <--key> <Theme>' "$APPEARANCE_CALLS"; then
+    fail "$label also wrote the icon theme through the fallback"
+fi
+printf 'PASS: %s\n' "$label"
+
+echo 'PASS: changes preserve wallpaper and applet layout without applying a global theme'

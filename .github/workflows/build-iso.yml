@@ -17,8 +17,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
+      - name: Install test tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf
       - name: Run tests
         run: make test
+      - name: Generated files match design/tokens.json
+        run: |
+          make gen
+          git status --porcelain
+          test -z "$(git status --porcelain)" || { echo "run make gen and commit the result"; exit 1; }
       - name: Check package lists resolve on trixie
         run: make check-packages
 
@@ -72,7 +79,8 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf
 
       - name: Boot ISO in QEMU
-        run: sh tests/boot/boot-smoke.sh "$(ls -1 *.iso | head -n 1)" boot-shots 420
+        run: |
+          sh tests/boot/boot-smoke.sh "$(ls -1 *.iso | head -n 1)" boot-shots 420 '#eceef1' '#17181b'
 
       - name: Upload boot screenshots
         if: always()

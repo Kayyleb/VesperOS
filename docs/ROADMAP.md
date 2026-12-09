@@ -3,15 +3,16 @@
 ## Milestone 0: first boot
 - [x] `make iso` succeeds on a clean machine (GitHub Actions runner)
 - [x] ISO boots in QEMU with UEFI (CI boot test with screenshots)
-- [ ] ISO boots on one real laptop (UEFI)
+- [x] ISO boots on one real laptop (UEFI): Lenovo, Ryzen 6000 with Radeon 680M; Wi-Fi,
+      Bluetooth, sound, video, USB and brightness work
 - [x] Live session reaches the Plasma desktop with the Vesper Dark scheme (about 60 s in QEMU)
-- [ ] Calamares installs to disk, with encryption
+- [x] Calamares installs to disk, with encryption (QEMU: UEFI, Secure Boot, offline)
 
 ## Milestone 1: look and feel
-- [ ] Look-and-feel package (light and dark) built from `docs/DESIGN.md`
-- [ ] Wallpaper set (moon and ridges, light and dark)
-- [ ] Floating dock configured through Plasma panel defaults
-- [ ] Settings: accent color picker works from System Settings
+- [x] Look-and-feel package (light and dark) built from `docs/DESIGN.md`
+- [x] Wallpaper set (moon and ridges, light and dark)
+- [x] Floating dock configured through Plasma panel defaults
+- [x] Settings: accent color picker works from System Settings (Colors page, ten schemes)
 
 ## Milestone 2: launcher and search
 - [ ] Launcher widget (QML): search bar, category chips, app grid, results list
@@ -32,4 +33,9 @@
 ## Milestone 5: public release
 - [ ] License chosen
 - [ ] Docs site, issue templates, contribution guide
+- [ ] "Welcome to Vesper" app for first login and the live session, built from the core of KDE's
+      Welcome Center (install button in the live session, network, app store, settings tour).
+      KDE's Welcome Center stays off until then.
 - [ ] Signed APT repo for project packages, update path tested
+- [ ] Dual-boot with Debian on the same disk (Debian's signed GRUB reads `EFI/debian`
+      first; see `docs/plans/M1-look-and-feel.md` item 14)

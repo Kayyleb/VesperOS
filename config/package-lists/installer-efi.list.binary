@@ -1,0 +1,11 @@
+# Packages Calamares installs into the target system (calamares-bootloader-config),
+# kept in the ISO's own apt repository (pool/, dists/) so installs work offline:
+# Debian's sources-media step points the target's apt at the live medium.
+# UEFI boot (signed GRUB and shim) and encrypted root.
+grub-efi
+grub-efi-amd64
+grub-efi-amd64-signed
+shim-signed
+cryptsetup-initramfs
+cryptsetup
+keyutils

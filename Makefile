@@ -1,18 +1,28 @@
 # Build the ISO inside a Debian 13 (trixie) container so your host distro
 # does not matter. Needs Docker (or Podman with the same flags).
 IMAGE ?= debian:trixie
-ISO   ?= $(firstword $(wildcard *.iso))
+ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
-.PHONY: iso clean run lint test check-packages
+.PHONY: iso clean run lint test check-packages gen
 
 iso:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-			live-build debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
+			live-build apt-utils debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
 			mtools dosfstools syslinux syslinux-common isolinux ca-certificates && \
 		chmod +x auto/* config/hooks/live/* && \
 		lb config && lb build'
+
+# Regenerate color schemes, wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
+# Outputs are committed; CI fails if running this changes any file.
+gen:
+	python3 tools/gen/colorschemes.py
+	python3 tools/gen/wallpaper.py
+	python3 tools/gen/lookandfeel.py
+	python3 tools/gen/installer.py
+	python3 tools/gen/plasmatheme.py
+	python3 tools/gen/bootsplash.py
 
 # Fast preflight: do all listed packages resolve on trixie? (about a minute)
 check-packages:
@@ -22,11 +32,12 @@ clean:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && apt-get install -y live-build && lb clean --purge'
 
-# Boot the ISO in QEMU (needs qemu-system-x86_64; remove -enable-kvm if unsupported).
+# Boot the newest ISO in QEMU with UEFI, like CI (KVM if available, else emulation).
 run:
-	qemu-system-x86_64 -enable-kvm -m 4G -smp 2 -cdrom "$(ISO)" -boot d -vga virtio
+	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
+	sh tools/run-iso.sh "$(ISO)"
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:

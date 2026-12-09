@@ -13,7 +13,7 @@ lb config noauto \
 	--firmware-chroot true \
 	--debian-installer none \
 	--bootloaders "grub-efi,syslinux" \
-	--bootappend-live "boot=live components hostname=vesper quiet splash" \
+	--bootappend-live "boot=live components hostname=vesper quiet loglevel=3 splash" \
 	--iso-application "Vesper" \
 	--iso-publisher "Vesper project" \
 	--iso-volume "Vesper" \

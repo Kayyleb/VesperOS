@@ -16,3 +16,9 @@
 *.packages
 *.log
 build.log
+
+# Python bytecode from tools/gen
+__pycache__/
+
+# Private project notes (local only)
+/docs/notes/
