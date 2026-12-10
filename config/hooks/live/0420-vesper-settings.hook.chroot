@@ -22,18 +22,22 @@ fail() {
 # Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates" and "all".
 ids=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' "$qml")
 [ -n "$ids" ] || fail "no tiles found in $qml"
+# One id per line; check each whole line before using it (an id with a space must fail,
+# not split into two). The loop runs in this shell (here-document), so fail exits it.
 kcms=0
-for id in $ids; do
+while IFS= read -r id; do
+	case $id in *[!a-z0-9_-]* | '') fail "unexpected characters in tile id '$id'" ;; esac
 	case $id in
 	updates | all) continue ;;
 	kcm_*) ;;
 	*) fail "unexpected tile id '$id' in $qml" ;;
 	esac
-	case $id in *[!a-z0-9_-]*) fail "unexpected characters in tile id '$id'" ;; esac
 	found=$(find "$root"/usr/lib/*/qt6/plugins/plasma/kcms -name "$id.so" 2>/dev/null | head -n 1)
 	[ -n "$found" ] || fail "tile $id: no settings page $id.so under /usr/lib/*/qt6/plugins/plasma/kcms"
 	kcms=$((kcms + 1))
-done
+done <<EOF
+$ids
+EOF
 [ "$kcms" -gt 0 ] || fail "no kcm_* tiles in $qml"
 for special in updates all; do
 	printf '%s\n' "$ids" | grep -qx "$special" || fail "no '$special' tile in $qml"

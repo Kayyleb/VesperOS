@@ -252,7 +252,9 @@ def panel_background(tokens, opacity):
 # the Vesper schemes set to the accent). It sits in the stretchable bottom piece, so it
 # spans the button minus its rounded corners (24 px on the 52 px dock button) and is
 # centered. A faint accent fill alone was too weak: Neutral at 30 % is 1.7:1 on the
-# light panel; the bar at full strength meets 3:1 (tests/gen_test.sh).
+# light panel; the bar at full strength meets 3:1 on the dock over the Vesper wallpaper's
+# sky and ridges, in every scheme (tests/gen_test.sh). A translucent dock over a much
+# lighter wallpaper than the default lowers that for the dark schemes.
 FOCUS_MARK = {"class": "ColorScheme-ButtonFocus", "opacity": 1, "height": 3, "gap": 1}
 
 TASK_STATES = {  # prefix: (color class, opacity)
