@@ -33,3 +33,9 @@ papirus-icon-theme
 
 # Renders the wallpaper SVGs to PNG during the build (0150-wallpaper hook)
 librsvg2-bin
+# The pages its Bluetooth, Display, Power and About tiles open (otherwise only
+# Recommends of plasma-desktop).
+bluedevil
+kscreen
+powerdevil
+kinfocenter

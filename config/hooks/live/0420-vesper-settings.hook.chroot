@@ -22,6 +22,10 @@ fail() {
 # Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates" and "all".
 ids=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' "$qml")
 [ -n "$ids" ] || fail "no tiles found in $qml"
+# A tile split over lines would be skipped above; every id: "..." must have been read.
+all=$(grep -c 'id: "' "$qml")
+[ "$all" = "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" ] ||
+	fail "found $all tile ids in $qml but could read only some; keep each tile on one line"
 # One id per line; check each whole line before using it (an id with a space must fail,
 # not split into two). The loop runs in this shell (here-document), so fail exits it.
 kcms=0
@@ -33,8 +37,14 @@ while IFS= read -r id; do
 	kcm_*) ;;
 	*) fail "unexpected tile id '$id' in $qml" ;;
 	esac
-	found=$(find "$root"/usr/lib/*/qt6/plugins/plasma/kcms -name "$id.so" 2>/dev/null | head -n 1)
-	[ -n "$found" ] || fail "tile $id: no settings page $id.so under /usr/lib/*/qt6/plugins/plasma/kcms"
+	# Only where kcmshell6 looks for pages.
+	found=
+	for dir in "$root"/usr/lib/*/qt6/plugins/plasma/kcms; do
+		for sub in "" /systemsettings /systemsettings_qwidgets; do
+			[ -f "$dir$sub/$id.so" ] && found=$dir$sub/$id.so
+		done
+	done
+	[ -n "$found" ] || fail "tile $id: no settings page $id.so in plasma/kcms, plasma/kcms/systemsettings or plasma/kcms/systemsettings_qwidgets"
 	kcms=$((kcms + 1))
 done <<EOF
 $ids
@@ -55,4 +65,27 @@ for dir in QtQuick/Controls QtQuick/Layouts org/kde/kirigami org/kde/plasma/plas
 done
 found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plasma_engine_executable.so' 2>/dev/null | head -n 1)
 [ -n "$found" ] || fail "missing Plasma's executable engine (plasma_engine_executable.so)"
+
+# In the real image (not in tests), load the window offscreen: a missing or renamed QML
+# import fails the build instead of shipping a Settings window that doesn't open.
+if [ -z "$root" ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	cp "$qml" "$tmp/Main.qml"
+	cat >"$tmp/Load.qml" <<'QML'
+import QtQuick
+Main {
+    Component.onCompleted: Qt.callLater(function() { console.log("VESPER_SETTINGS_LOADED"); Qt.quit() })
+}
+QML
+	mkdir -m 700 "$tmp/run"
+	if ! out=$(cd "$tmp" && HOME=$tmp XDG_RUNTIME_DIR=$tmp/run XDG_CACHE_HOME=$tmp/cache \
+		XDG_CONFIG_HOME=$tmp/config XDG_DATA_HOME=$tmp/data QML_DISABLE_DISK_CACHE=1 \
+		QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+		timeout 120 qml6 "$tmp/Load.qml" 2>&1) ||
+		! printf '%s\n' "$out" | grep -q VESPER_SETTINGS_LOADED; then
+		printf '%s\n' "$out" >&2
+		fail "Main.qml did not load (output above)"
+	fi
+fi
 echo "vesper-settings: $kcms settings pages found"

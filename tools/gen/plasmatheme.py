@@ -252,15 +252,19 @@ def panel_background(tokens, opacity):
 # the Vesper schemes set to the accent). It sits in the stretchable bottom piece, so it
 # spans the button minus its rounded corners (24 px on the 52 px dock button) and is
 # centered. A faint accent fill alone was too weak: Neutral at 30 % is 1.7:1 on the
-# light panel; the bar at full strength meets 3:1 on the dock over the Vesper wallpaper's
-# sky and ridges, in every scheme (tests/gen_test.sh). A translucent dock over a much
-# lighter wallpaper than the default lowers that for the dark schemes.
-FOCUS_MARK = {"class": "ColorScheme-ButtonFocus", "opacity": 1, "height": 3, "gap": 1}
+# light panel. The dock is translucent, so what is behind the bar depends on the
+# wallpaper; a 1 px backing in the window color (opaque) sits under it, so the bar always
+# meets 3:1 against its own edge, in every scheme, whatever the wallpaper
+# (tests/gen_test.sh). The bar is on the focus frame and on focus-hover, which Plasma
+# uses for the active app under the pointer (before hover and focus).
+FOCUS_MARK = {"class": "ColorScheme-ButtonFocus", "opacity": 1, "height": 3, "gap": 1,
+              "backing": "ColorScheme-Background", "backing_width": 1}
 
 TASK_STATES = {  # prefix: (color class, opacity)
     "normal": ("ColorScheme-Text", 0),
     "hover": ("ColorScheme-Text", 0.08),
     "focus": ("ColorScheme-Text", 0.12),
+    "focus-hover": ("ColorScheme-Text", 0.16),
     "minimized": ("ColorScheme-Text", 0.04),
     "attention": ("ColorScheme-NeutralText", 0.25),
     "progress": ("ColorScheme-Highlight", 0.30),
@@ -272,12 +276,17 @@ def tasks(tokens):
     body, y = [], 0
     m = FOCUS_MARK
 
-    def mark(x, y, w, h):
-        return [rect(x, y + h - m["gap"] - m["height"], w, m["height"],
-                     fill_attrs(m["class"], m["opacity"]), "focus-mark")]
+    def marker(state):
+        def mark(x, y, w, h):
+            top, b = y + h - m["gap"] - m["height"], m["backing_width"]
+            return [rect(x, top - b, w, m["height"] + 2 * b, fill_attrs(m["backing"], 1),
+                         state + "-mark-backing"),
+                    rect(x, top, w, m["height"], fill_attrs(m["class"], m["opacity"]), state + "-mark")]
+        return mark
 
     for state, fill in TASK_STATES.items():
-        body += frame(state, 0, y, r, fill, extra={"bottom": mark} if state == "focus" else None)
+        marked = state in ("focus", "focus-hover")
+        body += frame(state, 0, y, r, fill, extra={"bottom": marker(state)} if marked else None)
         body += margins(state, 2 * r + SIDE + 8, y, dict(top=4, bottom=4, left=4, right=4))
         y += 2 * r + SIDE + 8
     return document(2 * r + SIDE + 8 + 4 * (SIDE + 4), y, body)

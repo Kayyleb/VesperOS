@@ -23,25 +23,26 @@ Kirigami.ApplicationWindow {
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
 
     // id: a KDE settings page (kcm_*) opened with kcmshell6, or a special command.
+    // keywords: other words people search for. One tile per line (the build hook reads it).
     readonly property var tiles: [
-        { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network" },
-        { id: "kcm_bluetooth", name: "Bluetooth", icon: "preferences-system-bluetooth" },
-        { id: "kcm_kscreen", name: "Display", icon: "preferences-desktop-display" },
-        { id: "kcm_pulseaudio", name: "Sound", icon: "preferences-desktop-sound" },
-        { id: "kcm_colors", name: "Colors & Accent", icon: "preferences-desktop-color" },
-        { id: "kcm_wallpaper", name: "Wallpaper", icon: "preferences-desktop-wallpaper" },
-        { id: "kcm_keyboard", name: "Keyboard", icon: "preferences-desktop-keyboard" },
-        { id: "kcm_mouse", name: "Mouse", icon: "preferences-desktop-mouse" },
-        { id: "kcm_touchpad", name: "Touchpad", icon: "input-touchpad" },
-        { id: "kcm_powerdevilprofilesconfig", name: "Power", icon: "preferences-system-power-management" },
-        { id: "kcm_users", name: "Users", icon: "system-users" },
-        { id: "kcm_clock", name: "Date & Time", icon: "preferences-system-time" },
-        { id: "kcm_regionandlang", name: "Region & Language", icon: "preferences-desktop-locale" },
-        { id: "kcm_componentchooser", name: "Default Apps", icon: "preferences-desktop-default-applications" },
-        { id: "kcm_notifications", name: "Notifications", icon: "preferences-desktop-notification" },
-        { id: "updates", name: "Updates", icon: "system-software-update" },
-        { id: "kcm_about-distro", name: "About", icon: "help-about" },
-        { id: "all", name: "All settings", icon: "preferences-system" }
+        { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network", keywords: "wifi wireless internet ethernet vpn hotspot" },
+        { id: "kcm_bluetooth", name: "Bluetooth", icon: "preferences-system-bluetooth", keywords: "devices headphones pairing" },
+        { id: "kcm_kscreen", name: "Display", icon: "preferences-desktop-display", keywords: "screen monitor resolution scale orientation" },
+        { id: "kcm_pulseaudio", name: "Sound", icon: "preferences-desktop-sound", keywords: "audio volume speakers microphone headphones" },
+        { id: "kcm_colors", name: "Colors & Accent", icon: "preferences-desktop-color", keywords: "accent theme dark mode light mode appearance" },
+        { id: "kcm_wallpaper", name: "Wallpaper", icon: "preferences-desktop-wallpaper", keywords: "background desktop picture" },
+        { id: "kcm_keyboard", name: "Keyboard", icon: "preferences-desktop-keyboard", keywords: "layout typing input" },
+        { id: "kcm_mouse", name: "Mouse", icon: "preferences-desktop-mouse", keywords: "pointer cursor scrolling" },
+        { id: "kcm_touchpad", name: "Touchpad", icon: "input-touchpad", keywords: "trackpad tap gestures scrolling" },
+        { id: "kcm_powerdevilprofilesconfig", name: "Power", icon: "preferences-system-power-management", keywords: "battery sleep suspend energy screen off" },
+        { id: "kcm_users", name: "Users", icon: "system-users", keywords: "account password login" },
+        { id: "kcm_clock", name: "Date & Time", icon: "preferences-system-time", keywords: "clock time zone timezone" },
+        { id: "kcm_regionandlang", name: "Region & Language", icon: "preferences-desktop-locale", keywords: "language locale formats units" },
+        { id: "kcm_componentchooser", name: "Default Apps", icon: "preferences-desktop-default-applications", keywords: "browser email applications open with" },
+        { id: "kcm_notifications", name: "Notifications", icon: "preferences-desktop-notification", keywords: "alerts do not disturb" },
+        { id: "updates", name: "Updates", icon: "system-software-update", keywords: "upgrade software packages" },
+        { id: "kcm_about-distro", name: "About", icon: "help-about", keywords: "system version information hardware" },
+        { id: "all", name: "All settings", icon: "preferences-system", keywords: "more advanced kde system settings" }
     ]
 
     function command(id) {
@@ -72,8 +73,13 @@ Kirigami.ApplicationWindow {
                 id: search
                 focus: true
                 placeholderText: "Search settings"
+                // Kirigami's SearchField accepts by itself after a pause and when cleared;
+                // only a key press opens the first match.
+                autoAccept: false
                 onTextChanged: page.refill()
-                onAccepted: if (grid.count > 0) root.open(visibleTiles.get(0).tileId)
+                Keys.onReturnPressed: page.openFirst()
+                Keys.onEnterPressed: page.openFirst()
+                Keys.onDownPressed: grid.forceActiveFocus()
             }
         }
 
@@ -81,13 +87,23 @@ Kirigami.ApplicationWindow {
             id: visibleTiles
         }
 
+        // Letters and digits only, so "wifi" finds "Wi-Fi" and "date time" finds "Date & Time".
+        function squash(text) {
+            return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
+        }
+
         function refill() {
             visibleTiles.clear();
-            const q = search.text.trim().toLowerCase();
+            const q = squash(search.text);
             for (const t of root.tiles) {
-                if (q === "" || t.name.toLowerCase().includes(q))
+                if (q === "" || squash(t.name).includes(q) || squash(t.keywords).includes(q))
                     visibleTiles.append({ tileId: t.id, tileName: t.name, tileIcon: t.icon });
             }
+        }
+
+        function openFirst() {
+            if (grid.count > 0)
+                root.open(visibleTiles.get(0).tileId);
         }
 
         Component.onCompleted: refill()
@@ -96,6 +112,19 @@ Kirigami.ApplicationWindow {
             id: grid
             model: visibleTiles
             keyNavigationEnabled: true
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 4
+                visible: grid.count === 0
+                icon.name: "search"
+                text: "No settings match \u201c" + search.text.trim() + "\u201d"
+                helpfulAction: Kirigami.Action {
+                    text: "Open All Settings"
+                    icon.name: "preferences-system"
+                    onTriggered: root.open("all")
+                }
+            }
             readonly property int columns: Math.max(2, Math.floor(width / (Kirigami.Units.gridUnit * 9)))
             cellWidth: Math.floor(width / columns)
             cellHeight: Kirigami.Units.gridUnit * 7
@@ -107,6 +136,7 @@ Kirigami.ApplicationWindow {
                 Accessible.name: tileName
                 onClicked: root.open(tileId)
                 Keys.onReturnPressed: root.open(tileId)
+                Keys.onEnterPressed: root.open(tileId)
 
                 contentItem: ColumnLayout {
                     spacing: Kirigami.Units.smallSpacing
