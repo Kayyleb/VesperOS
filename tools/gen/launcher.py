@@ -32,6 +32,11 @@ SIZES = {
 }
 
 
+# Floating gap under and above the dock (about 8 px each) plus space between the panel
+# and the dock.
+DOCK_CLEARANCE = 40
+
+
 def qml_color(value):
     """'#rrggbb' or {'hex', 'alpha'} -> a QML color literal."""
     if isinstance(value, dict):
@@ -67,6 +72,12 @@ def build(tokens):
         lines.append(f"    readonly property int {name}: {tokens['radius'][key]}")
     for name, value in SIZES.items():
         lines.append(f"    readonly property int {name}: {value}")
+    # Room kept free at the bottom of the screen for the floating dock (its height from the
+    # tokens, as in lookandfeel.py, plus Plasma's floating gap and some air), so the panel
+    # never covers it.
+    size = tokens["size"]
+    dock = size["dock_button"] + 2 * size["dock_padding"]
+    lines.append(f"    readonly property int dockReserve: {dock + DOCK_CLEARANCE}")
     lines.append("}")
     return "\n".join(lines) + "\n"
 

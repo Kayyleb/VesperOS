@@ -179,6 +179,10 @@ locate(grid_run, 'ran = gridModel.trigger(selected, "", null)')
 assert body(after_grid, 'if (ran)') == tokens('dismiss();')
 assert run.count('dismiss') == 1, 'dismiss must depend on the trigger return value'
 locate(window, 'visible: index < tokens.maxResults')
+# The grid stays above the dock and shows whole rows only.
+grid_view = body(window, 'GridView')
+locate(grid_view, 'scrim.height - panel.y - tokens.dockReserve')
+locate(grid_view, 'Math.max(1, Math.floor(room / cellHeight)) * cellHeight')
 
 keys = body(field, 'Keys.onPressed: event =>')
 assert keys[:len(tokens('if (inputMethodComposing) { return; }'))] == tokens('if (inputMethodComposing) { return; }')

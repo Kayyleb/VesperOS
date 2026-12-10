@@ -1321,6 +1321,9 @@ for name in ('panel', 'text', 'sub', 'border', 'hover', 'scrim', 'shadow'):
     dark, light = [rgba(data['modes'][mode][key]) for mode in ('dark', 'light')]
     assert properties[name] == f'dark ? {dark} : {light}', (source, name, properties[name])
 expected = dict(selectionAlpha=data['selection_alpha'], panelWidth=760, panelTop=120, columns=6, maxResults=7)
+# The panel stops above the floating dock: its height from the tokens plus 40 px.
+size = data['size']
+expected['dockReserve'] = size['dock_button'] + 2 * size['dock_padding'] + 40
 for name, radius in [('panel', 'launcher'), ('tile', 'button'), ('row', 'row'), ('keycap', 'keycap')]:
     expected[name + 'Radius'] = data['radius'][radius]
 for name, value in expected.items():
