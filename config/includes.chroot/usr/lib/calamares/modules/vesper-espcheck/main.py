@@ -39,10 +39,11 @@ def fail(problem):
 
 
 def child_ci(directory, name):
-    """The entry of directory named name, ignoring case (FAT ignores case), or None."""
+    """The entry of directory named name, ignoring case (FAT ignores case), or None.
+    A directory that can't be read raises OSError: unchecked is not the same as clean."""
     try:
         entries = os.listdir(directory)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     for entry in entries:
         if entry.lower() == name.lower():
@@ -106,7 +107,7 @@ def run():
         sources = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     except (OSError, subprocess.SubprocessError) as error:
         return fail("Couldn't check the mount at {}: {}.".format(target, error))
-    if not sources:
+    if result.returncode != 0 or not sources:
         return fail("The EFI partition {} isn't mounted at {}.".format(device, target))
     if len(sources) > 1:
         return fail("More than one file system is mounted at {}: {}.".format(
@@ -115,7 +116,11 @@ def run():
         return fail("{} is mounted at {}, not the EFI partition {}.".format(
             sources[0], target, device))
 
-    if has_debian_grub(target):
+    try:
+        debian = has_debian_grub(target)
+    except OSError as error:
+        return fail("Couldn't read the EFI partition {} at {}: {}.".format(device, target, error))
+    if debian:
         return fail(
             "The EFI partition {} has a Debian boot loader (EFI/debian/grub.cfg). If Vesper "
             "shares it, the computer starts Debian's boot menu instead of Vesper's, and "

@@ -139,8 +139,8 @@ fi
 # settings.conf: the vesper-espcheck job checks the EFI partition right after the
 # installer mounts it and before anything is copied (it stops an install whose EFI
 # partition has Debian's GRUB config: usr/lib/calamares/modules/vesper-espcheck).
+[ "$(grep -c '^  - mount$' "$settings")" -eq 1 ] || fail "no single '  - mount' step in $settings"
 if ! grep -qx '  - vesper-espcheck' "$settings"; then
-	[ "$(grep -c '^  - mount$' "$settings")" -eq 1 ] || fail "no single '  - mount' step in $settings"
 	awk '{ print } $0 == "  - mount" { print "  - vesper-espcheck" }' "$settings" >"$settings.tmp"
 	cat "$settings.tmp" >"$settings"
 	rm "$settings.tmp"
