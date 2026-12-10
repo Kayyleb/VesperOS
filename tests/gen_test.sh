@@ -1309,16 +1309,17 @@ data = json.loads(source.read_text())
 properties = dict(re.findall(r'^\s*readonly property \w+ (\w+):\s*(.+)$', output.read_text(), re.M))
 
 
-def rgba(token):
+def rgba(token, opaque=False):
     color = token['hex'] if isinstance(token, dict) else token
-    alpha = token['alpha'] if isinstance(token, dict) else 1
+    alpha = token['alpha'] if isinstance(token, dict) and not opaque else 1
     channels = [f'{channel / 255:.4f}' for channel in bytes.fromhex(color[1:])]
     return 'Qt.rgba(' + ', '.join([*channels, f'{alpha:g}']) + ')'
 
 
 for name in ('panel', 'text', 'sub', 'border', 'hover', 'scrim', 'shadow'):
     key = 'panel_solid' if name == 'panel' else name
-    dark, light = [rgba(data['modes'][mode][key]) for mode in ('dark', 'light')]
+    # The launcher panel is drawn opaque (no blur behind its window).
+    dark, light = [rgba(data['modes'][mode][key], name == 'panel') for mode in ('dark', 'light')]
     assert properties[name] == f'dark ? {dark} : {light}', (source, name, properties[name])
 expected = dict(selectionAlpha=data['selection_alpha'], panelWidth=760, panelTop=120, columns=6, maxResults=7)
 # The panel stops above the floating dock: its height from the tokens plus 40 px.

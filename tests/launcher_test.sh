@@ -323,6 +323,10 @@ plugins[baloo] = baloo.name
 for relative in plugins:
     (image / relative).parent.mkdir(parents=True, exist_ok=True)
     (image / relative).touch()
+# Vesper's Baloo default (the real file), which the hook checks by content.
+baloo_rc = Path('etc/xdg/baloofilerc')
+(image / baloo_rc).parent.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(Path('config/includes.chroot') / baloo_rc, image / baloo_rc)
 
 
 def snapshot():
@@ -351,6 +355,20 @@ for relative, diagnostic in {**files, **plugins}.items():
     path.rename(saved)
     check_hook(diagnostic)
     saved.rename(path)
+
+# The Baloo default: missing, indexing not enabled, or not limited to file names.
+rc_path = image / baloo_rc
+rc_text = rc_path.read_text()
+rc_path.unlink()
+check_hook('does not enable file indexing')
+for line, diagnostic in [('Indexing-Enabled=true', 'does not enable file indexing'),
+                         ('only basic indexing=true', 'does not limit indexing to file names')]:
+    assert rc_text.count(line + '\n') == 1, line
+    for replacement in (line.replace('true', 'false'), '# ' + line, ''):
+        rc_path.write_text(rc_text.replace(line + '\n', replacement + '\n'))
+        check_hook(diagnostic)
+rc_path.write_text(rc_text)
+check_hook()
 
 metadata = image / applets / 'org.vesper.launcher/metadata.json'
 data = json.loads(metadata.read_text())
