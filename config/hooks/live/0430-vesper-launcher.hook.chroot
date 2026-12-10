@@ -29,7 +29,8 @@ grep -q '"org.kde.plasma.launchermenu"' "$launcher/metadata.json" ||
 	fail "org.vesper.launcher does not provide org.kde.plasma.launchermenu"
 
 # QML modules the two applets import (org.kde.plasma.plasmoid is built into plasmashell).
-for dir in QtCore QtQuick/Controls QtQuick/Layouts org/kde/kirigami org/kde/coreaddons \
+for dir in QtCore QtQuick/Controls QtQuick/Layouts org/kde/kirigami \
+	org/kde/kirigamiaddons/components org/kde/coreaddons \
 	org/kde/plasma/private/kicker org/kde/plasma/private/sessions \
 	org/kde/plasma/workspace/dbus; do
 	found=$(find "$root"/usr/lib/*/qt6/qml/$dir -maxdepth 1 -name qmldir 2>/dev/null | head -n 1)

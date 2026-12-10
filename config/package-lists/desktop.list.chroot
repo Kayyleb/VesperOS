@@ -24,6 +24,7 @@ kde-spectacle
 qml-qt6
 qml6-module-qtcore
 qml6-module-org-kde-coreaddons
+qml6-module-org-kde-kirigamiaddons-components
 
 # Fonts and icons
 fonts-inter
