@@ -59,6 +59,11 @@ make test     # run the tests (also: make lint)
   existing EFI partition unmounted and unformatted.
 - Pick which system to start from the computer's boot menu (often F12, F11 or Esc).
 
+<p>
+  <img src="docs/screenshots/install-dualboot-warning.png" alt="Install Vesper warns that an EFI partition has a Debian boot loader" width="40%">
+  <img src="docs/screenshots/install-own-efi-partition.png" alt="Manual partitioning: a new 512 MiB EFI partition for Vesper, Debian's left unmounted" width="58%">
+</p>
+
 ## Layout
 
 | Path | What it is |
