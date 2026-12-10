@@ -81,10 +81,13 @@ locate(main, 'function toggle() {')
 
 source = qml(launcher, 'LauncherWindow.qml')
 window = tokens(source)
+assert ('close', '(') not in zip(window, window[1:]), 'LauncherWindow.qml must not declare or call close()'
 allowed = set('QtCore QtQuick QtQuick.Controls QtQuick.Layouts org.kde.coreaddons org.kde.kirigami '
+              'org.kde.kirigamiaddons.components '
               'org.kde.plasma.private.kicker org.kde.plasma.private.sessions'.split())
 imports = re.findall(r'^\s*import\s+(\S+)', source, re.M)
 assert set(imports) <= allowed, set(imports) - allowed
+assert 'Kirigami . Avatar' not in ' '.join(window), 'Kirigami.Avatar is unavailable in KF6'
 for code in (window, main, tokens(qml(launcher, 'Tokens.qml')), tokens(qml(button, 'main.qml'))):
     assert 'Qt . alpha' not in ' '.join(code), 'Qt.alpha is unavailable in Qt 6.8'
 
@@ -141,15 +144,15 @@ locate(after_history, 'ran = results.trigger(selected, "", null)')
 assert search_run.count('trigger') == 1, 'unexpected trigger before selection checks'
 grid_run, after_grid = split_block(after_search, 'else')
 locate(grid_run, 'ran = gridModel.trigger(selected, "", null)')
-assert body(after_grid, 'if (ran)') == tokens('close();')
-assert run.count('close') == 1, 'close must depend on the trigger return value'
+assert body(after_grid, 'if (ran)') == tokens('dismiss();')
+assert run.count('dismiss') == 1, 'dismiss must depend on the trigger return value'
 locate(window, 'visible: index < tokens.maxResults')
 
 keys = body(field, 'Keys.onPressed: event =>')
 assert keys[:len(tokens('if (inputMethodComposing) { return; }'))] == tokens('if (inputMethodComposing) { return; }')
 switch = body(keys, 'switch (event.key)')
 locate(switch, 'case Qt.Key_Return: case Qt.Key_Enter: win.runSelected(); event.accepted = true; break;')
-locate(switch, 'case Qt.Key_Escape: win.close(); event.accepted = true; break;')
+locate(switch, 'case Qt.Key_Escape: win.dismiss(); event.accepted = true; break;')
 locate(switch, 'default: event.accepted = win.moveSelection(event.key)')
 assert not {'Key_Left', 'Key_Right', 'Key_Up', 'Key_Down'}.intersection(switch), 'arrows must reach moveSelection'
 move = body(window, 'function moveSelection(key)')
@@ -165,15 +168,15 @@ for key, step in [('Left', '-1'), ('Right', '1'), ('Up', '-tokens.columns'), ('D
 locate(grid, '}[key]')
 locate(grid, 'selected = Math.max(0, Math.min(n - 1, selected + step))')
 
-locate(body(window, 'onActiveChanged:'), 'if (!active && visible) { close(); }')
+locate(body(window, 'onActiveChanged:'), 'if (!active && visible) { dismiss(); }')
 scrim = body(window, 'mainItem: MouseArea')
 panel_start = locate(scrim, 'Kirigami.ShadowedRectangle {')
-locate(scrim[:panel_start], 'onClicked: win.close()')
+locate(scrim[:panel_start], 'onClicked: win.dismiss()')
 panel = body(scrim, 'Kirigami.ShadowedRectangle')
 shield = body(panel, 'MouseArea')
 locate(shield, 'anchors.fill: parent')
 locate(shield, 'acceptedButtons: Qt.AllButtons')
-assert not set(shield).intersection(('false', 'propagateComposedEvents', 'close')), 'panel must absorb clicks'
+assert not set(shield).intersection(('false', 'propagateComposedEvents', 'dismiss')), 'panel must absorb clicks'
 
 # Only literal labels, timing fields and result counts may flow into debug output.
 for i in range(len(window)):
@@ -201,7 +204,8 @@ assert not any(t.strip('"\'') == 'executable' for t in search), 'executable data
 
 packages = {line.partition('#')[0].strip() for line in
             Path('config/package-lists/desktop.list.chroot').read_text().splitlines()}
-required = {'qml-qt6', 'qml6-module-qtcore', 'qml6-module-org-kde-coreaddons'}
+required = {'qml-qt6', 'qml6-module-qtcore', 'qml6-module-org-kde-coreaddons',
+            'qml6-module-org-kde-kirigamiaddons-components'}
 assert required <= packages, f'missing desktop packages: {required - packages}'
 print('PASS: launcher applets, models, activation, window controls, privacy and packages')
 PY
@@ -237,7 +241,8 @@ for name, paths in [
         shutil.copyfile(Path('config/includes.chroot') / relative, image / relative)
 
 plugins = {}
-for module in ('QtCore', 'QtQuick/Controls', 'QtQuick/Layouts', 'org/kde/kirigami', 'org/kde/coreaddons',
+for module in ('QtCore', 'QtQuick/Controls', 'QtQuick/Layouts', 'org/kde/kirigami',
+               'org/kde/kirigamiaddons/components', 'org/kde/coreaddons',
                'org/kde/plasma/private/kicker', 'org/kde/plasma/private/sessions', 'org/kde/plasma/workspace/dbus'):
     plugins[qt / 'qml' / module / 'qmldir'] = module
 for runner in ('krunner_services', 'krunner_systemsettings', 'calculator', 'krunner_sessions', 'krunner_powerdevil'):
