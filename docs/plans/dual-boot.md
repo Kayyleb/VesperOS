@@ -1,7 +1,8 @@
 # Plan: dual-boot beside Debian
 
 Status: option A chosen by the owner (2026-12-07), prototyped in a VM the same day. Installer
-design v2 below, revised after Codex's critique.
+design v2 below, revised after Codex's critique. Implemented and VM-tested 2026-12-10
+(results under "VM results").
 Fixes the known limitation in M1 item 14.
 
 ## Problem
@@ -131,6 +132,37 @@ VM (Claude), in the order users will meet it:
 5. Clear the NVRAM entries: what each ESP's fallback does (recorded, not pass/fail).
 6. Erase disk: unchanged.
 7. A Windows-style `EFI/BOOT/BOOTX64.EFI` on a shared ESP stays unchanged after install.
+
+VM results (2026-12-10, QEMU TCG, OVMF with Microsoft keys, Secure Boot on, offline;
+Debian 13's official nocloud image as the existing system, disk grown to 40 GB):
+1. Debian boots on its own; its ESP (`vda15`) holds `EFI/debian/grub.cfg`. Checksums of its
+   nine ESP files recorded.
+2. "Install Vesper" shows the warning naming `/dev/vda15`.
+3. Backstop: "Replace a partition" on the free space (which reuses `vda15`) stops right
+   after mount with Vesper's message. Debian's ESP files are byte-identical afterwards; the
+   new empty root partition stays, as the message warns.
+4. Manual install, new 512 MiB ESP (`vda2`), encrypted root: passes the backstop, installs.
+   Debian's ESP files byte-identical. `fstab` mounts only `vda2`; the `vesper` entry points
+   at `vda2`'s PARTUUID with `\EFI\vesper\shimx64.efi`; the fallback is written (fresh
+   ESP, debconf `force_efi_extra_removable` true); installer helpers gone.
+5. Vesper boots to its passphrase prompt and desktop. Debian boots from its own entry.
+6. Debian's `grub-install` and `update-grub`: Debian moves itself first in BootOrder (as
+   expected); Vesper still boots from the firmware Boot Manager.
+7. Windows-style disk (fresh VM disk: 260 MiB ESP with `EFI/Microsoft/Boot/bootmgfw.efi`
+   and a foreign `EFI/Boot/bootx64.efi`, MSR, a basic-data partition, free space):
+   "Replace a partition" on the free space shares the ESP. Both foreign files are
+   byte-identical after the install, Vesper adds only `EFI/vesper/`, and Vesper boots from
+   its own `vesper` entry with Secure Boot on. (No real Windows, so the NTFS shrink of
+   "Install alongside" was not exercised; that part is stock Calamares.)
+8. Found and fixed: a slow first double-click on "Install Vesper" plus a second one ran
+   two launchers that raced for the same mount, and the warning called the clean ESP
+   unreadable. The launcher now holds a flock until the installer exits.
+- Not run: `apt upgrade` on Debian (VM offline), cleared NVRAM, erase disk (unchanged
+  code path).
+- Note: the nocloud image never registers a firmware entry; it boots through its ESP's
+  fallback path. With two ESPs on one disk, the firmware's generic disk entry may start
+  either ESP's fallback. A normal Debian install registers a `debian` entry, so this
+  only matters after NVRAM loss; the entry was added by hand for steps 5-6.
 
 **B. shim + systemd-boot for all UEFI installs.** One ESP and a menu listing both systems,
 but a security step back (below), and more installer work. Details follow for the record.

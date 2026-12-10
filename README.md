@@ -46,7 +46,8 @@ make test     # run the tests (also: make lint)
 
 ## Installing beside another system
 
-- **Windows, Ubuntu, Mint:** "Install alongside" works. Vesper adds its own folder to the
+- **Windows, Ubuntu, Mint:** use "Install alongside", or shrink the disk in Windows first
+  and choose "Replace a partition" on the free space. Vesper adds its own folder to the
   shared EFI partition and leaves Windows' fallback boot loader alone. Windows keeps the
   hardware clock in local time and Vesper in UTC; to stop the clock jumping after
   switching, run this once in an administrator Command Prompt in Windows:
