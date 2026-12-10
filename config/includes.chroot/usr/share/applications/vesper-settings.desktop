@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=Vesper Settings
+Comment=Everyday settings, with all of KDE's settings one click away
+Exec=vesper-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;
+Keywords=settings;preferences;configuration;wifi;display;sound;

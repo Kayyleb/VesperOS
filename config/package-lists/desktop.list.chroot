@@ -17,6 +17,13 @@ gwenview
 okular
 ark
 kde-spectacle
+# Vesper Settings (/usr/share/vesper/settings/Main.qml): Qt's qml runtime and the QML
+# modules it imports; plasma5support runs the commands its tiles open.
+qml-qt6
+qml6-module-qtquick-controls
+qml6-module-qtquick-layouts
+qml6-module-org-kde-kirigami
+qml6-module-org-kde-plasma-plasma5support
 
 # Fonts and icons
 fonts-inter

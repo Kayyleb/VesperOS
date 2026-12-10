@@ -26,13 +26,14 @@ PACKAGES = {
     "org.vesper.desktop": {"mode": "dark", "name": "Vesper Dark", "icons": "Papirus-Dark"},
 }
 
-# Dock order follows the prototype: launcher, Files, Browser, Terminal, Notes, Settings.
+# Dock order follows the prototype: launcher, Files, Browser, Terminal, Notes, Settings
+# (Vesper Settings, whose "All settings" tile opens KDE System Settings).
 DOCK_LAUNCHERS = [
     "applications:org.kde.dolphin.desktop",
     "preferred://browser",
     "applications:org.kde.konsole.desktop",
     "applications:org.kde.marknote.desktop",
-    "applications:systemsettings.desktop",
+    "applications:vesper-settings.desktop",
 ]
 
 

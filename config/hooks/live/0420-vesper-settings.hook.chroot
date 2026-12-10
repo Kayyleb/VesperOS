@@ -1,0 +1,53 @@
+#!/bin/sh
+# Check Vesper Settings (/usr/share/vesper/settings/Main.qml) against the built image: every
+# tile's KDE settings page (kcm_* plugin) must exist, and so must the programs and QML
+# modules it uses. A page renamed or dropped by a Plasma update fails the build here
+# instead of shipping a tile that does nothing. Changes nothing; idempotent.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+qml=$root/usr/share/vesper/settings/Main.qml
+
+fail() {
+	echo "vesper-settings: $*" >&2
+	exit 1
+}
+
+[ -f "$qml" ] || fail "missing $qml"
+[ -x "$root/usr/local/bin/vesper-settings" ] || fail "missing $root/usr/local/bin/vesper-settings"
+[ -f "$root/usr/share/applications/vesper-settings.desktop" ] ||
+	fail "missing $root/usr/share/applications/vesper-settings.desktop"
+
+# Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates" and "all".
+ids=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' "$qml")
+[ -n "$ids" ] || fail "no tiles found in $qml"
+kcms=0
+for id in $ids; do
+	case $id in
+	updates | all) continue ;;
+	kcm_*) ;;
+	*) fail "unexpected tile id '$id' in $qml" ;;
+	esac
+	case $id in *[!a-z0-9_-]*) fail "unexpected characters in tile id '$id'" ;; esac
+	found=$(find "$root"/usr/lib/*/qt6/plugins/plasma/kcms -name "$id.so" 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "tile $id: no settings page $id.so under /usr/lib/*/qt6/plugins/plasma/kcms"
+	kcms=$((kcms + 1))
+done
+[ "$kcms" -gt 0 ] || fail "no kcm_* tiles in $qml"
+for special in updates all; do
+	printf '%s\n' "$ids" | grep -qx "$special" || fail "no '$special' tile in $qml"
+done
+
+# Programs the tiles and the launcher run.
+for prog in qml6 kcmshell6 systemsettings plasma-discover; do
+	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
+done
+# QML modules it imports, and the engine that runs its commands.
+for dir in QtQuick/Controls QtQuick/Layouts org/kde/kirigami org/kde/plasma/plasma5support; do
+	found=$(find "$root"/usr/lib/*/qt6/qml/$dir -maxdepth 0 -type d 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "missing QML module $dir"
+done
+found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plasma_engine_executable.so' 2>/dev/null | head -n 1)
+[ -n "$found" ] || fail "missing Plasma's executable engine (plasma_engine_executable.so)"
+echo "vesper-settings: $kcms settings pages found"
