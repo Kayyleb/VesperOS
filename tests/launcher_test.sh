@@ -76,7 +76,12 @@ runners = body(runner, 'runners:', '[', ']')
 assert ast.literal_eval('[' + ''.join(runners) + ']') == expected, runners
 # activationTogglesExpanded belongs to PlasmoidItem in Plasma 6, not to the Applet.
 locate(main, 'PlasmoidItem { id: launcher')
-locate(main[:locate(main, 'Kicker.RootModel')], 'activationTogglesExpanded: false')
+item = body(main, 'PlasmoidItem')
+depth, top = 0, []
+for token in item:
+    depth += (token == '{') - (token == '}')
+    top.append(token if depth == 0 else None)
+locate(top, 'activationTogglesExpanded: false')
 assert 'Plasmoid . activationTogglesExpanded' not in ' '.join(main)
 # The window is created lazily; a typed property would compile it with the applet.
 locate(main, 'property var window: null')
@@ -86,6 +91,7 @@ button_area = body(main, 'Component { id: button MouseArea')
 locate(button_area, 'Layout.minimumWidth: launcher.vertical ? -1 : height')
 locate(button_area, 'Layout.preferredWidth: launcher.vertical ? -1 : height')
 assert 'iconSizes . small' not in ' '.join(button_area)
+locate(button_area, 'width: Math.min(parent.width, parent.height, Kirigami.Units.iconSizes.huge)')
 locate(body(main, 'Component { id: button MouseArea'), 'onClicked: launcher.toggle()')
 locate(body(main, 'Connections { target: Plasmoid function onActivated()'), 'launcher.toggle()')
 locate(main, 'function toggle() {')
@@ -142,8 +148,9 @@ cleared = locate(pending, 'enterPending = false')
 locate(pending[cleared:], 'runSelected()')
 assert finished.count('runSelected') == 1
 result_events = connections('results')
-for event in ('onQueryingChanged', 'onQueryStringChanged'):
-    locate(body(result_events, 'function ' + event + '()'), 'win.checkFinished()')
+locate(body(result_events, 'function onQueryingChanged()'), 'win.checkFinished()')
+# Deferred, so KRunner's queued clearing of old rows lands first when no runner runs.
+locate(body(result_events, 'function onQueryStringChanged()'), 'Qt.callLater(win.checkFinished)')
 # RunnerModel never emits requestUpdateQuery; the results model's signal is the live one.
 update = body(result_events, 'function onRequestUpdateQueryString(term)')
 locate(update, 'search.text = term')
@@ -198,6 +205,7 @@ assert 'onActiveChanged' not in window, 'DashboardWindow has no onActiveChanged 
 scrim = body(window, 'mainItem: MouseArea')
 panel_start = locate(scrim, 'Kirigami.ShadowedRectangle {')
 locate(scrim[:panel_start], 'onClicked: win.dismiss()')
+panel = body(scrim, 'Kirigami.ShadowedRectangle')
 locate(scrim[:panel_start], 'readonly property bool windowActive: Window.active')
 locate(body(scrim[:panel_start], 'onWindowActiveChanged:'), 'if (!windowActive && win.visible) { win.dismiss(); }')
 # The window's default property is mainItem (one item), so every helper object must
@@ -206,19 +214,34 @@ mainitem_at = locate(window, 'mainItem: MouseArea') - len(tokens('mainItem: Mous
 outside = window[:mainitem_at]
 for helper in ('Tokens', 'ListModel', 'Connections', 'KUser', 'SessionManagement'):
     assert helper not in outside, f'{helper} assigned to the window (its default property is mainItem)'
-    assert helper in scrim[:panel_start], f'{helper} missing from the scrim'
-# Rows follow the pointer only when it moves, not when rows appear under it.
+    assert helper in scrim and helper not in panel, f'{helper} must be a child of the scrim'
+# Rows follow the pointer only when it moves, not when rows appear under it. One
+# tracker on the scrim sees every move, so the baseline is current over the scrim too.
 assert 'onHoveredChanged' not in window
-assert ' '.join(window).count('HoverHandler { onPointChanged : if ( hovered ) win . pointerAt ( point . scenePosition') == 2
-pointer = body(window, 'function pointerAt(position, index)')
-locate(pointer, 'const moved = lastPointer.x >= 0 && (position.x !== lastPointer.x || position.y !== lastPointer.y)')
-locate(body(pointer, 'if (moved)'), 'selected = index')
+assert window.count('HoverHandler') == 1, 'one pointer tracker, on the scrim'
+tracker = body(scrim, 'HoverHandler')
+assert 'HoverHandler' not in panel
+locate(tracker, 'onPointChanged: win.pointerAt(point.scenePosition)')
+pointer = body(window, 'function pointerAt(position)')
+moved_at = locate(pointer, 'const moved =')
+for part in ('lastPointer.x >= 0', 'position.x !== lastPointer.x', 'position.y !== lastPointer.y'):
+    locate(pointer, part)
+# The baseline moves on every event, before any early return.
+baseline = locate(pointer[moved_at:], 'lastPointer = position;')
+assert 'return' not in pointer[moved_at:moved_at + baseline], 'baseline must update on every event'
+assert body(pointer, 'if (!moved)') == tokens('return;')
+locate(pointer, 'const index = itemIndexAt(position)')
+locate(body(pointer, 'if (index >= 0)'), 'selected = index')
+under = body(window, 'function itemIndexAt(position)')
+locate(body(under, 'if (searching)'), 'resultRows.childAt(')
+locate(under, 'grid.indexAt(p.x + grid.contentX, p.y + grid.contentY)')
+locate(window, 'ColumnLayout { id: resultRows')
 locate(body(window, 'onVisibleChanged:'), 'lastPointer = Qt.point(-1, -1)')
 # Typed text is shown as text, never as rich text.
-nomatch = locate(window, 'text: i18n("No matches for “%1”", search.text.trim())')
-plain = tokens('textFormat: Text.PlainText')
-assert window[nomatch:nomatch + len(plain)] == plain, 'the no-match label must be plain text'
-panel = body(scrim, 'Kirigami.ShadowedRectangle')
+label_at = locate(window, 'text: i18n("No matches for “%1”", search.text.trim())')
+label_start = max(i for i in range(label_at) if window[i:i + 3] == ['QQC2', '.', 'Label'])
+label = body(window[label_start:], 'QQC2.Label')
+locate(label, 'textFormat: Text.PlainText')
 shield = body(panel, 'MouseArea')
 locate(shield, 'anchors.fill: parent')
 locate(shield, 'acceptedButtons: Qt.AllButtons')
