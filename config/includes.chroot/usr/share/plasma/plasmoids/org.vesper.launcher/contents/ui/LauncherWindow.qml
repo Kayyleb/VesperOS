@@ -378,7 +378,6 @@ Kicker.DashboardWindow {
                         onTextChanged: {
                             win.selected = 0;
                             win.enterPending = false;
-
                             win.queryStart = Date.now();
                             win.firstResultMs = -1;
                             win.finishedMs = -1;
@@ -531,7 +530,7 @@ Kicker.DashboardWindow {
                             }
                             QQC2.Label {
                                 text: tile.model.display
-                                font.pixelSize: 12.5
+                                font.pixelSize: 13
                                 color: tokens.text
                                 elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignHCenter
@@ -632,7 +631,7 @@ Kicker.DashboardWindow {
                                     QQC2.Label {
                                         visible: text !== ""
                                         text: row.model.description || ""
-                                        font.pixelSize: 12.5
+                                        font.pixelSize: 13
                                         color: tokens.sub
                                         elide: Text.ElideMiddle
                                         textFormat: Text.PlainText
@@ -677,7 +676,7 @@ Kicker.DashboardWindow {
                     QQC2.Label {
                         visible: !win.searching
                         text: user.fullName || user.loginName
-                        font.pixelSize: 13.5
+                        font.pixelSize: 13
                         font.weight: Font.Medium
                         color: tokens.text
                         elide: Text.ElideRight
