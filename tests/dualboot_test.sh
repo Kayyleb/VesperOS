@@ -12,6 +12,7 @@ job=$includes/usr/lib/calamares/modules/vesper-espcheck/main.py
 fallback=$includes/usr/lib/vesper/installer/efi-fallback
 
 cd "$work"
+unset XDG_RUNTIME_DIR VESPER_INSTALL_LOCKED flock_held contending_launcher
 export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
 export PATH="$work/bin:$PATH" TMPDIR="$work/tmp" VESPER_LIVE_MEDIUM="$work/live medium"
 export VESPER_ROOT="$work/installed root"
@@ -31,6 +32,12 @@ bad_call() {
     exit 1
 }
 case $tool in
+    flock)
+        printf '%s\n' "${VESPER_INSTALL_LOCKED-unset}" >"$calls/flock.env"
+        [ "$#" -ge 5 ] && [ "$1" = -n ] && [ "$2" = -E ] && [ "$3" = 0 ] || bad_call "$@"
+        shift 4
+        [ "${flock_held:-0}" = 0 ] || exit 0
+        exec "$@" ;;
     lsblk)
         if [ "$#" = 2 ] && [ "$1" = -rnpo ] && [ "$2" = NAME,PKNAME,PARTTYPE ]; then
             cat "$disks/rows"
@@ -82,7 +89,16 @@ case $tool in
             shift
         done
         exit "$dialog_status" ;;
-    calamares-install-debian) exit 0 ;;
+    calamares-install-debian)
+        printf '%s\n' "${VESPER_INSTALL_LOCKED-unset}" >"$calls/calamares.env"
+        if [ -n "${contending_launcher:-}" ]; then
+            # Start a second copy while this installer is still running.
+            mkdir "$calls/contender"
+            : >"$calls/contender/tools"
+            launcher=$contending_launcher
+            unset contending_launcher VESPER_INSTALL_LOCKED
+            calls="$calls/contender" "$launcher" "$@"
+        fi ;;
     grub-install|debconf-set-selections)
         cat >>"$calls/$tool.stdin"
         [ "$tool" != grub-install ] || exit "$grub_status" ;;
@@ -131,11 +147,15 @@ partition() {
     esac
 }
 
+run_launcher() {
+    "$launcher" '--debug' 'argument with spaces' ''
+}
+
 # The remaining arguments name exactly the devices we expect to try mounting.
 launch() {
     choice=$1
     shift
-    "$launcher" '--debug' 'argument with spaces' '' || fail 'launcher returned non-zero'
+    run_launcher || fail 'launcher returned non-zero'
     [ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
     grep -Fxq findmnt "$calls/tools" || fail 'never located the live medium'
     : >expected
@@ -227,6 +247,88 @@ launch continue /dev/sda1 /dev/sda2
 found_debian /dev/sda1
 if grep -Fq /dev/sda2 "$calls/message"; then fail 'dialog named clean ESP'; fi
 echo 'PASS: launcher disk selection, read-only mounts, warning, Continue, Cancel and cleanup'
+
+runtime_dir="$work/runtime dir"
+mkdir "$runtime_dir"
+ln -s stub bin/flock
+
+check_flock() {
+    printf '<%s>\n' -n -E 0 "$runtime_dir/vesper-install.lock" "$launcher" \
+        '--debug' 'argument with spaces' '' >expected
+    diff -u expected "$calls/flock" || fail 'wrong flock arguments'
+    [ "$(cat "$calls/flock.env")" = 1 ] || fail 'flock did not inherit VESPER_INSTALL_LOCKED=1'
+    [ "$(head -n 1 "$calls/tools")" = flock ] || fail 'launcher ran a tool before flock'
+    [ "$(grep -cx flock "$calls/tools")" = 1 ] || fail 'expected one flock call'
+}
+
+for guard in unset empty; do
+    (
+        new_launcher_case "take lock with $guard guard"
+        export XDG_RUNTIME_DIR="$runtime_dir"
+        if [ "$guard" = empty ]; then export VESPER_INSTALL_LOCKED=; fi
+        partition /dev/sda1 "$gpt" debian
+        launch continue /dev/sda1
+        check_flock
+        [ "$(cat "$calls/calamares.env")" = 1 ] || fail 're-run did not inherit VESPER_INSTALL_LOCKED=1'
+    )
+done
+
+for bypass in 'unset runtime directory' 'empty runtime directory' 'guard already set'; do
+    (
+        new_launcher_case "skip lock with $bypass"
+        case $bypass in
+            'empty runtime directory') export XDG_RUNTIME_DIR= ;;
+            'guard already set') export XDG_RUNTIME_DIR="$runtime_dir" VESPER_INSTALL_LOCKED=already-set ;;
+        esac
+        partition /dev/sda1 "$gpt" debian
+        launch continue /dev/sda1
+        [ ! -e "$calls/flock" ] || fail 'unexpected flock call'
+    )
+done
+
+(
+    new_launcher_case 'held lock'
+    export XDG_RUNTIME_DIR="$runtime_dir" flock_held=1
+    partition /dev/sda1 "$gpt" debian
+    run_launcher || fail 'launcher returned non-zero for a held lock'
+    check_flock
+    [ "$(cat "$calls/tools")" = flock ] || fail 'held lock ran another tool'
+)
+rm bin/flock
+
+(
+    new_launcher_case 'skip lock when flock is absent'
+    partition /dev/sda1 "$gpt" debian
+    # Allow the fixture and launcher commands without borrowing the host PATH.
+    mkdir no-flock
+    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sort tr; do
+        ln -s "$(command -v "$tool")" "no-flock/$tool"
+    done
+    export XDG_RUNTIME_DIR="$runtime_dir" PATH="$work/bin:$work/no-flock"
+    if command -v flock >/dev/null 2>&1; then fail 'flock is still on PATH'; fi
+    launch continue /dev/sda1
+    [ ! -e "$runtime_dir/vesper-install.lock" ] || fail 'unexpected lock file'
+)
+echo 'PASS: launcher lock order, arguments, environment, bypasses and contention'
+
+case $(flock --version 2>/dev/null || :) in
+    *util-linux*)
+        (
+            new_launcher_case 'real flock while Calamares runs'
+            export XDG_RUNTIME_DIR="$runtime_dir" contending_launcher="$launcher"
+            partition /dev/sda1 "$gpt" debian
+            launch continue /dev/sda1
+            [ -f "$calls/contender/tools" ] && [ ! -s "$calls/contender/tools" ] ||
+                fail 'competing launcher ran a tool while Calamares held the lock'
+
+            unset contending_launcher
+            new_launcher_case 'real flock after Calamares exits'
+            partition /dev/sda1 "$gpt" debian
+            launch continue /dev/sda1
+        )
+        echo 'PASS: util-linux flock excludes a second launcher until Calamares exits' ;;
+    *) echo 'SKIP: real launcher lock test requires util-linux flock' ;;
+esac
 
 new_case 'Calamares ESP check'
 mkdir python
