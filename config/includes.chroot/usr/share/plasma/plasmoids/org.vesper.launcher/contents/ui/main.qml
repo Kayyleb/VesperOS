@@ -103,8 +103,11 @@ PlasmoidItem {
                 }
             }
 
+            // As big as the dock allows, up to Kickoff's cap.
             Kirigami.Icon {
-                anchors.fill: parent
+                anchors.centerIn: parent
+                width: Math.min(parent.width, parent.height, Kirigami.Units.iconSizes.huge)
+                height: width
                 source: Plasmoid.icon
                 active: area.containsMouse
             }
