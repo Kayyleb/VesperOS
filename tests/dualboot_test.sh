@@ -1,0 +1,586 @@
+#!/bin/sh
+set -eu
+
+work=$(mktemp -d)
+work=$(CDPATH='' cd "$work" && pwd -P)
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+cd "$(dirname "$0")/.."
+includes=$PWD/config/includes.chroot
+launcher=$includes/usr/local/bin/vesper-install
+job=$includes/usr/lib/calamares/modules/vesper-espcheck/main.py
+fallback=$includes/usr/lib/vesper/installer/efi-fallback
+
+cd "$work"
+unset XDG_RUNTIME_DIR VESPER_INSTALL_LOCKED flock_held contending_launcher
+export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+export PATH="$work/bin:$PATH" TMPDIR="$work/tmp" VESPER_LIVE_MEDIUM="$work/live medium"
+export VESPER_ROOT="$work/installed root"
+export calls="$work/calls" disks="$work/disks"
+mkdir bin "$TMPDIR" "$VESPER_LIVE_MEDIUM"
+
+# Record argument boundaries, including the launcher's multi-line dialog and
+# arguments containing spaces. No stub accesses a host device.
+cat >bin/stub <<'SH'
+#!/bin/sh
+set -eu
+tool=${0##*/}
+echo "$tool" >>"$calls/tools"
+for arg do printf '<%s>\n' "$arg"; done >>"$calls/$tool"
+bad_call() {
+    printf 'unexpected %s call: %s\n' "$tool" "$*" >>"$calls/errors"
+    exit 1
+}
+case $tool in
+    flock)
+        printf '%s\n' "${VESPER_INSTALL_LOCKED-unset}" >"$calls/flock.env"
+        [ "$#" -ge 5 ] && [ "$1" = -n ] && [ "$2" = -E ] && [ "$3" = 0 ] || bad_call "$@"
+        shift 4
+        [ "${flock_held:-0}" = 0 ] || exit 0
+        exec "$@" ;;
+    lsblk)
+        if [ "$#" = 2 ] && [ "$1" = -rnpo ] && [ "$2" = NAME,PKNAME,PARTTYPE ]; then
+            cat "$disks/rows"
+            exit "$lsblk_status"
+        elif [ "$#" = 3 ] && [ "$1" = -rnpo ] && [ "$2" = PKNAME ] && [ "$3" = "$medium_source" ]; then
+            awk -v source="$3" '$1 == source {print $2}' "$disks/rows"
+        else
+            bad_call "$@"
+        fi ;;
+    findmnt)
+        if [ "$#" = 3 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = "$VESPER_LIVE_MEDIUM" ]; then
+            printf '%s\n' "$medium_source"
+        elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = --mountpoint ]; then
+            cat "$calls/sources"
+            exit "$findmnt_status"
+        else
+            bad_call "$@"
+        fi ;;
+    sudo)
+        [ "${1:-}" = -n ] || bad_call "$@"
+        shift
+        case $1 in mount|umount) exec "$@" ;; *) bad_call "$@" ;; esac ;;
+    mount)
+        opts= fs=
+        while getopts 'o:t:' flag; do
+            case $flag in o) opts=$OPTARG ;; t) fs=$OPTARG ;; *) bad_call "$@" ;; esac
+        done
+        shift "$((OPTIND - 1))"
+        [ "$#" = 2 ] && [ "$fs" = vfat ] || bad_call "$@"
+        case ,$opts, in *,rw,*) bad_call "$opts" ;; *,ro,*) ;; *) bad_call "$opts" ;; esac
+        case $2 in "$TMPDIR"/*) ;; *) bad_call "$@" ;; esac
+        printf '%s\n' "$1" >>"$calls/devices"
+        fixture=$disks/${1##*/}
+        [ -d "$fixture" ] || exit 1
+        rmdir "$2"
+        ln -s "$fixture" "$2"
+        printf '%s\n' "$2" >>"$calls/mounted" ;;
+    umount)
+        lazy=0
+        if [ "$#" = 2 ] && [ "$1" = -l ]; then
+            lazy=1
+            shift
+        fi
+        [ "$#" = 1 ] || bad_call "$@"
+        case $1 in "$TMPDIR"/*) ;; *) bad_call "$@" ;; esac
+        [ -L "$1" ] || bad_call "$@"
+        if [ "$lazy" = 0 ]; then
+            [ "$plain_umount_status" = 0 ] || exit "$plain_umount_status"
+        fi
+        rm "$1"
+        mkdir "$1"
+        printf '%s\n' "$1" >>"$calls/unmounted" ;;
+    kdialog)
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = --warningcontinuecancel ]; then
+                printf '%s\n' "$2" >"$calls/message"
+                break
+            fi
+            shift
+        done
+        exit "$dialog_status" ;;
+    calamares-install-debian)
+        printf '%s\n' "${VESPER_INSTALL_LOCKED-unset}" >"$calls/calamares.env"
+        if [ -n "${contending_launcher:-}" ]; then
+            # Start a second copy while this installer is still running.
+            mkdir "$calls/contender"
+            : >"$calls/contender/tools"
+            launcher=$contending_launcher
+            unset contending_launcher VESPER_INSTALL_LOCKED
+            calls="$calls/contender" "$launcher" "$@"
+        fi ;;
+    grub-install|debconf-set-selections)
+        cat >>"$calls/$tool.stdin"
+        [ "$tool" != grub-install ] || exit "$grub_status" ;;
+esac
+SH
+chmod +x bin/stub
+for tool in lsblk findmnt sudo mount umount kdialog calamares-install-debian grub-install debconf-set-selections; do
+    ln -s stub "bin/$tool"
+done
+
+fail() { printf 'FAIL: %s: %s\n' "$label" "$*" >&2; exit 1; }
+
+new_case() {
+    label=$1
+    rm -rf "$calls"
+    mkdir "$calls"
+    : >"$calls/tools"
+}
+
+# Set up whole-disk rows (both remaining fields empty) and a partition
+# containing the live medium. Each case supplies the other partitions.
+gpt=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+linux_type=0fc63daf-8483-4772-8e79-3d69d8477de4
+new_launcher_case() {
+    new_case "$1"
+    rm -rf "$disks"
+    mkdir "$disks"
+    medium_source=/dev/sdz1
+    dialog_status=0
+    lsblk_status=0
+    plain_umount_status=0
+    export medium_source dialog_status lsblk_status plain_umount_status
+    printf '%s  \n' /dev/sda /dev/sdz >"$disks/rows"
+    printf '%s\n' "/dev/sdz1 /dev/sdz $linux_type" >>"$disks/rows"
+    for log in devices mounted unmounted; do : >"$calls/$log"; done
+}
+
+# An unreadable partition has a real lsblk row but no mountable fixture.
+partition() {
+    dev=$1 type=$2 content=$3
+    printf '%s %s %s\n' "$dev" "${dev%?}" "$type" >>"$disks/rows"
+    dir=$disks/${dev##*/}
+    case $content in
+        unreadable) return ;;
+        empty) mkdir "$dir" ;;
+        *) mkdir -p "$dir/EFI/$content"
+           touch "$dir/EFI/$content/grub.cfg" ;;
+    esac
+}
+
+run_launcher() {
+    "$launcher" '--debug' 'argument with spaces' ''
+}
+
+# The remaining arguments name exactly the devices we expect to try mounting.
+launch() {
+    choice=$1
+    shift
+    run_launcher || fail 'launcher returned non-zero'
+    [ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
+    grep -Fxq findmnt "$calls/tools" || fail 'never located the live medium'
+    : >expected
+    mounts=0
+    for dev do
+        printf '%s\n' "$dev" >>expected
+        if [ -d "$disks/${dev##*/}" ]; then mounts=$((mounts + 1)); fi
+    done
+    sort expected >expected.sorted
+    sort "$calls/devices" >actual.sorted
+    diff -u expected.sorted actual.sorted || fail 'wrong devices probed'
+    [ "$(awk 'END {print NR}' "$calls/mounted")" = "$mounts" ] || fail 'wrong number of successful mounts'
+    sort "$calls/mounted" >expected.sorted
+    sort "$calls/unmounted" >actual.sorted
+    diff -u expected.sorted actual.sorted || fail 'successful mounts and unmounts differ'
+    [ -z "$(cd "$TMPDIR" && find . ! -name . -print)" ] || fail 'temporary mount directory leaked'
+    if [ "$choice" = silent ]; then
+        [ ! -e "$calls/kdialog" ] || fail 'unexpected dialog'
+    else
+        [ "$(grep -cx kdialog "$calls/tools")" = 1 ] || fail 'expected one dialog'
+        [ -s "$calls/message" ] || fail 'expected --warningcontinuecancel with a message'
+    fi
+    if [ "$choice" = cancel ]; then
+        [ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares after Cancel'
+    else
+        [ "$(grep -cx calamares-install-debian "$calls/tools")" = 1 ] || fail 'expected one Calamares launch'
+        printf '<%s>\n' '--debug' 'argument with spaces' '' >expected
+        diff -u expected "$calls/calamares-install-debian" || fail 'installer arguments changed'
+    fi
+}
+
+message_has() { grep -Fq "$1" "$calls/message" || fail "dialog missing $1"; }
+found_debian() {
+    message_has 'Debian boot loader'
+    message_has "$1"
+    message_has 'Manual partitioning'
+    message_has '/boot/efi'
+}
+
+for type in "$gpt" C12A7328-F81F-11D2-BA4B-00A0C93EC93B 0xef; do
+    new_launcher_case "Debian ESP ($type)"
+    partition /dev/sda1 "$type" debian
+    launch continue /dev/sda1
+    found_debian /dev/sda1
+done
+new_launcher_case 'Cancel after Debian warning'
+partition /dev/sda1 "$gpt" debian
+dialog_status=2
+launch cancel /dev/sda1
+found_debian /dev/sda1
+
+for layout in ubuntu Microsoft BOOT empty; do
+    new_launcher_case "clean ESP ($layout)"
+    partition /dev/sda1 "$gpt" "$layout"
+    launch silent /dev/sda1
+done
+new_launcher_case 'no ESP'
+launch silent
+
+for choice in continue cancel; do
+    new_launcher_case "lsblk fails ($choice)"
+    # Even if lsblk prints a usable row before failing, the launcher must not probe it.
+    partition /dev/sda1 "$gpt" debian
+    lsblk_status=1
+    if [ "$choice" = cancel ]; then dialog_status=2; fi
+    launch "$choice"
+    [ ! -e "$calls/mount" ] || fail 'mounted a partition after lsblk failed'
+    case $(head -n 1 "$calls/message") in
+        "Vesper couldn't list this computer's disks"*) ;;
+        *) fail 'wrong disk enumeration warning' ;;
+    esac
+    message_has 'choose "Manual partitioning"'
+    message_has 'Create a 512 MiB FAT32 partition, set its mount point to /boot/efi and give it the "boot" flag'
+    message_has 'Leave the existing EFI partition as it is: no mount point, not formatted'
+done
+
+new_launcher_case 'Debian files on a Linux partition'
+partition /dev/sda1 "$linux_type" debian
+launch silent
+
+for source in /dev/sdz1 /dev/sdz; do
+    new_launcher_case "ESP on the live disk ($source)"
+    medium_source=$source
+    partition /dev/sdz2 "$gpt" debian
+    partition /dev/sda1 "$gpt" empty
+    launch silent /dev/sda1
+done
+
+new_launcher_case 'unreadable ESP'
+partition /dev/sda1 "$gpt" unreadable
+launch continue /dev/sda1
+message_has "couldn't check"
+message_has /dev/sda1
+
+new_launcher_case 'lazy unmount after failed probe unmount'
+partition /dev/sda1 "$gpt" empty
+plain_umount_status=1
+launch continue /dev/sda1
+grep -F "couldn't check" "$calls/message" | grep -Fq /dev/sda1 || fail 'wrong unreadable device'
+mount_dir=$(cat "$calls/mounted")
+printf '<%s>\n' -n umount "$mount_dir" -n umount "$mount_dir" -n umount -l "$mount_dir" >expected
+tail -n 10 "$calls/sudo" >actual
+diff -u expected actual || fail 'expected two plain unmounts and a lazy unmount of the probe'
+
+new_launcher_case 'unreadable and Debian ESPs'
+partition /dev/sda1 "$gpt" unreadable
+partition /dev/sda2 "$gpt" debian
+launch continue /dev/sda1 /dev/sda2
+found_debian /dev/sda2
+grep -F "couldn't check" "$calls/message" | grep -Fq /dev/sda1 || fail 'wrong unreadable device'
+grep -F 'Debian boot loader' "$calls/message" | grep -Fq /dev/sda2 || fail 'wrong Debian device'
+
+new_launcher_case 'one of two ESPs has Debian'
+partition /dev/sda1 "$gpt" debian
+partition /dev/sda2 "$gpt" ubuntu
+launch continue /dev/sda1 /dev/sda2
+found_debian /dev/sda1
+if grep -Fq /dev/sda2 "$calls/message"; then fail 'dialog named clean ESP'; fi
+echo 'PASS: launcher disk selection, read-only mounts, warning, Continue, Cancel and cleanup'
+
+runtime_dir="$work/runtime dir"
+mkdir "$runtime_dir"
+ln -s stub bin/flock
+
+check_flock() {
+    printf '<%s>\n' -n -E 0 "$runtime_dir/vesper-install.lock" "$launcher" \
+        '--debug' 'argument with spaces' '' >expected
+    diff -u expected "$calls/flock" || fail 'wrong flock arguments'
+    [ "$(cat "$calls/flock.env")" = 1 ] || fail 'flock did not inherit VESPER_INSTALL_LOCKED=1'
+    [ "$(head -n 1 "$calls/tools")" = flock ] || fail 'launcher ran a tool before flock'
+    [ "$(grep -cx flock "$calls/tools")" = 1 ] || fail 'expected one flock call'
+}
+
+for guard in unset empty; do
+    (
+        new_launcher_case "take lock with $guard guard"
+        export XDG_RUNTIME_DIR="$runtime_dir"
+        if [ "$guard" = empty ]; then export VESPER_INSTALL_LOCKED=; fi
+        partition /dev/sda1 "$gpt" debian
+        launch continue /dev/sda1
+        check_flock
+        [ "$(cat "$calls/calamares.env")" = 1 ] || fail 're-run did not inherit VESPER_INSTALL_LOCKED=1'
+    )
+done
+
+for bypass in 'unset runtime directory' 'empty runtime directory' 'guard already set'; do
+    (
+        new_launcher_case "skip lock with $bypass"
+        case $bypass in
+            'empty runtime directory') export XDG_RUNTIME_DIR= ;;
+            'guard already set') export XDG_RUNTIME_DIR="$runtime_dir" VESPER_INSTALL_LOCKED=already-set ;;
+        esac
+        partition /dev/sda1 "$gpt" debian
+        launch continue /dev/sda1
+        [ ! -e "$calls/flock" ] || fail 'unexpected flock call'
+    )
+done
+
+(
+    new_launcher_case 'held lock'
+    export XDG_RUNTIME_DIR="$runtime_dir" flock_held=1
+    partition /dev/sda1 "$gpt" debian
+    run_launcher || fail 'launcher returned non-zero for a held lock'
+    check_flock
+    [ "$(cat "$calls/tools")" = flock ] || fail 'held lock ran another tool'
+)
+rm bin/flock
+
+(
+    new_launcher_case 'skip lock when flock is absent'
+    partition /dev/sda1 "$gpt" debian
+    # Allow the fixture and launcher commands without borrowing the host PATH.
+    mkdir no-flock
+    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sort tr; do
+        ln -s "$(command -v "$tool")" "no-flock/$tool"
+    done
+    export XDG_RUNTIME_DIR="$runtime_dir" PATH="$work/bin:$work/no-flock"
+    if command -v flock >/dev/null 2>&1; then fail 'flock is still on PATH'; fi
+    launch continue /dev/sda1
+    [ ! -e "$runtime_dir/vesper-install.lock" ] || fail 'unexpected lock file'
+)
+echo 'PASS: launcher lock order, arguments, environment, bypasses and contention'
+
+case $(flock --version 2>/dev/null || :) in
+    *util-linux*)
+        (
+            new_launcher_case 'real flock while Calamares runs'
+            export XDG_RUNTIME_DIR="$runtime_dir" contending_launcher="$launcher"
+            partition /dev/sda1 "$gpt" debian
+            launch continue /dev/sda1
+            [ -f "$calls/contender/tools" ] && [ ! -s "$calls/contender/tools" ] ||
+                fail 'competing launcher ran a tool while Calamares held the lock'
+
+            unset contending_launcher
+            new_launcher_case 'real flock after Calamares exits'
+            partition /dev/sda1 "$gpt" debian
+            launch continue /dev/sda1
+        )
+        echo 'PASS: util-linux flock excludes a second launcher until Calamares exits' ;;
+    *) echo 'SKIP: real launcher lock test requires util-linux flock' ;;
+esac
+
+new_case 'Calamares ESP check'
+mkdir python
+cat >python/libcalamares.py <<'PY'
+from types import SimpleNamespace
+
+values = {}
+debug = []
+warnings = []
+globalstorage = SimpleNamespace(value=values.get)
+utils = SimpleNamespace(debug=debug.append, warning=warnings.append)
+PY
+
+# Isolate the job from system Python packages and suppress bytecode beside main.py.
+python3 -IB - "$job" "$work" <<'PY'
+import errno
+import importlib.util
+import os
+import shutil
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+job, work = map(Path, sys.argv[1:])
+sys.path.insert(0, str(work / "python"))
+import libcalamares as cal
+
+spec = importlib.util.spec_from_file_location("espcheck", job)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+calls = work / "calls"
+root = work / "job target"
+device = "/dev/sda1"
+esp = "/boot/efi"
+target = root / esp.lstrip("/")
+target.mkdir(parents=True)
+row = {"mountPoint": esp, "device": device}
+settings = dict(firmwareType="efi", efiSystemPartition=esp, rootMountPoint=str(root), partitions=[row])
+findmnt_args = ["-rno", "SOURCE", "--mountpoint", str(target)]
+
+
+def check(label, values, *, success=False, findmnt=False, sources=(device,), status=0):
+    cal.values.clear()
+    cal.values.update(values)
+    cal.debug.clear()
+    cal.warnings.clear()
+    (calls / "tools").write_text("")
+    (calls / "findmnt").write_text("")
+    (calls / "sources").write_text("".join(source + "\n" for source in sources))
+    os.environ["findmnt_status"] = str(status)
+    result = module.run()
+    tools = (calls / "tools").read_text().splitlines()
+    assert tools == (["findmnt"] if findmnt else []), (label, tools)
+    if findmnt:
+        args = (calls / "findmnt").read_text().splitlines()
+        assert args == ["<" + arg + ">" for arg in findmnt_args], (label, args)
+    if success:
+        assert result is None, (label, result)
+    else:
+        assert isinstance(result, tuple) and len(result) == 2, (label, result)
+        assert all(isinstance(t, str) and t.strip() for t in result), (label, result)
+        return result[1]
+
+
+check("BIOS", {"firmwareType": "bios"}, success=True)
+check("unknown firmware", dict(settings, firmwareType="other"))
+for key in ("firmwareType", "rootMountPoint", "efiSystemPartition"):
+    check("missing " + key, {k: v for k, v in settings.items() if k != key})
+other = dict(row, mountPoint="/boot")
+slash = dict(row, mountPoint="/boot/efi/")
+check("no matching row", dict(settings, partitions=[other]))
+check("two matching rows", dict(settings, partitions=[row, dict(slash, device="/dev/sdb1")]))
+check("no output", settings, findmnt=True, sources=())
+check("findmnt failed", settings, findmnt=True, sources=(), status=1)
+check("findmnt failed with selected device on stdout", settings, findmnt=True, sources=(device,), status=1)
+check("ambiguous source", settings, findmnt=True, sources=(device, "/dev/sdb1"))
+check("wrong device", settings, findmnt=True, sources=("/dev/sdb1",))
+check("same device, empty ESP", settings, findmnt=True, success=True)
+check("normalised mount point", dict(settings, partitions=[other, slash]), findmnt=True, success=True)
+
+for layout in ("EFI/debian", "EFI/ubuntu", "EFI/Microsoft"):
+    directory = target / layout
+    directory.mkdir(parents=True)
+    if layout != "EFI/debian":
+        (directory / "grub.cfg").touch()
+    check(layout, settings, findmnt=True, success=True)
+
+# Use a fresh EFI tree so the second spelling really exists on case-insensitive hosts.
+for layout in ("EFI/debian/grub.cfg", "efi/Debian/GRUB.CFG"):
+    shutil.rmtree(target)
+    config = target / layout
+    config.parent.mkdir(parents=True)
+    config.touch()
+    message = check(layout, settings, findmnt=True)
+    for fragment in (device, "restart", "live system", "manual partitioning"):
+        assert fragment in message.lower(), (layout, message)
+
+# Simulate errors walking an ESP that would otherwise fail the Debian check.
+listdir = module.os.listdir
+for directory in (target, config.parent.parent):
+    for error in (PermissionError, FileNotFoundError):
+        label = f"{error.__name__} reading {directory}"
+
+        def listdir_with_error(path):
+            if Path(path) == directory:
+                raise error(label)
+            return listdir(path)
+
+        with patch.object(module.os, "listdir", side_effect=listdir_with_error):
+            message = check(label, settings, findmnt=True, success=error is FileNotFoundError)
+        if error is PermissionError:
+            assert "Couldn't read" in message and device in message, (label, message)
+
+# Break stat after the case-insensitive lookup finds the mixed-case config.
+real_stat = module.os.stat
+for error in (FileNotFoundError(errno.ENOENT, "file disappeared"), OSError(errno.EIO, "I/O error")):
+    label = f"{type(error).__name__} stating {config}"
+
+    def stat_with_error(path, *args, **kwargs):
+        if os.fspath(path) == str(config):
+            raise error
+        return real_stat(path, *args, **kwargs)
+
+    missing = isinstance(error, FileNotFoundError)
+    with patch.object(module.os, "stat", side_effect=stat_with_error) as mocked_stat:
+        message = check(label, settings, findmnt=True, success=missing)
+    mocked_stat.assert_any_call(str(config))
+    if not missing:
+        assert message.startswith(f"Couldn't read the EFI partition {device} at {target}:"), (label, message)
+
+config.unlink()
+config.mkdir()
+check("directory named grub.cfg", settings, findmnt=True, success=True)
+PY
+echo 'PASS: Calamares validates firmware, selected device, mount and Debian GRUB paths'
+
+esp=$VESPER_ROOT/boot/efi
+shim=$VESPER_ROOT/usr/lib/shim/shimx64.efi.signed
+export grub_status=0
+run_fallback() {
+    status=0
+    "$fallback" "$@" </dev/null >"$work/fallback.log" 2>&1 || status=$?
+}
+expect_status() {
+    [ "$status" = "$1" ] || fail "expected status $1, got $status: $(cat "$work/fallback.log")"
+}
+no_calls() { [ ! -s "$calls/tools" ] || fail "unexpected calls: $(cat "$calls/tools")"; }
+
+new_case 'fallback argument count'
+run_fallback efi
+expect_status 2
+run_fallback efi /boot/efi extra
+expect_status 2
+no_calls
+new_case 'BIOS fallback'
+run_fallback bios /boot/efi
+expect_status 0
+no_calls
+
+new_case 'missing signed shim'
+mkdir -p "$esp"
+run_fallback efi /boot/efi
+[ "$status" -ne 0 ] || fail 'accepted missing shim'
+no_calls
+new_case 'missing ESP directory'
+rmdir "$esp"
+mkdir -p "$(dirname "$shim")"
+printf 'signed\000shim\002' >"$shim"
+run_fallback efi /boot/efi
+[ "$status" -ne 0 ] || fail 'accepted missing ESP'
+no_calls
+mkdir "$esp"
+
+check_selections() {
+    printf 'grub-efi-amd64 grub2/force_efi_extra_removable boolean %s\n' "$1" >expected
+    cmp expected "$calls/debconf-set-selections.stdin" || fail 'wrong debconf selection'
+}
+for state in absent identical; do
+    new_case "fallback is $state"
+    if [ "$state" = identical ]; then
+        mkdir -p "$esp/EFI/BOOT"
+        cp "$shim" "$esp/EFI/BOOT/BOOTX64.EFI"
+    fi
+    run_fallback efi /boot/efi
+    expect_status 0
+    printf '%s\n' debconf-set-selections grub-install >expected
+    diff -u expected "$calls/tools" || fail 'wrong fallback calls'
+    check_selections true
+    printf '<%s>\n' --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=vesper \
+        --force-extra-removable >expected
+    diff -u expected "$calls/grub-install" || fail 'wrong grub-install arguments'
+done
+
+printf 'foreign\000loader\377' >foreign-loader
+for path in EFI/BOOT/BOOTX64.EFI efi/boot/bootx64.efi EFI/Boot/bootx64.efi; do
+    new_case "preserve foreign loader at $path"
+    rm -r "$esp"
+    mkdir -p "$esp/${path%/*}"
+    cp foreign-loader "$esp/$path"
+    run_fallback efi /boot/efi
+    expect_status 0
+    printf '%s\n' debconf-set-selections >expected
+    diff -u expected "$calls/tools" || fail 'foreign loader triggered grub-install'
+    check_selections false
+    cmp foreign-loader "$esp/$path" || fail 'foreign loader changed'
+done
+
+new_case 'grub-install fails'
+rm -r "$esp"
+mkdir "$esp"
+grub_status=19
+run_fallback efi /boot/efi
+grep -Fxq grub-install "$calls/tools" || fail 'never reached grub-install'
+[ "$status" -ne 0 ] || fail 'ignored grub-install failure'
+echo 'PASS: fallback arguments, BIOS, missing prerequisites, shim updates, foreign loaders and failures'
