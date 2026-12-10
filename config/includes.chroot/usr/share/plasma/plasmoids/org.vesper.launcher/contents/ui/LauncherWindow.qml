@@ -18,13 +18,17 @@ Kicker.DashboardWindow {
     property QtObject rootModel
     property QtObject runnerModel
 
-    readonly property bool searching: search.text.length > 0
+    // KRunner ignores surrounding spaces; so does the switch between grid and results.
+    readonly property bool searching: search.text.trim().length > 0
     // The merged KRunner results (created by RunnerModel on the first query).
     property QtObject results: null
     readonly property int resultCount: results ? Math.min(results.count, tokens.maxResults) : 0
-    // Results belong to the text in the field (not to an earlier query).
-    readonly property bool resultsCurrent: results !== null && results.queryString === search.text
+    // The text whose query has finished: only then do the rows belong to it (KRunner
+    // changes queryString while the previous rows are still shown).
     property string finishedFor: ""
+    readonly property bool resultsCurrent: results !== null && finishedFor === search.text
+    // Enter pressed before the query finished: run the first match when it does.
+    property bool enterPending: false
     property int selected: 0
     property int chip: 0
     property QtObject gridModel: null
@@ -139,41 +143,71 @@ Kicker.DashboardWindow {
             win.attachResults();
         }
         function onQueryFinished() {
-            if (win.runnerModel.query === search.text && search.text !== "") {
+            if (win.runnerModel.query === search.text && win.searching) {
                 win.finishedFor = search.text;
                 win.finishedMs = Date.now() - win.queryStart;
+                win.noteFirstResult();
                 // Timings only, never the text. Shown with QT_LOGGING_RULES="qml.debug=true".
                 console.debug("vesper-launcher: first result", win.firstResultMs, "ms, finished",
                               win.finishedMs, "ms,", win.results ? win.results.count : 0, "results");
+                if (win.enterPending) {
+                    win.enterPending = false;
+                    win.runSelected();
+                }
             }
+        }
+        // A runner asked for different text in the field (KRunner's "complete" behaviour).
+        function onRequestUpdateQuery(query) {
+            search.text = query;
+            search.cursorPosition = query.length;
+        }
+    }
+
+    // Time to the first row for this query. KRunner may also replace rows in place.
+    function noteFirstResult() {
+        if (firstResultMs < 0 && results && results.count > 0 && results.queryString === search.text.trim()) {
+            firstResultMs = Date.now() - queryStart;
         }
     }
 
     Connections {
         target: win.results
         function onCountChanged() {
-            if (win.resultsCurrent && win.results.count > 0 && win.firstResultMs < 0) {
-                win.firstResultMs = Date.now() - win.queryStart;
-            }
+            win.noteFirstResult();
+        }
+        function onDataChanged() {
+            win.noteFirstResult();
+        }
+        function onModelReset() {
+            win.noteFirstResult();
         }
     }
 
     function runSelected() {
+        let ran = false;
         if (searching) {
-            if (!resultsCurrent || resultCount === 0 || selected >= resultCount) {
+            if (!resultsCurrent) {
+                // Still searching for this text: run the selection once the query finishes.
+                enterPending = true;
+                return;
+            }
+            if (resultCount === 0 || selected >= resultCount) {
                 return;
             }
             if (results.runnerManager) {
                 results.runnerManager.historyEnabled = false;
             }
-            results.trigger(selected, "", null);
+            ran = results.trigger(selected, "", null);
         } else {
             if (!gridModel || selected >= gridCount) {
                 return;
             }
-            gridModel.trigger(selected, "", null);
+            ran = gridModel.trigger(selected, "", null);
         }
-        close();
+        // false: nothing ran, or the runner changed the query (see onRequestUpdateQuery).
+        if (ran) {
+            close();
+        }
     }
 
     function moveSelection(key) {
@@ -278,6 +312,10 @@ Kicker.DashboardWindow {
 
                         onTextChanged: {
                             win.selected = 0;
+                            win.enterPending = false;
+                            // Typing back to an earlier text starts a new query; its old
+                            // rows don't count until that one finishes.
+                            win.finishedFor = "";
                             win.queryStart = Date.now();
                             win.firstResultMs = -1;
                             win.finishedMs = -1;
