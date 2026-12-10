@@ -146,15 +146,33 @@ Kicker.DashboardWindow {
     }
 
     // Rows follow the pointer only when it moves: rows appearing under a still pointer
-    // must not take the selection from the keyboard. The first position after opening
-    // only sets the baseline.
+    // must not take the selection from the keyboard. One tracker covers the whole window
+    // (scrim included), and the first position after opening only sets the baseline.
     property point lastPointer: Qt.point(-1, -1)
-    function pointerAt(position, index) {
+    function pointerAt(position) {
         const moved = lastPointer.x >= 0 && (position.x !== lastPointer.x || position.y !== lastPointer.y);
         lastPointer = position;
-        if (moved) {
+        if (!moved) {
+            return;
+        }
+        const index = itemIndexAt(position);
+        if (index >= 0) {
             selected = index;
         }
+    }
+
+    // The tile or result row under a scene position, or -1.
+    function itemIndexAt(position) {
+        if (searching) {
+            const p = resultRows.mapFromItem(null, position.x, position.y);
+            const row = resultRows.childAt(p.x, p.y);
+            return row && row.visible && typeof row.index === "number" ? row.index : -1;
+        }
+        const p = grid.mapFromItem(null, position.x, position.y);
+        if (p.x < 0 || p.y < 0 || p.x >= grid.width || p.y >= grid.height) {
+            return -1;
+        }
+        return grid.indexAt(p.x + grid.contentX, p.y + grid.contentY);
     }
 
 
@@ -227,6 +245,11 @@ Kicker.DashboardWindow {
         // does. (Kicker registers the window type without QWindow's "active" property,
         // so this reads it through the attached Window object.)
         readonly property bool windowActive: Window.active
+
+        // Pointer tracking for the whole window (see pointerAt).
+        HoverHandler {
+            onPointChanged: win.pointerAt(point.scenePosition)
+        }
         onWindowActiveChanged: {
             if (!windowActive && win.visible) {
                 win.dismiss();
@@ -277,8 +300,10 @@ Kicker.DashboardWindow {
             function onQueryingChanged() {
                 win.checkFinished();
             }
+            // Deferred: when no runner takes the new text, KRunner reports "not querying"
+            // at once and clears the old rows only in a queued call; this runs after it.
             function onQueryStringChanged() {
-                win.checkFinished();
+                Qt.callLater(win.checkFinished);
             }
             // A runner asked for different text in the field (KRunner's "complete").
             function onRequestUpdateQueryString(term) {
@@ -485,9 +510,6 @@ Kicker.DashboardWindow {
                         focusPolicy: Qt.NoFocus
                         hoverEnabled: true
                         Accessible.name: model.display
-                        HoverHandler {
-                            onPointChanged: if (hovered) win.pointerAt(point.scenePosition, tile.index)
-                        }
                         onClicked: {
                             win.selected = index;
                             win.runSelected();
@@ -524,6 +546,7 @@ Kicker.DashboardWindow {
 
                 // List mode: results
                 ColumnLayout {
+                    id: resultRows
                     visible: win.searching
                     Layout.fillWidth: true
                     Layout.margins: 10
@@ -572,9 +595,6 @@ Kicker.DashboardWindow {
                             rightPadding: 12
                             Accessible.name: model.display
                             Accessible.description: model.description || ""
-                            HoverHandler {
-                                onPointChanged: if (hovered) win.pointerAt(point.scenePosition, row.index)
-                            }
                             onClicked: {
                                 win.selected = index;
                                 win.runSelected();
