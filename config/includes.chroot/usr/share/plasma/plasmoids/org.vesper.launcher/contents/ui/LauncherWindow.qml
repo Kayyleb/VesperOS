@@ -9,6 +9,7 @@ import QtQuick.Layouts
 
 import org.kde.coreaddons as KCoreAddons
 import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.components as KirigamiComponents
 import org.kde.plasma.private.kicker as Kicker
 import org.kde.plasma.private.sessions as Sessions
 
@@ -58,7 +59,8 @@ Kicker.DashboardWindow {
         return Qt.rgba(c.r, c.g, c.b, a);
     }
 
-    function close() {
+    // Not "close": that is QQuickWindow's own method.
+    function dismiss() {
         if (visible) {
             toggle();
         }
@@ -76,10 +78,10 @@ Kicker.DashboardWindow {
     // DashboardWindow doesn't close when another window takes focus; the launcher does.
     onActiveChanged: {
         if (!active && visible) {
-            close();
+            dismiss();
         }
     }
-    onKeyEscapePressed: close()
+    onKeyEscapePressed: dismiss()
 
     // Chips: "All apps" first, then KDE's app categories (translated, only those with apps).
     ListModel {
@@ -206,7 +208,7 @@ Kicker.DashboardWindow {
         }
         // false: nothing ran, or the runner changed the query (see onRequestUpdateQuery).
         if (ran) {
-            close();
+            dismiss();
         }
     }
 
@@ -253,7 +255,7 @@ Kicker.DashboardWindow {
         Kirigami.Theme.colorSet: Kirigami.Theme.Window
         Kirigami.Theme.inherit: false
         // A click on the dimmed area closes the launcher.
-        onClicked: win.close()
+        onClicked: win.dismiss()
 
         Kirigami.ShadowedRectangle {
             id: panel
@@ -334,7 +336,7 @@ Kicker.DashboardWindow {
                                 event.accepted = true;
                                 break;
                             case Qt.Key_Escape:
-                                win.close();
+                                win.dismiss();
                                 event.accepted = true;
                                 break;
                             case Qt.Key_Tab:
@@ -602,7 +604,7 @@ Kicker.DashboardWindow {
                     spacing: 10
 
                     // Grid mode: who is signed in, Files and Power
-                    Kirigami.Avatar {
+                    KirigamiComponents.Avatar {
                         visible: !win.searching
                         Layout.preferredWidth: 30
                         Layout.preferredHeight: 30
@@ -628,7 +630,7 @@ Kicker.DashboardWindow {
                         QQC2.ToolTip.visible: hovered
                         onClicked: {
                             Qt.openUrlExternally(StandardPaths.writableLocation(StandardPaths.HomeLocation));
-                            win.close();
+                            win.dismiss();
                         }
                     }
                     QQC2.ToolButton {
@@ -640,7 +642,7 @@ Kicker.DashboardWindow {
                         QQC2.ToolTip.text: text
                         QQC2.ToolTip.visible: hovered
                         onClicked: {
-                            win.close();
+                            win.dismiss();
                             session.requestLogoutPrompt();
                         }
                     }
