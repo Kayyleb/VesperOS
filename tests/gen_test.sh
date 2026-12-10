@@ -562,8 +562,9 @@ properties = {
     'dock': {'location': 'bottom', 'height': dock_height, 'floating': True, 'lengthMode': 'fit',
              'alignment': 'center'},
 }
-bar_widgets = ['org.kde.plasma.panelspacer', 'org.kde.plasma.systemtray', 'org.kde.plasma.digitalclock']
-dock_widgets = ['org.kde.plasma.kickoff', 'org.kde.plasma.icontasks']
+bar_widgets = ['org.kde.plasma.panelspacer', 'org.vesper.searchbutton',
+               'org.kde.plasma.systemtray', 'org.kde.plasma.digitalclock']
+dock_widgets = ['org.vesper.launcher', 'org.kde.plasma.icontasks']
 tasks = dock_widgets[1]
 expected_launchers = [
     'applications:org.kde.dolphin.desktop',
@@ -642,6 +643,7 @@ if mode == 'static':
 
 for path in paths:
     script = path.read_text()
+    assert 'org.kde.plasma.kickoff' not in script, f'{path}: contains Kickoff'
     for panel, expected in properties.items():
         for key, value in expected.items():
             if mode == 'resized' and key != 'height':
@@ -1268,6 +1270,64 @@ for number, (before, after) in enumerate(zip(expected, actual), 1):
 PY
 }
 
+launcher_tokens() {
+    output="$work/Tokens.qml"
+    python3 -B tools/gen/launcher.py --tokens "$tokens" --out "$output"
+    cmp "$output" "$share/plasma/plasmoids/org.vesper.launcher/contents/ui/Tokens.qml"
+    check_launcher_tokens "$tokens" "$output"
+
+    # Distinct fixture values catch hardcoded literals and swapped equal-valued tokens.
+    python3 - "$tokens" "$work/launcher.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source, dest = map(Path, sys.argv[1:])
+data = json.loads(source.read_text())
+for i, mode in enumerate(('dark', 'light')):
+    for j, key in enumerate(('panel_solid', 'text', 'sub', 'border', 'hover', 'scrim', 'shadow')):
+        n = 10 * i + j + 1
+        color = f'#{n:02x}{2*n:02x}{3*n:02x}'
+        data['modes'][mode][key] = color if key in ('text', 'sub') else {'hex': color, 'alpha': n / 20}
+data['selection_alpha'] = 0.39
+data['radius'].update(launcher=31, button=23, row=19, keycap=8)
+dest.write_text(json.dumps(data))
+PY
+    python3 -B tools/gen/launcher.py --tokens "$work/launcher.json" --out "$output"
+    check_launcher_tokens "$work/launcher.json" "$output"
+}
+
+check_launcher_tokens() {
+    python3 - "$@" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+source, output = map(Path, sys.argv[1:])
+data = json.loads(source.read_text())
+properties = dict(re.findall(r'^\s*readonly property \w+ (\w+):\s*(.+)$', output.read_text(), re.M))
+
+
+def rgba(token):
+    color = token['hex'] if isinstance(token, dict) else token
+    alpha = token['alpha'] if isinstance(token, dict) else 1
+    channels = [f'{channel / 255:.4f}' for channel in bytes.fromhex(color[1:])]
+    return 'Qt.rgba(' + ', '.join([*channels, f'{alpha:g}']) + ')'
+
+
+for name in ('panel', 'text', 'sub', 'border', 'hover', 'scrim', 'shadow'):
+    key = 'panel_solid' if name == 'panel' else name
+    dark, light = [rgba(data['modes'][mode][key]) for mode in ('dark', 'light')]
+    assert properties[name] == f'dark ? {dark} : {light}', (source, name, properties[name])
+expected = dict(selectionAlpha=data['selection_alpha'], panelWidth=760, panelTop=120, columns=6, maxResults=7)
+for name, radius in [('panel', 'launcher'), ('tile', 'button'), ('row', 'row'), ('keycap', 'keycap')]:
+    expected[name + 'Radius'] = data['radius'][radius]
+for name, value in expected.items():
+    assert properties[name] == str(value), (source, name, properties[name], value)
+PY
+}
+
 make_gen_outputs() {
     staging=$work/make-gen
     mkdir -p "$staging/tools/gen" "$staging/design"
@@ -1461,6 +1521,8 @@ run_case 'Plasma theme: solid and translucent panels differ only in background o
 run_case 'Plasma theme: task state frames, margins and highlight opacities' check_plasmatheme_svg tasks
 run_case 'Plasma theme: dialog frame, margins, masks and shadow tiles' check_plasmatheme_svg dialogs
 run_case 'Plasma theme: a 30 px dock radius resizes the frame and shadow corners' plasmatheme_resize
+
+run_case 'launcher: committed Tokens.qml, palette, radii and geometry' launcher_tokens
 
 run_case 'installer: exact output files, branding fields, token colors and slideshow' installer_generate
 run_case 'installer: branding and icon match the committed files' installer_committed "$installer/branding" "$installer/icons"
