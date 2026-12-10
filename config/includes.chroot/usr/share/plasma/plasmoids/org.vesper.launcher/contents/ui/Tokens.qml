@@ -27,4 +27,5 @@ QtObject {
     readonly property int searchIconSize: 22
     readonly property int tileIconSize: 50
     readonly property int rowIconSize: 36
+    readonly property int dockReserve: 112
 }

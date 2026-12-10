@@ -489,10 +489,13 @@ Kicker.DashboardWindow {
                     Layout.rightMargin: 14
                     Layout.topMargin: 8
                     Layout.bottomMargin: 12
-                    // As tall as its rows, up to what fits on the screen; then it scrolls.
+                    // As tall as its rows, up to what fits above the dock, in whole rows (no
+                    // half-cut row at the bottom); then it scrolls.
+                    readonly property real room: scrim.height - panel.y - tokens.dockReserve - header.height
+                                                 - chipRow.height - footer.height
+                                                 - 96  // the margins and separators around them
                     Layout.preferredHeight: Math.min(contentHeight,
-                        scrim.height - panel.y - tokens.screenMargin - header.height - chipRow.height - footer.height
-                        - 96)  // the margins and separators around them
+                        Math.max(1, Math.floor(room / cellHeight)) * cellHeight)
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     model: win.gridModel
