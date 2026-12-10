@@ -26,7 +26,8 @@ ids=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' "$qml")
 # not split into two). The loop runs in this shell (here-document), so fail exits it.
 kcms=0
 while IFS= read -r id; do
-	case $id in *[!a-z0-9_-]* | '') fail "unexpected characters in tile id '$id'" ;; esac
+	# Letters spelled out: in some locales [a-z] also matches capitals.
+	case $id in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* | '') fail "unexpected characters in tile id '$id'" ;; esac
 	case $id in
 	updates | all) continue ;;
 	kcm_*) ;;
