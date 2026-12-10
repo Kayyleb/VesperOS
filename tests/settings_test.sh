@@ -49,10 +49,21 @@ def tree(root):
 
 
 class Settings(unittest.TestCase):
+    def qml_block(self, declaration):
+        # The shipped QML aligns each closing brace with its declaration.
+        block = re.search(r'^(?P<indent>[ \t]*)' + declaration + r'\s*\{(.*?)^(?P=indent)\}',
+                          re.sub(r'//[^\n]*', '', source), re.M | re.S)
+        self.assertIsNotNone(block, f'missing QML block: {declaration}')
+        return block[2]
+
     def test_tile_model_and_commands(self):
         self.assertTrue(page_ids, 'empty settings page list')
+        lines = [line.strip() for line in array[1][1:-1].splitlines() if line.strip()]
+        self.assertEqual(len(lines), len(tiles), 'keep each tile on one line')
+        for line in lines:
+            self.assertRegex(line, r'^\{[^{}]*\},?$', 'keep each tile on one line')
         for tile in tiles:
-            for key in ('id', 'name', 'icon'):
+            for key in ('id', 'name', 'icon', 'keywords'):
                 self.assertIsInstance(tile.get(key), str, tile)
                 self.assertTrue(tile[key].strip(), tile)
             self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates)$')
@@ -74,6 +85,49 @@ class Settings(unittest.TestCase):
         self.assertRegex(command, '^' + '(?:' + branch + '){2}' + r'return\s+"kcmshell6 "\s*\+\s*id\s*;?$')
         self.assertRegex(function('open'),
                          r'^launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 &"\s*\)\s*;?$')
+
+    def test_keyboard(self):
+        field = self.qml_block(r'contentItem:\s*Kirigami\.SearchField')
+        self.assertRegex(field, r'(?m)^\s*autoAccept:\s*false\s*;?\s*$')
+        self.assertNotRegex(field, r'\bonAccepted\s*:')
+        delegate = self.qml_block(r'delegate:\s*QQC2\.ItemDelegate')
+        functions = []
+        for key in ('Return', 'Enter'):
+            binding = rf'(?m)^\s*Keys\.on{key}Pressed:\s*'
+            handler = re.search(binding + r'page\.(\w+)\(\s*\)\s*;?\s*$', field)
+            self.assertIsNotNone(handler, f'SearchField lacks {key} activation')
+            functions.append(handler[1])
+            self.assertRegex(delegate, binding + r'root\.open\(\s*tileId\s*\)\s*;?\s*$')
+        self.assertEqual(*functions)
+        first = self.qml_block(r'function\s+' + functions[0] + r'\(\s*\)')
+        self.assertRegex(first, r'root\.open\(\s*visibleTiles\.get\(\s*0\s*\)\.tileId\s*\)')
+
+    def test_search(self):
+        body = self.qml_block(r'function\s+squash\(\s*text\s*\)')
+        rule = re.fullmatch(r'\s*return\s+text\.toLowerCase\(\)\.replace\(/([^/]+)/g,\s*""\);?\s*', body)
+        self.assertIsNotNone(rule, 'expected lowercase and global substitution in squash()')
+        self.assertEqual(rule[1], '[^a-z0-9]+')
+
+        def squash(text):
+            return re.sub(rule[1], '', text.lower())
+
+        refill = self.qml_block(r'function\s+refill\(\s*\)')
+        self.assertRegex(refill, r'\bq\s*=\s*squash\(search\.text\)')
+        self.assertRegex(refill, r'squash\(t\.name\)\.includes\(q\)\s*\|\|\s*squash\(t\.keywords\)\.includes\(q\)')
+        for query, expected in [('wifi', 'kcm_networkmanagement'), ('Wi-Fi', 'kcm_networkmanagement'),
+                                ('volume', 'kcm_pulseaudio'), ('dark mode', 'kcm_colors'),
+                                ('date time', 'kcm_clock'), ('battery', 'kcm_powerdevilprofilesconfig'),
+                                ('browser', 'kcm_componentchooser'), ('zzzz', None)]:
+            with self.subTest(query=query):
+                q = squash(query)
+                first = next((t['id'] for t in tiles if q in squash(t['name']) or q in squash(t['keywords'])), None)
+                self.assertEqual(first, expected)
+
+    def test_kcm_packages(self):
+        packages = Path('config/package-lists/desktop.list.chroot').read_text()
+        names = [name for line in packages.splitlines() for name in line.partition('#')[0].split()]
+        for package in ('bluedevil', 'kscreen', 'powerdevil', 'kinfocenter'):
+            self.assertEqual(names.count(package), 1, package)
 
     def test_entry_points(self):
         entry = configparser.ConfigParser(interpolation=None)
@@ -111,10 +165,19 @@ class Settings(unittest.TestCase):
             (root / path).mkdir(parents=True)
         touch(engine)
 
+        stub = work / 'bin/qml6'
+        stub.parent.mkdir()
+        called = work / 'qml6-called'
+        stub.write_text('#!/bin/sh\n: > "$QML_CALLED"\nexit 1\n')
+        stub.chmod(0o755)
+        env = dict(os.environ, VESPER_ROOT=str(root), QML_CALLED=str(called),
+                   PATH=str(stub.parent) + os.pathsep + os.environ['PATH'])
+
         def run_hook(problem=None):
             before = tree(root)
-            result = subprocess.run(['sh', str(hook)], cwd=work, env=dict(os.environ, VESPER_ROOT=str(root)),
+            result = subprocess.run(['sh', str(hook)], cwd=work, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertFalse(called.exists(), 'hook ran qml6 with VESPER_ROOT set')
             self.assertEqual(before, tree(root), 'hook changed the image tree')
             if problem is None:
                 self.assertEqual(result.returncode, 0, result.stdout)
@@ -124,6 +187,19 @@ class Settings(unittest.TestCase):
                 self.assertIn(problem, result.stdout)
 
         run_hook()
+        misplaced = root / kcms / 'elsewhere' / plugins[0].name
+        misplaced.parent.mkdir()
+        (root / plugins[0]).rename(misplaced)
+        run_hook(plugins[0].name)
+        misplaced.rename(root / plugins[0])
+
+        # Put the id on its own line, leaving the tile valid QML.
+        split, count = re.subn(r'\{ (id: "' + re.escape(page_ids[0]) + r'",) ', r'{\n            \1\n            ', source)
+        self.assertEqual(count, 1)
+        (root / qml).write_text(split)
+        run_hook('keep each tile on one line')
+        (root / qml).write_text(source)
+
         for path in [plugins[0], *binaries, *imports, engine, qml, launcher, desktop]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')

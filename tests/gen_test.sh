@@ -134,7 +134,7 @@ PY
 }
 
 check_colors() {
-    python3 -B - "${2:-$colors}" "$tokens" "$1" <<'PY'
+    python3 -B - "$colors" "$tokens" "$1" <<'PY'
 import configparser
 import json
 import re
@@ -216,36 +216,16 @@ def check_contrast(scheme, name):
                 assert ratio >= 4.5, f'{context} on {background}: {ratio:.4f}:1 < 4.5:1'
 
 
-def composite(top, alpha, bottom):
-    return tuple(fg * alpha + bg * (1 - alpha) for fg, bg in zip(top, bottom))
-
-
-def mark_contrast(scheme, name, palette, focus_opacity):
+def mark_contrast(scheme, name):
     mark = luminance(rgb(scheme['Colors:Button']['DecorationFocus'], name))
-    text = rgb(scheme['Colors:Window']['ForegroundNormal'], name)
-    # The upper-right moon is above the bottom-center dock. A user's lighter
-    # wallpaper can lower contrast in the dark schemes.
-    scene = [('sky', palette['sky'])]
-    scene.extend((f'ridge {i}', color) for i, color in enumerate(palette['ridge'], 1))
-    ratios = []
-    for panel in ('panel', 'panel_solid'):
-        layer = palette[panel]
-        panel_color = bytes.fromhex(layer['hex'][1:])
-        for surface, wallpaper in scene:
-            dock = composite(panel_color, layer['alpha'], bytes.fromhex(wallpaper[1:]))
-            bg = luminance(composite(text, focus_opacity, dock))
-            ratios.append(((max(mark, bg) + 0.05) / (min(mark, bg) + 0.05), panel, surface))
-    minimum, panel, surface = min(ratios)
-    status = 'PASS' if minimum >= 3 else 'FAIL'
-    print(f'{status}: {name} mark minimum {minimum:.4f}:1 ({panel} over {surface}, need 3:1)')
-    return minimum >= 3
+    backing = luminance(rgb(scheme['Colors:Window']['BackgroundNormal'], name))
+    ratio = (max(mark, backing) + 0.05) / (min(mark, backing) + 0.05)
+    status = 'PASS' if ratio >= 3 else 'FAIL'
+    print(f'{status}: {name} focus mark on backing {ratio:.4f}:1 (need 3:1)')
+    return ratio >= 3
 
 
 passed = True
-if sys.argv[3] == 'mark':
-    sys.path.insert(0, 'tools/gen')
-    from plasmatheme import TASK_STATES
-
 for mode in ('light', 'dark'):
     for accent in ('neutral', 'sage', 'amber', 'rose', 'blue'):
         name = f'Vesper{mode.title()}{accent.title()}'
@@ -258,7 +238,7 @@ for mode in ('light', 'dark'):
         elif sys.argv[3] == 'palette':
             check_palette(scheme, name, mode, accent)
         elif sys.argv[3] == 'mark':
-            if not mark_contrast(scheme, name, modes[mode], TASK_STATES['focus'][1]):
+            if not mark_contrast(scheme, name):
                 passed = False
         else:
             check_contrast(scheme, name)
@@ -944,33 +924,42 @@ elif check == 'tasks':
     _, ids = read_svg(out / 'widgets/tasks.svg')
     assert TASK_STATES['focus'][0] == 'ColorScheme-Text', 'focus fill must use the window text color'
     normal_x, normal_y = bounds(ids['normal-topleft'])[:2]
-    focus_x, focus_y = bounds(ids['focus-topleft'])[:2]
-    dx, dy = focus_x - normal_x, focus_y - normal_y
+    focused = ('focus', 'focus-hover')
+    marks = {key for key in ids if key.endswith(('-mark', '-mark-backing'))}
+    assert marks == {f'{state}-{part}' for state in focused for part in ('mark', 'mark-backing')}, marks
+    assert TASK_STATES['focus-hover'] == ('ColorScheme-Text', 0.16), 'wrong focus-hover fill'
     opacity = {}
-    for state in ('normal', 'hover', 'focus', 'minimized', 'attention', 'progress'):
+    for state in ('normal', 'hover', 'focus', 'focus-hover', 'minimized', 'attention', 'progress'):
         prefix = state + '-'
         check_frame(ids, prefix, radius['button'])
+        x, y = bounds(ids[prefix + 'topleft'])[:2]
+        dx, dy = x - normal_x, y - normal_y
         for piece in pieces:
             ident = prefix + piece
             group = ids[ident]
-            expected_count = 2 if ident == 'focus-bottom' else 1
+            marked = state in focused and piece == 'bottom'
+            expected_count = 3 if marked else 1
             assert group.tag == svg + 'g' and len(group) == expected_count, f'{ident}: unexpected shapes'
             fill = group[0]
             assert fill.tag == svg + ('path' if piece in corners else 'rect'), f'{ident}: wrong shape'
             alpha = float(style(fill)['fill-opacity'])
             assert (fill.get('class'), alpha) == TASK_STATES[state], f'{ident}: wrong state fill'
             opacity[state] = alpha
-            if state == 'focus':
+            if state in focused:
                 # All nine base pieces retain the normal frame geometry, translated as a unit.
                 left, top, right, bottom = bounds(ids['normal-' + piece][0])
                 assert bounds(fill) == (left + dx, top + dy, right + dx, bottom + dy), ident
-            if ident == 'focus-bottom':
-                mark = group[1]
-                assert mark is ids['focus-mark'] and mark.tag == svg + 'rect', 'missing focus bar'
-                assert mark.get('class') == 'ColorScheme-ButtonFocus', 'wrong focus bar color'
-                assert float(style(mark)['fill-opacity']) == 1, 'focus bar must be opaque'
+            if marked:
+                backing, mark = group[1:]
+                for element, suffix, color in ((backing, 'mark-backing', 'ColorScheme-Background'),
+                                               (mark, 'mark', 'ColorScheme-ButtonFocus')):
+                    key = prefix + suffix
+                    assert element is ids[key] and element.tag == svg + 'rect', f'{ident}: expected {key}'
+                    assert element.get('class') == color, f'{key}: expected {color}'
+                    assert float(style(element)['fill-opacity']) == 1, f'{key}: must be opaque'
                 left, _, right, bottom = bounds(fill)
-                assert bounds(mark) == (left, bottom - 4, right, bottom - 1), 'wrong focus bar geometry'
+                assert bounds(mark) == (left, bottom - 4, right, bottom - 1), f'{ident}: wrong bar geometry'
+                assert bounds(backing) == (left, bottom - 5, right, bottom), f'{ident}: wrong backing geometry'
     assert opacity['normal'] == 0, f'normal task opacity must be zero: {opacity}'
     assert 0 < opacity['minimized'] < opacity['hover'] < opacity['focus'] <= 1, f'wrong task opacities: {opacity}'
 elif check == 'dialogs':
@@ -1475,7 +1464,7 @@ run_case 'colors: generates exactly ten named schemes' colors_generate
 run_case 'colors: scheme names, sections and RGB values' check_colors format
 run_case 'colors: palettes and exact accent fills and decorations' check_colors palette
 run_case 'colors: every text role has 4.5:1 contrast on both backgrounds' check_colors contrast
-check_colors mark "$share/color-schemes" || failed=1
+check_colors mark || failed=1
 run_case 'colors: low contrast reports roles and leaves an empty output directory empty' colors_reject_empty
 run_case 'colors: low contrast preserves existing outputs byte-for-byte' colors_reject_seeded
 run_case 'colors: prunes stale Vesper schemes and preserves Breeze' colors_prune
