@@ -97,7 +97,12 @@ falling back to any output; the dock's launcher is the only provider in our layo
 - KRunner keeps a history of queries whose results were opened (up to 50, in
   `~/.local/share/krunnerstaterc`). The launcher turns it off for its own runner manager
   (`runnerManager.historyEnabled = false` on the merged child), so nothing typed in the
-  launcher is stored. A test checks that file is not written.
+  launcher is stored. The VM checklist confirms the file is not written.
+- Known gap (as in Kickoff): KRunner's run() also counts launches per match id and saves
+  them every 5 launches in `~/.local/state/plasmashellstaterc` (`[KickerRunnerManager]`
+  `LaunchCounts`). For file results the id is the file's URL, so paths of opened files
+  are kept there, locally, next to Baloo's own index of the same paths. The query text is
+  not. KRunner has no switch for it; options are a follow-up (owner decision).
 - File results come from Baloo, so they follow its settings: indexing off means no file
   results; excluded folders are never shown.
 - Screenshots and benchmarks use synthetic files; benchmark output records only timings.

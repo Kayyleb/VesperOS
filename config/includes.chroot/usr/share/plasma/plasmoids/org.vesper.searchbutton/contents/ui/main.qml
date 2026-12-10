@@ -25,10 +25,10 @@ PlasmoidItem {
 
     fullRepresentation: MouseArea {
         id: area
-        Layout.minimumWidth: Kirigami.Units.iconSizes.small
+        // A panel sizes an applet from its minimum, so the minimum carries the padding.
+        Layout.minimumWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
         Layout.minimumHeight: Kirigami.Units.iconSizes.small
-        Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
-        Layout.maximumWidth: Kirigami.Units.iconSizes.medium
+        Layout.preferredWidth: Layout.minimumWidth
         hoverEnabled: true
         activeFocusOnTab: true
         Accessible.name: root.toolTipMainText
