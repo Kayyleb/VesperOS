@@ -1,0 +1,629 @@
+// The launcher: a full-screen window on the dock's screen, dimmed (scrim), with a
+// centered panel. Empty query: category chips and an app grid. Typing: KRunner results.
+// Layout and sizes follow docs/PROTOTYPE-SPEC.md section 3; colors come from the color
+// scheme (accent) and Tokens.qml (generated from design/tokens.json).
+import QtCore
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+
+import org.kde.coreaddons as KCoreAddons
+import org.kde.kirigami as Kirigami
+import org.kde.plasma.private.kicker as Kicker
+import org.kde.plasma.private.sessions as Sessions
+
+Kicker.DashboardWindow {
+    id: win
+
+    property QtObject rootModel
+    property QtObject runnerModel
+
+    readonly property bool searching: search.text.length > 0
+    // The merged KRunner results (created by RunnerModel on the first query).
+    property QtObject results: null
+    readonly property int resultCount: results ? Math.min(results.count, tokens.maxResults) : 0
+    // Results belong to the text in the field (not to an earlier query).
+    readonly property bool resultsCurrent: results !== null && results.queryString === search.text
+    property string finishedFor: ""
+    property int selected: 0
+    property int chip: 0
+    property QtObject gridModel: null
+    readonly property int gridCount: gridModel ? gridModel.count : 0
+
+    // Timing for the footer: keystroke to first result, and to the end of the query.
+    property double queryStart: 0
+    property int firstResultMs: -1
+    property int finishedMs: -1
+
+    backgroundColor: tokens.scrim
+    keyEventProxy: search
+
+    // Colors from the active scheme, read where the Window color set applies (scrim).
+    Tokens {
+        id: tokens
+        dark: {
+            const c = scrim.Kirigami.Theme.backgroundColor;
+            return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5;
+        }
+    }
+    readonly property color accent: scrim.Kirigami.Theme.highlightColor
+    readonly property color onAccent: scrim.Kirigami.Theme.highlightedTextColor
+    readonly property color selectionColor: withAlpha(accent, tokens.selectionAlpha)
+
+    function withAlpha(c, a) {
+        return Qt.rgba(c.r, c.g, c.b, a);
+    }
+
+    function close() {
+        if (visible) {
+            toggle();
+        }
+    }
+
+    // Opening clears the query and selection; the chosen chip stays.
+    onVisibleChanged: {
+        search.text = "";
+        selected = 0;
+        if (visible) {
+            refreshChips();
+            search.forceActiveFocus();
+        }
+    }
+    // DashboardWindow doesn't close when another window takes focus; the launcher does.
+    onActiveChanged: {
+        if (!active && visible) {
+            close();
+        }
+    }
+    onKeyEscapePressed: close()
+
+    // Chips: "All apps" first, then KDE's app categories (translated, only those with apps).
+    ListModel {
+        id: chips
+    }
+
+    function refreshChips() {
+        const current = chip < chips.count ? chips.get(chip).label : "";
+        chips.clear();
+        for (let i = 0; i < rootModel.count; ++i) {
+            const model = rootModel.modelForRow(i);
+            if (!model || model.count === 0) {
+                continue;
+            }
+            if (model.description === "KICKER_ALL_MODEL") {
+                chips.insert(0, { label: i18n("All apps"), row: i });
+            } else {
+                chips.append({ label: rootModel.labelForRow(i), row: i });
+            }
+        }
+        let keep = 0;
+        for (let i = 0; i < chips.count; ++i) {
+            if (chips.get(i).label === current) {
+                keep = i;
+            }
+        }
+        chip = keep;
+        applyChip();
+    }
+
+    function applyChip() {
+        gridModel = chip < chips.count ? rootModel.modelForRow(chips.get(chip).row) : null;
+        selected = 0;
+    }
+
+    onChipChanged: applyChip()
+
+    Connections {
+        target: win.rootModel
+        function onRefreshed() {
+            win.refreshChips();
+        }
+    }
+
+    function attachResults() {
+        const model = runnerModel.count > 0 ? runnerModel.modelForRow(0) : null;
+        if (model) {
+            // Don't keep a history of what was typed (KRunner stores up to 50 queries).
+            if (model.runnerManager) {
+                model.runnerManager.historyEnabled = false;
+            }
+            // Advisory in KRunner; the list shows at most maxResults anyway.
+            model.limit = tokens.maxResults;
+        }
+        results = model;
+    }
+
+    Connections {
+        target: win.runnerModel
+        function onCountChanged() {
+            win.attachResults();
+        }
+        function onQueryFinished() {
+            if (win.runnerModel.query === search.text && search.text !== "") {
+                win.finishedFor = search.text;
+                win.finishedMs = Date.now() - win.queryStart;
+                // Timings only, never the text. Shown with QT_LOGGING_RULES="qml.debug=true".
+                console.debug("vesper-launcher: first result", win.firstResultMs, "ms, finished",
+                              win.finishedMs, "ms,", win.results ? win.results.count : 0, "results");
+            }
+        }
+    }
+
+    Connections {
+        target: win.results
+        function onCountChanged() {
+            if (win.resultsCurrent && win.results.count > 0 && win.firstResultMs < 0) {
+                win.firstResultMs = Date.now() - win.queryStart;
+            }
+        }
+    }
+
+    function runSelected() {
+        if (searching) {
+            if (!resultsCurrent || resultCount === 0 || selected >= resultCount) {
+                return;
+            }
+            if (results.runnerManager) {
+                results.runnerManager.historyEnabled = false;
+            }
+            results.trigger(selected, "", null);
+        } else {
+            if (!gridModel || selected >= gridCount) {
+                return;
+            }
+            gridModel.trigger(selected, "", null);
+        }
+        close();
+    }
+
+    function moveSelection(key) {
+        if (searching) {
+            const n = resultCount;
+            if (n === 0) {
+                return false;
+            }
+            if (key === Qt.Key_Down) {
+                selected = (selected + 1) % n;
+            } else if (key === Qt.Key_Up) {
+                selected = (selected - 1 + n) % n;
+            } else {
+                return false;   // Left and Right move the text caret
+            }
+            return true;
+        }
+        const n = gridCount;
+        if (n === 0) {
+            return false;
+        }
+        const step = { [Qt.Key_Left]: -1, [Qt.Key_Right]: 1,
+                       [Qt.Key_Up]: -tokens.columns, [Qt.Key_Down]: tokens.columns }[key];
+        if (step === undefined) {
+            return false;
+        }
+        selected = Math.max(0, Math.min(n - 1, selected + step));
+        grid.positionViewAtIndex(selected, GridView.Contain);
+        return true;
+    }
+
+    KCoreAddons.KUser {
+        id: user
+    }
+
+    Sessions.SessionManagement {
+        id: session
+    }
+
+    mainItem: MouseArea {
+        id: scrim
+        anchors.fill: parent
+        Kirigami.Theme.colorSet: Kirigami.Theme.Window
+        Kirigami.Theme.inherit: false
+        // A click on the dimmed area closes the launcher.
+        onClicked: win.close()
+
+        Kirigami.ShadowedRectangle {
+            id: panel
+            width: Math.min(tokens.panelWidth, scrim.width - 2 * tokens.screenMargin)
+            height: content.implicitHeight
+            x: Math.round((scrim.width - width) / 2)
+            y: Math.min(tokens.panelTop, Math.max(tokens.screenMargin, scrim.height / 8))
+            radius: tokens.panelRadius
+            color: tokens.panel
+            border.width: 1
+            border.color: tokens.border
+            shadow.size: 90
+            shadow.yOffset: 30
+            shadow.color: tokens.shadow
+
+            // Clicks inside the panel don't reach the scrim.
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.AllButtons
+            }
+
+            ColumnLayout {
+                id: content
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 0
+
+                // Search field
+                RowLayout {
+                    id: header
+                    Layout.fillWidth: true
+                    Layout.margins: 18
+                    Layout.leftMargin: 22
+                    Layout.rightMargin: 22
+                    spacing: 14
+
+                    Kirigami.Icon {
+                        source: "search"
+                        isMask: true
+                        color: win.accent
+                        Layout.preferredWidth: tokens.searchIconSize
+                        Layout.preferredHeight: tokens.searchIconSize
+                    }
+
+                    QQC2.TextField {
+                        id: search
+                        Layout.fillWidth: true
+                        background: null
+                        padding: 0
+                        font.pixelSize: tokens.searchFontSize
+                        color: tokens.text
+                        placeholderText: i18n("Search apps, files, settings…")
+                        placeholderTextColor: win.withAlpha(tokens.text, 0.62)
+                        inputMethodHints: Qt.ImhNoPredictiveText
+                        Accessible.name: i18n("Search")
+
+                        onTextChanged: {
+                            win.selected = 0;
+                            win.queryStart = Date.now();
+                            win.firstResultMs = -1;
+                            win.finishedMs = -1;
+                            win.runnerModel.query = text;
+                        }
+
+                        Keys.onPressed: event => {
+                            // Leave keys to an input method that is composing text.
+                            if (inputMethodComposing) {
+                                return;
+                            }
+                            switch (event.key) {
+                            case Qt.Key_Return:
+                            case Qt.Key_Enter:
+                                win.runSelected();
+                                event.accepted = true;
+                                break;
+                            case Qt.Key_Escape:
+                                win.close();
+                                event.accepted = true;
+                                break;
+                            case Qt.Key_Tab:
+                            case Qt.Key_Backtab:
+                                if (!win.searching && chips.count > 0) {
+                                    const step = event.key === Qt.Key_Tab ? 1 : -1;
+                                    win.chip = (win.chip + step + chips.count) % chips.count;
+                                }
+                                event.accepted = true;
+                                break;
+                            default:
+                                event.accepted = win.moveSelection(event.key);
+                            }
+                        }
+                    }
+
+                    QQC2.Label {
+                        text: "esc"
+                        font.pixelSize: 12
+                        color: tokens.sub
+                        leftPadding: 7
+                        rightPadding: 7
+                        topPadding: 2
+                        bottomPadding: 2
+                        background: Rectangle {
+                            color: "transparent"
+                            border.width: 1
+                            border.color: tokens.border
+                            radius: tokens.keycapRadius
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: tokens.border
+                }
+
+                // Grid mode: chips and apps
+                ListView {
+                    id: chipRow
+                    visible: !win.searching
+                    Layout.fillWidth: true
+                    Layout.topMargin: 14
+                    Layout.leftMargin: 18
+                    Layout.rightMargin: 18
+                    Layout.bottomMargin: 4
+                    Layout.preferredHeight: 32
+                    orientation: ListView.Horizontal
+                    spacing: 8
+                    clip: true
+                    model: chips
+                    currentIndex: win.chip
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    delegate: QQC2.AbstractButton {
+                        id: chipButton
+                        required property int index
+                        required property string label
+                        readonly property bool active: index === win.chip
+                        height: chipRow.height
+                        leftPadding: 14
+                        rightPadding: 14
+                        focusPolicy: Qt.NoFocus
+                        Accessible.name: label
+                        onClicked: win.chip = index
+                        contentItem: QQC2.Label {
+                            text: chipButton.label
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: chipButton.active ? win.onAccent : tokens.text
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            radius: height / 2
+                            color: chipButton.active ? win.accent : "transparent"
+                            border.width: 1
+                            border.color: chipButton.active ? win.accent : tokens.border
+                        }
+                    }
+                }
+
+                GridView {
+                    id: grid
+                    visible: !win.searching
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 14
+                    Layout.rightMargin: 14
+                    Layout.topMargin: 8
+                    Layout.bottomMargin: 12
+                    // As tall as its rows, up to what fits on the screen; then it scrolls.
+                    Layout.preferredHeight: Math.min(contentHeight,
+                        scrim.height - panel.y - tokens.screenMargin - header.height - chipRow.height - footer.height - 60)
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: win.gridModel
+                    cellWidth: Math.floor(width / tokens.columns)
+                    cellHeight: tokens.tileIconSize + 50
+                    QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+
+                    delegate: QQC2.AbstractButton {
+                        id: tile
+                        required property int index
+                        required property var model
+                        width: grid.cellWidth
+                        height: grid.cellHeight
+                        focusPolicy: Qt.NoFocus
+                        hoverEnabled: true
+                        Accessible.name: model.display
+                        onHoveredChanged: if (hovered) win.selected = index
+                        onClicked: {
+                            win.selected = index;
+                            win.runSelected();
+                        }
+                        background: Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            radius: tokens.tileRadius
+                            color: tile.index === win.selected ? win.selectionColor : "transparent"
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 8
+                            Kirigami.Icon {
+                                source: tile.model.decoration
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.topMargin: 12
+                                Layout.preferredWidth: tokens.tileIconSize
+                                Layout.preferredHeight: tokens.tileIconSize
+                            }
+                            QQC2.Label {
+                                text: tile.model.display
+                                font.pixelSize: 12.5
+                                color: tokens.text
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignHCenter
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 4
+                                Layout.rightMargin: 4
+                                Layout.bottomMargin: 10
+                            }
+                        }
+                    }
+                }
+
+                // List mode: results
+                ColumnLayout {
+                    visible: win.searching
+                    Layout.fillWidth: true
+                    Layout.margins: 10
+                    Layout.bottomMargin: 6
+                    spacing: 0
+
+                    QQC2.Label {
+                        visible: win.resultCount > 0
+                        text: i18n("Results")
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: tokens.sub
+                        leftPadding: 12
+                        topPadding: 4
+                        bottomPadding: 8
+                    }
+
+                    QQC2.Label {
+                        visible: win.resultCount === 0 && win.finishedFor === search.text
+                        text: i18n("No matches for “%1”", search.text)
+                        font.pixelSize: 14
+                        color: tokens.sub
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                        leftPadding: 14
+                        rightPadding: 14
+                        topPadding: 18
+                        bottomPadding: 22
+                    }
+
+                    Repeater {
+                        model: win.searching ? win.results : null
+
+                        delegate: QQC2.AbstractButton {
+                            id: row
+                            required property int index
+                            required property var model
+                            visible: index < tokens.maxResults
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible ? implicitHeight : 0
+                            focusPolicy: Qt.NoFocus
+                            hoverEnabled: true
+                            padding: 9
+                            leftPadding: 12
+                            rightPadding: 12
+                            Accessible.name: model.display
+                            Accessible.description: model.description || ""
+                            onHoveredChanged: if (hovered) win.selected = index
+                            onClicked: {
+                                win.selected = index;
+                                win.runSelected();
+                            }
+                            background: Rectangle {
+                                radius: tokens.rowRadius
+                                color: row.index === win.selected ? win.selectionColor : "transparent"
+                            }
+                            contentItem: RowLayout {
+                                spacing: 14
+                                Rectangle {
+                                    Layout.preferredWidth: tokens.rowIconSize
+                                    Layout.preferredHeight: tokens.rowIconSize
+                                    radius: 10
+                                    color: tokens.hover
+                                    Kirigami.Icon {
+                                        anchors.centerIn: parent
+                                        width: 24
+                                        height: 24
+                                        source: row.model.decoration
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    QQC2.Label {
+                                        text: row.model.display
+                                        font.pixelSize: 15
+                                        font.weight: Font.Medium
+                                        color: tokens.text
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                    }
+                                    QQC2.Label {
+                                        visible: text !== ""
+                                        text: row.model.description || ""
+                                        font.pixelSize: 12.5
+                                        color: tokens.sub
+                                        elide: Text.ElideMiddle
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                                QQC2.Label {
+                                    text: row.model.group || ""
+                                    font.pixelSize: 12
+                                    color: tokens.sub
+                                    textFormat: Text.PlainText
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Footer
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: tokens.border
+                }
+
+                RowLayout {
+                    id: footer
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 20
+                    Layout.rightMargin: 20
+                    Layout.topMargin: 10
+                    Layout.bottomMargin: 10
+                    spacing: 10
+
+                    // Grid mode: who is signed in, Files and Power
+                    Kirigami.Avatar {
+                        visible: !win.searching
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        source: user.faceIconUrl
+                        name: user.fullName || user.loginName
+                    }
+                    QQC2.Label {
+                        visible: !win.searching
+                        text: user.fullName || user.loginName
+                        font.pixelSize: 13.5
+                        font.weight: Font.Medium
+                        color: tokens.text
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    QQC2.ToolButton {
+                        visible: !win.searching
+                        icon.name: "system-file-manager"
+                        display: QQC2.AbstractButton.IconOnly
+                        text: i18n("Files")
+                        focusPolicy: Qt.NoFocus
+                        QQC2.ToolTip.text: text
+                        QQC2.ToolTip.visible: hovered
+                        onClicked: {
+                            Qt.openUrlExternally(StandardPaths.writableLocation(StandardPaths.HomeLocation));
+                            win.close();
+                        }
+                    }
+                    QQC2.ToolButton {
+                        visible: !win.searching
+                        icon.name: "system-shutdown"
+                        display: QQC2.AbstractButton.IconOnly
+                        text: i18n("Power")
+                        focusPolicy: Qt.NoFocus
+                        QQC2.ToolTip.text: text
+                        QQC2.ToolTip.visible: hovered
+                        onClicked: {
+                            win.close();
+                            session.requestLogoutPrompt();
+                        }
+                    }
+
+                    // List mode: keys, and how many results in how long
+                    QQC2.Label {
+                        visible: win.searching
+                        text: i18n("↑ ↓ to move · Enter to open")
+                        font.pixelSize: 12
+                        color: tokens.sub
+                        Layout.fillWidth: true
+                    }
+                    QQC2.Label {
+                        visible: win.searching && win.finishedFor === search.text
+                        text: i18np("%1 result", "%1 results", win.resultCount)
+                              + (win.finishedMs >= 0 ? " · " + i18n("%1 ms", win.finishedMs) : "")
+                        font.pixelSize: 12
+                        color: tokens.sub
+                    }
+                }
+            }
+        }
+    }
+}

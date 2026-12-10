@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Vesper project"
+            }
+        ],
+        "Category": "Application Launchers",
+        "Description": "Opens the Vesper launcher",
+        "EnabledByDefault": true,
+        "Icon": "search",
+        "Id": "org.vesper.searchbutton",
+        "Name": "Vesper Search Button"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

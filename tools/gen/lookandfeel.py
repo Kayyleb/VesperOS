@@ -101,6 +101,7 @@ bar.height = {size["top_bar"]};
 bar.floating = false;
 bar.lengthMode = "fill";
 bar.addWidget("org.kde.plasma.panelspacer");
+bar.addWidget("org.vesper.searchbutton");  // opens the dock's launcher, like Meta
 bar.addWidget("org.kde.plasma.systemtray");
 var clock = bar.addWidget("org.kde.plasma.digitalclock");
 clock.currentConfigGroup = ["Appearance"];
@@ -110,7 +111,8 @@ clock.writeConfig("customDateFormat", "ddd d MMM");
 clock.writeConfig("dateDisplayFormat", 1); // beside the time
 clock.writeConfig("use24hFormat", 0);      // 12-hour, as in the prototype
 
-// Dock: floating, centered, as wide as its icons. Kickoff stands in for the M2 launcher.
+// Dock: floating, centered, as wide as its icons. The Vesper launcher comes first; it is
+// the only launcher applet, so Meta opens it.
 var dock = new Panel;
 dock.location = "bottom";
 dock.height = {dock_height};
@@ -118,7 +120,7 @@ dock.floating = true;
 dock.lengthMode = "fit";
 dock.alignment = "center";
 dock.hiding = "none";
-dock.addWidget("org.kde.plasma.kickoff");
+dock.addWidget("org.vesper.launcher");
 var tasks = dock.addWidget("org.kde.plasma.icontasks");
 tasks.currentConfigGroup = ["General"];
 tasks.writeConfig("launchers", {js(DOCK_LAUNCHERS)});
