@@ -98,6 +98,9 @@ black_row = bytes(301)
 png("bar-half.png", 100, 40, 8, 2,
     black_row * 4 + sky_row * 6 + black_row * 12 + sky_row * 6 + black_row * 12)
 frame("lock-screen", 400, 2400, 1200)      # bare wallpaper everywhere
+# --diff counts a pixel only when a channel differs from black by more than 24.
+frame("diff-24", 400, 2400, 1200, (24, 24, 24))
+frame("diff-25", 400, 2400, 1200, (0, 25, 0))
 # Each colored pixel is at the tolerance boundary for the test color #27384A.
 frame("dark-pending", 0, 0, 399, (45, 50, 80))
 frame("dark-desktop", 0, 0, 400, (45, 50, 80))
@@ -196,6 +199,30 @@ for invalid in '17181b' '#17181' '#17181bf' '#17181g' ''; do
     grep -q 'result=DARK_COLOR must be #rrggbb$' "$work/error" || { cat "$work/error" >&2; exit 1; }
 done
 echo 'PASS: malformed DARK_COLOR rejected'
+
+# --diff: the share of pixels with a channel more than 24 apart.
+diff_of() {
+    python3 -I tests/boot/frame_color.py --diff "$work/$1.png" "$work/$2.png"
+}
+for case in 'desktop desktop 0.0' 'dark desktop 0.6975' 'desktop dark 0.6975' \
+    'dark dim-desktop 0.3485' 'dark diff-24 0.0' 'dark diff-25 1.0'; do
+    set -- $case
+    actual=$(diff_of "$1" "$2") || { echo "FAIL: --diff $1 $2 errored" >&2; exit 1; }
+    if [ "$actual" != "$3" ]; then
+        echo "FAIL: --diff $1 $2 reported $actual, expected $3" >&2
+        exit 1
+    fi
+done
+if diff_of desktop 2-0 >"$work/out" 2>"$work/error" ||
+    ! grep -q 'frames differ in size' "$work/error"; then
+    echo 'FAIL: --diff accepted frames of different sizes' >&2
+    exit 1
+fi
+if diff_of desktop signature >"$work/out" 2>"$work/error" || [ -s "$work/out" ]; then
+    echo 'FAIL: --diff accepted a file that is not a PNG' >&2
+    exit 1
+fi
+echo 'PASS: --diff reports the changed-pixel share, compares channels strictly above 24, rejects mismatched frames'
 
 ovmf=$work/ovmf
 incomplete_ovmf=$work/ovmf-incomplete
@@ -316,7 +343,8 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                 frame = "dark-desktop" if attempt == dark_on else "dark-pending"
             elif phase == "open" and typed:
                 assert typed == b"konsole" and now - last_key == 8, (typed, now - last_key)
-                frame = "dark"
+                # "search": typing changed nothing on screen.
+                frame = ("dim-" + suffix) if launcher_failure == "search" else "dark"
             elif phase == "open":
                 dim = now - pressed >= 2 and launcher_failure != "open"
                 frame = ("dim-" if dim else "half-") + suffix
@@ -377,7 +405,7 @@ boot_case() {
     fi
     : >"$work/keys.expected"
     case $reason in
-        'pass,'*|'dark mode not reached:'*|'launcher did not '*)
+        'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -385,6 +413,11 @@ boot_case() {
                 cmp "$work/half-$suffix.png" "$output/launcher.png"
                 [ "$(cat "$work/clock")" -eq $((31 + 30)) ]
                 [ ! -e "$output/launcher-search.png" ]
+                [ ! -e "$output/launcher-closed.png" ]
+            elif [ "${launcher_failure:-}" = search ]; then
+                cmp "$work/dim-$suffix.png" "$output/launcher.png"
+                cmp "$work/dim-$suffix.png" "$output/launcher-search.png"
+                printf 'sendkey %s\n' k o n s o l e >>"$work/keys.expected"
                 [ ! -e "$output/launcher-closed.png" ]
             else
                 cmp "$work/dim-$suffix.png" "$output/launcher.png"
@@ -448,6 +481,8 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 
 (launcher_failure=open boot_case 'launcher never dims' desktop desktop 1 \
     '^launcher did not open within 30s: launcher\.png fraction .* never fell below half of ')
+(launcher_failure=search boot_case 'typing changes nothing' desktop desktop 1 \
+    '^typing did not change the launcher: launcher-search\.png differs from launcher\.png in 0\.0 of pixels')
 (launcher_failure=closed boot_case 'launcher never closes' desktop desktop 1 \
     '^launcher did not close within 20s: launcher-closed\.png fraction 0\.09975 did not recover to >=0\.10$')
 
