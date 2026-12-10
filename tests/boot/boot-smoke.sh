@@ -5,8 +5,9 @@
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
 # bar) under half the pixels may be bare sky. An idle lock screen shows only the
 # wallpaper there, a blank display no sky at all.
-# With EXPECT_COLOR the launcher must dim the desktop and Escape must restore it
-# after typing "konsole". The open, search and closed frames are saved.
+# With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
+# least 2% of the screen (the grid gives way to results), and Escape must restore the
+# desktop. The open, search and closed frames are saved.
 # With DARK_COLOR too, once those checks pass the harness switches the desktop to dark
 # the way a user can: Escape, then Alt+F2 opens KRunner, Ctrl+A clears it, then it types
 # "vesper-appearance --mode dark" and Enter. dark.png (polled every 5 s for up to 90 s)
@@ -278,6 +279,12 @@ if [ -n "$expect_color" ]; then
     type_text konsole
     sleep 8
     capture launcher-search.png 0
+    # Typing hides the app grid (results replace it), a large part of the screen; the
+    # typed text alone is well under 1%. No change: the keys never reached the field.
+    search_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/launcher.png \
+        artifacts/launcher-search.png) || fail 'cannot compare launcher.png and launcher-search.png'
+    LC_ALL=C awk -v f="$search_change" 'BEGIN { exit !(f >= 0.02) }' ||
+        fail "typing did not change the launcher: launcher-search.png differs from launcher.png in $search_change of pixels (search field without keyboard focus?)"
     launcher_start=$(date +%s)
     monitor 'sendkey esc' || fail 'sendkey failed'
     wait_launcher closed 20 launcher-closed.png ||
