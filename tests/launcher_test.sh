@@ -74,7 +74,18 @@ expected = ['krunner_services', 'krunner_systemsettings', 'baloosearch', 'calcul
             'krunner_sessions', 'krunner_powerdevil']
 runners = body(runner, 'runners:', '[', ']')
 assert ast.literal_eval('[' + ''.join(runners) + ']') == expected, runners
-locate(main, 'Plasmoid.activationTogglesExpanded = false')
+# activationTogglesExpanded belongs to PlasmoidItem in Plasma 6, not to the Applet.
+locate(main, 'PlasmoidItem { id: launcher')
+locate(main[:locate(main, 'Kicker.RootModel')], 'activationTogglesExpanded: false')
+assert 'Plasmoid . activationTogglesExpanded' not in ' '.join(main)
+# The window is created lazily; a typed property would compile it with the applet.
+locate(main, 'property var window: null')
+assert 'property LauncherWindow' not in ' '.join(main)
+# The dock button is square and as tall as a horizontal dock (not the 16 px minimum).
+button_area = body(main, 'Component { id: button MouseArea')
+locate(button_area, 'Layout.minimumWidth: launcher.vertical ? -1 : height')
+locate(button_area, 'Layout.preferredWidth: launcher.vertical ? -1 : height')
+assert 'iconSizes . small' not in ' '.join(button_area)
 locate(body(main, 'Component { id: button MouseArea'), 'onClicked: launcher.toggle()')
 locate(body(main, 'Connections { target: Plasmoid function onActivated()'), 'launcher.toggle()')
 locate(main, 'function toggle() {')
@@ -94,13 +105,20 @@ for code in (window, main, tokens(qml(launcher, 'Tokens.qml')), tokens(qml(butto
 attach = body(window, 'function attachResults()')
 locate(attach, 'model.runnerManager.historyEnabled = false')
 locate(window, 'searching: search.text.trim().length > 0')
-locate(window, 'resultsCurrent: results !== null && finishedFor === search.text')
+# Rows belong to the text only when KRunner is not querying and its query is this text
+# (compared without surrounding spaces, as KRunner does).
+locate(window, """resultsCurrent: results !== null && !results.querying
+                  && results.queryString.trim() === search.text.trim()""")
+assert 'finishedFor' not in window, 'finishedFor (RunnerModel.queryFinished) can fire early'
 locate(window, 'resultCount: results ? Math.min(results.count, tokens.maxResults) : 0')
 locate(window, 'property bool enterPending: false')
 field = body(window, 'QQC2.TextField')
 changed = body(field, 'onTextChanged:')
 cleared = locate(changed, 'win.enterPending = false')
-locate(changed[cleared:], 'win.runnerModel.query = text')
+reset = locate(changed[cleared:], 'win.finishedMs = -1')
+queried = locate(changed[cleared + reset:], 'win.runnerModel.query = text')
+# A trailing-space edit doesn't start a query, so the field checks at once.
+locate(changed[cleared + reset + queried:], 'win.checkFinished()')
 
 
 def connections(target):
@@ -114,23 +132,30 @@ def connections(target):
 
 
 runner_events = connections('runnerModel')
-finished = body(runner_events, 'function onQueryFinished()')
-current = body(finished, 'if (win.runnerModel.query === search.text && win.searching)')
-marked = locate(current, 'win.finishedFor = search.text')
-pending = body(current[marked:], 'if (win.enterPending)')
-cleared = locate(pending, 'win.enterPending = false')
-locate(pending[cleared:], 'win.runSelected()')
+locate(body(runner_events, 'function onCountChanged()'), 'win.attachResults()')
+assert 'onQueryFinished' not in runner_events, 'RunnerModel.queryFinished can fire for the previous query'
+finished = body(window, 'function checkFinished()')
+guard = body(finished, 'if (!searching || !resultsCurrent)')
+assert guard == tokens('return;')
+pending = body(finished, 'if (enterPending)')
+cleared = locate(pending, 'enterPending = false')
+locate(pending[cleared:], 'runSelected()')
 assert finished.count('runSelected') == 1
-update = body(runner_events, 'function onRequestUpdateQuery(query)')
-locate(update, 'search.text = query')
+result_events = connections('results')
+for event in ('onQueryingChanged', 'onQueryStringChanged'):
+    locate(body(result_events, 'function ' + event + '()'), 'win.checkFinished()')
+# RunnerModel never emits requestUpdateQuery; the results model's signal is the live one.
+update = body(result_events, 'function onRequestUpdateQueryString(term)')
+locate(update, 'search.text = term')
+assert 'onRequestUpdateQuery (' not in ' '.join(window)
 
 timing = body(window, 'function noteFirstResult()')
-first = body(timing, 'if (firstResultMs < 0 && results && results.count > 0 && results.queryString === search.text.trim())')
+first = body(timing, """if (firstResultMs < 0 && results && results.count > 0
+                         && results.queryString.trim() === search.text.trim())""")
 locate(first, 'firstResultMs = Date.now() - queryStart')
-result_events = connections('results')
 for event in ('onDataChanged', 'onModelReset', 'onCountChanged'):
     locate(body(result_events, 'function ' + event + '()'), 'win.noteFirstResult()')
-locate(current, 'win.noteFirstResult()')
+locate(finished, 'noteFirstResult()')
 
 run = body(window, 'function runSelected()')
 search_run, after_search = split_block(run, 'if (searching)')
@@ -168,10 +193,31 @@ for key, step in [('Left', '-1'), ('Right', '1'), ('Up', '-tokens.columns'), ('D
 locate(grid, '}[key]')
 locate(grid, 'selected = Math.max(0, Math.min(n - 1, selected + step))')
 
-locate(body(window, 'onActiveChanged:'), 'if (!active && visible) { dismiss(); }')
+# Kicker registers DashboardWindow without QWindow's revisioned "active" property.
+assert 'onActiveChanged' not in window, 'DashboardWindow has no onActiveChanged in QML'
 scrim = body(window, 'mainItem: MouseArea')
 panel_start = locate(scrim, 'Kirigami.ShadowedRectangle {')
 locate(scrim[:panel_start], 'onClicked: win.dismiss()')
+locate(scrim[:panel_start], 'readonly property bool windowActive: Window.active')
+locate(body(scrim[:panel_start], 'onWindowActiveChanged:'), 'if (!windowActive && win.visible) { win.dismiss(); }')
+# The window's default property is mainItem (one item), so every helper object must
+# live inside the scrim, not directly in the window.
+mainitem_at = locate(window, 'mainItem: MouseArea') - len(tokens('mainItem: MouseArea'))
+outside = window[:mainitem_at]
+for helper in ('Tokens', 'ListModel', 'Connections', 'KUser', 'SessionManagement'):
+    assert helper not in outside, f'{helper} assigned to the window (its default property is mainItem)'
+    assert helper in scrim[:panel_start], f'{helper} missing from the scrim'
+# Rows follow the pointer only when it moves, not when rows appear under it.
+assert 'onHoveredChanged' not in window
+assert ' '.join(window).count('HoverHandler { onPointChanged : if ( hovered ) win . pointerAt ( point . scenePosition') == 2
+pointer = body(window, 'function pointerAt(position, index)')
+locate(pointer, 'const moved = lastPointer.x >= 0 && (position.x !== lastPointer.x || position.y !== lastPointer.y)')
+locate(body(pointer, 'if (moved)'), 'selected = index')
+locate(body(window, 'onVisibleChanged:'), 'lastPointer = Qt.point(-1, -1)')
+# Typed text is shown as text, never as rich text.
+nomatch = locate(window, 'text: i18n("No matches for “%1”", search.text.trim())')
+plain = tokens('textFormat: Text.PlainText')
+assert window[nomatch:nomatch + len(plain)] == plain, 'the no-match label must be plain text'
 panel = body(scrim, 'Kirigami.ShadowedRectangle')
 shield = body(panel, 'MouseArea')
 locate(shield, 'anchors.fill: parent')
@@ -184,13 +230,11 @@ for i in range(len(window)):
         args = body(window[i:], 'console.debug', '(', ')')
         for arg in ' '.join(args).split(' , '):
             assert (re.fullmatch(r'"[^"]*"', arg) or arg in (
-                'win . firstResultMs', 'win . finishedMs', 'win . resultCount',
-                'win . results ? win . results . count : 0')), f'unexpected debug argument: {arg}'
+                'firstResultMs', 'finishedMs', 'results . count')), f'unexpected debug argument: {arg}'
 footer_header = 'RowLayout { id: footer'
 footer_start = locate(window, footer_header) - len(tokens(footer_header))
 footer = body(window[footer_start:], 'RowLayout')
-# The footer may compare the query to decide whether timings are ready.
-footer_code = ' '.join(footer).replace('win . finishedFor === search . text', '')
+footer_code = ' '.join(footer)
 for private in ('search . text', 'queryString', 'finishedFor', 'runnerModel . query'):
     assert private not in footer_code, f'query reference in footer: {private}'
 
