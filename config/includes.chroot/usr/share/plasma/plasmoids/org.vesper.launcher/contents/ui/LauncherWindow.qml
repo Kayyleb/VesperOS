@@ -24,10 +24,11 @@ Kicker.DashboardWindow {
     // The merged KRunner results (created by RunnerModel on the first query).
     property QtObject results: null
     readonly property int resultCount: results ? Math.min(results.count, tokens.maxResults) : 0
-    // The text whose query has finished: only then do the rows belong to it (KRunner
-    // changes queryString while the previous rows are still shown).
-    property string finishedFor: ""
-    readonly property bool resultsCurrent: results !== null && finishedFor === search.text
+    // The rows belong to the text in the field only once KRunner has finished the query
+    // for it: queryString changes as a query starts, while the previous rows are still
+    // shown. KRunner compares queries without surrounding spaces, and so does this.
+    readonly property bool resultsCurrent: results !== null && !results.querying
+                                           && results.queryString.trim() === search.text.trim()
     // Enter pressed before the query finished: run the first match when it does.
     property bool enterPending: false
     property int selected: 0
@@ -43,14 +44,6 @@ Kicker.DashboardWindow {
     backgroundColor: tokens.scrim
     keyEventProxy: search
 
-    // Colors from the active scheme, read where the Window color set applies (scrim).
-    Tokens {
-        id: tokens
-        dark: {
-            const c = scrim.Kirigami.Theme.backgroundColor;
-            return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5;
-        }
-    }
     readonly property color accent: scrim.Kirigami.Theme.highlightColor
     readonly property color onAccent: scrim.Kirigami.Theme.highlightedTextColor
     readonly property color selectionColor: withAlpha(accent, tokens.selectionAlpha)
@@ -70,23 +63,14 @@ Kicker.DashboardWindow {
     onVisibleChanged: {
         search.text = "";
         selected = 0;
+        lastPointer = Qt.point(-1, -1);
         if (visible) {
             refreshChips();
             search.forceActiveFocus();
         }
     }
-    // DashboardWindow doesn't close when another window takes focus; the launcher does.
-    onActiveChanged: {
-        if (!active && visible) {
-            dismiss();
-        }
-    }
     onKeyEscapePressed: dismiss()
 
-    // Chips: "All apps" first, then KDE's app categories (translated, only those with apps).
-    ListModel {
-        id: chips
-    }
 
     function refreshChips() {
         const current = chip < chips.count ? chips.get(chip).label : "";
@@ -119,12 +103,6 @@ Kicker.DashboardWindow {
 
     onChipChanged: applyChip()
 
-    Connections {
-        target: win.rootModel
-        function onRefreshed() {
-            win.refreshChips();
-        }
-    }
 
     function attachResults() {
         const model = runnerModel.count > 0 ? runnerModel.modelForRow(0) : null;
@@ -139,51 +117,46 @@ Kicker.DashboardWindow {
         results = model;
     }
 
-    Connections {
-        target: win.runnerModel
-        function onCountChanged() {
-            win.attachResults();
-        }
-        function onQueryFinished() {
-            if (win.runnerModel.query === search.text && win.searching) {
-                win.finishedFor = search.text;
-                win.finishedMs = Date.now() - win.queryStart;
-                win.noteFirstResult();
-                // Timings only, never the text. Shown with QT_LOGGING_RULES="qml.debug=true".
-                console.debug("vesper-launcher: first result", win.firstResultMs, "ms, finished",
-                              win.finishedMs, "ms,", win.results ? win.results.count : 0, "results");
-                if (win.enterPending) {
-                    win.enterPending = false;
-                    win.runSelected();
-                }
-            }
-        }
-        // A runner asked for different text in the field (KRunner's "complete" behaviour).
-        function onRequestUpdateQuery(query) {
-            search.text = query;
-            search.cursorPosition = query.length;
-        }
-    }
 
     // Time to the first row for this query. KRunner may also replace rows in place.
     function noteFirstResult() {
-        if (firstResultMs < 0 && results && results.count > 0 && results.queryString === search.text.trim()) {
+        if (firstResultMs < 0 && results && results.count > 0
+                && results.queryString.trim() === search.text.trim()) {
             firstResultMs = Date.now() - queryStart;
         }
     }
 
-    Connections {
-        target: win.results
-        function onCountChanged() {
-            win.noteFirstResult();
+    // Called whenever the results may have become current: note the time, and run an
+    // Enter that was pressed while the query was still going.
+    function checkFinished() {
+        if (!searching || !resultsCurrent) {
+            return;
         }
-        function onDataChanged() {
-            win.noteFirstResult();
+        noteFirstResult();
+        if (finishedMs < 0) {
+            finishedMs = Date.now() - queryStart;
+            // Timings only, never the text. Shown with QT_LOGGING_RULES="qml.debug=true".
+            console.debug("vesper-launcher: first result", firstResultMs, "ms, finished",
+                          finishedMs, "ms,", results.count, "results");
         }
-        function onModelReset() {
-            win.noteFirstResult();
+        if (enterPending) {
+            enterPending = false;
+            runSelected();
         }
     }
+
+    // Rows follow the pointer only when it moves: rows appearing under a still pointer
+    // must not take the selection from the keyboard. The first position after opening
+    // only sets the baseline.
+    property point lastPointer: Qt.point(-1, -1)
+    function pointerAt(position, index) {
+        const moved = lastPointer.x >= 0 && (position.x !== lastPointer.x || position.y !== lastPointer.y);
+        lastPointer = position;
+        if (moved) {
+            selected = index;
+        }
+    }
+
 
     function runSelected() {
         let ran = false;
@@ -206,7 +179,7 @@ Kicker.DashboardWindow {
             }
             ran = gridModel.trigger(selected, "", null);
         }
-        // false: nothing ran, or the runner changed the query (see onRequestUpdateQuery).
+        // false: nothing ran, or the runner changed the query (onRequestUpdateQueryString).
         if (ran) {
             dismiss();
         }
@@ -241,13 +214,6 @@ Kicker.DashboardWindow {
         return true;
     }
 
-    KCoreAddons.KUser {
-        id: user
-    }
-
-    Sessions.SessionManagement {
-        id: session
-    }
 
     mainItem: MouseArea {
         id: scrim
@@ -256,6 +222,78 @@ Kicker.DashboardWindow {
         Kirigami.Theme.inherit: false
         // A click on the dimmed area closes the launcher.
         onClicked: win.dismiss()
+
+        // DashboardWindow doesn't close when another window takes focus; the launcher
+        // does. (Kicker registers the window type without QWindow's "active" property,
+        // so this reads it through the attached Window object.)
+        readonly property bool windowActive: Window.active
+        onWindowActiveChanged: {
+            if (!windowActive && win.visible) {
+                win.dismiss();
+            }
+        }
+
+        // Non-visual helpers live here: the window's default property is mainItem, so
+        // the window itself can only hold this one item.
+        // Colors from the active scheme, read where the Window color set applies (scrim).
+        Tokens {
+            id: tokens
+            dark: {
+                const c = scrim.Kirigami.Theme.backgroundColor;
+                return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5;
+            }
+        }
+
+        // Chips: "All apps" first, then KDE's app categories (translated, only those with apps).
+        ListModel {
+            id: chips
+        }
+
+        Connections {
+            target: win.rootModel
+            function onRefreshed() {
+                win.refreshChips();
+            }
+        }
+
+        Connections {
+            target: win.runnerModel
+            function onCountChanged() {
+                win.attachResults();
+            }
+        }
+
+        Connections {
+            target: win.results
+            function onCountChanged() {
+                win.noteFirstResult();
+            }
+            function onDataChanged() {
+                win.noteFirstResult();
+            }
+            function onModelReset() {
+                win.noteFirstResult();
+            }
+            function onQueryingChanged() {
+                win.checkFinished();
+            }
+            function onQueryStringChanged() {
+                win.checkFinished();
+            }
+            // A runner asked for different text in the field (KRunner's "complete").
+            function onRequestUpdateQueryString(term) {
+                search.text = term;
+                search.cursorPosition = term.length;
+            }
+        }
+
+        KCoreAddons.KUser {
+            id: user
+        }
+
+        Sessions.SessionManagement {
+            id: session
+        }
 
         Kirigami.ShadowedRectangle {
             id: panel
@@ -315,13 +353,12 @@ Kicker.DashboardWindow {
                         onTextChanged: {
                             win.selected = 0;
                             win.enterPending = false;
-                            // Typing back to an earlier text starts a new query; its old
-                            // rows don't count until that one finishes.
-                            win.finishedFor = "";
+
                             win.queryStart = Date.now();
                             win.firstResultMs = -1;
                             win.finishedMs = -1;
                             win.runnerModel.query = text;
+                            win.checkFinished();
                         }
 
                         Keys.onPressed: event => {
@@ -430,7 +467,8 @@ Kicker.DashboardWindow {
                     Layout.bottomMargin: 12
                     // As tall as its rows, up to what fits on the screen; then it scrolls.
                     Layout.preferredHeight: Math.min(contentHeight,
-                        scrim.height - panel.y - tokens.screenMargin - header.height - chipRow.height - footer.height - 60)
+                        scrim.height - panel.y - tokens.screenMargin - header.height - chipRow.height - footer.height
+                        - 96)  // the margins and separators around them
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     model: win.gridModel
@@ -447,7 +485,9 @@ Kicker.DashboardWindow {
                         focusPolicy: Qt.NoFocus
                         hoverEnabled: true
                         Accessible.name: model.display
-                        onHoveredChanged: if (hovered) win.selected = index
+                        HoverHandler {
+                            onPointChanged: if (hovered) win.pointerAt(point.scenePosition, tile.index)
+                        }
                         onClicked: {
                             win.selected = index;
                             win.runSelected();
@@ -502,8 +542,9 @@ Kicker.DashboardWindow {
                     }
 
                     QQC2.Label {
-                        visible: win.resultCount === 0 && win.finishedFor === search.text
-                        text: i18n("No matches for “%1”", search.text)
+                        visible: win.resultCount === 0 && win.resultsCurrent
+                        text: i18n("No matches for “%1”", search.text.trim())
+                        textFormat: Text.PlainText
                         font.pixelSize: 14
                         color: tokens.sub
                         elide: Text.ElideRight
@@ -531,7 +572,9 @@ Kicker.DashboardWindow {
                             rightPadding: 12
                             Accessible.name: model.display
                             Accessible.description: model.description || ""
-                            onHoveredChanged: if (hovered) win.selected = index
+                            HoverHandler {
+                                onPointChanged: if (hovered) win.pointerAt(point.scenePosition, row.index)
+                            }
                             onClicked: {
                                 win.selected = index;
                                 win.runSelected();
@@ -656,7 +699,7 @@ Kicker.DashboardWindow {
                         Layout.fillWidth: true
                     }
                     QQC2.Label {
-                        visible: win.searching && win.finishedFor === search.text
+                        visible: win.searching && win.resultsCurrent
                         text: i18np("%1 result", "%1 results", win.resultCount)
                               + (win.finishedMs >= 0 ? " · " + i18n("%1 ms", win.finishedMs) : "")
                         font.pixelSize: 12

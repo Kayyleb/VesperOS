@@ -18,6 +18,11 @@ PlasmoidItem {
     preferredRepresentation: fullRepresentation
     compactRepresentation: null
     fullRepresentation: button
+    // Meta and activateLauncherMenu emit Plasmoid.activated (handled below); they must not
+    // also toggle Plasma's own popup state.
+    activationTogglesExpanded: false
+
+    readonly property bool vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
 
     Plasmoid.icon: Plasmoid.configuration.icon
     toolTipMainText: i18n("Search")
@@ -52,7 +57,9 @@ PlasmoidItem {
                   "krunner_sessions", "krunner_powerdevil"]
     }
 
-    property LauncherWindow window: null
+    // Created on first use. "var", not LauncherWindow: a typed property would compile
+    // LauncherWindow.qml with the applet, and an error there would take the button down too.
+    property var window: null
 
     function toggle() {
         if (!window) {
@@ -77,10 +84,11 @@ PlasmoidItem {
 
         MouseArea {
             id: area
-            Layout.minimumWidth: Kirigami.Units.iconSizes.small
-            Layout.minimumHeight: Kirigami.Units.iconSizes.small
-            Layout.maximumWidth: Kirigami.Units.iconSizes.huge
-            Layout.maximumHeight: Kirigami.Units.iconSizes.huge
+            // Square, as tall as the dock (as wide in a vertical panel), like Kickoff.
+            Layout.minimumWidth: launcher.vertical ? -1 : height
+            Layout.minimumHeight: launcher.vertical ? width : -1
+            Layout.preferredWidth: launcher.vertical ? -1 : height
+            Layout.preferredHeight: launcher.vertical ? width : -1
             hoverEnabled: true
             activeFocusOnTab: true
             Accessible.name: launcher.toolTipMainText
@@ -107,14 +115,6 @@ PlasmoidItem {
         target: Plasmoid
         function onActivated() {
             launcher.toggle();
-        }
-    }
-
-    Component.onCompleted: {
-        // Meta and activateLauncherMenu call Plasmoid.activated; it must not also expand a
-        // popup.
-        if (Plasmoid.hasOwnProperty("activationTogglesExpanded")) {
-            Plasmoid.activationTogglesExpanded = false;
         }
     }
 }
