@@ -5,6 +5,8 @@
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
 # bar) under half the pixels may be bare sky. An idle lock screen shows only the
 # wallpaper there, a blank display no sky at all.
+# With EXPECT_COLOR the launcher must dim the desktop and Escape must restore it
+# after typing "konsole". The open, search and closed frames are saved.
 # With DARK_COLOR too, once those checks pass the harness switches the desktop to dark
 # the way a user can: Escape, then Alt+F2 opens KRunner, Ctrl+A clears it, then it types
 # "vesper-appearance --mode dark" and Enter. dark.png (polled every 5 s for up to 90 s)
@@ -247,6 +249,42 @@ type_text() {
     done
 }
 
+# Measure each transition from its keypress, including screenshot processing time.
+wait_launcher() {
+    phase=$1
+    limit=$2
+    shot=$3
+    while :; do
+        capture "$shot" 0
+        fraction=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$shot" "$expect_color") ||
+            fail "cannot measure desktop color in $shot"
+        launcher_elapsed=$(( $(date +%s) - launcher_start ))
+        [ "$launcher_elapsed" -le "$limit" ] || return 1
+        if LC_ALL=C awk -v f="$fraction" -v base="$final_fraction" -v phase="$phase" \
+            'BEGIN { exit !(phase == "open" ? f < base / 2 : f >= 0.10) }'; then
+            return 0
+        fi
+        [ "$launcher_elapsed" -lt "$limit" ] || return 1
+        sleep 1
+    done
+}
+
+if [ -n "$expect_color" ]; then
+    launcher_start=$(date +%s)
+    monitor 'sendkey meta_l' || fail 'sendkey failed'
+    wait_launcher open 30 launcher.png ||
+        fail "launcher did not open within 30s: launcher.png fraction $fraction never fell below half of $final_fraction"
+    open_at=$launcher_elapsed
+    type_text konsole
+    sleep 8
+    capture launcher-search.png 0
+    launcher_start=$(date +%s)
+    monitor 'sendkey esc' || fail 'sendkey failed'
+    wait_launcher closed 20 launcher-closed.png ||
+        fail "launcher did not close within 20s: launcher-closed.png fraction $fraction did not recover to >=0.10"
+    reason="$reason, launcher opened after ${open_at}s and closed after ${launcher_elapsed}s"
+fi
+
 if [ -n "$dark_color" ]; then
     switch_start=$(date +%s)
     for attempt in 1 2; do
@@ -275,7 +313,7 @@ if [ -n "$dark_color" ]; then
     done
     [ -n "$dark_at" ] ||
         fail "dark mode not reached: dark.png has fraction $dark_fraction near $dark_color after two attempts"
-    reason="pass, desktop reached at ${desktop_at}s, still showing at the end, dark mode after ${dark_at}s"
+    reason="$reason, dark mode after ${dark_at}s"
 fi
 
 check_alive
