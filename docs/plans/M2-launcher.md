@@ -107,7 +107,9 @@ falling back to any output; the dock's launcher is the only provider in our layo
 - In the launcher: time from the keystroke to the first visible result and to
   `queryFinished` (which carries no query id and also fires when the text is cleared, so
   timings are matched to the text they belong to). Shown in the footer; with
-  `VESPER_LAUNCHER_TIMING=1` each query's two timings (not the text) are also logged.
+  `QT_LOGGING_RULES="qml.debug=true"` each query's two timings and result count (never the
+  text) are also logged. Enter pressed before the query finishes runs the first match when it
+  does.
 - `tools/search-bench.sh`, for the owner's laptop: times the Baloo runner over D-Bus
   (`org.kde.runners.baloo`, `/runner`, `Match`; the apps runner is in-process and has no
   D-Bus endpoint), cold (after `balooctl6` restarts) and warm, over a fixed query list, and
