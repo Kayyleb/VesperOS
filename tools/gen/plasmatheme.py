@@ -8,7 +8,8 @@ Writes DIR (/usr/share/plasma/desktoptheme/Vesper in the image):
   widgets/panel-background.svg        translucent panels (the dock and top bar)
   solid/widgets/panel-background.svg  the same frames, opaque (Plasma uses it while a
                                       window covers the panel, "adaptive" opacity)
-  widgets/tasks.svg                   task manager item highlights
+  widgets/tasks.svg                   task manager item highlights; the active app also
+                                      gets an accent bar along its bottom edge
   dialogs/background.svg              popups (launcher, tray, calendar)
 Every other SVG falls back to Breeze, file by file.
 
@@ -102,9 +103,10 @@ EDGE_LINE = {  # where the 1 px outline sits inside each straight piece
 }
 
 
-def frame(prefix, x, y, r, fill, line=None):
+def frame(prefix, x, y, r, fill, line=None, extra=None):
     """SVG elements of one nine-slice frame: `<prefix>-<piece>` groups with an optional
-    1 px outline (cls, opacity) inside the shape."""
+    1 px outline (cls, opacity) inside the shape. `extra` maps a piece name to a function
+    (x, y, w, h) -> list of more shapes drawn on top in that piece."""
     p = f"{prefix}-" if prefix else ""
     out = []
     for name, (px, py, w, h) in pieces(x, y, r).items():
@@ -117,6 +119,8 @@ def frame(prefix, x, y, r, fill, line=None):
             shapes.append(rect(px, py, w, h, fill_attrs(*fill)))
             if line and name in EDGE_LINE:
                 shapes.append(rect(*EDGE_LINE[name](px, py, w, h), fill_attrs(*line)))
+        if extra and name in extra:
+            shapes += extra[name](px, py, w, h)
         out.append(f'<g id="{p}{name}">' + "".join(shapes) + "</g>")
     return out
 
@@ -243,10 +247,24 @@ def panel_background(tokens, opacity):
     return document(4 * (SIDE + 4) + 2 * (tokens["radius"]["dock"] + SHADOW) + SIDE + 8, y, body, defs)
 
 
+# The active app's mark: a bar along the bottom edge of the focus frame, in the full
+# accent color (ksvg maps ColorScheme-ButtonFocus to the scheme's DecorationFocus, which
+# the Vesper schemes set to the accent). It sits in the stretchable bottom piece, so it
+# spans the button minus its rounded corners (24 px on the 52 px dock button) and is
+# centered. A faint accent fill alone was too weak: Neutral at 30 % is 1.7:1 on the
+# light panel. The dock is translucent, so what is behind the bar depends on the
+# wallpaper; a 1 px backing in the window color (opaque) sits under it, so the bar always
+# meets 3:1 against its own edge, in every scheme, whatever the wallpaper
+# (tests/gen_test.sh). The bar is on the focus frame and on focus-hover, which Plasma
+# uses for the active app under the pointer (before hover and focus).
+FOCUS_MARK = {"class": "ColorScheme-ButtonFocus", "opacity": 1, "height": 3, "gap": 1,
+              "backing": "ColorScheme-Background", "backing_width": 1}
+
 TASK_STATES = {  # prefix: (color class, opacity)
     "normal": ("ColorScheme-Text", 0),
     "hover": ("ColorScheme-Text", 0.08),
     "focus": ("ColorScheme-Text", 0.12),
+    "focus-hover": ("ColorScheme-Text", 0.16),
     "minimized": ("ColorScheme-Text", 0.04),
     "attention": ("ColorScheme-NeutralText", 0.25),
     "progress": ("ColorScheme-Highlight", 0.30),
@@ -256,8 +274,19 @@ TASK_STATES = {  # prefix: (color class, opacity)
 def tasks(tokens):
     r = tokens["radius"]["button"]
     body, y = [], 0
+    m = FOCUS_MARK
+
+    def marker(state):
+        def mark(x, y, w, h):
+            top, b = y + h - m["gap"] - m["height"], m["backing_width"]
+            return [rect(x, top - b, w, m["height"] + 2 * b, fill_attrs(m["backing"], 1),
+                         state + "-mark-backing"),
+                    rect(x, top, w, m["height"], fill_attrs(m["class"], m["opacity"]), state + "-mark")]
+        return mark
+
     for state, fill in TASK_STATES.items():
-        body += frame(state, 0, y, r, fill)
+        marked = state in ("focus", "focus-hover")
+        body += frame(state, 0, y, r, fill, extra={"bottom": marker(state)} if marked else None)
         body += margins(state, 2 * r + SIDE + 8, y, dict(top=4, bottom=4, left=4, right=4))
         y += 2 * r + SIDE + 8
     return document(2 * r + SIDE + 8 + 4 * (SIDE + 4), y, body)

@@ -18,10 +18,20 @@ called **Vesper**.
 - **Debian 13 "trixie"** with **KDE Plasma 6** on Wayland, as a live image for USB or DVD (UEFI boot is tested in CI).
 - **The Vesper look:** light mode by default and dark mode, five accent colors, a
   wallpaper with light and dark versions, a translucent top bar with tray and clock, and
-  a floating dock. The boot menu, login screen and installer are themed to match.
-- **Switching appearance** from a terminal or KRunner:
+  a floating dock that marks the active app with a bar in the accent color. Neutral is
+  the default accent. The boot menu, login screen and installer are themed to match.
+- **Settings:** a Vesper Settings window in the dock, with search and tiles for everyday
+  settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
+  Each tile opens KDE's page for it; "All settings" opens KDE System Settings.
+- **Switching appearance:** the accent from Settings, Colors & Accent (pick the Vesper
+  scheme for the current mode), and light or dark mode (colors and icons together) from a
+  terminal or KRunner:
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
-  System Settings, Colors also lists all ten Vesper color schemes.
+
+<p align="center">
+  <img src="docs/screenshots/vesper-settings.png" alt="Vesper Settings, with the accent bar under its dock icon" width="60%">
+</p>
+
 - **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
   Discover with Flathub.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and

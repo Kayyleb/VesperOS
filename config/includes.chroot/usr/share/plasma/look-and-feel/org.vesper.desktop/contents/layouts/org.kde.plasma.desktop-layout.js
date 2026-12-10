@@ -34,4 +34,4 @@ dock.hiding = "none";
 dock.addWidget("org.kde.plasma.kickoff");
 var tasks = dock.addWidget("org.kde.plasma.icontasks");
 tasks.currentConfigGroup = ["General"];
-tasks.writeConfig("launchers", ["applications:org.kde.dolphin.desktop", "preferred://browser", "applications:org.kde.konsole.desktop", "applications:org.kde.marknote.desktop", "applications:systemsettings.desktop"]);
+tasks.writeConfig("launchers", ["applications:org.kde.dolphin.desktop", "preferred://browser", "applications:org.kde.konsole.desktop", "applications:org.kde.marknote.desktop", "applications:vesper-settings.desktop"]);

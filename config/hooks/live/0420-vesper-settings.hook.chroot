@@ -1,0 +1,91 @@
+#!/bin/sh
+# Check Vesper Settings (/usr/share/vesper/settings/Main.qml) against the built image: every
+# tile's KDE settings page (kcm_* plugin) must exist, and so must the programs and QML
+# modules it uses. A page renamed or dropped by a Plasma update fails the build here
+# instead of shipping a tile that does nothing. Changes nothing; idempotent.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+qml=$root/usr/share/vesper/settings/Main.qml
+
+fail() {
+	echo "vesper-settings: $*" >&2
+	exit 1
+}
+
+[ -f "$qml" ] || fail "missing $qml"
+[ -x "$root/usr/local/bin/vesper-settings" ] || fail "missing $root/usr/local/bin/vesper-settings"
+[ -f "$root/usr/share/applications/vesper-settings.desktop" ] ||
+	fail "missing $root/usr/share/applications/vesper-settings.desktop"
+
+# Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates" and "all".
+ids=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' "$qml")
+[ -n "$ids" ] || fail "no tiles found in $qml"
+# A tile split over lines would be skipped above; every id: "..." must have been read.
+all=$(grep -c 'id: "' "$qml")
+[ "$all" = "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" ] ||
+	fail "found $all tile ids in $qml but could read only some; keep each tile on one line"
+# One id per line; check each whole line before using it (an id with a space must fail,
+# not split into two). The loop runs in this shell (here-document), so fail exits it.
+kcms=0
+while IFS= read -r id; do
+	# Letters spelled out: in some locales [a-z] also matches capitals.
+	case $id in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* | '') fail "unexpected characters in tile id '$id'" ;; esac
+	case $id in
+	updates | all) continue ;;
+	kcm_*) ;;
+	*) fail "unexpected tile id '$id' in $qml" ;;
+	esac
+	# Only where kcmshell6 looks for pages.
+	found=
+	for dir in "$root"/usr/lib/*/qt6/plugins/plasma/kcms; do
+		for sub in "" /systemsettings /systemsettings_qwidgets; do
+			[ -f "$dir$sub/$id.so" ] && found=$dir$sub/$id.so
+		done
+	done
+	[ -n "$found" ] || fail "tile $id: no settings page $id.so in plasma/kcms, plasma/kcms/systemsettings or plasma/kcms/systemsettings_qwidgets"
+	kcms=$((kcms + 1))
+done <<EOF
+$ids
+EOF
+[ "$kcms" -gt 0 ] || fail "no kcm_* tiles in $qml"
+for special in updates all; do
+	printf '%s\n' "$ids" | grep -qx "$special" || fail "no '$special' tile in $qml"
+done
+
+# Programs the tiles and the launcher run.
+for prog in qml6 kcmshell6 systemsettings plasma-discover; do
+	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
+done
+# QML modules it imports, and the engine that runs its commands.
+for dir in QtQuick/Controls QtQuick/Layouts org/kde/kirigami org/kde/plasma/plasma5support; do
+	found=$(find "$root"/usr/lib/*/qt6/qml/$dir -maxdepth 0 -type d 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "missing QML module $dir"
+done
+found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plasma_engine_executable.so' 2>/dev/null | head -n 1)
+[ -n "$found" ] || fail "missing Plasma's executable engine (plasma_engine_executable.so)"
+
+# In the real image (not in tests), load the window offscreen: a missing or renamed QML
+# import fails the build instead of shipping a Settings window that doesn't open.
+if [ -z "$root" ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	cp "$qml" "$tmp/Main.qml"
+	cat >"$tmp/Load.qml" <<'QML'
+import QtQuick
+Main {
+    Component.onCompleted: Qt.callLater(function() { console.log("VESPER_SETTINGS_LOADED"); Qt.quit() })
+}
+QML
+	mkdir -m 700 "$tmp/run"
+	if ! out=$(cd "$tmp" && HOME=$tmp XDG_RUNTIME_DIR=$tmp/run XDG_CACHE_HOME=$tmp/cache \
+		XDG_CONFIG_HOME=$tmp/config XDG_DATA_HOME=$tmp/data QML_DISABLE_DISK_CACHE=1 \
+		QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+		timeout 120 qml6 "$tmp/Load.qml" 2>&1) ||
+		! printf '%s\n' "$out" | grep -q VESPER_SETTINGS_LOADED; then
+		printf '%s\n' "$out" >&2
+		fail "Main.qml did not load (output above)"
+	fi
+fi
+echo "vesper-settings: $kcms settings pages found"
