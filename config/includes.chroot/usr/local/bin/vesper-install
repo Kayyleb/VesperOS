@@ -37,7 +37,9 @@ tmp=
 mounted=
 cleanup() {
 	if [ -n "$mounted" ]; then
-		sudo -n umount "$mounted" 2>/dev/null && rmdir "$mounted" 2>/dev/null
+		# If the mount is busy, detach it lazily: the installer must not start with it.
+		{ sudo -n umount "$mounted" || sudo -n umount -l "$mounted"; } 2>/dev/null &&
+			rmdir "$mounted" 2>/dev/null
 		mounted=
 	fi
 	[ -z "$tmp" ] || rmdir "$tmp" 2>/dev/null
@@ -60,8 +62,10 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/vesper-install.XXXXXX") || tmp=
 n=0
 # list_esps: print each ESP's device, except those on the live medium's disk.
 # lsblk prints NAME PKNAME PARTTYPE; whole disks have no PKNAME or PARTTYPE.
+# Returns non-zero if lsblk fails, so that isn't mistaken for "no ESPs".
 list_esps() {
-	lsblk -rnpo NAME,PKNAME,PARTTYPE 2>/dev/null | while read -r name disk type; do
+	rows=$(lsblk -rnpo NAME,PKNAME,PARTTYPE 2>/dev/null) || return 1
+	printf '%s\n' "$rows" | while read -r name disk type; do
 		case $(printf '%s' "$type" | tr 'A-F' 'a-f') in
 		"$esp_gpt" | 0xef) ;;
 		*) continue ;;
@@ -70,7 +74,8 @@ list_esps() {
 		printf '%s\n' "$name"
 	done
 }
-esps=$(list_esps)
+listfail=
+esps=$(list_esps) || listfail=1
 
 for dev in $esps; do
 	n=$((n + 1))
@@ -86,7 +91,7 @@ for dev in $esps; do
 	fi
 	mounted=$dir
 	# FAT is case-insensitive, so this also matches efi/Debian/GRUB.CFG.
-	[ ! -e "$dir/EFI/debian/grub.cfg" ] || found="$found $dev"
+	[ ! -f "$dir/EFI/debian/grub.cfg" ] || found="$found $dev"
 	if sudo -n umount "$dir" 2>/dev/null; then
 		rmdir "$dir" 2>/dev/null
 		mounted=
@@ -115,6 +120,12 @@ $steps"
 	[ -z "$unreadable" ] || msg="$msg
 
 Vesper also couldn't check:$unreadable"
+elif [ -n "$listfail" ]; then
+	msg="Vesper couldn't list this computer's disks to check them for another system's boot loader.
+
+If the computer has a Debian boot loader and Vesper shares its EFI partition, the computer starts Debian's boot menu instead of Vesper's.
+
+$steps"
 elif [ -n "$unreadable" ]; then
 	msg="Vesper couldn't check these EFI partitions for another system's boot loader:$unreadable
 

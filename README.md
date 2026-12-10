@@ -26,8 +26,8 @@ called **Vesper**.
   Discover with Flathub.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
   disk encryption offered in the installer.
-- **Installer:** "Install Vesper" on the live desktop (Calamares). It leaves other
-  systems' boot files alone, and warns before it starts if Vesper can't share an EFI
+- **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite
+  other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
   partition with a system already there.
 
 Planned next: a Spotlight-style launcher with local search, then optional on-device AI.
@@ -45,6 +45,9 @@ make test     # run the tests (also: make lint)
 ```
 
 ## Installing beside another system
+
+Start the USB stick in UEFI mode (not "Legacy" or "CSM") so Vesper is added to the
+computer's boot menu next to the other system.
 
 - **Windows, Ubuntu, Mint:** use "Install alongside", or shrink the disk in Windows first
   and choose "Replace a partition" on the free space. Vesper adds its own folder to the

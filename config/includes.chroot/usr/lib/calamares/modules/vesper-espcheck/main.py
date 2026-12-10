@@ -13,6 +13,7 @@
 # installer chose (one partitions row with the ESP mount point, one mount there, same
 # device). It skips only BIOS installs.
 import os
+import stat
 import subprocess
 
 import libcalamares
@@ -57,7 +58,12 @@ def has_debian_grub(esp):
         path = child_ci(path, part)
         if path is None:
             return False
-    return os.path.isfile(path)
+    # The name is listed, so the file is there. Only "not found" means no; any other
+    # error (an I/O error on a failing disk) goes up and stops the install.
+    try:
+        return not stat.S_ISDIR(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def same_device(a, b):
