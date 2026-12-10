@@ -37,11 +37,11 @@ SIZES = {
 DOCK_CLEARANCE = 40
 
 
-def qml_color(value):
-    """'#rrggbb' or {'hex', 'alpha'} -> a QML color literal."""
+def qml_color(value, opaque=False):
+    """'#rrggbb' or {'hex', 'alpha'} -> a QML color literal (alpha 1 when opaque)."""
     if isinstance(value, dict):
         r, g, b = T.rgb(value["hex"])
-        a = value["alpha"]
+        a = 1 if opaque else value["alpha"]
     else:
         r, g, b = T.rgb(value)
         a = 1
@@ -59,10 +59,14 @@ def build(tokens):
         "    property bool dark: false",
         "",
     ]
+    # The panel is opaque: the launcher's full-screen window gets no blur behind it, so
+    # panel_solid's slight transparency would let other windows' text show through.
     for name, key in (("panel", "panel_solid"), ("text", "text"), ("sub", "sub"),
                       ("border", "border"), ("hover", "hover"), ("scrim", "scrim"),
                       ("shadow", "shadow")):
-        lines.append(f"    readonly property color {name}: dark ? {qml_color(dark[key])} : {qml_color(light[key])}")
+        opaque = name == "panel"
+        lines.append(f"    readonly property color {name}: dark ? {qml_color(dark[key], opaque)}"
+                     f" : {qml_color(light[key], opaque)}")
     lines += [
         "",
         f"    readonly property real selectionAlpha: {tokens['selection_alpha']:g}",

@@ -104,7 +104,10 @@ falling back to any output; the dock's launcher is the only provider in our layo
   are kept there, locally, next to Baloo's own index of the same paths. The query text is
   not. KRunner has no switch for it; options are a follow-up (owner decision).
 - File results come from Baloo, so they follow its settings: indexing off means no file
-  results; excluded folders are never shown.
+  results; excluded folders are never shown (checked in the VM). Debian ships Baloo with
+  indexing off; Vesper's `/etc/xdg/baloofilerc` turns it on for file names only, not
+  contents (found in the VM: without it, file search found nothing). Users can change it
+  in System Settings. Owner to confirm this default.
 - Screenshots and benchmarks use synthetic files; benchmark output records only timings.
 
 ## Measuring latency (roadmap item)

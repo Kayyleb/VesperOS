@@ -5,7 +5,7 @@ QtObject {
     // Set from the color scheme: true when the window background is dark.
     property bool dark: false
 
-    readonly property color panel: dark ? Qt.rgba(0.1098, 0.1137, 0.1294, 0.95) : Qt.rgba(0.9804, 0.9804, 0.9843, 0.95)
+    readonly property color panel: dark ? Qt.rgba(0.1098, 0.1137, 0.1294, 1) : Qt.rgba(0.9804, 0.9804, 0.9843, 1)
     readonly property color text: dark ? Qt.rgba(0.9490, 0.9529, 0.9608, 1) : Qt.rgba(0.0902, 0.0941, 0.1059, 1)
     readonly property color sub: dark ? Qt.rgba(0.6627, 0.6706, 0.7020, 1) : Qt.rgba(0.3333, 0.3412, 0.3725, 1)
     readonly property color border: dark ? Qt.rgba(1.0000, 1.0000, 1.0000, 0.12) : Qt.rgba(0.0902, 0.0941, 0.1059, 0.13)

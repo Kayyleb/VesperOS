@@ -44,6 +44,13 @@ for runner in krunner_services krunner_systemsettings calculator krunner_session
 done
 [ -f "$root/usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop" ] ||
 	fail "missing the Baloo file search runner (plasma-runner-baloosearch.desktop)"
+# Debian ships Baloo with indexing off, which would leave file search empty; Vesper's
+# system default turns on file-name indexing.
+baloo=$root/etc/xdg/baloofilerc
+grep -qx 'Indexing-Enabled=true' "$baloo" 2>/dev/null ||
+	fail "$baloo does not enable file indexing (the launcher's file search needs it)"
+grep -qx 'only basic indexing=true' "$baloo" ||
+	fail "$baloo does not limit indexing to file names"
 
 # In the real image (not in tests): create the models with the properties the launcher
 # sets, and compile LauncherWindow.qml (and Tokens.qml) offscreen. A renamed type or
