@@ -41,6 +41,7 @@ case $tool in
     lsblk)
         if [ "$#" = 2 ] && [ "$1" = -rnpo ] && [ "$2" = NAME,PKNAME,PARTTYPE ]; then
             cat "$disks/rows"
+            exit "$lsblk_status"
         elif [ "$#" = 3 ] && [ "$1" = -rnpo ] && [ "$2" = PKNAME ] && [ "$3" = "$medium_source" ]; then
             awk -v source="$3" '$1 == source {print $2}' "$disks/rows"
         else
@@ -75,8 +76,17 @@ case $tool in
         ln -s "$fixture" "$2"
         printf '%s\n' "$2" >>"$calls/mounted" ;;
     umount)
+        lazy=0
+        if [ "$#" = 2 ] && [ "$1" = -l ]; then
+            lazy=1
+            shift
+        fi
+        [ "$#" = 1 ] || bad_call "$@"
         case $1 in "$TMPDIR"/*) ;; *) bad_call "$@" ;; esac
-        [ "$#" = 1 ] && [ -L "$1" ] || bad_call "$@"
+        [ -L "$1" ] || bad_call "$@"
+        if [ "$lazy" = 0 ]; then
+            [ "$plain_umount_status" = 0 ] || exit "$plain_umount_status"
+        fi
         rm "$1"
         mkdir "$1"
         printf '%s\n' "$1" >>"$calls/unmounted" ;;
@@ -128,7 +138,9 @@ new_launcher_case() {
     mkdir "$disks"
     medium_source=/dev/sdz1
     dialog_status=0
-    export medium_source dialog_status
+    lsblk_status=0
+    plain_umount_status=0
+    export medium_source dialog_status lsblk_status plain_umount_status
     printf '%s  \n' /dev/sda /dev/sdz >"$disks/rows"
     printf '%s\n' "/dev/sdz1 /dev/sdz $linux_type" >>"$disks/rows"
     for log in devices mounted unmounted; do : >"$calls/$log"; done
@@ -214,6 +226,24 @@ for layout in ubuntu Microsoft BOOT empty; do
 done
 new_launcher_case 'no ESP'
 launch silent
+
+for choice in continue cancel; do
+    new_launcher_case "lsblk fails ($choice)"
+    # Even if lsblk prints a usable row before failing, the launcher must not probe it.
+    partition /dev/sda1 "$gpt" debian
+    lsblk_status=1
+    if [ "$choice" = cancel ]; then dialog_status=2; fi
+    launch "$choice"
+    [ ! -e "$calls/mount" ] || fail 'mounted a partition after lsblk failed'
+    case $(head -n 1 "$calls/message") in
+        "Vesper couldn't list this computer's disks"*) ;;
+        *) fail 'wrong disk enumeration warning' ;;
+    esac
+    message_has 'choose "Manual partitioning"'
+    message_has 'Create a 512 MiB FAT32 partition, set its mount point to /boot/efi and give it the "boot" flag'
+    message_has 'Leave the existing EFI partition as it is: no mount point, not formatted'
+done
+
 new_launcher_case 'Debian files on a Linux partition'
 partition /dev/sda1 "$linux_type" debian
 launch silent
@@ -231,6 +261,16 @@ partition /dev/sda1 "$gpt" unreadable
 launch continue /dev/sda1
 message_has "couldn't check"
 message_has /dev/sda1
+
+new_launcher_case 'lazy unmount after failed probe unmount'
+partition /dev/sda1 "$gpt" empty
+plain_umount_status=1
+launch continue /dev/sda1
+grep -F "couldn't check" "$calls/message" | grep -Fq /dev/sda1 || fail 'wrong unreadable device'
+mount_dir=$(cat "$calls/mounted")
+printf '<%s>\n' -n umount "$mount_dir" -n umount "$mount_dir" -n umount -l "$mount_dir" >expected
+tail -n 10 "$calls/sudo" >actual
+diff -u expected actual || fail 'expected two plain unmounts and a lazy unmount of the probe'
 
 new_launcher_case 'unreadable and Debian ESPs'
 partition /dev/sda1 "$gpt" unreadable
@@ -344,6 +384,7 @@ PY
 
 # Isolate the job from system Python packages and suppress bytecode beside main.py.
 python3 -IB - "$job" "$work" <<'PY'
+import errno
 import importlib.util
 import os
 import shutil
@@ -440,6 +481,27 @@ for directory in (target, config.parent.parent):
             message = check(label, settings, findmnt=True, success=error is FileNotFoundError)
         if error is PermissionError:
             assert "Couldn't read" in message and device in message, (label, message)
+
+# Break stat after the case-insensitive lookup finds the mixed-case config.
+real_stat = module.os.stat
+for error in (FileNotFoundError(errno.ENOENT, "file disappeared"), OSError(errno.EIO, "I/O error")):
+    label = f"{type(error).__name__} stating {config}"
+
+    def stat_with_error(path, *args, **kwargs):
+        if os.fspath(path) == str(config):
+            raise error
+        return real_stat(path, *args, **kwargs)
+
+    missing = isinstance(error, FileNotFoundError)
+    with patch.object(module.os, "stat", side_effect=stat_with_error) as mocked_stat:
+        message = check(label, settings, findmnt=True, success=missing)
+    mocked_stat.assert_any_call(str(config))
+    if not missing:
+        assert message.startswith(f"Couldn't read the EFI partition {device} at {target}:"), (label, message)
+
+config.unlink()
+config.mkdir()
+check("directory named grub.cfg", settings, findmnt=True, success=True)
 PY
 echo 'PASS: Calamares validates firmware, selected device, mount and Debian GRUB paths'
 

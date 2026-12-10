@@ -157,6 +157,14 @@ Debian 13's official nocloud image as the existing system, disk grown to 40 GB):
 8. Found and fixed: a slow first double-click on "Install Vesper" plus a second one ran
    two launchers that raced for the same mount, and the warning called the clean ESP
    unreadable. The launcher now holds a flock until the installer exits.
+Follow-up (from Codex's PR review, not in this PR): the fallback decision is made once, at
+install time. If `EFI/BOOT` was empty then and Windows is installed later on the same ESP,
+GRUB package updates still rewrite the fallback, because debconf
+`force_efi_extra_removable` stays true. Windows keeps booting from its own entry; only its
+NVRAM-reset fallback is lost. Fix later with a check before each GRUB update (apt
+`DPkg::Pre-Invoke`) that turns the setting off when the fallback is no longer ours, with
+care for shim updates changing our own file.
+
 - Not run: `apt upgrade` on Debian (VM offline), cleared NVRAM, erase disk (unchanged
   code path).
 - Note: the nocloud image never registers a firmware entry; it boots through its ESP's
