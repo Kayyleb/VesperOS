@@ -34,6 +34,37 @@ fn a_fresh_index_commits_schema_and_nonzero_incarnation() {
 }
 
 #[test]
+fn opening_a_current_schema_index_restores_a_missing_incarnation() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let store = Store::open(&db).unwrap();
+    let editor = Connection::open(&db).unwrap();
+    assert_eq!(
+        editor
+            .execute("DELETE FROM meta WHERE key = 'incarnation'", [])
+            .unwrap(),
+        1
+    );
+    let schema: i64 = editor
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(schema, SCHEMA_VERSION);
+    drop(editor);
+    drop(store);
+
+    let store = Store::open(&db).unwrap();
+    let incarnation = store.incarnation().unwrap();
+    assert_ne!(
+        incarnation, 0,
+        "opening the index did not restore its incarnation"
+    );
+    drop(store);
+    assert_eq!(Store::open(&db).unwrap().incarnation().unwrap(), incarnation);
+}
+
+#[test]
 fn a_failed_incarnation_write_rolls_back_the_schema_version() {
     let t = TempDir::new();
     let db = t.path("index.sqlite");

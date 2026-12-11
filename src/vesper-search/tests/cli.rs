@@ -166,6 +166,34 @@ fn limit_caps_the_results() {
 }
 
 #[test]
+fn limit_one_prefers_an_older_name_start_on_the_second_page() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let older = t.file("home/memo");
+    t.file("home/amemo");
+    let db = t.path("index.sqlite");
+    let store = Store::open(&db).unwrap();
+    store.begin().unwrap();
+    let g = store.begin_crawl().unwrap();
+    let root = store.upsert_root(&home, g).unwrap();
+    store.upsert(root, b"memo", false, 1, 0, g).unwrap();
+    store.upsert(root, b"amemo", false, 1, 2_001, g).unwrap();
+    // These absent paths fill the first prefix page ahead of the live exact match.
+    // The newer substring-only match is visible on the first substring page.
+    for mtime in 1..=2_000 {
+        let name = format!("memo-deleted-{mtime}");
+        store.upsert(root, name.as_bytes(), false, 1, mtime, g).unwrap();
+    }
+    store.commit().unwrap();
+
+    let out = success(
+        &home,
+        &["query", "--db", db.to_str().unwrap(), "--limit", "1", "memo"],
+    );
+    assert_eq!(text(&out.stdout), format!("{}\n", older.display()));
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let t = TempDir::new();
     let home = t.dir("home");
@@ -340,10 +368,11 @@ fn a_symlink_in_the_db_path_keeps_the_real_index_and_side_files_private() {
         let home = t.dir("home");
         let db = home.join(".index.sqlite");
         let ordinary = t.file("home/.index.sqlite-backup");
-        if db_arg.starts_with("../") {
-            symlink(&home, t.path("home-link")).unwrap();
-        } else {
+        let linked_db = !db_arg.starts_with("../");
+        if linked_db {
             symlink(&db, home.join(".linked.sqlite")).unwrap();
+        } else {
+            symlink(&home, t.path("home-link")).unwrap();
         }
         // An open connection keeps the real SQLite side files on disk during both commands.
         let store = Store::open(&db).unwrap();
@@ -368,5 +397,12 @@ fn a_symlink_in_the_db_path_keeps_the_real_index_and_side_files_private() {
         assert_eq!(store.substring("index.sqlite", 10, 0).unwrap().len(), 4);
         let out = success(&home, &["query", "--db", db_arg, "index.sqlite"]);
         assert_eq!(text(&out.stdout), format!("{}\n", ordinary.display()), "{db_arg}");
+
+        if linked_db {
+            assert!(home.join(".linked.sqlite").is_file());
+            store.upsert(root, b".linked.sqlite", false, 1, 1, g).unwrap();
+            let out = success(&home, &["query", "--db", db_arg, "linked"]);
+            assert_eq!(text(&out.stdout), "", "{db_arg}: printed the database symlink");
+        }
     }
 }
