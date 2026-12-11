@@ -54,7 +54,7 @@ use exist (see Tests), so a change fails the build instead of shipping a broken 
   carry only a translated name and an icon, so the prototype's five fixed chips
   (Productivity, Developing, ...) would need either matching translated names (breaks in
   other languages) or a C++ helper. KDE's categories are correct for every app, including
-  Flatpaks installed later. Owner can revisit (open question 1).
+  Flatpaks installed later. Owner chose KDE's categories (2026-12-10).
 - **List mode (query):** up to 7 rows (display and keyboard both capped; KRunner's limit is
   only advisory), each with icon, title, subtitle and, on the right, the runner's category
   as KRunner names it (Applications, System Settings, Files, ...), instead of the
@@ -102,12 +102,13 @@ falling back to any output; the dock's launcher is the only provider in our layo
   them every 5 launches in `~/.local/state/plasmashellstaterc` (`[KickerRunnerManager]`
   `LaunchCounts`). For file results the id is the file's URL, so paths of opened files
   are kept there, locally, next to Baloo's own index of the same paths. The query text is
-  not. KRunner has no switch for it; options are a follow-up (owner decision).
+  not. KRunner has no switch for it. Owner accepted this (2026-12-10).
 - File results come from Baloo, so they follow its settings: indexing off means no file
   results; excluded folders are never shown (checked in the VM). Debian ships Baloo with
   indexing off; Vesper's `/etc/xdg/baloofilerc` turns it on for file names only, not
   contents (found in the VM: without it, file search found nothing). Users can change it
-  in System Settings. Owner to confirm this default.
+  in System Settings. Owner confirmed (2026-12-10), with an easy way to turn it off: the
+  File Search tile in Vesper Settings.
 - Screenshots and benchmarks use synthetic files; benchmark output records only timings.
 
 ## Measuring latency (roadmap item)
@@ -170,7 +171,6 @@ update script; noted for M5.
 
 ## Open questions for the owner
 
-1. Chips: KDE's own categories (chosen for M2, works in every language and for every
-   app) or the prototype's five fixed groups (needs a small C++ helper in the image)?
+1. ~~Chips~~: decided 2026-12-10, KDE's own categories.
 2. Keep Kickoff reachable (right-click "Alternatives" on the button)? Recommendation: yes,
    Plasma offers that by default.

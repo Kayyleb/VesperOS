@@ -27,9 +27,9 @@ called **Vesper**.
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
   System Settings, Colors also lists all ten Vesper color schemes.
 - **Launcher:** press Meta, the dock's first button or the search icon in the top bar to
-  search apps, settings pages and files (file names, through KDE's indexer), with a
-  calculator and power actions. With no query it shows an app grid with category chips.
-  It keeps no search history.
+  search apps, settings pages and files, with a calculator and power actions. With no
+  query it shows an app grid with category chips. It keeps no search history. Files are
+  found by name (KDE's indexer, file names only); turn that off in Settings, File Search.
 - **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
   Discover with Flathub.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
