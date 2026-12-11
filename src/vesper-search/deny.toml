@@ -7,6 +7,8 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 # Any advisory (vulnerable, unmaintained, yanked) fails the check.
 version = 2
 yanked = "deny"
+# Unmaintained crates anywhere in the tree, not only direct dependencies.
+unmaintained = "all"
 ignore = [
     # SQLite before 3.54 can return stale memory for a crafted database + -wal pair
     # (CVE-2026-119375). The advisory is for the SQLite source libsqlite3-sys bundles;

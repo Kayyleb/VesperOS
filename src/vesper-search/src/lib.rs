@@ -16,13 +16,24 @@ use std::path::Path;
 use rules::Rules;
 use store::Store;
 
-/// The rules stored with an index, with this system's mounts.
+/// The rules stored with an index, with the default exclusions and this system's
+/// mounts.
 pub fn stored_rules(store: &Store) -> store::Result<Rules> {
-    Ok(Rules::new(store.roots()?, store.excludes()?, store.include_hidden()?).with_system_mounts()?)
+    Ok(
+        Rules::new(store.roots()?, store.excludes()?, store.include_hidden()?)
+            .with_default_excludes()
+            .with_system_mounts()?,
+    )
 }
 
-/// Whether a search may show `path` now: the rules allow it and it still exists.
-/// This is the query-time check; the index may be behind the disk.
+/// Whether a search may show `path` now: the rules allow it, it still exists, and its
+/// folder is still where the index found it (no folder on the way was replaced by a
+/// link into somewhere else). This is the query-time check; the index may be behind
+/// the disk. Roots are stored resolved, so a real path resolves to itself.
 pub fn showable(rules: &Rules, path: &Path) -> bool {
-    rules.allows(path) && fs::symlink_metadata(path).is_ok()
+    rules.allows(path)
+        && fs::symlink_metadata(path).is_ok()
+        && path
+            .parent()
+            .is_some_and(|dir| fs::canonicalize(dir).is_ok_and(|real| real == dir))
 }

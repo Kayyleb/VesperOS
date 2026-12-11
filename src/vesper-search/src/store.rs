@@ -12,14 +12,17 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+
+/// The files SQLite keeps beside a database, by suffix.
+pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// SQLite's `application_id` for a vesper-search index ("VSR1"), so a file that isn't
 /// one is never replaced.
@@ -28,6 +31,7 @@ pub const APPLICATION_ID: i32 = 0x5653_5231;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS excludes(path BLOB PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS roots(path BLOB PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS entries(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     parent INTEGER NOT NULL,
@@ -64,6 +68,9 @@ pub enum Error {
     Unsupported,
     /// The file exists and is not a vesper-search index; it is left alone.
     NotAnIndex,
+    /// The index's folder (or the index) belongs to someone else, or others can write
+    /// to it, so they could swap the files under us.
+    UnsafeFolder,
 }
 
 impl Error {
@@ -91,6 +98,10 @@ impl fmt::Display for Error {
                     "the index file exists and is not a vesper-search index; left it alone"
                 )
             }
+            Error::UnsafeFolder => write!(
+                f,
+                "the index folder must belong to you and not be writable by others"
+            ),
             Error::Unsupported => {
                 write!(
                     f,
@@ -140,6 +151,21 @@ pub fn phrase(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
+/// The schema version stored in an index, if it has one yet.
+fn stored_schema(conn: &Connection) -> Result<Option<i64>> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0))
+        .optional()?)
+}
+
 /// A random number that is never 0 (0 means "no incarnation").
 fn random_nonzero() -> i64 {
     match random_i64() {
@@ -165,15 +191,57 @@ fn random_i64() -> i64 {
 }
 
 /// Deletes the index and the files SQLite keeps beside it. Close every connection to
-/// it first.
-pub fn delete_index(path: &Path) -> io::Result<()> {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        match fs::remove_file(PathBuf::from(name)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+/// it first. Only a vesper-search index is deleted (anything else: `NotAnIndex`), and
+/// its side files go first, so an interrupted delete can be finished by calling this
+/// again. With no index there, nothing is touched.
+pub fn delete_index(path: &Path) -> Result<()> {
+    match existing(path)? {
+        Existing::Nothing => return Ok(()),
+        Existing::Empty | Existing::Other => return Err(Error::NotAnIndex),
+        Existing::Ours => {}
+    }
+    for suffix in SIDE_FILES.iter().chain(&[""]) {
+        match fs::remove_file(with_suffix(path, suffix)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
+    }
+    Ok(())
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// SQLite opens exactly this file: no URI parsing (a name starting with "file:" is a
+/// name), and never creating one.
+fn open_flags(read_only: bool) -> OpenFlags {
+    let mode = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    mode | OpenFlags::SQLITE_OPEN_NO_MUTEX
+}
+
+fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// The index's folder must be one only the user (or root) controls: owned by the user
+/// or root, and not writable by others unless sticky (like /tmp, where others can't
+/// rename or delete the user's files). Otherwise someone else could swap the index or
+/// its side files between our checks.
+fn check_folder(dir: &Path) -> Result<()> {
+    let m = fs::metadata(dir)?;
+    let owner_ok = m.uid() == euid() || m.uid() == 0;
+    let mode = m.mode();
+    let shared = mode & 0o022 != 0 && mode & 0o1000 == 0;
+    if !owner_ok || shared {
+        return Err(Error::UnsafeFolder);
     }
     Ok(())
 }
@@ -217,18 +285,25 @@ fn existing(path: &Path) -> io::Result<Existing> {
 }
 
 impl Store {
-    /// Opens the index at `path`, or creates it if there is no file there. A corrupt
-    /// index, or one from another schema version, is deleted and created again empty.
-    /// Any other existing file, even an empty one, is never touched: that is an error.
-    /// Cleanup a previous run left unfinished (see `checkpoint`) is retried here.
+    /// Opens the index at `path` for writing, or creates it if there is no file there.
+    /// A corrupt index, or one from another schema version, is deleted and created again
+    /// empty. Any other existing file, even an empty one, is never touched: that is an
+    /// error. Cleanup a previous run left unfinished (see `checkpoint`) is retried here.
+    ///
+    /// Use this for the process's first connection to the index: it reads the file's
+    /// header itself, and closing that file would drop SQLite's locks held by another
+    /// connection in the same process (step 2's readers are opened by the writer).
     pub fn open(path: &Path) -> Result<Store> {
-        let store = match existing(path)? {
+        let path = std::path::absolute(path)?;
+        let dir = path.parent().ok_or(Error::NotAnIndex)?;
+        check_folder(dir)?;
+        let store = match existing(&path)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
-            Existing::Nothing => Self::create_file(path)?,
-            Existing::Ours => match Self::open_ours(path) {
+            Existing::Nothing => Self::create(&path)?,
+            Existing::Ours => match Self::open_ours(&path) {
                 Err(e) if e.needs_rebuild() => {
-                    delete_index(path)?;
-                    Self::create_file(path)?
+                    delete_index(&path)?;
+                    Self::create(&path)?
                 }
                 other => other?,
             },
@@ -237,24 +312,82 @@ impl Store {
         Ok(store)
     }
 
+    /// Opens an existing index for searching only: nothing is created, changed or
+    /// rebuilt, and a missing index is `Io(NotFound)`. The same first-connection rule
+    /// as `open` applies.
+    pub fn open_read(path: &Path) -> Result<Store> {
+        let path = std::path::absolute(path)?;
+        match existing(&path)? {
+            Existing::Nothing => return Err(io::Error::from(io::ErrorKind::NotFound).into()),
+            Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
+            Existing::Ours => {}
+        }
+        let conn = Connection::open_with_flags(&path, open_flags(true))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if id != APPLICATION_ID {
+            return Err(Error::NotAnIndex);
+        }
+        if stored_schema(&conn)? != Some(SCHEMA_VERSION) {
+            return Err(Error::OldSchema);
+        }
+        Ok(Store { conn })
+    }
+
     pub fn open_in_memory() -> Result<Store> {
         Self::init(Connection::open_in_memory()?)
     }
 
-    /// Creates a new index file. Created 0600 before SQLite opens it (its WAL and
-    /// shared-memory files copy the mode), and only if nothing is there (O_EXCL).
-    fn create_file(path: &Path) -> Result<Store> {
+    /// Creates a new index at `path` without ever replacing a file: it is built under a
+    /// random name in the same folder, then given its real name with a hard link, which
+    /// fails if anything appeared there meanwhile. A crash leaves at most a stray
+    /// `.NAME.new-*` file, never an empty or half-made index at `path`. Leftover side
+    /// files at `path` (someone else's, or ours from an interrupted delete) are refused.
+    fn create(path: &Path) -> Result<Store> {
+        if SIDE_FILES
+            .iter()
+            .any(|s| fs::symlink_metadata(with_suffix(path, s)).is_ok())
+        {
+            return Err(Error::NotAnIndex);
+        }
+        let dir = path.parent().ok_or(Error::NotAnIndex)?;
+        let name = path.file_name().ok_or(Error::NotAnIndex)?;
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(name);
+        tmp_name.push(format!(".new-{:016x}", random_i64() as u64));
+        let tmp = dir.join(tmp_name);
+        // 0600 before SQLite opens it; its WAL and shared-memory files copy the mode.
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(path)?;
-        Self::init(Connection::open(path)?)
+            .open(&tmp)?;
+        let built = Connection::open_with_flags(&tmp, open_flags(false))
+            .map_err(Error::from)
+            .and_then(Self::init)
+            // Closing the only connection empties the WAL into the file.
+            .map(drop)
+            .and_then(|()| fs::hard_link(&tmp, path).map_err(Error::from));
+        for suffix in [""].iter().chain(&SIDE_FILES) {
+            let _ = fs::remove_file(with_suffix(&tmp, suffix));
+        }
+        match built {
+            Ok(()) => Self::open_ours(path),
+            // Another process created it first: use it only if it is an index.
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => match existing(path)? {
+                Existing::Ours => Self::open_ours(path),
+                _ => Err(Error::NotAnIndex),
+            },
+            Err(e) => Err(e),
+        }
     }
 
     fn open_ours(path: &Path) -> Result<Store> {
+        if fs::metadata(path)?.uid() != euid() {
+            return Err(Error::UnsafeFolder);
+        }
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open_with_flags(path, open_flags(false))?)
     }
 
     fn init(conn: Connection) -> Result<Store> {
@@ -267,6 +400,11 @@ impl Store {
         }
         // A file that isn't a database fails here, with SQLITE_NOTADB.
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        // Check the version before running this version's SQL on an older index.
+        let schema = stored_schema(&conn)?;
+        if schema.is_some_and(|v| v != SCHEMA_VERSION) {
+            return Err(Error::OldSchema);
+        }
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")?;
         if let Err(e) = conn.execute_batch(SCHEMA) {
             let text = e.to_string();
@@ -283,7 +421,7 @@ impl Store {
             return Err(if e.needs_rebuild() { e } else { Error::Unsupported });
         }
         let store = Store { conn };
-        match store.meta("schema")? {
+        match schema {
             None => {
                 // Both in one transaction: an index never exists without its incarnation.
                 store.begin()?;
@@ -300,6 +438,31 @@ impl Store {
             Some(_) => return Err(Error::OldSchema),
         }
         Ok(store)
+    }
+
+    /// Replaces what is indexed in one step: roots, exclusions and hidden files, all of
+    /// the new policy or none of it. Searches use these at once, before a crawl catches
+    /// up (a dropped root's files stop showing immediately).
+    pub fn set_policy(&self, roots: &[PathBuf], excludes: &[PathBuf], hidden: bool) -> Result<()> {
+        self.conn.execute_batch("SAVEPOINT set_policy")?;
+        let result = (|| -> Result<()> {
+            self.conn.execute("DELETE FROM roots", [])?;
+            for r in roots {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO roots(path) VALUES (?1)",
+                    [r.as_os_str().as_bytes()],
+                )?;
+            }
+            self.set_excludes(excludes)?;
+            self.set_include_hidden(hidden)
+        })();
+        match result {
+            Ok(()) => self.conn.execute_batch("RELEASE set_policy")?,
+            Err(_) => self
+                .conn
+                .execute_batch("ROLLBACK TO set_policy; RELEASE set_policy")?,
+        }
+        result
     }
 
     fn meta(&self, key: &str) -> Result<Option<i64>> {
@@ -425,11 +588,18 @@ impl Store {
             .query_row("SELECT count(*) FROM entries WHERE parent != 0", [], |r| r.get(0))?)
     }
 
-    /// The indexed root folders.
+    /// The root folders of the policy (`set_policy`). Before any policy is set (an
+    /// index built through the library alone), the roots that were crawled.
     pub fn roots(&self) -> Result<Vec<PathBuf>> {
-        let mut st = self
+        let sql = if self
             .conn
-            .prepare("SELECT raw FROM entries WHERE parent = 0 ORDER BY id")?;
+            .query_row("SELECT EXISTS(SELECT 1 FROM roots)", [], |r| r.get::<_, bool>(0))?
+        {
+            "SELECT path FROM roots ORDER BY rowid"
+        } else {
+            "SELECT raw FROM entries WHERE parent = 0 ORDER BY id"
+        };
+        let mut st = self.conn.prepare(sql)?;
         let rows = st.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
         Ok(rows
             .map(|r| r.map(|b| PathBuf::from(OsString::from_vec(b))))

@@ -55,7 +55,9 @@ SQLite (decision 1), in WAL mode, written by one writer thread only; queries rea
   that leaves no trigram in common ("abcde", "abxde") isn't found.
 - Query text is always passed to FTS5 as a quoted phrase (with `"` doubled), so `-`, `*`,
   `AND` and quotes in a search are plain characters, not syntax.
-- Queries need 3 characters, the same as Baloo's runner (`Min-Letter-Count=3`).
+- The runner asks KRunner for 3 characters, the same as Baloo's runner
+  (`Min-Letter-Count=3`). The library and CLI also take 1 or 2, matching name starts
+  only (trigrams need 3).
 - Typos allowed: none up to 4 characters (one typo in so few letters matches far too
   much: "taxi" in "syntax"), one up to 7, two from 8. Queries are cut at 255
   characters.
@@ -72,10 +74,15 @@ SQLite (decision 1), in WAL mode, written by one writer thread only; queries rea
 4. The typo fallback, only if 1 to 3 found nothing that may be shown (so excluded exact
    matches can't hide a visible typo match).
 
-Within a tier, recently modified files come first, then shorter names. Each tier reads
-at most 2,000 candidates, newest first, before ranking; the query plan of a common term
-is checked in step 2 before the latency target is promised. Hidden files are not indexed
-by default.
+Within a tier, recently modified files come first, then shorter names. Name starts and
+substring matches are each read in pages of 2,000, newest first. Further pages (at most
+10) are read only while a page could still add a result that may be shown, which
+matters when many indexed files have moved or been excluded since the last crawl. Word
+starts (tier 2) are ranked within the substring pages read: an older word start behind
+2,000 newer mid-word matches can be missed. The typo fallback takes its candidates by
+FTS rank. The query plan of a common term, and whether word starts need their own
+lookup, are checked in step 2 before the latency target is promised. Hidden files are
+not indexed by default.
 
 ### What is indexed
 
@@ -102,6 +109,10 @@ Mounts (Codex's review):
   error, never "no mounts".
 - Bind mounts and other aliases of a folder are indexed once, under the path the user
   chose.
+- The walk opens each folder through its parent's handle without following links
+  (`openat` with `O_NOFOLLOW`), so a folder swapped for a link while it is walked
+  can't lead the walk into another tree. (Step 1 walks by path and checks at query
+  time that a result's folder still resolves to itself.)
 
 ### Staying current
 
@@ -206,6 +217,9 @@ no activation token is checked in the VM.
   and exits. Turning it off also deletes the index (connections closed first, then the
   database and its `-wal`, `-shm` and `-journal` files). An interrupted delete is
   finished on the next start.
+- **One writer:** the daemon owns its D-Bus name, so only one runs per user, and it is
+  the only process that writes the index. `vesper-search index` (step 1's CLI) asks
+  the daemon when it is running.
 - `org.vesper.Search1` on D-Bus: status (including "not watched" folders and mount
   notes), pause, resume, reindex, and changing the policy. A change is written to the
   policy file before the call returns; replies in flight from before it are dropped.
@@ -263,7 +277,9 @@ chip groups for the launcher, which the owner asked about in M2.
 ## Privacy
 
 - The index holds names and paths, the same kind of data as Baloo's index now. It is
-  mode 0600, in a 0700 folder.
+  mode 0600, in a 0700 folder. Its folder must belong to the user and not be writable
+  by others, and a new index is built under a temporary name and then linked into
+  place, so no other file is ever taken over or replaced.
 - vesper-search never stores or logs a query: it logs counts and timings only, and a
   test turns on debug logging and checks that no query or path appears. That covers
   Vesper's parts. KRunner's own window (Alt+Space) keeps its query history per its own

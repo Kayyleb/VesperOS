@@ -27,6 +27,9 @@ printf 'Source: vesper-search\n\nPackage: vesper-search\nArchitecture: any\n' >"
 depends=$(cd "$stage" && dpkg-shlibdeps -O usr/bin/vesper-search | sed -n 's/^shlibs:Depends=//p')
 rm -rf "$stage/debian"
 [ -n "$depends" ] || { echo "build-deb: dpkg-shlibdeps found no dependencies" >&2; exit 1; }
+# dpkg-shlibdeps sees C symbols only. The index needs FTS5's secure-delete, which
+# SQLite has from 3.42 (trixie: 3.46), so say so.
+depends="$depends, libsqlite3-0 (>= 3.42.0)"
 
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: vesper-search

@@ -289,37 +289,31 @@ fn an_unknown_option_to_query_is_not_echoed() {
 }
 
 #[test]
-fn only_the_implicit_default_path_recovers_an_empty_index() {
+fn an_empty_file_at_the_index_path_is_never_taken_over() {
     let t = TempDir::new();
     let home = t.dir("home");
-    let report = t.file("home/recovery-report");
+    t.file("home/recovery-report");
     let dir = t.dir("home/.local/state/vesper/search");
     let db = dir.join("index.sqlite");
-    let original = fs::File::create(&db).unwrap();
-    original
-        .set_permissions(fs::Permissions::from_mode(0o640))
-        .unwrap();
-    // Even this same path is someone else's file when passed explicitly.
-    for args in [
-        ["index", "--db", db.to_str().unwrap(), home.to_str().unwrap()],
-        ["query", "--db", db.to_str().unwrap(), "report"],
-    ] {
-        let out = run(&home, &args);
-        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
-        assert!(text(&out.stderr).contains("not a vesper-search index"));
+    fs::File::create(&db).unwrap();
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o640)).unwrap();
+    // The same file, given explicitly and found at the default path: refused both ways.
+    let explicit = [
+        vec!["index", "--db", db.to_str().unwrap(), home.to_str().unwrap()],
+        vec!["query", "--db", db.to_str().unwrap(), "report"],
+    ];
+    let implicit = [vec!["index", home.to_str().unwrap()], vec!["query", "report"]];
+    for args in explicit.iter().chain(&implicit) {
+        let out = run(&home, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("not a vesper-search index"),
+            "{args:?}"
+        );
         let m = fs::metadata(&db).unwrap();
-        assert_eq!(m.len(), 0);
-        assert_eq!(m.permissions().mode() & 0o777, 0o640);
+        assert_eq!(m.len(), 0, "{args:?}");
+        assert_eq!(m.permissions().mode() & 0o777, 0o640, "{args:?}");
     }
-    success(&home, &["index", home.to_str().unwrap()]);
-    // The old open handle still points at an empty file. Its pathname now
-    // names an initialized database, so recovery actually replaced the file.
-    assert_eq!(original.metadata().unwrap().len(), 0);
-    assert!(fs::metadata(&db).unwrap().len() > 0);
-    assert_eq!(
-        text(&success(&home, &["query", "recovery-report"]).stdout),
-        format!("{}\n", report.display())
-    );
 }
 
 #[test]

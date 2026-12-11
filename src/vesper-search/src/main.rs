@@ -13,15 +13,16 @@ use std::time::Instant;
 use vesper_search::crawl::crawl;
 use vesper_search::rules::Rules;
 use vesper_search::search::search;
-use vesper_search::store::Store;
+use vesper_search::store::{self, Store};
 use vesper_search::{showable, stored_rules};
 
 const USAGE: &str = "usage:
   vesper-search index [--db FILE] [--exclude DIR]... [--hidden] ROOT...
-  vesper-search query [--db FILE] [--limit N] TEXT...
+  vesper-search query [--db FILE] [--limit N] [-0] TEXT...
 
 index  crawls the ROOT folders into the index (replacing its roots and exclusions)
 query  prints the paths of the best matches, one per line
+-0     ends each path with a NUL byte instead (a name may contain a newline)
 --db   the index file (default: $XDG_STATE_HOME/vesper/search/index.sqlite)";
 
 enum Fail {
@@ -113,6 +114,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
     let mut excludes: Vec<PathBuf> = Vec::new();
     let mut hidden = false;
     let mut limit: usize = 20;
+    let mut nul = false;
     let mut rest: Vec<OsString> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -121,6 +123,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
                 excludes.push(absolute(&value(&mut args, "--exclude")?)?)
             }
             Some("--hidden") if command == "index" => hidden = true,
+            Some("-0") if command == "query" => nul = true,
             Some("--limit") if command == "query" => {
                 let v = value(&mut args, "--limit")?;
                 limit = v
@@ -147,19 +150,11 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
     }
     let db = match db {
         Some(d) => d,
-        None => {
-            let d = default_db()?;
-            // An empty file at the default path is an index that was created and never
-            // written (killed at once); it is in Vesper's own folder, so it can go.
-            if fs::metadata(&d).is_ok_and(|m| m.is_file() && m.len() == 0) {
-                fs::remove_file(&d)?;
-            }
-            d
-        }
+        None => default_db()?,
     };
     match command.to_str() {
         Some("index") => index(&db, rest, excludes, hidden),
-        Some("query") => query(&db, rest, limit),
+        Some("query") => query(&db, rest, limit, nul),
         _ => Err(Fail::Usage(format!(
             "unknown command {}",
             command.to_string_lossy()
@@ -174,7 +169,8 @@ fn index(db: &Path, roots: Vec<OsString>, excludes: Vec<PathBuf>, hidden: bool) 
     let roots = roots.iter().map(|r| absolute(r)).collect::<Result<Vec<_>, _>>()?;
     for r in &roots {
         if !r.is_dir() {
-            return Err(Fail::Other(format!("not a folder: {}", r.display())));
+            // No path in the message: errors may end up in logs (step 2's journal).
+            return Err(Fail::Other("a ROOT is not a folder".into()));
         }
     }
     if let Some(dir) = db.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -184,10 +180,13 @@ fn index(db: &Path, roots: Vec<OsString>, excludes: Vec<PathBuf>, hidden: bool) 
         }
     }
     let started = Instant::now();
+    let rules = Rules::new(roots.clone(), excludes.clone(), hidden)
+        .with_default_excludes()
+        .with_system_mounts()?;
+    let rules = with_private(rules, db)?;
     let store = Store::open(db)?;
-    store.set_excludes(&excludes)?;
-    store.set_include_hidden(hidden)?;
-    let rules = with_private(Rules::new(roots, excludes, hidden).with_system_mounts()?, db)?;
+    // All at once, before crawling: searches follow the new policy straight away.
+    store.set_policy(&roots, &excludes, hidden)?;
     let stats = crawl(&store, &rules)?;
     eprintln!(
         "vesper-search: indexed {} entries ({} unreadable, {} removed) in {} ms",
@@ -199,7 +198,7 @@ fn index(db: &Path, roots: Vec<OsString>, excludes: Vec<PathBuf>, hidden: bool) 
     Ok(())
 }
 
-fn query(db: &Path, words: Vec<OsString>, limit: usize) -> Result<(), Fail> {
+fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool) -> Result<(), Fail> {
     let text = words
         .iter()
         .map(|w| w.to_str().ok_or_else(|| Fail::Usage("TEXT must be UTF-8".into())))
@@ -208,16 +207,23 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize) -> Result<(), Fail> {
     if text.trim().is_empty() {
         return Err(Fail::Usage("query needs TEXT".into()));
     }
-    if !db.exists() {
-        return Err(Fail::Other("no index yet; run vesper-search index first".into()));
-    }
-    let store = Store::open(db)?;
+    let store = match Store::open_read(db) {
+        Err(store::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(Fail::Other("no index yet; run vesper-search index first".into()));
+        }
+        Err(store::Error::OldSchema) => {
+            return Err(Fail::Other(
+                "the index was made by another version; run vesper-search index again".into(),
+            ));
+        }
+        other => other?,
+    };
     let rules = with_private(stored_rules(&store)?, db)?;
     let hits = search(&store, &text, limit, &|p| showable(&rules, p))?;
     let mut out = io::stdout().lock();
     for h in hits {
         out.write_all(h.path.as_os_str().as_bytes())?;
-        out.write_all(b"\n")?;
+        out.write_all(if nul { b"\0" } else { b"\n" })?;
     }
     out.flush()?;
     Ok(())

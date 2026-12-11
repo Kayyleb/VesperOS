@@ -34,25 +34,27 @@ pub fn skips_mount_type(fstype: &str) -> bool {
     SKIPPED_TYPES.contains(&fstype)
 }
 
-/// (mount point, type) for each line of a `/proc/self/mountinfo` text.
-pub fn parse_mountinfo(text: &str) -> Vec<(PathBuf, String)> {
-    text.lines()
+/// (mount point, type) for each line of a `/proc/self/mountinfo` text. Read as bytes:
+/// a mount point may be any bytes, not only UTF-8.
+pub fn parse_mountinfo(text: impl AsRef<[u8]>) -> Vec<(PathBuf, String)> {
+    text.as_ref()
+        .split(|&c| c == b'\n')
         .filter_map(|line| {
             // Optional fields come before " - "; the mount point is field 5.
-            let (left, right) = line.split_once(" - ")?;
-            let point = left.split(' ').nth(4)?;
-            let fstype = right.split(' ').next()?;
+            let sep = line.windows(3).position(|w| w == b" - ")?;
+            let (left, right) = (&line[..sep], &line[sep + 3..]);
+            let point = left.split(|&c| c == b' ').nth(4)?;
+            let fstype = right.split(|&c| c == b' ').next()?;
             Some((
                 PathBuf::from(OsString::from_vec(unescape(point))),
-                fstype.to_string(),
+                String::from_utf8_lossy(fstype).into_owned(),
             ))
         })
         .collect()
 }
 
 /// Undoes mountinfo's octal escapes (`\040` for a space, and so on).
-fn unescape(field: &str) -> Vec<u8> {
-    let b = field.as_bytes();
+fn unescape(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -110,18 +112,38 @@ impl Rules {
     /// Elsewhere (the tests on macOS) no mounts are known.
     pub fn with_system_mounts(self) -> std::io::Result<Rules> {
         if cfg!(target_os = "linux") {
-            let text = fs::read_to_string("/proc/self/mountinfo")?;
+            let text = fs::read("/proc/self/mountinfo")?;
             Ok(self.with_mounts(&parse_mountinfo(&text)))
         } else {
             Ok(self)
         }
     }
 
+    /// Adds the default exclusions inside the roots: the Trash (`$XDG_DATA_HOME/Trash`,
+    /// else `~/.local/share/Trash`) and removable media (`/media`, `/run/media`). Like
+    /// skipped mounts, one at or above a root is left alone: the user chose that root.
+    pub fn with_default_excludes(mut self) -> Rules {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")));
+        let defaults = data
+            .map(|d| d.join("Trash"))
+            .into_iter()
+            .chain([PathBuf::from("/media"), PathBuf::from("/run/media")]);
+        for d in defaults {
+            if self.roots.iter().any(|r| d.starts_with(r) && &d != r) {
+                self.excluded.push(d);
+            }
+        }
+        self
+    }
+
     /// Never index or show the index itself (`db`) or the files SQLite keeps beside it,
     /// whatever the other rules say, hidden files included. Only those files: the
     /// folder holding them may be an indexed folder.
     pub fn with_private(mut self, db: &Path) -> Rules {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
+        for suffix in [""].iter().chain(&crate::store::SIDE_FILES) {
             let mut name = db.as_os_str().to_owned();
             name.push(suffix);
             self.excluded.push(PathBuf::from(name));
@@ -286,9 +308,9 @@ mod tests {
 
     #[test]
     fn unescape_leaves_other_backslashes() {
-        assert_eq!(unescape("a\\040b"), b"a b");
-        assert_eq!(unescape("a\\\\b"), b"a\\\\b");
-        assert_eq!(unescape("end\\04"), b"end\\04");
-        assert_eq!(unescape("x\\134y"), b"x\\y");
+        assert_eq!(unescape(b"a\\040b"), b"a b");
+        assert_eq!(unescape(b"a\\\\b"), b"a\\\\b");
+        assert_eq!(unescape(b"end\\04"), b"end\\04");
+        assert_eq!(unescape(b"x\\134y"), b"x\\y");
     }
 }

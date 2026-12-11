@@ -35,19 +35,20 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:trixie
     steps:
-      - uses: actions/checkout@v7
+      # Before checkout, so it is a git clone rather than a source archive.
       - name: Install trixie's Rust
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            cargo rustc rust-clippy rustfmt libsqlite3-dev pkg-config dpkg-dev make ca-certificates
+            cargo rustc rust-clippy rustfmt libsqlite3-dev pkg-config dpkg-dev make ca-certificates git
           rustc --version
+      - uses: actions/checkout@v7
+      # Downloaded crates only. Compiled output is not cached: a restored build could
+      # be taken for up to date and the wrong binary tested and packaged.
       - uses: actions/cache@v6
         with:
-          path: |
-            ~/.cargo/registry
-            src/vesper-search/target
-          key: rust-trixie-${{ hashFiles('src/vesper-search/Cargo.lock') }}
+          path: ~/.cargo/registry
+          key: rust-trixie-registry-${{ hashFiles('src/vesper-search/Cargo.lock') }}
       - name: Format, lint and test
         run: make rust-check
       - name: Build the .deb
@@ -56,6 +57,7 @@ jobs:
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/vesper-search_*.deb
           dpkg-deb --info dist/vesper-search_*.deb
+          dpkg-deb -f dist/vesper-search_*.deb Depends | grep -F 'libsqlite3-0 (>= 3.42.0)'
           home=$(mktemp -d)
           mkdir "$home/Docs" && touch "$home/Docs/Smoke Test.txt"
           HOME=$home vesper-search index "$home"
