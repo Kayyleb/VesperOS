@@ -457,11 +457,50 @@ fn overlapping_and_repeated_roots_give_one_result_each() {
 fn an_excluded_root_is_not_indexed() {
     let t = TempDir::new();
     let home = t.dir("home");
-    t.file("home/anything.txt");
+    let file = t.file("home/anything.txt");
     let store = Store::open_in_memory().unwrap();
-    crawl(&store, &Rules::new(vec![home.clone()], vec![home.clone()], false)).unwrap();
+    let rules = Rules::new(vec![home.clone()], vec![home], false);
+    assert!(!rules.allows(&file));
+    crawl(&store, &rules).unwrap();
     assert_eq!(store.entry_count().unwrap(), 0);
     assert!(store.roots().unwrap().is_empty());
+}
+
+#[test]
+fn a_chosen_root_overrides_only_its_part_of_a_mount_or_user_exclusion() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let share = t.dir("home/share");
+    let chosen = t.dir("home/share/chosen");
+    let photo = t.file("home/share/chosen/photo");
+    let other = t.file("home/share/other-photo");
+    let roots = vec![home.clone(), chosen];
+    let mounts = [(share.clone(), "nfs".into())];
+    let inside_mount = Rules::new(roots.clone(), vec![], false).with_mounts(&mounts);
+    let inside_exclusion = Rules::new(roots, vec![share.clone()], false);
+    let entire_mount = Rules::new(vec![home, share], vec![], false).with_mounts(&mounts);
+    for (rules, allow_other) in [
+        (inside_mount, false),
+        (inside_exclusion, false),
+        (entire_mount, true),
+    ] {
+        assert!(rules.allows(&photo));
+        assert_eq!(rules.allows(&other), allow_other);
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(crawl(&store, &rules).unwrap().errors, 0);
+        // Read the indexed paths without applying the query-time rules again.
+        let hits: BTreeSet<_> = search(&store, "photo", 10, &|_| true)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.path)
+            .collect();
+        let expected = if allow_other {
+            set(&[&photo, &other])
+        } else {
+            set(&[&photo])
+        };
+        assert_eq!(hits, expected);
+    }
 }
 
 #[test]

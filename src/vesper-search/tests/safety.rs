@@ -261,7 +261,9 @@ fn folder_ownership_is_checked_independently_of_mode() {
         eprintln!("foreign folder ownership needs root");
         return;
     }
+    drop(Store::open(&db).unwrap());
     std::os::unix::fs::chown(&dir, Some(65534), None).unwrap();
+    assert!(matches!(Store::open_read(&db), Err(Error::UnsafeFolder)));
     assert!(matches!(Store::open(&db), Err(Error::UnsafeFolder)));
 }
 
@@ -280,6 +282,13 @@ fn only_an_owned_index_is_made_private_on_reopen() {
     fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
     let before = fs::read(&db).unwrap();
     std::os::unix::fs::chown(&db, Some(65534), None).unwrap();
+    let link = t.path("link.sqlite");
+    symlink(&db, &link).unwrap();
+    let journal = t.file("index.sqlite-journal");
+    assert!(matches!(Store::open_read(&link), Err(Error::UnsafeFolder)));
+    assert!(matches!(delete_index(&link), Err(Error::UnsafeFolder)));
+    assert_eq!(fs::read_link(&link).unwrap(), db);
+    assert_eq!(fs::read(journal).unwrap(), b"x");
     assert!(matches!(Store::open(&db), Err(Error::UnsafeFolder)));
     assert_eq!(fs::read(&db).unwrap(), before);
     assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o644);
@@ -324,6 +333,55 @@ fn a_linked_index_is_checked_and_rebuilt_where_it_really_is() {
 }
 
 // 4. delete_index
+
+#[test]
+fn deleting_through_a_link_checks_the_real_folder_and_only_removes_target_files() {
+    let t = TempDir::new();
+    let dir = t.dir("real");
+    let db = dir.join("index.sqlite");
+    drop(Store::open(&db).unwrap());
+    let before = fs::read(&db).unwrap();
+    let link = t.path("link");
+    let target = Path::new("real/index.sqlite");
+    symlink(target, &link).unwrap();
+    let suffixes = ["-wal", "-shm", "-journal"];
+    let real_sides = suffixes.map(|s| t.file(&format!("real/index.sqlite{s}")));
+    let link_sides = suffixes.map(|s| t.file(&format!("link{s}")));
+
+    for side in link_sides.iter().chain(&real_sides) {
+        fs::set_permissions(side, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(matches!(Store::open_read(&link), Err(Error::UnsafeFolder)));
+    assert!(matches!(delete_index(&link), Err(Error::UnsafeFolder)));
+    assert_eq!(fs::read(&db).unwrap(), before);
+    for side in &real_sides {
+        assert_eq!(fs::read(side).unwrap(), b"x");
+    }
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    delete_index(&link).unwrap();
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    for side in &link_sides {
+        assert_eq!(fs::read(side).unwrap(), b"x");
+    }
+
+    // The same link now dangles. Side files under either name must survive.
+    for side in &real_sides {
+        fs::write(side, b"orphan").unwrap();
+        fs::set_permissions(side, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(delete_index(&link), Err(Error::NotAnIndex)));
+    assert!(!db.exists());
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    for side in real_sides {
+        assert_eq!(fs::read(side).unwrap(), b"orphan");
+    }
+    for side in link_sides {
+        assert_eq!(fs::read(side).unwrap(), b"x");
+    }
+}
 
 #[test]
 fn delete_index_only_deletes_an_index() {
@@ -405,6 +463,39 @@ fn an_older_index_is_rebuilt_not_failed() {
 }
 
 // 6. Read-only opening
+
+#[test]
+fn readers_check_the_folder_before_returning_results() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let note = t.file("home/test-note");
+    let dir = t.dir("state");
+    let db = dir.join("index.sqlite");
+    let path = db.to_str().unwrap();
+    ok(cli(&home, &home, &["index", "--db", path, "."], None));
+    let query = || cli(&home, &home, &["query", "--db", path, "test-note"], None);
+    assert_eq!(ok(query()).stdout, format!("{}\n", note.display()).as_bytes());
+    for mode in [0o775, 0o757] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(
+            matches!(Store::open_read(&db), Err(Error::UnsafeFolder)),
+            "{mode:o}"
+        );
+        // Checked before the file is read: even a missing index is refused here.
+        assert!(matches!(
+            Store::open_read(&dir.join("missing")),
+            Err(Error::UnsafeFolder)
+        ));
+        let out = query();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o1777)).unwrap();
+    assert_eq!(ok(query()).stdout, format!("{}\n", note.display()).as_bytes());
+    assert!(
+        matches!(Store::open_read(&dir.join("missing")), Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound)
+    );
+}
 
 #[test]
 fn open_read_creates_and_changes_nothing() {
@@ -666,6 +757,50 @@ fn removable_media_is_excluded_below_a_root_but_not_as_one() {
     for root in ["/media", "/run/media"] {
         let r = Rules::new(vec![PathBuf::from(root)], vec![], false).with_default_excludes();
         assert!(r.allows(&Path::new(root).join("usb/photo.jpg")), "{root}");
+    }
+}
+
+#[test]
+fn overlapping_roots_can_select_all_or_part_of_removable_media() {
+    for media in [Path::new("/media"), Path::new("/run/media")] {
+        let usb = media.join("usb");
+        let rules = Rules::new(vec!["/".into(), usb.clone()], vec![], false).with_default_excludes();
+        assert!(rules.allows(&usb.join("photo.jpg")));
+        assert!(!rules.allows(&media.join("other/x")));
+        let rules = Rules::new(vec!["/".into(), media.into()], vec![], false).with_default_excludes();
+        assert!(rules.allows(&media.join("x")));
+    }
+}
+
+#[test]
+fn a_chosen_root_can_select_all_or_part_of_the_trash() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let trash = t.dir("home/Trash");
+    let chosen = t.dir("home/Trash/chosen");
+    let photo = t.file("home/Trash/chosen/photo");
+    let other = t.file("home/Trash/other-photo");
+    let db = t.path("index.sqlite");
+    let db = db.to_str().unwrap();
+    for root in [&chosen, &trash] {
+        ok(cli(
+            &home,
+            &home,
+            &["index", "--db", db, ".", root.to_str().unwrap()],
+            Some(&home),
+        ));
+        let out = ok(cli(&home, &home, &["query", "--db", db, "photo"], Some(&home)));
+        let paths: BTreeSet<_> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(PathBuf::from)
+            .collect();
+        let expected = if root == &trash {
+            BTreeSet::from([photo.clone(), other.clone()])
+        } else {
+            BTreeSet::from([photo.clone()])
+        };
+        assert_eq!(paths, expected);
     }
 }
 
