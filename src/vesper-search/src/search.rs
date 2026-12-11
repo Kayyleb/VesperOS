@@ -1,0 +1,246 @@
+//! Searching the index: candidates from the store, ranked in tiers.
+//!
+//! 1. The name starts with the query.
+//! 2. A word in the name starts with it.
+//! 3. The name contains it.
+//! 4. Only when 1 to 3 find nothing: names within a typo or two of the query.
+//!
+//! Within a tier: fewer typos, then newer, then shorter names.
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::fuzzy::{allowed_typos, substring_distance, trigrams};
+use crate::store::{Candidate, Result, Store};
+
+/// Candidates read per query before ranking. A common short query can match far more
+/// names; the tiers above fill the results long before these run out.
+const CANDIDATES: i64 = 2000;
+/// Trigrams of a query used to find typo candidates.
+const TYPO_TRIGRAMS: usize = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub id: i64,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub mtime: i64,
+    /// 0 to 3, as in the module documentation.
+    pub tier: u8,
+}
+
+struct Ranked {
+    c: Candidate,
+    tier: u8,
+    typos: usize,
+}
+
+/// True if a word in `name` (not only the whole name) starts with `query`: the match is
+/// at the start or right after a character that isn't a letter or digit.
+fn word_starts(name: &str, query: &str) -> bool {
+    name.match_indices(query).any(|(i, _)| {
+        i == 0
+            || name[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_alphanumeric())
+    })
+}
+
+/// Up to `limit` results for `query`, best first. `keep` decides whether a path may be
+/// shown (exclusions, hidden files, whether it still exists).
+pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> bool) -> Result<Vec<Hit>> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let len = q.chars().count();
+
+    let mut found: HashMap<i64, Ranked> = HashMap::new();
+    for c in store.prefix(&q, CANDIDATES)? {
+        found.insert(c.id, Ranked { c, tier: 0, typos: 0 });
+    }
+    // Trigram matching needs 3 characters; shorter queries match name starts only.
+    if len >= 3 {
+        for c in store.substring(&q, CANDIDATES)? {
+            let tier = if c.lname.starts_with(&q) {
+                0
+            } else if word_starts(&c.lname, &q) {
+                1
+            } else {
+                2
+            };
+            found.entry(c.id).or_insert(Ranked { c, tier, typos: 0 });
+        }
+    }
+    if found.is_empty() && len >= 4 {
+        let pattern: Vec<char> = q.chars().collect();
+        let max = allowed_typos(len);
+        for c in store.any_trigram(&trigrams(&q, TYPO_TRIGRAMS), CANDIDATES)? {
+            let typos = substring_distance(&pattern, &c.lname.chars().collect::<Vec<_>>());
+            if typos <= max {
+                found.insert(c.id, Ranked { c, tier: 3, typos });
+            }
+        }
+    }
+
+    let mut ranked: Vec<Ranked> = found.into_values().collect();
+    ranked.sort_by_key(|r| {
+        (
+            r.tier,
+            r.typos,
+            Reverse(r.c.mtime),
+            r.c.lname.chars().count(),
+            r.c.id,
+        )
+    });
+
+    let mut cache = HashMap::new();
+    let mut hits = Vec::new();
+    for r in ranked {
+        if hits.len() == limit {
+            break;
+        }
+        if let Some(path) = store.path_of(r.c.id, &mut cache)? {
+            if keep(&path) {
+                hits.push(Hit {
+                    id: r.c.id,
+                    path,
+                    is_dir: r.c.is_dir,
+                    mtime: r.c.mtime,
+                    tier: r.tier,
+                });
+            }
+        }
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_with(names: &[(&str, i64)]) -> Store {
+        let s = Store::open_in_memory().unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/r"), g).unwrap();
+        for (name, mtime) in names {
+            s.upsert(root, name.as_bytes(), false, 1, *mtime, g).unwrap();
+        }
+        s
+    }
+
+    fn names(hits: &[Hit]) -> Vec<String> {
+        hits.iter()
+            .map(|h| h.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn all(_: &Path) -> bool {
+        true
+    }
+
+    #[test]
+    fn tiers_order_prefix_then_word_start_then_substring() {
+        let s = store_with(&[
+            ("my-report.txt", 300),
+            ("unreported.txt", 400),
+            ("Report.pdf", 100),
+        ]);
+        let hits = search(&s, "report", 10, &all).unwrap();
+        assert_eq!(names(&hits), ["Report.pdf", "my-report.txt", "unreported.txt"]);
+        assert_eq!(hits.iter().map(|h| h.tier).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn newer_first_within_a_tier_then_shorter() {
+        let s = store_with(&[("notes-old.txt", 100), ("notes-new.txt", 200), ("notes.txt", 100)]);
+        assert_eq!(
+            names(&search(&s, "notes", 10, &all).unwrap()),
+            ["notes-new.txt", "notes.txt", "notes-old.txt"]
+        );
+    }
+
+    #[test]
+    fn a_typo_finds_the_file_only_when_nothing_matches_exactly() {
+        let s = store_with(&[
+            ("Invoice-2026.pdf", 1),
+            ("voice-memo.m4a", 1),
+            ("inventory.ods", 1),
+        ]);
+        let hits = search(&s, "invoce", 10, &all).unwrap();
+        assert_eq!(names(&hits), ["Invoice-2026.pdf"]);
+        assert_eq!(hits[0].tier, 3);
+        // An exact match exists for "voice": no typo results are mixed in.
+        assert_eq!(
+            names(&search(&s, "voice", 10, &all).unwrap()),
+            ["voice-memo.m4a", "Invoice-2026.pdf"]
+        );
+    }
+
+    #[test]
+    fn typo_tolerance_has_limits() {
+        let s = store_with(&[("invoice.pdf", 1)]);
+        assert!(
+            search(&s, "ivnoxce", 10, &all).unwrap().is_empty(),
+            "3 edits in 7 characters"
+        );
+        assert!(
+            search(&s, "invx", 10, &all).unwrap().len() == 1,
+            "4 characters, 1 typo"
+        );
+        assert!(
+            search(&s, "ivx", 10, &all).unwrap().is_empty(),
+            "3 characters: no typo fallback"
+        );
+        assert_eq!(
+            search(&s, "invoiceez", 10, &all).unwrap().len(),
+            1,
+            "9 characters may have 2"
+        );
+    }
+
+    #[test]
+    fn short_queries_match_name_starts_only() {
+        let s = store_with(&[("ab-notes.txt", 1), ("cab.txt", 1)]);
+        assert_eq!(names(&search(&s, "ab", 10, &all).unwrap()), ["ab-notes.txt"]);
+        assert_eq!(names(&search(&s, "a", 10, &all).unwrap()), ["ab-notes.txt"]);
+    }
+
+    #[test]
+    fn empty_query_and_zero_limit_return_nothing() {
+        let s = store_with(&[("a.txt", 1)]);
+        assert!(search(&s, "   ", 10, &all).unwrap().is_empty());
+        assert!(search(&s, "a.txt", 0, &all).unwrap().is_empty());
+    }
+
+    #[test]
+    fn query_is_trimmed_and_case_folded() {
+        let s = store_with(&[("Budget.ODS", 1)]);
+        assert_eq!(
+            names(&search(&s, "  BUDGET.o ", 10, &all).unwrap()),
+            ["Budget.ODS"]
+        );
+    }
+
+    #[test]
+    fn keep_filters_results_and_the_limit_counts_kept_ones() {
+        let s = store_with(&[("plan-a.txt", 3), ("plan-b.txt", 2), ("plan-c.txt", 1)]);
+        let keep = |p: &Path| !p.ends_with("plan-a.txt");
+        assert_eq!(
+            names(&search(&s, "plan", 2, &keep).unwrap()),
+            ["plan-b.txt", "plan-c.txt"]
+        );
+    }
+
+    #[test]
+    fn word_starts_follows_non_alphanumeric_boundaries() {
+        assert!(word_starts("my-report", "report"));
+        assert!(word_starts("my report", "report"));
+        assert!(word_starts("report", "report"));
+        assert!(!word_starts("unreported", "report"));
+        assert!(word_starts("unreported report", "report"));
+        assert!(word_starts("año-über", "über"));
+    }
+}

@@ -1,0 +1,240 @@
+//! What is indexed and what may be shown: the roots, the user's exclusions, hidden
+//! files, and folders on network or encrypted mounts inside a root.
+
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+/// Mount types never indexed: network filesystems, automounts (which would mount on
+/// access) and encrypted folders such as Plasma Vaults.
+const SKIPPED_TYPES: &[&str] = &[
+    "nfs",
+    "nfs4",
+    "cifs",
+    "smb3",
+    "smbfs",
+    "ncpfs",
+    "afs",
+    "ceph",
+    "9p",
+    "davfs",
+    "autofs",
+    "fuse.sshfs",
+    "fuse.rclone",
+    "fuse.s3fs",
+    "fuse.cryfs",
+    "fuse.gocryptfs",
+    "fuse.encfs",
+    "fuse.gvfsd-fuse",
+    "fuse.kio-fuse",
+];
+
+pub fn skips_mount_type(fstype: &str) -> bool {
+    SKIPPED_TYPES.contains(&fstype)
+}
+
+/// (mount point, type) for each line of a `/proc/self/mountinfo` text.
+pub fn parse_mountinfo(text: &str) -> Vec<(PathBuf, String)> {
+    text.lines()
+        .filter_map(|line| {
+            // Optional fields come before " - "; the mount point is field 5.
+            let (left, right) = line.split_once(" - ")?;
+            let point = left.split(' ').nth(4)?;
+            let fstype = right.split(' ').next()?;
+            Some((
+                PathBuf::from(OsString::from_vec(unescape(point))),
+                fstype.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// Undoes mountinfo's octal escapes (`\040` for a space, and so on).
+fn unescape(field: &str) -> Vec<u8> {
+    let b = field.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)) {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct Rules {
+    roots: Vec<PathBuf>,
+    excluded: Vec<PathBuf>,
+    include_hidden: bool,
+    skipped_mounts: Vec<PathBuf>,
+}
+
+impl Rules {
+    pub fn new(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, include_hidden: bool) -> Rules {
+        Rules {
+            roots,
+            excluded,
+            include_hidden,
+            skipped_mounts: Vec::new(),
+        }
+    }
+
+    /// Skips the mounts of a skipped type that are inside a root. A mount at or above a
+    /// root (home itself on NFS, say) is not skipped: the user chose that root.
+    pub fn with_mounts(mut self, mounts: &[(PathBuf, String)]) -> Rules {
+        self.skipped_mounts = mounts
+            .iter()
+            .filter(|(point, fstype)| {
+                skips_mount_type(fstype) && self.roots.iter().any(|r| point.starts_with(r) && point != r)
+            })
+            .map(|(point, _)| point.clone())
+            .collect();
+        self
+    }
+
+    /// Rules with this system's mounts (Linux; elsewhere, none are known).
+    pub fn with_system_mounts(self) -> Rules {
+        let text = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        self.with_mounts(&parse_mountinfo(&text))
+    }
+
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// True for a hidden name (one starting with "."), unless hidden files are included.
+    pub fn skips_name(&self, name: &[u8]) -> bool {
+        !self.include_hidden && name.first() == Some(&b'.')
+    }
+
+    /// True when `path` is in an excluded folder or a skipped mount. Matching is by
+    /// whole path components: excluding `/home/u/Work` leaves `/home/u/Workshop`.
+    pub fn excludes(&self, path: &Path) -> bool {
+        self.excluded
+            .iter()
+            .chain(&self.skipped_mounts)
+            .any(|e| path.starts_with(e))
+    }
+
+    /// Whether a search may show `path`: inside a root (not the root itself), not
+    /// excluded, and not hidden below its root unless hidden files are included.
+    pub fn allows(&self, path: &Path) -> bool {
+        let Some(root) = self
+            .roots
+            .iter()
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.components().count())
+        else {
+            return false;
+        };
+        if path == root || self.excludes(path) {
+            return false;
+        }
+        let rest = path.strip_prefix(root).unwrap_or(path);
+        self.include_hidden
+            || !rest
+                .components()
+                .any(|c| self.skips_name(c.as_os_str().as_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn exclusions_match_whole_components() {
+        let r = Rules::new(vec![p("/home/u")], vec![p("/home/u/Work")], false);
+        assert!(r.excludes(&p("/home/u/Work")));
+        assert!(r.excludes(&p("/home/u/Work/a/b.txt")));
+        assert!(!r.excludes(&p("/home/u/Workshop")));
+        assert!(!r.excludes(&p("/home/u/Workshop/plan.txt")));
+        assert!(!r.excludes(&p("/home/u/Wor")));
+    }
+
+    #[test]
+    fn allows_only_visible_non_excluded_paths_inside_a_root() {
+        let r = Rules::new(vec![p("/home/u")], vec![p("/home/u/Private")], false);
+        assert!(r.allows(&p("/home/u/notes.txt")));
+        assert!(r.allows(&p("/home/u/Docs/notes.txt")));
+        assert!(!r.allows(&p("/home/u")), "the root itself");
+        assert!(!r.allows(&p("/home/other/notes.txt")), "outside every root");
+        assert!(!r.allows(&p("/home/u/Private/notes.txt")));
+        assert!(!r.allows(&p("/home/u/.config/notes.txt")), "hidden folder");
+        assert!(!r.allows(&p("/home/u/Docs/.secret")), "hidden file");
+    }
+
+    #[test]
+    fn hidden_components_above_the_root_do_not_count() {
+        let r = Rules::new(vec![p("/tmp/.work/home")], vec![], false);
+        assert!(r.allows(&p("/tmp/.work/home/notes.txt")));
+    }
+
+    #[test]
+    fn hidden_files_can_be_included() {
+        let r = Rules::new(vec![p("/home/u")], vec![], true);
+        assert!(!r.skips_name(b".bashrc"));
+        assert!(r.allows(&p("/home/u/.config/app.conf")));
+        let r = Rules::new(vec![p("/home/u")], vec![], false);
+        assert!(r.skips_name(b".bashrc"));
+        assert!(!r.skips_name(b"a.bashrc"));
+    }
+
+    #[test]
+    fn parses_mountinfo_with_escapes_and_optional_fields() {
+        let text = "\
+22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
+40 22 0:41 / /home/u/Network\\040Share rw,nosuid shared:20 master:3 - cifs //nas/share rw
+41 22 0:42 / /home/u/Vaults/Diary rw - fuse.gocryptfs Diary rw
+42 22 0:43 / /home/u/Games rw - btrfs /dev/sda3 rw";
+        let m = parse_mountinfo(text);
+        assert_eq!(m.len(), 4);
+        assert_eq!(m[1], (p("/home/u/Network Share"), "cifs".to_string()));
+        assert_eq!(m[2].1, "fuse.gocryptfs");
+    }
+
+    #[test]
+    fn skips_network_and_vault_mounts_inside_roots_only() {
+        let mounts = parse_mountinfo(
+            "\
+1 0 0:1 / /home rw - nfs4 server:/home rw
+2 1 0:2 / /home/u/Network\\040Share rw - cifs //nas/share rw
+3 1 0:3 / /home/u/Vaults/Diary rw - fuse.gocryptfs Diary rw
+4 1 0:4 / /home/u/Games rw - btrfs /dev/sda3 rw
+5 1 0:5 / /mnt/backup rw - nfs server:/b rw",
+        );
+        let r = Rules::new(vec![p("/home/u")], vec![], false).with_mounts(&mounts);
+        assert!(r.excludes(&p("/home/u/Network Share/a.txt")));
+        assert!(r.excludes(&p("/home/u/Vaults/Diary/entry.md")));
+        assert!(
+            !r.excludes(&p("/home/u/Games/save.dat")),
+            "btrfs subvolume in home is indexed"
+        );
+        assert!(
+            !r.excludes(&p("/home/u/notes.txt")),
+            "home on NFS was chosen as a root"
+        );
+        assert!(
+            !r.excludes(&p("/mnt/backup/x")),
+            "outside the roots: not this rule's business"
+        );
+    }
+
+    #[test]
+    fn unescape_leaves_other_backslashes() {
+        assert_eq!(unescape("a\\040b"), b"a b");
+        assert_eq!(unescape("a\\\\b"), b"a\\\\b");
+        assert_eq!(unescape("end\\04"), b"end\\04");
+        assert_eq!(unescape("x\\134y"), b"x\\y");
+    }
+}

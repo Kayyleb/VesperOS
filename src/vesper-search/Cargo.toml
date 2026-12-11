@@ -1,0 +1,18 @@
+[package]
+name = "vesper-search"
+version = "0.1.0"
+description = "Vesper's file-name index"
+edition = "2024"
+# Debian 13 (trixie) ships rustc 1.85; Cargo picks dependency versions that build with it.
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+# Debian's libsqlite3 (3.46 in trixie, with FTS5), not a bundled copy, so it gets
+# Debian's security updates.
+rusqlite = "0.40"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
