@@ -28,6 +28,9 @@ pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
     store.begin()?;
     let mut pending = 0;
     for root in rules.roots() {
+        if rules.excludes(root) {
+            continue;
+        }
         match fs::symlink_metadata(root) {
             Ok(m) if m.is_dir() => {}
             _ => {
@@ -53,7 +56,8 @@ pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
                     continue;
                 }
                 let path = item.path();
-                if rules.excludes(&path) {
+                // A root inside another root is walked once, as its own root.
+                if rules.excludes(&path) || rules.is_root(&path) {
                     continue;
                 }
                 // lstat: a link to a folder is an entry, not a folder to walk into.

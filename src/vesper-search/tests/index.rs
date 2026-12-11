@@ -246,19 +246,247 @@ fn a_crawl_killed_midway_is_redone_by_the_next_one() {
 #[test]
 fn a_corrupt_index_is_deleted_and_rebuilt() {
     let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/before-corruption.txt");
     let db = t.path("index.sqlite");
-    fs::write(
-        &db,
-        b"this is not a database, just some bytes that are long enough".repeat(100),
-    )
-    .unwrap();
+    {
+        let store = Store::open(&db).unwrap();
+        crawl(&store, &rules(&home)).unwrap();
+    }
+    // Keep the header page (it says this is our index) and wreck every page after it.
+    let mut bytes = fs::read(&db).unwrap();
+    assert!(bytes.len() > 4096, "index should be more than one page");
+    for b in &mut bytes[4096..] {
+        *b = 0xA5;
+    }
+    fs::write(&db, &bytes).unwrap();
     fs::write(t.path("index.sqlite-wal"), b"stale").unwrap();
     let store = Store::open(&db).unwrap();
     assert_eq!(store.entry_count().unwrap(), 0);
-    let home = t.dir("home");
     let f = t.file("home/rebuilt-file.txt");
     crawl(&store, &rules(&home)).unwrap();
     assert_eq!(find(&store, &rules(&home), "rebuilt"), set(&[&f]));
+}
+
+#[test]
+fn a_file_that_is_not_our_index_is_never_touched() {
+    let t = TempDir::new();
+    // A document, and another program's SQLite database.
+    let doc = t.path("thesis.docx");
+    fs::write(&doc, b"PK\x03\x04 my thesis, years of work").unwrap();
+    fs::set_permissions(&doc, fs::Permissions::from_mode(0o644)).unwrap();
+    let other = t.path("other.sqlite");
+    {
+        let c = rusqlite::Connection::open(&other).unwrap();
+        c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+            .unwrap();
+    }
+    for path in [&doc, &other] {
+        let before = fs::read(path).unwrap();
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        let err = Store::open(path).err().expect("must refuse");
+        assert!(matches!(err, vesper_search::store::Error::NotAnIndex), "{err}");
+        assert_eq!(fs::read(path).unwrap(), before, "{} changed", path.display());
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode(), mode);
+    }
+    // An empty file is a new index that was never written: fine to use.
+    let empty = t.path("empty.sqlite");
+    fs::write(&empty, b"").unwrap();
+    Store::open(&empty).unwrap();
+}
+
+#[test]
+fn an_index_from_another_schema_version_is_rebuilt() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/old-version-file.txt");
+    let db = t.path("index.sqlite");
+    {
+        let store = Store::open(&db).unwrap();
+        crawl(&store, &rules(&home)).unwrap();
+        assert_eq!(store.entry_count().unwrap(), 1);
+    }
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute("UPDATE meta SET value = 99 WHERE key = 'schema'", [])
+            .unwrap();
+    }
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.entry_count().unwrap(), 0);
+    assert!(store.roots().unwrap().is_empty());
+}
+
+#[test]
+fn the_index_uses_wal_and_deleted_names_leave_no_trace() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let secret = t.file("home/žžžq-private-name.txt");
+    for i in 0..50 {
+        t.file(&format!("home/filler-{i}.txt"));
+    }
+    let db = t.path("index.sqlite");
+    let store = Store::open(&db).unwrap();
+    let r = rules(&home);
+    crawl(&store, &r).unwrap();
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+    }
+    fs::remove_file(&secret).unwrap();
+    assert_eq!(crawl(&store, &r).unwrap().swept, 1);
+    let mut all = fs::read(&db).unwrap();
+    if let Ok(wal) = fs::read(t.path("index.sqlite-wal")) {
+        all.extend(wal);
+    }
+    // The name itself, and one of its trigrams: FTS5 stores names as trigram terms, and
+    // they stay in its segments until merged. "žžž" can't occur by chance in the file.
+    for needle in ["žžžq-private".as_bytes(), "žžž".as_bytes()] {
+        assert!(
+            !all.windows(needle.len()).any(|w| w == needle),
+            "deleted name still in the index files: {}",
+            String::from_utf8_lossy(needle)
+        );
+    }
+}
+
+#[test]
+fn the_crawler_does_not_store_hidden_or_excluded_entries() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/.hidden-dir/a.txt");
+    t.file("home/.hidden-file");
+    t.file("home/Excluded/b.txt");
+    t.file("home/kept.txt");
+    let store = Store::open_in_memory().unwrap();
+    let r = Rules::new(vec![home.clone()], vec![t.path("home/Excluded")], false);
+    crawl(&store, &r).unwrap();
+    // Not only hidden from results: never written to the index at all.
+    assert_eq!(store.entry_count().unwrap(), 1);
+    assert!(search(&store, "excluded", 10, &|_| true).unwrap().is_empty());
+    assert!(search(&store, "hidden", 10, &|_| true).unwrap().is_empty());
+}
+
+#[test]
+fn a_folder_that_becomes_a_file_is_updated() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/shapeshifter/inside.txt");
+    let store = Store::open_in_memory().unwrap();
+    let r = rules(&home);
+    crawl(&store, &r).unwrap();
+    assert!(search(&store, "shapeshifter", 1, &|_| true).unwrap()[0].is_dir);
+    fs::remove_dir_all(t.path("home/shapeshifter")).unwrap();
+    t.file("home/shapeshifter");
+    crawl(&store, &r).unwrap();
+    let hits = search(&store, "shapeshifter", 10, &|_| true).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].is_dir);
+    assert!(search(&store, "inside", 10, &|_| true).unwrap().is_empty());
+}
+
+#[test]
+fn overlapping_and_repeated_roots_give_one_result_each() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let f = t.file("home/sub/overlap-file.txt");
+    let store = Store::open_in_memory().unwrap();
+    let r = Rules::new(
+        vec![home.clone(), t.path("home/sub"), home.clone()],
+        vec![],
+        false,
+    );
+    let stats = crawl(&store, &r).unwrap();
+    assert_eq!(
+        stats.entries, 1,
+        "sub is a root of its own, so only the file is an entry"
+    );
+    assert_eq!(store.roots().unwrap().len(), 2);
+    assert_eq!(search(&store, "overlap", 10, &|_| true).unwrap().len(), 1);
+    assert_eq!(find(&store, &r, "overlap"), set(&[&f]));
+}
+
+#[test]
+fn an_excluded_root_is_not_indexed() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/anything.txt");
+    let store = Store::open_in_memory().unwrap();
+    crawl(&store, &Rules::new(vec![home.clone()], vec![home.clone()], false)).unwrap();
+    assert_eq!(store.entry_count().unwrap(), 0);
+    assert!(store.roots().unwrap().is_empty());
+}
+
+#[test]
+fn network_and_vault_mounts_inside_home_are_not_crawled() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/Share/remote-doc.txt");
+    t.file("home/Vaults/Diary/entry-doc.txt");
+    let local = t.file("home/Games/local-doc.txt");
+    let esc = |p: &Path| p.to_str().unwrap().replace(' ', "\\040");
+    let mountinfo = format!(
+        "1 0 0:1 / {} rw - cifs //nas/share rw\n2 0 0:2 / {} rw - fuse.gocryptfs Diary rw\n3 0 0:3 / {} rw - btrfs /dev/sda3 rw",
+        esc(&t.path("home/Share")),
+        esc(&t.path("home/Vaults/Diary")),
+        esc(&t.path("home/Games"))
+    );
+    let mounts = vesper_search::rules::parse_mountinfo(&mountinfo);
+    let r = rules(&home).with_mounts(&mounts);
+    let store = Store::open_in_memory().unwrap();
+    crawl(&store, &r).unwrap();
+    assert!(search(&store, "remote-doc", 10, &|_| true).unwrap().is_empty());
+    assert!(search(&store, "entry-doc", 10, &|_| true).unwrap().is_empty());
+    assert_eq!(find(&store, &r, "doc.txt"), set(&[&local]));
+}
+
+#[test]
+fn a_crawl_killed_after_a_committed_batch_is_redone() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let a = t.file("home/apple-fruit.txt");
+    let gone = t.file("home/banana-fruit.txt");
+    let db = t.path("index.sqlite");
+    {
+        let store = Store::open(&db).unwrap();
+        crawl(&store, &rules(&home)).unwrap();
+    }
+    fs::remove_file(&gone).unwrap();
+    {
+        // A crawl that committed one batch, then died before its sweep.
+        let store = Store::open(&db).unwrap();
+        let g = store.begin_crawl().unwrap();
+        store.begin().unwrap();
+        let root = store.upsert_root(&home, g).unwrap();
+        store.upsert(root, b"apple-fruit.txt", false, 1, 1, g).unwrap();
+        store.commit().unwrap();
+    }
+    let store = Store::open(&db).unwrap();
+    let r = rules(&home);
+    let stats = crawl(&store, &r).unwrap();
+    assert_eq!(stats.swept, 1);
+    assert_eq!(store.entry_count().unwrap(), 1);
+    assert_eq!(find(&store, &r, "fruit"), set(&[&a]));
+}
+
+#[test]
+fn long_and_non_utf8_names_on_disk() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let long = t.file(&format!("home/{}.txt", "l".repeat(251)));
+    let store = Store::open_in_memory().unwrap();
+    let r = rules(&home);
+    // Some filesystems (APFS) refuse names that aren't UTF-8; Linux ones accept them.
+    use std::os::unix::ffi::OsStrExt;
+    let raw = home.join(std::ffi::OsStr::from_bytes(b"caf\xe9-latin1.txt"));
+    let made_raw = fs::write(&raw, b"x").is_ok();
+    crawl(&store, &r).unwrap();
+    assert_eq!(find(&store, &r, &"l".repeat(200)), set(&[&long]));
+    if made_raw {
+        assert_eq!(find(&store, &r, "latin1"), set(&[&raw]));
+    } else {
+        eprintln!("skipped the non-UTF-8 name: this filesystem refuses it");
+    }
 }
 
 #[test]

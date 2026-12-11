@@ -53,6 +53,13 @@ SQLite (decision 1), in WAL mode, written by one writer thread only; queries rea
 - Query text is always passed to FTS5 as a quoted phrase (with `"` doubled), so `-`, `*`,
   `AND` and quotes in a search are plain characters, not syntax.
 - Queries need 3 characters, the same as Baloo's runner (`Min-Letter-Count=3`).
+- Typos allowed: none up to 4 characters (one typo in so few letters matches far too
+  much: "taxi" in "syntax"), one up to 7, two from 8. Queries are cut at 255
+  characters.
+- The index marks itself with SQLite's `application_id`; a file at the index path that
+  isn't one is never opened, changed or deleted (step 1 review: `--db` pointed at a
+  document used to replace it). FTS5's own `secure-delete` is on, so a deleted name's
+  terms leave the index at once.
 
 ### Ranking, in tiers
 

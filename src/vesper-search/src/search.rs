@@ -19,6 +19,9 @@ use crate::store::{Candidate, Result, Store};
 const CANDIDATES: i64 = 2000;
 /// Trigrams of a query used to find typo candidates.
 const TYPO_TRIGRAMS: usize = 24;
+/// Longer queries are cut to this many characters (no file name is longer; it also
+/// bounds the typo fallback's work).
+pub const MAX_QUERY: usize = 255;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -51,7 +54,7 @@ fn word_starts(name: &str, query: &str) -> bool {
 /// Up to `limit` results for `query`, best first. `keep` decides whether a path may be
 /// shown (exclusions, hidden files, whether it still exists).
 pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> bool) -> Result<Vec<Hit>> {
-    let q = query.trim().to_lowercase();
+    let q: String = query.trim().to_lowercase().chars().take(MAX_QUERY).collect();
     if q.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
@@ -74,9 +77,9 @@ pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> 
             found.entry(c.id).or_insert(Ranked { c, tier, typos: 0 });
         }
     }
-    if found.is_empty() && len >= 4 {
+    let max = allowed_typos(len);
+    if found.is_empty() && max > 0 {
         let pattern: Vec<char> = q.chars().collect();
-        let max = allowed_typos(len);
         for c in store.any_trigram(&trigrams(&q, TYPO_TRIGRAMS), CANDIDATES)? {
             let typos = substring_distance(&pattern, &c.lname.chars().collect::<Vec<_>>());
             if typos <= max {
@@ -167,12 +170,13 @@ mod tests {
         let s = store_with(&[
             ("Invoice-2026.pdf", 1),
             ("voice-memo.m4a", 1),
+            ("voicr.txt", 1),
             ("inventory.ods", 1),
         ]);
         let hits = search(&s, "invoce", 10, &all).unwrap();
         assert_eq!(names(&hits), ["Invoice-2026.pdf"]);
         assert_eq!(hits[0].tier, 3);
-        // An exact match exists for "voice": no typo results are mixed in.
+        // "voice" matches exactly, so "voicr.txt" (one typo away) is not mixed in.
         assert_eq!(
             names(&search(&s, "voice", 10, &all).unwrap()),
             ["voice-memo.m4a", "Invoice-2026.pdf"]
@@ -181,23 +185,68 @@ mod tests {
 
     #[test]
     fn typo_tolerance_has_limits() {
-        let s = store_with(&[("invoice.pdf", 1)]);
+        let s = store_with(&[
+            ("invoice.pdf", 1),
+            ("mother.jpg", 1),
+            ("syntax.md", 1),
+            ("weather.csv", 1),
+        ]);
         assert!(
             search(&s, "ivnoxce", 10, &all).unwrap().is_empty(),
             "3 edits in 7 characters"
         );
-        assert!(
-            search(&s, "invx", 10, &all).unwrap().len() == 1,
-            "4 characters, 1 typo"
-        );
-        assert!(
-            search(&s, "ivx", 10, &all).unwrap().is_empty(),
-            "3 characters: no typo fallback"
+        assert_eq!(
+            names(&search(&s, "invoyce", 10, &all).unwrap()),
+            ["invoice.pdf"],
+            "7 characters, 1 typo"
         );
         assert_eq!(
-            search(&s, "invoiceez", 10, &all).unwrap().len(),
+            names(&search(&s, "invoiceez", 10, &all).unwrap()),
+            ["invoice.pdf"],
+            "9 may have 2"
+        );
+        // Up to 4 characters, no typos: these share 3 letters with names above.
+        for q in ["inx", "invx", "the1", "zthe", "taxi"] {
+            assert!(search(&s, q, 10, &all).unwrap().is_empty(), "{q}");
+        }
+    }
+
+    #[test]
+    fn fewer_typos_rank_first_in_the_fallback() {
+        // Both within 2 edits of "invoicex"; the closer one wins although it is older.
+        let s = store_with(&[("invoize.pdf", 200), ("invoice.pdf", 100)]);
+        assert_eq!(
+            names(&search(&s, "invoicex", 10, &all).unwrap()),
+            ["invoice.pdf", "invoize.pdf"]
+        );
+    }
+
+    #[test]
+    fn very_long_queries_are_cut_and_stay_fast() {
+        let s = store_with(&[("a.txt", 1)]);
+        let long = "x".repeat(10_000);
+        let started = std::time::Instant::now();
+        assert!(search(&s, &long, 10, &all).unwrap().is_empty());
+        // Generous bound: the cut keeps the fallback's work small even in debug builds.
+        assert!(started.elapsed().as_secs() < 2);
+        let name = format!("{}.txt", "y".repeat(300));
+        let s = store_with(&[(name.as_str(), 1)]);
+        assert_eq!(
+            search(&s, &"y".repeat(400), 10, &all).unwrap().len(),
             1,
-            "9 characters may have 2"
+            "cut to 255, still matches"
+        );
+    }
+
+    #[test]
+    fn many_matches_keep_the_newest() {
+        let names_owned: Vec<(String, i64)> = (0..3000).map(|i| (format!("photo-{i:05}.jpg"), i)).collect();
+        let refs: Vec<(&str, i64)> = names_owned.iter().map(|(n, m)| (n.as_str(), *m)).collect();
+        let s = store_with(&refs);
+        let hits = search(&s, "hoto", 3, &all).unwrap();
+        assert_eq!(
+            names(&hits),
+            ["photo-02999.jpg", "photo-02998.jpg", "photo-02997.jpg"]
         );
     }
 

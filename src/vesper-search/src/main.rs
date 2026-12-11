@@ -105,7 +105,15 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
                 rest.extend(args.by_ref());
                 break;
             }
-            Some(a) if a.starts_with("--") => return Err(Fail::Usage(format!("unknown option {a}"))),
+            // Not echoed for query: it may be search text that starts with "--".
+            Some(a) if a.starts_with("--") && command == "index" => {
+                return Err(Fail::Usage(format!("unknown option {a}")));
+            }
+            Some(a) if a.starts_with("--") => {
+                return Err(Fail::Usage(
+                    "unknown option (put -- before TEXT that starts with --)".into(),
+                ));
+            }
             _ => rest.push(arg),
         }
     }

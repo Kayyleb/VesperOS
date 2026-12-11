@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, OpenOptions, Permissions};
-use std::io;
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,10 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
 pub const SCHEMA_VERSION: i64 = 1;
+
+/// SQLite's `application_id` for a vesper-search index ("VSR1"), so a file that isn't
+/// one is never replaced.
+pub const APPLICATION_ID: i32 = 0x5653_5231;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -56,8 +60,10 @@ pub enum Error {
     Io(io::Error),
     /// The index was made by another schema version.
     OldSchema,
-    /// This SQLite lacks FTS5 or its trigram tokenizer (needs 3.34 or newer).
+    /// This SQLite lacks FTS5, its trigram tokenizer or secure-delete (needs 3.42 or newer).
     Unsupported,
+    /// The file exists and is not a vesper-search index; it is left alone.
+    NotAnIndex,
 }
 
 impl Error {
@@ -79,10 +85,16 @@ impl fmt::Display for Error {
             Error::Sql(e) => write!(f, "index database: {e}"),
             Error::Io(e) => write!(f, "index database: {e}"),
             Error::OldSchema => write!(f, "index database: made by another version"),
+            Error::NotAnIndex => {
+                write!(
+                    f,
+                    "the index file exists and is not a vesper-search index; left it alone"
+                )
+            }
             Error::Unsupported => {
                 write!(
                     f,
-                    "this SQLite has no FTS5 trigram tokenizer (needs SQLite 3.34 or newer with FTS5)"
+                    "this SQLite lacks FTS5 with trigrams and secure-delete (needs SQLite 3.42 or newer)"
                 )
             }
         }
@@ -141,10 +153,50 @@ pub fn delete_index(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// What a path holds, from the first bytes of its SQLite header.
+enum Existing {
+    /// Nothing, or an empty file (a new index that was never written).
+    Nothing,
+    /// A vesper-search index (our application id).
+    Ours,
+    /// Anything else: another program's database, a document.
+    Other,
+}
+
+fn existing(path: &Path) -> io::Result<Existing> {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Existing::Nothing),
+        Err(e) => return Err(e),
+    };
+    let mut header = [0u8; 72];
+    let mut n = 0;
+    while n < header.len() {
+        match file.read(&mut header[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(if n == 0 {
+        Existing::Nothing
+    } else if n == header.len()
+        && &header[..16] == b"SQLite format 3\0"
+        && header[68..72] == APPLICATION_ID.to_be_bytes()
+    {
+        Existing::Ours
+    } else {
+        Existing::Other
+    })
+}
+
 impl Store {
     /// Opens or creates the index at `path`. A corrupt index, or one from another
-    /// schema version, is deleted and created again empty.
+    /// schema version, is deleted and created again empty. A file that isn't a
+    /// vesper-search index is never touched: that is an error.
     pub fn open(path: &Path) -> Result<Store> {
+        if let Existing::Other = existing(path)? {
+            return Err(Error::NotAnIndex);
+        }
         match Self::open_file(path) {
             Err(e) if e.needs_rebuild() => {
                 delete_index(path)?;
@@ -171,6 +223,12 @@ impl Store {
 
     fn init(conn: Connection) -> Result<Store> {
         conn.busy_timeout(Duration::from_secs(5))?;
+        // Mark a new index as ours before WAL mode, so the id goes straight into the file's
+        // header (in WAL mode it would sit in the -wal file until a checkpoint).
+        let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if id == 0 {
+            conn.execute_batch(&format!("PRAGMA application_id = {APPLICATION_ID}"))?;
+        }
         // A file that isn't a database fails here, with SQLITE_NOTADB.
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")?;
@@ -180,6 +238,13 @@ impl Store {
                 return Err(Error::Unsupported);
             }
             return Err(e.into());
+        }
+        // FTS5 keeps a deleted name's terms in its segments until they are merged, unless
+        // secure-delete is on (SQLite 3.42 and later; trixie has 3.46).
+        if let Err(e) = conn.execute("INSERT INTO names(names, rank) VALUES ('secure-delete', 1)", []) {
+            let e = Error::from(e);
+            // A damaged index fails here too: that one is rebuilt, not reported as old.
+            return Err(if e.needs_rebuild() { e } else { Error::Unsupported });
         }
         let store = Store { conn };
         match store.meta("schema")? {
@@ -277,8 +342,8 @@ impl Store {
             .conn
             .execute("DELETE FROM entries WHERE gen < ?1", [generation])?;
         if n > 0 {
-            // secure_delete zeroes freed pages in the database; the checkpoint also
-            // empties the WAL, which held the deleted rows too.
+            // secure_delete zeroes freed pages (and FTS5's secure-delete removes the name's
+            // terms at once); the checkpoint also empties the WAL, which held them too.
             self.conn
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         }
@@ -354,11 +419,12 @@ impl Store {
         )
     }
 
-    /// Entries whose lowercased name contains `text` (3 characters or more).
+    /// Entries whose lowercased name contains `text` (3 characters or more), newest
+    /// first, so a common query keeps the most recent matches.
     pub fn substring(&self, text: &str, limit: i64) -> Result<Vec<Candidate>> {
         self.candidates(
             "SELECT e.id, e.lname, e.is_dir, e.mtime FROM names JOIN entries e ON e.id = names.rowid
-             WHERE names MATCH ?1 AND e.parent != 0 LIMIT ?2",
+             WHERE names MATCH ?1 AND e.parent != 0 ORDER BY e.mtime DESC LIMIT ?2",
             params![phrase(text), limit],
         )
     }

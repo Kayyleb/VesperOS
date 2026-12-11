@@ -76,7 +76,14 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn new(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, include_hidden: bool) -> Rules {
+    /// Duplicate roots are dropped.
+    pub fn new(mut roots: Vec<PathBuf>, excluded: Vec<PathBuf>, include_hidden: bool) -> Rules {
+        let mut seen: Vec<PathBuf> = Vec::new();
+        roots.retain(|r| {
+            let new = !seen.contains(r);
+            seen.push(r.clone());
+            new
+        });
         Rules {
             roots,
             excluded,
@@ -106,6 +113,11 @@ impl Rules {
 
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    /// True if `path` is one of the roots (walked on its own, not as part of another).
+    pub fn is_root(&self, path: &Path) -> bool {
+        self.roots.iter().any(|r| r == path)
     }
 
     /// True for a hidden name (one starting with "."), unless hidden files are included.
@@ -228,6 +240,30 @@ mod tests {
             !r.excludes(&p("/mnt/backup/x")),
             "outside the roots: not this rule's business"
         );
+    }
+
+    #[test]
+    fn a_mount_exactly_at_a_root_is_not_skipped() {
+        let mounts = parse_mountinfo("1 0 0:1 / /home/u rw - cifs //nas/u rw");
+        let r = Rules::new(vec![p("/home/u")], vec![], false).with_mounts(&mounts);
+        assert!(!r.excludes(&p("/home/u/notes.txt")));
+    }
+
+    #[test]
+    fn the_deepest_root_decides_what_is_hidden() {
+        let r = Rules::new(vec![p("/h"), p("/h/.x/r")], vec![], false);
+        assert!(
+            r.allows(&p("/h/.x/r/f.txt")),
+            "inside the deeper root, .x is above it"
+        );
+        assert!(!r.allows(&p("/h/.x/other.txt")), "only the /h root covers this");
+    }
+
+    #[test]
+    fn duplicate_roots_are_dropped() {
+        let r = Rules::new(vec![p("/a"), p("/b"), p("/a")], vec![], false);
+        assert_eq!(r.roots(), [p("/a"), p("/b")]);
+        assert!(r.is_root(&p("/b")) && !r.is_root(&p("/b/c")));
     }
 
     #[test]

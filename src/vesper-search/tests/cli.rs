@@ -197,3 +197,43 @@ fn a_query_starting_with_dashes_after_a_separator() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), format!("{}\n", f.display()));
 }
+
+#[test]
+fn a_db_that_is_not_an_index_is_left_alone() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let doc = t.path("thesis.docx");
+    fs::write(&doc, b"years of work").unwrap();
+    for args in [
+        vec!["query", "--db", doc.to_str().unwrap(), "anything"],
+        vec!["index", "--db", doc.to_str().unwrap(), home.to_str().unwrap()],
+    ] {
+        let out = run(&home, &args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(text(&out.stderr).contains("not a vesper-search index"));
+        assert_eq!(fs::read(&doc).unwrap(), b"years of work");
+    }
+}
+
+#[test]
+fn query_hides_files_deleted_since_the_crawl() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let f = t.file("home/deleted-later.txt");
+    let db = t.path("idx.sqlite");
+    let db = db.to_str().unwrap();
+    run(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    fs::remove_file(&f).unwrap();
+    let out = run(&home, &["query", "--db", db, "deleted-later"]);
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn an_unknown_option_to_query_is_not_echoed() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let out = run(&home, &["query", "--my-secret-search"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!text(&out.stderr).contains("secret"), "{}", text(&out.stderr));
+}

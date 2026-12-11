@@ -33,9 +33,14 @@ pub fn substring_distance(pattern: &[char], text: &[char]) -> usize {
     prev.into_iter().min().unwrap_or(pattern.len())
 }
 
-/// How many typos a query of `len` characters may have and still match.
+/// How many typos a query of `len` characters may have and still match. None up to 4
+/// characters: one typo in so few matches far too many names ("taxi" in "syntax").
 pub fn allowed_typos(len: usize) -> usize {
-    if len <= 7 { 1 } else { 2 }
+    match len {
+        0..=4 => 0,
+        5..=7 => 1,
+        _ => 2,
+    }
 }
 
 #[cfg(test)]
@@ -79,7 +84,8 @@ mod tests {
 
     #[test]
     fn allowed_typos_grow_with_length() {
-        assert_eq!(allowed_typos(4), 1);
+        assert_eq!(allowed_typos(4), 0);
+        assert_eq!(allowed_typos(5), 1);
         assert_eq!(allowed_typos(7), 1);
         assert_eq!(allowed_typos(8), 2);
     }
