@@ -6,7 +6,8 @@
 # Prints timings only (minimum, median, maximum in ms), never file names or the results,
 # so the output can be shared. "Cold" restarts the runner process before each query;
 # "warm" repeats the query with the runner running. Queries shorter than 3 characters
-# are not sent to Baloo by KRunner, so the list starts at 3.
+# are not sent to Baloo by KRunner, so the list starts at 3. Vesper (Debian) only: it
+# needs GNU date (%N), pkill and pgrep.
 set -u
 
 if [ "$#" -ge 1 ]; then rounds=$1; else rounds=5; fi
@@ -14,6 +15,9 @@ case $rounds in '' | *[!0123456789]*) echo "usage: $0 [rounds]" >&2; exit 2 ;; e
 [ "$rounds" -ge 1 ] || { echo "usage: $0 [rounds]" >&2; exit 2; }
 
 command -v gdbus >/dev/null 2>&1 || { echo "search-bench: needs gdbus (libglib2.0-bin)" >&2; exit 1; }
+for tool in pkill pgrep; do
+	command -v "$tool" >/dev/null 2>&1 || { echo "search-bench: needs $tool (procps)" >&2; exit 1; }
+done
 queries="doc pdf note photo readme screenshot invoice config"
 
 now_ms() {
@@ -34,6 +38,21 @@ stats() {
 		printf "%d / %d / %d", v[1], m, v[NR] }'
 }
 
+# Stop the runner and wait (up to 5 s) until it is gone, so the next query starts a new
+# one; a "cold" sample against a runner that is still running would really be warm.
+restart_runner() {
+	pkill -x baloorunner 2>/dev/null
+	n=0
+	while pgrep -x baloorunner >/dev/null 2>&1; do
+		n=$((n + 1))
+		if [ "$n" -gt 50 ]; then
+			echo "search-bench: Baloo's runner did not stop, so cold timings would be wrong" >&2
+			exit 1
+		fi
+		sleep 0.1
+	done
+}
+
 stopped() {
 	echo "search-bench: Baloo's runner did not answer on D-Bus during the benchmark" >&2
 	exit 1
@@ -43,13 +62,13 @@ match warmup || { echo "search-bench: Baloo's runner did not answer on D-Bus (is
 
 # An explicit template: macOS's mktemp -d alone ignores TMPDIR.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/search-bench.XXXXXX") || exit 1
-trap 'rm -rf "$tmp"' EXIT INT TERM
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT TERM
 
 for q in $queries; do
 	i=0
 	while [ "$i" -lt "$rounds" ]; do
-		pkill -x baloorunner 2>/dev/null
-		sleep 1
+		restart_runner
 		# A failed query would time an error, not a search: stop instead.
 		t=$(now_ms); match "$q" || stopped
 		echo $(($(now_ms) - t)) >>"$tmp/cold"

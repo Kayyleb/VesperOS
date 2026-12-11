@@ -23,7 +23,13 @@ Kicker.DashboardWindow {
     readonly property bool searching: search.text.trim().length > 0
     // The merged KRunner results (created by RunnerModel on the first query).
     property QtObject results: null
-    readonly property int resultCount: results ? Math.min(results.count, tokens.maxResults) : 0
+    readonly property int resultCount: results ? Math.min(results.count, visibleRows) : 0
+    // Up to maxResults rows, fewer when they wouldn't fit above the dock (a small or
+    // scaled screen). Row height: the icon tile plus the row's padding.
+    readonly property int rowHeight: tokens.rowIconSize + 18
+    readonly property int visibleRows: Math.max(1, Math.min(tokens.maxResults,
+        Math.floor((scrim.height - panel.y - tokens.dockReserve - header.height - footer.height
+                    - 90) / rowHeight)))  // the header label, margins and separators
     // The rows belong to the text in the field only once KRunner has finished the query
     // for it: queryString changes as a query starts, while the previous rows are still
     // shown. KRunner compares queries without surrounding spaces, and so does this.
@@ -176,12 +182,16 @@ Kicker.DashboardWindow {
     }
 
 
-    function runSelected() {
+    // fromPointer: a click on a row. A row shown for an earlier query is not run (the
+    // click meant that row, which the new query will replace); Enter waits instead.
+    function runSelected(fromPointer) {
         let ran = false;
         if (searching) {
             if (!resultsCurrent) {
-                // Still searching for this text: run the selection once the query finishes.
-                enterPending = true;
+                if (!fromPointer) {
+                    // Still searching for this text: run the selection once the query finishes.
+                    enterPending = true;
+                }
                 return;
             }
             if (resultCount === 0 || selected >= resultCount) {
@@ -587,7 +597,7 @@ Kicker.DashboardWindow {
                             id: row
                             required property int index
                             required property var model
-                            visible: index < tokens.maxResults
+                            visible: index < win.visibleRows
                             Layout.fillWidth: true
                             Layout.preferredHeight: visible ? implicitHeight : 0
                             focusPolicy: Qt.NoFocus
@@ -599,7 +609,7 @@ Kicker.DashboardWindow {
                             Accessible.description: model.description || ""
                             onClicked: {
                                 win.selected = index;
-                                win.runSelected();
+                                win.runSelected(true);
                             }
                             background: Rectangle {
                                 radius: tokens.rowRadius

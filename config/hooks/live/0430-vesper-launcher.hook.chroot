@@ -51,6 +51,10 @@ grep -qx 'Indexing-Enabled=true' "$baloo" 2>/dev/null ||
 	fail "$baloo does not enable file indexing (the launcher's file search needs it)"
 grep -qx 'only basic indexing=true' "$baloo" ||
 	fail "$baloo does not limit indexing to file names"
+# Uncategorized Qt debug output off: Baloo's query parser can log the search text.
+logging=$root/etc/xdg/QtProject/qtlogging.ini
+grep -qx 'default.debug=false' "$logging" 2>/dev/null ||
+	fail "$logging does not turn off uncategorized debug output (it can carry search text)"
 
 # In the real image (not in tests): create the models with the properties the launcher
 # sets, and compile LauncherWindow.qml (and Tokens.qml) offscreen. A renamed type or
@@ -102,10 +106,11 @@ QML
 	out=$(cd "$tmp" && HOME=$tmp XDG_RUNTIME_DIR=$tmp/run XDG_CACHE_HOME=$tmp/cache \
 		XDG_CONFIG_HOME=$tmp/config XDG_DATA_HOME=$tmp/data QML_DISABLE_DISK_CACHE=1 \
 		QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-		timeout 120 qml6 "$tmp/Check.qml" 2>&1) || true
-	if ! printf '%s\n' "$out" | grep -q VESPER_LAUNCHER_COMPILED; then
+		timeout 120 qml6 "$tmp/Check.qml" 2>&1) && status=0 || status=$?
+	# Both: the marker (the window compiled) and a clean exit (no hang, no crash).
+	if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q VESPER_LAUNCHER_COMPILED; then
 		printf '%s\n' "$out" >&2
-		fail "the launcher's QML did not load with this Plasma (output above)"
+		fail "the launcher's QML did not load with this Plasma (exit $status, output above)"
 	fi
 fi
 echo "vesper-launcher: launcher and search button checked"
