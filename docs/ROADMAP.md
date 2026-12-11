@@ -28,6 +28,7 @@
 - [ ] Tier detection at first boot
 - [ ] Model manager (download, swap, remove)
 - [ ] Semantic search and file tagging on mid and high tiers
+- [ ] Search inside documents (their text), optional and off by default; works with AI off
 - [ ] Opt-in cloud mode with a visible indicator
 
 ## Milestone 5: public release

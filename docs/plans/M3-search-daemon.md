@@ -1,6 +1,6 @@
 # Plan: Milestone 3, Vesper's own file index
 
-Status: v2, revised after a second-opinion review (Opus) against KRunner 6.13, Plasma
+Status: v2, owner decisions recorded; revised after a second-opinion review (Opus) against KRunner 6.13, Plasma
 6.3.6, kscreenlocker 6.3.6, systemd 257, Linux 6.12 and SQLite's docs. Codex's review is
 still to come. Builds on the launcher (PR #9, Milestone 2).
 
@@ -304,7 +304,8 @@ Search tile in Vesper Settings opens Vesper's page instead of KDE's.
 
 ## Out of scope
 
-- File contents (decision 2), semantic search and tags (M4).
+- File contents (decision 2): kept for later, on the roadmap under Milestone 4.
+- Semantic search and tags (M4).
 - Removable drives and network folders.
 - Replacing Baloo for Dolphin or other KDE apps.
 
@@ -313,26 +314,16 @@ Search tile in Vesper Settings opens Vesper's page instead of KDE's.
 No installed systems need migrating: Vesper has no update path until Milestone 5's apt
 repo. A live session starts with an empty index and builds it in the background.
 
-## Open questions for the owner
+## Owner decisions (2026-12-10)
 
-1. **Index engine:** SQLite FTS5 or Tantivy?
-   - SQLite (recommended): a small single file, Debian's library with its security
-     updates, and room for M4's vectors next to the names. Its trigram index does exact
-     substring matching, so typos need our own small fallback.
-   - Tantivy: a Rust search engine with built-in fuzzy matching and better full-text
-     ranking. It is larger, uses its own file format, and is compiled into our binary.
-2. **Contents:** names and paths only in M3 (recommended; matches what M2 indexes), or
-   also the text of documents, as an option that is off by default?
-3. **Baloo after the switch:** turn its indexing off so files aren't indexed twice
-   (recommended), or keep both? Off affects Dolphin's search and probably its tags and
-   timeline views; this will be checked in the VM and reported before you decide.
-4. **Rust crates:** where do they come from?
-   - From crates.io, pinned with checksums (recommended): current versions; we watch
-     advisories ourselves with `cargo deny`.
-   - Only crates Debian packages: Debian's security updates, but older versions and
-     fewer choices.
-   - A mix: Debian's where it has them, crates.io for the rest.
-5. **First index on battery:** may the first walk of a new home (adding watches, at idle
-   priority) run on battery? Yes is recommended: otherwise a live session or a laptop
-   that is rarely plugged in has no file results. Heavier rescans still wait for AC and
-   idle.
+All five recommendations accepted:
+
+1. **Index engine: SQLite FTS5**, Debian's `libsqlite3`, with our own typo fallback.
+2. **Names and paths only in M3.** Searching inside documents (their text, off by
+   default) is kept as a later feature: it is on the roadmap under Milestone 4, next to
+   semantic search, and the store is designed so a contents table can be added beside
+   the names.
+3. **Baloo indexing off after the switch**, once the VM check of Dolphin's search, `tags:/`
+   and `timeline:/` has been reported to the owner.
+4. **Crates from crates.io**, pinned with checksums, checked with `cargo deny`.
+5. **The first index may run on battery**, at idle priority; rescans wait for AC and idle.
