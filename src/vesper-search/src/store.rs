@@ -195,13 +195,16 @@ fn random_i64() -> i64 {
 /// its side files go first, so an interrupted delete can be finished by calling this
 /// again. With no index there, nothing is touched.
 pub fn delete_index(path: &Path) -> Result<()> {
-    match existing(path)? {
+    let path = follow_link(path)?;
+    match existing(&path)? {
         Existing::Nothing => return Ok(()),
         Existing::Empty | Existing::Other => return Err(Error::NotAnIndex),
         Existing::Ours => {}
     }
+    check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
+    check_owner(&path)?;
     for suffix in SIDE_FILES.iter().chain(&[""]) {
-        match fs::remove_file(with_suffix(path, suffix)) {
+        match fs::remove_file(with_suffix(&path, suffix)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
@@ -277,6 +280,25 @@ fn check_folder(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The index file must be the user's own.
+fn check_owner(path: &Path) -> Result<()> {
+    if fs::metadata(path)?.uid() != euid() {
+        return Err(Error::UnsafeFolder);
+    }
+    Ok(())
+}
+
+/// The absolute path, with a link at it followed once. SQLite keeps the side files next
+/// to the real file, so the checks, a rebuild and a delete all act on that one. A link
+/// to nothing is refused (it would make the index somewhere else).
+fn follow_link(path: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return fs::canonicalize(&path).map_err(|_| Error::NotAnIndex);
+    }
+    Ok(path)
+}
+
 /// What a path holds, from the first bytes of its SQLite header.
 enum Existing {
     /// No file.
@@ -325,13 +347,7 @@ impl Store {
     /// header itself, and closing that file would drop SQLite's locks held by another
     /// connection in the same process (step 2's readers are opened by the writer).
     pub fn open(path: &Path) -> Result<Store> {
-        let mut path = std::path::absolute(path)?;
-        // A link is followed once, here: SQLite keeps the side files next to the real
-        // file, so the checks, a rebuild and a delete all act on that one. A link to
-        // nothing is refused (it would make the index somewhere else).
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            path = fs::canonicalize(&path).map_err(|_| Error::NotAnIndex)?;
-        }
+        let path = follow_link(path)?;
         let dir = path.parent().ok_or(Error::NotAnIndex)?;
         check_folder(dir)?;
         remove_stale_staging(&path);
@@ -354,12 +370,16 @@ impl Store {
     /// rebuilt, and a missing index is `Io(NotFound)`. The same first-connection rule
     /// as `open` applies.
     pub fn open_read(path: &Path) -> Result<Store> {
-        let path = std::path::absolute(path)?;
+        let path = follow_link(path)?;
         match existing(&path)? {
             Existing::Nothing => return Err(io::Error::from(io::ErrorKind::NotFound).into()),
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Ours => {}
         }
+        // The same checks as the writer: a search reads only an index the user owns,
+        // in a folder no one else can change.
+        check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
+        check_owner(&path)?;
         let conn = Connection::open_with_flags(&path, open_flags(true))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
@@ -421,9 +441,7 @@ impl Store {
     }
 
     fn open_ours(path: &Path) -> Result<Store> {
-        if fs::metadata(path)?.uid() != euid() {
-            return Err(Error::UnsafeFolder);
-        }
+        check_owner(path)?;
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
         Self::init(Connection::open_with_flags(path, open_flags(false))?)
     }

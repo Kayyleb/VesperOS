@@ -75,6 +75,8 @@ pub struct Rules {
     excluded: Vec<PathBuf>,
     include_hidden: bool,
     skipped_mounts: Vec<PathBuf>,
+    /// The Trash and removable media (see `with_default_excludes`).
+    default_excluded: Vec<PathBuf>,
 }
 
 impl Rules {
@@ -91,6 +93,7 @@ impl Rules {
             excluded,
             include_hidden,
             skipped_mounts: Vec::new(),
+            default_excluded: Vec::new(),
         }
     }
 
@@ -133,7 +136,7 @@ impl Rules {
             .chain([PathBuf::from("/media"), PathBuf::from("/run/media")]);
         for d in defaults {
             if self.roots.iter().any(|r| d.starts_with(r) && &d != r) {
-                self.excluded.push(d);
+                self.default_excluded.push(d);
             }
         }
         self
@@ -167,11 +170,25 @@ impl Rules {
 
     /// True when `path` is in an excluded folder or a skipped mount. Matching is by
     /// whole path components: excluding `/home/u/Work` leaves `/home/u/Workshop`.
+    ///
+    /// A root the user chose inside an exclusion wins for its own folder: with roots `/`
+    /// and `/media/usb`, the drive is indexed though `/media` is excluded under `/`. A
+    /// root the user excluded by name stays excluded; one only a default exclusion or a
+    /// skipped mount covers does not.
     pub fn excludes(&self, path: &Path) -> bool {
+        let chosen = |e: &PathBuf, at_too: bool| {
+            self.roots
+                .iter()
+                .any(|r| r.starts_with(e) && (at_too || r != e) && path.starts_with(r))
+        };
         self.excluded
             .iter()
-            .chain(&self.skipped_mounts)
-            .any(|e| path.starts_with(e))
+            .any(|e| path.starts_with(e) && !chosen(e, false))
+            || self
+                .skipped_mounts
+                .iter()
+                .chain(&self.default_excluded)
+                .any(|e| path.starts_with(e) && !chosen(e, true))
     }
 
     /// Whether a search may show `path`: inside a root (not the root itself), not
