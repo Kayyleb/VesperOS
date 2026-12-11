@@ -371,14 +371,15 @@ impl Store {
     /// as `open` applies.
     pub fn open_read(path: &Path) -> Result<Store> {
         let path = follow_link(path)?;
+        // The same checks as the writer: a search reads only an index the user owns,
+        // in a folder no one else can change. The folder first, so an unsafe one is
+        // reported as that whatever the file holds (a missing folder is NotFound).
+        check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
         match existing(&path)? {
             Existing::Nothing => return Err(io::Error::from(io::ErrorKind::NotFound).into()),
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Ours => {}
         }
-        // The same checks as the writer: a search reads only an index the user owns,
-        // in a folder no one else can change.
-        check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
         check_owner(&path)?;
         let conn = Connection::open_with_flags(&path, open_flags(true))?;
         conn.busy_timeout(Duration::from_secs(5))?;
