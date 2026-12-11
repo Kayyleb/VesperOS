@@ -53,7 +53,7 @@ grep -qx 'only basic indexing=true' "$baloo" ||
 	fail "$baloo does not limit indexing to file names"
 # Uncategorized Qt debug output off: Baloo's query parser can log the search text.
 logging=$root/etc/xdg/QtProject/qtlogging.ini
-grep -qx 'default.debug=false' "$logging" 2>/dev/null ||
+grep -qxF 'default.debug=false' "$logging" 2>/dev/null ||
 	fail "$logging does not turn off uncategorized debug output (it can carry search text)"
 
 # In the real image (not in tests): create the models with the properties the launcher
