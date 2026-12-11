@@ -1,0 +1,35 @@
+# cargo deny: licenses and security advisories of the crates vesper-search uses.
+[graph]
+# Only what Vesper builds; Cargo.lock also lists crates for other targets (wasm).
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+# Any advisory (vulnerable, unmaintained, yanked) fails the check.
+version = 2
+yanked = "deny"
+# Unmaintained crates anywhere in the tree, not only direct dependencies.
+unmaintained = "all"
+ignore = [
+    # SQLite before 3.54 can return stale memory for a crafted database + -wal pair
+    # (CVE-2026-119375). The advisory is for the SQLite source libsqlite3-sys bundles;
+    # we link Debian's libsqlite3 instead (no "bundled" feature), so that copy isn't in
+    # our binary. Debian rates trixie's 3.46 a minor issue with no security update
+    # (no-dsa). vesper-search only opens its own index, in a folder only the user can
+    # write to. The fixed crates need Rust 1.89; trixie has 1.85. Revisit when Debian
+    # updates sqlite3 or Vesper moves to a newer Rust.
+    { id = "RUSTSEC-2026-0459", reason = "system SQLite, not the bundled copy; own index only; see comment" },
+]
+
+[licenses]
+version = 2
+# Permissive licenses only. vesper-search itself is unpublished (license undecided).
+allow = ["MIT", "Apache-2.0", "Zlib", "Unicode-3.0"]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

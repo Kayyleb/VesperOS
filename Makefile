@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
-.PHONY: iso clean run lint test check-packages gen
+.PHONY: iso clean run lint test check-packages gen deb rust-check
 
 iso:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
@@ -48,3 +48,16 @@ lint:
 # Each tests/*.sh is a standalone POSIX sh script that exits non-zero on failure.
 test:
 	@set -e; for t in tests/*.sh; do [ -e "$$t" ] || continue; echo "== $$t"; sh "$$t"; done
+
+# vesper-search (src/vesper-search): build the .deb in a trixie container, with
+# trixie's rustc, into dist/.
+deb:
+	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+		apt-get update && \
+		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+			cargo rustc libsqlite3-dev pkg-config dpkg-dev ca-certificates && \
+		CARGO_TARGET_DIR=/tmp/target sh tools/build-deb.sh dist'
+
+# vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie).
+rust-check:
+	cd src/vesper-search && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
