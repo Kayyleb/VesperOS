@@ -39,6 +39,11 @@ cat >"$bin/pkill" <<'STUB'
 [ "$*" = '-x baloorunner' ] || exit 1
 : >"$state/restarted"
 STUB
+cat >"$bin/pgrep" <<'STUB'
+#!/bin/sh
+[ "$*" = '-x baloorunner' ] && [ -f "$state/stuck" ] || exit 1
+echo 123
+STUB
 cat >"$bin/balooctl6" <<'STUB'
 #!/bin/sh
 [ "$1" = status ] || exit 1
@@ -46,7 +51,7 @@ printf '%s\n' 'private-file.odt' 'Total files indexed: 200'
 echo 'Current file: /home/user/indexed/private-file.odt'
 STUB
 printf '#!/bin/sh\nexit 0\n' >"$bin/sleep"
-chmod +x "$bin/mktemp" "$bin/date" "$bin/pkill" "$bin/balooctl6" "$bin/sleep"
+chmod +x "$bin/mktemp" "$bin/date" "$bin/pkill" "$bin/pgrep" "$bin/balooctl6" "$bin/sleep"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 run() {
@@ -66,6 +71,10 @@ echo '/home/user/private-file.odt'
 echo "query: $9" >&2
 [ ! -f "$state/offline" ] || exit 1
 [ "$9" != warmup ] || exit 0
+if [ -f "$state/signal" ]; then
+    rm "$state/signal"
+    kill -TERM "$PPID" || exit 1
+fi
 [ ! -f "$state/drop-connection" ] || exit 1
 # Deliberately unsorted, with distinct middle samples and disjoint cold/warm ranges.
 case $9 in
@@ -127,6 +136,25 @@ if [ "$status" != 1 ] || ! grep -Fq "Baloo's runner did not answer" "$work/err" 
 fi
 rm "$state/drop-connection"
 [ -z "$(ls -A "$work/tmp")" ] || fail 'benchmark left samples after losing Baloo'
+
+for tool in pkill pgrep; do
+    mv "$bin/$tool" "$work/$tool"
+    run 1
+    [ "$status" = 1 ] && grep -Fq "$tool" "$work/err" || fail "missing $tool (exit $status)"
+    mv "$work/$tool" "$bin/$tool"
+done
+
+: >"$state/stuck"
+run 1
+[ "$status" = 1 ] && [ ! -s "$work/out" ] && grep -qi 'runner did not stop' "$work/err" ||
+    fail "runner still running (exit $status)"
+rm "$state/stuck"
+
+: >"$state/signal"
+run 1
+[ ! -e "$state/signal" ] && [ "$status" != 0 ] && [ -s "$state/dirs" ] &&
+    [ -z "$(ls -A "$work/tmp")" ] || fail "SIGTERM during sampling (exit $status)"
+echo 'PASS: restart verification and cleanup on SIGTERM'
 
 for rounds in '2x' 0 ''; do
     run "$rounds"

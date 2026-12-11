@@ -130,7 +130,12 @@ locate(window, 'searching: search.text.trim().length > 0')
 locate(window, """resultsCurrent: results !== null && !results.querying
                   && results.queryString.trim() === search.text.trim()""")
 assert 'finishedFor' not in window, 'finishedFor (RunnerModel.queryFinished) can fire early'
-locate(window, 'resultCount: results ? Math.min(results.count, tokens.maxResults) : 0')
+locate(window, 'resultCount: results ? Math.min(results.count, visibleRows) : 0')
+locate(window, 'rowHeight: tokens.rowIconSize + 18')
+# The remaining 90 pixels allow for the label, margins and separators.
+locate(window, """visibleRows: Math.max(1, Math.min(tokens.maxResults,
+                  Math.floor((scrim.height - panel.y - tokens.dockReserve
+                              - header.height - footer.height - 90) / rowHeight)))""")
 locate(window, 'property bool enterPending: false')
 field = body(window, 'QQC2.TextField')
 changed = body(field, 'onTextChanged:')
@@ -181,10 +186,10 @@ for event in ('onDataChanged', 'onModelReset', 'onCountChanged'):
     locate(body(result_events, 'function ' + event + '()'), 'win.noteFirstResult()')
 locate(finished, 'noteFirstResult()')
 
-run = body(window, 'function runSelected()')
+run = body(window, 'function runSelected(fromPointer)')
 search_run, after_search = split_block(run, 'if (searching)')
 stale, after_stale = split_block(search_run, 'if (!resultsCurrent)')
-assert stale == tokens('enterPending = true; return;')
+assert stale == tokens('if (!fromPointer) { enterPending = true; } return;')
 bounds, valid = split_block(after_stale, 'if (resultCount === 0 || selected >= resultCount)')
 assert bounds == tokens('return;')
 history, after_history = split_block(valid, 'if (results.runnerManager)')
@@ -195,7 +200,9 @@ grid_run, after_grid = split_block(after_search, 'else')
 locate(grid_run, 'ran = gridModel.trigger(selected, "", null)')
 assert body(after_grid, 'if (ran)') == tokens('dismiss();')
 assert run.count('dismiss') == 1, 'dismiss must depend on the trigger return value'
-locate(window, 'visible: index < tokens.maxResults')
+row = body(window[locate(window, 'model: win.searching ? win.results : null'):], 'delegate: QQC2.AbstractButton')
+locate(direct(row), 'visible: index < win.visibleRows')
+assert body(row, 'onClicked:') == tokens('win.selected = index; win.runSelected(true);')
 # The grid stays above the dock and shows whole rows only.
 grid_view = body(window, 'GridView')
 locate(grid_view, 'scrim.height - panel.y - tokens.dockReserve')
@@ -250,7 +257,21 @@ if shutil.which('node'):
     js = """
         let selected = 4, hit = 1, lastPointer = {x: -1, y: -1};
         function itemIndexAt() { return hit; }
-        function pointerAt(position) { BODY }
+        function pointerAt(position) { POINTER_BODY }
+        let searching = true, resultsCurrent = false, enterPending = false, resultCount = 5;
+        let calls = 0, closes = 0;
+        const results = {trigger(i) { if (i !== selected) throw Error("wrong row"); calls++; return true; }};
+        function dismiss() { closes++; }
+        function runSelected(fromPointer) { RUN_BODY }
+        runSelected(true);
+        if (enterPending || calls || closes) throw Error("stale click activated");
+        runSelected();
+        if (!enterPending || calls || closes) throw Error("stale Enter should wait");
+        enterPending = false;
+        resultsCurrent = true;
+        runSelected(true);
+        runSelected();
+        if (enterPending || calls !== 2 || closes !== 2) throw Error("current result activation");
         function point(x, y, row, expected) {
             hit = row;
             pointerAt({x, y});
@@ -265,9 +286,11 @@ if shutil.which('node'):
     """
     # Preserve line breaks for JavaScript's automatic semicolon insertion.
     matches = [m for m in lexer.finditer(source) if not m[0].startswith(('//', '/*'))]
-    start = locate(window, 'function pointerAt(position) {')
-    handler = source[matches[start - 1].end():matches[start + len(pointer)].start()]
-    subprocess.run(['node', '-'], input=js.replace('BODY', handler), text=True, check=True)
+    for placeholder, header, block in [('POINTER_BODY', 'function pointerAt(position)', pointer),
+                                       ('RUN_BODY', 'function runSelected(fromPointer)', run)]:
+        start = locate(window, header + ' {')
+        js = js.replace(placeholder, source[matches[start - 1].end():matches[start + len(block)].start()])
+    subprocess.run(['node', '-'], input=js, text=True, check=True)
 else:
     locate(pointer, 'const moved = lastPointer.x >= 0 && (position.x !== lastPointer.x || position.y !== lastPointer.y)')
     baseline = locate(pointer, 'lastPointer = position')
@@ -394,10 +417,18 @@ plugins[baloo] = baloo.name
 for relative in plugins:
     (image / relative).parent.mkdir(parents=True, exist_ok=True)
     (image / relative).touch()
-# Vesper's Baloo default (the real file), which the hook checks by content.
+# Copy both privacy defaults from the image sources.
 baloo_rc = Path('etc/xdg/baloofilerc')
-(image / baloo_rc).parent.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(Path('config/includes.chroot') / baloo_rc, image / baloo_rc)
+logging = Path('etc/xdg/QtProject/qtlogging.ini')
+for relative in (baloo_rc, logging):
+    (image / relative).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path('config/includes.chroot') / relative, image / relative)
+
+# With VESPER_ROOT the offscreen compile is skipped, so check its failure guard here.
+code = ' '.join(line.strip() for line in hook.read_text().splitlines() if not line.lstrip().startswith('#'))
+assert 'qml6 "$tmp/Check.qml" 2>&1) && status=0 || status=$?' in code
+guard = r'''if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q VESPER_LAUNCHER_COMPILED; then'''
+assert guard in code and ' fail ' in code.split(guard, 1)[1].split(' fi ', 1)[0]
 
 
 def snapshot():
@@ -440,6 +471,17 @@ for line, diagnostic in [('Indexing-Enabled=true', 'does not enable file indexin
         check_hook(diagnostic)
 rc_path.write_text(rc_text)
 check_hook()
+
+path = image / logging
+original = path.read_text()
+rule = 'default.debug=false'
+assert original.splitlines().count(rule) == 1
+path.unlink()
+check_hook(logging.name)
+for replacement in ('default.debug=true', '# ' + rule):
+    path.write_text(original.replace(rule, replacement))
+    check_hook(logging.name)
+path.write_text(original)
 
 metadata = image / applets / 'org.vesper.launcher/metadata.json'
 data = json.loads(metadata.read_text())
