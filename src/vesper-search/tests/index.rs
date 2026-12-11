@@ -4,6 +4,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::ops::RangeInclusive;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -630,6 +631,48 @@ fn typo_fallback_runs_after_deleted_and_excluded_matches_are_filtered() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, typo);
     assert_eq!(hits[0].tier, 3);
+}
+
+#[test]
+fn paging_finds_an_older_match_until_the_candidate_limit() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let older = t.file("home/memo");
+    let newer = t.dir("home/newer");
+    let r = rules(&home);
+    let store = Store::open_in_memory().unwrap();
+    let g = store.begin_crawl().unwrap();
+    let root = store.upsert_root(&home, g).unwrap();
+    let folder = store.upsert(root, b"newer", true, 0, 0, g).unwrap();
+    store.upsert(root, b"memo", false, 1, 0, g).unwrap();
+
+    // Use explicit, unique mtimes so the older file has a known page position.
+    let index_matches = |mtimes: RangeInclusive<i64>, create_files: bool| {
+        store.begin().unwrap();
+        for mtime in mtimes {
+            let subdir = mtime.to_string();
+            if create_files {
+                t.file(&format!("home/newer/{subdir}/memo"));
+            }
+            let parent = store.upsert(folder, subdir.as_bytes(), true, 0, 0, g).unwrap();
+            store.upsert(parent, b"memo", false, 1, mtime, g).unwrap();
+        }
+        store.commit().unwrap();
+    };
+    index_matches(1..=2_001, true);
+    fs::rename(newer, t.path("moved-outside-home")).unwrap();
+
+    // A four-character query uses both exact candidate streams without the typo fallback.
+    let query = || search(&store, "memo", 1, &|p| showable(&r, p)).unwrap();
+    let hits = query();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, older);
+    assert_eq!(hits[0].tier, 0);
+
+    // Model more stale rows under the same missing folder without creating more files.
+    // Ten pages of 2,000 candidates leave the live match beyond the search budget.
+    index_matches(2_002..=20_001, false);
+    assert!(query().is_empty());
 }
 
 #[cfg(target_os = "macos")]

@@ -11,7 +11,51 @@ use common::TempDir;
 use rusqlite::Connection;
 use vesper_search::crawl::crawl;
 use vesper_search::rules::Rules;
-use vesper_search::store::{Store, delete_index};
+use vesper_search::store::{SCHEMA_VERSION, Store, delete_index};
+
+#[test]
+fn a_fresh_index_commits_schema_and_nonzero_incarnation() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let store = Store::open(&db).unwrap();
+    let reader = Connection::open(&db).unwrap();
+    // Read both keys in one snapshot without reopening the index through Store.
+    let (schema, incarnation): (i64, i64) = reader
+        .query_row(
+            "SELECT s.value, i.value FROM meta AS s CROSS JOIN meta AS i
+             WHERE s.key = 'schema' AND i.key = 'incarnation'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(schema, SCHEMA_VERSION);
+    assert_ne!(incarnation, 0);
+    assert_eq!(incarnation, store.incarnation().unwrap());
+}
+
+#[test]
+fn a_failed_incarnation_write_rolls_back_the_schema_version() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    drop(Store::open(&db).unwrap());
+    let reader = Connection::open(&db).unwrap();
+    // Recreate the state just before metadata initialization, with a statement-level
+    // failure on the second write. Only the transaction can roll back the first write.
+    reader
+        .execute_batch(
+            "DELETE FROM meta;
+             CREATE TRIGGER fail_incarnation BEFORE INSERT ON meta
+             WHEN NEW.key = 'incarnation'
+             BEGIN SELECT RAISE(ABORT, 'incarnation write failed'); END;",
+        )
+        .unwrap();
+    let error = Store::open(&db).err().unwrap();
+    assert!(error.to_string().contains("incarnation write failed"), "{error}");
+    let keys: i64 = reader
+        .query_row("SELECT count(*) FROM meta", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(keys, 0);
+}
 
 #[test]
 fn creating_an_index_requires_a_free_directory_entry() {

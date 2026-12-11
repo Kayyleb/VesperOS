@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -330,5 +330,43 @@ fn hidden_index_and_side_files_are_neither_crawled_nor_shown() {
     assert_eq!(text(&out.stdout), format!("{}\n", ordinary.display()));
     for name in names {
         assert!(home.join(name).is_file(), "{name} disappeared during the test");
+    }
+}
+
+#[test]
+fn a_symlink_in_the_db_path_keeps_the_real_index_and_side_files_private() {
+    for db_arg in ["../home-link/.index.sqlite", "./.linked.sqlite", ".linked.sqlite"] {
+        let t = TempDir::new();
+        let home = t.dir("home");
+        let db = home.join(".index.sqlite");
+        let ordinary = t.file("home/.index.sqlite-backup");
+        if db_arg.starts_with("../") {
+            symlink(&home, t.path("home-link")).unwrap();
+        } else {
+            symlink(&db, home.join(".linked.sqlite")).unwrap();
+        }
+        // An open connection keeps the real SQLite side files on disk during both commands.
+        let store = Store::open(&db).unwrap();
+        let names = [".index.sqlite", ".index.sqlite-wal", ".index.sqlite-shm"];
+        for name in names {
+            assert!(home.join(name).is_file(), "{db_arg}: missing {name}");
+        }
+        success(&home, &["index", "--hidden", "--db", db_arg, "."]);
+        let out = success(&home, &["query", "--db", db_arg, "index.sqlite"]);
+        assert_eq!(text(&out.stdout), format!("{}\n", ordinary.display()), "{db_arg}");
+        let indexed = store.substring("index.sqlite", 10, 0).unwrap();
+        assert_eq!(indexed.len(), 1, "{db_arg}: crawled private files");
+        assert_eq!(indexed[0].lname, ".index.sqlite-backup", "{db_arg}");
+
+        // Stale rows for files that still exist exercise the query filter on its own.
+        let g = store.begin_crawl().unwrap();
+        let root = store.upsert_root(&home, g).unwrap();
+        for name in names {
+            assert!(home.join(name).is_file(), "{db_arg}: missing {name}");
+            store.upsert(root, name.as_bytes(), false, 1, 1, g).unwrap();
+        }
+        assert_eq!(store.substring("index.sqlite", 10, 0).unwrap().len(), 4);
+        let out = success(&home, &["query", "--db", db_arg, "index.sqlite"]);
+        assert_eq!(text(&out.stdout), format!("{}\n", ordinary.display()), "{db_arg}");
     }
 }
