@@ -51,8 +51,8 @@ fn indexes_files_and_folders_by_name() {
 fn hidden_entries_are_skipped_unless_included() {
     let t = TempDir::new();
     let home = t.dir("home");
-    t.file("home/.config/notes-app.conf");
-    t.file("home/.notes-hidden");
+    let config = t.file("home/.config/notes-app.conf");
+    let hidden = t.file("home/.notes-hidden");
     let visible = t.file("home/notes-visible.txt");
     let store = Store::open_in_memory().unwrap();
     let r = rules(&home);
@@ -61,7 +61,10 @@ fn hidden_entries_are_skipped_unless_included() {
 
     let with_hidden = Rules::new(vec![home.clone()], vec![], true);
     crawl(&store, &with_hidden).unwrap();
-    assert_eq!(find(&store, &with_hidden, "notes").len(), 3);
+    assert_eq!(
+        find(&store, &with_hidden, "notes"),
+        set(&[&config, &hidden, &visible])
+    );
 }
 
 #[test]
@@ -75,7 +78,11 @@ fn exclusions_skip_whole_components_only() {
     crawl(&store, &r).unwrap();
     assert_eq!(find(&store, &r, "plan"), set(&[&kept]));
     // The excluded folder itself isn't indexed either.
-    assert!(find(&store, &r, "work").iter().all(|p| !p.ends_with("Work")));
+    let hits = search(&store, "work", 10, &|_| true).unwrap();
+    assert_eq!(
+        hits.iter().map(|h| &h.path).collect::<Vec<_>>(),
+        [&home.join("Workshop")]
+    );
 }
 
 #[test]
@@ -85,7 +92,8 @@ fn symlinks_are_indexed_but_never_followed() {
     let target = t.file("outside/target-file.txt");
     t.dir("home/a/b");
     // A loop back up the tree, and a link out of the root.
-    symlink(t.path("home/a"), t.path("home/a/b/loop")).unwrap();
+    let loop_link = t.path("home/a/b/loop");
+    symlink(t.path("home/a"), &loop_link).unwrap();
     let link = t.path("home/linked-target");
     symlink(&target, &link).unwrap();
     let store = Store::open_in_memory().unwrap();
@@ -94,7 +102,8 @@ fn symlinks_are_indexed_but_never_followed() {
     // a, a/b, a/b/loop, linked-target: the loop isn't walked.
     assert_eq!(stats.entries, 4);
     assert_eq!(find(&store, &r, "target"), set(&[&link]));
-    assert_eq!(find(&store, &r, "loop").len(), 1);
+    assert_eq!(find(&store, &r, "loop"), set(&[&loop_link]));
+    assert!(!search(&store, "loop", 1, &|_| true).unwrap()[0].is_dir);
 }
 
 #[test]
@@ -151,14 +160,17 @@ fn unreadable_folders_are_counted_and_skipped() {
     }
     let t = TempDir::new();
     let home = t.dir("home");
-    t.file("home/locked/inside.txt");
+    let inside = t.file("home/locked/inside.txt");
     let ok = t.file("home/open/inside-too.txt");
-    fs::set_permissions(t.path("home/locked"), fs::Permissions::from_mode(0o000)).unwrap();
     let store = Store::open_in_memory().unwrap();
     let r = rules(&home);
+    crawl(&store, &r).unwrap();
+    assert_eq!(find(&store, &r, "inside"), set(&[&inside, &ok]));
+    fs::set_permissions(t.path("home/locked"), fs::Permissions::from_mode(0o000)).unwrap();
     let stats = crawl(&store, &r).unwrap();
     fs::set_permissions(t.path("home/locked"), fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(stats.errors, 1);
+    assert_eq!(stats.swept, 1);
     assert_eq!(find(&store, &r, "inside"), set(&[&ok]));
 }
 
@@ -189,12 +201,15 @@ fn deleted_and_newly_excluded_files_are_never_shown() {
     let db = t.path("index.sqlite");
     let store = Store::open(&db).unwrap();
     crawl(&store, &rules(&home)).unwrap();
+    assert_eq!(
+        find(&store, &rules(&home), "taxes"),
+        set(&[&deleted, &private, &kept])
+    );
     // Without a new crawl: one file deleted, one folder excluded.
     fs::remove_file(&deleted).unwrap();
     store.set_excludes(&[t.path("home/Private")]).unwrap();
     let r = stored_rules(&store).unwrap();
     assert_eq!(find(&store, &r, "taxes"), set(&[&kept]));
-    assert!(!find(&store, &r, "taxes").contains(&private));
 }
 
 #[test]
@@ -204,14 +219,8 @@ fn the_index_file_is_private() {
     let store = Store::open(&db).unwrap();
     store.begin_crawl().unwrap();
     for f in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
-        let p = t.path(f);
-        if p.exists() {
-            assert_eq!(
-                fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-                0o600,
-                "{f}"
-            );
-        }
+        let mode = fs::metadata(t.path(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{f}");
     }
 }
 
@@ -238,6 +247,10 @@ fn a_crawl_killed_midway_is_redone_by_the_next_one() {
         // Dropped here without commit, as if killed.
     }
     let store = Store::open(&db).unwrap();
+    // Check rollback before a new crawl can repair an accidentally committed row.
+    assert_eq!(store.entry_count().unwrap(), 2);
+    assert!(store.prefix("cherry", 10, 0).unwrap().is_empty());
+    assert_eq!(store.prefix("banana", 10, 0).unwrap().len(), 1);
     let r = rules(&home);
     let stats = crawl(&store, &r).unwrap();
     assert_eq!(stats.swept, 1);
@@ -282,6 +295,7 @@ fn a_file_that_is_not_our_index_is_never_touched() {
         c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
             .unwrap();
     }
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o640)).unwrap();
     for path in [&doc, &other] {
         let before = fs::read(path).unwrap();
         let mode = fs::metadata(path).unwrap().permissions().mode();
@@ -340,11 +354,17 @@ fn the_index_uses_wal_and_deleted_names_leave_no_trace() {
         let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
         assert_eq!(mode, "wal");
     }
+    assert_eq!(find(&store, &r, "žžžq-private"), set(&[&secret]));
+    let before = fs::read(&db).unwrap();
+    let marker = "žžžq-private".as_bytes();
+    assert!(before.windows(marker.len()).any(|w| w == marker));
     fs::remove_file(&secret).unwrap();
     assert_eq!(crawl(&store, &r).unwrap().swept, 1);
     let mut all = fs::read(&db).unwrap();
-    if let Ok(wal) = fs::read(t.path("index.sqlite-wal")) {
-        all.extend(wal);
+    match fs::read(t.path("index.sqlite-wal")) {
+        Ok(wal) => all.extend(wal),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("reading the WAL: {e}"),
     }
     // The name itself, and one of its trigrams: FTS5 stores names as trigram terms, and
     // they stay in its segments until merged. "žžž" can't occur by chance in the file.
@@ -364,11 +384,12 @@ fn the_crawler_does_not_store_hidden_or_excluded_entries() {
     t.file("home/.hidden-dir/a.txt");
     t.file("home/.hidden-file");
     t.file("home/Excluded/b.txt");
-    t.file("home/kept.txt");
+    let kept = t.file("home/kept.txt");
     let store = Store::open_in_memory().unwrap();
     let r = Rules::new(vec![home.clone()], vec![t.path("home/Excluded")], false);
     crawl(&store, &r).unwrap();
-    // Not only hidden from results: never written to the index at all.
+    assert_eq!(find(&store, &r, "kept.txt"), set(&[&kept]));
+    // Check the stored rows independently of query-time filtering.
     assert_eq!(store.entry_count().unwrap(), 1);
     assert!(search(&store, "excluded", 10, &|_| true).unwrap().is_empty());
     assert!(search(&store, "hidden", 10, &|_| true).unwrap().is_empty());
@@ -390,6 +411,25 @@ fn a_folder_that_becomes_a_file_is_updated() {
     assert_eq!(hits.len(), 1);
     assert!(!hits[0].is_dir);
     assert!(search(&store, "inside", 10, &|_| true).unwrap().is_empty());
+}
+
+#[test]
+fn recrawling_a_renamed_folder_replaces_its_old_paths() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let old = t.file("home/Original/nested/report.txt");
+    let r = rules(&home);
+    let store = Store::open_in_memory().unwrap();
+    crawl(&store, &r).unwrap();
+    assert_eq!(find(&store, &r, "report"), set(&[&old]));
+
+    fs::rename(home.join("Original"), home.join("Renamed")).unwrap();
+    crawl(&store, &r).unwrap();
+    // Bypass the existence check: a stale path still in the database must fail.
+    let hits = search(&store, "report", 10, &|_| true).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, home.join("Renamed/nested/report.txt"));
+    assert!(store.prefix("original", 10, 0).unwrap().is_empty());
 }
 
 #[test]
@@ -465,10 +505,12 @@ fn a_crawl_killed_after_a_committed_batch_is_redone() {
         let g = store.begin_crawl().unwrap();
         store.begin().unwrap();
         let root = store.upsert_root(&home, g).unwrap();
-        store.upsert(root, b"apple-fruit.txt", false, 1, 1, g).unwrap();
+        store.upsert(root, b"apple-fruit.txt", false, 1, 123, g).unwrap();
         store.commit().unwrap();
     }
     let store = Store::open(&db).unwrap();
+    assert_eq!(store.prefix("apple-fruit", 10, 0).unwrap()[0].mtime, 123);
+    assert_eq!(store.prefix("banana-fruit", 10, 0).unwrap().len(), 1);
     let r = rules(&home);
     let stats = crawl(&store, &r).unwrap();
     assert_eq!(stats.swept, 1);
@@ -486,13 +528,21 @@ fn long_and_non_utf8_names_on_disk() {
     // Some filesystems (APFS) refuse names that aren't UTF-8; Linux ones accept them.
     use std::os::unix::ffi::OsStrExt;
     let raw = home.join(std::ffi::OsStr::from_bytes(b"caf\xe9-latin1.txt"));
-    let made_raw = fs::write(&raw, b"x").is_ok();
+    let made_raw = match fs::write(&raw, b"x") {
+        Ok(()) => true,
+        #[cfg(target_os = "macos")]
+        Err(e) if matches!(e.raw_os_error(), Some(1 | 22 | 92)) => {
+            // Darwin can reject the name with EPERM, EINVAL or EILSEQ.
+            // The valid long filename above established that this folder is writable.
+            eprintln!("skipped the non-UTF-8 name: {e}");
+            false
+        }
+        Err(e) => panic!("creating the non-UTF-8 fixture: {e}"),
+    };
     crawl(&store, &r).unwrap();
     assert_eq!(find(&store, &r, &"l".repeat(200)), set(&[&long]));
     if made_raw {
         assert_eq!(find(&store, &r, "latin1"), set(&[&raw]));
-    } else {
-        eprintln!("skipped the non-UTF-8 name: this filesystem refuses it");
     }
 }
 
@@ -506,6 +556,7 @@ fn delete_index_removes_the_database_and_its_side_files() {
     }
     fs::write(t.path("index.sqlite-wal"), b"x").unwrap();
     fs::write(t.path("index.sqlite-shm"), b"x").unwrap();
+    fs::write(t.path("index.sqlite-journal"), b"x").unwrap();
     vesper_search::store::delete_index(&db).unwrap();
     for f in [
         "index.sqlite",
@@ -520,7 +571,7 @@ fn delete_index_removes_the_database_and_its_side_files() {
 }
 
 #[test]
-fn more_entries_than_one_batch() {
+fn interrupted_multi_batch_crawl_preserves_the_first_batch_and_recovers() {
     let t = TempDir::new();
     let home = t.dir("home");
     for d in 0..6 {
@@ -529,10 +580,122 @@ fn more_entries_than_one_batch() {
             fs::write(dir.join(format!("f{d}-{f}.dat")), b"").unwrap();
         }
     }
-    let store = Store::open_in_memory().unwrap();
+    let db = t.path("index.sqlite");
+    let store = Store::open(&db).unwrap();
     let r = rules(&home);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    // Interrupt the second batch of a fresh index. The row id counts inserts
+    // regardless of the order in which read_dir returns the fixture files.
+    conn.execute_batch(
+        "CREATE TRIGGER interrupt_crawl AFTER INSERT ON entries WHEN NEW.id = 5500
+         BEGIN SELECT RAISE(ABORT, 'interrupted crawl'); END;",
+    )
+    .unwrap();
+    let error = crawl(&store, &r).unwrap_err();
+    assert!(error.to_string().contains("interrupted crawl"), "{error}");
+    drop(store);
+    conn.execute_batch("DROP TRIGGER interrupt_crawl").unwrap();
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(
+        store.entry_count().unwrap(),
+        5000,
+        "only the completed batch survives"
+    );
     let stats = crawl(&store, &r).unwrap();
     assert_eq!(stats.entries, 6006);
     assert_eq!(store.entry_count().unwrap(), 6006);
-    assert_eq!(find(&store, &r, "f5-999.dat").len(), 1);
+    assert_eq!(
+        find(&store, &r, "f5-999.dat"),
+        set(&[&t.path("home/d5/f5-999.dat")])
+    );
+}
+
+#[test]
+fn typo_fallback_runs_after_deleted_and_excluded_matches_are_filtered() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let deleted = t.file("home/invoice-old.pdf");
+    let excluded = t.file("home/Private/old-invoice.txt");
+    let typo = t.file("home/invoixe.pdf");
+    let store = Store::open_in_memory().unwrap();
+    let r = rules(&home);
+    crawl(&store, &r).unwrap();
+    assert_eq!(find(&store, &r, "invoice"), set(&[&deleted, &excluded]));
+
+    let filtered = Rules::new(vec![home], vec![t.path("home/Private")], false);
+    assert_eq!(find(&store, &filtered, "invoice"), set(&[&deleted]));
+    fs::remove_file(deleted).unwrap();
+    let hits = search(&store, "invoice", 10, &|p| showable(&filtered, p)).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, typo);
+    assert_eq!(hits[0].tier, 3);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn system_mounts_on_macos_leave_the_configured_rules_in_effect() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let ordinary = t.file("home/Share/report");
+    let private = t.file("home/Private/report");
+    let r = Rules::new(vec![home], vec![t.path("home/Private")], false)
+        .with_system_mounts()
+        .unwrap();
+    assert!(r.allows(&ordinary));
+    assert!(!r.allows(&private));
+    assert!(!r.allows(&t.path("home/.hidden")));
+}
+
+// A process-local file descriptor limit gives even root a deterministic open
+// failure. A child process keeps that limit away from parallel tests.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn system_mounts_when_the_process_cannot_open_another_file() {
+    const CHILD: &str = "VESPER_TEST_MOUNTINFO_FD_LIMIT";
+    if std::env::var_os(CHILD).is_some() {
+        let home = std::env::current_dir().unwrap();
+        let r = rules(&home);
+        let normal = home.join("ordinary");
+        assert!(r.clone().with_system_mounts().unwrap().allows(&normal));
+        let mut files = Vec::new();
+        let exhausted = loop {
+            match fs::File::open(&normal) {
+                Ok(f) => files.push(f),
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(exhausted.raw_os_error(), Some(24), "expected EMFILE");
+        let result = r.with_system_mounts();
+        drop(files);
+        #[cfg(target_os = "linux")]
+        assert_eq!(result.unwrap_err().raw_os_error(), exhausted.raw_os_error());
+        #[cfg(target_os = "macos")]
+        assert!(result.unwrap().allows(&normal));
+        return;
+    }
+
+    let t = TempDir::new();
+    t.file("ordinary");
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"ulimit -n 64 && exec "$@""#, "mount-test"])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "system_mounts_when_the_process_cannot_open_another_file",
+        ])
+        .current_dir(t.path(""))
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the child test did not run: {stdout}"
+    );
 }

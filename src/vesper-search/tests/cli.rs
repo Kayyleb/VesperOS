@@ -2,16 +2,20 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::TempDir;
+use vesper_search::store::Store;
 
 fn run(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_vesper-search"))
         .args(args)
+        .current_dir(home)
+        .env("RUST_LOG", "debug")
         .env("HOME", home)
         .env_remove("XDG_STATE_HOME")
         .output()
@@ -22,21 +26,26 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+fn success(home: &Path, args: &[&str]) -> Output {
+    let out = run(home, args);
+    assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+    out
+}
+
 #[test]
 fn index_then_query_prints_matching_paths() {
     let t = TempDir::new();
     let home = t.dir("home");
     let report = t.file("home/Docs/Annual Report 2026.pdf");
-    t.file("home/Docs/unrelated.txt");
+    t.file("home/Docs/Annual Summary.txt");
+    t.file("home/Docs/Weekly Report.txt");
     let db = t.path("idx.sqlite");
     let db = db.to_str().unwrap();
-    let out = run(&home, &["index", "--db", db, home.to_str().unwrap()]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let out = run(&home, &["query", "--db", db, "annual", "report"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    let out = success(&home, &["query", "--db", db, "annual", "report"]);
     assert_eq!(text(&out.stdout), format!("{}\n", report.display()));
     // A typo still finds it.
-    let out = run(&home, &["query", "--db", db, "anual"]);
+    let out = success(&home, &["query", "--db", db, "anual report"]);
     assert_eq!(text(&out.stdout), format!("{}\n", report.display()));
 }
 
@@ -44,24 +53,25 @@ fn index_then_query_prints_matching_paths() {
 fn output_never_logs_the_query_or_paths() {
     let t = TempDir::new();
     let home = t.dir("home");
-    t.file("home/secret-diary-entry.txt");
+    let diary = t.file("home/secret-diary-entry.txt");
     let db = t.path("idx.sqlite");
     let db = db.to_str().unwrap();
-    let out = run(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    let out = success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    assert!(out.stdout.is_empty());
     let err = text(&out.stderr);
     assert!(err.contains("indexed 1 entries"), "{err}");
     assert!(
         !err.contains("secret") && !err.contains(home.to_str().unwrap()),
         "{err}"
     );
-    let out = run(&home, &["query", "--db", db, "secret-diary"]);
+    let out = success(&home, &["query", "--db", db, "secret-diary"]);
+    assert_eq!(text(&out.stdout), format!("{}\n", diary.display()));
     assert!(
         out.stderr.is_empty(),
         "query wrote to stderr: {}",
         text(&out.stderr)
     );
-    let out = run(&home, &["query", "--db", db, "nothing-matches-this"]);
-    assert!(out.status.success());
+    let out = success(&home, &["query", "--db", db, "nothing-matches-this"]);
     assert!(out.stdout.is_empty() && out.stderr.is_empty());
 }
 
@@ -70,8 +80,7 @@ fn the_default_index_is_in_home_state_and_private() {
     let t = TempDir::new();
     let home = t.dir("home");
     let f = t.file("home/default-place.txt");
-    let out = run(&home, &["index", home.to_str().unwrap()]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    success(&home, &["index", home.to_str().unwrap()]);
     let dir = home.join(".local/state/vesper/search");
     assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(
@@ -82,10 +91,10 @@ fn the_default_index_is_in_home_state_and_private() {
             & 0o777,
         0o600
     );
-    let out = run(&home, &["query", "default-place"]);
+    let out = success(&home, &["query", "default-place"]);
     assert_eq!(text(&out.stdout), format!("{}\n", f.display()));
     // The index lives under a hidden folder, so it is never a result itself.
-    assert!(!text(&run(&home, &["query", "index.sqlite"]).stdout).contains("index.sqlite"));
+    assert!(success(&home, &["query", "index.sqlite"]).stdout.is_empty());
 }
 
 #[test]
@@ -113,7 +122,7 @@ fn exclusions_given_to_index_apply_to_queries() {
     let db = t.path("idx.sqlite");
     let db = db.to_str().unwrap();
     let private = t.path("home/Private");
-    let out = run(
+    success(
         &home,
         &[
             "index",
@@ -124,9 +133,18 @@ fn exclusions_given_to_index_apply_to_queries() {
             home.to_str().unwrap(),
         ],
     );
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    // Simulate a stale row under the excluded folder. The matching file
+    // exists, so only the persisted exclusion can hide it from the CLI.
+    let store = Store::open(Path::new(db)).unwrap();
+    assert_eq!(store.excludes().unwrap(), [private]);
+    let g = store.begin_crawl().unwrap();
+    let root = store.upsert_root(&home, g).unwrap();
+    let folder = store.upsert(root, b"Private", true, 0, 1, g).unwrap();
+    store.upsert(folder, b"budget-real.ods", false, 1, 1, g).unwrap();
+    assert_eq!(store.substring("budget", 10, 0).unwrap().len(), 2);
+    drop(store);
     assert_eq!(
-        text(&run(&home, &["query", "--db", db, "budget"]).stdout),
+        text(&success(&home, &["query", "--db", db, "budget"]).stdout),
         format!("{}\n", shown.display())
     );
 }
@@ -135,14 +153,16 @@ fn exclusions_given_to_index_apply_to_queries() {
 fn limit_caps_the_results() {
     let t = TempDir::new();
     let home = t.dir("home");
-    for i in 0..5 {
-        t.file(&format!("home/photo-{i}.jpg"));
-    }
+    let photos: BTreeSet<_> = (0..5).map(|i| t.file(&format!("home/photo-{i}.jpg"))).collect();
     let db = t.path("idx.sqlite");
     let db = db.to_str().unwrap();
-    run(&home, &["index", "--db", db, home.to_str().unwrap()]);
-    let out = run(&home, &["query", "--db", db, "--limit", "3", "photo"]);
-    assert_eq!(text(&out.stdout).lines().count(), 3);
+    success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    let out = success(&home, &["query", "--db", db, "--limit", "3", "photo"]);
+    let paths: Vec<_> = text(&out.stdout).lines().map(PathBuf::from).collect();
+    assert_eq!(paths.len(), 3);
+    let distinct: BTreeSet<_> = paths.into_iter().collect();
+    assert_eq!(distinct.len(), 3);
+    assert!(distinct.is_subset(&photos));
 }
 
 #[test]
@@ -192,9 +212,8 @@ fn a_query_starting_with_dashes_after_a_separator() {
     let f = t.file("home/--weird-name.txt");
     let db = t.path("idx.sqlite");
     let db = db.to_str().unwrap();
-    run(&home, &["index", "--db", db, home.to_str().unwrap()]);
-    let out = run(&home, &["query", "--db", db, "--", "--weird"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    let out = success(&home, &["query", "--db", db, "--", "--weird"]);
     assert_eq!(text(&out.stdout), format!("{}\n", f.display()));
 }
 
@@ -222,10 +241,13 @@ fn query_hides_files_deleted_since_the_crawl() {
     let f = t.file("home/deleted-later.txt");
     let db = t.path("idx.sqlite");
     let db = db.to_str().unwrap();
-    run(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    assert_eq!(
+        success(&home, &["query", "--db", db, "deleted-later"]).stdout,
+        format!("{}\n", f.display()).as_bytes()
+    );
     fs::remove_file(&f).unwrap();
-    let out = run(&home, &["query", "--db", db, "deleted-later"]);
-    assert!(out.status.success());
+    let out = success(&home, &["query", "--db", db, "deleted-later"]);
     assert!(out.stdout.is_empty());
 }
 
@@ -236,4 +258,77 @@ fn an_unknown_option_to_query_is_not_echoed() {
     let out = run(&home, &["query", "--my-secret-search"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(!text(&out.stderr).contains("secret"), "{}", text(&out.stderr));
+}
+
+#[test]
+fn only_the_implicit_default_path_recovers_an_empty_index() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let report = t.file("home/recovery-report");
+    let dir = t.dir("home/.local/state/vesper/search");
+    let db = dir.join("index.sqlite");
+    let original = fs::File::create(&db).unwrap();
+    original
+        .set_permissions(fs::Permissions::from_mode(0o640))
+        .unwrap();
+    // Even this same path is someone else's file when passed explicitly.
+    for args in [
+        ["index", "--db", db.to_str().unwrap(), home.to_str().unwrap()],
+        ["query", "--db", db.to_str().unwrap(), "report"],
+    ] {
+        let out = run(&home, &args);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("not a vesper-search index"));
+        let m = fs::metadata(&db).unwrap();
+        assert_eq!(m.len(), 0);
+        assert_eq!(m.permissions().mode() & 0o777, 0o640);
+    }
+    success(&home, &["index", home.to_str().unwrap()]);
+    // The old open handle still points at an empty file. Its pathname now
+    // names an initialized database, so recovery actually replaced the file.
+    assert_eq!(original.metadata().unwrap().len(), 0);
+    assert!(fs::metadata(&db).unwrap().len() > 0);
+    assert_eq!(
+        text(&success(&home, &["query", "recovery-report"]).stdout),
+        format!("{}\n", report.display())
+    );
+}
+
+#[test]
+fn hidden_index_and_side_files_are_neither_crawled_nor_shown() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let db = home.join(".index.sqlite");
+    let ordinary = t.file("home/.index.sqlite-backup");
+    let names = [
+        ".index.sqlite",
+        ".index.sqlite-wal",
+        ".index.sqlite-shm",
+        ".index.sqlite-journal",
+    ];
+    // An idle connection keeps SQLite's actual WAL and SHM files present
+    // across CLI invocations. The empty journal has no rollback work to do.
+    let store = Store::open(&db).unwrap();
+    fs::File::create(home.join(names[3])).unwrap();
+    for name in names {
+        assert!(home.join(name).is_file(), "{name} fixture missing");
+    }
+    success(&home, &["index", "--hidden", "--db", ".index.sqlite", "."]);
+    let indexed = store.substring("index.sqlite", 10, 0).unwrap();
+    assert_eq!(indexed.len(), 1);
+    assert_eq!(indexed[0].lname, ".index.sqlite-backup");
+
+    // Introduce stale entries so the query-time check is exercised independently
+    // of the crawler's check. All four names still exist and match the query.
+    let g = store.begin_crawl().unwrap();
+    let root = store.upsert_root(&home, g).unwrap();
+    for name in names {
+        store.upsert(root, name.as_bytes(), false, 1, 1, g).unwrap();
+    }
+    assert_eq!(store.substring("index.sqlite", 10, 0).unwrap().len(), 5);
+    let out = success(&home, &["query", "--db", ".index.sqlite", "index.sqlite"]);
+    assert_eq!(text(&out.stdout), format!("{}\n", ordinary.display()));
+    for name in names {
+        assert!(home.join(name).is_file(), "{name} disappeared during the test");
+    }
 }
