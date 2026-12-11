@@ -9,7 +9,7 @@
 # are not sent to Baloo by KRunner, so the list starts at 3.
 set -u
 
-rounds=${1:-5}
+if [ "$#" -ge 1 ]; then rounds=$1; else rounds=5; fi
 case $rounds in '' | *[!0123456789]*) echo "usage: $0 [rounds]" >&2; exit 2 ;; esac
 [ "$rounds" -ge 1 ] || { echo "usage: $0 [rounds]" >&2; exit 2; }
 
@@ -34,9 +34,15 @@ stats() {
 		printf "%d / %d / %d", v[1], m, v[NR] }'
 }
 
+stopped() {
+	echo "search-bench: Baloo's runner did not answer on D-Bus during the benchmark" >&2
+	exit 1
+}
+
 match warmup || { echo "search-bench: Baloo's runner did not answer on D-Bus (is file indexing on?)" >&2; exit 1; }
 
-tmp=$(mktemp -d) || exit 1
+# An explicit template: macOS's mktemp -d alone ignores TMPDIR.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/search-bench.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 for q in $queries; do
@@ -44,8 +50,11 @@ for q in $queries; do
 	while [ "$i" -lt "$rounds" ]; do
 		pkill -x baloorunner 2>/dev/null
 		sleep 1
-		t=$(now_ms); match "$q"; echo $(($(now_ms) - t)) >>"$tmp/cold"
-		t=$(now_ms); match "$q"; echo $(($(now_ms) - t)) >>"$tmp/warm"
+		# A failed query would time an error, not a search: stop instead.
+		t=$(now_ms); match "$q" || stopped
+		echo $(($(now_ms) - t)) >>"$tmp/cold"
+		t=$(now_ms); match "$q" || stopped
+		echo $(($(now_ms) - t)) >>"$tmp/warm"
 		i=$((i + 1))
 	done
 done
@@ -54,5 +63,6 @@ echo "Baloo file search, $rounds rounds x $(echo $queries | wc -w | tr -d ' ') q
 printf '  cold (runner restarted): %s\n' "$(stats <"$tmp/cold")"
 printf '  warm:                    %s\n' "$(stats <"$tmp/warm")"
 if command -v balooctl6 >/dev/null 2>&1; then
-	balooctl6 status 2>/dev/null | grep -iE 'indexed|total' | sed 's/^/  /'
+	# Only these two lines: others (such as "Current file:") can name a file.
+	balooctl6 status 2>/dev/null | grep -E '^(Total files indexed|Current size of index)' | sed 's/^/  /'
 fi
