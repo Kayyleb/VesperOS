@@ -117,7 +117,8 @@ class Settings(unittest.TestCase):
         for query, expected in [('wifi', 'kcm_networkmanagement'), ('Wi-Fi', 'kcm_networkmanagement'),
                                 ('volume', 'kcm_pulseaudio'), ('dark mode', 'kcm_colors'),
                                 ('date time', 'kcm_clock'), ('battery', 'kcm_powerdevilprofilesconfig'),
-                                ('browser', 'kcm_componentchooser'), ('zzzz', None)]:
+                                ('browser', 'kcm_componentchooser'), ('file search', 'kcm_baloofile'),
+                                ('indexing', 'kcm_baloofile'), ('zzzz', None)]:
             with self.subTest(query=query):
                 q = squash(query)
                 first = next((t['id'] for t in tiles if q in squash(t['name']) or q in squash(t['keywords'])), None)

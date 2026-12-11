@@ -40,6 +40,7 @@ Kirigami.ApplicationWindow {
         { id: "kcm_regionandlang", name: "Region & Language", icon: "preferences-desktop-locale", keywords: "language locale formats units" },
         { id: "kcm_componentchooser", name: "Default Apps", icon: "preferences-desktop-default-applications", keywords: "browser email applications open with" },
         { id: "kcm_notifications", name: "Notifications", icon: "preferences-desktop-notification", keywords: "alerts do not disturb" },
+        { id: "kcm_baloofile", name: "File Search", icon: "preferences-desktop-baloo", keywords: "search indexing index files launcher baloo privacy" },
         { id: "updates", name: "Updates", icon: "system-software-update", keywords: "upgrade software packages" },
         { id: "kcm_about-distro", name: "About", icon: "help-about", keywords: "system version information hardware" },
         { id: "all", name: "All settings", icon: "preferences-system", keywords: "more advanced kde system settings" }
