@@ -12,6 +12,8 @@ python3 - <<'PY'
 import ast
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 plasmoids = Path('config/includes.chroot/usr/share/plasma/plasmoids')
@@ -58,6 +60,15 @@ def body(source, header, opening='{', closing='}'):
     return split_block(source, header, opening, closing)[0]
 
 
+def direct(source):
+    """Hide nested object and handler bodies when checking the owning QML item."""
+    depth, top = 0, []
+    for token in source:
+        top.append(token if depth == 0 else None)
+        depth += (token == '{') - (token == '}')
+    return top
+
+
 def qml(applet, name):
     return (applet / 'contents/ui' / name).read_text(encoding='utf-8')
 
@@ -75,26 +86,29 @@ expected = ['krunner_services', 'krunner_systemsettings', 'baloosearch', 'calcul
 runners = body(runner, 'runners:', '[', ']')
 assert ast.literal_eval('[' + ''.join(runners) + ']') == expected, runners
 # activationTogglesExpanded belongs to PlasmoidItem in Plasma 6, not to the Applet.
-locate(main, 'PlasmoidItem { id: launcher')
 item = body(main, 'PlasmoidItem')
-depth, top = 0, []
-for token in item:
-    depth += (token == '{') - (token == '}')
-    top.append(token if depth == 0 else None)
-locate(top, 'activationTogglesExpanded: false')
+locate(direct(item), 'activationTogglesExpanded: false')
 assert 'Plasmoid . activationTogglesExpanded' not in ' '.join(main)
 # The window is created lazily; a typed property would compile it with the applet.
 locate(main, 'property var window: null')
 assert 'property LauncherWindow' not in ' '.join(main)
 # The dock button is square and as tall as a horizontal dock (not the 16 px minimum).
 button_area = body(main, 'Component { id: button MouseArea')
-locate(button_area, 'Layout.minimumWidth: launcher.vertical ? -1 : height')
-locate(button_area, 'Layout.preferredWidth: launcher.vertical ? -1 : height')
-assert 'iconSizes . small' not in ' '.join(button_area)
-locate(button_area, 'width: Math.min(parent.width, parent.height, Kirigami.Units.iconSizes.huge)')
-locate(body(main, 'Component { id: button MouseArea'), 'onClicked: launcher.toggle()')
+locate(direct(button_area), 'Layout.minimumWidth: launcher.vertical ? -1 : height')
+locate(direct(button_area), 'Layout.preferredWidth: launcher.vertical ? -1 : height')
+icon = direct(body(button_area, 'Kirigami.Icon'))
+limits = body(icon, 'width: Math.min', '(', ')')
+assert set(''.join(limits).split(',')) == {
+    'parent.width', 'parent.height', 'Kirigami.Units.iconSizes.huge'}, limits
+locate(icon, 'height: width')
+locate(icon, 'anchors.centerIn: parent')
+locate(direct(button_area), 'onClicked: launcher.toggle()')
 locate(body(main, 'Connections { target: Plasmoid function onActivated()'), 'launcher.toggle()')
-locate(main, 'function toggle() {')
+toggle = body(main, 'function toggle()')
+create, after_create = split_block(toggle, 'if (!window)')
+locate(create, 'Qt.createComponent(Qt.resolvedUrl("LauncherWindow.qml"))')
+locate(create, 'window = component.createObject(')
+locate(after_create, 'window.toggle()')
 
 source = qml(launcher, 'LauncherWindow.qml')
 window = tokens(source)
@@ -120,11 +134,11 @@ locate(window, 'resultCount: results ? Math.min(results.count, tokens.maxResults
 locate(window, 'property bool enterPending: false')
 field = body(window, 'QQC2.TextField')
 changed = body(field, 'onTextChanged:')
-cleared = locate(changed, 'win.enterPending = false')
-reset = locate(changed[cleared:], 'win.finishedMs = -1')
-queried = locate(changed[cleared + reset:], 'win.runnerModel.query = text')
+queried = locate(changed, 'win.runnerModel.query = text')
+for reset in ('selected = 0', 'enterPending = false', 'firstResultMs = -1', 'finishedMs = -1'):
+    locate(changed[:queried], 'win.' + reset)
 # A trailing-space edit doesn't start a query, so the field checks at once.
-locate(changed[cleared + reset + queried:], 'win.checkFinished()')
+locate(changed[queried:], 'win.checkFinished()')
 
 
 def connections(target):
@@ -132,7 +146,8 @@ def connections(target):
     for i, token in enumerate(window):
         if token == 'Connections':
             block = body(window[i:], 'Connections')
-            if block[:len(binding)] == binding:
+            top = direct(block)
+            if any(top[j:j + len(binding)] == binding for j in range(len(block))):
                 return block
     raise AssertionError(f'missing Connections for win.{target}')
 
@@ -141,16 +156,18 @@ runner_events = connections('runnerModel')
 locate(body(runner_events, 'function onCountChanged()'), 'win.attachResults()')
 assert 'onQueryFinished' not in runner_events, 'RunnerModel.queryFinished can fire for the previous query'
 finished = body(window, 'function checkFinished()')
-guard = body(finished, 'if (!searching || !resultsCurrent)')
+guard, after_guard = split_block(finished, 'if (!searching || !resultsCurrent)')
 assert guard == tokens('return;')
-pending = body(finished, 'if (enterPending)')
+pending = body(after_guard, 'if (enterPending)')
 cleared = locate(pending, 'enterPending = false')
 locate(pending[cleared:], 'runSelected()')
 assert finished.count('runSelected') == 1
 result_events = connections('results')
 locate(body(result_events, 'function onQueryingChanged()'), 'win.checkFinished()')
 # Deferred, so KRunner's queued clearing of old rows lands first when no runner runs.
-locate(body(result_events, 'function onQueryStringChanged()'), 'Qt.callLater(win.checkFinished)')
+query_changed = body(result_events, 'function onQueryStringChanged()')
+locate(query_changed, 'Qt.callLater(win.checkFinished)')
+assert 'win . checkFinished (' not in ' '.join(query_changed), 'finish check also runs synchronously'
 # RunnerModel never emits requestUpdateQuery; the results model's signal is the live one.
 update = body(result_events, 'function onRequestUpdateQueryString(term)')
 locate(update, 'search.text = term')
@@ -207,35 +224,56 @@ locate(grid, 'selected = Math.max(0, Math.min(n - 1, selected + step))')
 # Kicker registers DashboardWindow without QWindow's revisioned "active" property.
 assert 'onActiveChanged' not in window, 'DashboardWindow has no onActiveChanged in QML'
 scrim = body(window, 'mainItem: MouseArea')
-panel_start = locate(scrim, 'Kirigami.ShadowedRectangle {')
-locate(scrim[:panel_start], 'onClicked: win.dismiss()')
+locate(direct(scrim), 'onClicked: win.dismiss()')
 panel = body(scrim, 'Kirigami.ShadowedRectangle')
-locate(scrim[:panel_start], 'readonly property bool windowActive: Window.active')
-locate(body(scrim[:panel_start], 'onWindowActiveChanged:'), 'if (!windowActive && win.visible) { win.dismiss(); }')
+locate(direct(scrim), 'readonly property bool windowActive: Window.active')
+locate(body(scrim, 'onWindowActiveChanged:'), 'if (!windowActive && win.visible) { win.dismiss(); }')
 # The window's default property is mainItem (one item), so every helper object must
 # live inside the scrim, not directly in the window.
 mainitem_at = locate(window, 'mainItem: MouseArea') - len(tokens('mainItem: MouseArea'))
-outside = window[:mainitem_at]
+_, after_scrim = split_block(window, 'mainItem: MouseArea')
+outside = window[:mainitem_at] + after_scrim
 for helper in ('Tokens', 'ListModel', 'Connections', 'KUser', 'SessionManagement'):
     assert helper not in outside, f'{helper} assigned to the window (its default property is mainItem)'
-    assert helper in scrim and helper not in panel, f'{helper} must be a child of the scrim'
+    locate(direct(scrim), helper + ' {')
 # Rows follow the pointer only when it moves, not when rows appear under it. One
 # tracker on the scrim sees every move, so the baseline is current over the scrim too.
 assert 'onHoveredChanged' not in window
 assert window.count('HoverHandler') == 1, 'one pointer tracker, on the scrim'
 tracker = body(scrim, 'HoverHandler')
-assert 'HoverHandler' not in panel
+locate(direct(scrim), 'HoverHandler {')
 locate(tracker, 'onPointChanged: win.pointerAt(point.scenePosition)')
 pointer = body(window, 'function pointerAt(position)')
-moved_at = locate(pointer, 'const moved =')
-for part in ('lastPointer.x >= 0', 'position.x !== lastPointer.x', 'position.y !== lastPointer.y'):
-    locate(pointer, part)
-# The baseline moves on every event, before any early return.
-baseline = locate(pointer[moved_at:], 'lastPointer = position;')
-assert 'return' not in pointer[moved_at:moved_at + baseline], 'baseline must update on every event'
-assert body(pointer, 'if (!moved)') == tokens('return;')
-locate(pointer, 'const index = itemIndexAt(position)')
-locate(body(pointer, 'if (index >= 0)'), 'selected = index')
+# Exercise the actual handler body without a Plasma session when Node is available.
+# A row may appear under an idle pointer, including after a move over the scrim.
+if shutil.which('node'):
+    js = """
+        let selected = 4, hit = 1, lastPointer = {x: -1, y: -1};
+        function itemIndexAt() { return hit; }
+        function pointerAt(position) { BODY }
+        function point(x, y, row, expected) {
+            hit = row;
+            pointerAt({x, y});
+            if (selected !== expected) throw Error(JSON.stringify({x, y, row, expected, selected}));
+        }
+        point(10, 10, 1, 4);   // First observation establishes the baseline.
+        point(11, 10, 2, 2);   // Horizontal movement onto a row.
+        point(11, 10, 3, 2);   // New row under a stationary pointer.
+        point(11, 12, 3, 3);   // Vertical movement onto that row.
+        point(20, 20, -1, 3);  // Move onto bare scrim.
+        point(20, 20, 0, 3);   // A row appears there.
+    """
+    # Preserve line breaks for JavaScript's automatic semicolon insertion.
+    matches = [m for m in lexer.finditer(source) if not m[0].startswith(('//', '/*'))]
+    start = locate(window, 'function pointerAt(position) {')
+    handler = source[matches[start - 1].end():matches[start + len(pointer)].start()]
+    subprocess.run(['node', '-'], input=js.replace('BODY', handler), text=True, check=True)
+else:
+    locate(pointer, 'const moved = lastPointer.x >= 0 && (position.x !== lastPointer.x || position.y !== lastPointer.y)')
+    baseline = locate(pointer, 'lastPointer = position')
+    assert 'return' not in pointer[:baseline], 'baseline must update on every event'
+    locate(pointer[baseline:], 'if (!moved) { return; }')
+    locate(body(pointer, 'if (index >= 0)'), 'selected = index')
 under = body(window, 'function itemIndexAt(position)')
 locate(body(under, 'if (searching)'), 'resultRows.childAt(')
 locate(under, 'grid.indexAt(p.x + grid.contentX, p.y + grid.contentY)')
@@ -252,6 +290,7 @@ locate(shield, 'acceptedButtons: Qt.AllButtons')
 assert not set(shield).intersection(('false', 'propagateComposedEvents', 'dismiss')), 'panel must absorb clicks'
 
 # Only literal labels, timing fields and result counts may flow into debug output.
+locate(finished, 'console.debug(')
 for i in range(len(window)):
     if window[i:i + 3] == ['console', '.', 'debug']:
         args = body(window[i:], 'console.debug', '(', ')')
@@ -266,7 +305,39 @@ for private in ('search . text', 'queryString', 'finishedFor', 'runnerModel . qu
     assert private not in footer_code, f'query reference in footer: {private}'
 
 search = tokens(qml(button, 'main.qml'))
-locate(search, 'onClicked: root.openLauncher()')
+area = direct(body(search, 'fullRepresentation: MouseArea'))
+locate(area, 'onClicked: root.openLauncher()')
+# Exercise the width binding at different icon sizes and spacings. Multiplication
+# order, parentheses and adding the spacing twice all produce the same layout.
+start = locate(area, 'Layout.minimumWidth:')
+width_binding = ' '.join(t or ';' for t in area[start:])
+expr = re.split(r';|\b\w+(?: \. \w+)* :|\b\w+(?: \. \w+)* \{', width_binding, maxsplit=1)[0]
+expr = expr.replace(' ', '')
+for small, padding in ((16, 0), (16, 3), (24, 2)):
+    arithmetic = expr.replace('Kirigami.Units.iconSizes.small', str(small))
+    arithmetic = arithmetic.replace('Kirigami.Units.smallSpacing', str(padding))
+    assert re.fullmatch(r'[0-9()+*/.-]+', arithmetic), expr
+    assert eval(arithmetic, {'__builtins__': {}}) == small + 2 * padding, expr
+
+# Qt rejects fractional pixel sizes even in delegates the shell has not instantiated.
+# Inspect both packages, including bindings to generated integer size tokens.
+token_defs = tokens(qml(launcher, 'Tokens.qml'))
+for applet in (launcher, button):
+    for path in (applet / 'contents').rglob('*.qml'):
+        code = tokens(path.read_text(encoding='utf-8'))
+        for i in range(len(code)):
+            if code[i:i + 4] != ['font', '.', 'pixelSize', ':']:
+                continue
+            value = i + 4
+            if code[value:value + 2] == ['tokens', '.']:
+                size = locate(token_defs, 'property int ' + code[value + 2] + ':')
+                assert token_defs[size].isdecimal() and token_defs[size + 1] != '.', 'fractional font size token'
+                end = value + 3
+            else:
+                assert code[value].isdecimal(), f'{path}: expected integer font.pixelSize'
+                end = value + 1
+            assert code[end] not in ('.', '/', '*', '+', '-', '?'), f'{path}: fractional or computed font.pixelSize'
+
 call = body(body(search, 'function openLauncher()'), 'DBus.SessionBus.asyncCall(')
 for field, value in dict(service='org.kde.plasmashell', path='/PlasmaShell',
                          iface='org.kde.PlasmaShell', member='activateLauncherMenu').items():
