@@ -5,6 +5,10 @@
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
 # bar) under half the pixels may be bare sky. An idle lock screen shows only the
 # wallpaper there, a blank display no sky at all.
+# With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
+# least 2% of the screen (the grid gives way to results), and Escape must restore the
+# desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
+# Breeze background), then exit the shell and check desktop recovery again.
 # With DARK_COLOR too, once those checks pass the harness switches the desktop to dark
 # the way a user can: Escape, then Alt+F2 opens KRunner, Ctrl+A clears it, then it types
 # "vesper-appearance --mode dark" and Enter. dark.png (polled every 5 s for up to 90 s)
@@ -247,6 +251,76 @@ type_text() {
     done
 }
 
+# Measure each transition from its keypress, including screenshot processing time.
+wait_launcher() {
+    phase=$1
+    limit=$2
+    shot=$3
+    color=${4:-$expect_color}
+    while :; do
+        capture "$shot" 0
+        fraction=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$shot" "$color") ||
+            fail "cannot measure $color in $shot"
+        launcher_elapsed=$(( $(date +%s) - launcher_start ))
+        [ "$launcher_elapsed" -le "$limit" ] || return 1
+        if LC_ALL=C awk -v f="$fraction" -v base="$final_fraction" -v phase="$phase" \
+            'BEGIN {
+                if (phase == "open") exit !(f < base / 2)
+                if (phase == "launched") exit !(f >= 0.08)
+                # Allow roundoff at the exact 90% boundary.
+                exit !(f + 1e-12 >= 0.9 * base)
+            }'; then
+            return 0
+        fi
+        [ "$launcher_elapsed" -lt "$limit" ] || return 1
+        sleep 1
+    done
+}
+
+if [ -n "$expect_color" ]; then
+    launcher_start=$(date +%s)
+    monitor 'sendkey meta_l' || fail 'sendkey failed'
+    wait_launcher open 30 launcher.png ||
+        fail "launcher did not open within 30s: launcher.png fraction $fraction never fell below half of $final_fraction"
+    open_at=$launcher_elapsed
+    type_text konsole
+    sleep 8
+    capture launcher-search.png 0
+    search_fraction=$(python3 -I "$harness_dir/frame_color.py" artifacts/launcher-search.png "$expect_color") ||
+        fail 'cannot measure desktop color in launcher-search.png'
+    LC_ALL=C awk -v f="$search_fraction" -v base="$final_fraction" 'BEGIN { exit !(f < base / 2) }' ||
+        fail "launcher dismissed while typing: launcher-search.png fraction $search_fraction"
+    # Typing hides the app grid (results replace it), a large part of the screen; the
+    # typed text alone is well under 1%. No change: the keys never reached the field.
+    search_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/launcher.png \
+        artifacts/launcher-search.png) || fail 'cannot compare launcher.png and launcher-search.png'
+    LC_ALL=C awk -v f="$search_change" 'BEGIN { exit !(f >= 0.02) }' ||
+        fail "typing did not change the launcher: launcher-search.png differs from launcher.png in $search_change of pixels (search field without keyboard focus?)"
+    launcher_start=$(date +%s)
+    monitor 'sendkey esc' || fail 'sendkey failed'
+    wait_launcher closed 20 launcher-closed.png ||
+        fail "launcher did not close within 20s: launcher-closed.png fraction $fraction did not recover to 90% of $final_fraction"
+    reason="$reason, launcher opened after ${open_at}s and closed after ${launcher_elapsed}s"
+
+    launcher_start=$(date +%s)
+    monitor 'sendkey meta_l' || fail 'sendkey failed'
+    wait_launcher open 30 launcher-reopened.png ||
+        fail "launcher did not reopen within 30s: launcher-reopened.png fraction $fraction never fell below half of $final_fraction"
+    type_text konsole
+    sleep 8
+    launcher_start=$(date +%s)
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    wait_launcher launched 30 launcher-launched.png '#232627' ||
+        fail "launcher did not launch Konsole within 30s: launcher-launched.png fraction $fraction near #232627 was below 8%"
+    reason="$reason, Konsole launched after ${launcher_elapsed}s"
+
+    type_text exit
+    launcher_start=$(date +%s)
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    wait_launcher closed 20 launcher-after.png ||
+        fail "desktop did not recover within 20s after Konsole exited: launcher-after.png fraction $fraction did not recover to 90% of $final_fraction"
+fi
+
 if [ -n "$dark_color" ]; then
     switch_start=$(date +%s)
     for attempt in 1 2; do
@@ -275,7 +349,7 @@ if [ -n "$dark_color" ]; then
     done
     [ -n "$dark_at" ] ||
         fail "dark mode not reached: dark.png has fraction $dark_fraction near $dark_color after two attempts"
-    reason="pass, desktop reached at ${desktop_at}s, still showing at the end, dark mode after ${dark_at}s"
+    reason="$reason, dark mode after ${dark_at}s"
 fi
 
 check_alive

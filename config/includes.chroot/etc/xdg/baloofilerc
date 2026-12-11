@@ -1,0 +1,10 @@
+# Vesper default for Baloo, KDE's file indexer, which the launcher searches for files.
+# Debian ships Baloo with indexing off; Vesper turns it on, indexing file names only
+# ("basic"), not their contents: cheap on CPU and disk, and file contents stay out of
+# the index. Users can change both in System Settings > Search > File Search, which
+# writes ~/.config/baloofilerc and overrides this file.
+[Basic Settings]
+Indexing-Enabled=true
+
+[General]
+only basic indexing=true

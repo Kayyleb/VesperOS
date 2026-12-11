@@ -7,6 +7,10 @@ called **Vesper**.
   <img src="docs/screenshots/desktop-light.png" alt="Vesper desktop in light mode" width="49%">
   <img src="docs/screenshots/desktop-dark.png" alt="Vesper desktop in dark mode" width="49%">
 </p>
+<p>
+  <img src="docs/screenshots/launcher.png" alt="The Vesper launcher: app grid with category chips" width="49%">
+  <img src="docs/screenshots/launcher-search.png" alt="The Vesper launcher showing search results" width="49%">
+</p>
 
 > **Status: early development.** The live ISO is built and booted to the desktop in CI on
 > every push that changes more than docs. Installing has been tested in a VM (UEFI,
@@ -22,13 +26,17 @@ called **Vesper**.
 - **Switching appearance** from a terminal or KRunner:
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
   System Settings, Colors also lists all ten Vesper color schemes.
+- **Launcher:** press Meta, the dock's first button or the search icon in the top bar to
+  search apps, settings pages and files, with a calculator and power actions. With no
+  query it shows an app grid with category chips. It keeps no search history. Files are
+  found by name (KDE's indexer, file names only); turn that off in Settings, File Search.
 - **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
   Discover with Flathub.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
   disk encryption offered in the installer.
 - **Installer:** "Install Vesper" on the live desktop (Calamares).
 
-Planned next: a Spotlight-style launcher with local search, then optional on-device AI.
+Planned next: optional on-device AI.
 See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Try it

@@ -23,6 +23,7 @@ gen:
 	python3 tools/gen/installer.py
 	python3 tools/gen/plasmatheme.py
 	python3 tools/gen/bootsplash.py
+	python3 tools/gen/launcher.py
 
 # Fast preflight: do all listed packages resolve on trixie? (about a minute)
 check-packages:

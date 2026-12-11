@@ -1,0 +1,116 @@
+#!/bin/sh
+# Check the Vesper launcher (org.vesper.launcher) and the top bar's search button
+# (org.vesper.searchbutton) against the built image: their files, the QML modules and
+# KRunner runners they use, and, in the real image, that the launcher window's QML
+# compiles with the Plasma that is installed. The launcher relies on Plasma's private
+# org.kde.plasma.private.kicker module, so a Plasma update that changes it fails the build
+# here instead of shipping a dock button that does nothing. Changes nothing; idempotent.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+plasmoids=$root/usr/share/plasma/plasmoids
+launcher=$plasmoids/org.vesper.launcher
+
+fail() {
+	echo "vesper-launcher: $*" >&2
+	exit 1
+}
+
+for f in "$launcher/metadata.json" "$launcher/contents/config/main.xml" \
+	"$launcher/contents/ui/main.qml" "$launcher/contents/ui/LauncherWindow.qml" \
+	"$launcher/contents/ui/Tokens.qml" \
+	"$plasmoids/org.vesper.searchbutton/metadata.json" \
+	"$plasmoids/org.vesper.searchbutton/contents/ui/main.qml"; do
+	[ -f "$f" ] || fail "missing $f"
+done
+# Meta and the search button reach the launcher only if it says it is a launcher.
+grep -q '"org.kde.plasma.launchermenu"' "$launcher/metadata.json" ||
+	fail "org.vesper.launcher does not provide org.kde.plasma.launchermenu"
+
+# QML modules the two applets import (org.kde.plasma.plasmoid is built into plasmashell).
+for dir in QtCore QtQuick/Controls QtQuick/Layouts org/kde/kirigami \
+	org/kde/kirigamiaddons/components org/kde/coreaddons \
+	org/kde/plasma/private/kicker org/kde/plasma/private/sessions \
+	org/kde/plasma/workspace/dbus; do
+	found=$(find "$root"/usr/lib/*/qt6/qml/$dir -maxdepth 1 -name qmldir 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "missing QML module $dir"
+done
+
+# KRunner runners the launcher searches with.
+for runner in krunner_services krunner_systemsettings calculator krunner_sessions krunner_powerdevil; do
+	found=$(find "$root"/usr/lib/*/qt6/plugins/kf6/krunner -maxdepth 1 -name "$runner.so" 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "missing KRunner runner $runner"
+done
+[ -f "$root/usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop" ] ||
+	fail "missing the Baloo file search runner (plasma-runner-baloosearch.desktop)"
+# Debian ships Baloo with indexing off, which would leave file search empty; Vesper's
+# system default turns on file-name indexing.
+baloo=$root/etc/xdg/baloofilerc
+grep -qx 'Indexing-Enabled=true' "$baloo" 2>/dev/null ||
+	fail "$baloo does not enable file indexing (the launcher's file search needs it)"
+grep -qx 'only basic indexing=true' "$baloo" ||
+	fail "$baloo does not limit indexing to file names"
+# Uncategorized Qt debug output off: Baloo's query parser can log the search text.
+logging=$root/etc/xdg/QtProject/qtlogging.ini
+grep -qxF 'default.debug=false' "$logging" 2>/dev/null ||
+	fail "$logging does not turn off uncategorized debug output (it can carry search text)"
+
+# In the real image (not in tests): create the models with the properties the launcher
+# sets, and compile LauncherWindow.qml (and Tokens.qml) offscreen. A renamed type or
+# property in Plasma's private kicker module fails here.
+if [ -z "$root" ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	cp -R "$launcher/contents/ui" "$tmp/ui"
+	cat >"$tmp/Check.qml" <<'QML'
+import QtQuick
+import org.kde.coreaddons as KCoreAddons
+import org.kde.plasma.private.kicker as Kicker
+import org.kde.plasma.private.sessions as Sessions
+import org.kde.plasma.workspace.dbus as DBus
+
+QtObject {
+    property var apps: Kicker.RootModel {
+        autoPopulate: false
+        flat: true
+        sorted: true
+        showSeparators: false
+        showTopLevelItems: false
+        showAllApps: true
+        showAllAppsCategorized: false
+        showRecentApps: false
+        showRecentDocs: false
+        showPowerSession: false
+        showFavoritesPlaceholder: false
+    }
+    property var runners: Kicker.RunnerModel {
+        mergeResults: true
+        runners: ["krunner_services"]
+    }
+    property var user: KCoreAddons.KUser {}
+    property var session: Sessions.SessionManagement {}
+
+    Component.onCompleted: {
+        const window = Qt.createComponent(Qt.resolvedUrl("ui/LauncherWindow.qml"), Component.PreferSynchronous);
+        if (window.status !== Component.Ready) {
+            console.log("VESPER_LAUNCHER_FAILED", window.errorString());
+        } else {
+            console.log("VESPER_LAUNCHER_COMPILED");
+        }
+        Qt.quit();
+    }
+}
+QML
+	mkdir -m 700 "$tmp/run"
+	out=$(cd "$tmp" && HOME=$tmp XDG_RUNTIME_DIR=$tmp/run XDG_CACHE_HOME=$tmp/cache \
+		XDG_CONFIG_HOME=$tmp/config XDG_DATA_HOME=$tmp/data QML_DISABLE_DISK_CACHE=1 \
+		QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+		timeout 120 qml6 "$tmp/Check.qml" 2>&1) && status=0 || status=$?
+	# Both: the marker (the window compiled) and a clean exit (no hang, no crash).
+	if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q VESPER_LAUNCHER_COMPILED; then
+		printf '%s\n' "$out" >&2
+		fail "the launcher's QML did not load with this Plasma (exit $status, output above)"
+	fi
+fi
+echo "vesper-launcher: launcher and search button checked"
