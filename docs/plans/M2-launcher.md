@@ -76,7 +76,8 @@ use exist (see Tests), so a change fails the build instead of shipping a broken 
   background), `visualParent` the dock button, one `toggle()` shared by the button and
   `Plasmoid.activated` (Meta). It does not close on focus loss by itself, so the launcher
   closes when the window stops being active, on a click outside the panel, and on Esc. The
-  field gets focus on every open; when it closes, focus returns to the previous window.
+  field gets focus on every open; when it closes, KWin picks the window to focus (normally
+  the previous one; with focus-follows-mouse settings, the one under the pointer).
 - **Multiple screens:** the window opens on the output of the dock that owns it. Vesper has
   one dock (on the primary screen), so Meta opens the launcher there. A launcher per
   screen is out of scope.
@@ -94,17 +95,27 @@ falling back to any output; the dock's launcher is the only provider in our layo
 ## Privacy
 
 - No recent apps or recent documents in the launcher.
-- KRunner keeps a history of queries whose results were opened (up to 50, in
-  `~/.local/share/krunnerstaterc`). The launcher turns it off for its own runner manager
-  (`runnerManager.historyEnabled = false` on the merged child), so nothing typed in the
-  launcher is stored. The VM checklist confirms the file is not written.
+- KRunner keeps a history of queries whose results were opened (up to 50). For Kicker's
+  models it goes to `~/.local/state/plasmashellstaterc`, group `[KickerRunnerManager]`,
+  key `History` (KRunner itself uses `~/.local/share/krunnerstaterc`). The launcher turns
+  it off for its own runner manager (`runnerManager.historyEnabled = false` on the merged
+  child), so nothing typed in the launcher is stored. Checked in the VM: neither file
+  gained a query after opening results.
+- Debug logs: Baloo's query parser logs the whole search text with plain `qDebug()` for
+  some queries (for example one starting with ":"), and Plasma's output goes to the
+  journal. Vesper's `/etc/xdg/QtProject/qtlogging.ini` turns uncategorized debug output
+  off for all Qt apps (users can override it). KRunner's own debug category, which can
+  print job ids containing the query, is off unless a user turns it on.
 - Known gap (as in Kickoff): KRunner's run() also counts launches per match id and saves
   them every 5 launches in `~/.local/state/plasmashellstaterc` (`[KickerRunnerManager]`
   `LaunchCounts`). For file results the id is the file's URL, so paths of opened files
   are kept there, locally, next to Baloo's own index of the same paths. The query text is
-  not. KRunner has no switch for it. Owner accepted this (2026-12-10).
+  not, except that a calculator result's id may be its expression (not verified for
+  Plasma 6.3.6). KRunner has no switch for it. Owner accepted this (2026-12-10).
 - File results come from Baloo, so they follow its settings: indexing off means no file
-  results; excluded folders are never shown (checked in the VM). Debian ships Baloo with
+  results; files in excluded folders are not indexed (checked in the VM). A folder
+  excluded after its files were indexed can still show results until Baloo has removed
+  them from its index (KRunner's Baloo runner does not recheck the exclusions). Debian ships Baloo with
   indexing off; Vesper's `/etc/xdg/baloofilerc` turns it on for file names only, not
   contents (found in the VM: without it, file search found nothing). Users can change it
   in System Settings. Owner confirmed (2026-12-10), with an easy way to turn it off: the
@@ -115,10 +126,12 @@ falling back to any output; the dock's launcher is the only provider in our layo
 
 - In the launcher: time from the keystroke to the first visible result and to
   `queryFinished` (which carries no query id and also fires when the text is cleared, so
-  timings are matched to the text they belong to). Shown in the footer; with
-  `QT_LOGGING_RULES="qml.debug=true"` each query's two timings and result count (never the
-  text) are also logged. Enter pressed before the query finishes runs the first match when it
-  does.
+  timings are matched to the text they belong to). The footer shows the result count and
+  the time to the end of the query; with `QT_LOGGING_RULES="qml.debug=true"` both timings
+  and the result count (never the text) are also logged. The first-result time is
+  approximate: while KRunner replaces rows, an old row can briefly count. Enter pressed
+  before the query finishes runs the first match when it does; a click on a row from an
+  earlier query does nothing (the row it showed is about to be replaced).
 - `tools/search-bench.sh`, for the owner's laptop: times the Baloo runner over D-Bus
   (`org.kde.runners.baloo`, `/runner`, `Match`; the apps runner is in-process and has no
   D-Bus endpoint), cold (after `balooctl6` restarts) and warm, over a fixed query list, and
@@ -154,7 +167,7 @@ falling back to any output; the dock's launcher is the only provider in our layo
   window; Enter after fast edits opens the right result; clicks inside the panel keep it
   open and on the scrim close it; a short screen (1280x720) with enough apps to scroll; a
   seeded included and excluded file (only the included one is found); Power opens the
-  chooser; `krunnerstaterc` has no launcher queries; light/dark and an accent. Two screens
+  chooser; neither `krunnerstaterc` nor `plasmashellstaterc` has launcher queries; light/dark and an accent. Two screens
   with different scales and unplugging one: checked if the VM allows, otherwise noted.
 
 ## Out of scope
