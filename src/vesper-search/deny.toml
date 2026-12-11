@@ -7,6 +7,16 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 # Any advisory (vulnerable, unmaintained, yanked) fails the check.
 version = 2
 yanked = "deny"
+ignore = [
+    # SQLite before 3.54 can return stale memory for a crafted database + -wal pair
+    # (CVE-2026-119375). The advisory is for the SQLite source libsqlite3-sys bundles;
+    # we link Debian's libsqlite3 instead (no "bundled" feature), so that copy isn't in
+    # our binary. Debian rates trixie's 3.46 a minor issue with no security update
+    # (no-dsa). vesper-search only opens its own index, in a folder only the user can
+    # write to. The fixed crates need Rust 1.89; trixie has 1.85. Revisit when Debian
+    # updates sqlite3 or Vesper moves to a newer Rust.
+    { id = "RUSTSEC-2026-0459", reason = "system SQLite, not the bundled copy; own index only; see comment" },
+]
 
 [licenses]
 version = 2

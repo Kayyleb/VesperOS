@@ -334,3 +334,12 @@ All five recommendations accepted:
    and `timeline:/` has been reported to the owner.
 4. **Crates from crates.io**, pinned with checksums, checked with `cargo deny`.
 5. **The first index may run on battery**, at idle priority; rescans wait for AC and idle.
+
+## Known issues
+
+- **CVE-2026-119375** (SQLite before 3.54: stale memory from a crafted database + `-wal`
+  pair). `cargo deny` flags it through `libsqlite3-sys` (RUSTSEC-2026-0459), but that
+  advisory covers the bundled SQLite source, which we don't build. Debian's trixie
+  3.46 is affected and marked no-dsa (minor). vesper-search opens only its own index,
+  in a folder only the user can write to. Ignored in `deny.toml` with this reason;
+  revisit when Debian updates sqlite3 or Vesper moves to Rust 1.89 or newer.
