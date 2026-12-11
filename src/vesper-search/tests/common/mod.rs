@@ -16,12 +16,25 @@ impl TempDir {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let p = std::env::temp_dir().join(format!("vesper-search-test-{}-{n}", std::process::id()));
         fs::create_dir(&p).unwrap();
+        // Fixed modes, whatever the umask (002 would make folders group-writable, and an
+        // index refuses a folder others can write to).
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
         // Resolved, so paths match what the crawler sees (macOS: /var is /private/var).
         TempDir(fs::canonicalize(p).unwrap())
     }
 
     pub fn path(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
+    }
+
+    /// Sorted paths of the entries directly inside the temp folder.
+    pub fn listing(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        paths.sort();
+        paths
     }
 
     /// Creates a file (and its folders) with some content.
@@ -35,6 +48,7 @@ impl TempDir {
     pub fn dir(&self, rel: &str) -> PathBuf {
         let p = self.path(rel);
         fs::create_dir_all(&p).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
 }
