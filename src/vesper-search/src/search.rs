@@ -17,6 +17,8 @@ use crate::store::{Candidate, Result, Store};
 /// Candidates read per query before ranking. A common short query can match far more
 /// names; the tiers above fill the results long before these run out.
 const CANDIDATES: i64 = 2000;
+/// At most this many pages of candidates per query (when many are filtered out).
+const CANDIDATE_PAGES: i64 = 10;
 /// Trigrams of a query used to find typo candidates.
 const TYPO_TRIGRAMS: usize = 24;
 /// Longer queries are cut to this many characters (no file name is longer; it also
@@ -33,6 +35,7 @@ pub struct Hit {
     pub tier: u8,
 }
 
+#[derive(Clone)]
 struct Ranked {
     c: Candidate,
     tier: u8,
@@ -60,24 +63,38 @@ pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> 
     }
     let len = q.chars().count();
 
+    // Candidates come in pages, newest first. Usually one page fills the results; more
+    // are read only when `keep` rejects many (files moved or excluded since the last
+    // crawl), so a stale index can't hide a file that still exists. Bounded.
     let mut found: HashMap<i64, Ranked> = HashMap::new();
-    for c in store.prefix(&q, CANDIDATES)? {
-        found.insert(c.id, Ranked { c, tier: 0, typos: 0 });
-    }
-    // Trigram matching needs 3 characters; shorter queries match name starts only.
-    if len >= 3 {
-        for c in store.substring(&q, CANDIDATES)? {
-            let tier = if c.lname.starts_with(&q) {
-                0
-            } else if word_starts(&c.lname, &q) {
-                1
-            } else {
-                2
-            };
-            found.entry(c.id).or_insert(Ranked { c, tier, typos: 0 });
+    let mut hits = Vec::new();
+    for page in 0..CANDIDATE_PAGES {
+        let offset = page * CANDIDATES;
+        let starts = store.prefix(&q, CANDIDATES, offset)?;
+        let mut more = starts.len() as i64 == CANDIDATES;
+        for c in starts {
+            found.insert(c.id, Ranked { c, tier: 0, typos: 0 });
+        }
+        // Trigram matching needs 3 characters; shorter queries match name starts only.
+        if len >= 3 {
+            let contains = store.substring(&q, CANDIDATES, offset)?;
+            more |= contains.len() as i64 == CANDIDATES;
+            for c in contains {
+                let tier = if c.lname.starts_with(&q) {
+                    0
+                } else if word_starts(&c.lname, &q) {
+                    1
+                } else {
+                    2
+                };
+                found.entry(c.id).or_insert(Ranked { c, tier, typos: 0 });
+            }
+        }
+        hits = resolve(store, found.values().cloned().collect(), limit, keep)?;
+        if hits.len() == limit || !more {
+            break;
         }
     }
-    let hits = resolve(store, found.into_values().collect(), limit, keep)?;
 
     // The typo fallback runs when nothing can be shown, not merely when nothing matched:
     // exact matches that are all excluded or deleted must not hide a visible typo match.
@@ -211,6 +228,15 @@ mod tests {
             search(&s, "ivnoxce", 10, &all).unwrap().is_empty(),
             "3 edits in 7 characters"
         );
+        // These share "inv" with invoice, so they reach the distance check and fail it.
+        assert!(
+            search(&s, "invoxxe", 10, &all).unwrap().is_empty(),
+            "2 edits in 7 characters"
+        );
+        assert!(
+            search(&s, "invxxxxe", 10, &all).unwrap().is_empty(),
+            "4 edits in 8 characters"
+        );
         assert_eq!(
             names(&search(&s, "invoyce", 10, &all).unwrap()),
             ["invoice.pdf"],
@@ -245,13 +271,18 @@ mod tests {
         assert!(search(&s, &long, 10, &all).unwrap().is_empty());
         // Generous bound: the cut keeps the fallback's work small even in debug builds.
         assert!(started.elapsed().as_secs() < 2);
-        let name = format!("{}.txt", "y".repeat(300));
+        // Cut to exactly 255 characters: the first 255 match a name exactly (tier 0, no
+        // typo), and the 100 q's after them, which match nothing, are dropped.
+        let name = format!("{}.txt", "y".repeat(255));
         let s = store_with(&[(name.as_str(), 1)]);
-        assert_eq!(
-            search(&s, &"y".repeat(400), 10, &all).unwrap().len(),
-            1,
-            "cut to 255, still matches"
-        );
+        let query = format!("{}{}", "y".repeat(255), "q".repeat(100));
+        let hits = search(&s, &query, 10, &all).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].tier, 0);
+        // One character more than the cut would be a typo at best (tier 3).
+        let name = format!("{}.txt", "y".repeat(254));
+        let s = store_with(&[(name.as_str(), 1)]);
+        assert_eq!(search(&s, &query, 10, &all).unwrap()[0].tier, 3);
     }
 
     #[test]

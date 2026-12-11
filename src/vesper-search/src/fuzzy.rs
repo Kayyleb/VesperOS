@@ -3,6 +3,9 @@
 
 /// The distinct 3-character windows of `text`, at most `max` of them.
 pub fn trigrams(text: &str, max: usize) -> Vec<String> {
+    if max == 0 {
+        return Vec::new();
+    }
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<String> = Vec::new();
     for w in chars.windows(3) {
@@ -71,6 +74,9 @@ mod tests {
     fn distance_works_on_characters_not_bytes() {
         assert_eq!(d("über", "Überweisung".to_lowercase().as_str()), 0);
         assert_eq!(d("uber", "überweisung"), 1);
+        // é inside the pattern is one edit, not two bytes.
+        assert_eq!(d("aéb", "xxaxbxx"), 1);
+        assert_eq!(d("axb", "aéb"), 1);
     }
 
     #[test]
@@ -79,6 +85,7 @@ mod tests {
         assert_eq!(trigrams("aaaa", 10), vec!["aaa"]);
         assert!(trigrams("ab", 10).is_empty());
         assert_eq!(trigrams("abcdef", 2), vec!["abc", "bcd"]);
+        assert!(trigrams("abcdef", 0).is_empty());
         assert_eq!(trigrams("été!", 10), vec!["été", "té!"]);
     }
 

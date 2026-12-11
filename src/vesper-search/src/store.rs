@@ -140,6 +140,14 @@ pub fn phrase(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
+/// A random number that is never 0 (0 means "no incarnation").
+fn random_nonzero() -> i64 {
+    match random_i64() {
+        0 => 1,
+        n => n,
+    }
+}
+
 /// Eight random bytes from the kernel, or a mix of time and process id without it.
 fn random_i64() -> i64 {
     let mut b = [0u8; 8];
@@ -277,8 +285,11 @@ impl Store {
         let store = Store { conn };
         match store.meta("schema")? {
             None => {
+                // Both in one transaction: an index never exists without its incarnation.
+                store.begin()?;
                 store.set_meta("schema", SCHEMA_VERSION)?;
-                store.set_meta("incarnation", random_i64())?;
+                store.set_meta("incarnation", random_nonzero())?;
+                store.commit()?;
             }
             Some(SCHEMA_VERSION) => {}
             Some(_) => return Err(Error::OldSchema),
@@ -379,16 +390,22 @@ impl Store {
     /// FTS5's secure-delete removed their terms). Returns false if a reader kept it
     /// from finishing after a few tries; `open` tries again next time.
     pub fn checkpoint(&self) -> Result<bool> {
+        // No busy waiting inside each try (it would wait the whole 5-second timeout for
+        // a reader); a few short tries instead, about 0.6 s in all.
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let mut done = false;
         for attempt in 0..5 {
             let busy: i64 = self
                 .conn
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
             if busy == 0 {
-                return Ok(true);
+                done = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(20 << attempt));
         }
-        Ok(false)
+        self.conn.busy_timeout(Duration::from_secs(5))?;
+        Ok(done)
     }
 
     /// A random number chosen when this index was created. Ids handed out by one index
@@ -466,24 +483,24 @@ impl Store {
     }
 
     /// Entries whose lowercased name starts with `prefix`, newest first.
-    pub fn prefix(&self, prefix: &str, limit: i64) -> Result<Vec<Candidate>> {
+    pub fn prefix(&self, prefix: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
         // U+10FFFF sorts after every character that can follow the prefix.
         let upper = format!("{prefix}\u{10FFFF}");
         self.candidates(
             "SELECT id, lname, is_dir, mtime FROM entries
              WHERE lname >= ?1 AND lname < ?2 AND parent != 0
-             ORDER BY mtime DESC LIMIT ?3",
-            params![prefix, upper, limit],
+             ORDER BY mtime DESC LIMIT ?3 OFFSET ?4",
+            params![prefix, upper, limit, offset],
         )
     }
 
     /// Entries whose lowercased name contains `text` (3 characters or more), newest
     /// first, so a common query keeps the most recent matches.
-    pub fn substring(&self, text: &str, limit: i64) -> Result<Vec<Candidate>> {
+    pub fn substring(&self, text: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
         self.candidates(
             "SELECT e.id, e.lname, e.is_dir, e.mtime FROM names JOIN entries e ON e.id = names.rowid
-             WHERE names MATCH ?1 AND e.parent != 0 ORDER BY e.mtime DESC LIMIT ?2",
-            params![phrase(text), limit],
+             WHERE names MATCH ?1 AND e.parent != 0 ORDER BY e.mtime DESC LIMIT ?2 OFFSET ?3",
+            params![phrase(text), limit, offset],
         )
     }
 
@@ -554,9 +571,14 @@ mod tests {
         let b = s.upsert(root, b"Report.pdf", false, 20, 200, g).unwrap();
         assert_eq!(a, b);
         assert_eq!(s.entry_count().unwrap(), 1);
-        let c = s.prefix("report", 10).unwrap();
+        let c = s.prefix("report", 10, 0).unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].mtime, 200);
+        let size: i64 = s
+            .conn
+            .query_row("SELECT size FROM entries WHERE id = ?1", [a], |r| r.get(0))
+            .unwrap();
+        assert_eq!(size, 20);
     }
 
     #[test]
@@ -571,10 +593,20 @@ mod tests {
         s.upsert_root(Path::new("/r"), g2).unwrap();
         s.upsert(root, b"keep-notes.txt", false, 1, 1, g2).unwrap();
         assert_eq!(s.sweep(g2).unwrap(), 1);
-        let hits = s.substring("notes", 10).unwrap();
+        let hits = s.substring("notes", 10, 0).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].lname, "keep-notes.txt");
-        assert!(s.substring("gone", 10).unwrap().is_empty());
+        assert!(s.substring("gone", 10, 0).unwrap().is_empty());
+        // The FTS index itself, not only the join back to entries, lost the name.
+        let postings: i64 = s
+            .conn
+            .query_row(
+                "SELECT count(*) FROM names WHERE names MATCH '\"gone\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(postings, 0);
     }
 
     #[test]
@@ -584,10 +616,10 @@ mod tests {
         let root = s.upsert_root(Path::new("/r"), g).unwrap();
         let a = s.upsert(root, b"Invoice-2026.PDF", false, 1, 1, g).unwrap();
         s.upsert(root, b"other.txt", false, 1, 1, g).unwrap();
-        assert_eq!(ids(&s.substring("voice", 10).unwrap()), vec![a]);
-        assert_eq!(ids(&s.substring("2026.pdf", 10).unwrap()), vec![a]);
+        assert_eq!(ids(&s.substring("voice", 10, 0).unwrap()), vec![a]);
+        assert_eq!(ids(&s.substring("2026.pdf", 10, 0).unwrap()), vec![a]);
         // Trigram matching is exact: a typo finds nothing here.
-        assert!(s.substring("invoce", 10).unwrap().is_empty());
+        assert!(s.substring("invoce", 10, 0).unwrap().is_empty());
     }
 
     #[test]
@@ -608,7 +640,7 @@ mod tests {
             "***",
             "\"\"\"",
         ] {
-            let hits = s.substring(q, 10);
+            let hits = s.substring(q, 10, 0);
             assert!(hits.is_ok(), "query {q:?} failed: {hits:?}");
             let hits = hits.unwrap();
             let expected: Vec<i64> = if fold(br#"a "quoted" AND -minus* NEAR(x).txt"#).contains(q) {
@@ -628,9 +660,9 @@ mod tests {
         let a = s
             .upsert(root, "ÄRGER Über Σίσυφος.txt".as_bytes(), false, 1, 1, g)
             .unwrap();
-        assert_eq!(ids(&s.substring("über", 10).unwrap()), vec![a]);
-        assert_eq!(ids(&s.substring("σίσυφος", 10).unwrap()), vec![a]);
-        assert_eq!(ids(&s.prefix("ärg", 10).unwrap()), vec![a]);
+        assert_eq!(ids(&s.substring("über", 10, 0).unwrap()), vec![a]);
+        assert_eq!(ids(&s.substring("σίσυφος", 10, 0).unwrap()), vec![a]);
+        assert_eq!(ids(&s.prefix("ärg", 10, 0).unwrap()), vec![a]);
     }
 
     #[test]
@@ -647,7 +679,9 @@ mod tests {
             b"/home/u/odd\nfolder/caf\xe9-latin1.txt"
         );
         // The invalid byte becomes U+FFFD for searching; the path keeps the real byte.
-        assert_eq!(ids(&s.substring("latin1", 10).unwrap()), vec![file]);
+        assert_eq!(ids(&s.substring("latin1", 10, 0).unwrap()), vec![file]);
+        assert_eq!(ids(&s.substring("f\u{fffd}-l", 10, 0).unwrap()), vec![file]);
+        assert_eq!(ids(&s.prefix("caf\u{fffd}", 10, 0).unwrap()), vec![file]);
         assert!(s.path_of(999_999, &mut cache).unwrap().is_none());
     }
 
@@ -656,8 +690,8 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let g = s.begin_crawl().unwrap();
         s.upsert_root(Path::new("/home/reports"), g).unwrap();
-        assert!(s.prefix("reports", 10).unwrap().is_empty());
-        assert!(s.substring("reports", 10).unwrap().is_empty());
+        assert!(s.prefix("reports", 10, 0).unwrap().is_empty());
+        assert!(s.substring("reports", 10, 0).unwrap().is_empty());
         assert_eq!(s.roots().unwrap(), vec![PathBuf::from("/home/reports")]);
     }
 

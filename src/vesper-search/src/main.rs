@@ -73,12 +73,27 @@ fn absolute(p: &OsStr) -> Result<PathBuf, Fail> {
     Ok(std::env::current_dir()?.join(p))
 }
 
-/// The index file, absolute: never indexed or shown, even with --hidden.
-fn private_db(db: &Path) -> Result<PathBuf, Fail> {
-    match (db.parent().filter(|d| !d.as_os_str().is_empty()), db.file_name()) {
-        (Some(dir), Some(name)) => Ok(absolute(dir.as_os_str())?.join(name)),
-        _ => absolute(db.as_os_str()),
+/// The index file as given (made absolute) and, if that is a link, the file it points
+/// to: never indexed or shown, even with --hidden. Call once the index exists.
+fn private_dbs(db: &Path) -> Result<Vec<PathBuf>, Fail> {
+    let given = match (db.parent().filter(|d| !d.as_os_str().is_empty()), db.file_name()) {
+        (Some(dir), Some(name)) => absolute(dir.as_os_str())?.join(name),
+        _ => absolute(db.as_os_str())?,
+    };
+    let mut paths = vec![given.clone()];
+    if let Ok(real) = fs::canonicalize(db) {
+        if real != given {
+            paths.push(real);
+        }
     }
+    Ok(paths)
+}
+
+fn with_private(mut rules: Rules, db: &Path) -> Result<Rules, Fail> {
+    for p in private_dbs(db)? {
+        rules = rules.with_private(&p);
+    }
+    Ok(rules)
 }
 
 fn value(args: &mut std::vec::IntoIter<OsString>, flag: &str) -> Result<OsString, Fail> {
@@ -167,9 +182,7 @@ fn index(db: &Path, roots: Vec<OsString>, excludes: Vec<PathBuf>, hidden: bool) 
     let store = Store::open(db)?;
     store.set_excludes(&excludes)?;
     store.set_include_hidden(hidden)?;
-    let rules = Rules::new(roots, excludes, hidden)
-        .with_system_mounts()?
-        .with_private(&private_db(db)?);
+    let rules = with_private(Rules::new(roots, excludes, hidden).with_system_mounts()?, db)?;
     let stats = crawl(&store, &rules)?;
     eprintln!(
         "vesper-search: indexed {} entries ({} unreadable, {} removed) in {} ms",
@@ -194,7 +207,7 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize) -> Result<(), Fail> {
         return Err(Fail::Other("no index yet; run vesper-search index first".into()));
     }
     let store = Store::open(db)?;
-    let rules = stored_rules(&store)?.with_private(&private_db(db)?);
+    let rules = with_private(stored_rules(&store)?, db)?;
     let hits = search(&store, &text, limit, &|p| showable(&rules, p))?;
     let mut out = io::stdout().lock();
     for h in hits {
