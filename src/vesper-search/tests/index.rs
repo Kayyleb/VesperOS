@@ -4,7 +4,6 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::ops::RangeInclusive;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -634,45 +633,67 @@ fn typo_fallback_runs_after_deleted_and_excluded_matches_are_filtered() {
 }
 
 #[test]
+fn substring_ranking_uses_one_full_page_when_it_fills_the_limit() {
+    let store = Store::open_in_memory().unwrap();
+    store.begin().unwrap();
+    let g = store.begin_crawl().unwrap();
+    let root = store.upsert_root(Path::new("/r"), g).unwrap();
+    // Two word starts straddle the end of the first page. The other 1,999
+    // candidates rank below either word start, but are newer than both.
+    let outside = store.upsert(root, b"outside-memo", false, 1, 0, g).unwrap();
+    let last = store.upsert(root, b"last-memo", false, 1, 1, g).unwrap();
+    let mut newest = 0;
+    for mtime in 2..=2_000 {
+        newest = store
+            .upsert(root, format!("amemo-{mtime}").as_bytes(), false, 1, mtime, g)
+            .unwrap();
+    }
+    store.commit().unwrap();
+    let hits = search(&store, "memo", 2, &|_| true).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [last, newest]);
+    // Once the other candidates are filtered, the second page must be read.
+    let hits = search(&store, "memo", 2, &|p| {
+        p.ends_with("last-memo") || p.ends_with("outside-memo")
+    })
+    .unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [last, outside]);
+}
+
+#[test]
 fn paging_finds_an_older_match_until_the_candidate_limit() {
     let t = TempDir::new();
     let home = t.dir("home");
-    let older = t.file("home/memo");
-    let newer = t.dir("home/newer");
+    let last = t.file("home/me-last-memo");
+    let outside = t.file("home/me-outside-memo");
     let r = rules(&home);
     let store = Store::open_in_memory().unwrap();
+    store.begin().unwrap();
     let g = store.begin_crawl().unwrap();
     let root = store.upsert_root(&home, g).unwrap();
-    let folder = store.upsert(root, b"newer", true, 0, 0, g).unwrap();
-    store.upsert(root, b"memo", false, 1, 0, g).unwrap();
+    // Both live rows have known positions. All newer rows represent missing files.
+    // "me" exercises only prefix paging, "memo" only substring paging. Neither
+    // query is long enough for the typo fallback.
+    const PAGE_SIZE: i64 = 2_000;
+    const PAGES: i64 = 10;
+    store.upsert(root, b"me-outside-memo", false, 1, 0, g).unwrap();
+    store.upsert(root, b"me-last-memo", false, 1, 1, g).unwrap();
+    for mtime in 2..=PAGE_SIZE * PAGES {
+        let name = format!("me-{mtime}-memo");
+        store.upsert(root, name.as_bytes(), false, 1, mtime, g).unwrap();
+    }
+    store.commit().unwrap();
 
-    // Use explicit, unique mtimes so the older file has a known page position.
-    let index_matches = |mtimes: RangeInclusive<i64>, create_files: bool| {
-        store.begin().unwrap();
-        for mtime in mtimes {
-            let subdir = mtime.to_string();
-            if create_files {
-                t.file(&format!("home/newer/{subdir}/memo"));
-            }
-            let parent = store.upsert(folder, subdir.as_bytes(), true, 0, 0, g).unwrap();
-            store.upsert(parent, b"memo", false, 1, mtime, g).unwrap();
-        }
-        store.commit().unwrap();
-    };
-    index_matches(1..=2_001, true);
-    fs::rename(newer, t.path("moved-outside-home")).unwrap();
-
-    // A four-character query uses both exact candidate streams without the typo fallback.
-    let query = || search(&store, "memo", 1, &|p| showable(&r, p)).unwrap();
-    let hits = query();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].path, older);
-    assert_eq!(hits[0].tier, 0);
-
-    // Model more stale rows under the same missing folder without creating more files.
-    // Ten pages of 2,000 candidates leave the live match beyond the search budget.
-    index_matches(2_002..=20_001, false);
-    assert!(query().is_empty());
+    for (q, tier) in [("me", 0), ("memo", 1)] {
+        assert!(showable(&r, &outside));
+        let hits = search(&store, q, 2, &|p| showable(&r, p)).unwrap();
+        assert_eq!(
+            hits.len(),
+            1,
+            "{q}: positions 20,000 and 20,001 straddle the limit"
+        );
+        assert_eq!(hits[0].path, last, "{q}");
+        assert_eq!(hits[0].tier, tier, "{q}");
+    }
 }
 
 #[cfg(target_os = "macos")]
