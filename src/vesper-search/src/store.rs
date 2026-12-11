@@ -291,7 +291,12 @@ impl Store {
                 store.set_meta("incarnation", random_nonzero())?;
                 store.commit()?;
             }
-            Some(SCHEMA_VERSION) => {}
+            Some(SCHEMA_VERSION) => {
+                // An index left half-made by an older build gets its incarnation now.
+                if store.meta("incarnation")?.unwrap_or(0) == 0 {
+                    store.set_meta("incarnation", random_nonzero())?;
+                }
+            }
             Some(_) => return Err(Error::OldSchema),
         }
         Ok(store)

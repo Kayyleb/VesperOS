@@ -76,9 +76,14 @@ fn absolute(p: &OsStr) -> Result<PathBuf, Fail> {
 /// The index file as given (made absolute) and, if that is a link, the file it points
 /// to: never indexed or shown, even with --hidden. Call once the index exists.
 fn private_dbs(db: &Path) -> Result<Vec<PathBuf>, Fail> {
-    let given = match (db.parent().filter(|d| !d.as_os_str().is_empty()), db.file_name()) {
-        (Some(dir), Some(name)) => absolute(dir.as_os_str())?.join(name),
-        _ => absolute(db.as_os_str())?,
+    // Resolve the folder, not the name: the name may be a link, and both are private.
+    let dir = db
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let given = match db.file_name() {
+        Some(name) => absolute(dir.as_os_str())?.join(name),
+        None => absolute(db.as_os_str())?,
     };
     let mut paths = vec![given.clone()];
     if let Ok(real) = fs::canonicalize(db) {

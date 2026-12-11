@@ -71,14 +71,15 @@ pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> 
     for page in 0..CANDIDATE_PAGES {
         let offset = page * CANDIDATES;
         let starts = store.prefix(&q, CANDIDATES, offset)?;
-        let mut more = starts.len() as i64 == CANDIDATES;
+        let more_starts = starts.len() as i64 == CANDIDATES;
+        let mut more_contains = false;
         for c in starts {
             found.insert(c.id, Ranked { c, tier: 0, typos: 0 });
         }
         // Trigram matching needs 3 characters; shorter queries match name starts only.
         if len >= 3 {
             let contains = store.substring(&q, CANDIDATES, offset)?;
-            more |= contains.len() as i64 == CANDIDATES;
+            more_contains = contains.len() as i64 == CANDIDATES;
             for c in contains {
                 let tier = if c.lname.starts_with(&q) {
                     0
@@ -91,7 +92,12 @@ pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> 
             }
         }
         hits = resolve(store, found.values().cloned().collect(), limit, keep)?;
-        if hits.len() == limit || !more {
+        // Name starts outrank everything else, so a full results list doesn't stop the
+        // search while a later page could still hold a name start that may be shown.
+        let starts_shown = hits.iter().filter(|h| h.tier == 0).count();
+        let want_starts = more_starts && starts_shown < limit;
+        let want_contains = more_contains && hits.len() < limit;
+        if !want_starts && !want_contains {
             break;
         }
     }
