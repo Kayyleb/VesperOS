@@ -226,6 +226,36 @@ fn open_flags(read_only: bool) -> OpenFlags {
     mode | OpenFlags::SQLITE_OPEN_NO_MUTEX
 }
 
+/// Removes `.NAME.new-<16 hex digits>` files (and their side files) that a create
+/// killed midway left beside the index. The name has a random part only this code
+/// makes; such a file is a database nothing else can know the name of.
+fn remove_stale_staging(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let mut prefix = OsString::from(".");
+    prefix.push(name);
+    prefix.push(".new-");
+    let prefix = prefix.as_bytes();
+    let Ok(items) = fs::read_dir(dir) else {
+        return;
+    };
+    for item in items.flatten() {
+        let n = item.file_name();
+        let Some(rest) = n.as_bytes().strip_prefix(prefix) else {
+            continue;
+        };
+        let hex = rest.get(..16).unwrap_or(rest);
+        let suffix = &rest[hex.len()..];
+        let ours = hex.len() == 16
+            && hex.iter().all(u8::is_ascii_hexdigit)
+            && (suffix.is_empty() || SIDE_FILES.iter().any(|s| s.as_bytes() == suffix));
+        if ours && item.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(item.path());
+        }
+    }
+}
+
 fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
@@ -234,7 +264,8 @@ fn euid() -> u32 {
 /// The index's folder must be one only the user (or root) controls: owned by the user
 /// or root, and not writable by others unless sticky (like /tmp, where others can't
 /// rename or delete the user's files). Otherwise someone else could swap the index or
-/// its side files between our checks.
+/// its side files between our checks. Only the folder holding the index is checked,
+/// not the ones above it (as ssh does for its own folder).
 fn check_folder(dir: &Path) -> Result<()> {
     let m = fs::metadata(dir)?;
     let owner_ok = m.uid() == euid() || m.uid() == 0;
@@ -294,9 +325,16 @@ impl Store {
     /// header itself, and closing that file would drop SQLite's locks held by another
     /// connection in the same process (step 2's readers are opened by the writer).
     pub fn open(path: &Path) -> Result<Store> {
-        let path = std::path::absolute(path)?;
+        let mut path = std::path::absolute(path)?;
+        // A link is followed once, here: SQLite keeps the side files next to the real
+        // file, so the checks, a rebuild and a delete all act on that one. A link to
+        // nothing is refused (it would make the index somewhere else).
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            path = fs::canonicalize(&path).map_err(|_| Error::NotAnIndex)?;
+        }
         let dir = path.parent().ok_or(Error::NotAnIndex)?;
         check_folder(dir)?;
+        remove_stale_staging(&path);
         let store = match existing(&path)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Nothing => Self::create(&path)?,
@@ -454,7 +492,9 @@ impl Store {
                 )?;
             }
             self.set_excludes(excludes)?;
-            self.set_include_hidden(hidden)
+            self.set_include_hidden(hidden)?;
+            // Marks that a policy exists, so an empty root list means "no roots".
+            self.set_meta("policy", 1)
         })();
         match result {
             Ok(()) => self.conn.execute_batch("RELEASE set_policy")?,
@@ -591,10 +631,7 @@ impl Store {
     /// The root folders of the policy (`set_policy`). Before any policy is set (an
     /// index built through the library alone), the roots that were crawled.
     pub fn roots(&self) -> Result<Vec<PathBuf>> {
-        let sql = if self
-            .conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM roots)", [], |r| r.get::<_, bool>(0))?
-        {
+        let sql = if self.meta("policy")?.is_some() {
             "SELECT path FROM roots ORDER BY rowid"
         } else {
             "SELECT raw FROM entries WHERE parent = 0 ORDER BY id"
