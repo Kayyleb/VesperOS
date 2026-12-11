@@ -19,7 +19,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// SQLite's `application_id` for a vesper-search index ("VSR1"), so a file that isn't
 /// one is never replaced.
@@ -29,7 +29,7 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS excludes(path BLOB PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS entries(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     parent INTEGER NOT NULL,
     raw BLOB NOT NULL,
     lname TEXT NOT NULL,
@@ -140,7 +140,24 @@ pub fn phrase(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-/// Deletes the index and the files SQLite keeps beside it.
+/// Eight random bytes from the kernel, or a mix of time and process id without it.
+fn random_i64() -> i64 {
+    let mut b = [0u8; 8];
+    if File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_ok()
+    {
+        return i64::from_ne_bytes(b);
+    }
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0);
+    t ^ (i64::from(std::process::id()) << 32)
+}
+
+/// Deletes the index and the files SQLite keeps beside it. Close every connection to
+/// it first.
 pub fn delete_index(path: &Path) -> io::Result<()> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = path.as_os_str().to_owned();
@@ -155,8 +172,10 @@ pub fn delete_index(path: &Path) -> io::Result<()> {
 
 /// What a path holds, from the first bytes of its SQLite header.
 enum Existing {
-    /// Nothing, or an empty file (a new index that was never written).
+    /// No file.
     Nothing,
+    /// An empty file: not ours to take over (it may be someone's empty document).
+    Empty,
     /// A vesper-search index (our application id).
     Ours,
     /// Anything else: another program's database, a document.
@@ -178,7 +197,7 @@ fn existing(path: &Path) -> io::Result<Existing> {
         }
     }
     Ok(if n == 0 {
-        Existing::Nothing
+        Existing::Empty
     } else if n == header.len()
         && &header[..16] == b"SQLite format 3\0"
         && header[68..72] == APPLICATION_ID.to_be_bytes()
@@ -190,33 +209,42 @@ fn existing(path: &Path) -> io::Result<Existing> {
 }
 
 impl Store {
-    /// Opens or creates the index at `path`. A corrupt index, or one from another
-    /// schema version, is deleted and created again empty. A file that isn't a
-    /// vesper-search index is never touched: that is an error.
+    /// Opens the index at `path`, or creates it if there is no file there. A corrupt
+    /// index, or one from another schema version, is deleted and created again empty.
+    /// Any other existing file, even an empty one, is never touched: that is an error.
+    /// Cleanup a previous run left unfinished (see `checkpoint`) is retried here.
     pub fn open(path: &Path) -> Result<Store> {
-        if let Existing::Other = existing(path)? {
-            return Err(Error::NotAnIndex);
-        }
-        match Self::open_file(path) {
-            Err(e) if e.needs_rebuild() => {
-                delete_index(path)?;
-                Self::open_file(path)
-            }
-            other => other,
-        }
+        let store = match existing(path)? {
+            Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
+            Existing::Nothing => Self::create_file(path)?,
+            Existing::Ours => match Self::open_ours(path) {
+                Err(e) if e.needs_rebuild() => {
+                    delete_index(path)?;
+                    Self::create_file(path)?
+                }
+                other => other?,
+            },
+        };
+        store.checkpoint()?;
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Store> {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn open_file(path: &Path) -> Result<Store> {
-        // Create it 0600 before SQLite does: its WAL and shared-memory files copy the mode.
+    /// Creates a new index file. Created 0600 before SQLite opens it (its WAL and
+    /// shared-memory files copy the mode), and only if nothing is there (O_EXCL).
+    fn create_file(path: &Path) -> Result<Store> {
         OpenOptions::new()
-            .create(true)
-            .append(true)
+            .write(true)
+            .create_new(true)
             .mode(0o600)
             .open(path)?;
+        Self::init(Connection::open(path)?)
+    }
+
+    fn open_ours(path: &Path) -> Result<Store> {
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
         Self::init(Connection::open(path)?)
     }
@@ -248,7 +276,10 @@ impl Store {
         }
         let store = Store { conn };
         match store.meta("schema")? {
-            None => store.set_meta("schema", SCHEMA_VERSION)?,
+            None => {
+                store.set_meta("schema", SCHEMA_VERSION)?;
+                store.set_meta("incarnation", random_i64())?;
+            }
             Some(SCHEMA_VERSION) => {}
             Some(_) => return Err(Error::OldSchema),
         }
@@ -336,18 +367,34 @@ impl Store {
     }
 
     /// Deletes every entry an earlier crawl saw and the crawl `generation` did not.
-    /// Returns how many were deleted.
+    /// Returns how many were deleted. Their bytes leave the WAL at the next checkpoint.
     pub fn sweep(&self, generation: i64) -> Result<usize> {
-        let n = self
+        Ok(self
             .conn
-            .execute("DELETE FROM entries WHERE gen < ?1", [generation])?;
-        if n > 0 {
-            // secure_delete zeroes freed pages (and FTS5's secure-delete removes the name's
-            // terms at once); the checkpoint also empties the WAL, which held them too.
-            self.conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            .execute("DELETE FROM entries WHERE gen < ?1", [generation])?)
+    }
+
+    /// Moves everything from the WAL into the database and empties the WAL, so deleted
+    /// rows leave no copy there (secure_delete has zeroed them in the database, and
+    /// FTS5's secure-delete removed their terms). Returns false if a reader kept it
+    /// from finishing after a few tries; `open` tries again next time.
+    pub fn checkpoint(&self) -> Result<bool> {
+        for attempt in 0..5 {
+            let busy: i64 = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy == 0 {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(20 << attempt));
         }
-        Ok(n)
+        Ok(false)
+    }
+
+    /// A random number chosen when this index was created. Ids handed out by one index
+    /// are never valid in another (step 2 puts it in the runner's match ids).
+    pub fn incarnation(&self) -> Result<i64> {
+        Ok(self.meta("incarnation")?.unwrap_or(0))
     }
 
     pub fn entry_count(&self) -> Result<i64> {
@@ -367,15 +414,26 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Replaces the exclusion list in one step: all of the new list or none of it.
     pub fn set_excludes(&self, paths: &[PathBuf]) -> Result<()> {
-        self.conn.execute("DELETE FROM excludes", [])?;
-        for p in paths {
-            self.conn.execute(
-                "INSERT OR IGNORE INTO excludes(path) VALUES (?1)",
-                [p.as_os_str().as_bytes()],
-            )?;
+        self.conn.execute_batch("SAVEPOINT set_excludes")?;
+        let result = (|| -> Result<()> {
+            self.conn.execute("DELETE FROM excludes", [])?;
+            for p in paths {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO excludes(path) VALUES (?1)",
+                    [p.as_os_str().as_bytes()],
+                )?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.conn.execute_batch("RELEASE set_excludes")?,
+            Err(_) => self
+                .conn
+                .execute_batch("ROLLBACK TO set_excludes; RELEASE set_excludes")?,
         }
-        Ok(())
+        result
     }
 
     pub fn excludes(&self) -> Result<Vec<PathBuf>> {

@@ -18,7 +18,7 @@ use store::Store;
 
 /// The rules stored with an index, with this system's mounts.
 pub fn stored_rules(store: &Store) -> store::Result<Rules> {
-    Ok(Rules::new(store.roots()?, store.excludes()?, store.include_hidden()?).with_system_mounts())
+    Ok(Rules::new(store.roots()?, store.excludes()?, store.include_hidden()?).with_system_mounts()?)
 }
 
 /// Whether a search may show `path` now: the rules allow it and it still exists.

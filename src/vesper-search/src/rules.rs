@@ -105,10 +105,28 @@ impl Rules {
         self
     }
 
-    /// Rules with this system's mounts (Linux; elsewhere, none are known).
-    pub fn with_system_mounts(self) -> Rules {
-        let text = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        self.with_mounts(&parse_mountinfo(&text))
+    /// Rules with this system's mounts. On Linux an unreadable mount table is an
+    /// error, not "no mounts": it would let network and vault mounts be indexed.
+    /// Elsewhere (the tests on macOS) no mounts are known.
+    pub fn with_system_mounts(self) -> std::io::Result<Rules> {
+        if cfg!(target_os = "linux") {
+            let text = fs::read_to_string("/proc/self/mountinfo")?;
+            Ok(self.with_mounts(&parse_mountinfo(&text)))
+        } else {
+            Ok(self)
+        }
+    }
+
+    /// Never index or show the index itself (`db`) or the files SQLite keeps beside it,
+    /// whatever the other rules say, hidden files included. Only those files: the
+    /// folder holding them may be an indexed folder.
+    pub fn with_private(mut self, db: &Path) -> Rules {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = db.as_os_str().to_owned();
+            name.push(suffix);
+            self.excluded.push(PathBuf::from(name));
+        }
+        self
     }
 
     pub fn roots(&self) -> &[PathBuf] {

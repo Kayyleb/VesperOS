@@ -3,7 +3,7 @@
 //! 1. The name starts with the query.
 //! 2. A word in the name starts with it.
 //! 3. The name contains it.
-//! 4. Only when 1 to 3 find nothing: names within a typo or two of the query.
+//! 4. Only when 1 to 3 find nothing that may be shown: names within a typo or two.
 //!
 //! Within a tier: fewer typos, then newer, then shorter names.
 
@@ -77,18 +77,35 @@ pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> 
             found.entry(c.id).or_insert(Ranked { c, tier, typos: 0 });
         }
     }
+    let hits = resolve(store, found.into_values().collect(), limit, keep)?;
+
+    // The typo fallback runs when nothing can be shown, not merely when nothing matched:
+    // exact matches that are all excluded or deleted must not hide a visible typo match.
+    // It is best effort: a typo can leave a name sharing no trigram with the query
+    // ("abcde" and "abxde"), and then it isn't found.
     let max = allowed_typos(len);
-    if found.is_empty() && max > 0 {
-        let pattern: Vec<char> = q.chars().collect();
-        for c in store.any_trigram(&trigrams(&q, TYPO_TRIGRAMS), CANDIDATES)? {
-            let typos = substring_distance(&pattern, &c.lname.chars().collect::<Vec<_>>());
-            if typos <= max {
-                found.insert(c.id, Ranked { c, tier: 3, typos });
-            }
+    if !hits.is_empty() || max == 0 {
+        return Ok(hits);
+    }
+    let pattern: Vec<char> = q.chars().collect();
+    let mut fuzzy = Vec::new();
+    for c in store.any_trigram(&trigrams(&q, TYPO_TRIGRAMS), CANDIDATES)? {
+        let typos = substring_distance(&pattern, &c.lname.chars().collect::<Vec<_>>());
+        if typos <= max {
+            fuzzy.push(Ranked { c, tier: 3, typos });
         }
     }
+    resolve(store, fuzzy, limit, keep)
+}
 
-    let mut ranked: Vec<Ranked> = found.into_values().collect();
+/// Sorts candidates (tier, typos, newest, shortest name) and returns the first `limit`
+/// that `keep` allows, with their paths.
+fn resolve(
+    store: &Store,
+    mut ranked: Vec<Ranked>,
+    limit: usize,
+    keep: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<Hit>> {
     ranked.sort_by_key(|r| {
         (
             r.tier,
@@ -98,7 +115,6 @@ pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> 
             r.c.id,
         )
     });
-
     let mut cache = HashMap::new();
     let mut hits = Vec::new();
     for r in ranked {

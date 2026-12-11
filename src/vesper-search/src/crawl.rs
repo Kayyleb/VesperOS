@@ -20,6 +20,9 @@ pub struct Stats {
     pub errors: u64,
     /// Entries removed because this crawl didn't see them.
     pub swept: usize,
+    /// Whether the WAL was emptied afterwards (false: a reader held it; retried on the
+    /// next open).
+    pub clean: bool,
 }
 
 pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
@@ -83,5 +86,6 @@ pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
     }
     store.commit()?;
     stats.swept = store.sweep(generation)?;
+    stats.clean = store.checkpoint()?;
     Ok(stats)
 }

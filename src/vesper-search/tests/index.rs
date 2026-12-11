@@ -175,6 +175,7 @@ fn vec_stats(entries: u64, errors: u64, swept: usize) -> vesper_search::crawl::S
         entries,
         errors,
         swept,
+        clean: true,
     }
 }
 
@@ -289,10 +290,16 @@ fn a_file_that_is_not_our_index_is_never_touched() {
         assert_eq!(fs::read(path).unwrap(), before, "{} changed", path.display());
         assert_eq!(fs::metadata(path).unwrap().permissions().mode(), mode);
     }
-    // An empty file is a new index that was never written: fine to use.
+    // An empty file could be anyone's (an empty document): refused and left as it is.
     let empty = t.path("empty.sqlite");
     fs::write(&empty, b"").unwrap();
-    Store::open(&empty).unwrap();
+    fs::set_permissions(&empty, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        Store::open(&empty),
+        Err(vesper_search::store::Error::NotAnIndex)
+    ));
+    assert_eq!(fs::metadata(&empty).unwrap().len(), 0);
+    assert_eq!(fs::metadata(&empty).unwrap().permissions().mode() & 0o777, 0o644);
 }
 
 #[test]
