@@ -279,6 +279,10 @@ if [ -n "$expect_color" ]; then
     type_text konsole
     sleep 8
     capture launcher-search.png 0
+    search_fraction=$(python3 -I "$harness_dir/frame_color.py" artifacts/launcher-search.png "$expect_color") ||
+        fail 'cannot measure desktop color in launcher-search.png'
+    LC_ALL=C awk -v f="$search_fraction" -v base="$final_fraction" 'BEGIN { exit !(f < base / 2) }' ||
+        fail "launcher dismissed while typing: launcher-search.png fraction $search_fraction"
     # Typing hides the app grid (results replace it), a large part of the screen; the
     # typed text alone is well under 1%. No change: the keys never reached the field.
     search_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/launcher.png \

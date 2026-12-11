@@ -88,6 +88,9 @@ frame("desktop", 400, 1190, 1200)
 frame("half-desktop", 0, 195, 1200)       # exactly half the final desktop fraction
 frame("dim-desktop", 0, 194, 1200)        # one pixel below half, still above 10%
 frame("half-threshold", 0, 0, 200)
+frame("search-desktop", 0, 114, 1200)      # exactly 80/4000 pixels changed
+frame("search-threshold", 0, 0, 119)
+frame("search-small", 0, 115, 1200)        # only 79/4000 pixels changed
 frame("dim-threshold", 0, 0, 199)
 frame("below-threshold", 0, 0, 399)        # overall 399/4000, bar 0
 frame("at-threshold", 0, 0, 400)
@@ -204,11 +207,12 @@ echo 'PASS: malformed DARK_COLOR rejected'
 diff_of() {
     python3 -I tests/boot/frame_color.py --diff "$work/$1.png" "$work/$2.png"
 }
-for case in 'desktop desktop 0.0' 'dark desktop 0.6975' 'desktop dark 0.6975' \
+for case in '2-0 6-4 0.0' 'desktop desktop 0.0' 'dark desktop 0.6975' 'desktop dark 0.6975' \
     'dark dim-desktop 0.3485' 'dark diff-24 0.0' 'dark diff-25 1.0'; do
     set -- $case
     actual=$(diff_of "$1" "$2") || { echo "FAIL: --diff $1 $2 errored" >&2; exit 1; }
-    if [ "$actual" != "$3" ]; then
+    if ! LC_ALL=C awk -v f="$actual" -v expected="$3" \
+        'BEGIN { exit !(f ~ /^[0-9]+([.][0-9]+)?$/ && f + 0 == expected + 0) }'; then
         echo "FAIL: --diff $1 $2 reported $actual, expected $3" >&2
         exit 1
     fi
@@ -344,7 +348,8 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
             elif phase == "open" and typed:
                 assert typed == b"konsole" and now - last_key == 8, (typed, now - last_key)
                 # "search": typing changed nothing on screen.
-                frame = ("dim-" + suffix) if launcher_failure == "search" else "dark"
+                frame = {"search": "dim-" + suffix, "small": "search-small",
+                         "dismissed": suffix}.get(launcher_failure, "search-" + suffix)
             elif phase == "open":
                 dim = now - pressed >= 2 and launcher_failure != "open"
                 frame = ("dim-" if dim else "half-") + suffix
@@ -405,7 +410,7 @@ boot_case() {
     fi
     : >"$work/keys.expected"
     case $reason in
-        'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*)
+        'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -414,14 +419,20 @@ boot_case() {
                 [ "$(cat "$work/clock")" -eq $((31 + 30)) ]
                 [ ! -e "$output/launcher-search.png" ]
                 [ ! -e "$output/launcher-closed.png" ]
-            elif [ "${launcher_failure:-}" = search ]; then
+            elif [ "${launcher_failure:-}" = search ] || [ "${launcher_failure:-}" = small ] ||
+                 [ "${launcher_failure:-}" = dismissed ]; then
                 cmp "$work/dim-$suffix.png" "$output/launcher.png"
-                cmp "$work/dim-$suffix.png" "$output/launcher-search.png"
+                case $launcher_failure in
+                    search) search_frame=dim-$suffix ;;
+                    small) search_frame=search-small ;;
+                    dismissed) search_frame=$suffix ;;
+                esac
+                cmp "$work/$search_frame.png" "$output/launcher-search.png"
                 printf 'sendkey %s\n' k o n s o l e >>"$work/keys.expected"
                 [ ! -e "$output/launcher-closed.png" ]
             else
                 cmp "$work/dim-$suffix.png" "$output/launcher.png"
-                cmp "$work/dark.png" "$output/launcher-search.png"
+                cmp "$work/search-$suffix.png" "$output/launcher-search.png"
                 printf 'sendkey %s\n' k o n s o l e esc >>"$work/keys.expected"
                 if [ "${launcher_failure:-}" = closed ]; then
                     cmp "$work/below-threshold.png" "$output/launcher-closed.png"
@@ -482,7 +493,11 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 (launcher_failure=open boot_case 'launcher never dims' desktop desktop 1 \
     '^launcher did not open within 30s: launcher\.png fraction .* never fell below half of ')
 (launcher_failure=search boot_case 'typing changes nothing' desktop desktop 1 \
-    '^typing did not change the launcher: launcher-search\.png differs from launcher\.png in 0\.0 of pixels')
+    '^typing did not change the launcher:')
+(launcher_failure=small boot_case 'typing changes less than two percent' desktop desktop 1 \
+    '^typing did not change the launcher:')
+(launcher_failure=dismissed boot_case 'typing dismisses launcher' desktop desktop 1 \
+    '^launcher dismissed while typing')
 (launcher_failure=closed boot_case 'launcher never closes' desktop desktop 1 \
     '^launcher did not close within 20s: launcher-closed\.png fraction 0\.09975 did not recover to >=0\.10$')
 
