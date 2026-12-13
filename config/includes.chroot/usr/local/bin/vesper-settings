@@ -1,0 +1,4 @@
+#!/bin/sh
+# vesper-settings: open Vesper Settings, a short list of everyday settings pages
+# (/usr/share/vesper/settings/Main.qml). "All settings" in it opens KDE System Settings.
+exec qml6 /usr/share/vesper/settings/Main.qml "$@"

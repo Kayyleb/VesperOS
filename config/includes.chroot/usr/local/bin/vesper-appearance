@@ -86,7 +86,7 @@ case ${mode:-$cur_mode} in
 esac
 new_accent=$(printf '%s' "${accent:-$cur_accent}" | tr '[:upper:]' '[:lower:]')
 case $new_accent in
-	''|*[!a-z]*) die "unknown accent '$accent' (try --list)" ;;
+	''|*[!abcdefghijklmnopqrstuvwxyz]*) die "unknown accent '$accent' (try --list)" ;;
 esac
 
 scheme="Vesper$(cap "$new_mode")$(cap "$new_accent")"

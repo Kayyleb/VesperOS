@@ -2,7 +2,7 @@
 set -eu
 
 cd "$(dirname "$0")/.."
-work=$(mktemp -d)
+work=$(mktemp -d /tmp/vesper-gen.XXXXXXXX)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
 export TMPDIR="$work" PYTHONDONTWRITEBYTECODE=1
@@ -134,7 +134,7 @@ PY
 }
 
 check_colors() {
-    python3 - "$colors" "$tokens" "$1" <<'PY'
+    python3 -B - "$colors" "$tokens" "$1" <<'PY'
 import configparser
 import json
 import re
@@ -216,6 +216,16 @@ def check_contrast(scheme, name):
                 assert ratio >= 4.5, f'{context} on {background}: {ratio:.4f}:1 < 4.5:1'
 
 
+def mark_contrast(scheme, name):
+    mark = luminance(rgb(scheme['Colors:Button']['DecorationFocus'], name))
+    backing = luminance(rgb(scheme['Colors:Window']['BackgroundNormal'], name))
+    ratio = (max(mark, backing) + 0.05) / (min(mark, backing) + 0.05)
+    status = 'PASS' if ratio >= 3 else 'FAIL'
+    print(f'{status}: {name} focus mark on backing {ratio:.4f}:1 (need 3:1)')
+    return ratio >= 3
+
+
+passed = True
 for mode in ('light', 'dark'):
     for accent in ('neutral', 'sage', 'amber', 'rose', 'blue'):
         name = f'Vesper{mode.title()}{accent.title()}'
@@ -227,8 +237,12 @@ for mode in ('light', 'dark'):
             check_format(scheme, text, name, mode, accent)
         elif sys.argv[3] == 'palette':
             check_palette(scheme, name, mode, accent)
+        elif sys.argv[3] == 'mark':
+            if not mark_contrast(scheme, name):
+                passed = False
         else:
             check_contrast(scheme, name)
+sys.exit(0 if passed else 1)
 PY
 }
 
@@ -570,7 +584,7 @@ expected_launchers = [
     'preferred://browser',
     'applications:org.kde.konsole.desktop',
     'applications:org.kde.marknote.desktop',
-    'applications:systemsettings.desktop',
+    'applications:vesper-settings.desktop',
 ]
 paths = [out / package / 'contents/layouts/org.kde.plasma.desktop-layout.js'
          for package in ('org.vesper.desktop.light', 'org.vesper.desktop')]
@@ -672,11 +686,14 @@ if mode == 'static':
         'org.kde.dolphin.desktop': {'dolphin'},
         'org.kde.konsole.desktop': {'konsole'},
         'org.kde.marknote.desktop': {'marknote'},
-        'systemsettings.desktop': {'systemsettings', 'kde-plasma-desktop'},
     }
     for launcher in launchers:
         scheme, _, desktop_id = launcher.partition(':')
-        if scheme == 'applications':
+        if desktop_id == 'vesper-settings.desktop':
+            assert (Path('config/includes.chroot/usr/share/applications') / desktop_id).is_file(), (
+                f'{launcher}: missing desktop file in image'
+            )
+        elif scheme == 'applications':
             assert providers[desktop_id] & packages, f'{launcher}: no provider in package lists'
     required = {'dolphin', 'konsole', 'marknote', 'kde-plasma-desktop'}
     assert required <= packages, f'missing package list entries: {sorted(required - packages)}'
@@ -728,7 +745,7 @@ plasmatheme_deterministic() {
 }
 
 check_plasmatheme_svg() {
-    python3 -I - "$plasmatheme" "$tokens" "$lookandfeel" "$@" <<'PY'
+    python3 -I -B - "$plasmatheme" "$tokens" "$lookandfeel" "$@" <<'PY'
 import json
 import re
 import sys
@@ -901,20 +918,48 @@ elif check == 'opacity':
         normalized.append(ET.canonicalize(ET.tostring(root), strip_text=True))
     assert normalized[0] == normalized[1], 'translucent and solid panel SVGs differ beyond background fill-opacity'
 elif check == 'tasks':
+    sys.path.insert(0, 'tools/gen')
+    from plasmatheme import TASK_STATES
+
     _, ids = read_svg(out / 'widgets/tasks.svg')
+    assert TASK_STATES['focus'][0] == 'ColorScheme-Text', 'focus fill must use the window text color'
+    normal_x, normal_y = bounds(ids['normal-topleft'])[:2]
+    focused = ('focus', 'focus-hover')
+    marks = {key for key in ids if key.endswith(('-mark', '-mark-backing'))}
+    assert marks == {f'{state}-{part}' for state in focused for part in ('mark', 'mark-backing')}, marks
+    assert TASK_STATES['focus-hover'] == ('ColorScheme-Text', 0.16), 'wrong focus-hover fill'
     opacity = {}
-    for state in ('normal', 'hover', 'focus', 'minimized', 'attention', 'progress'):
+    for state in ('normal', 'hover', 'focus', 'focus-hover', 'minimized', 'attention', 'progress'):
         prefix = state + '-'
         check_frame(ids, prefix, radius['button'])
-        if state in ('attention', 'progress'):
-            continue
+        x, y = bounds(ids[prefix + 'topleft'])[:2]
+        dx, dy = x - normal_x, y - normal_y
         for piece in pieces:
             ident = prefix + piece
-            fills = [element for element in ids[ident].iter() if has_color_class(element)]
-            assert fills, f'{ident}: missing task fill'
-            for element in fills:
-                alpha = float(style(element).get('fill-opacity', '1'))
-                assert opacity.setdefault(state, alpha) == alpha, f'{ident}: inconsistent fill opacity'
+            group = ids[ident]
+            marked = state in focused and piece == 'bottom'
+            expected_count = 3 if marked else 1
+            assert group.tag == svg + 'g' and len(group) == expected_count, f'{ident}: unexpected shapes'
+            fill = group[0]
+            assert fill.tag == svg + ('path' if piece in corners else 'rect'), f'{ident}: wrong shape'
+            alpha = float(style(fill)['fill-opacity'])
+            assert (fill.get('class'), alpha) == TASK_STATES[state], f'{ident}: wrong state fill'
+            opacity[state] = alpha
+            if state in focused:
+                # All nine base pieces retain the normal frame geometry, translated as a unit.
+                left, top, right, bottom = bounds(ids['normal-' + piece][0])
+                assert bounds(fill) == (left + dx, top + dy, right + dx, bottom + dy), ident
+            if marked:
+                backing, mark = group[1:]
+                for element, suffix, color in ((backing, 'mark-backing', 'ColorScheme-Background'),
+                                               (mark, 'mark', 'ColorScheme-ButtonFocus')):
+                    key = prefix + suffix
+                    assert element is ids[key] and element.tag == svg + 'rect', f'{ident}: expected {key}'
+                    assert element.get('class') == color, f'{key}: expected {color}'
+                    assert float(style(element)['fill-opacity']) == 1, f'{key}: must be opaque'
+                left, _, right, bottom = bounds(fill)
+                assert bounds(mark) == (left, bottom - 4, right, bottom - 1), f'{ident}: wrong bar geometry'
+                assert bounds(backing) == (left, bottom - 5, right, bottom), f'{ident}: wrong backing geometry'
     assert opacity['normal'] == 0, f'normal task opacity must be zero: {opacity}'
     assert 0 < opacity['minimized'] < opacity['hover'] < opacity['focus'] <= 1, f'wrong task opacities: {opacity}'
 elif check == 'dialogs':
@@ -1419,6 +1464,7 @@ run_case 'colors: generates exactly ten named schemes' colors_generate
 run_case 'colors: scheme names, sections and RGB values' check_colors format
 run_case 'colors: palettes and exact accent fills and decorations' check_colors palette
 run_case 'colors: every text role has 4.5:1 contrast on both backgrounds' check_colors contrast
+check_colors mark || failed=1
 run_case 'colors: low contrast reports roles and leaves an empty output directory empty' colors_reject_empty
 run_case 'colors: low contrast preserves existing outputs byte-for-byte' colors_reject_seeded
 run_case 'colors: prunes stale Vesper schemes and preserves Breeze' colors_prune
