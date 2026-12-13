@@ -37,7 +37,7 @@ run:
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
 	sh tools/run-iso.sh "$(ISO)"
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/installer/* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:

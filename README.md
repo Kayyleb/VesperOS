@@ -10,8 +10,8 @@ called **Vesper**.
 
 > **Status: early development.** The live ISO is built and booted to the desktop in CI on
 > every push that changes more than docs. Installing has been tested in a VM (UEFI,
-> Secure Boot, encrypted, offline), not yet on real hardware. Dual-booting with Debian
-> on the same disk does not work yet.
+> Secure Boot, encrypted, offline), not yet on real hardware. Dual-booting beside Debian
+> needs its own EFI partition (see below).
 
 ## What works now
 
@@ -26,7 +26,9 @@ called **Vesper**.
   Discover with Flathub.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
   disk encryption offered in the installer.
-- **Installer:** "Install Vesper" on the live desktop (Calamares).
+- **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite
+  other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
+  partition with a system already there.
 
 Planned next: a Spotlight-style launcher with local search, then optional on-device AI.
 See [`docs/ROADMAP.md`](docs/ROADMAP.md).
@@ -41,6 +43,30 @@ make iso      # build vesper-*.iso (10-40 minutes the first time)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
 make test     # run the tests (also: make lint)
 ```
+
+## Installing beside another system
+
+Start the USB stick in UEFI mode (not "Legacy" or "CSM") so Vesper is added to the
+computer's boot menu next to the other system.
+
+- **Windows, Ubuntu, Mint:** use "Install alongside", or shrink the disk in Windows first
+  and choose "Replace a partition" on the free space. Vesper adds its own folder to the
+  shared EFI partition and leaves Windows' fallback boot loader alone. Windows keeps the
+  hardware clock in local time and Vesper in UTC; to stop the clock jumping after
+  switching, run this once in an administrator Command Prompt in Windows:
+  `reg add "HKLM\System\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /t REG_DWORD /d 1 /f`.
+  If Windows uses BitLocker, have the recovery key ready before installing.
+- **Debian (and systems that use Debian's boot loader):** Vesper needs its own EFI
+  partition, because Debian's signed GRUB always opens Debian's menu. "Install Vesper"
+  warns when it finds one. In the installer choose **Manual partitioning**, create a
+  512 MiB FAT32 partition with mount point `/boot/efi` and the `boot` flag, and leave the
+  existing EFI partition unmounted and unformatted.
+- Pick which system to start from the computer's boot menu (often F12, F11 or Esc).
+
+<p>
+  <img src="docs/screenshots/install-dualboot-warning.png" alt="Install Vesper warns that an EFI partition has a Debian boot loader" width="40%">
+  <img src="docs/screenshots/install-own-efi-partition.png" alt="Manual partitioning: a new 512 MiB EFI partition for Vesper, Debian's left unmounted" width="58%">
+</p>
 
 ## Layout
 

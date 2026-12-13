@@ -1,0 +1,74 @@
+#!/bin/sh
+# efi-fallback FIRMWARE ESP: set up the UEFI fallback boot path (EFI/BOOT/BOOTX64.EFI),
+# unless another system already uses it. Runs in the installed system (chroot) near the
+# end of the install, from the shellprocess@vesper_efi_fallback step that
+# 0400-installer.hook.chroot adds; FIRMWARE is "efi" or "bios", ESP the ESP's mount point
+# (/boot/efi).
+#
+# GRUB lives in EFI/vesper. Firmware that loses its boot entries (an NVRAM reset, some
+# firmware updates) starts EFI/BOOT/BOOTX64.EFI instead. Debian's way of filling it:
+# grub-install --force-extra-removable puts shim, GRUB, MokManager and shim's fallback
+# (fbx64.efi) in EFI/BOOT; fbx64.efi recreates the entry for EFI/vesper from
+# EFI/vesper/BOOTX64.CSV and boots it. The debconf answer makes every later GRUB update
+# refresh EFI/BOOT too.
+#
+# On an ESP shared with another system (Windows, another Linux) EFI/BOOT/BOOTX64.EFI is
+# usually that system's, and it needs it after an NVRAM reset. So Vesper writes it only
+# when it is missing or is already the shim Vesper would install (the same signed shim,
+# which Debian's fallback also uses). Otherwise the file is left as it is and GRUB
+# updates are told not to touch it. Calamares' own copy (installEFIFallback) is off.
+#
+# Failures stop the install. VESPER_ROOT (default empty) prefixes the paths it reads;
+# tests use it with stub grub-install and debconf-set-selections.
+set -eu
+
+[ $# -eq 2 ] || {
+	echo "usage: efi-fallback FIRMWARE ESP" >&2
+	exit 2
+}
+firmware=$1
+esp=$2
+root=${VESPER_ROOT:-}
+
+if [ "$firmware" != efi ]; then
+	echo "efi-fallback: $firmware install, nothing to do"
+	exit 0
+fi
+
+shim=$root/usr/lib/shim/shimx64.efi.signed
+[ -s "$shim" ] || {
+	echo "efi-fallback: missing $shim" >&2
+	exit 1
+}
+[ -d "$root$esp" ] || {
+	echo "efi-fallback: no ESP at $root$esp" >&2
+	exit 1
+}
+
+# The current fallback loader, if any. FAT ignores case, but tests may not run on FAT,
+# so look the names up without relying on it.
+lookup() {
+	for entry in "$1"/* "$1"/.[!.]*; do
+		[ -e "$entry" ] || continue
+		name=$(basename "$entry" | tr '[:lower:]' '[:upper:]')
+		if [ "$name" = "$2" ]; then
+			printf '%s\n' "$entry"
+			return 0
+		fi
+	done
+	return 1
+}
+current=
+if efi=$(lookup "$root$esp" EFI) && boot=$(lookup "$efi" BOOT); then
+	current=$(lookup "$boot" BOOTX64.EFI) || current=
+fi
+
+if [ -z "$current" ] || cmp -s "$current" "$shim"; then
+	echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections
+	grub-install --target=x86_64-efi --efi-directory="$esp" --bootloader-id=vesper \
+		--force-extra-removable
+	echo "efi-fallback: EFI/BOOT set up for Vesper"
+else
+	echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean false' | debconf-set-selections
+	echo "efi-fallback: ${current#"$root"} belongs to another system; left as it is"
+fi

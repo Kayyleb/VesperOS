@@ -25,6 +25,8 @@ systemd-oomd
 # Installer
 calamares
 calamares-settings-debian
+# The "Install Vesper" launcher's warning dialog (vesper-install).
+kdialog
 
 # Apps
 flatpak

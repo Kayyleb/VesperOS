@@ -1,11 +1,13 @@
 #!/bin/sh
 set -eu
 
-cd "$(dirname "$0")/.."
 work=$(mktemp -d)
+work=$(CDPATH='' cd "$work" && pwd -P)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
-export TMPDIR="$work"
+cd "$(dirname "$0")/.."
+export TMPDIR="$work" PYTHONDONTWRITEBYTECODE=1 HOME="$work/home" XDG_CACHE_HOME="$work/cache"
+mkdir -p "$HOME" "$XDG_CACHE_HOME"
 unset PYTHONOPTIMIZE
 
 hook=config/hooks/live/0400-installer.hook.chroot
@@ -18,6 +20,44 @@ mkdir -p "$baseline/etc" "$baseline/usr/lib" "$baseline/$(dirname "$launcher")" 
 cp -R "$includes/etc/calamares" "$baseline/etc/"
 cp "$includes/$icon" "$baseline/$icon"
 printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
+
+espcheck=usr/lib/calamares/modules/vesper-espcheck
+fallback=usr/lib/vesper/installer/efi-fallback
+for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback"; do
+    mkdir -p "$baseline/$(dirname "$file")"
+    cp -p "$includes/$file" "$baseline/$file"
+done
+mkdir -p "$baseline/usr/bin"
+touch "$baseline/usr/bin/kdialog"
+chmod +x "$baseline/usr/bin/kdialog"
+
+# Exercise the real renderer when available. Otherwise supply a blank PNG with
+# the SVG's dimensions so the hook can still be tested without librsvg.
+if ! command -v rsvg-convert >/dev/null 2>&1; then
+    mkdir "$work/bin"
+    cat >"$work/bin/rsvg-convert" <<'PY'
+#!/usr/bin/env python3
+import struct
+import sys
+import xml.etree.ElementTree as ET
+import zlib
+from pathlib import Path
+
+flag, output, source = sys.argv[1:]
+assert flag == "-o"
+svg = ET.parse(source).getroot()
+width, height = (int(svg.attrib[key]) for key in ("width", "height"))
+
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+pixels = zlib.compress(bytes(height * (1 + width)))
+Path(output).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b""))
+PY
+    chmod +x "$work/bin/rsvg-convert"
+    export PATH="$work/bin:$PATH"
+fi
 
 # Fixtures from Debian trixie's calamares-settings-debian 13.0.13.
 cat >"$baseline/etc/calamares/settings.conf" <<'EOF'
@@ -204,8 +244,8 @@ efiBootMgr: "efibootmgr"
 # seems to be the only one). If you set this to false, take care
 # to add another module to optionally install the fallback on those
 # boards that need it.
-installEFIFallback: true
 EOF
+printf '%s\n' 'installEFIFallback: true ' >>"$baseline/etc/calamares/modules/bootloader.conf"
 
 cat >"$baseline/etc/calamares/modules/welcome.conf" <<'EOF'
 ---
@@ -256,6 +296,9 @@ check_success() {
 
     # Compare the entire settings file, including the unchanged show and exec lists.
     sed -e 's/^branding: debian$/branding: vesper/' \
+        -e '/^  - mount$/a\
+  - vesper-espcheck
+' \
         -e '/^  - umount$/i\
   - shellprocess@vesper_efi_fallback\
   - shellprocess@vesper_cleanup
@@ -278,20 +321,22 @@ EOF
     printf '%s\n' 'efiBootloaderId: "vesper"' >"$work/efi-id.expected"
     diff -u "$work/efi-id.expected" "$work/efi-id"
 
+    check_fallback_key "$cal/modules/bootloader.conf"
+
     sed -E 's/^(show(Support|KnownIssues|ReleaseNotes)Url:[[:space:]]*)true$/\1false/' \
         "$baseline/etc/calamares/modules/welcome.conf" >"$work/welcome.expected"
     diff -u "$work/welcome.expected" "$cal/modules/welcome.conf"
 
     grep -qx 'Name=Install Vesper' "$root/$launcher"
     grep -qx 'Icon=vesper-installer' "$root/$launcher"
-    grep -qx 'Exec=calamares-install-debian' "$root/$launcher"
-    if grep -Ei '^(Comment|Keywords)=.*debian' "$root/$launcher"; then
-        echo 'launcher Comment or Keywords still mentions Debian' >&2
+    grep -qx 'Exec=vesper-install' "$root/$launcher"
+    if grep -i debian "$root/$launcher"; then
+        echo 'launcher still mentions Debian' >&2
         return 1
     fi
     # Compare all other launcher lines and preserve the mutable keys themselves.
-    sed -E 's/^(Name|Icon|Comment|Keywords)=.*/\1=/' "$baseline/$launcher" >"$work/launcher.expected"
-    sed -E 's/^(Name|Icon|Comment|Keywords)=.*/\1=/' "$root/$launcher" >"$work/launcher.actual"
+    sed -E 's/^(Name|Icon|Comment|Keywords|Exec)=.*/\1=/' "$baseline/$launcher" >"$work/launcher.expected"
+    sed -E 's/^(Name|Icon|Comment|Keywords|Exec)=.*/\1=/' "$root/$launcher" >"$work/launcher.actual"
     diff -u "$work/launcher.expected" "$work/launcher.actual"
 
     python3 - "$brand" "$baseline/etc/calamares/branding/vesper" <<'PY'
@@ -331,12 +376,32 @@ success_and_repeat() {
     diff -r "$work/before-repeat" "$target"
 }
 
+check_fallback_key() {
+    grep '^[[:space:]]*installEFIFallback:' "$1" >"$work/fallback.actual"
+    printf '%s\n' 'installEFIFallback: false' >"$work/fallback.expected"
+    diff -u "$work/fallback.expected" "$work/fallback.actual"
+}
+
+fallback_key_variant() {
+    target=$work/fallback-key-$2
+    cp -R "$baseline" "$target"
+    conf=$target/etc/calamares/modules/bootloader.conf
+    sed '/^installEFIFallback:/d' "$conf" >"$work/bootloader.edited"
+    mv "$work/bootloader.edited" "$conf"
+    [ -z "$1" ] || printf '%s\n' "$1" >>"$conf"
+    run_hook "$target"
+    check_fallback_key "$conf"
+    if [ -z "$1" ]; then
+        tail -n 1 "$conf" | grep -Fxq 'installEFIFallback: false'
+    fi
+}
+
 upstream_vesper_id() {
     target=$work/upstream-vesper
     cp -R "$baseline" "$target"
     conf=$target/etc/calamares/modules/bootloader.conf
     printf '%s\n' 'efiBootloaderId: "vesper"' >>"$conf"
-    cp "$conf" "$work/bootloader.upstream"
+    sed 's/^installEFIFallback: true $/installEFIFallback: false/' "$conf" >"$work/bootloader.upstream"
     run_hook "$target"
     diff -u "$work/bootloader.upstream" "$conf"
 }
@@ -349,10 +414,29 @@ space_in_path() {
 
 reject_hook() {
     target=$work/$1
+    if [ "$1" = missing-helper ]; then target=$target-${3##*/}; fi
     cp -R "$baseline" "$target"
     settings=$target/etc/calamares/settings.conf
     case $1 in
         missing-settings) rm "$settings" ;;
+        no-mount|duplicate-mount|late-mount-with-espcheck|unpack-first|misplaced-espcheck)
+            case $1 in
+                no-mount) edit='/^  - mount$/d' ;;
+                duplicate-mount) edit='/^  - mount$/p' ;;
+                late-mount-with-espcheck) edit='/^  - mount$/a\
+  - vesper-espcheck
+/^  - umount$/i\
+  - mount
+' ;;
+                unpack-first) edit='s/^  - mount$/  - unpackfs/; t
+                                    s/^  - unpackfs$/  - mount/' ;;
+                misplaced-espcheck) edit='/^  - unpackfs$/a\
+  - vesper-espcheck
+' ;;
+            esac
+            sed "$edit" "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
+        missing-helper) rm "$target/$3" ;;
         no-umount)
             sed '/^  - umount$/d' "$settings" >"$work/settings.edited"
             mv "$work/settings.edited" "$settings" ;;
@@ -451,22 +535,6 @@ check_installer_package_lists() {
     done
 }
 
-check_cleanup_path() {
-    path=${1#"$includes"}
-    awk -v command="- \"rm -f $path\"" '
-        /^script: *$/ { script = 1; next }
-        /^[[:alpha:]]/ { script = 0 }
-        script && /^[[:blank:]]+- / {
-            sub(/^[[:blank:]]+/, "")
-            if ($0 == command) found = 1
-        }
-        END { exit !found }
-    ' "$module" || {
-        printf 'cleanup module script does not remove %s\n' "$path" >&2
-        return 1
-    }
-}
-
 check_cleanup_module() {
     set -- "$includes"/usr/lib/live/config/[0-9][0-9][0-9][0-9]-*-session
     [ "$#" -eq 1 ] && [ -f "$1" ] || {
@@ -475,78 +543,90 @@ check_cleanup_module() {
     }
     module=$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf
     grep -qx 'dontChroot: false' "$module"
-    check_cleanup_path "$1"
+    component=${1#"$includes/"}
 
     live_config=$includes/etc/live/config.conf.d/vesper.conf
     [ -f "$live_config" ] || {
         printf 'missing live-config fixture %s\n' "$live_config" >&2
         return 1
     }
-    check_cleanup_path "$live_config"
+    target="$work/cleanup root"
+    mkdir -p "$target/etc" "$target/$(dirname "$component")"
+    cp -R "$baseline/usr/." "$target/usr"
+    cp "$includes/$component" "$target/$component"
+    cp -R "$includes/etc/live" "$target/etc/"
+    find "$target/etc/live" \( -type f -o -type l \) -print >"$work/live-files"
+    printf '%s\n' keep >"$target/usr/lib/vesper/unrelated"
+    module_commands "$module" >"$work/cleanup.commands"
+    python3 -I - "$work/cleanup.commands" "$target" <<'PY'
+import shlex
+import subprocess
+import sys
+from pathlib import Path
 
-    find "$includes/etc/live" \( -type f -o -type l \) -print >"$work/live-files"
+commands, root = map(Path, sys.argv[1:])
+saw_rmdir = False
+for command in commands.read_text().splitlines():
+    optional = command.startswith("-")
+    program, *args = shlex.split(command[1:] if optional else command)
+    assert program in ("rm", "rmdir"), command
+    if program == "rmdir":
+        assert optional, command
+        saw_rmdir = True
+    argv = [program]
+    for arg in args:
+        if arg in ("-f", "-rf"):
+            argv.append(arg)
+        elif program == "rmdir" and arg == "--ignore-fail-on-non-empty":
+            # BSD rmdir lacks this switch. This whole command is non-fatal.
+            continue
+        else:
+            path = Path(arg)
+            assert path.anchor == "/" and ".." not in path.parts and path != Path("/"), command
+            argv.append(str(root / path.relative_to("/")))
+    subprocess.run(argv, check=not optional, stderr=subprocess.DEVNULL if optional else None)
+assert saw_rmdir, "missing cleanup rmdir"
+PY
     while IFS= read -r file; do
-        [ "$file" != "$live_config" ] || continue
-        check_cleanup_path "$file" || return 1
+        [ ! -e "$file" ] && [ ! -L "$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done <"$work/live-files"
+    for file in "$component" usr/local/bin/vesper-install "$espcheck" usr/lib/vesper/installer; do
+        [ ! -e "$target/$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
+    done
+    grep -Fxq keep "$target/usr/lib/vesper/unrelated"
 }
 
 check_efi_fallback_module() {
     module=$includes/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf
     grep -qx 'dontChroot: false' "$module"
-    mkdir "$work/efi-bin"
-    cat >"$work/efi-bin/debconf-set-selections" <<'SH'
-#!/bin/sh
-printf 'debconf %s\n' "$#" >>"$EFI_CALLS"
-/bin/cat >>"$EFI_CALLS"
-SH
-    cat >"$work/efi-bin/grub-install" <<'SH'
-#!/bin/sh
-printf 'grub %s\n' "$#" >>"$EFI_CALLS"
-printf '%s\n' "$@" >>"$EFI_CALLS"
-SH
-    chmod +x "$work/efi-bin/"*
-    python3 -I - "$module" "$work" <<'PY'
+    commands=$(module_commands "$module")
+    [ "$commands" = '/usr/lib/vesper/installer/efi-fallback ${gs[firmwareType]} ${gs[efiSystemPartition]}' ] || {
+        printf 'unexpected EFI fallback script: %s\n' "$commands" >&2
+        return 1
+    }
+}
+
+module_commands() {
+    # These modules use one double-quoted command per list item. Reject any
+    # unrecognised item rather than silently counting only the ones we handle.
+    python3 -I - "$1" <<'PY'
 import json
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
-module, work = map(Path, sys.argv[1:])
-# The module uses one double-quoted scalar per script item.
-block = re.search(r"^script:[ \t]*\n((?:[ \t]+[^\n]*\n?)+)", module.read_text(), re.M)
-assert block, "missing script list"
-commands = []
-for line in block[1].splitlines():
-    marker, scalar = line.strip().split(None, 1)
-    command = json.loads(scalar)
-    assert marker == "-" and command.startswith("-"), f"expected an ignored-failure command: {line}"
-    commands.append(command[1:])
-assert len(commands) == 2, commands
-
-calls = work / "efi.calls"
-env = dict(os.environ, PATH=str(work / "efi-bin"), EFI_CALLS=str(calls))
-
-
-def shell_quote(value):
-    # Calamares expands shellprocess macros with expandMacrosShellQuote.
-    return "'" + value.replace("'", "'\\''") + "'"
-
-
-for firmware, esp in (("efi", "/mnt/test-esp"), ("efi", "/mnt/test esp"), ("bios", "/mnt/test-esp")):
-    efi_calls = [
-        b"debconf 0\ngrub-efi-amd64 grub2/force_efi_extra_removable boolean true\n",
-        f"grub 4\n--target=x86_64-efi\n--efi-directory={esp}\n--bootloader-id=vesper\n--force-extra-removable\n".encode(),
-    ]
-    for command, expected in zip(commands, efi_calls):
-        calls.write_bytes(b"")
-        script = command.replace("${gs[firmwareType]}", shell_quote(firmware))
-        script = script.replace("${gs[efiSystemPartition]}", shell_quote(esp))
-        subprocess.run(["/bin/sh", "-c", script], cwd=work, env=env, stdin=subprocess.DEVNULL, check=True)
-        actual = calls.read_bytes()
-        assert actual == (expected if firmware == "efi" else b""), (firmware, esp, command, actual)
+lines = Path(sys.argv[1]).read_text().splitlines()
+assert lines.count("script:") == 1
+for line in lines[lines.index("script:") + 1:]:
+    if not line.strip() or line.lstrip().startswith("#"):
+        continue
+    if not line[0].isspace() and not line.startswith("-"):
+        break
+    item = re.fullmatch(r'\s*-\s+(".*")\s*', line)
+    assert item, line
+    command = json.loads(item[1])
+    assert command and "\n" not in command, line
+    print(command)
 PY
 }
 
@@ -571,6 +651,14 @@ run_case 'installer: rejects missing settings.conf' reject_hook missing-settings
 run_case 'installer: rejects a missing unmount step' reject_hook no-umount "no single '  - umount' step"
 run_case 'installer: rejects duplicate unmount steps' reject_hook duplicate-umount "no single '  - umount' step"
 run_case 'installer: rejects bootloader after umount' reject_hook wrong-order 'Vesper steps are not between bootloader and umount'
+run_case 'installer: rejects a missing mount step' reject_hook no-mount "no single '  - mount' step"
+run_case 'installer: rejects duplicate mount steps' reject_hook duplicate-mount "no single '  - mount' step"
+run_case 'installer: rejects a later duplicate mount step with vesper-espcheck already in place' reject_hook late-mount-with-espcheck "no single '  - mount' step"
+run_case 'installer: rejects unpackfs before mount' reject_hook unpack-first "install steps don't start"
+run_case 'installer: rejects a misplaced existing vesper-espcheck' reject_hook misplaced-espcheck "install steps don't start"
+for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback"; do
+    run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"
+done
 run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_efi_fallback not defined exactly once'
 run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
 run_case 'installer: rejects missing VERSION_ID' reject_hook missing-version 'no VERSION_ID'
@@ -585,6 +673,9 @@ run_case 'installer: rejects two vesper EFI bootloader ID lines' reject_hook dup
 run_case 'installer: rejects both vesper and debian EFI bootloader ID lines' reject_hook mixed-efi-ids 'efiBootloaderId is not "vesper"'
 run_case 'installer: rejects an indented EFI bootloader ID instead of adding a second' reject_hook indented-efi-id 'efiBootloaderId is not "vesper"'
 run_case 'installer: keeps an upstream vesper EFI bootloader ID unchanged' upstream_vesper_id
-run_case 'installer: cleanup module removes the live-session component and every shipped file under /etc/live in the target chroot' check_cleanup_module
-run_case 'installer: EFI fallback installs to the target ESP on EFI and skips both commands on BIOS' check_efi_fallback_module
+run_case 'installer: normalises an indented fallback key' fallback_key_variant '  installEFIFallback: true' indented
+run_case 'installer: normalises a capitalised fallback value' fallback_key_variant 'installEFIFallback: True' capitalised
+run_case 'installer: appends a missing fallback key' fallback_key_variant '' absent
+run_case 'installer: cleanup module removes installer helpers, the live-session component and every shipped file under /etc/live in the target chroot' check_cleanup_module
+run_case 'installer: EFI fallback module runs one required command in the target chroot' check_efi_fallback_module
 exit "$failed"

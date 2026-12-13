@@ -1,0 +1,7 @@
+# Vesper: checks the EFI partition the installer mounted, before anything is copied to
+# it. 0400-installer.hook.chroot puts it in settings.conf right after "mount".
+---
+type:       "job"
+name:       "vesper-espcheck"
+interface:  "python"
+script:     "main.py"
