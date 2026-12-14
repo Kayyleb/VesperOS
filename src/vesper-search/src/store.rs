@@ -20,7 +20,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The files SQLite keeps beside a database, by suffix.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];

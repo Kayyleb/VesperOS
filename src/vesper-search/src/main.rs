@@ -186,13 +186,19 @@ fn same_index(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// `p` with its folder resolved (the file itself may not exist yet).
+/// `p` made absolute with its nearest existing folder resolved (the file, and folders
+/// above it, may not exist yet).
 fn resolved(p: &Path) -> Option<PathBuf> {
-    let dir = p
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    Some(fs::canonicalize(dir).ok()?.join(p.file_name()?))
+    let p = std::path::absolute(p).ok()?;
+    let mut rest = Vec::new();
+    let mut at = p.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            return Some(rest.iter().rev().fold(real, |acc, part| acc.join(part)));
+        }
+        rest.push(at.file_name()?.to_owned());
+        at = at.parent()?;
+    }
 }
 
 fn index(

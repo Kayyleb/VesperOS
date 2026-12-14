@@ -67,6 +67,8 @@ impl Gate for Never {
 }
 
 struct Job {
+    /// Tells jobs apart (one can move between the queues while it is being finished).
+    serial: u64,
     walk: Walk,
     /// The overflow count when the walk started: its dirty mark is cleared only if no
     /// events were lost since.
@@ -98,6 +100,7 @@ pub struct Engine<N: Notify> {
     /// Rows were deleted and the WAL hasn't been emptied since: deleted names may still
     /// be in it. `flush_deleted` retries until it succeeds.
     pub needs_checkpoint: bool,
+    serials: u64,
     pub status: Status,
     mounts: BTreeSet<(PathBuf, String)>,
     /// The index and its side files, never indexed.
@@ -131,6 +134,7 @@ impl<N: Notify> Engine<N> {
             overflows: 0,
             unwatched: BTreeSet::new(),
             needs_checkpoint: false,
+            serials: 0,
             status: Status::default(),
             mounts: mount_set(mountinfo),
             private: private.to_vec(),
@@ -229,11 +233,18 @@ impl<N: Notify> Engine<N> {
 
     /// Queues a walk of folder `id`: at once if `urgent`, else when the gate allows.
     fn schedule(&mut self, id: i64, urgent: bool) -> Result<()> {
-        if self.urgent.iter().any(|j| j.walk.scope == id) {
+        // Already queued: a walk that has started reads the folder again (what it read
+        // may be out of date now), and a waiting one is made urgent if it must run now.
+        if let Some(job) = self.urgent.iter_mut().find(|j| j.walk.scope == id) {
+            if job.walk.generation != 0 {
+                job.walk.push(id);
+            }
             return Ok(());
         }
         if let Some(at) = self.recovery.iter().position(|j| j.walk.scope == id) {
-            // Already queued: made urgent if it now must run at once.
+            if self.recovery[at].walk.generation != 0 {
+                self.recovery[at].walk.push(id);
+            }
             if urgent {
                 let job = self.recovery.remove(at);
                 self.urgent.push(job);
@@ -241,7 +252,9 @@ impl<N: Notify> Engine<N> {
             return Ok(());
         }
         self.store.mark_dirty(id)?;
+        self.serials += 1;
         let job = Job {
+            serial: self.serials,
             // Its generation is taken when it starts.
             walk: Walk::new(id, 0),
             epoch: self.overflows,
@@ -390,7 +403,9 @@ impl<N: Notify> Engine<N> {
             return Ok(());
         }
         self.store.mark_dirty(id)?;
+        self.serials += 1;
         self.recovery.push(Job {
+            serial: self.serials,
             walk: Walk::new(id, 0),
             epoch: self.overflows,
         });
@@ -578,14 +593,18 @@ impl<N: Notify> Engine<N> {
         }
         // Done reading: apply what happened meanwhile, with the walk back in its queue
         // (a folder moved into its scope is pushed onto it and read before the sweep).
+        let serial = job.serial;
         self.requeue(job, urgent);
         let more = self.notify.read();
         self.queue(more);
         self.apply()?;
-        let job = if urgent {
-            self.urgent.remove(0)
+        // Found by serial: applying may have made a queued recovery walk urgent.
+        let (job, urgent) = if let Some(at) = self.urgent.iter().position(|j| j.serial == serial) {
+            (self.urgent.remove(at), true)
+        } else if let Some(at) = self.recovery.iter().position(|j| j.serial == serial) {
+            (self.recovery.remove(at), false)
         } else {
-            self.recovery.remove(0)
+            return Ok(());
         };
         if !job.walk.is_done() {
             self.requeue(job, urgent);
@@ -639,7 +658,9 @@ impl<N: Notify> Engine<N> {
         }
         if scope_lost {
             // A root that couldn't be opened: tried again when the gate allows.
+            self.serials += 1;
             self.recovery.push(Job {
+                serial: self.serials,
                 walk: Walk::new(scope, 0),
                 epoch: self.overflows,
             });
