@@ -211,6 +211,107 @@ fn nanos() -> u32 {
         .map_or(0, |d| d.subsec_nanos())
 }
 
+/// One change to the policy, from Settings (over D-Bus) or `ctl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    Enabled(bool),
+    Hidden(bool),
+    AddRoot(PathBuf),
+    RemoveRoot(PathBuf),
+    AddExclude(PathBuf),
+    RemoveExclude(PathBuf),
+}
+
+/// Why an edit was refused. No path in the text: it can end up in logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditError {
+    /// Not absolute, or with a `..` in it.
+    NotAbsolute,
+    /// `/`, or a system folder (`/proc`, `/sys`, `/dev`, `/run`).
+    SystemFolder,
+    /// A root that isn't an existing folder.
+    NotAFolder,
+}
+
+impl EditError {
+    /// The D-Bus error name (`org.vesper.Search1.Error.<this>`).
+    pub fn name(self) -> &'static str {
+        match self {
+            EditError::NotAbsolute => "NotAbsolute",
+            EditError::SystemFolder => "SystemFolder",
+            EditError::NotAFolder => "NotAFolder",
+        }
+    }
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            EditError::NotAbsolute => "the path must be absolute, without ..",
+            EditError::SystemFolder => "that is a system folder and can't be indexed",
+            EditError::NotAFolder => "that is not a folder",
+        })
+    }
+}
+
+impl Policy {
+    /// Applies `edit`. Ok(false) if it changes nothing (adding what is there, removing
+    /// what isn't).
+    pub fn edit(&mut self, edit: Edit) -> Result<bool, EditError> {
+        fn checked(p: &Path) -> Result<(), EditError> {
+            if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) {
+                return Err(EditError::NotAbsolute);
+            }
+            Ok(())
+        }
+        fn add(list: &mut Vec<PathBuf>, p: PathBuf) -> bool {
+            if list.contains(&p) {
+                return false;
+            }
+            list.push(p);
+            true
+        }
+        fn remove(list: &mut Vec<PathBuf>, p: &Path) -> bool {
+            let before = list.len();
+            list.retain(|x| x != p);
+            list.len() != before
+        }
+        Ok(match edit {
+            Edit::Enabled(on) => std::mem::replace(&mut self.enabled, on) != on,
+            Edit::Hidden(on) => std::mem::replace(&mut self.hidden, on) != on,
+            Edit::AddRoot(p) => {
+                checked(&p)?;
+                let system = ["/proc", "/sys", "/dev", "/run"];
+                if p.parent().is_none() || system.iter().any(|s| p.starts_with(s)) {
+                    return Err(EditError::SystemFolder);
+                }
+                if !fs::metadata(&p).is_ok_and(|m| m.is_dir()) {
+                    return Err(EditError::NotAFolder);
+                }
+                add(&mut self.roots, p)
+            }
+            Edit::AddExclude(p) => {
+                checked(&p)?;
+                add(&mut self.excludes, p)
+            }
+            Edit::RemoveRoot(p) => remove(&mut self.roots, &p),
+            Edit::RemoveExclude(p) => remove(&mut self.excludes, &p),
+        })
+    }
+}
+
+/// A path in the file's escaped form (always valid UTF-8), for D-Bus and Settings.
+pub fn escape_path(path: &Path) -> String {
+    String::from_utf8(escape(path.as_os_str().as_bytes())).unwrap_or_default()
+}
+
+/// Undoes [`escape_path`]: None for a malformed escape, a NUL byte, an empty or a
+/// relative path.
+pub fn unescape_path(text: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(OsString::from_vec(unescape(text.as_bytes())?));
+    path.is_absolute().then_some(path)
+}
+
 fn boolean(v: &[u8]) -> Option<bool> {
     match v {
         b"true" => Some(true),

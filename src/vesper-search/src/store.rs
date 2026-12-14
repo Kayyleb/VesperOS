@@ -145,6 +145,7 @@ pub struct Candidate {
     pub lname: String,
     pub is_dir: bool,
     pub mtime: i64,
+    pub size: i64,
 }
 
 pub struct Store {
@@ -451,6 +452,24 @@ impl Store {
         }
         check_owner(&path)?;
         let conn = Connection::open_with_flags(&path, open_flags(true))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if id != APPLICATION_ID {
+            return Err(Error::NotAnIndex);
+        }
+        if stored_schema(&conn)? != Some(SCHEMA_VERSION) {
+            return Err(Error::OldSchema);
+        }
+        Ok(Store { conn })
+    }
+
+    /// A second, read-only connection to an index this process already has open with
+    /// [`Store::open`] (the daemon's search thread). SQLite opens the file itself: no
+    /// other descriptor on it is opened or closed here, since closing one would drop the
+    /// POSIX locks SQLite holds for the writer in the same process. The owner and folder
+    /// checks were done when the writer opened it.
+    pub fn open_beside_writer(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(path, open_flags(true))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         if id != APPLICATION_ID {
@@ -782,6 +801,7 @@ impl Store {
                 lname: r.get(1)?,
                 is_dir: r.get(2)?,
                 mtime: r.get(3)?,
+                size: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -792,7 +812,7 @@ impl Store {
         // U+10FFFF sorts after every character that can follow the prefix.
         let upper = format!("{prefix}\u{10FFFF}");
         self.candidates(
-            "SELECT id, lname, is_dir, mtime FROM entries
+            "SELECT id, lname, is_dir, mtime, size FROM entries
              WHERE lname >= ?1 AND lname < ?2 AND parent != 0
              ORDER BY mtime DESC LIMIT ?3 OFFSET ?4",
             params![prefix, upper, limit, offset],
@@ -803,7 +823,7 @@ impl Store {
     /// first, so a common query keeps the most recent matches.
     pub fn substring(&self, text: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
         self.candidates(
-            "SELECT e.id, e.lname, e.is_dir, e.mtime FROM names JOIN entries e ON e.id = names.rowid
+            "SELECT e.id, e.lname, e.is_dir, e.mtime, e.size FROM names JOIN entries e ON e.id = names.rowid
              WHERE names MATCH ?1 AND e.parent != 0 ORDER BY e.mtime DESC LIMIT ?2 OFFSET ?3",
             params![phrase(text), limit, offset],
         )
@@ -816,7 +836,7 @@ impl Store {
         }
         let expr = grams.iter().map(|g| phrase(g)).collect::<Vec<_>>().join(" OR ");
         self.candidates(
-            "SELECT e.id, e.lname, e.is_dir, e.mtime FROM names JOIN entries e ON e.id = names.rowid
+            "SELECT e.id, e.lname, e.is_dir, e.mtime, e.size FROM names JOIN entries e ON e.id = names.rowid
              WHERE names MATCH ?1 AND e.parent != 0 ORDER BY names.rank LIMIT ?2",
             params![expr, limit],
         )

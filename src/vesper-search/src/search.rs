@@ -31,6 +31,7 @@ pub struct Hit {
     pub path: PathBuf,
     pub is_dir: bool,
     pub mtime: i64,
+    pub size: i64,
     /// 0 to 3, as in the module documentation.
     pub tier: u8,
 }
@@ -151,6 +152,7 @@ fn resolve(
                     path,
                     is_dir: r.c.is_dir,
                     mtime: r.c.mtime,
+                    size: r.c.size,
                     tier: r.tier,
                 });
             }

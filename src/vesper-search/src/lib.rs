@@ -9,11 +9,14 @@ pub mod crawl;
 #[cfg(target_os = "linux")]
 pub mod daemon;
 pub mod fuzzy;
+pub mod i18n;
 #[cfg(target_os = "linux")]
 pub mod inotify;
 pub mod live;
+pub mod mime;
 pub mod policy;
 pub mod rules;
+pub mod runner;
 pub mod search;
 pub mod store;
 pub mod walk;
