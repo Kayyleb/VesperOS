@@ -159,11 +159,11 @@ impl<N: Notify> Engine<N> {
         }
         let known: Vec<PathBuf> = self.store.root_rows()?.into_iter().map(|(_, p)| p).collect();
         let mut added = Vec::new();
-        for root in self.rules.roots().to_vec() {
-            if self.rules.excludes(&root) || known.contains(&root) {
+        for root in self.rules.roots() {
+            if self.rules.excludes(root) || known.contains(root) {
                 continue;
             }
-            let id = self.store.upsert_root(&root, generation)?;
+            let id = self.store.upsert_root(root, generation)?;
             self.store.mark_dirty(id)?;
             added.push(id);
         }
@@ -482,10 +482,10 @@ impl<N: Notify> Engine<N> {
     /// Runs the next walk for up to `budget` entries, in one transaction. A finished
     /// walk is swept once the events queued meanwhile are applied.
     pub fn step(&mut self, gate: &dyn Gate, budget: usize) -> Result<()> {
-        let urgent = !self.urgent.is_empty();
-        if !urgent && !(gate.may_recover() && !self.recovery.is_empty()) {
+        if !self.has_work(gate) {
             return Ok(());
         }
+        let urgent = !self.urgent.is_empty();
         let mut job = if urgent {
             self.urgent.remove(0)
         } else {
