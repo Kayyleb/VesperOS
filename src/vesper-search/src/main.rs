@@ -21,10 +21,16 @@ const USAGE: &str = "usage:
   vesper-search index [--db FILE] [--exclude DIR]... [--hidden] ROOT...
   vesper-search query [--db FILE] [--limit N] [-0] TEXT...
   vesper-search daemon [--db FILE]
+  vesper-search ctl COMMAND (status, policy, pause, resume, reindex, on, off,
+                    add PATH, remove PATH, exclude PATH, include PATH,
+                    hidden on|off, reset)
 
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
 query   prints the paths of the best matches, one per line
-daemon  keeps the index current, following the search policy (Linux)
+daemon  keeps the index current, following the search policy, and answers the
+        launcher and Settings on the session bus (Linux)
+ctl     file search's controls: through the daemon when it runs, else on the
+        policy file (off also deletes the index)
 -0      ends each path with a NUL byte instead (a name may contain a newline)
 --db    the index file (default: $XDG_STATE_HOME/vesper/search/index.sqlite)
 
@@ -114,6 +120,9 @@ fn value(args: &mut std::vec::IntoIter<OsString>, flag: &str) -> Result<OsString
 }
 
 fn run(args: Vec<OsString>) -> Result<(), Fail> {
+    if args.first().is_some_and(|c| c == "ctl") {
+        return ctl(&args[1..]);
+    }
     let mut args = args.into_iter();
     let command = args.next().ok_or_else(|| Fail::Usage("no command".into()))?;
     let mut db: Option<PathBuf> = None;
@@ -228,7 +237,14 @@ fn index(
             fs::set_permissions(dir, Permissions::from_mode(0o700))?;
         }
     }
-    let _lock = store::lock_writer(db)?;
+    let _lock = match store::lock_writer(db) {
+        Err(store::Error::InUse) if default => {
+            return Err(Fail::Other(
+                "the daemon keeps this index; use vesper-search ctl reindex".into(),
+            ));
+        }
+        other => other?,
+    };
     let started = Instant::now();
     let rules = Rules::new(roots.clone(), excludes.clone(), hidden)
         .with_default_excludes()
@@ -262,6 +278,25 @@ fn daemon(db: &Path) -> Result<(), Fail> {
 #[cfg(not(target_os = "linux"))]
 fn daemon(_: &Path) -> Result<(), Fail> {
     Err(Fail::Other("the daemon needs Linux (inotify)".into()))
+}
+
+fn ctl(args: &[OsString]) -> Result<(), Fail> {
+    use vesper_search::ctl::{self, Error, Places};
+    let request = ctl::parse(args).map_err(|e| Fail::Usage(e.to_string()))?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or_else(|| Fail::Other("HOME is not set".into()))?;
+    let policy = policy::default_path().ok_or_else(|| Fail::Other("HOME is not set".into()))?;
+    let places = Places {
+        db: default_db()?,
+        policy,
+        home,
+    };
+    ctl::run(request, &places, &mut io::stdout().lock()).map_err(|e| match e {
+        Error::Usage(m) => Fail::Usage(m),
+        Error::Failed(m) => Fail::Other(m),
+    })
 }
 
 /// The policy file's rules for the default index; None when there is no policy file.

@@ -40,7 +40,7 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            cargo rustc rust-clippy rustfmt libsqlite3-dev pkg-config dpkg-dev make ca-certificates git
+            cargo rustc rust-clippy rustfmt libsqlite3-dev libdbus-1-dev dbus-daemon pkg-config dpkg-dev make ca-certificates git
           rustc --version
       - uses: actions/checkout@v7
       # Downloaded crates only. Compiled output is not cached: a restored build could

@@ -1,13 +1,19 @@
-//! `vesper-search daemon` (Linux): keeps the index current until it is stopped.
+//! `vesper-search daemon` (Linux): the file index's service on the session bus.
 //!
-//! Reads the policy first. With search off it deletes the index (finishing a delete
-//! left half done) and exits without walking anything. Otherwise it takes the writer
-//! lock, opens the index, lowers its own priority to idle (CPU and I/O), and waits on
-//! inotify, the mount table and signals. Logs counts and timings only.
+//! Two threads. The bus thread (`bus`) answers KRunner and `org.vesper.Search1`, reads
+//! signals and owns the policy. The writer thread (here) keeps the index current at
+//! idle priority: inotify, the mount table, commands from the bus thread. They share
+//! only atomics and two channels (a lock held by the idle-priority writer could stall
+//! searches). Logs counts and timings only.
 
 use std::fs;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::inotify::Inotify;
@@ -23,6 +29,8 @@ const BATCH_EVENTS: usize = 4096;
 const CHECKPOINT_RETRY: Duration = Duration::from_secs(30);
 /// After the first half of a rename, how long to wait for the second.
 const PAIR_WAIT: Duration = Duration::from_millis(10);
+/// How often to try the writer lock again while another process holds it.
+const LOCK_RETRY: Duration = Duration::from_secs(5);
 
 pub struct Options {
     pub db: PathBuf,
@@ -31,134 +39,566 @@ pub struct Options {
 }
 
 pub fn run(opts: &Options) -> Result<(), String> {
-    // The descriptor that signals mount changes is opened before the table is read, so
-    // a mount made in between is either in the table or signalled.
-    let mounts =
-        fs::File::open("/proc/self/mountinfo").map_err(|e| format!("can't read the mount table: {e}"))?;
-    let mountinfo =
-        fs::read("/proc/self/mountinfo").map_err(|e| format!("can't read the mount table: {e}"))?;
-    let policy = match Policy::load(&opts.policy).map_err(|e| e.to_string())? {
-        Some(p) => p,
-        None => {
-            // First start: write the default, so Settings shows what is in effect.
-            let p = Policy::default_for(&opts.home, &mountinfo);
-            p.save(&opts.policy)
-                .map_err(|e| format!("can't write the search policy: {e}"))?;
-            p
-        }
-    };
-    if let Some(dir) = opts.db.parent() {
-        if !dir.exists() && policy.enabled {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
-        }
-    }
-    if !policy.enabled {
-        // Off really means off: no index, no walk. A missing folder means no index.
-        if opts.db.parent().is_some_and(|d| d.exists()) {
-            let _lock = store::lock_writer(&opts.db).map_err(|e| e.to_string())?;
-            store::delete_index(&opts.db).map_err(|e| e.to_string())?;
-        }
-        eprintln!("vesper-search: file search is off");
-        return Ok(());
-    }
-    let mut policy = policy;
-    // Roots and exclusions are kept resolved, as the index stores paths.
-    for p in policy.roots.iter_mut().chain(policy.excludes.iter_mut()) {
-        if let Ok(real) = fs::canonicalize(&*p) {
-            *p = real;
-        }
-    }
-    let _lock = store::lock_writer(&opts.db).map_err(|e| e.to_string())?;
-    let store = Store::open(&opts.db).map_err(|e| e.to_string())?;
-    lower_priority();
+    // Before any thread: setlocale isn't thread-safe, and blocked signals are inherited.
+    crate::i18n::init();
     let signals = signal_fd().map_err(|e| format!("can't set up signals: {e}"))?;
-    let inotify = Inotify::new().map_err(|e| format!("can't start inotify: {e}"))?;
-    let started = Instant::now();
-    let mut engine = Engine::start(store, &policy, inotify, &mountinfo, &private_files(&opts.db))
-        .map_err(|e| e.to_string())?;
-    eprintln!(
-        "vesper-search: started in {} ms, {} folders watched, {} walks queued",
-        started.elapsed().as_millis(),
-        engine.notify.watches(),
-        engine.walks_queued()
-    );
-    let gate = Never;
-    let mut first_pending: Option<Instant> = None;
-    let mut walks_logged = 0;
-    loop {
-        let timeout = if engine.has_work(&gate) {
-            0
-        } else if let Some(t) = first_pending {
-            BATCH.saturating_sub(t.elapsed()).as_millis() as i32
-        } else if engine.needs_checkpoint {
-            // Deleted names still in the WAL (a reader blocked emptying it): retry.
-            CHECKPOINT_RETRY.as_millis() as i32
-        } else {
-            -1
-        };
-        let mut fds = [
-            poll_fd(engine.notify.raw_fd(), libc::POLLIN),
-            poll_fd(mounts.as_raw_fd(), libc::POLLPRI),
-            poll_fd(signals.as_raw_fd(), libc::POLLIN),
-        ];
-        // SAFETY: fds is a valid array of pollfd for its length.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
-        if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return Err(format!("poll: {}", std::io::Error::last_os_error()));
+    crate::bus::serve(opts, signals)
+}
+
+/// The writer's state, as `Status` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum State {
+    Starting = 0,
+    /// Another process holds the writer lock (`vesper-search index`).
+    Busy,
+    Indexing,
+    /// Walks are queued but wait for AC power and idle.
+    Waiting,
+    Current,
+    Paused,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Starting => "starting",
+            State::Busy => "busy",
+            State::Indexing => "indexing",
+            State::Waiting => "waiting",
+            State::Current => "current",
+            State::Paused => "paused",
         }
-        if fds[2].revents != 0 {
-            break;
+    }
+
+    fn from(n: u8) -> State {
+        [
+            State::Starting,
+            State::Busy,
+            State::Indexing,
+            State::Waiting,
+            State::Current,
+            State::Paused,
+        ]
+        .get(n as usize)
+        .copied()
+        .unwrap_or(State::Starting)
+    }
+}
+
+/// What the writer publishes for the bus thread, without locks.
+#[derive(Default)]
+pub struct Counters {
+    state: AtomicU8,
+    pub walks: AtomicU64,
+    pub unwatched: AtomicU64,
+    pub unreadable: AtomicU64,
+    pub overflows: AtomicU64,
+    /// Non-zero while the index is open and a reader may be opened beside it.
+    pub epoch: AtomicU64,
+}
+
+impl Counters {
+    pub fn state(&self) -> State {
+        State::from(self.state.load(Ordering::Acquire))
+    }
+
+    fn set_state(&self, s: State) {
+        self.state.store(s as u8, Ordering::Release);
+    }
+}
+
+/// From the bus thread to the writer.
+pub enum Cmd {
+    /// A new policy (resolved paths), whole.
+    Policy(Policy),
+    Pause,
+    Resume,
+    Reindex,
+    /// Search turned off: delete the index and end. Sent after the reader is dropped.
+    Off,
+    /// The daemon is stopping. Sent after the reader is dropped.
+    Stop,
+    /// The answer to `Note::DropReader`.
+    ReaderDropped,
+}
+
+/// From the writer to the bus thread.
+pub enum Note {
+    /// The index is about to be closed or deleted: drop the reader, then answer
+    /// `Cmd::ReaderDropped`.
+    DropReader,
+    /// The index is open (`Counters::epoch` says which time).
+    Ready,
+    /// After `Cmd::Off`: the index is deleted (or why not). The writer has ended.
+    Deleted(Result<(), String>),
+    /// The folders that have no watch, by row id.
+    Unwatched(Vec<i64>),
+    /// The writer can't go on.
+    Fatal(String),
+}
+
+/// A counter descriptor that wakes a `poll` in another thread.
+pub struct EventFd(OwnedFd);
+
+impl EventFd {
+    pub fn new() -> io::Result<EventFd> {
+        // SAFETY: creates a new descriptor, owned below.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
         }
-        if fds[0].revents != 0 {
-            let events = engine.notify.read();
-            engine.queue(events);
-            if engine.awaits_pair() {
-                let mut one = [poll_fd(engine.notify.raw_fd(), libc::POLLIN)];
-                // SAFETY: as above.
-                unsafe { libc::poll(one.as_mut_ptr(), 1, PAIR_WAIT.as_millis() as i32) };
-                let more = engine.notify.read();
-                engine.queue(more);
+        // SAFETY: fd is a new descriptor no one else owns.
+        Ok(EventFd(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    pub fn wake(&self) {
+        let one: u64 = 1;
+        // SAFETY: writes 8 bytes from a valid u64 to our descriptor.
+        unsafe { libc::write(self.0.as_raw_fd(), (&one as *const u64).cast(), 8) };
+    }
+
+    pub fn drain(&self) {
+        let mut n: u64 = 0;
+        // SAFETY: reads 8 bytes into a valid u64; non-blocking.
+        unsafe { libc::read(self.0.as_raw_fd(), (&mut n as *mut u64).cast(), 8) };
+    }
+
+    pub fn raw(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+/// The bus thread's handle on a running writer.
+pub struct Writer {
+    tx: Sender<Cmd>,
+    wake: Arc<EventFd>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+        self.wake.wake();
+    }
+
+    /// Waits for the writer to end (after `Stop`, or once it said `Deleted`).
+    pub fn join(mut self) {
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+/// What the writer needs, fixed for its life.
+#[derive(Clone)]
+pub struct WriterSetup {
+    pub db: PathBuf,
+    pub private: Vec<PathBuf>,
+    pub counters: Arc<Counters>,
+    pub notes: Sender<Note>,
+    pub bus_wake: Arc<EventFd>,
+}
+
+/// Starts a writer for `policy` (resolved paths).
+pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake = Arc::new(EventFd::new()?);
+    let their_wake = Arc::clone(&wake);
+    let join = std::thread::Builder::new()
+        .name("vesper-search writer".into())
+        .spawn(move || {
+            lower_priority();
+            let notes = setup.notes.clone();
+            let bus_wake = Arc::clone(&setup.bus_wake);
+            let mut w = WriterThread {
+                setup,
+                rx,
+                wake: their_wake,
+                deferred: Vec::new(),
+            };
+            if let Err(e) = w.run(policy) {
+                let _ = notes.send(Note::Fatal(e));
+                bus_wake.wake();
             }
-            if engine.pending() > 0 && first_pending.is_none() {
-                first_pending = Some(Instant::now());
+        })?;
+    Ok(Writer {
+        tx,
+        wake,
+        join: Some(join),
+    })
+}
+
+/// How a session with an open index ended.
+enum Ended {
+    Stop,
+    Off,
+    /// The index file or its folder went away: start again.
+    Gone,
+}
+
+struct WriterThread {
+    setup: WriterSetup,
+    rx: Receiver<Cmd>,
+    wake: Arc<EventFd>,
+    /// Commands that came while waiting for something else.
+    deferred: Vec<Cmd>,
+}
+
+impl WriterThread {
+    fn note(&self, n: Note) {
+        let _ = self.setup.notes.send(n);
+        self.setup.bus_wake.wake();
+    }
+
+    fn run(&mut self, mut policy: Policy) -> Result<(), String> {
+        let db = self.setup.db.clone();
+        loop {
+            self.setup.counters.set_state(State::Starting);
+            if let Some(dir) = db.parent() {
+                if !dir.exists() {
+                    fs::create_dir_all(dir).map_err(|e| format!("can't make the index folder: {e}"))?;
+                    fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                        .map_err(|e| e.to_string())?;
+                }
             }
-        }
-        if fds[1].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
-            // New rules first, so queued events under a new Vault mount are skipped.
-            let text = fs::read("/proc/self/mountinfo").map_err(|e| e.to_string())?;
-            engine.mounts_changed(&text, &policy).map_err(|e| e.to_string())?;
-        }
-        engine.flush_deleted().map_err(|e| e.to_string())?;
-        let due = first_pending.is_some_and(|t| t.elapsed() >= BATCH)
-            || engine.pending() >= BATCH_EVENTS
-            || (engine.pending() > 0 && engine.has_work(&gate));
-        if due {
-            engine.apply().map_err(|e| e.to_string())?;
-            first_pending = None;
-        }
-        if engine.has_work(&gate) {
-            engine.step(&gate, STEP).map_err(|e| e.to_string())?;
-            if engine.status.walks_done != walks_logged && engine.walks_queued() == 0 {
-                walks_logged = engine.status.walks_done;
-                eprintln!(
-                    "vesper-search: index current: {} entries, {} unreadable, {} folders not watched",
-                    engine.store.entry_count().unwrap_or(0),
-                    engine.status.errors,
-                    engine.unwatched.len()
-                );
+            let Some(lock) = self.lock(&mut policy)? else {
+                return Ok(());
+            };
+            store::remove_orphan_side_files(&db).map_err(|e| e.to_string())?;
+            let store = Store::open(&db).map_err(|e| e.to_string())?;
+            match self.session(store, &mut policy)? {
+                Ended::Stop => return Ok(()),
+                Ended::Off => {
+                    let r = store::delete_index(&db).map_err(|e| e.to_string());
+                    drop(lock);
+                    self.note(Note::Deleted(r));
+                    return Ok(());
+                }
+                Ended::Gone => {
+                    eprintln!("vesper-search: the index was removed; building it again");
+                    drop(lock);
+                }
             }
         }
     }
-    engine.apply().map_err(|e| e.to_string())?;
-    engine.store.checkpoint().map_err(|e| e.to_string())?;
-    eprintln!("vesper-search: stopped");
-    Ok(())
+
+    /// Takes the writer lock, retrying while another process holds it. None if told
+    /// to stop (or turned off) meanwhile.
+    fn lock(&mut self, policy: &mut Policy) -> Result<Option<fs::File>, String> {
+        loop {
+            match store::lock_writer(&self.setup.db) {
+                Ok(l) => return Ok(Some(l)),
+                Err(store::Error::InUse) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            self.setup.counters.set_state(State::Busy);
+            let until = Instant::now() + LOCK_RETRY;
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                match self.rx.recv_timeout(left) {
+                    Ok(Cmd::Stop) => return Ok(None),
+                    Ok(Cmd::Off) => {
+                        // Nothing open here; the other process holds the index.
+                        self.note(Note::Deleted(Err("the index is in use".into())));
+                        return Ok(None);
+                    }
+                    Ok(Cmd::Policy(p)) => *policy = p,
+                    Ok(Cmd::ReaderDropped) => {}
+                    Ok(other) => self.deferred.push(other),
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(None),
+                }
+            }
+        }
+    }
+
+    /// Clears the epoch and waits until the bus thread has dropped its reader. A
+    /// `Stop` or `Off` also ends the wait: the bus thread drops its reader before
+    /// sending either.
+    fn release_reader(&mut self) -> Option<Cmd> {
+        self.setup.counters.epoch.store(0, Ordering::Release);
+        self.note(Note::DropReader);
+        loop {
+            match self.rx.recv() {
+                Ok(Cmd::ReaderDropped) => return None,
+                Ok(c @ (Cmd::Stop | Cmd::Off)) => return Some(c),
+                Ok(Cmd::Policy(p)) => self.deferred.push(Cmd::Policy(p)),
+                Ok(other) => self.deferred.push(other),
+                Err(_) => return Some(Cmd::Stop),
+            }
+        }
+    }
+
+    fn session(&mut self, store: Store, policy: &mut Policy) -> Result<Ended, String> {
+        let db = self.setup.db.clone();
+        // The descriptor that signals mount changes is opened before the table is read,
+        // so a mount made in between is either in the table or signalled.
+        let mounts =
+            fs::File::open("/proc/self/mountinfo").map_err(|e| format!("can't read the mount table: {e}"))?;
+        let mut mountinfo =
+            fs::read("/proc/self/mountinfo").map_err(|e| format!("can't read the mount table: {e}"))?;
+        // Policies that came while the lock was awaited are already in `policy`.
+        self.deferred.retain(|c| !matches!(c, Cmd::Policy(_)));
+        let inotify = Inotify::new().map_err(|e| format!("can't start inotify: {e}"))?;
+        let started = Instant::now();
+        let mut engine = Engine::start(store, policy, inotify, &mountinfo, &self.setup.private)
+            .map_err(|e| e.to_string())?;
+        let index_watch = IndexWatch::new(&db).map_err(|e| format!("can't watch the index folder: {e}"))?;
+        eprintln!(
+            "vesper-search: started in {} ms, {} folders watched, {} walks queued",
+            started.elapsed().as_millis(),
+            engine.notify.watches(),
+            engine.walks_queued()
+        );
+        let next = self.setup.counters.epoch.load(Ordering::Acquire);
+        self.setup
+            .counters
+            .epoch
+            .store(next.wrapping_add(1).max(1), Ordering::Release);
+        self.note(Note::Ready);
+        let gate = Never;
+        let mut first_pending: Option<Instant> = None;
+        let mut walks_logged = 0;
+        let mut unwatched_sent: Option<Vec<i64>> = None;
+        let ended = loop {
+            let mut end = None;
+            for cmd in std::mem::take(&mut self.deferred) {
+                if end.is_none() {
+                    end = self.command(cmd, &mut engine, policy, &mountinfo)?;
+                }
+            }
+            if let Some(e) = end {
+                break e;
+            }
+            self.publish(&engine, &gate, &mut unwatched_sent);
+            let timeout = if engine.has_work(&gate) {
+                0
+            } else if let Some(t) = first_pending {
+                BATCH.saturating_sub(t.elapsed()).as_millis() as i32
+            } else if engine.needs_checkpoint {
+                CHECKPOINT_RETRY.as_millis() as i32
+            } else {
+                -1
+            };
+            let mut fds = [
+                poll_fd(engine.notify.raw_fd(), libc::POLLIN),
+                poll_fd(mounts.as_raw_fd(), libc::POLLPRI),
+                poll_fd(self.wake.raw(), libc::POLLIN),
+                poll_fd(index_watch.raw(), libc::POLLIN),
+            ];
+            // SAFETY: fds is a valid array of pollfd for its length.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return Err(format!("poll: {}", io::Error::last_os_error()));
+            }
+            if fds[3].revents != 0 && index_watch.gone() {
+                break Ended::Gone;
+            }
+            if fds[2].revents != 0 {
+                self.wake.drain();
+                while let Ok(cmd) = self.rx.try_recv() {
+                    if end.is_none() {
+                        end = self.command(cmd, &mut engine, policy, &mountinfo)?;
+                    } else {
+                        self.deferred.push(cmd);
+                    }
+                }
+                if let Some(e) = end {
+                    break e;
+                }
+            }
+            if fds[0].revents != 0 {
+                let events = engine.notify.read();
+                engine.queue(events);
+                if engine.awaits_pair() {
+                    let mut one = [poll_fd(engine.notify.raw_fd(), libc::POLLIN)];
+                    // SAFETY: as above.
+                    unsafe { libc::poll(one.as_mut_ptr(), 1, PAIR_WAIT.as_millis() as i32) };
+                    let more = engine.notify.read();
+                    engine.queue(more);
+                }
+                if engine.pending() > 0 && first_pending.is_none() {
+                    first_pending = Some(Instant::now());
+                }
+            }
+            if fds[1].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+                // New rules first, so queued events under a new Vault mount are skipped.
+                mountinfo = fs::read("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+                engine
+                    .mounts_changed(&mountinfo, policy)
+                    .map_err(|e| e.to_string())?;
+            }
+            engine.flush_deleted().map_err(|e| e.to_string())?;
+            let due = first_pending.is_some_and(|t| t.elapsed() >= BATCH)
+                || engine.pending() >= BATCH_EVENTS
+                || (engine.pending() > 0 && engine.has_work(&gate));
+            if due {
+                engine.apply().map_err(|e| e.to_string())?;
+                first_pending = None;
+            }
+            if engine.has_work(&gate) {
+                engine.step(&gate, STEP).map_err(|e| e.to_string())?;
+                if engine.status.walks_done != walks_logged && engine.walks_queued() == 0 {
+                    walks_logged = engine.status.walks_done;
+                    eprintln!(
+                        "vesper-search: index current: {} unreadable, {} folders not watched",
+                        engine.status.errors,
+                        engine.unwatched.len()
+                    );
+                }
+            }
+        };
+        match ended {
+            Ended::Stop => {
+                engine.apply().map_err(|e| e.to_string())?;
+                engine.store.checkpoint().map_err(|e| e.to_string())?;
+                self.setup.counters.epoch.store(0, Ordering::Release);
+                drop(engine);
+                eprintln!("vesper-search: stopped");
+                Ok(Ended::Stop)
+            }
+            Ended::Off => {
+                // The bus thread dropped its reader before sending Off.
+                self.setup.counters.epoch.store(0, Ordering::Release);
+                drop(engine);
+                Ok(Ended::Off)
+            }
+            Ended::Gone => {
+                let next = self.release_reader();
+                drop(engine);
+                match next {
+                    Some(Cmd::Stop) => Ok(Ended::Stop),
+                    Some(_) => Ok(Ended::Off),
+                    None => Ok(Ended::Gone),
+                }
+            }
+        }
+    }
+
+    /// Applies one command. Some if the session ends.
+    fn command(
+        &mut self,
+        cmd: Cmd,
+        engine: &mut Engine<Inotify>,
+        policy: &mut Policy,
+        mountinfo: &[u8],
+    ) -> Result<Option<Ended>, String> {
+        match cmd {
+            Cmd::Policy(p) => {
+                engine.set_policy(&p, mountinfo).map_err(|e| e.to_string())?;
+                *policy = p;
+            }
+            Cmd::Pause => engine.paused = true,
+            Cmd::Resume => engine.paused = false,
+            Cmd::Reindex => engine.reindex().map_err(|e| e.to_string())?,
+            Cmd::Off => return Ok(Some(Ended::Off)),
+            Cmd::Stop => return Ok(Some(Ended::Stop)),
+            Cmd::ReaderDropped => {}
+        }
+        Ok(None)
+    }
+
+    fn publish(&self, engine: &Engine<Inotify>, gate: &Never, sent: &mut Option<Vec<i64>>) {
+        let c = &self.setup.counters;
+        let state = if engine.paused {
+            State::Paused
+        } else if engine.has_work(gate) {
+            State::Indexing
+        } else if engine.walks_queued() > 0 {
+            State::Waiting
+        } else {
+            State::Current
+        };
+        c.set_state(state);
+        c.walks.store(engine.walks_queued() as u64, Ordering::Relaxed);
+        c.unwatched
+            .store(engine.unwatched.len() as u64, Ordering::Relaxed);
+        c.unreadable.store(engine.status.errors, Ordering::Relaxed);
+        c.overflows.store(engine.status.overflows, Ordering::Relaxed);
+        let now: Vec<i64> = engine.unwatched.iter().copied().collect();
+        if sent.as_ref() != Some(&now) {
+            *sent = Some(now.clone());
+            self.note(Note::Unwatched(now));
+        }
+    }
+}
+
+/// Notices the index file deleted or moved away, or its folder: a second inotify
+/// instance, so its watch can't collide with the index's own watches (with hidden
+/// files on, the index folder may be indexed too). Writes to the index don't wake it.
+struct IndexWatch {
+    fd: OwnedFd,
+    name: Vec<u8>,
+}
+
+impl IndexWatch {
+    fn new(db: &Path) -> io::Result<IndexWatch> {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = db
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let name = db
+            .file_name()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
+            .as_bytes()
+            .to_vec();
+        // SAFETY: creates a new descriptor, owned below.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd is new and owned only here.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let cdir = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+        let mask = libc::IN_DELETE
+            | libc::IN_MOVED_FROM
+            | libc::IN_DELETE_SELF
+            | libc::IN_MOVE_SELF
+            | libc::IN_ONLYDIR;
+        // SAFETY: valid descriptor and C string.
+        if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), cdir.as_ptr(), mask) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(IndexWatch { fd, name })
+    }
+
+    fn raw(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+
+    /// Reads what is queued: whether the index or its folder went away.
+    fn gone(&self) -> bool {
+        let mut buf = [0u8; 4096];
+        let mut gone = false;
+        let head = std::mem::size_of::<libc::inotify_event>();
+        loop {
+            // SAFETY: reads into a valid buffer of its length; non-blocking.
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                return gone;
+            }
+            let n = n as usize;
+            let mut at = 0usize;
+            while at + head <= n {
+                // SAFETY: the kernel wrote whole events; read_unaligned copes with the
+                // byte buffer's alignment.
+                let ev: libc::inotify_event = unsafe { std::ptr::read_unaligned(buf[at..].as_ptr().cast()) };
+                let name_at = at + head;
+                let raw = &buf[name_at.min(n)..(name_at + ev.len as usize).min(n)];
+                let name = raw.split(|&b| b == 0).next().unwrap_or_default();
+                let whole =
+                    libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED | libc::IN_Q_OVERFLOW;
+                if ev.mask & whole != 0 || name == self.name {
+                    gone = true;
+                }
+                at = name_at + ev.len as usize;
+            }
+        }
+    }
 }
 
 /// The index and its side files: never indexed, even with hidden files on.
-fn private_files(db: &Path) -> Vec<PathBuf> {
+pub fn private_files(db: &Path) -> Vec<PathBuf> {
     let mut out = vec![db.to_path_buf()];
     if let Ok(real) = fs::canonicalize(db) {
         if real != db {
@@ -168,7 +608,18 @@ fn private_files(db: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn poll_fd(fd: i32, events: libc::c_short) -> libc::pollfd {
+/// The policy with its roots and exclusions resolved, as the index stores paths.
+pub fn resolved(policy: &Policy) -> Policy {
+    let mut p = policy.clone();
+    for path in p.roots.iter_mut().chain(p.excludes.iter_mut()) {
+        if let Ok(real) = fs::canonicalize(&*path) {
+            *path = real;
+        }
+    }
+    p
+}
+
+pub fn poll_fd(fd: i32, events: libc::c_short) -> libc::pollfd {
     libc::pollfd {
         fd,
         events,
@@ -176,7 +627,8 @@ fn poll_fd(fd: i32, events: libc::c_short) -> libc::pollfd {
     }
 }
 
-/// Idle CPU scheduling and the idle I/O class: indexing yields to everything else.
+/// Idle CPU scheduling and the idle I/O class for the calling thread only: indexing
+/// yields to everything else, searches don't.
 fn lower_priority() {
     let param = libc::sched_param { sched_priority: 0 };
     // SAFETY: plain syscalls on the calling thread; failure leaves the priority as is.
@@ -193,14 +645,12 @@ fn lower_priority() {
     }
 }
 
-/// SIGTERM, SIGINT and SIGHUP, delivered through a descriptor (so `poll` sees them)
-/// instead of interrupting the writer mid-transaction.
-fn signal_fd() -> std::io::Result<OwnedFd> {
-    // SAFETY: the set is initialized by sigemptyset before use; the calls only change
-    // this thread's signal mask and create a descriptor.
-    // Blocked here, before any other thread exists (2b's), so all threads inherit it.
+/// SIGTERM, SIGINT and SIGHUP, delivered through a descriptor the bus thread polls.
+/// Blocked here, before any other thread exists, so all threads inherit the mask.
+fn signal_fd() -> io::Result<OwnedFd> {
+    // SAFETY: the set is zeroed and initialized by sigemptyset before use; the calls
+    // only change this thread's signal mask and create a descriptor.
     unsafe {
-        // Zeroed first: sigemptyset may not write every byte of the type.
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
@@ -208,11 +658,11 @@ fn signal_fd() -> std::io::Result<OwnedFd> {
         }
         let rc = libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         if rc != 0 {
-            return Err(std::io::Error::from_raw_os_error(rc));
+            return Err(io::Error::from_raw_os_error(rc));
         }
         let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC);
         if fd < 0 {
-            return Err(std::io::Error::last_os_error());
+            return Err(io::Error::last_os_error());
         }
         Ok(OwnedFd::from_raw_fd(fd))
     }

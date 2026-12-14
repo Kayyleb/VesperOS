@@ -380,7 +380,7 @@ fn unescape(v: &[u8]) -> Option<Vec<u8>> {
 
 /// Whether `home` is on a mount of a type that is never indexed (the mount whose point
 /// is the longest prefix of `home`).
-fn home_on_skipped_mount(home: &Path, mountinfo: &[u8]) -> bool {
+pub fn home_on_skipped_mount(home: &Path, mountinfo: &[u8]) -> bool {
     parse_mountinfo(mountinfo)
         .into_iter()
         .filter(|(point, _)| home.starts_with(point))

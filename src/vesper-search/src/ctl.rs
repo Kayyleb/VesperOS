@@ -1,0 +1,309 @@
+//! `vesper-search ctl`: file search's controls from a terminal. With the daemon on the
+//! session bus it asks the daemon (`org.vesper.Search1`), so a change applies at once;
+//! without it, policy changes edit the policy file, and turning search off also deletes
+//! the index.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::policy::{Edit, Policy, escape_path};
+
+pub const USAGE: &str = "vesper-search ctl status | policy | pause | resume | reindex | on | off |
+                   add PATH | remove PATH | exclude PATH | include PATH |
+                   hidden on|off | reset";
+
+/// One `ctl` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Status,
+    Policy,
+    Pause,
+    Resume,
+    Reindex,
+    Edit(Edit),
+    Reset,
+}
+
+/// Where things are, for the file and the index.
+pub struct Places {
+    pub db: PathBuf,
+    pub policy: PathBuf,
+    pub home: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Usage(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Usage(m) | Error::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+/// A path from the command line, made absolute. A root must exist and is resolved;
+/// other paths keep their links (they must match what the policy holds).
+fn path_arg(arg: Option<&OsString>, resolve: bool) -> Result<PathBuf, Error> {
+    let arg = arg.ok_or_else(|| Error::Usage("a PATH is needed".into()))?;
+    let p = Path::new(arg);
+    if resolve {
+        if let Ok(real) = fs::canonicalize(p) {
+            return Ok(real);
+        }
+    }
+    std::path::absolute(p).map_err(|e| Error::Failed(e.to_string()))
+}
+
+pub fn parse(args: &[OsString]) -> Result<Request, Error> {
+    let word = |i: usize| args.get(i).and_then(|a| a.to_str());
+    let request = match word(0) {
+        Some("status") => Request::Status,
+        Some("policy") => Request::Policy,
+        Some("pause") => Request::Pause,
+        Some("resume") => Request::Resume,
+        Some("reindex") => Request::Reindex,
+        Some("on") => Request::Edit(Edit::Enabled(true)),
+        Some("off") => Request::Edit(Edit::Enabled(false)),
+        Some("reset") => Request::Reset,
+        Some("hidden") => match word(1) {
+            Some("on") => Request::Edit(Edit::Hidden(true)),
+            Some("off") => Request::Edit(Edit::Hidden(false)),
+            _ => return Err(Error::Usage("hidden takes on or off".into())),
+        },
+        Some("add") => Request::Edit(Edit::AddRoot(path_arg(args.get(1), true)?)),
+        Some("remove") => Request::Edit(Edit::RemoveRoot(path_arg(args.get(1), false)?)),
+        Some("exclude") => Request::Edit(Edit::AddExclude(path_arg(args.get(1), false)?)),
+        Some("include") => Request::Edit(Edit::RemoveExclude(path_arg(args.get(1), false)?)),
+        _ => return Err(Error::Usage("unknown ctl command".into())),
+    };
+    let takes = match &request {
+        Request::Edit(Edit::Enabled(_)) => 1,
+        Request::Edit(_) => 2,
+        _ => 1,
+    };
+    if args.len() != takes {
+        return Err(Error::Usage("wrong number of arguments".into()));
+    }
+    Ok(request)
+}
+
+/// Runs `request`, printing to `out`.
+pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(), Error> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = online::run(&request, out) {
+        return result;
+    }
+    offline(request, places, out)
+}
+
+fn io(e: std::io::Error) -> Error {
+    Error::Failed(e.to_string())
+}
+
+/// Prints a policy as `ctl policy` shows it: paths in the file's escaped form.
+pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(out, "enabled: {}", p.enabled)?;
+    writeln!(out, "hidden: {}", p.hidden)?;
+    for r in &p.roots {
+        writeln!(out, "root: {}", escape_path(r))?;
+    }
+    for x in &p.excludes {
+        writeln!(out, "exclude: {}", escape_path(x))?;
+    }
+    Ok(())
+}
+
+/// Without the daemon: the policy file, and the index for `off`.
+fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(), Error> {
+    let mountinfo = fs::read("/proc/self/mountinfo").unwrap_or_default();
+    let loaded = Policy::load(&places.policy);
+    let current = match &loaded {
+        Ok(Some(p)) => Ok(p.clone()),
+        Ok(None) => Ok(Policy::default_for(&places.home, &mountinfo)),
+        Err(e) => Err(e.to_string()),
+    };
+    match request {
+        Request::Status => {
+            writeln!(out, "state: not running").map_err(io)?;
+            match current {
+                Ok(p) => print_policy(&p, out).map_err(io),
+                Err(why) => writeln!(out, "reason: {why}").map_err(io),
+            }
+        }
+        Request::Policy => match current {
+            Ok(p) => print_policy(&p, out).map_err(io),
+            Err(why) => Err(Error::Failed(why)),
+        },
+        Request::Pause | Request::Resume | Request::Reindex => {
+            Err(Error::Failed("the daemon is not running".into()))
+        }
+        Request::Reset => {
+            let p = Policy::default_for(&places.home, &mountinfo);
+            save(&p, places)?;
+            if !p.enabled {
+                delete(places)?;
+            }
+            Ok(())
+        }
+        Request::Edit(edit) => {
+            let mut p = current.map_err(|why| Error::Failed(format!("{why}; use ctl reset")))?;
+            let off = edit == Edit::Enabled(false);
+            let changed = p.edit(edit).map_err(|e| Error::Failed(e.to_string()))?;
+            if changed {
+                save(&p, places)?;
+            }
+            if off {
+                // Off really means off, daemon or not.
+                delete(places)?;
+            } else if changed {
+                writeln!(out, "the daemon is not running; this applies when it starts").map_err(io)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn save(p: &Policy, places: &Places) -> Result<(), Error> {
+    p.save(&places.policy)
+        .map_err(|e| Error::Failed(format!("can't write the search policy: {e}")))
+}
+
+fn delete(places: &Places) -> Result<(), Error> {
+    crate::delete_index_now(&places.db).map_err(|e| Error::Failed(format!("can't delete the index: {e}")))
+}
+
+#[cfg(target_os = "linux")]
+mod online {
+    use std::io::Write;
+    use std::time::Duration;
+
+    use dbus::Message;
+    use dbus::arg::{PropMap, RefArg};
+    use dbus::blocking::Connection;
+
+    use super::{Error, Request, io};
+    use crate::bus::{CONTROL, CONTROL_PATH, SERVICE};
+    use crate::policy::{Edit, escape_path};
+
+    /// Long enough for turning search off, which replies once the index is deleted.
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// Asks the daemon. None when it isn't on the bus (or there is no bus): the caller
+    /// works on the files instead. Calls never start the daemon.
+    pub fn run(request: &Request, out: &mut dyn Write) -> Option<Result<(), Error>> {
+        let conn = Connection::new_session().ok()?;
+        let (member, arg): (&str, Option<Arg>) = match request {
+            Request::Status => ("Status", None),
+            Request::Policy => ("Policy", None),
+            Request::Pause => ("Pause", None),
+            Request::Resume => ("Resume", None),
+            Request::Reindex => ("Reindex", None),
+            Request::Reset => ("ResetPolicy", None),
+            Request::Edit(e) => match e {
+                Edit::Enabled(on) => ("SetEnabled", Some(Arg::Bool(*on))),
+                Edit::Hidden(on) => ("SetHidden", Some(Arg::Bool(*on))),
+                Edit::AddRoot(p) | Edit::AddExclude(p) => {
+                    let Some(s) = p.to_str() else {
+                        return Some(Err(Error::Failed(
+                            "the daemon takes only UTF-8 paths; stop it to change the file".into(),
+                        )));
+                    };
+                    let m = if matches!(e, Edit::AddRoot(_)) {
+                        "AddRoot"
+                    } else {
+                        "AddExclude"
+                    };
+                    (m, Some(Arg::Text(s.to_string())))
+                }
+                Edit::RemoveRoot(p) => ("RemoveRoot", Some(Arg::Text(escape_path(p)))),
+                Edit::RemoveExclude(p) => ("RemoveExclude", Some(Arg::Text(escape_path(p)))),
+            },
+        };
+        let mut msg = Message::new_method_call(SERVICE, CONTROL_PATH, CONTROL, member).ok()?;
+        msg.set_auto_start(false);
+        let msg = match arg {
+            Some(Arg::Bool(b)) => msg.append1(b),
+            Some(Arg::Text(s)) => msg.append1(s),
+            None => msg,
+        };
+        let reply = match conn.channel().send_with_reply_and_block(msg, TIMEOUT) {
+            Ok(r) => r,
+            Err(e) => {
+                return match e.name() {
+                    Some(
+                        "org.freedesktop.DBus.Error.ServiceUnknown"
+                        | "org.freedesktop.DBus.Error.NameHasNoOwner",
+                    ) => None,
+                    _ => Some(Err(Error::Failed(
+                        e.message().unwrap_or("the daemon refused").to_string(),
+                    ))),
+                };
+            }
+        };
+        Some(match request {
+            Request::Status => reply
+                .read1::<PropMap>()
+                .map_err(|e| Error::Failed(e.to_string()))
+                .and_then(|m| print_status(&m, out).map_err(io)),
+            Request::Policy => reply
+                .read1::<PropMap>()
+                .map_err(|e| Error::Failed(e.to_string()))
+                .and_then(|m| print_policy_map(&m, out).map_err(io)),
+            _ => Ok(()),
+        })
+    }
+
+    enum Arg {
+        Bool(bool),
+        Text(String),
+    }
+
+    fn text(v: &dyn RefArg) -> String {
+        v.as_str()
+            .map(str::to_string)
+            .or_else(|| v.as_u64().map(|n| n.to_string()))
+            .or_else(|| v.as_i64().map(|n| n.to_string()))
+            .unwrap_or_default()
+    }
+
+    fn print_status(m: &PropMap, out: &mut dyn Write) -> std::io::Result<()> {
+        for key in [
+            "state",
+            "reason",
+            "entries",
+            "folders",
+            "walks",
+            "unwatched",
+            "unreadable",
+            "overflows",
+        ] {
+            if let Some(v) = m.get(key) {
+                writeln!(out, "{key}: {}", text(&*v.0))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn print_policy_map(m: &PropMap, out: &mut dyn Write) -> std::io::Result<()> {
+        for key in ["enabled", "hidden"] {
+            if let Some(v) = m.get(key) {
+                let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
+                writeln!(out, "{key}: {on}")?;
+            }
+        }
+        for (key, label) in [("roots", "root"), ("excludes", "exclude")] {
+            if let Some(items) = m.get(key).and_then(|v| v.0.as_iter()) {
+                for item in items {
+                    writeln!(out, "{label}: {}", text(item))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}

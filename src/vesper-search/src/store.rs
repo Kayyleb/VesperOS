@@ -261,6 +261,36 @@ pub fn delete_index(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// With no index at `path`, removes side files left beside it (from an index deleted
+/// by hand while in use): a stale WAL must never join a new index. Call with the
+/// writer lock held. Nothing is touched if the index is there.
+pub fn remove_orphan_side_files(path: &Path) -> Result<()> {
+    let path = follow_link(path)?;
+    let Some(dir) = path.parent() else {
+        return Err(Error::NotAnIndex);
+    };
+    check_folder(dir)?;
+    if !matches!(existing(&path)?, Existing::Nothing) {
+        return Ok(());
+    }
+    for suffix in SIDE_FILES {
+        let side = with_suffix(&path, suffix);
+        match fs::symlink_metadata(&side) {
+            Ok(m) if m.is_file() => {
+                check_owner(&side)?;
+                match fs::remove_file(&side) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            // Anything else under that name isn't SQLite's: leave it, and creating the
+            // index will refuse.
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Takes the writer lock for the index at `path`: an exclusive `flock` on its folder,
 /// held until the returned handle is dropped. The daemon and the `index` command take
 /// it, so only one process writes an index. `InUse` if another holds it.
@@ -361,7 +391,7 @@ fn check_owner(path: &Path) -> Result<()> {
 /// The absolute path, with a link at it followed once. SQLite keeps the side files next
 /// to the real file, so the checks, a rebuild and a delete all act on that one. A link
 /// to nothing is refused (it would make the index somewhere else).
-fn follow_link(path: &Path) -> Result<PathBuf> {
+pub fn follow_link(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
         return fs::canonicalize(&path).map_err(|_| Error::NotAnIndex);
@@ -732,6 +762,15 @@ impl Store {
     /// are never valid in another (step 2 puts it in the runner's match ids).
     pub fn incarnation(&self) -> Result<i64> {
         Ok(self.meta("incarnation")?.unwrap_or(0))
+    }
+
+    /// Indexed folders, roots not counted.
+    pub fn folder_count(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM entries WHERE parent != 0 AND is_dir",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn entry_count(&self) -> Result<i64> {
