@@ -116,8 +116,8 @@ Mounts (Codex's review):
 
 ### Staying current
 
-The daemon uses the `inotify` crate directly and keeps its own map from watch to folder
-id.
+The daemon calls inotify through `libc` (no extra crate to vendor) and keeps its own map
+from watch to folder id.
 
 - **New folder:** add its watch first, then read it, so nothing created in between is
   missed.
@@ -315,8 +315,18 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
    - CI builds the `.deb`, installs it and searches with it, and runs the checks.
 
    Not in the ISO.
-2. **Live index, policy and runner** (branched from `main` once the launcher, PR #9, is
-   merged):
+2. **Live index, policy and runner**, in three stacked PRs (split 2026-12-13 to keep each
+   reviewable; see "Step 2a" below):
+   - **2a, live index:** the policy file, the walk through folder handles, inotify with
+     the recovery rules, scoped sweeps, a `daemon` command that keeps the index current,
+     the idle-priority indexing thread, mount changes; power and idle as injected
+     sources (no UPower or Wayland yet, so routine reconciles don't run).
+   - **2b, D-Bus:** `org.kde.krunner1`, `org.vesper.Search1`, `ctl`, opaque ids, `Run`
+     through `kde-open`.
+   - **2c, in the image:** the unit and sandbox, activation, UPower and idle sources, the
+     vendored offline `.deb`, the ISO job, the launcher's trial setting, the boot test.
+
+   Together:
    - the policy file, inotify with the recovery rules, scoped sweeps, AC and idle;
    - `org.kde.krunner1` (categories, the containing-folder action, opaque ids),
      `org.vesper.Search1` and `ctl`;
@@ -334,6 +344,67 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
      and the launcher tests change with it;
    - Baloo indexing goes off, after the Dolphin report (decision 3);
    - README.
+
+### Step 2a design
+
+v2, after Codex's critique of v1. The rule: an event is a hint to look again, never a
+fact to apply. The disk is checked when the hint is applied, so a late or out-of-order
+event can't leave a wrong row.
+
+- **One writer thread** owns the write connection. It waits (`poll`) on the inotify fd,
+  `/proc/self/mountinfo` (`POLLPRI`/`POLLERR` signal a mount change; `POLLIN` is always
+  ready) and a wake-up fd for commands (2b). Events are read as they arrive and applied
+  in one transaction about every 2 seconds, or sooner when many are queued.
+- **A process lock:** the daemon and `vesper-search index` take an exclusive `flock` on
+  the index's folder before opening the index, so only one writes it. `query` with the
+  default index follows the policy file (search off: no results).
+- **Inode in each row** (schema 4): a name whose file was replaced by another (a new
+  inode) is a new row with a new id, and a replaced folder's old subtree is deleted. So a
+  2b match id never names a different file.
+- **Applying a hint** `(folder id, name)`: the folder's path comes from the index; the
+  name is `lstat`ed now. Missing, excluded or hidden: the row and its subtree are deleted
+  and their watches dropped. Present: it is upserted; a new folder, or a folder replaced
+  by another, is walked.
+- **Renames:** a `MOVED_FROM` is paired with the `MOVED_TO` of the same cookie found in the
+  same read, or in one more read within 10 ms (the kernel queues the two together).
+  Paired: the destination row, if any, is deleted with its subtree, then the moved row
+  takes its new parent and name (same id; its subtree and watches follow). If the new
+  place is excluded or hidden, or an exclusion lies inside the moved folder, it is
+  handled as a hint (deleted, or walked again). Unpaired: each side is a hint.
+- **Walks** keep a stack of folder ids, not handles. For each folder: its path is read
+  from the index; it is opened from the root down, one `openat` per component with
+  `O_NOFOLLOW | O_DIRECTORY`; its inode is checked against the row (a mismatch is a hint
+  on its parent); the watch is added through `/proc/self/fd/N` with `IN_ONLYDIR`; then it
+  is read (through the same handle, `fdopendir`, with `fstatat` for each entry) in
+  batches of 2,000 entries, with queued events
+  applied between batches. No handle is held between folders, so a deep tree can't run
+  out of descriptors, and a folder moved meanwhile is read at its new place. A folder
+  moved into the scope of a running walk is pushed onto its stack. A folder an event
+  deleted is skipped.
+- **Generations:** each walk takes a new generation; every write (walk or hint) uses the
+  newest one. A walk's sweep deletes rows under its scope with an older generation,
+  after all queued events are read and applied, in the transaction that clears its
+  dirty mark.
+- **Dirty scopes** are stored (a `dirty` table), set when a walk starts or a recovery is
+  needed, and cleared only by a completed walk with no overflow since it started; a walk
+  killed midway is redone on the next start.
+- **Overflow** (`IN_Q_OVERFLOW`): every root is dirty and gets a recovery walk. The watches
+  stay (an overflow loses events, not watches), so changes after it are still applied. A
+  walk clears its mark only if no overflow happened since it started; otherwise another
+  walk is queued.
+- **What runs when:** hints, renames, purges for privacy, and walks of a folder that was
+  created, moved in or replaced run at once, at idle priority. Recovery walks (an
+  overflow, a failed watch, an unfinished walk found at start, a mount change) and
+  routine reconciles wait for AC and idle (decision 5: only the first index walks on
+  battery). 2a injects power and idle; without a source they count as battery and active.
+- **Watches:** `IN_IGNORED`, `IN_DELETE_SELF` and `IN_UNMOUNT` retire the watch and make a
+  hint on the folder's parent. A watch that can't be added (`ENOSPC`) is listed as "not
+  watched" and its folder is walked on each reconcile. A watch the kernel returns for a
+  folder already watched under another path (a bind mount) keeps its first owner, and
+  the alias isn't walked.
+- **Mounts:** mountinfo is parsed with mount ids. A new mount of a skipped type inside a
+  root has its subtree purged at once; any other new, removed or replaced mount inside
+  a root marks its folder dirty.
 
 ## Targets and benchmark (owner's laptop, real home folder)
 

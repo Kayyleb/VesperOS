@@ -1,14 +1,22 @@
 //! vesper-search: Vesper's file-name index.
 //!
-//! Step 1 of Milestone 3 (`docs/plans/M3-search-daemon.md`): the store, the crawler,
-//! ranking with a typo fallback, and a command-line tool. The live index (inotify), the
-//! KRunner D-Bus runner and the power policy come in step 2.
+//! Milestone 3 (`docs/plans/M3-search-daemon.md`). Step 1: the store, the crawler,
+//! ranking with a typo fallback, and a command-line tool. Step 2a: the policy file and
+//! the live index (`live`, with inotify and the `daemon` loop on Linux). The KRunner
+//! D-Bus runner (2b) and the power and idle sources (2c) come next.
 
 pub mod crawl;
+#[cfg(target_os = "linux")]
+pub mod daemon;
 pub mod fuzzy;
+#[cfg(target_os = "linux")]
+pub mod inotify;
+pub mod live;
+pub mod policy;
 pub mod rules;
 pub mod search;
 pub mod store;
+pub mod walk;
 
 use std::fs;
 use std::path::Path;

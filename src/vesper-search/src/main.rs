@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use vesper_search::crawl::crawl;
+use vesper_search::policy::{self, Policy};
 use vesper_search::rules::Rules;
 use vesper_search::search::search;
 use vesper_search::store::{self, Store};
@@ -19,11 +20,16 @@ use vesper_search::{showable, stored_rules};
 const USAGE: &str = "usage:
   vesper-search index [--db FILE] [--exclude DIR]... [--hidden] ROOT...
   vesper-search query [--db FILE] [--limit N] [-0] TEXT...
+  vesper-search daemon [--db FILE]
 
-index  crawls the ROOT folders into the index (replacing its roots and exclusions)
-query  prints the paths of the best matches, one per line
--0     ends each path with a NUL byte instead (a name may contain a newline)
---db   the index file (default: $XDG_STATE_HOME/vesper/search/index.sqlite)";
+index   crawls the ROOT folders into the index (replacing its roots and exclusions)
+query   prints the paths of the best matches, one per line
+daemon  keeps the index current, following the search policy (Linux)
+-0      ends each path with a NUL byte instead (a name may contain a newline)
+--db    the index file (default: $XDG_STATE_HOME/vesper/search/index.sqlite)
+
+The policy ($XDG_CONFIG_HOME/vesper/search.conf) applies to the default index: with
+file search off, query shows nothing and daemon deletes the index.";
 
 enum Fail {
     Usage(String),
@@ -148,13 +154,16 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
             _ => rest.push(arg),
         }
     }
+    let given = db.is_some();
     let db = match db {
         Some(d) => d,
         None => default_db()?,
     };
     match command.to_str() {
         Some("index") => index(&db, rest, excludes, hidden),
-        Some("query") => query(&db, rest, limit, nul),
+        Some("query") => query(&db, rest, limit, nul, !given),
+        Some("daemon") if rest.is_empty() => daemon(&db),
+        Some("daemon") => Err(Fail::Usage("daemon takes no arguments".into())),
         _ => Err(Fail::Usage(format!(
             "unknown command {}",
             command.to_string_lossy()
@@ -179,6 +188,7 @@ fn index(db: &Path, roots: Vec<OsString>, excludes: Vec<PathBuf>, hidden: bool) 
             fs::set_permissions(dir, Permissions::from_mode(0o700))?;
         }
     }
+    let _lock = store::lock_writer(db)?;
     let started = Instant::now();
     let rules = Rules::new(roots.clone(), excludes.clone(), hidden)
         .with_default_excludes()
@@ -198,7 +208,47 @@ fn index(db: &Path, roots: Vec<OsString>, excludes: Vec<PathBuf>, hidden: bool) 
     Ok(())
 }
 
-fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool) -> Result<(), Fail> {
+#[cfg(target_os = "linux")]
+fn daemon(db: &Path) -> Result<(), Fail> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or_else(|| Fail::Other("HOME is not set".into()))?;
+    let policy = policy::default_path().ok_or_else(|| Fail::Other("HOME is not set".into()))?;
+    let db = std::path::absolute(db)?;
+    vesper_search::daemon::run(&vesper_search::daemon::Options { db, policy, home }).map_err(Fail::Other)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn daemon(_: &Path) -> Result<(), Fail> {
+    Err(Fail::Other("the daemon needs Linux (inotify)".into()))
+}
+
+/// The policy file's rules for the default index; None when there is no policy file.
+/// File search off is an error.
+fn policy_rules() -> Result<Option<Rules>, Fail> {
+    let Some(path) = policy::default_path() else {
+        return Ok(None);
+    };
+    let Some(mut p) = Policy::load(&path)? else {
+        return Ok(None);
+    };
+    if !p.enabled {
+        return Err(Fail::Other("file search is off".into()));
+    }
+    for r in p.roots.iter_mut().chain(p.excludes.iter_mut()) {
+        if let Ok(real) = fs::canonicalize(&*r) {
+            *r = real;
+        }
+    }
+    Ok(Some(
+        Rules::new(p.roots, p.excludes, p.hidden)
+            .with_default_excludes()
+            .with_system_mounts()?,
+    ))
+}
+
+fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool) -> Result<(), Fail> {
     let text = words
         .iter()
         .map(|w| w.to_str().ok_or_else(|| Fail::Usage("TEXT must be UTF-8".into())))
@@ -218,7 +268,13 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool) -> Result<(),
         }
         other => other?,
     };
-    let rules = with_private(stored_rules(&store)?, db)?;
+    // The default index follows the policy file, which the daemon also follows; another
+    // index follows what is stored in it.
+    let rules = match if default { policy_rules()? } else { None } {
+        Some(r) => r,
+        None => stored_rules(&store)?,
+    };
+    let rules = with_private(rules, db)?;
     let hits = search(&store, &text, limit, &|p| showable(&rules, p))?;
     let mut out = io::stdout().lock();
     for h in hits {

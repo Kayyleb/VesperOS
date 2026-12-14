@@ -1,0 +1,314 @@
+//! The search policy: on or off, the folders indexed, the folders excluded, and hidden
+//! files. It lives in `$XDG_CONFIG_HOME/vesper/search.conf`, outside the index, so a
+//! rebuild or a crash can't lose it, and the daemon reads it before it touches the index
+//! or the disk.
+//!
+//! The file is plain text, one `key=value` per line, written by Vesper Settings (through
+//! the daemon) and by `vesper-search ctl`:
+//!
+//! ```text
+//! enabled=true
+//! hidden=false
+//! root=/home/u
+//! exclude=/home/u/Private
+//! ```
+//!
+//! A path may hold any byte but NUL, so values are escaped: `\\` for a backslash, and
+//! `\xHH` for a byte that is a control character or not part of valid UTF-8 (a newline
+//! is `\x0a`). Blank lines and lines starting with `#` are ignored, and so are unknown
+//! keys (a newer Vesper may add some). Anything else that doesn't parse is an error:
+//! the daemon then indexes nothing rather than guess.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::rules::{parse_mountinfo, skips_mount_type};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Policy {
+    pub enabled: bool,
+    pub roots: Vec<PathBuf>,
+    pub excludes: Vec<PathBuf>,
+    pub hidden: bool,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    /// The file doesn't parse; the 1-based line number. The line itself isn't given:
+    /// it may hold a path, and errors can end up in logs.
+    Syntax(usize),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Io(e) => write!(f, "can't read the search policy: {e}"),
+            Error::Syntax(n) => write!(f, "the search policy has an error on line {n}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+/// `$XDG_CONFIG_HOME/vesper/search.conf`, else `~/.config/vesper/search.conf`.
+pub fn default_path() -> Option<PathBuf> {
+    let config = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(c) if Path::new(&c).is_absolute() => PathBuf::from(c),
+        _ => match std::env::var_os("HOME") {
+            Some(h) if Path::new(&h).is_absolute() => Path::new(&h).join(".config"),
+            _ => return None,
+        },
+    };
+    Some(config.join("vesper/search.conf"))
+}
+
+impl Policy {
+    /// The policy when there is no file yet: the home folder, hidden files skipped, and
+    /// search on, unless home itself is on a network or encrypted mount (`mountinfo`
+    /// is the text of `/proc/self/mountinfo`), where it starts off and the settings page
+    /// says why.
+    pub fn default_for(home: &Path, mountinfo: &[u8]) -> Policy {
+        Policy {
+            enabled: !home_on_skipped_mount(home, mountinfo),
+            roots: vec![home.to_path_buf()],
+            excludes: Vec::new(),
+            hidden: false,
+        }
+    }
+
+    pub fn parse(text: &[u8]) -> Result<Policy, Error> {
+        let mut p = Policy {
+            enabled: true,
+            roots: Vec::new(),
+            excludes: Vec::new(),
+            hidden: false,
+        };
+        for (i, line) in text.split(|&b| b == b'\n').enumerate() {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            let bad = || Error::Syntax(i + 1);
+            let eq = line.iter().position(|&b| b == b'=').ok_or_else(bad)?;
+            let (key, value) = (&line[..eq], &line[eq + 1..]);
+            match key {
+                b"enabled" => p.enabled = boolean(value).ok_or_else(bad)?,
+                b"hidden" => p.hidden = boolean(value).ok_or_else(bad)?,
+                b"root" | b"exclude" => {
+                    let path = PathBuf::from(OsString::from_vec(unescape(value).ok_or_else(bad)?));
+                    // Only absolute paths: a relative one would depend on the daemon's
+                    // working folder.
+                    if !path.is_absolute() {
+                        return Err(bad());
+                    }
+                    let list = if key == b"root" {
+                        &mut p.roots
+                    } else {
+                        &mut p.excludes
+                    };
+                    if !list.contains(&path) {
+                        list.push(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(p)
+    }
+
+    pub fn to_text(&self) -> Vec<u8> {
+        let mut out = b"# Vesper file search. Changed by Vesper Settings (File Search) and\n\
+                        # `vesper-search ctl`; edits by hand are read on the next start.\n"
+            .to_vec();
+        out.extend_from_slice(format!("enabled={}\nhidden={}\n", self.enabled, self.hidden).as_bytes());
+        for (key, list) in [("root", &self.roots), ("exclude", &self.excludes)] {
+            for path in list {
+                out.extend_from_slice(key.as_bytes());
+                out.push(b'=');
+                out.extend_from_slice(&escape(path.as_os_str().as_bytes()));
+                out.push(b'\n');
+            }
+        }
+        out
+    }
+
+    /// Reads the policy at `path`; `Ok(None)` if there is no file.
+    pub fn load(path: &Path) -> Result<Option<Policy>, Error> {
+        match fs::read(path) {
+            Ok(text) => Policy::parse(&text).map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes the policy to `path` atomically: a new file in the same folder, flushed
+    /// to disk, then renamed over the old one, so a crash leaves the old policy or the
+    /// new one, never half of one. Creates the folder (mode 0700) if needed.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
+        if !dir.exists() {
+            fs::create_dir_all(dir)?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(name);
+        tmp_name.push(format!(".new-{}", std::process::id()));
+        let tmp = dir.join(tmp_name);
+        let written = (|| {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(&self.to_text())?;
+            f.sync_all()?;
+            fs::rename(&tmp, path)?;
+            // The rename itself is durable once the folder is flushed.
+            File::open(dir)?.sync_all()
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        written
+    }
+}
+
+fn boolean(v: &[u8]) -> Option<bool> {
+    match v {
+        b"true" => Some(true),
+        b"false" => Some(false),
+        _ => None,
+    }
+}
+
+fn escape(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    for chunk in raw.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\\' {
+                out.extend_from_slice(b"\\\\");
+            } else if c.is_control() {
+                let mut buf = [0u8; 4];
+                for b in c.encode_utf8(&mut buf).bytes() {
+                    out.extend_from_slice(format!("\\x{b:02x}").as_bytes());
+                }
+            } else {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+        for b in chunk.invalid() {
+            out.extend_from_slice(format!("\\x{b:02x}").as_bytes());
+        }
+    }
+    out
+}
+
+/// Undoes `escape`. None for a malformed escape or a NUL byte.
+fn unescape(v: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(v.len());
+    let mut i = 0;
+    while i < v.len() {
+        let b = match v[i] {
+            b'\\' => match v.get(i + 1)? {
+                b'\\' => {
+                    i += 2;
+                    b'\\'
+                }
+                b'x' => {
+                    let hex = std::str::from_utf8(v.get(i + 2..i + 4)?).ok()?;
+                    i += 4;
+                    u8::from_str_radix(hex, 16).ok()?
+                }
+                _ => return None,
+            },
+            b => {
+                i += 1;
+                b
+            }
+        };
+        if b == 0 {
+            return None;
+        }
+        out.push(b);
+    }
+    Some(out)
+}
+
+/// Whether `home` is on a mount of a type that is never indexed (the mount whose point
+/// is the longest prefix of `home`).
+fn home_on_skipped_mount(home: &Path, mountinfo: &[u8]) -> bool {
+    parse_mountinfo(mountinfo)
+        .into_iter()
+        .filter(|(point, _)| home.starts_with(point))
+        // The last of equally long points is the one on top.
+        .fold(None::<(PathBuf, String)>, |best, m| match best {
+            Some(b) if b.0.components().count() > m.0.components().count() => Some(b),
+            _ => Some(m),
+        })
+        .is_some_and(|(_, fstype)| skips_mount_type(&fstype))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_round_trips_any_path_bytes() {
+        let odd = PathBuf::from(OsString::from_vec(b"/h/a\\b\nc\xffd=e #f".to_vec()));
+        let p = Policy {
+            enabled: false,
+            roots: vec!["/home/u".into(), odd.clone()],
+            excludes: vec![odd],
+            hidden: true,
+        };
+        let text = p.to_text();
+        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 7);
+        assert_eq!(Policy::parse(&text).unwrap(), p);
+    }
+
+    #[test]
+    fn errors_name_the_line_and_unknown_keys_are_ignored() {
+        assert!(matches!(Policy::parse(b"enabled=yes"), Err(Error::Syntax(1))));
+        assert!(matches!(
+            Policy::parse(b"# c\n\nroot=relative"),
+            Err(Error::Syntax(3))
+        ));
+        assert!(matches!(Policy::parse(b"root=/a\\q"), Err(Error::Syntax(1))));
+        assert!(matches!(Policy::parse(b"root=/a\\x00"), Err(Error::Syntax(1))));
+        assert!(matches!(Policy::parse(b"novalue"), Err(Error::Syntax(1))));
+        let p = Policy::parse(b"future=1\r\nroot=/a\nroot=/a\n").unwrap();
+        assert_eq!(p.roots, [PathBuf::from("/a")]);
+        assert!(p.enabled && !p.hidden);
+    }
+
+    #[test]
+    fn search_starts_off_when_home_is_on_a_network_mount() {
+        let local = b"1 0 0:1 / / rw - ext4 /dev/sda1 rw\n";
+        let nfs = b"1 0 0:1 / / rw - ext4 /dev/sda1 rw\n2 1 0:2 / /home rw - nfs4 srv:/h rw\n";
+        let home = Path::new("/home/u");
+        assert!(Policy::default_for(home, local).enabled);
+        assert!(!Policy::default_for(home, nfs).enabled);
+        // A network mount beside home, not above it, doesn't count.
+        let beside = b"1 0 0:1 / / rw - ext4 /dev/sda1 rw\n2 1 0:2 / /home/other rw - nfs4 s:/o rw\n";
+        assert!(Policy::default_for(home, beside).enabled);
+    }
+}

@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The files SQLite keeps beside a database, by suffix.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -41,7 +42,9 @@ CREATE TABLE IF NOT EXISTS entries(
     size INTEGER NOT NULL,
     mtime INTEGER NOT NULL,
     gen INTEGER NOT NULL,
+    ino INTEGER NOT NULL DEFAULT 0,
     UNIQUE(parent, raw));
+CREATE TABLE IF NOT EXISTS dirty(id INTEGER PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS entries_lname ON entries(lname);
 CREATE INDEX IF NOT EXISTS entries_gen ON entries(gen);
 CREATE VIRTUAL TABLE IF NOT EXISTS names
@@ -71,6 +74,8 @@ pub enum Error {
     /// The index's folder (or the index) belongs to someone else, or others can write
     /// to it, so they could swap the files under us.
     UnsafeFolder,
+    /// Another process (the search service, or another `index`) is writing the index.
+    InUse,
 }
 
 impl Error {
@@ -98,6 +103,10 @@ impl fmt::Display for Error {
                     "the index file exists and is not a vesper-search index; left it alone"
                 )
             }
+            Error::InUse => write!(
+                f,
+                "the index is being written by another process (the search service?)"
+            ),
             Error::UnsafeFolder => write!(
                 f,
                 "the index folder must belong to you and not be writable by others"
@@ -140,6 +149,41 @@ pub struct Candidate {
 pub struct Store {
     conn: Connection,
 }
+
+/// What the live index knows of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub id: i64,
+    pub parent: i64,
+    pub is_dir: bool,
+    /// The inode number when it was last seen; 0 if not known.
+    pub ino: u64,
+}
+
+/// What `lstat` said about an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub is_dir: bool,
+    pub size: i64,
+    pub mtime: i64,
+    pub ino: u64,
+}
+
+/// The result of `put`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Put {
+    pub id: i64,
+    /// A new row: there was none, or the old one named a different file (another inode,
+    /// or a file where a folder was) and was deleted with its subtree.
+    pub fresh: bool,
+    /// Folders deleted on the way (their watches must go).
+    pub gone_dirs: Vec<i64>,
+}
+
+/// The rows below `?1` (not `?1` itself), as the recursive table `sub`.
+const SUBTREE: &str = "sub(id) AS (
+    SELECT id FROM entries WHERE parent = ?1
+    UNION ALL SELECT e.id FROM entries e JOIN sub ON e.parent = sub.id)";
 
 /// Lowercased, lossy UTF-8 form of a name, as it is searched.
 pub fn fold(raw: &[u8]) -> String {
@@ -210,6 +254,25 @@ pub fn delete_index(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Takes the writer lock for the index at `path`: an exclusive `flock` on its folder,
+/// held until the returned handle is dropped. The daemon and the `index` command take
+/// it, so only one process writes an index. `InUse` if another holds it.
+pub fn lock_writer(path: &Path) -> Result<File> {
+    let path = std::path::absolute(path)?;
+    let dir = path.parent().ok_or(Error::NotAnIndex)?;
+    let folder = File::open(dir)?;
+    // SAFETY: a plain flock on a descriptor we own.
+    if unsafe { libc::flock(folder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let e = io::Error::last_os_error();
+        return Err(if e.kind() == io::ErrorKind::WouldBlock {
+            Error::InUse
+        } else {
+            e.into()
+        });
+    }
+    Ok(folder)
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -551,6 +614,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn rollback(&self) -> Result<()> {
+        self.conn.execute_batch("ROLLBACK")?;
+        Ok(())
+    }
+
     /// The generation number for a new crawl.
     pub fn begin_crawl(&self) -> Result<i64> {
         let generation = self.meta("gen")?.unwrap_or(0) + 1;
@@ -746,6 +814,264 @@ impl Store {
              WHERE names MATCH ?1 AND e.parent != 0 ORDER BY names.rank LIMIT ?2",
             params![expr, limit],
         )
+    }
+
+    // ---- The live index (step 2a): rows by identity, subtrees, scoped sweeps. ----
+
+    /// The newest generation number. Every write uses it, so a walk that started
+    /// earlier never sweeps a row written after it started.
+    pub fn generation(&self) -> Result<i64> {
+        Ok(self.meta("gen")?.unwrap_or(0))
+    }
+
+    fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+        Ok(Row {
+            id: r.get(0)?,
+            parent: r.get(1)?,
+            is_dir: r.get(2)?,
+            ino: r.get::<_, i64>(3)? as u64,
+        })
+    }
+
+    pub fn row(&self, id: i64) -> Result<Option<Row>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT id, parent, is_dir, ino FROM entries WHERE id = ?1")?
+            .query_row([id], Self::row_from)
+            .optional()?)
+    }
+
+    pub fn lookup(&self, parent: i64, raw: &[u8]) -> Result<Option<Row>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT id, parent, is_dir, ino FROM entries WHERE parent = ?1 AND raw = ?2")?
+            .query_row(params![parent, raw], Self::row_from)
+            .optional()?)
+    }
+
+    /// The id of the row for `path`: its root row (the longest root that is a prefix),
+    /// then one name at a time.
+    pub fn find(&self, path: &Path) -> Result<Option<i64>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT id, raw FROM entries WHERE parent = 0")?;
+        let roots = st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let best = roots
+            .into_iter()
+            .map(|(id, raw)| (id, PathBuf::from(OsString::from_vec(raw))))
+            .filter(|(_, root)| path.starts_with(root))
+            .max_by_key(|(_, root)| root.components().count());
+        let Some((mut id, root)) = best else {
+            return Ok(None);
+        };
+        for part in path.strip_prefix(&root).unwrap_or(Path::new("")).components() {
+            match self.lookup(id, part.as_os_str().as_bytes())? {
+                Some(row) => id = row.id,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(id))
+    }
+
+    /// Adds or refreshes `raw` in folder `parent` with what `lstat` said, at generation
+    /// `generation`. A row naming another file (a different inode, or a file where a
+    /// folder was) is deleted with its subtree and a new row made, so an id never moves
+    /// to a different file.
+    pub fn put(&self, parent: i64, raw: &[u8], st: &Stat, generation: i64) -> Result<Put> {
+        let mut out = Put::default();
+        if let Some(old) = self.lookup(parent, raw)? {
+            let other = old.is_dir != st.is_dir || (old.ino != 0 && st.ino != 0 && old.ino != st.ino);
+            if !other {
+                self.conn
+                    .prepare_cached(
+                        "UPDATE entries SET size = ?2, mtime = ?3, gen = ?4, ino = ?5 WHERE id = ?1",
+                    )?
+                    .execute(params![old.id, st.size, st.mtime, generation, st.ino as i64])?;
+                out.id = old.id;
+                return Ok(out);
+            }
+            out.gone_dirs = self.delete_subtree(old.id)?;
+        }
+        out.id = self
+            .conn
+            .prepare_cached(
+                "INSERT INTO entries(parent, raw, lname, is_dir, size, mtime, gen, ino)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+            )?
+            .query_row(
+                params![
+                    parent,
+                    raw,
+                    fold(raw),
+                    st.is_dir,
+                    st.size,
+                    st.mtime,
+                    generation,
+                    st.ino as i64
+                ],
+                |r| r.get(0),
+            )?;
+        out.fresh = true;
+        Ok(out)
+    }
+
+    /// The name of row `id` as stored (a root's is its full path).
+    pub fn raw_of(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT raw FROM entries WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Records the inode of a row (a root, whose row `upsert_root` makes).
+    pub fn set_ino(&self, id: i64, ino: u64) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE entries SET ino = ?2 WHERE id = ?1")?
+            .execute(params![id, ino as i64])?;
+        Ok(())
+    }
+
+    /// Deletes row `id` and everything below it; returns the folders deleted.
+    pub fn delete_subtree(&self, id: i64) -> Result<Vec<i64>> {
+        let dirs: Vec<i64> = self
+            .conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE {SUBTREE} SELECT e.id FROM entries e
+                 WHERE e.is_dir AND (e.id = ?1 OR e.id IN (SELECT id FROM sub))"
+            ))?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        self.conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE {SUBTREE} DELETE FROM entries
+                 WHERE id = ?1 OR id IN (SELECT id FROM sub)"
+            ))?
+            .execute([id])?;
+        for d in &dirs {
+            self.conn
+                .prepare_cached("DELETE FROM dirty WHERE id = ?1")?
+                .execute([d])?;
+        }
+        Ok(dirs)
+    }
+
+    /// Moves row `id` to folder `parent` under the name `raw`, keeping its id and its
+    /// subtree. A row already there (the file the move replaced) is deleted first.
+    /// Returns the folders deleted.
+    pub fn move_row(&self, id: i64, parent: i64, raw: &[u8], generation: i64) -> Result<Vec<i64>> {
+        let mut gone = Vec::new();
+        if let Some(old) = self.lookup(parent, raw)? {
+            if old.id != id {
+                gone = self.delete_subtree(old.id)?;
+            }
+        }
+        self.conn
+            .prepare_cached("UPDATE entries SET parent = ?2, raw = ?3, lname = ?4, gen = ?5 WHERE id = ?1")?
+            .execute(params![id, parent, raw, fold(raw), generation])?;
+        Ok(gone)
+    }
+
+    /// Deletes the rows below folder `scope` that the walk of generation `generation`
+    /// didn't see (an older generation), with everything below them. Returns the
+    /// number of rows deleted and the folders among them.
+    pub fn sweep_under(&self, scope: i64, generation: i64) -> Result<(usize, Vec<i64>)> {
+        const DEAD: &str = "dead(id) AS (
+            SELECT e.id FROM entries e WHERE e.gen < ?2 AND e.id IN (SELECT id FROM sub)
+            UNION SELECT e.id FROM entries e JOIN dead ON e.parent = dead.id)";
+        let dirs: Vec<i64> = self
+            .conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE {SUBTREE}, {DEAD} SELECT e.id FROM entries e
+                 WHERE e.is_dir AND e.id IN (SELECT id FROM dead)"
+            ))?
+            .query_map(params![scope, generation], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let n = self
+            .conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE {SUBTREE}, {DEAD} DELETE FROM entries WHERE id IN (SELECT id FROM dead)"
+            ))?
+            .execute(params![scope, generation])?;
+        for d in &dirs {
+            self.conn
+                .prepare_cached("DELETE FROM dirty WHERE id = ?1")?
+                .execute([d])?;
+        }
+        Ok((n, dirs))
+    }
+
+    /// Deletes every hidden entry (a name starting with ".") with its subtree; returns
+    /// the folders deleted. For turning hidden files off.
+    pub fn purge_hidden(&self) -> Result<Vec<i64>> {
+        let ids: Vec<i64> = self
+            .conn
+            .prepare("SELECT id FROM entries WHERE parent != 0 AND substr(raw, 1, 1) = X'2E'")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut gone = Vec::new();
+        for id in ids {
+            gone.extend(self.delete_subtree(id)?);
+        }
+        Ok(gone)
+    }
+
+    /// Every folder in the index, roots included: (id, inode).
+    pub fn folders(&self) -> Result<Vec<(i64, u64)>> {
+        Ok(self
+            .conn
+            .prepare("SELECT id, ino FROM entries WHERE is_dir ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The root rows: (id, path).
+    pub fn root_rows(&self) -> Result<Vec<(i64, PathBuf)>> {
+        Ok(self
+            .conn
+            .prepare("SELECT id, raw FROM entries WHERE parent = 0 ORDER BY id")?
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    PathBuf::from(OsString::from_vec(r.get::<_, Vec<u8>>(1)?)),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks folder `id` as needing a walk: what is below it may be wrong.
+    pub fn mark_dirty(&self, id: i64) -> Result<()> {
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO dirty(id) VALUES (?1)")?
+            .execute([id])?;
+        Ok(())
+    }
+
+    pub fn clear_dirty(&self, id: i64) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM dirty WHERE id = ?1")?
+            .execute([id])?;
+        Ok(())
+    }
+
+    /// The dirty folders that still exist.
+    pub fn dirty(&self) -> Result<Vec<i64>> {
+        Ok(self
+            .conn
+            .prepare("SELECT d.id FROM dirty d JOIN entries e ON e.id = d.id ORDER BY d.id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the first full index has finished (until then, walks run on battery).
+    pub fn indexed(&self) -> Result<bool> {
+        Ok(self.meta("indexed")? == Some(1))
+    }
+
+    pub fn set_indexed(&self) -> Result<()> {
+        self.set_meta("indexed", 1)
     }
 
     /// The full path of entry `id`, or None if it (or a parent) no longer exists.

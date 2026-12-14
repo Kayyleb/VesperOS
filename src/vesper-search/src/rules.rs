@@ -154,6 +154,20 @@ impl Rules {
         self
     }
 
+    /// The mounts inside a root that are never walked.
+    pub fn skipped_mounts(&self) -> &[PathBuf] {
+        &self.skipped_mounts
+    }
+
+    /// Whether an exclusion (the user's or a default one) lies strictly below `path`.
+    pub fn excludes_below(&self, path: &Path) -> bool {
+        self.excluded
+            .iter()
+            .chain(&self.default_excluded)
+            .chain(&self.skipped_mounts)
+            .any(|e| e != path && e.starts_with(path))
+    }
+
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
     }

@@ -1,0 +1,646 @@
+//! The live index (step 2a): keeps the index current from file events, walks and
+//! recovery walks. See "Step 2a design" in `docs/plans/M3-search-daemon.md`.
+//!
+//! The rule: an event is a hint to look again, never a fact to apply. A hint names a
+//! folder (by row id) and a name in it; when it is applied the name is checked on disk,
+//! so a late or out-of-order event can't leave a wrong row. Renames whose two halves are
+//! both seen keep the row's id (and its subtree and watches); everything else is a hint.
+//!
+//! The engine doesn't know where events come from (inotify on Linux, or a test). It runs
+//! on one thread, which owns the write connection.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use crate::policy::Policy;
+use crate::rules::{Rules, parse_mountinfo};
+use crate::store::{Result, Store};
+use crate::walk::{Walk, Watched, Watcher, open_dir, stat_at};
+
+/// What the event source reports, folders named by row id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Something about `name` in folder `dir` changed (created, deleted, written,
+    /// attributes).
+    Changed {
+        dir: i64,
+        name: Vec<u8>,
+    },
+    MovedFrom {
+        dir: i64,
+        name: Vec<u8>,
+        cookie: u32,
+    },
+    MovedTo {
+        dir: i64,
+        name: Vec<u8>,
+        cookie: u32,
+    },
+    /// The watched folder itself was deleted or unmounted; its watch is gone.
+    Gone(i64),
+    /// Events were lost.
+    Overflow,
+}
+
+/// A source of events that also adds and drops the watches.
+pub trait Notify: Watcher {
+    /// The events available now, without waiting.
+    fn read(&mut self) -> Vec<Event>;
+}
+
+/// Whether recovery walks and reconciles may run now: on AC power and with the session
+/// idle (2c reads UPower and the Wayland idle protocol). Unknown counts as no.
+pub trait Gate {
+    fn may_recover(&self) -> bool;
+}
+
+/// No power or idle source: recovery waits.
+pub struct Never;
+
+impl Gate for Never {
+    fn may_recover(&self) -> bool {
+        false
+    }
+}
+
+struct Job {
+    walk: Walk,
+    /// The overflow count when the walk started: its dirty mark is cleared only if no
+    /// events were lost since.
+    epoch: u64,
+}
+
+/// Counts, for the status (2b) and the logs. No paths or names.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub entries_written: u64,
+    pub deleted: u64,
+    pub errors: u64,
+    pub overflows: u64,
+    pub walks_done: u64,
+}
+
+pub struct Engine<N: Notify> {
+    pub store: Store,
+    rules: Rules,
+    pub notify: N,
+    pending: Vec<Event>,
+    /// Walks that run at once (the first index, a folder created or moved in).
+    urgent: Vec<Job>,
+    /// Walks that wait for the gate (recovery, reconciles).
+    recovery: Vec<Job>,
+    overflows: u64,
+    /// Folders without a watch: walked on each reconcile.
+    pub unwatched: BTreeSet<i64>,
+    pub status: Status,
+    mounts: BTreeSet<(PathBuf, String)>,
+    /// The index and its side files, never indexed.
+    private: Vec<PathBuf>,
+}
+
+/// Entries a walk reads before queued events are applied again.
+pub const STEP: usize = 2000;
+
+impl<N: Notify> Engine<N> {
+    /// Opens the live index on `store` with `policy` (search must be on): the policy is
+    /// stored and what it no longer covers is purged; then either the first index starts,
+    /// or the watches are added from the folders already indexed, without a walk.
+    /// `mountinfo` is the text of `/proc/self/mountinfo` (empty elsewhere); `private`
+    /// the index file (and the file it links to), never indexed.
+    pub fn start(
+        store: Store,
+        policy: &Policy,
+        notify: N,
+        mountinfo: &[u8],
+        private: &[PathBuf],
+    ) -> Result<Engine<N>> {
+        let rules = rules_for(policy, mountinfo, private);
+        let mut engine = Engine {
+            store,
+            rules,
+            notify,
+            pending: Vec::new(),
+            urgent: Vec::new(),
+            recovery: Vec::new(),
+            overflows: 0,
+            unwatched: BTreeSet::new(),
+            status: Status::default(),
+            mounts: mount_set(mountinfo),
+            private: private.to_vec(),
+        };
+        engine.store.begin()?;
+        let added = engine.apply_policy(policy)?;
+        let first = !engine.store.indexed()?;
+        if !first {
+            engine.watch_indexed()?;
+        }
+        for id in engine.store.dirty()? {
+            // The first index, and roots the user just added, are walked at once.
+            engine.schedule(id, first || added.contains(&id))?;
+        }
+        engine.store.commit()?;
+        Ok(engine)
+    }
+
+    /// Stores the policy and makes the index match it: dropped roots, new exclusions and
+    /// (if hidden files are now off) hidden entries are purged at once; new roots are
+    /// marked dirty and returned. Run inside a transaction.
+    fn apply_policy(&mut self, policy: &Policy) -> Result<Vec<i64>> {
+        self.store
+            .set_policy(&policy.roots, &policy.excludes, policy.hidden)?;
+        let generation = self.store.generation()?;
+        for (id, path) in self.store.root_rows()? {
+            if !policy.roots.contains(&path) || self.rules.excludes(&path) {
+                self.purge(id)?;
+            }
+        }
+        let known: Vec<PathBuf> = self.store.root_rows()?.into_iter().map(|(_, p)| p).collect();
+        let mut added = Vec::new();
+        for root in self.rules.roots().to_vec() {
+            if self.rules.excludes(&root) || known.contains(&root) {
+                continue;
+            }
+            let id = self.store.upsert_root(&root, generation)?;
+            self.store.mark_dirty(id)?;
+            added.push(id);
+        }
+        for path in policy
+            .excludes
+            .iter()
+            .chain(self.rules.skipped_mounts())
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if let Some(id) = self.store.find(&path)? {
+                if self.store.row(id)?.is_some_and(|r| r.parent != 0) {
+                    self.purge(id)?;
+                }
+            }
+        }
+        if !policy.hidden {
+            for d in self.store.purge_hidden()? {
+                self.notify.unwatch(d);
+            }
+        }
+        Ok(added)
+    }
+
+    /// Adds a watch for every indexed folder, checking that each is still the folder
+    /// the index knows (same inode, reached without links). One that isn't marks its
+    /// parent dirty.
+    fn watch_indexed(&mut self) -> Result<()> {
+        let mut cache = HashMap::new();
+        for (id, ino) in self.store.folders()? {
+            let Some(path) = self.store.path_of(id, &mut cache)? else {
+                continue;
+            };
+            let opened = open_dir(&path).and_then(|fd| Ok((stat_at(fd.as_fd(), b"")?, fd)));
+            let watched = match opened {
+                Ok((st, fd)) if ino == 0 || st.ino == ino => self.notify.watch(fd.as_fd(), id),
+                _ => Watched::Alias, // not the folder indexed: recover from its parent
+            };
+            match watched {
+                Watched::Yes => {}
+                Watched::No => {
+                    self.unwatched.insert(id);
+                }
+                Watched::Alias => {
+                    let parent = self.store.row(id)?.map_or(0, |r| r.parent);
+                    self.store.mark_dirty(if parent == 0 { id } else { parent })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Queues a walk of folder `id`: at once if `urgent`, else when the gate allows.
+    fn schedule(&mut self, id: i64, urgent: bool) -> Result<()> {
+        if self
+            .urgent
+            .iter()
+            .chain(&self.recovery)
+            .any(|j| j.walk.scope == id)
+        {
+            return Ok(());
+        }
+        self.store.mark_dirty(id)?;
+        let generation = self.store.begin_crawl()?;
+        let job = Job {
+            walk: Walk::new(id, generation),
+            epoch: self.overflows,
+        };
+        if urgent {
+            self.urgent.push(job);
+        } else {
+            self.recovery.push(job);
+        }
+        Ok(())
+    }
+
+    fn purge(&mut self, id: i64) -> Result<()> {
+        let gone = self.store.delete_subtree(id)?;
+        self.status.deleted += 1;
+        for d in gone {
+            self.notify.unwatch(d);
+            self.unwatched.remove(&d);
+        }
+        Ok(())
+    }
+
+    pub fn queue(&mut self, events: Vec<Event>) {
+        self.pending.extend(events);
+    }
+
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Whether the last queued event is a rename's first half: the caller reads once
+    /// more (briefly) before applying, so its second half is likely in the same batch.
+    pub fn awaits_pair(&self) -> bool {
+        matches!(self.pending.last(), Some(Event::MovedFrom { .. }))
+    }
+
+    /// Applies the queued events in one transaction.
+    pub fn apply(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let events = std::mem::take(&mut self.pending);
+        self.store.begin()?;
+        let result = self.apply_events(events);
+        match result {
+            Ok(()) => self.store.commit()?,
+            Err(e) => {
+                let _ = self.store.rollback();
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_events(&mut self, events: Vec<Event>) -> Result<()> {
+        let mut used = vec![false; events.len()];
+        let mut last: Option<(i64, Vec<u8>)> = None;
+        for i in 0..events.len() {
+            if used[i] {
+                continue;
+            }
+            match &events[i] {
+                Event::Changed { dir, name } | Event::MovedTo { dir, name, .. } => {
+                    // Repeated events for one name (a file being written) are one hint.
+                    if last.as_ref() != Some(&(*dir, name.clone())) {
+                        self.hint(*dir, name)?;
+                        last = Some((*dir, name.clone()));
+                    }
+                }
+                Event::MovedFrom { dir, name, cookie } => {
+                    let pair = (i + 1..events.len()).find(|&j| {
+                        !used[j] && matches!(&events[j], Event::MovedTo { cookie: c, .. } if c == cookie)
+                    });
+                    match pair {
+                        Some(j) => {
+                            used[j] = true;
+                            let Event::MovedTo {
+                                dir: to,
+                                name: to_name,
+                                ..
+                            } = &events[j]
+                            else {
+                                unreachable!()
+                            };
+                            self.moved(*dir, name, *to, to_name)?;
+                        }
+                        None => self.hint(*dir, name)?,
+                    }
+                    last = None;
+                }
+                Event::Gone(id) => {
+                    self.unwatched.remove(id);
+                    match self.store.row(*id)? {
+                        Some(row) if row.parent == 0 => self.schedule(*id, false)?,
+                        Some(row) => {
+                            if let Some(raw) = self.store.raw_of(*id)? {
+                                self.hint(row.parent, &raw)?;
+                            }
+                        }
+                        None => {}
+                    }
+                    last = None;
+                }
+                Event::Overflow => {
+                    self.overflows += 1;
+                    self.status.overflows += 1;
+                    for (id, _) in self.store.root_rows()? {
+                        self.schedule_again(id)?;
+                    }
+                    last = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Like `schedule`, but for a scope that may already have a walk: after an overflow
+    /// a running walk can't clear the mark (its epoch is old), so a new walk is queued
+    /// unless one already started after the overflow.
+    fn schedule_again(&mut self, id: i64) -> Result<()> {
+        let fresh = self
+            .recovery
+            .iter()
+            .any(|j| j.walk.scope == id && j.epoch == self.overflows);
+        if fresh {
+            return Ok(());
+        }
+        self.store.mark_dirty(id)?;
+        let generation = self.store.begin_crawl()?;
+        self.recovery.push(Job {
+            walk: Walk::new(id, generation),
+            epoch: self.overflows,
+        });
+        Ok(())
+    }
+
+    /// Checks `name` in folder `dir` on disk now and makes the index match.
+    pub fn hint(&mut self, dir: i64, name: &[u8]) -> Result<()> {
+        if self.store.row(dir)?.is_none() {
+            return Ok(()); // the folder itself is gone; its own event deals with it
+        }
+        let Some(dir_path) = self.store.path_of(dir, &mut HashMap::new())? else {
+            return Ok(());
+        };
+        let path = dir_path.join(OsStr::from_bytes(name));
+        let existing = self.store.lookup(dir, name)?;
+        if !self.rules.allows(&path) || self.rules.is_root(&path) {
+            if let Some(row) = existing {
+                self.purge(row.id)?;
+            }
+            return Ok(());
+        }
+        let st = match open_dir(&dir_path).and_then(|fd| stat_at(fd.as_fd(), name)) {
+            Ok(st) => st,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(row) = existing {
+                    self.purge(row.id)?;
+                }
+                return Ok(());
+            }
+            Err(_) => {
+                // Can't tell (no permission on the way, a folder swapped for a link):
+                // the folder is walked again when the gate allows.
+                self.schedule(dir, false)?;
+                return Ok(());
+            }
+        };
+        let generation = self.store.generation()?;
+        let put = self.store.put(dir, name, &st, generation)?;
+        self.status.entries_written += 1;
+        for d in put.gone_dirs {
+            self.notify.unwatch(d);
+            self.unwatched.remove(&d);
+        }
+        if st.is_dir && put.fresh {
+            // A new folder (created, moved in, or replacing another): read it now.
+            self.schedule(put.id, true)?;
+        }
+        Ok(())
+    }
+
+    /// A rename whose two halves were both seen: the row keeps its id, subtree and
+    /// watches.
+    fn moved(&mut self, from: i64, name: &[u8], to: i64, to_name: &[u8]) -> Result<()> {
+        let Some(row) = self.store.lookup(from, name)? else {
+            return self.hint(to, to_name);
+        };
+        let to_path = match self.store.path_of(to, &mut HashMap::new())? {
+            Some(p) if self.store.row(to)?.is_some() => p.join(OsStr::from_bytes(to_name)),
+            // Moved into a folder the index doesn't know: as if it went away.
+            _ => return self.purge(row.id),
+        };
+        if !self.rules.allows(&to_path) || self.rules.is_root(&to_path) {
+            self.purge(row.id)?;
+            if let Some(other) = self.store.lookup(to, to_name)? {
+                self.purge(other.id)?;
+            }
+            return Ok(());
+        }
+        let generation = self.store.generation()?;
+        for d in self.store.move_row(row.id, to, to_name, generation)? {
+            self.notify.unwatch(d);
+            self.unwatched.remove(&d);
+        }
+        // Its size, time and identity, checked on disk.
+        self.hint(to, to_name)?;
+        if !row.is_dir || self.store.row(row.id)?.is_none() {
+            return Ok(());
+        }
+        if self.rules.excludes_below(&to_path) {
+            // An exclusion now lies inside it: walked again (the walk skips it and
+            // sweeps what was below it).
+            self.schedule(row.id, true)?;
+        }
+        // A walk running over the new place must read it too, or its sweep would
+        // delete what was below it (rows older than the walk).
+        let ancestors = self.ancestors(row.id)?;
+        for job in self.urgent.iter_mut().chain(self.recovery.iter_mut()) {
+            if ancestors.contains(&job.walk.scope) {
+                job.walk.push(row.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// The folders above row `id`, up to its root.
+    fn ancestors(&self, id: i64) -> Result<Vec<i64>> {
+        let mut out = Vec::new();
+        let mut current = id;
+        for _ in 0..4096 {
+            match self.store.row(current)? {
+                Some(row) if row.parent != 0 => {
+                    out.push(row.parent);
+                    current = row.parent;
+                }
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a walk can run now (`gate` decides for recovery walks).
+    pub fn has_work(&self, gate: &dyn Gate) -> bool {
+        !self.urgent.is_empty() || (!self.recovery.is_empty() && gate.may_recover())
+    }
+
+    /// Whether any walk is queued, runnable or not.
+    pub fn walks_queued(&self) -> usize {
+        self.urgent.len() + self.recovery.len()
+    }
+
+    /// Runs the next walk for up to `budget` entries, in one transaction. A finished
+    /// walk is swept once the events queued meanwhile are applied.
+    pub fn step(&mut self, gate: &dyn Gate, budget: usize) -> Result<()> {
+        let urgent = !self.urgent.is_empty();
+        if !urgent && !(gate.may_recover() && !self.recovery.is_empty()) {
+            return Ok(());
+        }
+        let mut job = if urgent {
+            self.urgent.remove(0)
+        } else {
+            self.recovery.remove(0)
+        };
+        self.store.begin()?;
+        let generation = self.store.generation()?;
+        let stepped = job
+            .walk
+            .step(&self.store, &self.rules, &mut self.notify, generation, budget);
+        if let Err(e) = stepped {
+            let _ = self.store.rollback();
+            // Put it back so it isn't lost; the error is the caller's to report.
+            self.requeue(job, urgent);
+            return Err(e);
+        }
+        self.store.commit()?;
+        if !job.walk.is_done() {
+            self.requeue(job, urgent);
+            return Ok(());
+        }
+        // Done reading: apply what happened meanwhile (it may give the walk more to read).
+        let more = self.notify.read();
+        self.queue(more);
+        self.apply()?;
+        if !job.walk.is_done() {
+            self.requeue(job, urgent);
+            return Ok(());
+        }
+        self.finish(job)
+    }
+
+    fn requeue(&mut self, job: Job, urgent: bool) {
+        if urgent {
+            self.urgent.insert(0, job);
+        } else {
+            self.recovery.insert(0, job);
+        }
+    }
+
+    fn finish(&mut self, job: Job) -> Result<()> {
+        let stats = job.walk.stats;
+        self.store.begin()?;
+        let (swept, gone) = self.store.sweep_under(job.walk.scope, job.walk.generation)?;
+        for d in gone {
+            self.notify.unwatch(d);
+            self.unwatched.remove(&d);
+        }
+        for id in &stats.unwatched {
+            self.unwatched.insert(*id);
+        }
+        if job.epoch == self.overflows && self.store.row(job.walk.scope)?.is_some() {
+            self.store.clear_dirty(job.walk.scope)?;
+        }
+        if self.urgent.is_empty() && self.store.dirty()?.is_empty() && !self.store.indexed()? {
+            self.store.set_indexed()?;
+        }
+        self.store.commit()?;
+        self.status.deleted += swept as u64;
+        self.status.entries_written += stats.entries;
+        self.status.errors += stats.errors;
+        self.status.walks_done += 1;
+        // Folders that changed between being listed and opened: look again.
+        if !stats.lost.is_empty() {
+            self.store.begin()?;
+            for id in stats.lost {
+                if let (Some(row), Some(raw)) = (self.store.row(id)?, self.store.raw_of(id)?) {
+                    if row.parent == 0 {
+                        self.schedule(id, false)?;
+                    } else {
+                        // Its old row is stale: drop it, then look at what is there now.
+                        self.purge(id)?;
+                        self.hint(row.parent, &raw)?;
+                    }
+                }
+            }
+            self.store.commit()?;
+        }
+        if swept > 0 {
+            self.store.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// Queues a reconcile of every root and of the folders without a watch (when the
+    /// gate allows): changes made while the daemon wasn't running.
+    pub fn reconcile(&mut self) -> Result<()> {
+        self.store.begin()?;
+        for (id, _) in self.store.root_rows()? {
+            self.schedule(id, false)?;
+        }
+        self.store.commit()
+    }
+
+    /// The mount table changed: a new mount of a skipped type inside a root is purged
+    /// at once; any other mount added, removed or replaced inside a root marks its
+    /// folder (or the nearest indexed folder above it) dirty.
+    pub fn mounts_changed(&mut self, mountinfo: &[u8], policy: &Policy) -> Result<()> {
+        let new = mount_set(mountinfo);
+        let changed: Vec<PathBuf> = new
+            .symmetric_difference(&self.mounts)
+            .map(|(p, _)| p.clone())
+            .collect();
+        self.mounts = new;
+        self.rules = rules_for(policy, mountinfo, &self.private);
+        self.store.begin()?;
+        for point in changed {
+            if !self.rules.roots().iter().any(|r| point.starts_with(r)) {
+                continue;
+            }
+            if self.rules.excludes(&point) {
+                if let Some(id) = self.store.find(&point)? {
+                    if self.store.row(id)?.is_some_and(|r| r.parent != 0) {
+                        self.purge(id)?;
+                    }
+                }
+                continue;
+            }
+            let mut at: &Path = &point;
+            loop {
+                if let Some(id) = self.store.find(at)? {
+                    self.schedule(id, false)?;
+                    break;
+                }
+                match at.parent() {
+                    Some(p) => at = p,
+                    None => break,
+                }
+            }
+        }
+        self.store.commit()
+    }
+}
+
+/// The rules for a policy: its roots, exclusions and hidden setting, the default
+/// exclusions, the mounts never walked, and the index's own files.
+pub fn rules_for(policy: &Policy, mountinfo: &[u8], private: &[PathBuf]) -> Rules {
+    let mut rules = Rules::new(policy.roots.clone(), policy.excludes.clone(), policy.hidden)
+        .with_default_excludes()
+        .with_mounts(&parse_mountinfo(mountinfo));
+    for p in private {
+        rules = rules.with_private(p);
+    }
+    rules
+}
+
+/// The mounts in a mountinfo text, by mount point and type, plus the mount id so a
+/// mount replaced by another at the same point counts as a change.
+fn mount_set(mountinfo: &[u8]) -> BTreeSet<(PathBuf, String)> {
+    let mut out = BTreeSet::new();
+    for line in mountinfo.split(|&b| b == b'\n') {
+        let id = line.split(|&b| b == b' ').next().unwrap_or_default();
+        for (point, fstype) in parse_mountinfo(line) {
+            out.insert((point, format!("{fstype} {}", String::from_utf8_lossy(id))));
+        }
+    }
+    out
+}
