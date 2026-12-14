@@ -1,0 +1,100 @@
+mod common;
+
+use common::TempDir;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::process::Output;
+use vesper_search::policy::Policy;
+
+fn paths(out: Output) -> BTreeSet<PathBuf> {
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn assert_off(out: Output) {
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("file search is off"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn default_queries_apply_current_policy_and_explicit_db_uses_stored_policy() {
+    let t = TempDir::new();
+    let visible = t.file("home/match-visible");
+    let hidden = t.file("home/.match-hidden");
+    let excluded = t.file("home/privacy/match-excluded");
+    let dropped = t.file("other/match-dropped");
+    let out = t
+        .command()
+        .args(["index", "--hidden", "home", "other"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let db = t.path("state/vesper/search/index.sqlite");
+    let all = BTreeSet::from([visible.clone(), hidden, excluded, dropped]);
+    let query = || t.command().args(["query", "match"]).output().unwrap();
+    assert_eq!(paths(query()), all);
+    let mut p = Policy::default_for(&t.path("home"), b"");
+    p.excludes.push(t.path("home/privacy"));
+    let config = t.path("config/vesper/search.conf");
+    p.save(&config).unwrap();
+    assert_eq!(paths(query()), BTreeSet::from([visible]));
+    p.enabled = false;
+    p.save(&config).unwrap();
+    assert_off(query());
+    assert_eq!(
+        paths(
+            t.command()
+                .args(["query", "--db"])
+                .arg(db)
+                .arg("match")
+                .output()
+                .unwrap()
+        ),
+        all
+    );
+}
+
+#[test]
+fn search_off_without_an_index_reports_policy_first() {
+    let t = TempDir::new();
+    let mut p = Policy::default_for(&t.dir("home"), b"");
+    p.enabled = false;
+    p.save(&t.path("config/vesper/search.conf")).unwrap();
+    assert_off(t.command().args(["query", "anything"]).output().unwrap());
+    assert!(!t.path("state").exists());
+}
+
+#[test]
+fn relative_xdg_config_home_falls_back_to_home_config() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/report");
+    assert!(
+        t.command()
+            .arg("index")
+            .arg(&home)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let mut p = Policy::default_for(&home, b"");
+    p.enabled = false;
+    p.save(&home.join(".config/vesper/search.conf")).unwrap();
+    assert_off(
+        t.command()
+            .env("XDG_CONFIG_HOME", "relative")
+            .args(["query", "report"])
+            .output()
+            .unwrap(),
+    );
+}

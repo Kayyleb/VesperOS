@@ -2,10 +2,16 @@
 
 #![allow(dead_code)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::fd::BorrowedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+use vesper_search::live::{Engine, Event, Gate, Notify};
+use vesper_search::walk::{Watched, Watcher};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -25,6 +31,41 @@ impl TempDir {
 
     pub fn path(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
+    }
+
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vesper-search"));
+        cmd.current_dir(&self.0)
+            .env("HOME", self.path("home"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
+            .env("RUST_LOG", "debug");
+        cmd
+    }
+
+    /// Bound the competing writer's lifetime even if its lock accidentally blocks.
+    pub fn index(&self, db: &Path, root: &Path) -> Output {
+        let mut child = self
+            .command()
+            .args(["index", "--db"])
+            .arg(db)
+            .arg(root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("index did not return from the writer lock");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        child.wait_with_output().unwrap()
     }
 
     /// Sorted paths of the entries directly inside the temp folder.
@@ -77,4 +118,65 @@ impl Drop for TempDir {
 pub fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() == 0 }
+}
+
+/// A fresh event source on each engine start. Tests control the events available
+/// at the walk's final read independently of the events already queued.
+#[derive(Default)]
+pub struct FakeNotify {
+    pub watched: BTreeSet<i64>,
+    pub outcomes: BTreeMap<i64, Watched>,
+    pub incoming: Vec<Event>,
+}
+
+impl Watcher for FakeNotify {
+    fn watch(&mut self, _: BorrowedFd<'_>, id: i64) -> Watched {
+        let outcome = self.outcomes.get(&id).copied().unwrap_or(Watched::Yes);
+        if outcome == Watched::Yes {
+            self.watched.insert(id);
+        }
+        outcome
+    }
+
+    fn unwatch(&mut self, id: i64) {
+        self.watched.remove(&id);
+    }
+}
+
+impl Notify for FakeNotify {
+    fn read(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.incoming)
+    }
+}
+
+pub struct Allow;
+impl Gate for Allow {
+    fn may_recover(&self) -> bool {
+        true
+    }
+}
+
+pub fn drain<N: Notify>(e: &mut Engine<N>, gate: &dyn Gate) {
+    for _ in 0..128 {
+        if !e.has_work(gate) {
+            return;
+        }
+        e.step(gate, 16).unwrap();
+    }
+    panic!("walks failed to finish: {} still queued", e.walks_queued());
+}
+
+pub fn changed(dir: i64, name: &[u8]) -> Event {
+    Event::Changed {
+        dir,
+        name: name.to_vec(),
+    }
+}
+
+pub fn wait_for(description: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {description}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
