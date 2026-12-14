@@ -272,7 +272,7 @@ fn rename_to_hidden_excluded_or_unknown_parent_purges_the_tree() {
 }
 
 #[test]
-fn rename_with_exclusion_inside_walks_again_and_drops_excluded_watches() {
+fn rename_with_exclusion_inside_purges_it_at_once_and_drops_its_watches() {
     let t = TempDir::new();
     t.file("home/before/private/secret");
     t.file("home/before/keep");
@@ -285,7 +285,8 @@ fn rename_with_exclusion_inside_walks_again_and_drops_excluded_watches() {
     let keep = id(&e, &t.path("home/before/keep"));
     fs::rename(t.path("home/before"), t.path("home/after")).unwrap();
     apply(&mut e, pair(root, b"before", root, b"after"));
-    assert!(e.has_work(&Never));
+    // Purged in the rename itself, before any walk.
+    assert!(e.store.row(private).unwrap().is_none() && !e.notify.watched.contains(&private));
     drain(&mut e, &Never);
     assert!(e.store.row(private).unwrap().is_none() && !e.notify.watched.contains(&private));
     assert_eq!(id(&e, &t.path("home/after/keep")), keep);

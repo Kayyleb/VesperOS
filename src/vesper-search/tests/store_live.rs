@@ -8,6 +8,7 @@ use vesper_search::store::{Stat, Store, lock_writer};
 
 fn stat(ino: u64, is_dir: bool) -> Stat {
     Stat {
+        dev: 1,
         ino,
         is_dir,
         size: 12,

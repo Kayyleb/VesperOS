@@ -50,16 +50,14 @@ fn default_queries_apply_current_policy_and_explicit_db_uses_stored_policy() {
     p.enabled = false;
     p.save(&config).unwrap();
     assert_off(query());
-    assert_eq!(
-        paths(
-            t.command()
-                .args(["query", "--db"])
-                .arg(db)
-                .arg("match")
-                .output()
-                .unwrap()
-        ),
-        all
+    // Naming the default index explicitly doesn't get around the policy.
+    assert_off(
+        t.command()
+            .args(["query", "--db"])
+            .arg(db)
+            .arg("match")
+            .output()
+            .unwrap(),
     );
 }
 
