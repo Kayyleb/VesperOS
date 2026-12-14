@@ -60,6 +60,7 @@ artifacts. Or build it yourself (Docker and about 15 GB of free disk):
 make iso      # build vesper-*.iso (10-40 minutes the first time)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
 make test     # run the tests (also: make lint)
+make deb      # build the vesper-search package (Rust; also: make rust-check)
 ```
 
 ## Installing beside another system
@@ -92,6 +93,7 @@ computer's boot menu next to the other system.
 |---|---|
 | `auto/config` | live-build settings |
 | `config/` | Package lists, build hooks, and files copied into the image |
+| `src/vesper-search/` | Vesper's own file-name index, in Rust (Milestone 3, in progress: not in the ISO yet) |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
 | `tools/` | Generators and helper scripts |
 | `tests/` | Tests (`make test`) and the QEMU boot check |
