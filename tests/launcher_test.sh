@@ -1,0 +1,492 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+export TMPDIR="$work" PYTHONDONTWRITEBYTECODE=1
+unset PYTHONOPTIMIZE
+
+python3 - <<'PY'
+import ast
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+plasmoids = Path('config/includes.chroot/usr/share/plasma/plasmoids')
+launcher = plasmoids / 'org.vesper.launcher'
+button = plasmoids / 'org.vesper.searchbutton'
+for applet in (launcher, button):
+    metadata = json.loads((applet / 'metadata.json').read_text())
+    assert metadata['KPlugin']['Id'] == applet.name, applet
+    assert metadata['KPackageStructure'] == 'Plasma/Applet', applet
+    assert metadata['X-Plasma-API-Minimum-Version'] == '6.0', applet
+    if applet == launcher:
+        assert metadata['X-Plasma-Provides'] == ['org.kde.plasma.launchermenu'], applet
+    else:
+        assert 'X-Plasma-Provides' not in metadata, applet
+
+# Match code tokens so comments, string contents and line wrapping cannot stand in
+# for executable statements. Extract balanced blocks before checking a handler.
+lexer = re.compile(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\w+|===|!==|>=|<=|=>|&&|\|\||[^\s]''', re.S)
+
+
+def tokens(code):
+    return [t for t in lexer.findall(code) if not t.startswith(('//', '/*'))]
+
+
+def locate(source, snippet):
+    needle = tokens(snippet)
+    for i, token in enumerate(source):
+        if token == needle[0] and source[i:i + len(needle)] == needle:
+            return i + len(needle)
+    raise AssertionError(f'missing launcher code: {snippet}')
+
+
+def split_block(source, header, opening='{', closing='}'):
+    start = locate(source, header + opening)
+    depth = 1
+    for i in range(start, len(source)):
+        depth += (source[i] == opening) - (source[i] == closing)
+        if depth == 0:
+            return source[start:i], source[i + 1:]
+    raise AssertionError(f'unclosed {header}')
+
+
+def body(source, header, opening='{', closing='}'):
+    return split_block(source, header, opening, closing)[0]
+
+
+def direct(source):
+    """Hide nested object and handler bodies when checking the owning QML item."""
+    depth, top = 0, []
+    for token in source:
+        top.append(token if depth == 0 else None)
+        depth += (token == '{') - (token == '}')
+    return top
+
+
+def qml(applet, name):
+    return (applet / 'contents/ui' / name).read_text(encoding='utf-8')
+
+
+main = tokens(qml(launcher, 'main.qml'))
+root = body(main, 'Kicker.RootModel')
+for prop in ('showRecentApps', 'showRecentDocs', 'showAllAppsCategorized',
+             'showPowerSession', 'showFavoritesPlaceholder'):
+    locate(root, prop + ': false')
+locate(root, 'showAllApps: true')
+runner = body(main, 'Kicker.RunnerModel')
+locate(runner, 'mergeResults: true')
+expected = ['krunner_services', 'krunner_systemsettings', 'baloosearch', 'calculator',
+            'krunner_sessions', 'krunner_powerdevil']
+runners = body(runner, 'runners:', '[', ']')
+assert ast.literal_eval('[' + ''.join(runners) + ']') == expected, runners
+# activationTogglesExpanded belongs to PlasmoidItem in Plasma 6, not to the Applet.
+item = body(main, 'PlasmoidItem')
+locate(direct(item), 'activationTogglesExpanded: false')
+assert 'Plasmoid . activationTogglesExpanded' not in ' '.join(main)
+# The window is created lazily; a typed property would compile it with the applet.
+locate(main, 'property var window: null')
+assert 'property LauncherWindow' not in ' '.join(main)
+# The dock button is square and as tall as a horizontal dock (not the 16 px minimum).
+button_area = body(main, 'Component { id: button MouseArea')
+locate(direct(button_area), 'Layout.minimumWidth: launcher.vertical ? -1 : height')
+locate(direct(button_area), 'Layout.preferredWidth: launcher.vertical ? -1 : height')
+icon = direct(body(button_area, 'Kirigami.Icon'))
+limits = body(icon, 'width: Math.min', '(', ')')
+assert set(''.join(limits).split(',')) == {
+    'parent.width', 'parent.height', 'Kirigami.Units.iconSizes.huge'}, limits
+locate(icon, 'height: width')
+locate(icon, 'anchors.centerIn: parent')
+locate(direct(button_area), 'onClicked: launcher.toggle()')
+locate(body(main, 'Connections { target: Plasmoid function onActivated()'), 'launcher.toggle()')
+toggle = body(main, 'function toggle()')
+create, after_create = split_block(toggle, 'if (!window)')
+locate(create, 'Qt.createComponent(Qt.resolvedUrl("LauncherWindow.qml"))')
+locate(create, 'window = component.createObject(')
+locate(after_create, 'window.toggle()')
+
+source = qml(launcher, 'LauncherWindow.qml')
+window = tokens(source)
+assert ('close', '(') not in zip(window, window[1:]), 'LauncherWindow.qml must not declare or call close()'
+allowed = set('QtCore QtQuick QtQuick.Controls QtQuick.Layouts org.kde.coreaddons org.kde.kirigami '
+              'org.kde.kirigamiaddons.components '
+              'org.kde.plasma.private.kicker org.kde.plasma.private.sessions'.split())
+imports = re.findall(r'^\s*import\s+(\S+)', source, re.M)
+assert set(imports) <= allowed, set(imports) - allowed
+assert 'Kirigami . Avatar' not in ' '.join(window), 'Kirigami.Avatar is unavailable in KF6'
+for code in (window, main, tokens(qml(launcher, 'Tokens.qml')), tokens(qml(button, 'main.qml'))):
+    assert 'Qt . alpha' not in ' '.join(code), 'Qt.alpha is unavailable in Qt 6.8'
+
+attach = body(window, 'function attachResults()')
+locate(attach, 'model.runnerManager.historyEnabled = false')
+locate(window, 'searching: search.text.trim().length > 0')
+# Rows belong to the text only when KRunner is not querying and its query is this text
+# (compared without surrounding spaces, as KRunner does).
+locate(window, """resultsCurrent: results !== null && !results.querying
+                  && results.queryString.trim() === search.text.trim()""")
+assert 'finishedFor' not in window, 'finishedFor (RunnerModel.queryFinished) can fire early'
+locate(window, 'resultCount: results ? Math.min(results.count, visibleRows) : 0')
+locate(window, 'rowHeight: tokens.rowIconSize + 18')
+# The remaining 90 pixels allow for the label, margins and separators.
+locate(window, """visibleRows: Math.max(1, Math.min(tokens.maxResults,
+                  Math.floor((scrim.height - panel.y - tokens.dockReserve
+                              - header.height - footer.height - 90) / rowHeight)))""")
+locate(window, 'property bool enterPending: false')
+field = body(window, 'QQC2.TextField')
+changed = body(field, 'onTextChanged:')
+queried = locate(changed, 'win.runnerModel.query = text')
+for reset in ('selected = 0', 'enterPending = false', 'firstResultMs = -1', 'finishedMs = -1'):
+    locate(changed[:queried], 'win.' + reset)
+# A trailing-space edit doesn't start a query, so the field checks at once.
+locate(changed[queried:], 'win.checkFinished()')
+
+
+def connections(target):
+    binding = tokens('target: win.' + target)
+    for i, token in enumerate(window):
+        if token == 'Connections':
+            block = body(window[i:], 'Connections')
+            top = direct(block)
+            if any(top[j:j + len(binding)] == binding for j in range(len(block))):
+                return block
+    raise AssertionError(f'missing Connections for win.{target}')
+
+
+runner_events = connections('runnerModel')
+locate(body(runner_events, 'function onCountChanged()'), 'win.attachResults()')
+assert 'onQueryFinished' not in runner_events, 'RunnerModel.queryFinished can fire for the previous query'
+finished = body(window, 'function checkFinished()')
+guard, after_guard = split_block(finished, 'if (!searching || !resultsCurrent)')
+assert guard == tokens('return;')
+pending = body(after_guard, 'if (enterPending)')
+cleared = locate(pending, 'enterPending = false')
+locate(pending[cleared:], 'runSelected()')
+assert finished.count('runSelected') == 1
+result_events = connections('results')
+locate(body(result_events, 'function onQueryingChanged()'), 'win.checkFinished()')
+# Deferred, so KRunner's queued clearing of old rows lands first when no runner runs.
+query_changed = body(result_events, 'function onQueryStringChanged()')
+locate(query_changed, 'Qt.callLater(win.checkFinished)')
+assert 'win . checkFinished (' not in ' '.join(query_changed), 'finish check also runs synchronously'
+# RunnerModel never emits requestUpdateQuery; the results model's signal is the live one.
+update = body(result_events, 'function onRequestUpdateQueryString(term)')
+locate(update, 'search.text = term')
+assert 'onRequestUpdateQuery (' not in ' '.join(window)
+
+timing = body(window, 'function noteFirstResult()')
+first = body(timing, """if (firstResultMs < 0 && results && results.count > 0
+                         && results.queryString.trim() === search.text.trim())""")
+locate(first, 'firstResultMs = Date.now() - queryStart')
+for event in ('onDataChanged', 'onModelReset', 'onCountChanged'):
+    locate(body(result_events, 'function ' + event + '()'), 'win.noteFirstResult()')
+locate(finished, 'noteFirstResult()')
+
+run = body(window, 'function runSelected(fromPointer)')
+search_run, after_search = split_block(run, 'if (searching)')
+stale, after_stale = split_block(search_run, 'if (!resultsCurrent)')
+assert stale == tokens('if (!fromPointer) { enterPending = true; } return;')
+bounds, valid = split_block(after_stale, 'if (resultCount === 0 || selected >= resultCount)')
+assert bounds == tokens('return;')
+history, after_history = split_block(valid, 'if (results.runnerManager)')
+locate(history, 'results.runnerManager.historyEnabled = false')
+locate(after_history, 'ran = results.trigger(selected, "", null)')
+assert search_run.count('trigger') == 1, 'unexpected trigger before selection checks'
+grid_run, after_grid = split_block(after_search, 'else')
+locate(grid_run, 'ran = gridModel.trigger(selected, "", null)')
+assert body(after_grid, 'if (ran)') == tokens('dismiss();')
+assert run.count('dismiss') == 1, 'dismiss must depend on the trigger return value'
+row = body(window[locate(window, 'model: win.searching ? win.results : null'):], 'delegate: QQC2.AbstractButton')
+locate(direct(row), 'visible: index < win.visibleRows')
+assert body(row, 'onClicked:') == tokens('win.selected = index; win.runSelected(true);')
+# The grid stays above the dock and shows whole rows only.
+grid_view = body(window, 'GridView')
+locate(grid_view, 'scrim.height - panel.y - tokens.dockReserve')
+locate(grid_view, 'Math.max(1, Math.floor(room / cellHeight)) * cellHeight')
+
+keys = body(field, 'Keys.onPressed: event =>')
+assert keys[:len(tokens('if (inputMethodComposing) { return; }'))] == tokens('if (inputMethodComposing) { return; }')
+switch = body(keys, 'switch (event.key)')
+locate(switch, 'case Qt.Key_Return: case Qt.Key_Enter: win.runSelected(); event.accepted = true; break;')
+locate(switch, 'case Qt.Key_Escape: win.dismiss(); event.accepted = true; break;')
+locate(switch, 'default: event.accepted = win.moveSelection(event.key)')
+assert not {'Key_Left', 'Key_Right', 'Key_Up', 'Key_Down'}.intersection(switch), 'arrows must reach moveSelection'
+move = body(window, 'function moveSelection(key)')
+listing = body(move, 'if (searching)')
+locate(listing, 'const n = resultCount')
+locate(listing, '''if (key === Qt.Key_Down) { selected = (selected + 1) % n; }
+                   else if (key === Qt.Key_Up) { selected = (selected - 1 + n) % n; }
+                   else { return false; } return true;''')
+grid = move[locate(move, 'if (searching) {') + len(listing) + 1:]
+locate(grid, 'const n = gridCount')
+for key, step in [('Left', '-1'), ('Right', '1'), ('Up', '-tokens.columns'), ('Down', 'tokens.columns')]:
+    locate(grid, '[Qt.Key_' + key + ']: ' + step)
+locate(grid, '}[key]')
+locate(grid, 'selected = Math.max(0, Math.min(n - 1, selected + step))')
+
+# Kicker registers DashboardWindow without QWindow's revisioned "active" property.
+assert 'onActiveChanged' not in window, 'DashboardWindow has no onActiveChanged in QML'
+scrim = body(window, 'mainItem: MouseArea')
+locate(direct(scrim), 'onClicked: win.dismiss()')
+panel = body(scrim, 'Kirigami.ShadowedRectangle')
+locate(direct(scrim), 'readonly property bool windowActive: Window.active')
+locate(body(scrim, 'onWindowActiveChanged:'), 'if (!windowActive && win.visible) { win.dismiss(); }')
+# The window's default property is mainItem (one item), so every helper object must
+# live inside the scrim, not directly in the window.
+mainitem_at = locate(window, 'mainItem: MouseArea') - len(tokens('mainItem: MouseArea'))
+_, after_scrim = split_block(window, 'mainItem: MouseArea')
+outside = window[:mainitem_at] + after_scrim
+for helper in ('Tokens', 'ListModel', 'Connections', 'KUser', 'SessionManagement'):
+    assert helper not in outside, f'{helper} assigned to the window (its default property is mainItem)'
+    locate(direct(scrim), helper + ' {')
+# Rows follow the pointer only when it moves, not when rows appear under it. One
+# tracker on the scrim sees every move, so the baseline is current over the scrim too.
+assert 'onHoveredChanged' not in window
+assert window.count('HoverHandler') == 1, 'one pointer tracker, on the scrim'
+tracker = body(scrim, 'HoverHandler')
+locate(direct(scrim), 'HoverHandler {')
+locate(tracker, 'onPointChanged: win.pointerAt(point.scenePosition)')
+pointer = body(window, 'function pointerAt(position)')
+# Exercise the actual handler body without a Plasma session when Node is available.
+# A row may appear under an idle pointer, including after a move over the scrim.
+if shutil.which('node'):
+    js = """
+        let selected = 4, hit = 1, lastPointer = {x: -1, y: -1};
+        function itemIndexAt() { return hit; }
+        function pointerAt(position) { POINTER_BODY }
+        let searching = true, resultsCurrent = false, enterPending = false, resultCount = 5;
+        let calls = 0, closes = 0;
+        const results = {trigger(i) { if (i !== selected) throw Error("wrong row"); calls++; return true; }};
+        function dismiss() { closes++; }
+        function runSelected(fromPointer) { RUN_BODY }
+        runSelected(true);
+        if (enterPending || calls || closes) throw Error("stale click activated");
+        runSelected();
+        if (!enterPending || calls || closes) throw Error("stale Enter should wait");
+        enterPending = false;
+        resultsCurrent = true;
+        runSelected(true);
+        runSelected();
+        if (enterPending || calls !== 2 || closes !== 2) throw Error("current result activation");
+        function point(x, y, row, expected) {
+            hit = row;
+            pointerAt({x, y});
+            if (selected !== expected) throw Error(JSON.stringify({x, y, row, expected, selected}));
+        }
+        point(10, 10, 1, 4);   // First observation establishes the baseline.
+        point(11, 10, 2, 2);   // Horizontal movement onto a row.
+        point(11, 10, 3, 2);   // New row under a stationary pointer.
+        point(11, 12, 3, 3);   // Vertical movement onto that row.
+        point(20, 20, -1, 3);  // Move onto bare scrim.
+        point(20, 20, 0, 3);   // A row appears there.
+    """
+    # Preserve line breaks for JavaScript's automatic semicolon insertion.
+    matches = [m for m in lexer.finditer(source) if not m[0].startswith(('//', '/*'))]
+    for placeholder, header, block in [('POINTER_BODY', 'function pointerAt(position)', pointer),
+                                       ('RUN_BODY', 'function runSelected(fromPointer)', run)]:
+        start = locate(window, header + ' {')
+        js = js.replace(placeholder, source[matches[start - 1].end():matches[start + len(block)].start()])
+    subprocess.run(['node', '-'], input=js, text=True, check=True)
+else:
+    locate(pointer, 'const moved = lastPointer.x >= 0 && (position.x !== lastPointer.x || position.y !== lastPointer.y)')
+    baseline = locate(pointer, 'lastPointer = position')
+    assert 'return' not in pointer[:baseline], 'baseline must update on every event'
+    locate(pointer[baseline:], 'if (!moved) { return; }')
+    locate(body(pointer, 'if (index >= 0)'), 'selected = index')
+under = body(window, 'function itemIndexAt(position)')
+locate(body(under, 'if (searching)'), 'resultRows.childAt(')
+locate(under, 'grid.indexAt(p.x + grid.contentX, p.y + grid.contentY)')
+locate(window, 'ColumnLayout { id: resultRows')
+locate(body(window, 'onVisibleChanged:'), 'lastPointer = Qt.point(-1, -1)')
+# Typed text is shown as text, never as rich text.
+label_at = locate(window, 'text: i18n("No matches for “%1”", search.text.trim())')
+label_start = max(i for i in range(label_at) if window[i:i + 3] == ['QQC2', '.', 'Label'])
+label = body(window[label_start:], 'QQC2.Label')
+locate(label, 'textFormat: Text.PlainText')
+shield = body(panel, 'MouseArea')
+locate(shield, 'anchors.fill: parent')
+locate(shield, 'acceptedButtons: Qt.AllButtons')
+assert not set(shield).intersection(('false', 'propagateComposedEvents', 'dismiss')), 'panel must absorb clicks'
+
+# Only literal labels, timing fields and result counts may flow into debug output.
+locate(finished, 'console.debug(')
+for i in range(len(window)):
+    if window[i:i + 3] == ['console', '.', 'debug']:
+        args = body(window[i:], 'console.debug', '(', ')')
+        for arg in ' '.join(args).split(' , '):
+            assert (re.fullmatch(r'"[^"]*"', arg) or arg in (
+                'firstResultMs', 'finishedMs', 'results . count')), f'unexpected debug argument: {arg}'
+footer_header = 'RowLayout { id: footer'
+footer_start = locate(window, footer_header) - len(tokens(footer_header))
+footer = body(window[footer_start:], 'RowLayout')
+footer_code = ' '.join(footer)
+for private in ('search . text', 'queryString', 'finishedFor', 'runnerModel . query'):
+    assert private not in footer_code, f'query reference in footer: {private}'
+
+search = tokens(qml(button, 'main.qml'))
+area = direct(body(search, 'fullRepresentation: MouseArea'))
+locate(area, 'onClicked: root.openLauncher()')
+# Exercise the width binding at different icon sizes and spacings. Multiplication
+# order, parentheses and adding the spacing twice all produce the same layout.
+start = locate(area, 'Layout.minimumWidth:')
+width_binding = ' '.join(t or ';' for t in area[start:])
+expr = re.split(r';|\b\w+(?: \. \w+)* :|\b\w+(?: \. \w+)* \{', width_binding, maxsplit=1)[0]
+expr = expr.replace(' ', '')
+for small, padding in ((16, 0), (16, 3), (24, 2)):
+    arithmetic = expr.replace('Kirigami.Units.iconSizes.small', str(small))
+    arithmetic = arithmetic.replace('Kirigami.Units.smallSpacing', str(padding))
+    assert re.fullmatch(r'[0-9()+*/.-]+', arithmetic), expr
+    assert eval(arithmetic, {'__builtins__': {}}) == small + 2 * padding, expr
+
+# Qt rejects fractional pixel sizes even in delegates the shell has not instantiated.
+# Inspect both packages, including bindings to generated integer size tokens.
+token_defs = tokens(qml(launcher, 'Tokens.qml'))
+for applet in (launcher, button):
+    for path in (applet / 'contents').rglob('*.qml'):
+        code = tokens(path.read_text(encoding='utf-8'))
+        for i in range(len(code)):
+            if code[i:i + 4] != ['font', '.', 'pixelSize', ':']:
+                continue
+            value = i + 4
+            if code[value:value + 2] == ['tokens', '.']:
+                size = locate(token_defs, 'property int ' + code[value + 2] + ':')
+                assert token_defs[size].isdecimal() and token_defs[size + 1] != '.', 'fractional font size token'
+                end = value + 3
+            else:
+                assert code[value].isdecimal(), f'{path}: expected integer font.pixelSize'
+                end = value + 1
+            assert code[end] not in ('.', '/', '*', '+', '-', '?'), f'{path}: fractional or computed font.pixelSize'
+
+call = body(body(search, 'function openLauncher()'), 'DBus.SessionBus.asyncCall(')
+for field, value in dict(service='org.kde.plasmashell', path='/PlasmaShell',
+                         iface='org.kde.PlasmaShell', member='activateLauncherMenu').items():
+    locate(call, field + ': ' + json.dumps(value))
+assert not any(t.strip('"\'') == 'executable' for t in search), 'executable data engine'
+
+packages = {line.partition('#')[0].strip() for line in
+            Path('config/package-lists/desktop.list.chroot').read_text().splitlines()}
+required = {'qml-qt6', 'qml6-module-qtcore', 'qml6-module-org-kde-coreaddons',
+            'qml6-module-org-kde-kirigamiaddons-components'}
+assert required <= packages, f'missing desktop packages: {required - packages}'
+print('PASS: launcher applets, models, activation, window controls, privacy and packages')
+PY
+
+python3 - "$work" <<'PY'
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1]).resolve()
+image = work / 'image'
+hook = Path('config/hooks/live/0430-vesper-launcher.hook.chroot').resolve()
+env = dict(os.environ, VESPER_ROOT=str(image), PATH=str(work) + os.pathsep + os.environ['PATH'])
+stub = work / 'qml6'
+stub.write_text('#!/bin/sh\necho called >> "$TMPDIR/qml6.calls"\nexit 1\n')
+stub.chmod(0o755)
+
+applets = Path('usr/share/plasma/plasmoids')
+qt = Path('usr/lib/x86_64-linux-gnu/qt6')
+files = {}
+for name, paths in [
+    ('org.vesper.launcher', ['metadata.json', 'contents/config/main.xml', 'contents/ui/main.qml',
+                             'contents/ui/LauncherWindow.qml', 'contents/ui/Tokens.qml']),
+    ('org.vesper.searchbutton', ['metadata.json', 'contents/ui/main.qml']),
+]:
+    for path in paths:
+        relative = applets / name / path
+        files[relative] = str(Path(name) / path)
+        (image / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path('config/includes.chroot') / relative, image / relative)
+
+plugins = {}
+for module in ('QtCore', 'QtQuick/Controls', 'QtQuick/Layouts', 'org/kde/kirigami',
+               'org/kde/kirigamiaddons/components', 'org/kde/coreaddons',
+               'org/kde/plasma/private/kicker', 'org/kde/plasma/private/sessions', 'org/kde/plasma/workspace/dbus'):
+    plugins[qt / 'qml' / module / 'qmldir'] = module
+for runner in ('krunner_services', 'krunner_systemsettings', 'calculator', 'krunner_sessions', 'krunner_powerdevil'):
+    plugins[qt / 'plugins/kf6/krunner' / (runner + '.so')] = runner
+baloo = Path('usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop')
+plugins[baloo] = baloo.name
+for relative in plugins:
+    (image / relative).parent.mkdir(parents=True, exist_ok=True)
+    (image / relative).touch()
+# Copy both privacy defaults from the image sources.
+baloo_rc = Path('etc/xdg/baloofilerc')
+logging = Path('etc/xdg/QtProject/qtlogging.ini')
+for relative in (baloo_rc, logging):
+    (image / relative).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path('config/includes.chroot') / relative, image / relative)
+
+# With VESPER_ROOT the offscreen compile is skipped, so check its failure guard here.
+code = ' '.join(line.strip() for line in hook.read_text().splitlines() if not line.lstrip().startswith('#'))
+assert 'qml6 "$tmp/Check.qml" 2>&1) && status=0 || status=$?' in code
+guard = r'''if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q VESPER_LAUNCHER_COMPILED; then'''
+assert guard in code and ' fail ' in code.split(guard, 1)[1].split(' fi ', 1)[0]
+
+
+def snapshot():
+    return {p.relative_to(image): (p.lstat().st_mode, p.stat().st_mtime_ns,
+                                   p.read_bytes() if p.is_file() else None)
+            for p in [image, *image.rglob('*')]}
+
+
+def check_hook(missing=None):
+    before = snapshot()
+    result = subprocess.run(['sh', str(hook)], env=env, cwd=work, capture_output=True, text=True)
+    assert before == snapshot(), f'hook modified image (missing {missing})'
+    assert not (work / 'qml6.calls').exists(), 'hook called qml6 with VESPER_ROOT set'
+    diagnostic = result.stdout + result.stderr
+    if missing is None:
+        assert result.returncode == 0, diagnostic
+    else:
+        assert result.returncode != 0, f'hook accepted missing {missing}'
+        assert missing in diagnostic, f'expected {missing!r} in {diagnostic!r}'
+
+
+check_hook()
+for relative, diagnostic in {**files, **plugins}.items():
+    path = image / relative
+    saved = work / 'removed'
+    path.rename(saved)
+    check_hook(diagnostic)
+    saved.rename(path)
+
+# The Baloo default: missing, indexing not enabled, or not limited to file names.
+rc_path = image / baloo_rc
+rc_text = rc_path.read_text()
+rc_path.unlink()
+check_hook('does not enable file indexing')
+for line, diagnostic in [('Indexing-Enabled=true', 'does not enable file indexing'),
+                         ('only basic indexing=true', 'does not limit indexing to file names')]:
+    assert rc_text.count(line + '\n') == 1, line
+    for replacement in (line.replace('true', 'false'), '# ' + line, ''):
+        rc_path.write_text(rc_text.replace(line + '\n', replacement + '\n'))
+        check_hook(diagnostic)
+rc_path.write_text(rc_text)
+check_hook()
+
+path = image / logging
+original = path.read_text()
+rule = 'default.debug=false'
+assert original.splitlines().count(rule) == 1
+path.unlink()
+check_hook(logging.name)
+for replacement in ('default.debug=true', '# ' + rule):
+    path.write_text(original.replace(rule, replacement))
+    check_hook(logging.name)
+path.write_text(original)
+
+metadata = image / applets / 'org.vesper.launcher/metadata.json'
+data = json.loads(metadata.read_text())
+del data['X-Plasma-Provides']
+metadata.write_text(json.dumps(data))
+check_hook('org.kde.plasma.launchermenu')
+print('PASS: image hook accepts complete image, diagnoses each omission, skips qml6 and preserves tree')
+PY

@@ -15,9 +15,9 @@
 - [x] Settings: accent color picker works from System Settings (Colors page, ten schemes)
 
 ## Milestone 2: launcher and search
-- [ ] Launcher widget (QML): search bar, category chips, app grid, results list
-- [ ] Wired to Baloo and KRunner
-- [ ] Measure search latency on a real home folder
+- [x] Launcher widget (QML): search bar, category chips, app grid, results list
+- [x] Wired to Baloo and KRunner
+- [ ] Measure search latency on a real home folder (`tools/search-bench.sh` on the owner's laptop)
 
 ## Milestone 3: own index
 - [ ] Rust indexing daemon, incremental, idle and plugged-in only

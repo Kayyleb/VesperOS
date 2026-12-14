@@ -85,6 +85,19 @@ frame("dark", 0, 0, 0)
 # Overall 2790/4000; bar 1190/2400 = 0.4958. Counting row 3 or row 28 as bar would
 # give 1290/2500 = 0.516 and fail, so the row range is checked exactly.
 frame("desktop", 400, 1190, 1200)
+frame("half-desktop", 0, 195, 1200)       # exactly half the final desktop fraction
+frame("dim-desktop", 0, 194, 1200)        # one pixel below half, still above 10%
+frame("recovered-desktop", 400, 911, 1200)  # exactly 90% of the original sky
+frame("partial-desktop", 400, 910, 1200)    # one pixel short, well above 10%
+frame("recovered-threshold", 0, 0, 360)
+frame("partial-threshold", 0, 0, 359)
+frame("konsole-pending", 0, 0, 319, (35, 38, 39))
+frame("konsole", 0, 0, 320, (35, 38, 39))
+frame("half-threshold", 0, 0, 200)
+frame("search-desktop", 0, 114, 1200)      # exactly 80/4000 pixels changed
+frame("search-threshold", 0, 0, 119)
+frame("search-small", 0, 115, 1200)        # only 79/4000 pixels changed
+frame("dim-threshold", 0, 0, 199)
 frame("below-threshold", 0, 0, 399)        # overall 399/4000, bar 0
 frame("at-threshold", 0, 0, 400)
 # Exactly half the bar is sky, including both boundary rows. Dropping rows 4
@@ -94,6 +107,9 @@ black_row = bytes(301)
 png("bar-half.png", 100, 40, 8, 2,
     black_row * 4 + sky_row * 6 + black_row * 12 + sky_row * 6 + black_row * 12)
 frame("lock-screen", 400, 2400, 1200)      # bare wallpaper everywhere
+# --diff counts a pixel only when a channel differs from black by more than 24.
+frame("diff-24", 400, 2400, 1200, (24, 24, 24))
+frame("diff-25", 400, 2400, 1200, (0, 25, 0))
 # Each colored pixel is at the tolerance boundary for the test color #27384A.
 frame("dark-pending", 0, 0, 399, (45, 50, 80))
 frame("dark-desktop", 0, 0, 400, (45, 50, 80))
@@ -193,6 +209,31 @@ for invalid in '17181b' '#17181' '#17181bf' '#17181g' ''; do
 done
 echo 'PASS: malformed DARK_COLOR rejected'
 
+# --diff: the share of pixels with a channel more than 24 apart.
+diff_of() {
+    python3 -I tests/boot/frame_color.py --diff "$work/$1.png" "$work/$2.png"
+}
+for case in '2-0 6-4 0.0' 'desktop desktop 0.0' 'dark desktop 0.6975' 'desktop dark 0.6975' \
+    'dark dim-desktop 0.3485' 'dark diff-24 0.0' 'dark diff-25 1.0'; do
+    set -- $case
+    actual=$(diff_of "$1" "$2") || { echo "FAIL: --diff $1 $2 errored" >&2; exit 1; }
+    if ! LC_ALL=C awk -v f="$actual" -v expected="$3" \
+        'BEGIN { exit !(f ~ /^[0-9]+([.][0-9]+)?$/ && f + 0 == expected + 0) }'; then
+        echo "FAIL: --diff $1 $2 reported $actual, expected $3" >&2
+        exit 1
+    fi
+done
+if diff_of desktop 2-0 >"$work/out" 2>"$work/error" ||
+    ! grep -q 'frames differ in size' "$work/error"; then
+    echo 'FAIL: --diff accepted frames of different sizes' >&2
+    exit 1
+fi
+if diff_of desktop signature >"$work/out" 2>"$work/error" || [ -s "$work/out" ]; then
+    echo 'FAIL: --diff accepted a file that is not a PNG' >&2
+    exit 1
+fi
+echo 'PASS: --diff reports the changed-pixel share, compares channels strictly above 24, rejects mismatched frames'
+
 ovmf=$work/ovmf
 incomplete_ovmf=$work/ovmf-incomplete
 mkdir "$work/bin" "$ovmf" "$incomplete_ovmf"
@@ -275,6 +316,11 @@ from pathlib import Path
 fixtures = Path(os.environ["BOOT_TEST_WORK"])
 frames = iter(("dark", os.environ["BOOT_TEST_AT_30"], os.environ["BOOT_TEST_FINAL"]))
 dark_on = int(os.environ["BOOT_TEST_DARK_ON"])
+launcher_failure = os.environ["BOOT_TEST_LAUNCHER_FAILURE"]
+suffix = "threshold" if os.environ["BOOT_TEST_FINAL"] == "at-threshold" else "desktop"
+phase = None
+opens = 0
+typed = b""
 attempt = 0
 submitted = 0
 prompt = b"\r\n(qemu) "
@@ -285,10 +331,30 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
         command = stream.readline().rstrip(b"\r\n")
         if command == b"quit":
             break
+        now = int((fixtures / "clock").read_text())
         if command.startswith(b"sendkey "):
             with (fixtures / "keys").open("ab") as log:
                 log.write(command + b"\n")
-            if command == b"sendkey ret":
+            if command == b"sendkey meta_l":
+                opens += 1
+                phase, pressed, typed = "open", now, b""
+            elif phase == "open":
+                if command == b"sendkey esc":
+                    phase, pressed = "closed", now
+                elif command == b"sendkey ret":
+                    assert opens == 2 and typed == b"konsole" and now - last_key == 8
+                    phase, pressed, typed = "launched", now, b""
+                else:
+                    assert now - pressed >= 2
+                    typed += command.split()[1]
+                    last_key = now
+            elif phase == "launched":
+                if command == b"sendkey ret":
+                    assert typed == b"exit"
+                    phase, pressed = "after", now
+                else:
+                    typed += command.split()[1]
+            elif command == b"sendkey ret":
                 attempt += 1
                 submitted = int((fixtures / "clock").read_text())
         elif command == b"screendump frame.png -f png":
@@ -297,6 +363,20 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                 with (fixtures / "polls").open("a") as log:
                     print(attempt, elapsed, file=log)
                 frame = "dark-desktop" if attempt == dark_on else "dark-pending"
+            elif phase == "open" and typed:
+                assert typed == b"konsole" and now - last_key == 8, (typed, now - last_key)
+                # "search": typing changed nothing on screen.
+                frame = {"search": "dim-" + suffix, "small": "search-small",
+                         "dismissed": suffix}.get(launcher_failure, "search-" + suffix)
+            elif phase == "open":
+                blocked = "open" if opens == 1 else "reopen"
+                dim = now - pressed >= 2 and launcher_failure != blocked
+                frame = ("dim-" if dim else "half-") + suffix
+            elif phase == "launched":
+                frame = "konsole" if now - pressed >= 4 and launcher_failure != "launch" else "konsole-pending"
+            elif phase in ("closed", "after"):
+                restored = now - pressed >= 3 and launcher_failure != phase
+                frame = ("recovered-" if restored else "partial-") + suffix
             else:
                 frame = next(frames)
             shutil.copyfile(fixtures / f"{frame}.png", "frame.png")
@@ -332,6 +412,7 @@ boot_case() {
     : >"$work/polls"
     PATH="$work/bin:$PATH" OVMF_DIR="$ovmf" \
         BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
+        BOOT_TEST_LAUNCHER_FAILURE="${launcher_failure:-}" \
         BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" \
         "$BOOT_TEST_PYTHON" -I "$work/hmp.py" launch \
         sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" 31 '#eceef1' "$@" \
@@ -348,8 +429,68 @@ boot_case() {
         if [ -s "$output/qemu.log" ]; then cat "$output/qemu.log" >&2; fi
         exit 1
     fi
+    : >"$work/keys.expected"
+    case $reason in
+        'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+            suffix=desktop
+            [ "$final_frame" != at-threshold ] || suffix=threshold
+            printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
+            if [ "${launcher_failure:-}" = open ]; then
+                cmp "$work/half-$suffix.png" "$output/launcher.png"
+                [ "$(cat "$work/clock")" -eq $((31 + 30)) ]
+                [ ! -e "$output/launcher-search.png" ]
+                [ ! -e "$output/launcher-closed.png" ]
+            elif [ "${launcher_failure:-}" = search ] || [ "${launcher_failure:-}" = small ] ||
+                 [ "${launcher_failure:-}" = dismissed ]; then
+                cmp "$work/dim-$suffix.png" "$output/launcher.png"
+                case $launcher_failure in
+                    search) search_frame=dim-$suffix ;;
+                    small) search_frame=search-small ;;
+                    dismissed) search_frame=$suffix ;;
+                esac
+                cmp "$work/$search_frame.png" "$output/launcher-search.png"
+                printf 'sendkey %s\n' k o n s o l e >>"$work/keys.expected"
+                [ ! -e "$output/launcher-closed.png" ]
+            else
+                cmp "$work/dim-$suffix.png" "$output/launcher.png"
+                cmp "$work/search-$suffix.png" "$output/launcher-search.png"
+                printf 'sendkey %s\n' k o n s o l e esc >>"$work/keys.expected"
+                if [ "${launcher_failure:-}" = closed ]; then
+                    cmp "$work/partial-$suffix.png" "$output/launcher-closed.png"
+                    [ "$(cat "$work/clock")" -eq $((31 + 2 + 8 + 20)) ]
+                else
+                    cmp "$work/recovered-$suffix.png" "$output/launcher-closed.png"
+                    check_launch
+                fi
+            fi ;;
+    esac
     if [ "$#" -eq 0 ]; then
         check_switch ''
+    fi
+}
+
+# The first Esc recovery finishes at 31 + 2 + 8 + 3 = 44 on the fake clock.
+check_launch() {
+    printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
+    if [ "${launcher_failure:-}" = reopen ]; then
+        cmp "$work/half-$suffix.png" "$output/launcher-reopened.png"
+        [ "$(cat "$work/clock")" -eq $((44 + 30)) ]
+        return
+    fi
+    cmp "$work/dim-$suffix.png" "$output/launcher-reopened.png"
+    printf 'sendkey %s\n' k o n s o l e ret >>"$work/keys.expected"
+    if [ "${launcher_failure:-}" = launch ]; then
+        cmp "$work/konsole-pending.png" "$output/launcher-launched.png"
+        [ "$(cat "$work/clock")" -eq $((44 + 2 + 8 + 30)) ]
+        return
+    fi
+    cmp "$work/konsole.png" "$output/launcher-launched.png"
+    printf 'sendkey %s\n' e x i t ret >>"$work/keys.expected"
+    if [ "${launcher_failure:-}" = after ]; then
+        cmp "$work/partial-$suffix.png" "$output/launcher-after.png"
+        [ "$(cat "$work/clock")" -eq $((44 + 2 + 8 + 4 + 20)) ]
+    else
+        cmp "$work/recovered-$suffix.png" "$output/launcher-after.png"
     fi
 }
 
@@ -357,7 +498,6 @@ boot_case() {
 check_switch() {
     dark_frame=$1
     shift
-    : >"$work/keys.expected"
     : >"$work/polls.expected"
     : >"$work/attempts.expected"
     attempt=0
@@ -385,8 +525,9 @@ check_switch() {
     printf 'PASS: %s\n' "$name"
 }
 
+light_pass='^pass, desktop reached at 30s and still showing at the end, launcher opened after 2s and closed after 3s, Konsole launched after 4s'
 boot_case 'desktop stays visible' desktop desktop 0 \
-    '^pass, desktop reached at 30s and still showing at the end$'
+    "${light_pass}$"
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
 boot_case 'idle lock screen at the end' desktop lock-screen 1 \
     '^desktop lost: final\.png top bar rows are 1\.0 bare sky'
@@ -394,9 +535,26 @@ boot_case 'top bar half sky at the end' desktop bar-half 1 \
     '^desktop lost: final\.png top bar rows are 0\.5 bare sky'
 boot_case 'desktop never appears' dark dark 1 '^desktop not reached:'
 boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
-    '^pass, desktop reached at 30s and still showing at the end$'
+    "${light_pass}$"
 
-dark_pass='^pass, desktop reached at 30s, still showing at the end, dark mode after [0-9]+s$'
+(launcher_failure=open boot_case 'launcher never dims' desktop desktop 1 \
+    '^launcher did not open within 30s: launcher\.png fraction .* never fell below half of ')
+(launcher_failure=search boot_case 'typing changes nothing' desktop desktop 1 \
+    '^typing did not change the launcher:')
+(launcher_failure=small boot_case 'typing changes less than two percent' desktop desktop 1 \
+    '^typing did not change the launcher:')
+(launcher_failure=dismissed boot_case 'typing dismisses launcher' desktop desktop 1 \
+    '^launcher dismissed while typing')
+(launcher_failure=closed boot_case 'launcher never closes' desktop desktop 1 \
+    '^launcher did not close within 20s: launcher-closed\.png fraction 0\.6275 did not recover to 90% of 0\.6975$')
+(launcher_failure=reopen boot_case 'launcher never reopens' desktop desktop 1 \
+    '^launcher did not reopen within 30s: launcher-reopened\.png')
+(launcher_failure=launch boot_case 'Konsole stays below eight percent' desktop desktop 1 \
+    '^launcher did not launch Konsole within 30s: launcher-launched\.png fraction 0\.07975')
+(launcher_failure=after boot_case 'desktop only partly recovers after exit' desktop desktop 1 \
+    '^desktop did not recover within 20s after Konsole exited: launcher-after\.png fraction 0\.6275')
+
+dark_pass="${light_pass}, dark mode after [0-9]+s$"
 dark_on_attempt=1 boot_case 'dark on first attempt' desktop desktop 0 "$dark_pass" '#27384A'
 check_switch dark-desktop 1
 dark_on_attempt=2 boot_case 'dark on retry' desktop desktop 0 "$dark_pass" '#27384A'

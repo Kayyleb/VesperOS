@@ -2,6 +2,10 @@
 
 Usage: frame_color.py FRAME.png '#rrggbb' [FIRST_ROW END_ROW]
 With rows, only pixel rows FIRST_ROW <= y < END_ROW are counted.
+
+       frame_color.py --diff A.png B.png
+prints the fraction of pixels that differ by more than 24 in any RGB channel between
+two frames of the same size.
 """
 
 import re
@@ -84,6 +88,32 @@ def unfilter(kind, row, previous, channels):
         raise ValueError(f"unsupported PNG row filter {kind}")
 
 
+def pixel_rows(path):
+    """Yield (width, height) first, then each unfiltered row as (r, g, b) tuples."""
+    width, height, channels, raw = read_png(path)
+    stride = width * channels
+    if len(raw) != height * (stride + 1):
+        raise ValueError("PNG pixel data length disagrees with IHDR")
+    yield width, height
+    previous = bytearray(stride)
+    for offset in range(0, len(raw), stride + 1):
+        row = bytearray(raw[offset + 1 : offset + 1 + stride])
+        unfilter(raw[offset], row, previous, channels)
+        yield list(zip(row[0::channels], row[1::channels], row[2::channels]))
+        previous = row
+
+
+def diff_fraction(first, second):
+    rows_a, rows_b = pixel_rows(first), pixel_rows(second)
+    size = next(rows_a)
+    if next(rows_b) != size:
+        raise ValueError("frames differ in size")
+    changed = 0
+    for row_a, row_b in zip(rows_a, rows_b):
+        changed += sum(max(abs(a - b) for a, b in zip(pa, pb)) > 24 for pa, pb in zip(row_a, row_b))
+    return changed / (size[0] * size[1])
+
+
 def color_fraction(path, color, rows=None):
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         raise ValueError("expected color in #rrggbb format")
@@ -116,6 +146,12 @@ def color_fraction(path, color, rows=None):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--diff":
+        try:
+            print(diff_fraction(Path(sys.argv[2]), Path(sys.argv[3])))
+        except (OSError, ValueError, zlib.error) as error:
+            sys.exit(f"{sys.argv[2]} vs {sys.argv[3]}: {error}")
+        sys.exit(0)
     if len(sys.argv) not in (3, 5):
         sys.exit("usage: frame_color.py FRAME.png '#rrggbb' [FIRST_ROW END_ROW]")
     try:

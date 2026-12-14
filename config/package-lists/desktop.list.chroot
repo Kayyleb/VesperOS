@@ -25,6 +25,14 @@ qml6-module-qtquick-layouts
 qml6-module-org-kde-kirigami
 qml6-module-org-kde-plasma-plasma5support
 
+# Vesper launcher (org.vesper.launcher): QML modules beyond Plasma's own; Plasma's
+# app and KRunner models (org.kde.plasma.private.kicker) come with plasma-workspace.
+# qml-qt6 (qml6) is only for the build hook's compile check.
+qml-qt6
+qml6-module-qtcore
+qml6-module-org-kde-coreaddons
+qml6-module-org-kde-kirigamiaddons-components
+
 # Fonts and icons
 fonts-inter
 fonts-noto
