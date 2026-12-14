@@ -218,6 +218,16 @@ impl Walk {
         self.stack.push(id);
     }
 
+    /// The folder being read, if one is open.
+    pub fn current(&self) -> Option<i64> {
+        self.current.as_ref().map(|r| r.id)
+    }
+
+    /// Stops reading the current folder (its row was deleted meanwhile).
+    pub fn drop_current(&mut self) {
+        self.current = None;
+    }
+
     pub fn is_done(&self) -> bool {
         self.current.is_none() && self.stack.is_empty()
     }

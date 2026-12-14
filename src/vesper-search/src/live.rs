@@ -492,6 +492,13 @@ impl<N: Notify> Engine<N> {
             self.recovery.remove(0)
         };
         self.store.begin()?;
+        // Events applied since the last step may have deleted the folder being read:
+        // nothing more is written under it.
+        if let Some(id) = job.walk.current() {
+            if self.store.row(id)?.is_none() {
+                job.walk.drop_current();
+            }
+        }
         let generation = self.store.generation()?;
         let stepped = job
             .walk
@@ -528,8 +535,26 @@ impl<N: Notify> Engine<N> {
 
     fn finish(&mut self, job: Job) -> Result<()> {
         let stats = job.walk.stats;
+        let scope = job.walk.scope;
         self.store.begin()?;
-        let (swept, gone) = self.store.sweep_under(job.walk.scope, job.walk.generation)?;
+        // Folders that changed between being listed and opened: look at what is there
+        // now, before the sweep (which would delete their unrefreshed rows).
+        let mut scope_lost = false;
+        for id in &stats.lost {
+            let (Some(row), Some(raw)) = (self.store.row(*id)?, self.store.raw_of(*id)?) else {
+                continue;
+            };
+            if row.parent == 0 {
+                scope_lost |= *id == scope;
+                continue;
+            }
+            self.hint(row.parent, &raw)?;
+            // Still the same folder (it came back): read it again.
+            if self.store.row(*id)?.is_some_and(|r| r.is_dir) {
+                self.schedule(*id, true)?;
+            }
+        }
+        let (swept, gone) = self.store.sweep_under(scope, job.walk.generation)?;
         for d in gone {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
@@ -537,8 +562,15 @@ impl<N: Notify> Engine<N> {
         for id in &stats.unwatched {
             self.unwatched.insert(*id);
         }
-        if job.epoch == self.overflows && self.store.row(job.walk.scope)?.is_some() {
-            self.store.clear_dirty(job.walk.scope)?;
+        if job.epoch == self.overflows && !scope_lost && self.store.row(scope)?.is_some() {
+            self.store.clear_dirty(scope)?;
+        }
+        if scope_lost {
+            // A root that couldn't be opened: tried again when the gate allows.
+            self.recovery.push(Job {
+                walk: Walk::new(scope, self.store.begin_crawl()?),
+                epoch: self.overflows,
+            });
         }
         if self.urgent.is_empty() && self.store.dirty()?.is_empty() && !self.store.indexed()? {
             self.store.set_indexed()?;
@@ -548,22 +580,6 @@ impl<N: Notify> Engine<N> {
         self.status.entries_written += stats.entries;
         self.status.errors += stats.errors;
         self.status.walks_done += 1;
-        // Folders that changed between being listed and opened: look again.
-        if !stats.lost.is_empty() {
-            self.store.begin()?;
-            for id in stats.lost {
-                if let (Some(row), Some(raw)) = (self.store.row(id)?, self.store.raw_of(id)?) {
-                    if row.parent == 0 {
-                        self.schedule(id, false)?;
-                    } else {
-                        // Its old row is stale: drop it, then look at what is there now.
-                        self.purge(id)?;
-                        self.hint(row.parent, &raw)?;
-                    }
-                }
-            }
-            self.store.commit()?;
-        }
         if swept > 0 {
             self.store.checkpoint()?;
         }
