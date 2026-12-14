@@ -47,6 +47,15 @@ impl Watcher for NoWatch {
 
 /// Opens the folder at the absolute `path` from `/` down, never following a link.
 pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
+    // Only plain names: "." and ".." (which `components` would partly hide) are refused.
+    if path
+        .as_os_str()
+        .as_bytes()
+        .split(|&b| b == b'/')
+        .any(|part| part == b"." || part == b"..")
+    {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
     let mut fd = open_at(libc::AT_FDCWD, Path::new("/").as_os_str().as_bytes(), flags)?;
     for part in path.components() {
@@ -221,6 +230,13 @@ impl Walk {
     /// The folder being read, if one is open.
     pub fn current(&self) -> Option<i64> {
         self.current.as_ref().map(|r| r.id)
+    }
+
+    /// The current folder's path changed (it, or a folder above it, was renamed).
+    pub fn set_current_path(&mut self, path: PathBuf) {
+        if let Some(r) = self.current.as_mut() {
+            r.path = path;
+        }
     }
 
     /// Stops reading the current folder (its row was deleted meanwhile).

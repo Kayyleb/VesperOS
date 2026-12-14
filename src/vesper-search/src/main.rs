@@ -257,6 +257,8 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     if text.trim().is_empty() {
         return Err(Fail::Usage("query needs TEXT".into()));
     }
+    // Search off is checked first: it holds whether or not an index exists.
+    let from_policy = if default { policy_rules()? } else { None };
     let store = match Store::open_read(db) {
         Err(store::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
             return Err(Fail::Other("no index yet; run vesper-search index first".into()));
@@ -270,7 +272,7 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     };
     // The default index follows the policy file, which the daemon also follows; another
     // index follows what is stored in it.
-    let rules = match if default { policy_rules()? } else { None } {
+    let rules = match from_policy {
         Some(r) => r,
         None => stored_rules(&store)?,
     };

@@ -492,17 +492,23 @@ impl<N: Notify> Engine<N> {
             self.recovery.remove(0)
         };
         self.store.begin()?;
-        // Events applied since the last step may have deleted the folder being read:
-        // nothing more is written under it.
+        // Events applied since the last step may have deleted the folder being read
+        // (nothing more is written under it) or moved it (its entries are checked
+        // against the rules at its new path).
         if let Some(id) = job.walk.current() {
-            if self.store.row(id)?.is_none() {
-                job.walk.drop_current();
+            match self.store.path_of(id, &mut HashMap::new())? {
+                Some(path) if self.store.row(id)?.is_some() => job.walk.set_current_path(path),
+                _ => job.walk.drop_current(),
             }
         }
         let generation = self.store.generation()?;
+        let mut watcher = Tracking {
+            inner: &mut self.notify,
+            unwatched: &mut self.unwatched,
+        };
         let stepped = job
             .walk
-            .step(&self.store, &self.rules, &mut self.notify, generation, budget);
+            .step(&self.store, &self.rules, &mut watcher, generation, budget);
         if let Err(e) = stepped {
             let _ = self.store.rollback();
             // Put it back so it isn't lost; the error is the caller's to report.
@@ -514,10 +520,17 @@ impl<N: Notify> Engine<N> {
             self.requeue(job, urgent);
             return Ok(());
         }
-        // Done reading: apply what happened meanwhile (it may give the walk more to read).
+        // Done reading: apply what happened meanwhile, with the walk back in its queue
+        // (a folder moved into its scope is pushed onto it and read before the sweep).
+        self.requeue(job, urgent);
         let more = self.notify.read();
         self.queue(more);
         self.apply()?;
+        let job = if urgent {
+            self.urgent.remove(0)
+        } else {
+            self.recovery.remove(0)
+        };
         if !job.walk.is_done() {
             self.requeue(job, urgent);
             return Ok(());
@@ -558,9 +571,6 @@ impl<N: Notify> Engine<N> {
         for d in gone {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
-        }
-        for id in &stats.unwatched {
-            self.unwatched.insert(*id);
         }
         if job.epoch == self.overflows && !scope_lost && self.store.row(scope)?.is_some() {
             self.store.clear_dirty(scope)?;
@@ -633,6 +643,28 @@ impl<N: Notify> Engine<N> {
             }
         }
         self.store.commit()
+    }
+}
+
+/// Passes watches through and keeps the engine's "not watched" list current.
+struct Tracking<'a, N: Notify> {
+    inner: &'a mut N,
+    unwatched: &'a mut BTreeSet<i64>,
+}
+
+impl<N: Notify> Watcher for Tracking<'_, N> {
+    fn watch(&mut self, dir: std::os::fd::BorrowedFd<'_>, id: i64) -> Watched {
+        let w = self.inner.watch(dir, id);
+        match w {
+            Watched::Yes | Watched::Alias => self.unwatched.remove(&id),
+            Watched::No => self.unwatched.insert(id),
+        };
+        w
+    }
+
+    fn unwatch(&mut self, id: i64) {
+        self.unwatched.remove(&id);
+        self.inner.unwatch(id);
     }
 }
 
