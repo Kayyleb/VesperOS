@@ -93,7 +93,7 @@ computer's boot menu next to the other system.
 |---|---|
 | `auto/config` | live-build settings |
 | `config/` | Package lists, build hooks, and files copied into the image |
-| `src/vesper-search/` | Vesper's own file-name index, in Rust, kept current by a daemon that watches for changes (Milestone 3, in progress: not in the ISO yet) |
+| `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current and answers the launcher (a KRunner runner) and `vesper-search ctl` over D-Bus (Milestone 3, in progress: not in the ISO yet) |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
 | `tools/` | Generators and helper scripts |
 | `tests/` | Tests (`make test`) and the QEMU boot check |

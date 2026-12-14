@@ -23,7 +23,8 @@
 - [ ] Rust indexing daemon, incremental, idle and plugged-in only
   - [x] Store, crawler, ranking and CLI (step 1)
   - [x] Live index from file events, policy file (step 2a)
-  - [ ] KRunner runner and control over D-Bus (2b); service, sandbox and ISO (2c)
+  - [x] KRunner runner and control over D-Bus, `ctl` (2b)
+  - [ ] Service, sandbox, power and idle, ISO (2c)
 - [ ] D-Bus interface used by the launcher
 - [ ] Settings page for what gets indexed
 

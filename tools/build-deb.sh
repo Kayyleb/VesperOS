@@ -20,6 +20,9 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/doc/vesper-search"
 install -m 0755 "${CARGO_TARGET_DIR:-$crate/target}/release/vesper-search" "$stage/usr/bin/vesper-search"
+# The KRunner runner, off by default until the launcher switches to it (M3 step 3).
+mkdir -p "$stage/usr/share/krunner/dbusplugins"
+install -m 0644 "$crate/data/vesper-search.desktop" "$stage/usr/share/krunner/dbusplugins/vesper-search.desktop"
 
 # Library dependencies from the binary itself (libc6, libsqlite3-0).
 mkdir -p "$stage/debian"

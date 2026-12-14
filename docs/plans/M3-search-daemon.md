@@ -1,6 +1,6 @@
 # Plan: Milestone 3, Vesper's own file index
 
-Status: v3. Owner decisions recorded. Reviewed by Opus (v1) and Codex (v2) against
+Status: v3, plus the 2a and 2b designs. Owner decisions recorded. Reviewed by Opus (v1) and Codex (v2) against
 KRunner 6.13, Plasma 6.3.6, kscreenlocker 6.3.6, systemd 257, Linux 6.12 and SQLite's
 docs; v3 takes in Codex's findings (most shape step 2). Step 1 is built (PR #11).
 Builds on the launcher (PR #9, Milestone 2).
