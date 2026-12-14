@@ -2,6 +2,7 @@ mod common;
 
 use common::TempDir;
 use std::collections::BTreeSet;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Output;
 use vesper_search::policy::Policy;
@@ -26,7 +27,7 @@ fn assert_off(out: Output) {
 }
 
 #[test]
-fn default_queries_apply_current_policy_and_explicit_db_uses_stored_policy() {
+fn default_queries_apply_current_policy_even_when_named_by_db_or_a_link() {
     let t = TempDir::new();
     let visible = t.file("home/match-visible");
     let hidden = t.file("home/.match-hidden");
@@ -46,19 +47,25 @@ fn default_queries_apply_current_policy_and_explicit_db_uses_stored_policy() {
     p.excludes.push(t.path("home/privacy"));
     let config = t.path("config/vesper/search.conf");
     p.save(&config).unwrap();
-    assert_eq!(paths(query()), BTreeSet::from([visible]));
+    let alias = t.path("alias.sqlite");
+    symlink(&db, &alias).unwrap();
+    let query_db = |path: &std::path::Path| {
+        t.command()
+            .args(["query", "--db"])
+            .arg(path)
+            .arg("match")
+            .output()
+            .unwrap()
+    };
+    let allowed = BTreeSet::from([visible]);
+    assert_eq!(paths(query()), allowed);
+    assert_eq!(paths(query_db(&db)), allowed);
+    assert_eq!(paths(query_db(&alias)), allowed);
     p.enabled = false;
     p.save(&config).unwrap();
     assert_off(query());
-    // Naming the default index explicitly doesn't get around the policy.
-    assert_off(
-        t.command()
-            .args(["query", "--db"])
-            .arg(db)
-            .arg("match")
-            .output()
-            .unwrap(),
-    );
+    assert_off(query_db(&db));
+    assert_off(query_db(&alias));
 }
 
 #[test]
@@ -95,4 +102,24 @@ fn relative_xdg_config_home_falls_back_to_home_config() {
             .output()
             .unwrap(),
     );
+}
+
+#[test]
+fn indexing_a_missing_default_db_while_off_creates_nothing() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let mut p = Policy::default_for(&home, b"");
+    p.enabled = false;
+    p.save(&t.path("config/vesper/search.conf")).unwrap();
+    let before = t.listing();
+    let db = t.path("state/vesper/search/index.sqlite");
+    for explicit in [false, true] {
+        let mut cmd = t.command();
+        cmd.arg("index");
+        if explicit {
+            cmd.arg("--db").arg(&db);
+        }
+        assert_off(cmd.arg(&home).output().unwrap());
+        assert_eq!(t.listing(), before);
+    }
 }

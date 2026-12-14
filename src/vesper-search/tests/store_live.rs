@@ -187,5 +187,62 @@ fn opening_schema_three_rebuilds_with_new_incarnation_and_no_old_rows() {
         .unwrap()
         .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(schema, 4);
+    assert_eq!(schema, vesper_search::store::SCHEMA_VERSION);
+}
+
+#[test]
+fn writer_lock_conflicts_through_a_db_symlink_in_a_different_directory() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let db = t.dir("real").join("index.sqlite");
+    drop(Store::open(&db).unwrap());
+    let alias = t.dir("other").join("alias.sqlite");
+    std::os::unix::fs::symlink(&db, &alias).unwrap();
+    for (holder, contender) in [(&alias, &db), (&db, &alias)] {
+        let _lock = lock_writer(holder).unwrap();
+        let refused = t.index(contender, &home);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("being written by another process"));
+    }
+    assert!(t.index(&alias, &home).status.success());
+}
+
+#[test]
+fn same_inode_on_another_device_replaces_the_old_subtree() {
+    let s = Store::open_in_memory().unwrap();
+    let root = s.upsert_root(Path::new("/r"), 1).unwrap();
+    let original = stat(42, true);
+    let old = s.put(root, b"tree", &original, 1).unwrap().id;
+    let leaf = s.put(old, b"leaf", &stat(13, false), 1).unwrap().id;
+    let replacement = Stat {
+        dev: original.dev + 1,
+        ..original
+    };
+    let new = s.put(root, b"tree", &replacement, 2).unwrap();
+    assert!(new.fresh);
+    assert_ne!(new.id, old);
+    assert_eq!(new.gone_dirs, [old]);
+    assert!(s.row(leaf).unwrap().is_none());
+    let row = s.lookup(root, b"tree").unwrap().unwrap();
+    assert_eq!((row.dev, row.ino), (replacement.dev, original.ino));
+}
+
+#[test]
+fn index_from_before_the_device_column_can_be_indexed_again() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let leaf = t.file("home/leaf");
+    let home = t.path("home");
+    assert!(t.index(&db, &home).status.success());
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("ALTER TABLE entries DROP COLUMN dev; UPDATE meta SET value=4 WHERE key='schema';")
+        .unwrap();
+    drop(conn);
+    let output = t.index(&db, &home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(Store::open_read(&db).unwrap().find(&leaf).unwrap().is_some());
 }

@@ -117,3 +117,21 @@ fn default_policy_uses_the_mount_holding_home() {
         assert!(p.excludes.is_empty() && !p.hidden);
     }
 }
+
+#[test]
+fn save_leaves_an_unrelated_temp_symlink_and_its_target_intact() {
+    let t = TempDir::new();
+    let target = t.file("target");
+    let dir = t.dir("config");
+    // This was the staging name before save started creating unique files.
+    let link = dir.join(format!(".search.conf.new-{}", std::process::id()));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let path = dir.join("search.conf");
+    let policy = Policy::default_for(&t.0, b"");
+    policy.save(&path).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert_eq!(fs::read(&target).unwrap(), b"x");
+    assert!(fs::symlink_metadata(&path).unwrap().is_file());
+    assert_eq!(Policy::load(&path).unwrap(), Some(policy));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}

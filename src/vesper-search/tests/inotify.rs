@@ -161,3 +161,28 @@ fn a_small_kernel_queue_delivers_overflow() {
     }
     events_until(&mut notify, "IN_Q_OVERFLOW", |ev| ev.contains(&Event::Overflow));
 }
+
+#[test]
+fn replacing_a_watch_for_the_same_id_retires_the_old_kernel_watch() {
+    let t = TempDir::new();
+    let mut notify = Inotify::new().unwrap();
+    let fdinfo = format!("/proc/self/fdinfo/{}", notify.raw_fd());
+    let kernel_watches = || {
+        fs::read_to_string(&fdinfo)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("inotify wd:"))
+            .count()
+    };
+    for name in ["old", "replacement"] {
+        let fd = open_dir(&t.dir(name)).unwrap();
+        assert_eq!(notify.watch(fd.as_fd(), 7), Watched::Yes);
+        assert_eq!(kernel_watches(), 1, "after watching {name}");
+    }
+    t.file("replacement/leaf");
+    events_until(&mut notify, "replacement is watched", |events| {
+        events.contains(&changed(7, b"leaf"))
+    });
+    notify.unwatch(7);
+    assert_eq!(kernel_watches(), 0);
+}

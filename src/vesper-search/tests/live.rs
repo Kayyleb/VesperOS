@@ -1,8 +1,9 @@
 mod common;
 
-use common::{Allow, FakeNotify, TempDir, changed, drain};
+use common::{Allow, FakeNotify, TempDir, changed, drain, is_root};
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use vesper_search::live::{Engine, Event, Never};
 use vesper_search::policy::Policy;
@@ -38,16 +39,20 @@ fn apply(e: &mut Live, events: Vec<Event>) {
 }
 
 fn pair(from: i64, name: &[u8], to: i64, new_name: &[u8]) -> Vec<Event> {
+    pair_with_cookie(from, name, to, new_name, 42)
+}
+
+fn pair_with_cookie(from: i64, name: &[u8], to: i64, new_name: &[u8], cookie: u32) -> Vec<Event> {
     vec![
         Event::MovedFrom {
             dir: from,
             name: name.into(),
-            cookie: 42,
+            cookie,
         },
         Event::MovedTo {
             dir: to,
             name: new_name.into(),
-            cookie: 42,
+            cookie,
         },
     ]
 }
@@ -282,10 +287,12 @@ fn rename_with_exclusion_inside_purges_it_at_once_and_drops_its_watches() {
     drain(&mut e, &Never);
     let root = id(&e, &t.path("home"));
     let private = id(&e, &t.path("home/before/private"));
+    let secret = id(&e, &t.path("home/before/private/secret"));
     let keep = id(&e, &t.path("home/before/keep"));
     fs::rename(t.path("home/before"), t.path("home/after")).unwrap();
     apply(&mut e, pair(root, b"before", root, b"after"));
     // Purged in the rename itself, before any walk.
+    assert!(e.store.row(secret).unwrap().is_none());
     assert!(e.store.row(private).unwrap().is_none() && !e.notify.watched.contains(&private));
     drain(&mut e, &Never);
     assert!(e.store.row(private).unwrap().is_none() && !e.notify.watched.contains(&private));
@@ -674,4 +681,220 @@ fn a_watch_restored_on_reconcile_leaves_the_unwatched_set() {
     drain(&mut e, &Allow);
     assert!(e.notify.watched.contains(&root));
     assert!(!e.unwatched.contains(&root));
+}
+
+#[test]
+fn cli_crawl_restores_all_watches_without_a_startup_walk() {
+    let t = TempDir::new();
+    t.file("home/sub/deep/leaf");
+    let db = t.path("index.sqlite");
+    let home = t.path("home");
+    let output = t.index(&db, &home);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let s = Store::open(&db).unwrap();
+    assert!(s.indexed().unwrap());
+    let generation = s.generation().unwrap();
+    let offline = t.file("home/sub/offline");
+    let e = start(s, &Policy::default_for(&home, b""));
+    assert_eq!(e.walks_queued(), 0);
+    assert_eq!(e.store.generation().unwrap(), generation);
+    assert_eq!(e.store.find(&offline).unwrap(), None);
+    assert_eq!(
+        e.notify.watched,
+        BTreeSet::from([
+            id(&e, &home),
+            id(&e, &home.join("sub")),
+            id(&e, &home.join("sub/deep"))
+        ])
+    );
+}
+
+#[test]
+fn interrupted_first_index_restores_watches_on_the_finished_root_before_walking() {
+    let t = TempDir::new();
+    let mut p = Policy::default_for(&t.path("a"), b"");
+    p.roots.push(t.path("b"));
+    for root in &p.roots {
+        fs::create_dir_all(root.join("sub")).unwrap();
+    }
+    let db = t.path("index.sqlite");
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    e.step(&Never, 16).unwrap();
+    let dirty = e.store.dirty().unwrap();
+    assert_eq!(dirty.len(), 1);
+    assert!(!e.store.indexed().unwrap());
+    let done = p.roots.iter().find(|r| id(&e, r) != dirty[0]).unwrap();
+    let sub = id(&e, &done.join("sub"));
+    let expected = BTreeSet::from([sub, id(&e, done), dirty[0]]);
+    drop(e);
+    let offline = done.join("sub/offline");
+    fs::write(&offline, b"x").unwrap();
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    assert_eq!(e.notify.watched, expected);
+    assert_eq!(e.walks_queued(), 2);
+    assert_eq!(e.store.find(&offline).unwrap(), None);
+    drain(&mut e, &Never);
+    id(&e, &offline);
+    for root in &p.roots {
+        id(&e, &root.join("sub"));
+    }
+    assert!(e.store.indexed().unwrap());
+}
+
+#[test]
+fn rename_leaving_an_exclusion_promotes_the_folders_queued_recovery() {
+    let t = TempDir::new();
+    t.file("home/before/private/leaf");
+    let mut p = Policy::default_for(&t.path("home"), b"");
+    p.excludes.push(t.path("home/before/private"));
+    let mut e = start(Store::open_in_memory().unwrap(), &p);
+    drain(&mut e, &Never);
+    let root = id(&e, &t.path("home"));
+    let folder = id(&e, &t.path("home/before"));
+    assert!(e.store.lookup(folder, b"private").unwrap().is_none());
+    e.store.mark_dirty(folder).unwrap();
+    let mut e = start(e.store, &p);
+    assert_eq!(e.walks_queued(), 1);
+    assert!(!e.has_work(&Never));
+    fs::rename(t.path("home/before"), t.path("home/after")).unwrap();
+    apply(&mut e, pair(root, b"before", root, b"after"));
+    assert_eq!(e.walks_queued(), 1);
+    assert!(e.has_work(&Never));
+    drain(&mut e, &Never);
+    assert_eq!(id(&e, &t.path("home/after")), folder);
+    id(&e, &t.path("home/after/private/leaf"));
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn exchange_of_two_indexed_files_leaves_both_names_with_their_disk_identity() {
+    let t = TempDir::new();
+    let a = t.file("home/a");
+    let b = t.file("home/b");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let tmp = t.path("tmp");
+    fs::rename(&a, &tmp).unwrap();
+    fs::rename(&b, &a).unwrap();
+    fs::rename(tmp, &b).unwrap();
+    let mut events = pair_with_cookie(root, b"a", root, b"b", 1);
+    events.extend(pair_with_cookie(root, b"b", root, b"a", 2));
+    apply(&mut e, events);
+    for path in [a, b] {
+        let row = e.store.row(id(&e, &path)).unwrap().unwrap();
+        let disk = fs::metadata(path).unwrap();
+        assert_eq!((row.dev, row.ino), (disk.dev(), disk.ino()));
+    }
+    assert_eq!(e.store.entry_count().unwrap(), 2);
+}
+
+#[test]
+fn recovery_sweeps_a_row_written_while_queued_then_deleted_without_an_event() {
+    let t = TempDir::new();
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    e.reconcile().unwrap();
+    let late = t.file("home/late");
+    apply(&mut e, vec![changed(root, b"late")]);
+    let stale = id(&e, &late);
+    fs::remove_file(late).unwrap();
+    assert!(!e.has_work(&Never));
+    drain(&mut e, &Allow);
+    assert!(e.store.row(stale).unwrap().is_none());
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn lstat_denied_mid_walk_preserves_unseen_rows_and_leaves_scope_dirty() {
+    if is_root() {
+        eprintln!("skipping permission injection as root");
+        return;
+    }
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let a = t.file("home/a");
+    let b = t.file("home/b");
+    let gone = t.file("home/gone");
+    let mut e = indexed(&t);
+    let root = id(&e, &home);
+    let ids = [id(&e, &a), id(&e, &b), id(&e, &gone)];
+    fs::remove_file(gone).unwrap();
+    e.reconcile().unwrap();
+    e.step(&Allow, 1).unwrap(); // one entry read, one still to stat through the open directory
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o400)).unwrap();
+    drain(&mut e, &Allow);
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(e.status.errors > 0);
+    assert_eq!(e.store.dirty().unwrap(), [root]);
+    for row in ids {
+        assert!(e.store.row(row).unwrap().is_some());
+    }
+    e.reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert!(e.store.row(ids[2]).unwrap().is_none());
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn purge_keeps_checkpoint_pending_until_the_read_transaction_ends() {
+    let t = TempDir::new();
+    let path = t.file("home/purged");
+    let db = t.path("index.sqlite");
+    let mut e = start(
+        Store::open(&db).unwrap(),
+        &Policy::default_for(&t.path("home"), b""),
+    );
+    drain(&mut e, &Never);
+    let root = id(&e, &t.path("home"));
+    let purged = id(&e, &path);
+    assert!(!e.needs_checkpoint);
+    let mut reader = rusqlite::Connection::open(&db).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    let visible = || {
+        snapshot
+            .query_row("SELECT count(*) FROM entries WHERE id=?1", [purged], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(visible(), 1);
+    fs::remove_file(path).unwrap();
+    apply(&mut e, vec![changed(root, b"purged")]);
+    assert!(e.store.row(purged).unwrap().is_none());
+    assert!(e.needs_checkpoint);
+    e.flush_deleted().unwrap();
+    assert!(e.needs_checkpoint);
+    assert_eq!(visible(), 1);
+    snapshot.commit().unwrap();
+    let wal = t.path("index.sqlite-wal");
+    assert!(fs::metadata(&wal).unwrap().len() > 0);
+    e.flush_deleted().unwrap();
+    assert!(!e.needs_checkpoint);
+    assert_eq!(fs::metadata(wal).unwrap().len(), 0);
+}
+
+#[test]
+fn rename_on_the_final_recovery_read_indexes_the_newly_allowed_child() {
+    let t = TempDir::new();
+    t.file("home/before/keep");
+    t.file("home/before/private/leaf");
+    let mut p = Policy::default_for(&t.path("home"), b"");
+    p.excludes.push(t.path("home/before/private"));
+    let mut e = start(Store::open_in_memory().unwrap(), &p);
+    drain(&mut e, &Never);
+    let root = id(&e, &t.path("home"));
+    let folder = id(&e, &t.path("home/before"));
+    e.store.mark_dirty(folder).unwrap();
+    let mut e = start(e.store, &p);
+    e.step(&Allow, 2).unwrap(); // both names read under the old rules; EOF comes next
+    fs::rename(t.path("home/before"), t.path("home/after")).unwrap();
+    e.notify.incoming = pair(root, b"before", root, b"after");
+    e.step(&Allow, 16).unwrap();
+    drain(&mut e, &Never);
+    id(&e, &t.path("home/after/private/leaf"));
+    assert!(e.store.dirty().unwrap().is_empty());
 }
