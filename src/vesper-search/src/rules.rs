@@ -168,6 +168,18 @@ impl Rules {
             .any(|e| e != path && e.starts_with(path))
     }
 
+    /// The exclusions (the user's, default ones and skipped mounts) strictly below
+    /// `path`.
+    pub fn exclusions_below(&self, path: &Path) -> Vec<PathBuf> {
+        self.excluded
+            .iter()
+            .chain(&self.default_excluded)
+            .chain(&self.skipped_mounts)
+            .filter(|e| *e != path && e.starts_with(path))
+            .cloned()
+            .collect()
+    }
+
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
     }

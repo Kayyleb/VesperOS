@@ -402,6 +402,12 @@ event can't leave a wrong row.
   watched" and its folder is walked on each reconcile. A watch the kernel returns for a
   folder already watched under another path (a bind mount) keeps its first owner, and
   the alias isn't walked.
+- **Left for 2b (from Codex's PR review):** the daemon reads the policy at start; live
+  changes (Settings, `ctl`) arrive over `org.vesper.Search1` in 2b, which also reloads it
+  when the file is replaced. An index deleted while the daemon runs is noticed in 2b
+  (the daemon watches its own folder and reopens under the writer lock). 2b's reader
+  threads open SQLite directly, not through `open_read`, whose header check would close
+  a descriptor and drop the writer's locks.
 - **Mounts:** mountinfo is parsed with mount ids. A new mount of a skipped type inside a
   root has its subtree purged at once; any other new, removed or replaced mount inside
   a root marks its folder dirty.

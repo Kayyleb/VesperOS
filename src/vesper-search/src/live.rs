@@ -95,6 +95,9 @@ pub struct Engine<N: Notify> {
     overflows: u64,
     /// Folders without a watch: walked on each reconcile.
     pub unwatched: BTreeSet<i64>,
+    /// Rows were deleted and the WAL hasn't been emptied since: deleted names may still
+    /// be in it. `flush_deleted` retries until it succeeds.
+    pub needs_checkpoint: bool,
     pub status: Status,
     mounts: BTreeSet<(PathBuf, String)>,
     /// The index and its side files, never indexed.
@@ -127,6 +130,7 @@ impl<N: Notify> Engine<N> {
             recovery: Vec::new(),
             overflows: 0,
             unwatched: BTreeSet::new(),
+            needs_checkpoint: false,
             status: Status::default(),
             mounts: mount_set(mountinfo),
             private: private.to_vec(),
@@ -134,9 +138,14 @@ impl<N: Notify> Engine<N> {
         engine.store.begin()?;
         let added = engine.apply_policy(policy)?;
         let first = !engine.store.indexed()?;
-        if !first {
-            engine.watch_indexed()?;
+        if first {
+            // Whatever is there (an index made by `index`, or one cut short) is walked.
+            for (id, _) in engine.store.root_rows()? {
+                engine.store.mark_dirty(id)?;
+            }
         }
+        // Folders already indexed are watched at once, whether or not a walk follows.
+        engine.watch_indexed()?;
         for id in engine.store.dirty()? {
             // The first index, and roots the user just added, are walked at once.
             engine.schedule(id, first || added.contains(&id))?;
@@ -193,13 +202,15 @@ impl<N: Notify> Engine<N> {
     /// parent dirty.
     fn watch_indexed(&mut self) -> Result<()> {
         let mut cache = HashMap::new();
-        for (id, ino) in self.store.folders()? {
+        for (id, dev, ino) in self.store.folders()? {
             let Some(path) = self.store.path_of(id, &mut cache)? else {
                 continue;
             };
             let opened = open_dir(&path).and_then(|fd| Ok((stat_at(fd.as_fd(), b"")?, fd)));
             let watched = match opened {
-                Ok((st, fd)) if ino == 0 || st.ino == ino => self.notify.watch(fd.as_fd(), id),
+                Ok((st, fd)) if ino == 0 || (st.ino == ino && st.dev == dev) => {
+                    self.notify.watch(fd.as_fd(), id)
+                }
                 _ => Watched::Alias, // not the folder indexed: recover from its parent
             };
             match watched {
@@ -218,18 +229,21 @@ impl<N: Notify> Engine<N> {
 
     /// Queues a walk of folder `id`: at once if `urgent`, else when the gate allows.
     fn schedule(&mut self, id: i64, urgent: bool) -> Result<()> {
-        if self
-            .urgent
-            .iter()
-            .chain(&self.recovery)
-            .any(|j| j.walk.scope == id)
-        {
+        if self.urgent.iter().any(|j| j.walk.scope == id) {
+            return Ok(());
+        }
+        if let Some(at) = self.recovery.iter().position(|j| j.walk.scope == id) {
+            // Already queued: made urgent if it now must run at once.
+            if urgent {
+                let job = self.recovery.remove(at);
+                self.urgent.push(job);
+            }
             return Ok(());
         }
         self.store.mark_dirty(id)?;
-        let generation = self.store.begin_crawl()?;
         let job = Job {
-            walk: Walk::new(id, generation),
+            // Its generation is taken when it starts.
+            walk: Walk::new(id, 0),
             epoch: self.overflows,
         };
         if urgent {
@@ -243,9 +257,19 @@ impl<N: Notify> Engine<N> {
     fn purge(&mut self, id: i64) -> Result<()> {
         let gone = self.store.delete_subtree(id)?;
         self.status.deleted += 1;
+        self.needs_checkpoint = true;
         for d in gone {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
+        }
+        Ok(())
+    }
+
+    /// After deletes: empties the WAL so deleted names leave the disk. A reader can
+    /// block it; then it stays pending and the caller tries again later.
+    pub fn flush_deleted(&mut self) -> Result<()> {
+        if self.needs_checkpoint && self.store.checkpoint()? {
+            self.needs_checkpoint = false;
         }
         Ok(())
     }
@@ -279,11 +303,18 @@ impl<N: Notify> Engine<N> {
                 return Err(e);
             }
         }
-        Ok(())
+        self.flush_deleted()
     }
 
     fn apply_events(&mut self, events: Vec<Event>) -> Result<()> {
         let mut used = vec![false; events.len()];
+        // Each rename's second half, by cookie (the first one not yet used).
+        let mut to_by_cookie: HashMap<u32, std::collections::VecDeque<usize>> = HashMap::new();
+        for (j, e) in events.iter().enumerate() {
+            if let Event::MovedTo { cookie, .. } = e {
+                to_by_cookie.entry(*cookie).or_default().push_back(j);
+            }
+        }
         let mut last: Option<(i64, Vec<u8>)> = None;
         for i in 0..events.len() {
             if used[i] {
@@ -298,8 +329,11 @@ impl<N: Notify> Engine<N> {
                     }
                 }
                 Event::MovedFrom { dir, name, cookie } => {
-                    let pair = (i + 1..events.len()).find(|&j| {
-                        !used[j] && matches!(&events[j], Event::MovedTo { cookie: c, .. } if c == cookie)
+                    let pair = to_by_cookie.get_mut(cookie).and_then(|q| {
+                        while q.front().is_some_and(|&j| j < i || used[j]) {
+                            q.pop_front();
+                        }
+                        q.pop_front()
                     });
                     match pair {
                         Some(j) => {
@@ -356,9 +390,8 @@ impl<N: Notify> Engine<N> {
             return Ok(());
         }
         self.store.mark_dirty(id)?;
-        let generation = self.store.begin_crawl()?;
         self.recovery.push(Job {
-            walk: Walk::new(id, generation),
+            walk: Walk::new(id, 0),
             epoch: self.overflows,
         });
         Ok(())
@@ -410,16 +443,21 @@ impl<N: Notify> Engine<N> {
     }
 
     /// A rename whose two halves were both seen: the row keeps its id, subtree and
-    /// watches.
+    /// watches, if the file now at the new name is the one the row knew. Otherwise
+    /// (an exchange of two names, say) both names are simply checked again.
     fn moved(&mut self, from: i64, name: &[u8], to: i64, to_name: &[u8]) -> Result<()> {
         let Some(row) = self.store.lookup(from, name)? else {
             return self.hint(to, to_name);
         };
-        let to_path = match self.store.path_of(to, &mut HashMap::new())? {
-            Some(p) if self.store.row(to)?.is_some() => p.join(OsStr::from_bytes(to_name)),
+        let (Some(from_path), Some(dir_path)) = (
+            self.store.path_of(from, &mut HashMap::new())?,
+            self.store.path_of(to, &mut HashMap::new())?,
+        ) else {
             // Moved into a folder the index doesn't know: as if it went away.
-            _ => return self.purge(row.id),
+            return self.purge(row.id);
         };
+        let from_path = from_path.join(OsStr::from_bytes(name));
+        let to_path = dir_path.join(OsStr::from_bytes(to_name));
         if !self.rules.allows(&to_path) || self.rules.is_root(&to_path) {
             self.purge(row.id)?;
             if let Some(other) = self.store.lookup(to, to_name)? {
@@ -427,19 +465,34 @@ impl<N: Notify> Engine<N> {
             }
             return Ok(());
         }
+        let same = open_dir(&dir_path)
+            .and_then(|fd| stat_at(fd.as_fd(), to_name))
+            .is_ok_and(|st| row.ino == 0 || (st.ino == row.ino && st.dev == row.dev));
+        if !same {
+            self.hint(from, name)?;
+            return self.hint(to, to_name);
+        }
         let generation = self.store.generation()?;
         for d in self.store.move_row(row.id, to, to_name, generation)? {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
         }
-        // Its size, time and identity, checked on disk.
+        // Its size and time, checked on disk; and whatever is at the old name now.
         self.hint(to, to_name)?;
+        self.hint(from, name)?;
         if !row.is_dir || self.store.row(row.id)?.is_none() {
             return Ok(());
         }
-        if self.rules.excludes_below(&to_path) {
-            // An exclusion now lies inside it: walked again (the walk skips it and
-            // sweeps what was below it).
+        // Exclusions inside the new place: what they cover goes at once.
+        for excluded in self.rules.exclusions_below(&to_path) {
+            if let Some(id) = self.store.find(&excluded)? {
+                if id != row.id {
+                    self.purge(id)?;
+                }
+            }
+        }
+        // Exclusions inside the old place hid entries that may now be shown: read it.
+        if self.rules.excludes_below(&from_path) {
             self.schedule(row.id, true)?;
         }
         // A walk running over the new place must read it too, or its sweep would
@@ -500,6 +553,9 @@ impl<N: Notify> Engine<N> {
                 Some(path) if self.store.row(id)?.is_some() => job.walk.set_current_path(path),
                 _ => job.walk.drop_current(),
             }
+        }
+        if job.walk.generation == 0 {
+            job.walk.generation = self.store.begin_crawl()?;
         }
         let generation = self.store.generation()?;
         let mut watcher = Tracking {
@@ -567,18 +623,24 @@ impl<N: Notify> Engine<N> {
                 self.schedule(*id, true)?;
             }
         }
-        let (swept, gone) = self.store.sweep_under(scope, job.walk.generation)?;
+        // An incomplete walk sweeps nothing and leaves its scope dirty.
+        let (swept, gone) = if stats.incomplete {
+            (0, Vec::new())
+        } else {
+            self.store.sweep_under(scope, job.walk.generation)?
+        };
         for d in gone {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
         }
-        if job.epoch == self.overflows && !scope_lost && self.store.row(scope)?.is_some() {
+        if job.epoch == self.overflows && !scope_lost && !stats.incomplete && self.store.row(scope)?.is_some()
+        {
             self.store.clear_dirty(scope)?;
         }
         if scope_lost {
             // A root that couldn't be opened: tried again when the gate allows.
             self.recovery.push(Job {
-                walk: Walk::new(scope, self.store.begin_crawl()?),
+                walk: Walk::new(scope, 0),
                 epoch: self.overflows,
             });
         }
@@ -591,8 +653,9 @@ impl<N: Notify> Engine<N> {
         self.status.errors += stats.errors;
         self.status.walks_done += 1;
         if swept > 0 {
-            self.store.checkpoint()?;
+            self.needs_checkpoint = true;
         }
+        self.flush_deleted()?;
         Ok(())
     }
 

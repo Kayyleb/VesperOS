@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS entries(
     mtime INTEGER NOT NULL,
     gen INTEGER NOT NULL,
     ino INTEGER NOT NULL DEFAULT 0,
+    dev INTEGER NOT NULL DEFAULT 0,
     UNIQUE(parent, raw));
 CREATE TABLE IF NOT EXISTS dirty(id INTEGER PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS entries_lname ON entries(lname);
@@ -158,11 +159,14 @@ pub struct Row {
     pub is_dir: bool,
     /// The inode number when it was last seen; 0 if not known.
     pub ino: u64,
+    /// The filesystem it was on (with `ino`, the file's identity).
+    pub dev: u64,
 }
 
 /// What `lstat` said about an entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stat {
+    pub dev: u64,
     pub is_dir: bool,
     pub size: i64,
     pub mtime: i64,
@@ -260,7 +264,9 @@ pub fn delete_index(path: &Path) -> Result<()> {
 /// held until the returned handle is dropped. The daemon and the `index` command take
 /// it, so only one process writes an index. `InUse` if another holds it.
 pub fn lock_writer(path: &Path) -> Result<File> {
-    let path = std::path::absolute(path)?;
+    // The folder of the file SQLite will open (a link at `path` followed once, as in
+    // `open`), so two paths to one index take one lock.
+    let path = follow_link(path)?;
     let dir = path.parent().ok_or(Error::NotAnIndex)?;
     let folder = File::open(dir)?;
     // SAFETY: a plain flock on a descriptor we own.
@@ -830,13 +836,14 @@ impl Store {
             parent: r.get(1)?,
             is_dir: r.get(2)?,
             ino: r.get::<_, i64>(3)? as u64,
+            dev: r.get::<_, i64>(4)? as u64,
         })
     }
 
     pub fn row(&self, id: i64) -> Result<Option<Row>> {
         Ok(self
             .conn
-            .prepare_cached("SELECT id, parent, is_dir, ino FROM entries WHERE id = ?1")?
+            .prepare_cached("SELECT id, parent, is_dir, ino, dev FROM entries WHERE id = ?1")?
             .query_row([id], Self::row_from)
             .optional()?)
     }
@@ -844,7 +851,9 @@ impl Store {
     pub fn lookup(&self, parent: i64, raw: &[u8]) -> Result<Option<Row>> {
         Ok(self
             .conn
-            .prepare_cached("SELECT id, parent, is_dir, ino FROM entries WHERE parent = ?1 AND raw = ?2")?
+            .prepare_cached(
+                "SELECT id, parent, is_dir, ino, dev FROM entries WHERE parent = ?1 AND raw = ?2",
+            )?
             .query_row(params![parent, raw], Self::row_from)
             .optional()?)
     }
@@ -882,13 +891,14 @@ impl Store {
     pub fn put(&self, parent: i64, raw: &[u8], st: &Stat, generation: i64) -> Result<Put> {
         let mut out = Put::default();
         if let Some(old) = self.lookup(parent, raw)? {
-            let other = old.is_dir != st.is_dir || (old.ino != 0 && st.ino != 0 && old.ino != st.ino);
+            let other = old.is_dir != st.is_dir
+                || (old.ino != 0 && st.ino != 0 && (old.ino != st.ino || old.dev != st.dev));
             if !other {
                 self.conn
                     .prepare_cached(
-                        "UPDATE entries SET size = ?2, mtime = ?3, gen = ?4, ino = ?5 WHERE id = ?1",
+                        "UPDATE entries SET size = ?2, mtime = ?3, gen = ?4, ino = ?5, dev = ?6 WHERE id = ?1",
                     )?
-                    .execute(params![old.id, st.size, st.mtime, generation, st.ino as i64])?;
+                    .execute(params![old.id, st.size, st.mtime, generation, st.ino as i64, st.dev as i64])?;
                 out.id = old.id;
                 return Ok(out);
             }
@@ -897,8 +907,8 @@ impl Store {
         out.id = self
             .conn
             .prepare_cached(
-                "INSERT INTO entries(parent, raw, lname, is_dir, size, mtime, gen, ino)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+                "INSERT INTO entries(parent, raw, lname, is_dir, size, mtime, gen, ino, dev)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
             )?
             .query_row(
                 params![
@@ -909,7 +919,8 @@ impl Store {
                     st.size,
                     st.mtime,
                     generation,
-                    st.ino as i64
+                    st.ino as i64,
+                    st.dev as i64
                 ],
                 |r| r.get(0),
             )?;
@@ -927,10 +938,10 @@ impl Store {
     }
 
     /// Records the inode of a row (a root, whose row `upsert_root` makes).
-    pub fn set_ino(&self, id: i64, ino: u64) -> Result<()> {
+    pub fn set_ino(&self, id: i64, dev: u64, ino: u64) -> Result<()> {
         self.conn
-            .prepare_cached("UPDATE entries SET ino = ?2 WHERE id = ?1")?
-            .execute(params![id, ino as i64])?;
+            .prepare_cached("UPDATE entries SET ino = ?2, dev = ?3 WHERE id = ?1")?
+            .execute(params![id, ino as i64, dev as i64])?;
         Ok(())
     }
 
@@ -1018,12 +1029,14 @@ impl Store {
         Ok(gone)
     }
 
-    /// Every folder in the index, roots included: (id, inode).
-    pub fn folders(&self) -> Result<Vec<(i64, u64)>> {
+    /// Every folder in the index, roots included: (id, device, inode).
+    pub fn folders(&self) -> Result<Vec<(i64, u64, u64)>> {
         Ok(self
             .conn
-            .prepare("SELECT id, ino FROM entries WHERE is_dir ORDER BY id")?
-            .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+            .prepare("SELECT id, dev, ino FROM entries WHERE is_dir ORDER BY id")?
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64))
+            })?
             .collect::<rusqlite::Result<_>>()?)
     }
 

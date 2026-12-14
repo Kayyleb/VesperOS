@@ -154,14 +154,19 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
             _ => rest.push(arg),
         }
     }
-    let given = db.is_some();
+    // The policy file governs the default index, however it is named.
+    let default = match (&db, default_db()) {
+        (None, _) => true,
+        (Some(d), Ok(def)) => same_index(d, &def),
+        (Some(_), Err(_)) => false,
+    };
     let db = match db {
         Some(d) => d,
         None => default_db()?,
     };
     match command.to_str() {
-        Some("index") => index(&db, rest, excludes, hidden),
-        Some("query") => query(&db, rest, limit, nul, !given),
+        Some("index") => index(&db, rest, excludes, hidden, default),
+        Some("query") => query(&db, rest, limit, nul, default),
         Some("daemon") if rest.is_empty() => daemon(&db),
         Some("daemon") => Err(Fail::Usage("daemon takes no arguments".into())),
         _ => Err(Fail::Usage(format!(
@@ -171,9 +176,38 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
     }
 }
 
-fn index(db: &Path, roots: Vec<OsString>, excludes: Vec<PathBuf>, hidden: bool) -> Result<(), Fail> {
+/// Whether `a` and `b` name the same index file: the same file if both exist, else the
+/// same resolved path.
+fn same_index(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => resolved(a).is_some_and(|x| resolved(b).is_some_and(|y| x == y)),
+    }
+}
+
+/// `p` with its folder resolved (the file itself may not exist yet).
+fn resolved(p: &Path) -> Option<PathBuf> {
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Some(fs::canonicalize(dir).ok()?.join(p.file_name()?))
+}
+
+fn index(
+    db: &Path,
+    roots: Vec<OsString>,
+    excludes: Vec<PathBuf>,
+    hidden: bool,
+    default: bool,
+) -> Result<(), Fail> {
     if roots.is_empty() {
         return Err(Fail::Usage("index needs at least one ROOT folder".into()));
+    }
+    // File search off means no default index: it isn't made again here.
+    if default {
+        policy_rules()?;
     }
     let roots = roots.iter().map(|r| absolute(r)).collect::<Result<Vec<_>, _>>()?;
     for r in &roots {

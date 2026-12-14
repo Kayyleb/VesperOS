@@ -23,6 +23,9 @@ const MASK: u32 = libc::IN_CREATE
     // No events for names already unlinked but still open.
     | libc::IN_EXCL_UNLINK;
 
+/// Buffers (64 KiB each) read per `read` call.
+const READS_PER_CALL: usize = 16;
+
 pub struct Inotify {
     fd: OwnedFd,
     by_wd: HashMap<i32, i64>,
@@ -74,7 +77,11 @@ impl Watcher for Inotify {
             _ => {
                 if let Some(old) = self.by_id.insert(id, wd) {
                     if old != wd {
+                        // The row's folder was replaced: its old watch goes, so it
+                        // doesn't use up the kernel's limit.
                         self.by_wd.remove(&old);
+                        // SAFETY: valid descriptors; a watch already gone fails harmlessly.
+                        unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), old) };
                     }
                 }
                 self.by_wd.insert(wd, id);
@@ -95,7 +102,9 @@ impl Watcher for Inotify {
 impl Notify for Inotify {
     fn read(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
-        loop {
+        // A bounded amount per call, so a flood of events can't keep the writer from
+        // committing, stopping or seeing mount changes; the rest is read next time.
+        for _ in 0..READS_PER_CALL {
             // SAFETY: buf is valid for writes of its length.
             let n = unsafe { libc::read(self.fd.as_raw_fd(), self.buf.as_mut_ptr().cast(), self.buf.len()) };
             if n <= 0 {
@@ -151,5 +160,6 @@ impl Notify for Inotify {
                 }
             }
         }
+        out
     }
 }

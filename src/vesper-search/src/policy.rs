@@ -171,17 +171,27 @@ impl Policy {
         let name = path
             .file_name()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-        let mut tmp_name = OsString::from(".");
-        tmp_name.push(name);
-        tmp_name.push(format!(".new-{}", std::process::id()));
-        let tmp = dir.join(tmp_name);
+        // A new file under a name not in use (never one already there, which could be
+        // a link to somewhere else).
+        let (tmp, mut f) = (0..16)
+            .find_map(|attempt| {
+                let mut tmp_name = OsString::from(".");
+                tmp_name.push(name);
+                tmp_name.push(format!(".new-{}-{}-{attempt}", std::process::id(), nanos()));
+                let tmp = dir.join(tmp_name);
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&tmp)
+                {
+                    Ok(f) => Some(Ok((tmp, f))),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                    Err(e) => Some(Err(e)),
+                }
+            })
+            .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::AlreadyExists)))?;
         let written = (|| {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&tmp)?;
             f.write_all(&self.to_text())?;
             f.sync_all()?;
             fs::rename(&tmp, path)?;
@@ -193,6 +203,12 @@ impl Policy {
         }
         written
     }
+}
+
+fn nanos() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos())
 }
 
 fn boolean(v: &[u8]) -> Option<bool> {

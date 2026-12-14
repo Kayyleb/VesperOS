@@ -108,6 +108,7 @@ pub fn stat_at(dir: BorrowedFd<'_>, name: &[u8]) -> io::Result<Stat> {
     // SAFETY: the call succeeded, so st is initialized.
     let st = unsafe { st.assume_init() };
     Ok(Stat {
+        dev: st.st_dev as u64,
         is_dir: st.st_mode & libc::S_IFMT == libc::S_IFDIR,
         size: i64::try_from(st.st_size).unwrap_or(i64::MAX),
         mtime: st.st_mtime as i64,
@@ -193,6 +194,10 @@ pub struct WalkStats {
     /// Folders that vanished or changed between being listed and being opened: the
     /// caller checks them again (a hint), since what is there now is unknown.
     pub lost: Vec<i64>,
+    /// A folder's listing or an entry's `lstat` failed partway: what the walk saw is
+    /// incomplete, so it must not sweep (that would delete rows it merely missed) and
+    /// its scope stays dirty.
+    pub incomplete: bool,
 }
 
 struct Reading {
@@ -205,6 +210,8 @@ struct Reading {
 pub struct Walk {
     pub scope: i64,
     /// The generation when the walk started: its sweep deletes rows older than this.
+    /// 0 until it starts (the engine takes a new one at its first step, so a row
+    /// written while the walk waited in its queue is not mistaken for one it saw).
     pub generation: i64,
     stack: Vec<i64>,
     current: Option<Reading>,
@@ -272,7 +279,10 @@ impl Walk {
             };
             budget -= 1;
             let Ok(item) = item else {
+                // A failing listing would fail again: stop reading this folder.
                 self.stats.errors += 1;
+                self.stats.incomplete = true;
+                self.current = None;
                 continue;
             };
             let name = item;
@@ -286,9 +296,15 @@ impl Walk {
             }
             // lstat, relative to the folder's own handle: a link is an entry, not a
             // folder to walk into.
-            let Ok(st) = stat_at(reading.items.fd(), &name) else {
-                self.stats.errors += 1;
-                continue;
+            let st = match stat_at(reading.items.fd(), &name) {
+                Ok(st) => st,
+                // Deleted since it was listed: nothing to add.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    self.stats.errors += 1;
+                    self.stats.incomplete = true;
+                    continue;
+                }
             };
             let put = store.put(reading.id, &name, &st, generation)?;
             for d in &put.gone_dirs {
@@ -341,13 +357,13 @@ impl Walk {
             }
         };
         let st = stat_at(fd.as_fd(), b"")?;
-        if row.ino != st.ino {
+        if row.ino != st.ino || row.dev != st.dev {
             if row.ino != 0 && row.parent != 0 {
                 // Another folder now has this name: what is there is checked again.
                 self.stats.lost.push(id);
                 return Ok(None);
             }
-            store.set_ino(id, st.ino)?;
+            store.set_ino(id, st.dev, st.ino)?;
         }
         match watcher.watch(fd.as_fd(), id) {
             Watched::Yes => {}

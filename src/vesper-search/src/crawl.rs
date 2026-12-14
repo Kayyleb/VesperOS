@@ -27,12 +27,13 @@ pub struct Stats {
 pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
     let mut stats = Stats::default();
     let generation = store.begin_crawl()?;
+    let mut incomplete = false;
     for root in rules.roots() {
         if rules.excludes(root) {
             continue;
         }
-        let ino = match fs::symlink_metadata(root) {
-            Ok(m) if m.is_dir() => m.ino(),
+        let (dev, ino) = match fs::symlink_metadata(root) {
+            Ok(m) if m.is_dir() => (m.dev(), m.ino()),
             _ => {
                 stats.errors += 1;
                 continue;
@@ -40,7 +41,7 @@ pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
         };
         store.begin()?;
         let root_id = store.upsert_root(root, generation)?;
-        store.set_ino(root_id, ino)?;
+        store.set_ino(root_id, dev, ino)?;
         let mut walk = Walk::new(root_id, generation);
         while !walk.is_done() {
             walk.step(store, rules, &mut NoWatch, generation, BATCH)?;
@@ -51,8 +52,15 @@ pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
         stats.entries += walk.stats.entries;
         // A folder that changed while it was being listed can't be confirmed.
         stats.errors += walk.stats.errors + walk.stats.lost.len() as u64;
+        incomplete |= walk.stats.incomplete;
     }
-    stats.swept = store.sweep(generation)?;
+    // A walk that missed entries (a listing or lstat that failed partway) can't tell
+    // gone from unseen: nothing is swept, and the next crawl tries again.
+    if !incomplete {
+        stats.swept = store.sweep(generation)?;
+        // The daemon can start from this index: it adds watches instead of walking.
+        store.set_indexed()?;
+    }
     stats.clean = store.checkpoint()?;
     Ok(stats)
 }
