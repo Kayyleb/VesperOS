@@ -20,6 +20,9 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/doc/vesper-search"
 install -m 0755 "${CARGO_TARGET_DIR:-$crate/target}/release/vesper-search" "$stage/usr/bin/vesper-search"
+# The KRunner runner, off by default until the launcher switches to it (M3 step 3).
+mkdir -p "$stage/usr/share/krunner/dbusplugins"
+install -m 0644 "$crate/data/vesper-search.desktop" "$stage/usr/share/krunner/dbusplugins/vesper-search.desktop"
 
 # Library dependencies from the binary itself (libc6, libsqlite3-0).
 mkdir -p "$stage/debian"
@@ -30,6 +33,8 @@ rm -rf "$stage/debian"
 # dpkg-shlibdeps sees C symbols only. The index needs FTS5's secure-delete, which
 # SQLite has from 3.42 (trixie: 3.46), so say so.
 depends="$depends, libsqlite3-0 (>= 3.42.0)"
+# Opening a result runs kde-open (over D-Bus, so dpkg-shlibdeps can't see it).
+depends="$depends, kde-cli-tools"
 
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: vesper-search

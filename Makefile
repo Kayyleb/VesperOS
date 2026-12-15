@@ -56,7 +56,7 @@ deb:
 	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-			cargo rustc libsqlite3-dev pkg-config dpkg-dev ca-certificates && \
+			cargo rustc libsqlite3-dev libdbus-1-dev pkg-config dpkg-dev ca-certificates && \
 		CARGO_TARGET_DIR=/tmp/target sh tools/build-deb.sh dist'
 
 # vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie).

@@ -5,15 +5,21 @@
 //! the live index (`live`, with inotify and the `daemon` loop on Linux). The KRunner
 //! D-Bus runner (2b) and the power and idle sources (2c) come next.
 
+#[cfg(target_os = "linux")]
+pub mod bus;
 pub mod crawl;
+pub mod ctl;
 #[cfg(target_os = "linux")]
 pub mod daemon;
 pub mod fuzzy;
+pub mod i18n;
 #[cfg(target_os = "linux")]
 pub mod inotify;
 pub mod live;
+pub mod mime;
 pub mod policy;
 pub mod rules;
+pub mod runner;
 pub mod search;
 pub mod store;
 pub mod walk;
@@ -44,4 +50,15 @@ pub fn showable(rules: &Rules, path: &Path) -> bool {
         && path
             .parent()
             .is_some_and(|dir| fs::canonicalize(dir).is_ok_and(|real| real == dir))
+}
+
+/// Turns the index off without the daemon: under the writer lock, deletes the index
+/// and any side files left beside it. With no index folder, there is nothing to do.
+pub fn delete_index_now(db: &Path) -> store::Result<()> {
+    if !db.parent().is_some_and(|d| d.exists()) {
+        return Ok(());
+    }
+    let _lock = store::lock_writer(db)?;
+    store::delete_index(db)?;
+    store::remove_orphan_side_files(db)
 }

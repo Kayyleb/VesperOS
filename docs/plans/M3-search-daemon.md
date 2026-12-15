@@ -1,6 +1,6 @@
 # Plan: Milestone 3, Vesper's own file index
 
-Status: v3. Owner decisions recorded. Reviewed by Opus (v1) and Codex (v2) against
+Status: v3, plus the 2a and 2b designs. Owner decisions recorded. Reviewed by Opus (v1) and Codex (v2) against
 KRunner 6.13, Plasma 6.3.6, kscreenlocker 6.3.6, systemd 257, Linux 6.12 and SQLite's
 docs; v3 takes in Codex's findings (most shape step 2). Step 1 is built (PR #11).
 Builds on the launcher (PR #9, Milestone 2).
@@ -411,6 +411,146 @@ event can't leave a wrong row.
 - **Mounts:** mountinfo is parsed with mount ids. A new mount of a skipped type inside a
   root has its subtree purged at once; any other new, removed or replaced mount inside
   a root marks its folder dirty.
+
+### Step 2b design
+
+v2, after an Opus critique of v1 (Codex was at its usage limit; it reviews plan and
+code with the PR). Checked against KRunner 6.13, KIO 6.13, kde-cli-tools and
+plasma-workspace 6.3.
+
+- **Two threads, no shared locks.** The bus thread (normal priority) owns the session
+  bus, the signalfd, the policy and the rules it searches with, and a read-only SQLite
+  connection. The writer thread is 2a's loop; it lowers its own priority to idle, so a
+  lock it held could stall searches: the threads share only atomics (counters, the
+  state, a ready epoch) and two channels, each with an eventfd to wake the other side.
+  Signals are blocked before any thread starts and read by the bus thread, which also
+  covers search being off (no writer).
+- **D-Bus library:** the `dbus` crate (libdbus, Debian's), Linux only; two crates, MIT
+  or Apache-2.0. Calls are dispatched by hand. The bus thread polls the connection's fd,
+  its eventfd, the signalfd and the mount table, then reads and handles every queued
+  message. Its own calls (systemd, the file manager) are sent without waiting; replies
+  are handled in the same loop, so a slow callee never stalls `Match`. The logic it
+  calls (ids, types, icons, the `Run` checks, policy edits) is in portable modules
+  tested on macOS.
+- **The reader and the index file.** `Store::open` and `delete_index` open and close the
+  index file themselves, which drops every POSIX lock SQLite holds on it in this
+  process. So: the reader opens SQLite only (`open_beside_writer`), and only after the
+  writer has published a ready epoch, which it does once `Store::open` returns. Before
+  it closes, deletes or reopens the index, the writer clears the epoch, asks the bus
+  thread to drop its reader and waits for the answer.
+- **Starting:** `RequestName` with `DO_NOT_QUEUE` first; if another instance has the name,
+  exit 0. A policy file that doesn't parse leaves the index untouched and the bus up in
+  the `error` state (Settings shows the line; `ResetPolicy` writes the default). With
+  the writer lock taken (`vesper-search index` running), the state is `busy` and the
+  writer retries every 5 s.
+- **Names:** service `org.vesper.Search`; `org.kde.krunner1` at `/runner`;
+  `org.vesper.Search1` at `/org/vesper/Search`. Both answer `Introspect`.
+- **`Match(query)`:** nothing for a query starting with `=` (as Baloo's runner: KRunner's
+  calculator), and nothing when search is off or not ready. Otherwise the 2a search over
+  the reader with the bus thread's rules and `showable`, at most 20 results (Baloo
+  returns up to 10 per category, so the mix of categories differs). Each is
+  `(id, name, icon, categoryRelevance, relevance, {urls, subtext, category})`:
+  - id `vesper:<incarnation>:<row>`;
+  - categoryRelevance as Baloo's runner: Highest (100) when the name, or the name
+    without its extension, is the query (case folded), High (70) when the name
+    contains it, else Low (30);
+  - relevance 0.75 down by 0.01 per result (Baloo starts at 0.75);
+  - subtext: the folder, with the home folder shown as `~`;
+  - category: the first, in Baloo's runner's order, that the file has: Audio, Images,
+    Videos, Spreadsheets, Presentations, Folders, Documents, Archives, Texts, else
+    Files. Types come from the mime type as in Baloo's `typesForMimeType`; empty files
+    have none (Files).
+  - The mime type comes from the name only (shared-mime-info's `globs2`: highest weight,
+    then longest pattern; case-insensitive unless `cs`); Baloo's indexer also goes by
+    name. The daemon never reads file contents.
+  - icon: the mime type's icon (`/usr/share/mime/icons`, else the type with `/` as `-`),
+    as `QMimeType::iconName()` gives Baloo's runner.
+  - Texts are Baloo's msgids in its catalog `plasma_runner_baloosearch` (Debian ships it
+    in plasma-workspace-data), through glibc's `dgettext` after
+    `setlocale(LC_MESSAGES, "")` in `main` and UTF-8 output; "Audio" is looked up as
+    `ctx\x04Audio`. The language is the one the user manager had at start.
+  - Errors from `Match` carry a fixed text (KRunner logs them).
+- **`Actions()`:** `openParentDir`, "Open Containing Folder", `document-open-folder`.
+  **`Teardown()`** does nothing. **`SetActivationToken`** is accepted and ignored:
+  KRunner 6.13 never calls it, and `kde-open` has no token handling.
+- **`Run(id, action)`:** the id is parsed; its incarnation must be the reader's (reopened
+  first if stale), the row must exist, its path must be allowed by the current rules,
+  its folder must resolve to itself, and the name must still be the same file (`lstat`:
+  device, inode and kind as stored). A link must lead somewhere the rules allow.
+  Otherwise nothing opens (a count is logged). The path can still change between the
+  check and `kde-open` (same-user processes only; they could open the file anyway).
+  Then:
+  - default: `kde-open -- <absolute path>` (it turns the path into a local URL itself)
+    as a transient service of the user's systemd manager: `StartTransientUnit`, mode
+    `fail`, `ExecStartEx` with `no-env-expand` (plain `ExecStart` would expand `${...}`
+    in a file name), `Type=exec`, `KillMode=process` (the app it starts must not die
+    when `kde-open` exits), `CollectMode=inactive-or-failed`, output to `null` (`kde-open`
+    may print the path), named
+    `app-org.vesper.Search@<random>.service` (the XDG unit name form). A service, not a
+    scope: a scope would adopt a child of the daemon, which shares its sandbox (2c).
+    Unlike Baloo's runner, `kde-open` doesn't run executables (no open-or-execute
+    prompt): a script opens in its app. Names that aren't UTF-8 can't be opened by Qt.
+    A desktop entry (`.desktop`) is shown in its folder instead: KIO follows a
+    `Type=Link` entry to its target, which the policy may exclude.
+  - `openParentDir`: `org.freedesktop.FileManager1.ShowItems([url], "")`, letting D-Bus
+    start Dolphin; on an error reply within 30 s, `kde-open` on the folder (as KIO does),
+    after the match is checked again against the policy as it is then.
+  - Checked in the VM: the opened app runs in its own unit with the normal environment.
+- **`org.vesper.Search1`** (Settings, step 3, can only make calls, not receive signals,
+  with Plasma 6.3's QML D-Bus module, so it polls `Status` while visible):
+  - `Status() → a{sv}`: `state` (`indexing`, `waiting` for AC and idle, `current`,
+    `paused`, `off`, `deleting`, `busy`, `error`), `entries` and `folders` (counted when
+    asked), `unwatched`, `unreadable`, `walks`, `overflows`, and `reason` (why it is
+    off or in error: home on a network filesystem, the policy's bad line).
+  - `Policy() → a{sv}`: `enabled`, `hidden`, `roots`, `excludes`, as written in the file,
+    paths in its escaped form.
+  - `SetEnabled(b)`, `SetHidden(b)`, `AddRoot(s)`, `AddExclude(s)` take plain paths (what
+    a folder picker gives); `RemoveRoot(s)`, `RemoveExclude(s)` take a path as `Policy`
+    returned it. Each edits the current policy, so Settings and `ctl` don't overwrite
+    each other. `ResetPolicy()` writes the default. Refused, with
+    `org.vesper.Search1.Error.*` and no path in the text: a relative path, `/`, a root
+    under `/proc`, `/sys`, `/dev` or `/run`, a root that isn't a folder, and any change
+    while the policy file is in error (except `ResetPolicy`).
+  - The reply comes after the file is written and the bus thread's rules are swapped,
+    so every later `Match` follows the new policy; the writer then purges and walks.
+    `SetEnabled(false)` replies only once the index is deleted.
+  - `UnwatchedFolders() → as`, `Pause()`, `Resume()` (not kept across restarts; events
+    still apply), `Reindex()` (every root walked at once).
+- **Policy changes** reach the writer in order, each as a whole policy. Dropped roots,
+  new exclusions and (hidden files off) hidden entries are purged at once; new roots, a
+  removed exclusion (from its nearest indexed folder) and hidden files on (every root)
+  are walked at once, since the user asked. The file is not watched: hand edits are
+  read at the next start, as the file says.
+- **Off:** the bus thread drops its reader and rules, the writer deletes the index
+  under the lock and ends. The bus thread stays, answering `Match` with nothing, and
+  exits after 60 s without a call (so D-Bus activation from KRunner in 2c doesn't start
+  a process per keystroke). `SetEnabled(true)` starts a writer: a first index.
+- **The index deleted while running:** the writer has a second inotify instance on the
+  index's folder (the main name deleted or moved, or the folder itself). It then drops
+  the index (as above), removes leftover side files under the lock (a stale WAL must
+  not join a new index; only files that hold SQLite's headers, or nothing), recreates the folder if needed, and starts again.
+- **`ctl`:** `vesper-search ctl status | pause | resume | reindex | on | off | policy |
+  add PATH | remove PATH | exclude PATH | include PATH | hidden on|off | reset`. Calls
+  are sent with `NO_AUTO_START`; with no daemon (`ServiceUnknown`), policy changes edit
+  the file, `off` also deletes the index under the lock, and `pause`, `resume`,
+  `reindex` fail with "not running". (`on` takes effect at the next start until 2c's
+  unit lets `ctl` start it.) The daemon holds a lock on the policy file
+  (`search.conf.lock`, `flock`) for its life; `ctl` takes it before editing the file,
+  so an edit never races a starting daemon, and a daemon it can't reach (another
+  session bus) makes it fail rather than edit a file the daemon would overwrite.
+- **`index`** on the default index while the daemon runs fails with "the daemon keeps
+  this index; use vesper-search ctl reindex".
+- **Privacy:** no query, path or name in logs or D-Bus errors. Any process of the user
+  can call the runner and `Search1` (Flatpak apps with full session-bus access too),
+  the same exposure as Baloo's `org.kde.runners.baloo`.
+- **For the owner:** an editor's atomic save makes a new inode, so a new row and a new
+  match id, and KRunner's launch counts don't build up for files saved that way
+  (Baloo's ids are paths). Keeping the id when a file is replaced by a file at the
+  same name would fix it; left as is in 2b.
+- **Build:** `libdbus-1-dev` and `pkg-config` in the build containers, `dbus-daemon` for
+  the tests. Tests: portable modules on macOS and Linux; on Linux a private
+  `dbus-daemon` per test (skipped if missing; CI has it) for the bus API, `ctl`, and
+  `Run` against stub systemd and `FileManager1` services on that bus.
 
 ## Targets and benchmark (owner's laptop, real home folder)
 

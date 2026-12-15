@@ -100,6 +100,8 @@ pub struct Engine<N: Notify> {
     /// Rows were deleted and the WAL hasn't been emptied since: deleted names may still
     /// be in it. `flush_deleted` retries until it succeeds.
     pub needs_checkpoint: bool,
+    /// Paused by the user: no walk runs (events still apply).
+    pub paused: bool,
     serials: u64,
     pub status: Status,
     mounts: BTreeSet<(PathBuf, String)>,
@@ -134,6 +136,7 @@ impl<N: Notify> Engine<N> {
             overflows: 0,
             unwatched: BTreeSet::new(),
             needs_checkpoint: false,
+            paused: false,
             serials: 0,
             status: Status::default(),
             mounts: mount_set(mountinfo),
@@ -539,7 +542,7 @@ impl<N: Notify> Engine<N> {
 
     /// Whether a walk can run now (`gate` decides for recovery walks).
     pub fn has_work(&self, gate: &dyn Gate) -> bool {
-        !self.urgent.is_empty() || (!self.recovery.is_empty() && gate.may_recover())
+        !self.paused && (!self.urgent.is_empty() || (!self.recovery.is_empty() && gate.may_recover()))
     }
 
     /// Whether any walk is queued, runnable or not.
@@ -682,6 +685,70 @@ impl<N: Notify> Engine<N> {
 
     /// Queues a reconcile of every root and of the folders without a watch (when the
     /// gate allows): changes made while the daemon wasn't running.
+    /// Walks every root again, at once (the user asked).
+    pub fn reindex(&mut self) -> Result<()> {
+        self.store.begin()?;
+        for (id, _) in self.store.root_rows()? {
+            self.store.mark_dirty(id)?;
+            self.schedule(id, true)?;
+        }
+        self.store.commit()
+    }
+
+    /// A new policy while running. Dropped roots, new exclusions, newly skipped mounts
+    /// and (if hidden files went off) hidden entries are purged at once. New roots, a
+    /// removed exclusion (from its nearest indexed folder) and hidden files turned on
+    /// (every root) are walked at once: the user asked for them.
+    pub fn set_policy(&mut self, policy: &Policy, mountinfo: &[u8]) -> Result<()> {
+        let old_excludes = self.store.excludes()?;
+        let old_hidden = self.store.include_hidden()?;
+        let old_roots = self.store.root_rows()?;
+        self.rules = rules_for(policy, mountinfo, &self.private);
+        self.store.begin()?;
+        let added = self.apply_policy(policy)?;
+        self.needs_checkpoint = true;
+        for id in added {
+            self.schedule(id, true)?;
+        }
+        let mut again = Vec::new();
+        if policy.hidden && !old_hidden {
+            again.extend(self.store.root_rows()?.into_iter().map(|(id, _)| id));
+        }
+        for path in old_excludes.iter().filter(|p| !policy.excludes.contains(p)) {
+            if !self.rules.roots().iter().any(|r| path.starts_with(r)) {
+                continue;
+            }
+            let mut at: &Path = path;
+            while let Some(parent) = at.parent() {
+                if let Some(id) = self.store.find(parent)? {
+                    again.push(id);
+                    break;
+                }
+                at = parent;
+            }
+        }
+        // A root removed from inside another root: the outer root's walk skipped it, so
+        // the folder above it is walked again to take it back in.
+        for (_, path) in old_roots.iter().filter(|(_, p)| !policy.roots.contains(p)) {
+            if !policy.roots.iter().any(|r| path != r && path.starts_with(r)) {
+                continue;
+            }
+            let mut at: &Path = path;
+            while let Some(parent) = at.parent() {
+                if let Some(id) = self.store.find(parent)? {
+                    again.push(id);
+                    break;
+                }
+                at = parent;
+            }
+        }
+        for id in again {
+            self.store.mark_dirty(id)?;
+            self.schedule(id, true)?;
+        }
+        self.store.commit()
+    }
+
     pub fn reconcile(&mut self) -> Result<()> {
         self.store.begin()?;
         for (id, _) in self.store.root_rows()? {

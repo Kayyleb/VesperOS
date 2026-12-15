@@ -1,0 +1,385 @@
+//! The daemon's start, stop and recovery on a private session bus, and `ctl` talking to it.
+#![cfg(target_os = "linux")]
+
+mod busenv;
+mod common;
+
+use busenv::{ERR, Env, exited_cleanly, wait};
+use rusqlite::{Connection, OpenFlags};
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+use std::process::Output;
+use vesper_search::policy::Policy;
+use vesper_search::runner::parse_id;
+use vesper_search::store::{self, Store};
+
+fn saved(env: &Env) -> Policy {
+    Policy::load(&env.policy_file()).unwrap().expect("a policy file")
+}
+
+/// Indexes the home folder with the tool itself, before any policy file exists.
+fn index_home(env: &Env) {
+    let o = env.command().arg("index").arg(env.home()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(env.db().exists());
+}
+
+fn write_policy(env: &Env, edit: impl FnOnce(&mut Policy)) {
+    let mut p = Policy::default_for(&env.home(), b"");
+    edit(&mut p);
+    p.save(&env.policy_file()).unwrap();
+}
+
+fn ctl(env: &Env, words: &[&str]) -> Output {
+    env.command().arg("ctl").args(words).output().unwrap()
+}
+
+fn out(o: &Output) -> String {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout.clone()).unwrap()
+}
+
+#[test]
+fn a_policy_file_that_does_not_parse_leaves_the_index_alone_until_reset() {
+    let Some(env) = Env::new() else { return };
+    env.t.file("home/doc-one.txt");
+    index_home(&env);
+    let index_before = fs::read(env.db()).unwrap();
+    let mtime_before = fs::metadata(env.db()).unwrap().modified().unwrap();
+    fs::create_dir_all(env.policy_file().parent().unwrap()).unwrap();
+    fs::write(env.policy_file(), b"enabled=maybe\n").unwrap();
+
+    let d = env.daemon("daemon.log");
+    let c = env.client();
+    let status = c.status();
+    assert_eq!(status["state"].0.as_str(), Some("error"));
+    let reason = status["reason"].0.as_str().unwrap().to_string();
+    assert!(reason.contains("line 1"), "{reason}");
+    assert!(c.find("doc-one").is_empty());
+    assert_eq!(c.refused("AddExclude", "/x"), format!("{ERR}.PolicyError"));
+    assert_eq!(c.refused("SetHidden", true), format!("{ERR}.PolicyError"));
+    assert_eq!(c.refused("SetEnabled", false), format!("{ERR}.PolicyError"));
+    assert_eq!(c.refused0("Policy"), format!("{ERR}.PolicyError"));
+    assert_eq!(c.refused0("Pause"), format!("{ERR}.NotRunning"));
+    assert_eq!(fs::read(env.policy_file()).unwrap(), b"enabled=maybe\n");
+    assert_eq!(
+        fs::read(env.db()).unwrap(),
+        index_before,
+        "the index is untouched"
+    );
+    assert_eq!(fs::metadata(env.db()).unwrap().modified().unwrap(), mtime_before);
+    assert!(d.logs().contains("the index is left as it is"), "{}", d.logs());
+
+    c.control("ResetPolicy").unwrap();
+    assert_eq!(saved(&env), Policy::default_for(&env.home(), b""));
+    c.wait_match("doc-one", "doc-one.txt");
+    assert_ne!(c.state(), "error");
+    // Indexing works again: a new file is found.
+    env.t.file("home/doc-two.txt");
+    c.wait_match("doc-two", "doc-two.txt");
+    c.ok("SetHidden", true);
+}
+
+#[test]
+fn started_with_search_off_the_daemon_deletes_the_index() {
+    let Some(env) = Env::new() else { return };
+    env.t.file("home/doc-one.txt");
+    index_home(&env);
+    for suffix in ["-wal", "-shm"] {
+        fs::write(format!("{}{suffix}", env.db().display()), b"left").unwrap();
+    }
+    write_policy(&env, |p| p.enabled = false);
+    let _d = env.daemon("daemon.log");
+    let c = env.client();
+    // The first answer comes after start-up is done.
+    let status = c.status();
+    assert_eq!(status["state"].0.as_str(), Some("off"));
+    // Off by choice: no reason (only a network home gives one).
+    assert!(!status.contains_key("reason"));
+    assert!(!env.db().exists(), "deleted at start");
+    for suffix in ["-wal", "-shm", "-journal"] {
+        assert!(
+            !PathBuf::from(format!("{}{suffix}", env.db().display())).exists(),
+            "{suffix}"
+        );
+    }
+    assert!(c.find("doc-one").is_empty());
+    assert_eq!(c.refused0("Reindex"), format!("{ERR}.NotRunning"));
+    // And it can be turned on from the bus.
+    c.ok("SetEnabled", true);
+    c.wait_match("doc-one", "doc-one.txt");
+}
+
+#[test]
+fn the_state_is_busy_while_another_process_holds_the_writer_lock() {
+    let Some(env) = Env::new() else { return };
+    env.t.file("home/alpha.txt");
+    let folder = env.db().parent().unwrap().to_path_buf();
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let lock = store::lock_writer(&env.db()).unwrap();
+    let _d = env.daemon("daemon.log");
+    let c = env.client();
+    c.wait_state("busy");
+    let status = c.status();
+    assert!(!status.contains_key("reason"));
+    assert!(
+        !env.db().exists(),
+        "the daemon leaves the index to the lock's holder"
+    );
+    assert!(c.find("alpha").is_empty());
+    // Released: the daemon's next try (every five seconds) takes it and indexes.
+    drop(lock);
+    wait("the daemon to leave busy", 20, || c.state() != "busy");
+    c.wait_match("alpha", "alpha.txt");
+    c.wait_state("current");
+}
+
+#[test]
+fn a_second_daemon_exits_cleanly_and_the_first_keeps_working() {
+    let Some(env) = Env::new() else { return };
+    let (mut first, c) = env.running(&["alpha.txt"]);
+    let mut second = env.spawn_daemon("second.log");
+    let status = second.exit();
+    assert!(exited_cleanly(status), "{status:?}: {}", second.logs());
+    assert!(second.logs().contains("already running"), "{}", second.logs());
+    first.alive();
+    assert_eq!(c.names("alpha"), ["alpha.txt"]);
+    c.control("Pause").unwrap();
+    c.wait_state("paused");
+    // The index is still the first one's: its policy and files are intact.
+    assert_eq!(saved(&env), Policy::default_for(&env.home(), b""));
+}
+
+#[test]
+fn sigterm_ends_the_daemon_with_status_zero() {
+    let Some(env) = Env::new() else { return };
+    let (mut d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    let status = d.signal(libc::SIGTERM);
+    assert!(exited_cleanly(status), "{status:?}: {}", d.logs());
+    wait("the name to be released", 10, || !c.has_owner(busenv::SERVICE));
+    // The index it leaves is whole.
+    let store = Store::open_read(&env.db()).unwrap();
+    assert!(store.indexed().unwrap());
+    assert_eq!(store.entry_count().unwrap(), 1);
+}
+
+#[test]
+fn an_index_deleted_while_running_is_rebuilt_and_searches_again() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["keepme.txt", "docs/deep.txt"]);
+    c.wait_state("current");
+    let before = parse_id(&c.id_of("keepme.txt")).unwrap();
+    let wal = PathBuf::from(format!("{}-wal", env.db().display()));
+    assert!(wal.exists(), "the WAL is there when the index is deleted");
+    fs::remove_file(env.db()).unwrap();
+    // A new index (and so a new incarnation) with the same files.
+    wait("the index to be rebuilt", 30, || {
+        c.find("keepme")
+            .iter()
+            .any(|i| i.text == "keepme.txt" && parse_id(&i.id).is_some_and(|(inc, _)| inc != before.0))
+    });
+    c.wait_match("deep", "deep.txt");
+    assert!(env.db().exists());
+    // A file made after the rebuild is picked up by the new index.
+    env.t.file("home/afterwards.txt");
+    c.wait_match("afterwards", "afterwards.txt");
+    c.wait_state("current");
+    // Nothing of the old WAL is mixed in.
+    let conn = Connection::open_with_flags(env.db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+    let entries: i64 = conn
+        .query_row("SELECT count(*) FROM entries WHERE parent != 0", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(entries, 4, "keepme.txt, docs, docs/deep.txt, afterwards.txt");
+}
+
+#[test]
+fn index_fails_while_the_daemon_runs() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt"]);
+    for o in [
+        env.command().arg("index").arg(env.home()).output().unwrap(),
+        env.command()
+            .args(["index", "--db"])
+            .arg(env.db())
+            .arg(env.home())
+            .output()
+            .unwrap(),
+    ] {
+        assert_eq!(o.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(err.contains("the daemon keeps this index"), "{err}");
+        assert!(err.contains("ctl reindex"), "{err}");
+    }
+    assert_eq!(c.names("alpha"), ["alpha.txt"]);
+}
+
+#[test]
+fn ctl_talks_to_the_daemon() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt", "dir/beta.txt"]);
+    c.wait_state("current");
+
+    let status = out(&ctl(&env, &["status"]));
+    for line in [
+        "state: current",
+        "entries: 3",
+        "folders: 1",
+        "unwatched: 0",
+        "overflows: 0",
+    ] {
+        assert!(status.lines().any(|l| l == line), "{line:?} in {status}");
+    }
+    let policy = out(&ctl(&env, &["policy"]));
+    assert_eq!(
+        policy,
+        format!("enabled: true\nhidden: false\nroot: {}\n", env.home().display())
+    );
+
+    // Edits go through the daemon: in force at once, and no "applies when it starts".
+    let private = env.home().join("dir");
+    assert_eq!(out(&ctl(&env, &["exclude", private.to_str().unwrap()])), "");
+    assert_eq!(saved(&env).excludes, std::slice::from_ref(&private));
+    assert_eq!(c.names("beta"), Vec::<String>::new());
+    assert!(out(&ctl(&env, &["policy"])).contains(&format!("exclude: {}", private.display())));
+    assert_eq!(out(&ctl(&env, &["include", private.to_str().unwrap()])), "");
+    assert!(saved(&env).excludes.is_empty());
+    c.wait_match("beta", "beta.txt");
+
+    let extra = env.t.dir("extra");
+    env.t.file("extra/gamma.txt");
+    assert_eq!(out(&ctl(&env, &["add", extra.to_str().unwrap()])), "");
+    assert_eq!(saved(&env).roots, [env.home(), extra.clone()]);
+    c.wait_match("gamma", "gamma.txt");
+    assert_eq!(out(&ctl(&env, &["remove", extra.to_str().unwrap()])), "");
+    assert!(c.names("gamma").is_empty());
+    assert_eq!(out(&ctl(&env, &["hidden", "on"])), "");
+    assert!(saved(&env).hidden);
+    let refused = ctl(&env, &["add", "/proc"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("system folder"));
+
+    // Pause, resume and reindex are the daemon's.
+    assert_eq!(out(&ctl(&env, &["pause"])), "");
+    c.wait_state("paused");
+    assert!(out(&ctl(&env, &["status"])).contains("state: paused"));
+    assert_eq!(out(&ctl(&env, &["resume"])), "");
+    c.wait_state("current");
+    assert_eq!(out(&ctl(&env, &["reindex"])), "");
+
+    assert_eq!(out(&ctl(&env, &["reset"])), "");
+    assert_eq!(saved(&env), Policy::default_for(&env.home(), b""));
+}
+
+#[test]
+fn ctl_off_returns_after_the_index_is_deleted_and_ctl_on_brings_it_back() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    assert!(env.db().exists());
+    assert_eq!(out(&ctl(&env, &["off"])), "");
+    assert!(!env.db().exists(), "gone when ctl returns");
+    assert!(!saved(&env).enabled);
+    let status = out(&ctl(&env, &["status"]));
+    assert!(status.lines().any(|l| l == "state: off"), "{status}");
+    assert!(out(&ctl(&env, &["policy"])).starts_with("enabled: false\n"));
+    let paused = ctl(&env, &["pause"]);
+    assert_eq!(paused.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&paused.stderr).is_empty());
+
+    assert_eq!(out(&ctl(&env, &["on"])), "");
+    assert!(saved(&env).enabled);
+    c.wait_match("alpha", "alpha.txt");
+    assert!(
+        out(&ctl(&env, &["policy"])).starts_with("enabled: true\n"),
+        "policy is back on"
+    );
+    c.wait_state("current");
+    assert!(env.db().exists());
+}
+
+#[test]
+fn a_rebuild_preserves_pause_and_uses_exclusions_added_before_reopening() {
+    let Some(env) = Env::new() else { return };
+    let db = env.db();
+    let db_dir = db.parent().unwrap();
+    let first = env.t.dir("first-index");
+    let next = env.t.dir("next-index");
+    fs::create_dir_all(db_dir.parent().unwrap()).unwrap();
+    symlink(&first, db_dir).unwrap();
+    let (_d, c) = env.running(&["keep.txt", "private/secret-one.txt", "private/secret-two.txt"]);
+    c.wait_state("current");
+    assert_eq!(c.names("secret"), ["secret-one.txt", "secret-two.txt"]);
+    c.control("Pause").unwrap();
+    c.wait_state("paused");
+
+    // The writer locks the index directory. Its current watch and connections stay
+    // on the original directory, but opening the next index must wait for our lock.
+    let original = fs::canonicalize(&db).unwrap();
+    let lock = store::lock_writer(&next.join(db.file_name().unwrap())).unwrap();
+    let new_link = env.t.path("new-index-link");
+    symlink(&next, &new_link).unwrap();
+    fs::rename(new_link, db_dir).unwrap();
+    fs::remove_file(original).unwrap();
+    c.wait_state("busy");
+    let private = env.home().join("private");
+    c.ok("AddExclude", private.to_str().unwrap());
+    assert!(!db.exists());
+    drop(lock);
+
+    c.wait_state("paused");
+    assert!(db.is_file());
+    assert!(c.find("secret").is_empty());
+    // A paused walk has no matches yet. Once it finishes, check the writer's
+    // persisted policy as well as the bus's independently filtered results.
+    c.control("Resume").unwrap();
+    c.wait_state("current");
+    assert_eq!(c.names("keep"), ["keep.txt"]);
+    assert!(c.find("secret").is_empty());
+    let reader = Store::open_read(&db).unwrap();
+    assert!(reader.excludes().unwrap().contains(&private));
+    assert!(reader.find(&private.join("secret-one.txt")).unwrap().is_none());
+    assert!(reader.find(&private.join("secret-two.txt")).unwrap().is_none());
+}
+
+#[test]
+fn startup_preserves_a_user_wal_next_to_a_missing_custom_index() {
+    let Some(env) = Env::new() else { return };
+    env.t.dir("home");
+    let db = env.t.path("custom.sqlite");
+    let wal = env.t.path("custom.sqlite-wal");
+    fs::write(&wal, b"my own file").unwrap();
+    let mut d = env.spawn_logged("custom.log", env.command().args(["daemon", "--db"]).arg(&db));
+    // The occupied side-file name prevents creation of this index.
+    assert_eq!(d.exit().code(), Some(1), "{}", d.logs());
+    assert!(d.logs().contains("not a vesper-search index"), "{}", d.logs());
+    assert_eq!(fs::read(wal).unwrap(), b"my own file");
+    assert!(!db.exists());
+}
+
+#[test]
+fn an_index_replaced_by_rename_is_noticed_and_serves_matches_again() {
+    let Some(env) = Env::new() else { return };
+    let (d, c) = env.running(&["keepme.txt"]);
+    c.wait_state("current");
+    let old = parse_id(&c.id_of("keepme.txt")).unwrap().0;
+    // Use a fresh, valid index so the writer can adopt the new file.
+    let replacement = env.t.path("replacement.sqlite");
+    drop(Store::open(&replacement).unwrap());
+    fs::rename(replacement, env.db()).unwrap();
+    wait("the daemon to notice the replacement", 20, || {
+        d.logs().contains("the index was removed; building it again")
+    });
+    wait("a match from the replacement index", 30, || {
+        c.find("keepme")
+            .iter()
+            .any(|i| i.text == "keepme.txt" && parse_id(&i.id).unwrap().0 != old)
+    });
+    c.wait_state("current");
+}

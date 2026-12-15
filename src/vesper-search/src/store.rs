@@ -80,6 +80,18 @@ pub enum Error {
 }
 
 impl Error {
+    /// For the daemon's log: no file names (SQLite's open errors carry the path).
+    pub fn private(&self) -> String {
+        match self {
+            Error::Sql(rusqlite::Error::SqliteFailure(e, _)) => {
+                format!("index database: {:?} ({})", e.code, e.extended_code)
+            }
+            Error::Sql(_) => "index database: error".into(),
+            Error::Io(e) => format!("index database: {:?}", e.kind()),
+            other => other.to_string(),
+        }
+    }
+
     /// True when the database can't be used and should be deleted and rebuilt.
     pub fn needs_rebuild(&self) -> bool {
         match self {
@@ -145,6 +157,7 @@ pub struct Candidate {
     pub lname: String,
     pub is_dir: bool,
     pub mtime: i64,
+    pub size: i64,
 }
 
 pub struct Store {
@@ -260,6 +273,70 @@ pub fn delete_index(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// With no index at `path`, removes side files left beside it (from an index deleted
+/// by hand while in use): a stale WAL must never join a new index. Call with the
+/// writer lock held. Nothing is touched if the index is there.
+pub fn remove_orphan_side_files(path: &Path) -> Result<()> {
+    let path = follow_link(path)?;
+    let Some(dir) = path.parent() else {
+        return Err(Error::NotAnIndex);
+    };
+    check_folder(dir)?;
+    if !matches!(existing(&path)?, Existing::Nothing) {
+        return Ok(());
+    }
+    for suffix in SIDE_FILES {
+        let side = with_suffix(&path, suffix);
+        match fs::symlink_metadata(&side) {
+            Ok(m) if m.is_file() && looks_like_sqlite(&side, suffix) => {
+                check_owner(&side)?;
+                match fs::remove_file(&side) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            // Anything else under that name isn't SQLite's: leave it, and creating the
+            // index will refuse.
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether a side file holds what SQLite writes there (or nothing), so a file of the
+/// user's that happens to share the name is never removed.
+fn looks_like_sqlite(side: &Path, suffix: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    let Ok(mut f) = File::open(side) else {
+        return false;
+    };
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return false,
+        }
+    }
+    if n == 0 {
+        return true;
+    }
+    match suffix {
+        "-wal" => {
+            n >= 4
+                && matches!(
+                    u32::from_be_bytes([head[0], head[1], head[2], head[3]]),
+                    0x377f_0682 | 0x377f_0683
+                )
+        }
+        // The WAL index header starts with its version, in the machine's byte order.
+        "-shm" => n >= 4 && u32::from_ne_bytes([head[0], head[1], head[2], head[3]]) == 3_007_000,
+        "-journal" => n == 8 && head == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        _ => false,
+    }
+}
+
 /// Takes the writer lock for the index at `path`: an exclusive `flock` on its folder,
 /// held until the returned handle is dropped. The daemon and the `index` command take
 /// it, so only one process writes an index. `InUse` if another holds it.
@@ -360,7 +437,7 @@ fn check_owner(path: &Path) -> Result<()> {
 /// The absolute path, with a link at it followed once. SQLite keeps the side files next
 /// to the real file, so the checks, a rebuild and a delete all act on that one. A link
 /// to nothing is refused (it would make the index somewhere else).
-fn follow_link(path: &Path) -> Result<PathBuf> {
+pub fn follow_link(path: &Path) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
         return fs::canonicalize(&path).map_err(|_| Error::NotAnIndex);
@@ -451,6 +528,24 @@ impl Store {
         }
         check_owner(&path)?;
         let conn = Connection::open_with_flags(&path, open_flags(true))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if id != APPLICATION_ID {
+            return Err(Error::NotAnIndex);
+        }
+        if stored_schema(&conn)? != Some(SCHEMA_VERSION) {
+            return Err(Error::OldSchema);
+        }
+        Ok(Store { conn })
+    }
+
+    /// A second, read-only connection to an index this process already has open with
+    /// [`Store::open`] (the daemon's search thread). SQLite opens the file itself: no
+    /// other descriptor on it is opened or closed here, since closing one would drop the
+    /// POSIX locks SQLite holds for the writer in the same process. The owner and folder
+    /// checks were done when the writer opened it.
+    pub fn open_beside_writer(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(path, open_flags(true))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         if id != APPLICATION_ID {
@@ -715,6 +810,15 @@ impl Store {
         Ok(self.meta("incarnation")?.unwrap_or(0))
     }
 
+    /// Indexed folders, roots not counted.
+    pub fn folder_count(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM entries WHERE parent != 0 AND is_dir",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn entry_count(&self) -> Result<i64> {
         Ok(self
             .conn
@@ -782,6 +886,7 @@ impl Store {
                 lname: r.get(1)?,
                 is_dir: r.get(2)?,
                 mtime: r.get(3)?,
+                size: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -792,7 +897,7 @@ impl Store {
         // U+10FFFF sorts after every character that can follow the prefix.
         let upper = format!("{prefix}\u{10FFFF}");
         self.candidates(
-            "SELECT id, lname, is_dir, mtime FROM entries
+            "SELECT id, lname, is_dir, mtime, size FROM entries
              WHERE lname >= ?1 AND lname < ?2 AND parent != 0
              ORDER BY mtime DESC LIMIT ?3 OFFSET ?4",
             params![prefix, upper, limit, offset],
@@ -803,7 +908,7 @@ impl Store {
     /// first, so a common query keeps the most recent matches.
     pub fn substring(&self, text: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
         self.candidates(
-            "SELECT e.id, e.lname, e.is_dir, e.mtime FROM names JOIN entries e ON e.id = names.rowid
+            "SELECT e.id, e.lname, e.is_dir, e.mtime, e.size FROM names JOIN entries e ON e.id = names.rowid
              WHERE names MATCH ?1 AND e.parent != 0 ORDER BY e.mtime DESC LIMIT ?2 OFFSET ?3",
             params![phrase(text), limit, offset],
         )
@@ -816,7 +921,7 @@ impl Store {
         }
         let expr = grams.iter().map(|g| phrase(g)).collect::<Vec<_>>().join(" OR ");
         self.candidates(
-            "SELECT e.id, e.lname, e.is_dir, e.mtime FROM names JOIN entries e ON e.id = names.rowid
+            "SELECT e.id, e.lname, e.is_dir, e.mtime, e.size FROM names JOIN entries e ON e.id = names.rowid
              WHERE names MATCH ?1 AND e.parent != 0 ORDER BY names.rank LIMIT ?2",
             params![expr, limit],
         )

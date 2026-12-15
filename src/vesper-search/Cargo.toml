@@ -18,3 +18,8 @@ rusqlite = "0.40"
 lto = true
 codegen-units = 1
 strip = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The session bus (KRunner, Settings, ctl) through Debian's libdbus. Linux only, as
+# inotify is.
+dbus = { version = "0.9", default-features = false }

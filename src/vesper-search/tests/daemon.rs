@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+mod busenv;
 mod common;
 
 use common::{TempDir, wait_for};
@@ -20,8 +21,11 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn spawn(t: &TempDir, log: &str, explicit_db: bool) -> Self {
+    fn spawn(t: &TempDir, bus: &busenv::Bus, log: &str, explicit_db: bool) -> Self {
         let mut cmd = t.command();
+        // Its own bus: the daemon owns a name on the session bus, and tests run side by side.
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .env("LC_ALL", "C.UTF-8");
         cmd.arg("daemon");
         if explicit_db {
             cmd.arg("--db").arg(t.path(DB));
@@ -98,8 +102,9 @@ fn wait_indexed(t: &TempDir, d: &mut Daemon, file: &Path) {
 #[test]
 fn daemon_writes_default_policy_indexes_and_tracks_create_rename_delete() {
     let t = TempDir::new();
+    let Some(bus) = busenv::start_bus(&t) else { return };
     let first = t.file("home/private-initial-zebra");
-    let mut d = Daemon::spawn(&t, "daemon.log", true);
+    let mut d = Daemon::spawn(&t, &bus, "daemon.log", true);
     wait_indexed(&t, &mut d, &first);
     let p = Policy::load(&t.path(CONFIG)).unwrap().unwrap();
     assert!(p.enabled && !p.hidden);
@@ -107,7 +112,7 @@ fn daemon_writes_default_policy_indexes_and_tracks_create_rename_delete() {
 
     let refused = t.index(&t.path(DB), &t.path("home"));
     assert_eq!(refused.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("being written by another process"));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("the daemon keeps this index"));
 
     let late = t.file("home/private-late-otter");
     wait_for("daemon to index new file", || {
@@ -155,8 +160,9 @@ fn daemon_writes_default_policy_indexes_and_tracks_create_rename_delete() {
 #[test]
 fn sigkill_after_commit_preserves_ids_and_restart_resumes_watching_without_a_walk() {
     let t = TempDir::new();
+    let Some(bus) = busenv::start_bus(&t) else { return };
     let first = t.file("home/sub/first");
-    let mut d = Daemon::spawn(&t, "first.log", false);
+    let mut d = Daemon::spawn(&t, &bus, "first.log", false);
     wait_indexed(&t, &mut d, &first);
     let committed = t.file("home/sub/committed-before-crash");
     wait_for("event batch to commit before SIGKILL", || {
@@ -170,7 +176,10 @@ fn sigkill_after_commit_preserves_ids_and_restart_resumes_watching_without_a_wal
     drop(before);
     assert_eq!(d.signal(libc::SIGKILL).signal(), Some(libc::SIGKILL));
     let offline = t.file("home/sub/created-while-stopped");
-    let mut d = Daemon::spawn(&t, "restart.log", false);
+    // The bus notices the closed connection a moment later; a new daemon must not meet
+    // the old one's name.
+    busenv::wait_name_free(&bus);
+    let mut d = Daemon::spawn(&t, &bus, "restart.log", false);
     // The previous committed index is already queryable before the child starts.
     // Wait for the new process to attach its watches before creating the probe.
     wait_for("restarted daemon readiness", || {
@@ -194,8 +203,9 @@ fn sigkill_after_commit_preserves_ids_and_restart_resumes_watching_without_a_wal
 #[test]
 fn sigint_applies_events_already_read_by_the_daemon() {
     let t = TempDir::new();
+    let Some(bus) = busenv::start_bus(&t) else { return };
     let first = t.file("home/first");
-    let mut d = Daemon::spawn(&t, "sigint.log", false);
+    let mut d = Daemon::spawn(&t, &bus, "sigint.log", false);
     wait_indexed(&t, &mut d, &first);
     wait_for("first walk to finish logging", || {
         d.alive();
@@ -204,7 +214,15 @@ fn sigint_applies_events_already_read_by_the_daemon() {
 
     // The idle daemon's next read is from inotify. Observe the read before
     // signalling so this tests the userspace queue, without a timing sleep.
-    let io = format!("/proc/{}/io", d.child.id());
+    // /proc/<pid>/io adds up all threads; the writer thread is the one that reads
+    // inotify (its name is cut to 15 characters).
+    let task = format!("/proc/{}/task", d.child.id());
+    let io = fs::read_dir(&task)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| fs::read_to_string(p.join("comm")).is_ok_and(|name| name.starts_with("vesper-search w")))
+        .expect("the writer thread")
+        .join("io");
     let read_calls = || -> u64 {
         fs::read_to_string(&io)
             .unwrap()
@@ -233,14 +251,21 @@ fn sigint_applies_events_already_read_by_the_daemon() {
 #[test]
 fn off_leaves_a_missing_state_folder_absent_and_finishes_partial_deletion() {
     let t = TempDir::new();
+    let Some(bus) = busenv::start_bus(&t) else { return };
     t.file("home/private-off-marker");
     let mut p = Policy::default_for(&t.path("home"), b"");
     p.enabled = false;
     p.save(&t.path(CONFIG)).unwrap();
     let off = || {
-        let mut d = Daemon::spawn(&t, "off.log", false);
-        assert_eq!(d.exit().code(), Some(0), "{}", d.logs());
-        assert!(d.logs().contains("file search is off"));
+        busenv::wait_name_free(&bus);
+        let mut d = Daemon::spawn(&t, &bus, "off.log", false);
+        // Off, the daemon stays on the bus (KRunner may activate it) and ends after a
+        // minute without calls; here it is stopped once it has finished deleting.
+        wait_for("the daemon to finish turning search off", || {
+            d.alive();
+            d.logs().contains("file search is off")
+        });
+        assert_eq!(d.signal(libc::SIGTERM).code(), Some(0), "{}", d.logs());
         assert!(!d.logs().contains("private-off-marker"));
     };
     off();

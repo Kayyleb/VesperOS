@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=Vesper File Search
+Comment=Finds files and folders by name
+X-KDE-ServiceTypes=Plasma/Runner
+Type=Service
+Icon=system-search
+X-KDE-PluginInfo-Name=vesper-search
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-EnabledByDefault=false
+X-Plasma-API=DBus
+X-Plasma-DBusRunner-Service=org.vesper.Search
+X-Plasma-DBusRunner-Path=/runner
+X-Plasma-Request-Actions-Once=true
+X-Plasma-Runner-Min-Letter-Count=3
+X-Plasma-Runner-Unique-Results=true
+X-Plasma-Runner-Weak-Results=true

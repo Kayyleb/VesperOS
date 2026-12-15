@@ -1,0 +1,205 @@
+//! What the KRunner runner sends and checks, apart from D-Bus itself: match ids, the
+//! fields of each match, and the checks before a file is opened.
+
+use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use crate::mime::{self, CATEGORIES, MimeTable};
+use crate::rules::Rules;
+use crate::search::search;
+use crate::store::{Result, Store};
+use crate::{i18n, showable};
+
+/// Results per `Match`.
+pub const MATCHES: usize = 20;
+
+/// The one action, as Baloo's runner offers it: id, message id, icon.
+pub const OPEN_FOLDER: (&str, &str, &str) =
+    ("openParentDir", "Open Containing Folder", "document-open-folder");
+
+/// KRunner's `QueryMatch::CategoryRelevance` values that Baloo's runner uses.
+pub const HIGHEST: i32 = 100;
+pub const HIGH: i32 = 70;
+pub const LOW: i32 = 30;
+
+/// One result, as `org.kde.krunner1.Match` returns it (`a(sssida{sv})`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub text: String,
+    pub icon: String,
+    pub category_relevance: i32,
+    pub relevance: f64,
+    pub url: String,
+    pub subtext: String,
+    pub category: String,
+}
+
+/// `vesper:<incarnation>:<row>`. Rows are never reused and a rebuilt index has a new
+/// incarnation, so an id never names another file; KRunner's launch counts hold these,
+/// not paths.
+pub fn match_id(incarnation: i64, row: i64) -> String {
+    format!("vesper:{incarnation}:{row}")
+}
+
+/// The incarnation and row of a match id, if it is one of ours.
+pub fn parse_id(id: &str) -> Option<(i64, i64)> {
+    let rest = id.strip_prefix("vesper:")?;
+    let (inc, row) = rest.split_once(':')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    if !digits(inc) || !digits(row) {
+        return None;
+    }
+    Some((inc.parse().ok()?, row.parse().ok()?))
+}
+
+/// As Baloo's runner: Highest when the name, or the name without its extension, is
+/// the query; High when the name contains it; Low otherwise (a typo match).
+pub fn category_relevance(name: &str, query: &str) -> i32 {
+    let name = name.to_lowercase();
+    let query = query.trim().to_lowercase();
+    let first_dot = name.split('.').next().unwrap_or(&name);
+    let last_dot = name.rsplit_once('.').map_or(name.as_str(), |(b, _)| b);
+    if name == query || (!query.is_empty() && (first_dot == query || last_dot == query)) {
+        HIGHEST
+    } else if name.contains(&query) {
+        HIGH
+    } else {
+        LOW
+    }
+}
+
+/// The folder shown under a result: `~` for the home folder, as Baloo's runner shows it.
+pub fn subtext(dir: &Path, home: &Path) -> String {
+    let shown = match dir.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => PathBuf::from("~"),
+        Ok(rest) => Path::new("~").join(rest),
+        Err(_) => dir.to_path_buf(),
+    };
+    String::from_utf8_lossy(shown.as_os_str().as_bytes()).into_owned()
+}
+
+/// A `file://` URL for `path`, percent-encoding every byte but unreserved characters
+/// and `/`, so any name (spaces, `#`, `%`, bytes that aren't UTF-8) survives.
+pub fn file_url(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// What a result shows, for a file at `path`.
+pub struct Look {
+    pub icon: String,
+    pub category: String,
+}
+
+/// The icon and translated category of a file or folder.
+pub fn look(table: &MimeTable, path: &Path, is_dir: bool, size: i64) -> Look {
+    let mime = if is_dir {
+        mime::FOLDER
+    } else {
+        table.type_of(path.file_name().map_or(b"" as &[u8], |n| n.as_bytes()))
+    };
+    let (_, ctx, msgid) = CATEGORIES[mime::category(mime, is_dir, size)];
+    Look {
+        icon: table.icon_of(mime),
+        category: i18n::tr(ctx, msgid),
+    }
+}
+
+/// The results for `query`, best first. `rules` is the current policy; `home` is shown
+/// as `~`.
+pub fn matches(
+    store: &Store,
+    query: &str,
+    rules: &Rules,
+    table: &MimeTable,
+    home: &Path,
+) -> Result<Vec<Item>> {
+    // As Baloo's runner: a query starting with `=` is left to the calculator.
+    if query.trim_start().starts_with('=') {
+        return Ok(Vec::new());
+    }
+    let incarnation = store.incarnation()?;
+    let hits = search(store, query, MATCHES, &|p| showable(rules, p))?;
+    Ok(hits
+        .into_iter()
+        .enumerate()
+        .map(|(rank, h)| {
+            let name = h
+                .path
+                .file_name()
+                .map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned())
+                .unwrap_or_default();
+            let look = look(table, &h.path, h.is_dir, h.size);
+            Item {
+                id: match_id(incarnation, h.id),
+                category_relevance: category_relevance(&name, query),
+                relevance: 0.75 - 0.01 * rank as f64,
+                url: file_url(&h.path),
+                subtext: h.path.parent().map(|d| subtext(d, home)).unwrap_or_default(),
+                text: name,
+                icon: look.icon,
+                category: look.category,
+            }
+        })
+        .collect())
+}
+
+/// Why `Run` opened nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// Not one of our ids.
+    BadId,
+    /// From another index (rebuilt since), or the row is gone.
+    Stale,
+    /// The current policy doesn't allow it, or a folder on the way changed.
+    NotAllowed,
+    /// The name is now another file, or nothing.
+    Changed,
+}
+
+/// The path to open for match `id`, after checking again that it may be opened now:
+/// the id is from this index and its row exists, the policy allows the path, its folder
+/// resolves to itself, and the name is still the file that was indexed.
+pub fn target(store: &Store, id: &str, rules: &Rules) -> Result<std::result::Result<PathBuf, Refused>> {
+    let Some((incarnation, row)) = parse_id(id) else {
+        return Ok(Err(Refused::BadId));
+    };
+    if incarnation != store.incarnation()? {
+        return Ok(Err(Refused::Stale));
+    }
+    let Some(entry) = store.row(row)? else {
+        return Ok(Err(Refused::Stale));
+    };
+    let Some(path) = store.path_of(row, &mut HashMap::new())? else {
+        return Ok(Err(Refused::Stale));
+    };
+    if !rules.allows(&path) {
+        return Ok(Err(Refused::NotAllowed));
+    }
+    let Some(meta) = std::fs::symlink_metadata(&path)
+        .ok()
+        .filter(|m| m.ino() == entry.ino && m.dev() == entry.dev && m.is_dir() == entry.is_dir)
+    else {
+        return Ok(Err(Refused::Changed));
+    };
+    // A link opens what it points to: that must be allowed too.
+    if meta.file_type().is_symlink() && !std::fs::canonicalize(&path).is_ok_and(|real| showable(rules, &real))
+    {
+        return Ok(Err(Refused::NotAllowed));
+    }
+    // A folder on the way replaced by a link: the path no longer leads where it did.
+    if !showable(rules, &path) {
+        return Ok(Err(Refused::NotAllowed));
+    }
+    Ok(Ok(path))
+}
