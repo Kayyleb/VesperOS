@@ -145,9 +145,12 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
         }
         Request::Reset => {
             let p = Policy::default_for(&places.home, &mountinfo);
+            let changed = current.as_ref().map_or(true, |c| *c != p);
             save(&p, places)?;
             if !p.enabled {
                 delete(places)?;
+            } else if changed {
+                writeln!(out, "the daemon is not running; this applies when it starts").map_err(io)?;
             }
             Ok(())
         }
