@@ -394,3 +394,29 @@ fn target_refuses_a_link_that_leads_to_the_very_same_file_by_another_way() {
     );
     assert_eq!(target(&i, &id, &r), Err(Refused::NotAllowed));
 }
+
+#[test]
+fn target_checks_where_an_indexed_symlink_leads_and_returns_the_allowed_link() {
+    let i = indexed(&["private/secret.txt", "allowed.txt"]);
+    let outside = i.t.file("outside.txt");
+    for (name, dest) in [
+        ("secret-link", i.home.join("private/secret.txt")),
+        ("outside-link", outside),
+        ("allowed-link", i.home.join("allowed.txt")),
+    ] {
+        symlink(dest, i.home.join(name)).unwrap();
+    }
+    let r = rules(&i.home, &[i.home.join("private")]);
+    crawl(&i.store, &r).unwrap();
+    for name in ["secret-link", "outside-link"] {
+        assert_eq!(
+            target(&i, &id_of(&i, name), &r),
+            Err(Refused::NotAllowed),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        target(&i, &id_of(&i, "allowed-link"), &r),
+        Ok(i.home.join("allowed-link"))
+    );
+}

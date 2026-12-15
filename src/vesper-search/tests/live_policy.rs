@@ -215,3 +215,17 @@ fn policy_edits_while_paused_still_purge() {
     drain(&mut e, &Never);
     id(&e, &extra.join("x.txt"));
 }
+
+#[test]
+fn removing_a_nested_root_keeps_its_files_under_the_outer_root() {
+    let t = TempDir::new();
+    let outer = t.dir("A");
+    let inner = t.dir("A/B");
+    let file = t.file("A/B/deep/keep.txt");
+    let mut e = running(&policy(&[&outer, &inner], &[], false));
+    id(&e, &file);
+    e.set_policy(&policy(&[&outer], &[], false), b"").unwrap();
+    drain(&mut e, &Never);
+    assert_eq!(e.store.roots().unwrap(), [outer]);
+    id(&e, &file);
+}

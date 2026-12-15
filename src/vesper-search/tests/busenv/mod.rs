@@ -11,6 +11,7 @@ use dbus::arg::{ArgType, PropMap, RefArg};
 use dbus::blocking::Connection;
 use dbus::message::MessageType;
 use dbus::strings::ErrorName;
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -70,6 +71,7 @@ pub fn start_bus(t: &TempDir) -> Option<Bus> {
     )
     .unwrap();
     let child = match Command::new("dbus-daemon")
+        .env("LC_ALL", "C.UTF-8")
         .arg("--config-file")
         .arg(&config)
         .args(["--nofork", "--nopidfile"])
@@ -151,10 +153,12 @@ impl Env {
 
     /// Starts the daemon and returns at once.
     pub fn spawn_daemon(&self, log: &str) -> Daemon {
+        self.spawn_logged(log, self.command().arg("daemon"))
+    }
+
+    pub fn spawn_logged(&self, log: &str, cmd: &mut Command) -> Daemon {
         let log = self.t.path(log);
-        let child = self
-            .command()
-            .arg("daemon")
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(File::create(&log).unwrap())
@@ -322,6 +326,39 @@ impl Client {
 
     pub fn control(&self, member: &str) -> Result<Message, dbus::Error> {
         self.call(CONTROL_PATH, CONTROL, member, |m| m)
+    }
+
+    /// Queue a control call on this connection without waiting for its reply.
+    pub fn send_control(&self, member: &str, args: impl FnOnce(Message) -> Message) -> u32 {
+        let msg = Message::new_method_call(SERVICE, CONTROL_PATH, CONTROL, member).unwrap();
+        self.conn.channel().send(args(msg)).unwrap()
+    }
+
+    /// The next call or reply, skipping bus signals such as NameAcquired.
+    pub fn next_message(&self) -> Message {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .expect("timed out waiting for a bus message");
+            if let Some(msg) = self.conn.channel().blocking_pop_message(left).unwrap() {
+                if msg.msg_type() != MessageType::Signal {
+                    return msg;
+                }
+            }
+        }
+    }
+
+    /// Check each reply as it arrives. A later request can finish first.
+    pub fn replies<const N: usize>(&self, serials: [u32; N], mut received: impl FnMut(u32, Message)) {
+        let mut pending = HashSet::from(serials);
+        while !pending.is_empty() {
+            let msg = self.next_message();
+            assert_eq!(msg.msg_type(), MessageType::MethodReturn, "{msg:?}");
+            let serial = msg.get_reply_serial().unwrap();
+            assert!(pending.remove(&serial), "unexpected reply to {serial}");
+            received(serial, msg);
+        }
     }
 
     pub fn control_with<A: dbus::arg::Append>(&self, member: &str, arg: A) -> Result<Message, dbus::Error> {

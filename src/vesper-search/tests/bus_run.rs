@@ -65,13 +65,16 @@ fn assert_opens(call: &Call, path: &str) {
     unit_name(call);
     assert_eq!(call.args[1], V::s("fail"));
     assert_eq!(
-        call.property("ExecStart"),
+        call.property("ExecStartEx"),
         Some(V::A(vec![V::T(vec![
             V::s("/usr/bin/kde-open"),
             V::strs(&["kde-open", "--", path]),
-            V::B(false),
+            V::strs(&["no-env-expand"]),
         ])]))
     );
+    assert_eq!(call.property("ExecStart"), None);
+    assert_eq!(call.property("StandardOutput"), Some(V::s("null")));
+    assert_eq!(call.property("StandardError"), Some(V::s("null")));
     assert_eq!(call.property("Type"), Some(V::s("exec")));
     assert_eq!(call.property("KillMode"), Some(V::s("process")));
     assert_eq!(call.property("CollectMode"), Some(V::s("inactive-or-failed")));
@@ -241,4 +244,66 @@ fn nothing_is_opened_for_an_id_from_before_a_rebuild() {
     let calls = manager.wait_calls(1);
     assert_opens(&calls[0], env.home().join("beta.txt").to_str().unwrap());
     assert_eq!(manager.calls().len(), 1, "{:?}", manager.calls());
+}
+
+#[test]
+fn exec_start_ex_passes_dollar_and_percent_in_a_filename_verbatim() {
+    let Some(env) = Env::new() else { return };
+    let manager = systemd(&env);
+    let name = "a ${HOME} $USER %h.txt";
+    let (_d, c) = env.running(&[name]);
+    c.run(&c.id_of(name), "");
+    assert_opens(&manager.wait_calls(1)[0], env.home().join(name).to_str().unwrap());
+}
+
+#[test]
+fn excluding_the_folder_while_show_items_is_pending_prevents_the_fallback() {
+    let Some(env) = Env::new() else { return };
+    let manager = systemd(&env);
+    let files = env.client();
+    files.conn.request_name(FILE_MANAGER, false, false, true).unwrap();
+    let (_d, c) = env.running(&["docs/beta.txt"]);
+    c.run(&c.id_of("beta.txt"), "openParentDir");
+    let show = files.next_message();
+    assert_eq!(show.member().unwrap().to_string(), "ShowItems");
+    let (urls, token) = show.read2::<Vec<String>, String>().unwrap();
+    assert_eq!(urls, [file_url(&env.home().join("docs/beta.txt"))]);
+    assert_eq!(token, "");
+    c.ok("AddExclude", env.home().join("docs").to_str().unwrap());
+    let error = dbus::strings::ErrorName::new("org.freedesktop.DBus.Error.Failed").unwrap();
+    files.conn.channel().send(show.error(&error, c"refused")).unwrap();
+
+    // Status comes from the same sender as the error. Once Status returns,
+    // any fallback the daemon sent precedes our marker at the systemd stub.
+    files.control("Status").unwrap();
+    files
+        .call_to(SYSTEMD, "/", SYSTEMD, "Marker", Duration::from_secs(10), |m| m)
+        .unwrap();
+    let calls = manager.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].member, "Marker");
+}
+
+#[test]
+fn default_run_on_a_desktop_file_shows_it_in_the_file_manager() {
+    let Some(env) = Env::new() else { return };
+    let manager = systemd(&env);
+    let files = Stub::start(&env.bus.address, FILE_MANAGER, Answer::Nothing);
+    let (_d, c) = env.running(&["shortcut.desktop", "ordinary.txt"]);
+    c.wait_match("ordinary", "ordinary.txt");
+    c.run(&c.id_of("shortcut.desktop"), "");
+    let calls = files.wait_calls(1);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].member, "ShowItems");
+    assert_eq!(
+        calls[0].args,
+        [
+            V::A(vec![V::S(file_url(&env.home().join("shortcut.desktop")))]),
+            V::s("")
+        ]
+    );
+    c.run(&c.id_of("ordinary.txt"), "");
+    let opens = manager.wait_calls(1);
+    assert_eq!(opens.len(), 1, "{opens:?}");
+    assert_opens(&opens[0], env.home().join("ordinary.txt").to_str().unwrap());
 }

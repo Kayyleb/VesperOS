@@ -1,6 +1,8 @@
 //! `vesper-search ctl` with no daemon: it edits the policy file, and turning search off
 //! deletes the index.
 
+#[cfg(target_os = "linux")]
+mod busenv;
 mod common;
 
 use common::TempDir;
@@ -9,8 +11,9 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::Output;
+use std::time::Duration;
 use vesper_search::ctl::{self, Error, Places, Request};
-use vesper_search::policy::{Edit, Policy};
+use vesper_search::policy::{self, Edit, Policy};
 use vesper_search::store::{self, Store};
 
 const NOTE: &str = "applies when it starts";
@@ -504,4 +507,80 @@ fn another_index_held_by_a_writer_is_reported_without_naming_the_daemon() {
     let msg = String::from_utf8_lossy(&o.stderr).into_owned();
     assert!(msg.contains("being written by another process"), "{msg}");
     assert!(!msg.contains("the daemon keeps"), "{msg}");
+}
+
+fn assert_wrong_bus(o: &Output) {
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(o));
+    assert_eq!(
+        stderr(o).trim_end(),
+        "vesper-search: the search daemon is running but not on this session bus"
+    );
+}
+
+#[test]
+fn offline_ctl_cannot_edit_until_the_policy_lock_is_released() {
+    let t = TempDir::new();
+    let p = places(&t);
+    Policy::default_for(&p.home, b"").save(&p.policy).unwrap();
+    let before = fs::read(&p.policy).unwrap();
+    let held = policy::lock(&p.policy, Duration::ZERO).unwrap().unwrap();
+    let mode = fs::metadata(t.path("config/vesper/search.conf.lock"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(
+        policy::lock(&p.policy, Duration::from_millis(20))
+            .unwrap()
+            .is_none()
+    );
+    assert_wrong_bus(&binary(&t, &["hidden", "on"]));
+    assert_eq!(fs::read(&p.policy).unwrap(), before);
+    drop(held);
+    assert!(ok(&p, &["hidden", "on"]).contains(NOTE));
+    assert!(saved(&p).hidden);
+}
+
+#[test]
+fn policy_lock_refuses_a_symlink_at_the_lock_name() {
+    let t = TempDir::new();
+    let target = t.file("other-file");
+    symlink(&target, t.path("search.conf.lock")).unwrap();
+    assert!(policy::lock(&t.path("search.conf"), Duration::ZERO).is_err());
+    assert_eq!(fs::read_link(t.path("search.conf.lock")).unwrap(), target);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_daemon_holds_the_policy_lock_against_ctl_on_an_unreachable_bus() {
+    let Some(env) = busenv::Env::new() else { return };
+    let (_d, _c) = env.running(&["alpha.txt"]);
+    let policy = env.policy_file();
+    let before = fs::read(&policy).unwrap();
+    assert!(
+        policy::lock(&policy, Duration::from_millis(20))
+            .unwrap()
+            .is_none()
+    );
+    assert_wrong_bus(&binary(&env.t, &["hidden", "on"]));
+    assert_eq!(fs::read(policy).unwrap(), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exclude_saves_a_non_utf8_path_offline_on_a_bus_without_a_daemon() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let Some(env) = busenv::Env::new() else { return };
+    let p = places(&env.t);
+    let path = p.home.join(OsStr::from_bytes(b"folder-\xff"));
+    let o = env
+        .command()
+        .args(["ctl", "exclude"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(String::from_utf8(o.stdout).unwrap().contains(NOTE));
+    assert_eq!(saved(&p).excludes, [path]);
 }

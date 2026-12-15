@@ -7,7 +7,7 @@ mod common;
 use busenv::{ERR, Env, exited_cleanly, wait};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::Output;
 use vesper_search::policy::Policy;
@@ -302,4 +302,84 @@ fn ctl_off_returns_after_the_index_is_deleted_and_ctl_on_brings_it_back() {
     );
     c.wait_state("current");
     assert!(env.db().exists());
+}
+
+#[test]
+fn a_rebuild_preserves_pause_and_uses_exclusions_added_before_reopening() {
+    let Some(env) = Env::new() else { return };
+    let db = env.db();
+    let db_dir = db.parent().unwrap();
+    let first = env.t.dir("first-index");
+    let next = env.t.dir("next-index");
+    fs::create_dir_all(db_dir.parent().unwrap()).unwrap();
+    symlink(&first, db_dir).unwrap();
+    let (_d, c) = env.running(&["keep.txt", "private/secret-one.txt", "private/secret-two.txt"]);
+    c.wait_state("current");
+    assert_eq!(c.names("secret"), ["secret-one.txt", "secret-two.txt"]);
+    c.control("Pause").unwrap();
+    c.wait_state("paused");
+
+    // The writer locks the index directory. Its current watch and connections stay
+    // on the original directory, but opening the next index must wait for our lock.
+    let original = fs::canonicalize(&db).unwrap();
+    let lock = store::lock_writer(&next.join(db.file_name().unwrap())).unwrap();
+    let new_link = env.t.path("new-index-link");
+    symlink(&next, &new_link).unwrap();
+    fs::rename(new_link, db_dir).unwrap();
+    fs::remove_file(original).unwrap();
+    c.wait_state("busy");
+    let private = env.home().join("private");
+    c.ok("AddExclude", private.to_str().unwrap());
+    assert!(!db.exists());
+    drop(lock);
+
+    c.wait_state("paused");
+    assert!(db.is_file());
+    assert!(c.find("secret").is_empty());
+    // A paused walk has no matches yet. Once it finishes, check the writer's
+    // persisted policy as well as the bus's independently filtered results.
+    c.control("Resume").unwrap();
+    c.wait_state("current");
+    assert_eq!(c.names("keep"), ["keep.txt"]);
+    assert!(c.find("secret").is_empty());
+    let reader = Store::open_read(&db).unwrap();
+    assert!(reader.excludes().unwrap().contains(&private));
+    assert!(reader.find(&private.join("secret-one.txt")).unwrap().is_none());
+    assert!(reader.find(&private.join("secret-two.txt")).unwrap().is_none());
+}
+
+#[test]
+fn startup_preserves_a_user_wal_next_to_a_missing_custom_index() {
+    let Some(env) = Env::new() else { return };
+    env.t.dir("home");
+    let db = env.t.path("custom.sqlite");
+    let wal = env.t.path("custom.sqlite-wal");
+    fs::write(&wal, b"my own file").unwrap();
+    let mut d = env.spawn_logged("custom.log", env.command().args(["daemon", "--db"]).arg(&db));
+    // The occupied side-file name prevents creation of this index.
+    assert_eq!(d.exit().code(), Some(1), "{}", d.logs());
+    assert!(d.logs().contains("not a vesper-search index"), "{}", d.logs());
+    assert_eq!(fs::read(wal).unwrap(), b"my own file");
+    assert!(!db.exists());
+}
+
+#[test]
+fn an_index_replaced_by_rename_is_noticed_and_serves_matches_again() {
+    let Some(env) = Env::new() else { return };
+    let (d, c) = env.running(&["keepme.txt"]);
+    c.wait_state("current");
+    let old = parse_id(&c.id_of("keepme.txt")).unwrap().0;
+    // Use a fresh, valid index so the writer can adopt the new file.
+    let replacement = env.t.path("replacement.sqlite");
+    drop(Store::open(&replacement).unwrap());
+    fs::rename(replacement, env.db()).unwrap();
+    wait("the daemon to notice the replacement", 20, || {
+        d.logs().contains("the index was removed; building it again")
+    });
+    wait("a match from the replacement index", 30, || {
+        c.find("keepme")
+            .iter()
+            .any(|i| i.text == "keepme.txt" && parse_id(&i.id).unwrap().0 != old)
+    });
+    c.wait_state("current");
 }

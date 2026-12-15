@@ -5,6 +5,7 @@ mod common;
 use common::TempDir;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use vesper_search::policy::{Edit, EditError, Policy, escape_path, unescape_path};
 
@@ -177,4 +178,37 @@ fn unescaping_refuses_what_is_not_an_escaped_absolute_path() {
     ] {
         assert_eq!(unescape_path(text), None, "{text:?}");
     }
+}
+
+#[test]
+fn add_root_checks_the_folder_a_symlink_resolves_to() {
+    let t = TempDir::new();
+    let system = t.path("system-link");
+    symlink("/dev", &system).unwrap();
+    let real = t.dir("projects");
+    let link = t.path("projects-link");
+    symlink(real, &link).unwrap();
+    let mut p = policy();
+    let before = p.clone();
+    assert_eq!(p.edit(Edit::AddRoot(system)), Err(EditError::SystemFolder));
+    assert_eq!(p, before);
+    assert_eq!(p.edit(Edit::AddRoot(link.clone())), Ok(true));
+    assert_eq!(p.roots, [PathBuf::from("/home/u"), link]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn resolved_policy_follows_root_links_and_excludes_both_names_of_a_folder() {
+    let t = TempDir::new();
+    let root = t.dir("home");
+    let private = t.dir("home/private");
+    let root_link = t.path("root-link");
+    let private_link = root.join("private-link");
+    symlink(&root, &root_link).unwrap();
+    symlink(&private, &private_link).unwrap();
+    let mut p = Policy::default_for(&root_link, b"");
+    p.excludes.push(private_link.clone());
+    let resolved = vesper_search::daemon::resolved(&p);
+    assert_eq!(resolved.roots, [root]);
+    assert_eq!(resolved.excludes, [private_link, private]);
 }

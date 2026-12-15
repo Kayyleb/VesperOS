@@ -18,9 +18,20 @@ fn side(db: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn sqlite_side_contents(suffix: &str) -> Vec<u8> {
+    let mut bytes = match suffix {
+        "-wal" => 0x377f0682u32.to_be_bytes().to_vec(),
+        "-shm" => 3_007_000u32.to_ne_bytes().to_vec(),
+        "-journal" => vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        _ => panic!("unknown side file {suffix}"),
+    };
+    bytes.extend_from_slice(b"payload");
+    bytes
+}
+
 fn make_side_files(db: &Path) {
     for s in SIDE_FILES {
-        fs::write(side(db, s), b"stale").unwrap();
+        fs::write(side(db, s), sqlite_side_contents(s)).unwrap();
     }
 }
 
@@ -54,7 +65,7 @@ fn side_files_stay_while_the_index_exists() {
     make_side_files(&db);
     store::remove_orphan_side_files(&db).unwrap();
     for s in SIDE_FILES {
-        assert_eq!(fs::read(side(&db, s)).unwrap(), b"stale", "{s}");
+        assert_eq!(fs::read(side(&db, s)).unwrap(), sqlite_side_contents(s), "{s}");
     }
     assert!(db.exists());
 }
@@ -66,7 +77,7 @@ fn only_regular_files_are_removed_as_orphans() {
     // A folder named like a side file is not SQLite's.
     fs::create_dir(side(&db, "-wal")).unwrap();
     fs::write(side(&db, "-wal").join("keep"), b"x").unwrap();
-    fs::write(side(&db, "-shm"), b"stale").unwrap();
+    fs::write(side(&db, "-shm"), sqlite_side_contents("-shm")).unwrap();
     fs::write(t.path("other-wal"), b"not ours").unwrap();
     fs::write(t.path("index.sqlite-other"), b"not ours either").unwrap();
     store::remove_orphan_side_files(&db).unwrap();
@@ -195,4 +206,60 @@ fn delete_index_now_leaves_a_file_that_is_not_an_index_and_waits_for_no_one() {
     let _lock = store::lock_writer(&real).unwrap();
     assert!(matches!(delete_index_now(&real), Err(Error::InUse)));
     assert!(real.exists());
+}
+
+#[test]
+fn empty_orphans_and_either_sqlite_wal_magic_are_removed() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    for suffix in SIDE_FILES {
+        fs::write(side(&db, suffix), []).unwrap();
+    }
+    store::remove_orphan_side_files(&db).unwrap();
+    for suffix in SIDE_FILES {
+        assert!(!side(&db, suffix).exists(), "{suffix}");
+    }
+    let wal = side(&db, "-wal");
+    fs::write(&wal, [0x37, 0x7f, 0x06, 0x83, 1]).unwrap();
+    store::remove_orphan_side_files(&db).unwrap();
+    assert!(!wal.exists());
+}
+
+#[test]
+fn unrelated_or_truncated_side_files_and_byte_swapped_shm_survive_cleanup() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    for (suffix, contents) in [
+        ("-wal", b"stale".as_slice()),
+        ("-wal", &[0x37, 0x7f, 0x06]),
+        ("-shm", &3_007_000u32.swap_bytes().to_ne_bytes()),
+        ("-journal", &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0]),
+    ] {
+        let path = side(&db, suffix);
+        fs::write(&path, contents).unwrap();
+        delete_index_now(&db).unwrap();
+        assert_eq!(fs::read(path).unwrap(), contents);
+    }
+}
+
+#[test]
+fn private_open_errors_hide_the_path_and_path_free_errors_keep_their_message() {
+    let t = TempDir::new();
+    let db = t.path("private-folder/private-index.sqlite");
+    let err = open_error(Store::open_beside_writer(&db));
+    assert!(err.to_string().contains(db.to_str().unwrap()), "{err}");
+    let msg = err.private();
+    assert!(
+        !msg.is_empty() && !msg.contains("private-folder") && !msg.contains("private-index"),
+        "{msg}"
+    );
+    for err in [
+        Error::InUse,
+        Error::OldSchema,
+        Error::NotAnIndex,
+        Error::Unsupported,
+        Error::UnsafeFolder,
+    ] {
+        assert_eq!(err.private(), err.to_string());
+    }
 }

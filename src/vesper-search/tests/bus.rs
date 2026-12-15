@@ -71,9 +71,11 @@ fn a_query_starting_with_an_equals_sign_gives_nothing() {
 }
 
 #[test]
-fn a_match_with_the_wrong_arguments_is_invalid_args() {
+fn invalid_runner_and_control_signatures_leave_the_policy_and_index_intact() {
     let Some(env) = Env::new() else { return };
     let (_d, c) = env.running(&["alpha.txt"]);
+    c.ok("SetHidden", true); // A wrongly accepted reset would change the file.
+    let before = fs::read(env.policy_file()).unwrap();
     let invalid = "org.freedesktop.DBus.Error.InvalidArgs";
     let wrong_type = c.call(RUNNER_PATH, RUNNER, "Match", |m| m.append1(5i32));
     assert_eq!(error_name(&wrong_type.unwrap_err()), invalid);
@@ -85,7 +87,11 @@ fn a_match_with_the_wrong_arguments_is_invalid_args() {
     assert_eq!(error_name(&control.unwrap_err()), invalid);
     let control = c.call(CONTROL_PATH, CONTROL, "AddExclude", |m| m.append1(7u32));
     assert_eq!(error_name(&control.unwrap_err()), invalid);
-    // Still serving.
+    let extra = c.call(CONTROL_PATH, CONTROL, "SetEnabled", |m| m.append2(false, "x"));
+    assert_eq!(error_name(&extra.unwrap_err()), invalid);
+    assert_eq!(c.refused("ResetPolicy", "x"), invalid);
+    assert_eq!(fs::read(env.policy_file()).unwrap(), before);
+    assert!(env.db().is_file());
     assert_eq!(c.names("alpha"), ["alpha.txt"]);
 }
 
@@ -167,6 +173,8 @@ fn introspection_describes_the_three_objects() {
             "{method}"
         );
     }
+    assert!(xml("/org").unwrap().contains("<node name=\"vesper\"/>"));
+    assert!(xml("/org/vesper").unwrap().contains("<node name=\"Search\"/>"));
     let root = xml("/").unwrap();
     assert!(root.contains("<node name=\"runner\"/>") && root.contains("<node name=\"org\"/>"));
     assert_eq!(
@@ -410,6 +418,14 @@ fn refusals_do_not_repeat_the_path() {
     }
 }
 
+fn assert_index_gone(env: &Env) {
+    assert!(!env.db().exists(), "the index is gone when the reply arrives");
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let side = format!("{}{suffix}", env.db().display());
+        assert!(!Path::new(&side).exists(), "{suffix}");
+    }
+}
+
 #[test]
 fn turning_search_off_deletes_the_index_before_the_reply_and_on_brings_it_back() {
     let Some(env) = Env::new() else { return };
@@ -418,11 +434,7 @@ fn turning_search_off_deletes_the_index_before_the_reply_and_on_brings_it_back()
     assert!(env.db().exists());
     c.ok("SetEnabled", false);
     // Checked right after the reply: no waiting.
-    assert!(!env.db().exists(), "the index is gone when the reply arrives");
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let side = format!("{}{suffix}", env.db().display());
-        assert!(!Path::new(&side).exists(), "{suffix}");
-    }
+    assert_index_gone(&env);
     assert!(!saved(&env).enabled);
     assert_eq!(c.state(), "off");
     assert_eq!(c.policy()["enabled"].0.as_i64(), Some(0));
@@ -452,4 +464,106 @@ fn unwatched_folders_is_an_array_of_strings() {
     let paths: Vec<String> = reply.read1().unwrap();
     assert!(paths.is_empty(), "{paths:?}");
     assert_eq!(c.status()["unwatched"].0.as_u64(), Some(0));
+}
+
+/// Hold a SQLite write transaction so the writer cannot finish the queued reindex
+/// or the Off behind it. The bus thread can still answer and read the WAL index.
+fn hold_reindex(env: &Env, c: &Client) -> rusqlite::Connection {
+    let db =
+        rusqlite::Connection::open_with_flags(env.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    c.control("Reindex").unwrap();
+    db
+}
+
+#[test]
+fn status_and_unwatched_folders_during_off_leave_the_reader_closed() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt"]);
+    for _ in 0..3 {
+        c.wait_state("current");
+        assert_eq!(c.names("alpha"), ["alpha.txt"]);
+        let held = hold_reindex(&env, &c);
+        let off = c.send_control("SetEnabled", |m| m.append1(false));
+        let status = c.send_control("Status", |m| m);
+        let folders = c.send_control("UnwatchedFolders", |m| m);
+        c.replies([status, folders], |serial, msg| {
+            if serial == status {
+                let s: PropMap = msg.read1().unwrap();
+                assert_eq!(s["state"].0.as_str(), Some("deleting"));
+                assert_eq!(s["entries"].0.as_i64(), Some(0));
+            } else {
+                assert!(msg.read1::<Vec<String>>().unwrap().is_empty());
+            }
+        });
+        drop(held);
+        c.replies([off], |_, _| assert_index_gone(&env));
+        assert_eq!(c.state(), "off");
+        assert!(
+            c.control("UnwatchedFolders")
+                .unwrap()
+                .read1::<Vec<String>>()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(c.find("alpha").is_empty());
+        assert_index_gone(&env);
+        c.ok("SetEnabled", true);
+    }
+}
+
+#[test]
+fn on_queued_behind_off_restarts_indexing() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    let old = c.id_of("alpha.txt");
+    let held = hold_reindex(&env, &c);
+    let off = c.send_control("SetEnabled", |m| m.append1(false));
+    let on = c.send_control("SetEnabled", |m| m.append1(true));
+    // This round trip is behind both edits on the same connection.
+    assert_eq!(c.policy()["enabled"].0.as_i64(), Some(1));
+    drop(held);
+    c.replies([off, on], |_, msg| assert!(msg.get_items().is_empty()));
+    c.wait_state("current");
+    c.wait_match("alpha", "alpha.txt");
+    assert_ne!(c.id_of("alpha.txt"), old);
+}
+
+#[test]
+fn both_off_calls_reply_after_deletion() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    let held = hold_reindex(&env, &c);
+    let first = c.send_control("SetEnabled", |m| m.append1(false));
+    let second = c.send_control("SetEnabled", |m| m.append1(false));
+    let status = c.send_control("Status", |m| m);
+    // Either Off reply arriving before this barrier is premature.
+    c.replies([status], |_, msg| {
+        assert_eq!(
+            msg.read1::<PropMap>().unwrap()["state"].0.as_str(),
+            Some("deleting")
+        );
+    });
+    drop(held);
+    c.replies([first, second], |_, msg| {
+        assert_index_gone(&env);
+        assert!(msg.get_items().is_empty());
+    });
+    assert_eq!(c.state(), "off");
+}
+
+#[test]
+fn off_without_a_reply_still_deletes_the_index() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.send_control("SetEnabled", |m| {
+        let mut m = m.append1(false);
+        m.set_no_reply(true);
+        m
+    });
+    c.wait_state("off");
+    assert_index_gone(&env);
+    assert!(c.find("alpha").is_empty());
 }
