@@ -61,7 +61,10 @@ pub fn delete_index_now(db: &Path) -> store::Result<()> {
     if !db.parent().is_some_and(|d| d.exists()) {
         return Ok(());
     }
-    let _lock = store::lock_writer(db)?;
-    store::delete_index(db)?;
-    store::remove_orphan_side_files(db)
+    // A link at `db` is followed once, here: after the delete it points at nothing,
+    // and the cleanup must still look beside the file it pointed at.
+    let target = store::follow_link(db)?;
+    let _lock = store::lock_writer(&target)?;
+    store::delete_index(&target)?;
+    store::remove_orphan_side_files(&target)
 }
