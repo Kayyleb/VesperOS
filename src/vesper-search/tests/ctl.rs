@@ -1,0 +1,507 @@
+//! `vesper-search ctl` with no daemon: it edits the policy file, and turning search off
+//! deletes the index.
+
+mod common;
+
+use common::TempDir;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+use std::process::Output;
+use vesper_search::ctl::{self, Error, Places, Request};
+use vesper_search::policy::{Edit, Policy};
+use vesper_search::store::{self, Store};
+
+const NOTE: &str = "applies when it starts";
+
+/// Where no daemon can be reached: the bus address names a socket that does not exist.
+fn no_bus(t: &TempDir) -> String {
+    format!("unix:path={}", t.path("no-such-bus").display())
+}
+
+/// The paths a test's tool uses, and the test's folder to run it in.
+struct Ctl<'a> {
+    t: &'a TempDir,
+    places: Places,
+}
+
+impl std::ops::Deref for Ctl<'_> {
+    type Target = Places;
+    fn deref(&self) -> &Places {
+        &self.places
+    }
+}
+
+fn places(t: &TempDir) -> Ctl<'_> {
+    Ctl {
+        t,
+        places: Places {
+            db: t.path("state/vesper/search/index.sqlite"),
+            policy: t.path("config/vesper/search.conf"),
+            home: t.dir("home"),
+        },
+    }
+}
+
+fn args(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+/// Runs the tool (the environment is per command, so no bus is reachable and nothing
+/// here touches this process's own). The in-process `ctl::run` is in `ctl_run.rs`.
+fn run(p: &Ctl, words: &[&str]) -> Result<String, Error> {
+    ctl::parse(&args(words))?;
+    let o = binary(p.t, words);
+    match o.status.code() {
+        Some(0) => Ok(String::from_utf8(o.stdout).unwrap()),
+        Some(2) => Err(Error::Usage(stderr(&o))),
+        _ => {
+            let text = stderr(&o);
+            let text = text.trim_end();
+            Err(Error::Failed(
+                text.strip_prefix("vesper-search: ").unwrap_or(text).to_string(),
+            ))
+        }
+    }
+}
+
+fn ok(p: &Ctl, words: &[&str]) -> String {
+    run(p, words).unwrap_or_else(|e| panic!("ctl {words:?}: {e}"))
+}
+
+fn failed(p: &Ctl, words: &[&str]) -> String {
+    match run(p, words) {
+        Err(Error::Failed(m)) => m,
+        other => panic!("ctl {words:?}: expected a failure, got {other:?}"),
+    }
+}
+
+fn saved(p: &Places) -> Policy {
+    Policy::load(&p.policy).unwrap().expect("a policy file")
+}
+
+fn binary(t: &TempDir, words: &[&str]) -> Output {
+    t.command()
+        .env("DBUS_SESSION_BUS_ADDRESS", no_bus(t))
+        .arg("ctl")
+        .args(words)
+        .output()
+        .unwrap()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn parse_accepts_every_command() {
+    let p = |w: &[&str]| ctl::parse(&args(w)).unwrap();
+    assert_eq!(p(&["status"]), Request::Status);
+    assert_eq!(p(&["policy"]), Request::Policy);
+    assert_eq!(p(&["pause"]), Request::Pause);
+    assert_eq!(p(&["resume"]), Request::Resume);
+    assert_eq!(p(&["reindex"]), Request::Reindex);
+    assert_eq!(p(&["reset"]), Request::Reset);
+    assert_eq!(p(&["on"]), Request::Edit(Edit::Enabled(true)));
+    assert_eq!(p(&["off"]), Request::Edit(Edit::Enabled(false)));
+    assert_eq!(p(&["hidden", "on"]), Request::Edit(Edit::Hidden(true)));
+    assert_eq!(p(&["hidden", "off"]), Request::Edit(Edit::Hidden(false)));
+    assert_eq!(
+        p(&["exclude", "/x/y"]),
+        Request::Edit(Edit::AddExclude("/x/y".into()))
+    );
+    assert_eq!(
+        p(&["include", "/x/y"]),
+        Request::Edit(Edit::RemoveExclude("/x/y".into()))
+    );
+    assert_eq!(
+        p(&["remove", "/x/y"]),
+        Request::Edit(Edit::RemoveRoot("/x/y".into()))
+    );
+}
+
+#[test]
+fn parse_makes_paths_absolute_and_add_resolves_links() {
+    let t = TempDir::new();
+    let real = t.dir("real");
+    symlink(&real, t.path("link")).unwrap();
+    let link = t.path("link");
+    let p = |w: &[&OsString]| ctl::parse(&w.iter().map(|s| (*s).clone()).collect::<Vec<_>>()).unwrap();
+    let (add, rm, ex) = (
+        OsString::from("add"),
+        OsString::from("remove"),
+        OsString::from("exclude"),
+    );
+    let arg = link.clone().into_os_string();
+    // A root is resolved; the others keep the link, to match what the policy holds.
+    assert_eq!(p(&[&add, &arg]), Request::Edit(Edit::AddRoot(real.clone())));
+    assert_eq!(p(&[&rm, &arg]), Request::Edit(Edit::RemoveRoot(link.clone())));
+    assert_eq!(p(&[&ex, &arg]), Request::Edit(Edit::AddExclude(link)));
+    // A relative path becomes absolute.
+    let rel = OsString::from("some/relative");
+    let want = std::env::current_dir().unwrap().join("some/relative");
+    assert_eq!(p(&[&ex, &rel]), Request::Edit(Edit::AddExclude(want)));
+}
+
+#[test]
+fn parse_errors_are_usage_errors() {
+    for words in [
+        &[][..],
+        &["bogus"],
+        &["status", "extra"],
+        &["policy", "extra"],
+        &["pause", "now"],
+        &["reset", "all"],
+        &["on", "now"],
+        &["off", "please"],
+        &["add"],
+        &["remove"],
+        &["exclude"],
+        &["include"],
+        &["add", "/a", "/b"],
+        &["exclude", "/a", "/b"],
+        &["hidden"],
+        &["hidden", "maybe"],
+        &["hidden", "ON"],
+        &["hidden", "on", "extra"],
+    ] {
+        match ctl::parse(&args(words)) {
+            Err(Error::Usage(_)) => {}
+            other => panic!("{words:?}: expected a usage error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_binary_exits_2_for_usage_errors() {
+    let t = TempDir::new();
+    for words in [
+        &[][..],
+        &["bogus"],
+        &["add"],
+        &["hidden", "maybe"],
+        &["status", "x"],
+    ] {
+        let o = binary(&t, words);
+        assert_eq!(o.status.code(), Some(2), "{words:?}: {}", stderr(&o));
+        assert!(o.stdout.is_empty());
+        assert!(stderr(&o).contains("ctl"), "{}", stderr(&o));
+    }
+    // And nothing was created.
+    assert!(!t.path("config").exists() && !t.path("state").exists());
+}
+
+#[test]
+fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let out = ok(&p, &["policy"]);
+    assert_eq!(
+        out,
+        format!("enabled: true\nhidden: false\nroot: {}\n", p.home.display())
+    );
+    let status = ok(&p, &["status"]);
+    assert!(status.starts_with("state: not running\n"), "{status}");
+    assert!(
+        status.contains(&format!("root: {}", p.home.display())),
+        "{status}"
+    );
+    assert!(!p.policy.exists());
+
+    let o = binary(&t, &["policy"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), out);
+    assert!(!p.policy.exists());
+}
+
+#[test]
+fn exclude_and_include_edit_the_file_and_say_so_only_when_something_changed() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let x = t.path("home/Private");
+    let xs = x.to_str().unwrap();
+    let out = ok(&p, &["exclude", xs]);
+    assert!(out.contains(NOTE), "{out}");
+    assert_eq!(saved(&p).excludes, std::slice::from_ref(&x));
+    // The same again changes nothing: no note, same file.
+    let before = fs::read(&p.policy).unwrap();
+    assert_eq!(ok(&p, &["exclude", xs]), "");
+    assert_eq!(fs::read(&p.policy).unwrap(), before);
+    assert!(ok(&p, &["policy"]).contains(&format!("exclude: {xs}")));
+    assert!(ok(&p, &["include", xs]).contains(NOTE));
+    assert!(saved(&p).excludes.is_empty());
+    assert_eq!(ok(&p, &["include", xs]), "");
+    // The default policy was written along with the first edit.
+    assert!(saved(&p).enabled);
+    assert_eq!(saved(&p).roots, std::slice::from_ref(&p.home));
+}
+
+#[test]
+fn add_resolves_links_and_remove_drops_a_root() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let real = t.dir("projects");
+    symlink(&real, t.path("alias")).unwrap();
+    let alias = t.path("alias");
+    assert!(ok(&p, &["add", alias.to_str().unwrap()]).contains(NOTE));
+    assert_eq!(saved(&p).roots, [p.home.clone(), real.clone()]);
+    assert_eq!(ok(&p, &["add", real.to_str().unwrap()]), "");
+    assert!(ok(&p, &["policy"]).contains(&format!("root: {}", real.display())));
+    assert!(ok(&p, &["remove", real.to_str().unwrap()]).contains(NOTE));
+    assert_eq!(saved(&p).roots, std::slice::from_ref(&p.home));
+    assert_eq!(ok(&p, &["remove", real.to_str().unwrap()]), "");
+}
+
+#[test]
+fn refused_edits_fail_and_leave_the_file_alone() {
+    let t = TempDir::new();
+    let p = places(&t);
+    ok(&p, &["hidden", "on"]);
+    let before = fs::read(&p.policy).unwrap();
+    let file = t.file("a-file");
+    for bad in [
+        "/",
+        "/proc/x",
+        "/sys",
+        "/dev",
+        "/run/user/1",
+        "/no/such/folder",
+        file.to_str().unwrap(),
+    ] {
+        let m = failed(&p, &["add", bad]);
+        assert!(!m.is_empty());
+        assert!(!m.contains(bad) || bad == "/", "no path in the message: {m}");
+    }
+    assert_eq!(fs::read(&p.policy).unwrap(), before);
+    let o = binary(&t, &["add", "/proc/x"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stderr(&o).contains("system folder"), "{}", stderr(&o));
+}
+
+#[test]
+fn hidden_and_on_edit_the_file() {
+    let t = TempDir::new();
+    let p = places(&t);
+    assert!(ok(&p, &["hidden", "on"]).contains(NOTE));
+    assert!(saved(&p).hidden);
+    assert_eq!(ok(&p, &["hidden", "on"]), "");
+    assert!(ok(&p, &["hidden", "off"]).contains(NOTE));
+    assert!(!saved(&p).hidden);
+    assert_eq!(ok(&p, &["hidden", "off"]), "");
+    // Off, then on again (the index stays gone; the daemon makes a new one).
+    ok(&p, &["off"]);
+    assert!(!saved(&p).enabled);
+    assert!(ok(&p, &["on"]).contains(NOTE));
+    assert!(saved(&p).enabled);
+    assert_eq!(ok(&p, &["on"]), "");
+}
+
+#[test]
+fn reset_restores_the_default_policy_and_says_so_only_when_it_changed_something() {
+    let t = TempDir::new();
+    let p = places(&t);
+    ok(&p, &["hidden", "on"]);
+    ok(&p, &["exclude", t.path("home/x").to_str().unwrap()]);
+    ok(&p, &["add", t.dir("more").to_str().unwrap()]);
+    assert_ne!(saved(&p), Policy::default_for(&p.home, b""));
+    let out = ok(&p, &["reset"]);
+    assert!(out.contains(NOTE), "{out}");
+    assert_eq!(saved(&p), Policy::default_for(&p.home, b""));
+    // Nothing differs now: no note.
+    assert_eq!(ok(&p, &["reset"]), "");
+    assert_eq!(saved(&p), Policy::default_for(&p.home, b""));
+    // From off, the policy changes and search stays on, so the note is printed.
+    ok(&p, &["off"]);
+    let out = ok(&p, &["reset"]);
+    assert!(out.contains(NOTE), "{out}");
+    assert!(saved(&p).enabled);
+    assert_eq!(ok(&p, &["reset"]), "");
+}
+
+fn make_default_index(t: &TempDir) -> PathBuf {
+    t.file("home/doc.txt");
+    let o = t.command().args(["index"]).arg(t.path("home")).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let db = t.path("state/vesper/search/index.sqlite");
+    assert!(db.exists());
+    db
+}
+
+#[test]
+fn off_writes_the_policy_and_deletes_the_index_and_its_side_files() {
+    let t = TempDir::new();
+    let db = make_default_index(&t);
+    let side = |s: &str| PathBuf::from(format!("{}{s}", db.display()));
+    for s in ["-wal", "-shm", "-journal"] {
+        fs::write(side(s), b"left behind").unwrap();
+    }
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!db.exists());
+    for s in ["-wal", "-shm", "-journal"] {
+        assert!(!side(s).exists(), "{s}");
+    }
+    assert!(
+        !Policy::load(&t.path("config/vesper/search.conf"))
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    // The folder stays, and the index is not made again while search is off.
+    assert!(t.path("state/vesper/search").is_dir());
+    let again = t.command().args(["index"]).arg(t.path("home")).output().unwrap();
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        stderr(&again).contains("file search is off"),
+        "{}",
+        stderr(&again)
+    );
+    assert!(!db.exists());
+}
+
+#[test]
+fn off_deletes_an_index_even_when_the_policy_was_off_already() {
+    let t = TempDir::new();
+    let p = places(&t);
+    ok(&p, &["off"]);
+    fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+    fs::set_permissions(p.db.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    drop(Store::open(&p.db).unwrap());
+    assert!(p.db.exists());
+    let out = ok(&p, &["off"]);
+    assert_eq!(out, "", "nothing changed in the policy, so no note");
+    assert!(!p.db.exists());
+}
+
+#[test]
+fn off_without_an_index_folder_just_writes_the_policy() {
+    let t = TempDir::new();
+    let p = places(&t);
+    ok(&p, &["off"]);
+    assert!(!saved(&p).enabled);
+    assert!(!t.path("state").exists());
+}
+
+#[test]
+fn off_with_the_writer_held_elsewhere_saves_the_policy_but_keeps_the_index() {
+    let t = TempDir::new();
+    let db = make_default_index(&t);
+    let _lock = store::lock_writer(&db).unwrap();
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stderr(&o).contains("can't delete the index"), "{}", stderr(&o));
+    // The intended outcome: the policy says off (the next daemon start deletes the
+    // index), and the index is not pulled from under its writer.
+    let p = Policy::load(&t.path("config/vesper/search.conf"))
+        .unwrap()
+        .unwrap();
+    assert!(!p.enabled);
+    assert!(db.exists());
+    assert!(Store::open_read(&db).is_ok());
+}
+
+#[test]
+fn pause_resume_and_reindex_need_the_daemon() {
+    let t = TempDir::new();
+    let p = places(&t);
+    for word in ["pause", "resume", "reindex"] {
+        let m = failed(&p, &[word]);
+        assert!(m.contains("not running"), "{m}");
+        let o = binary(&t, &[word]);
+        assert_eq!(o.status.code(), Some(1), "{word}: {}", stderr(&o));
+        assert!(o.stdout.is_empty());
+        assert!(stderr(&o).contains("not running"), "{}", stderr(&o));
+    }
+    assert!(!p.policy.exists());
+}
+
+#[test]
+fn a_policy_file_that_does_not_parse_blocks_edits_until_reset() {
+    let t = TempDir::new();
+    let p = places(&t);
+    fs::create_dir_all(p.policy.parent().unwrap()).unwrap();
+    fs::write(&p.policy, b"enabled=maybe\nroot=/x\n").unwrap();
+    for words in [
+        &["exclude", "/x/y"][..],
+        &["include", "/x/y"],
+        &["add", "/tmp"],
+        &["remove", "/x"],
+        &["hidden", "on"],
+        &["on"],
+        &["off"],
+    ] {
+        let m = failed(&p, words);
+        assert!(m.contains("reset"), "{words:?}: {m}");
+        assert!(m.contains("line 1"), "{words:?}: {m}");
+    }
+    assert_eq!(fs::read(&p.policy).unwrap(), b"enabled=maybe\nroot=/x\n");
+    // Policy can't be shown; status says why.
+    assert!(failed(&p, &["policy"]).contains("line 1"));
+    let status = ok(&p, &["status"]);
+    assert!(
+        status.contains("state: not running") && status.contains("reason:"),
+        "{status}"
+    );
+    let o = binary(&t, &["exclude", "/x/y"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("reset"), "{}", stderr(&o));
+
+    // A policy that can't be read counts as changed.
+    assert!(ok(&p, &["reset"]).contains(NOTE));
+    assert_eq!(saved(&p), Policy::default_for(&p.home, b""));
+    assert!(ok(&p, &["exclude", "/x/y"]).contains(NOTE));
+}
+
+#[test]
+fn index_on_the_default_index_fails_while_another_process_holds_the_writer_lock() {
+    let t = TempDir::new();
+    t.file("home/a.txt");
+    let dir = t.path("state/vesper/search");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let db = dir.join("index.sqlite");
+    let lock = store::lock_writer(&db).unwrap();
+    let o = t.command().arg("index").arg(t.path("home")).output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("the daemon keeps this index"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!db.exists(), "nothing was written");
+    // Named by --db, it is still the default index.
+    let o = t
+        .command()
+        .args(["index", "--db"])
+        .arg(&db)
+        .arg(t.path("home"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("the daemon keeps this index"),
+        "{}",
+        stderr(&o)
+    );
+    // Released, it works.
+    drop(lock);
+    let o = t.command().arg("index").arg(t.path("home")).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(db.exists());
+}
+
+#[test]
+fn another_index_held_by_a_writer_is_reported_without_naming_the_daemon() {
+    let t = TempDir::new();
+    t.file("home/a.txt");
+    let dir = t.dir("other");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let db = dir.join("x.sqlite");
+    let _lock = store::lock_writer(&db).unwrap();
+    let o = t.index(&db, &t.path("home"));
+    assert_eq!(o.status.code(), Some(1));
+    let msg = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(msg.contains("being written by another process"), "{msg}");
+    assert!(!msg.contains("the daemon keeps"), "{msg}");
+}
