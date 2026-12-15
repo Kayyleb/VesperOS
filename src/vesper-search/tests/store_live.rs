@@ -77,8 +77,9 @@ fn move_replaces_the_destination_and_updates_full_text_search() {
     let dest = s.put(parent, b"target", &stat(4, true), 1).unwrap().id;
     let stale = s.put(dest, b"discard", &stat(5, true), 1).unwrap().id;
     s.mark_dirty(stale).unwrap();
-    let gone = s.move_row(src, parent, b"target", 2).unwrap();
-    assert_eq!(BTreeSet::from_iter(gone), BTreeSet::from([dest, stale]));
+    let moved = s.move_row(src, parent, b"target", 2).unwrap();
+    assert!(moved.replaced);
+    assert_eq!(BTreeSet::from_iter(moved.gone), BTreeSet::from([dest, stale]));
     assert!(s.dirty().unwrap().is_empty());
     assert!(s.lookup(root, b"original").unwrap().is_none());
     assert_eq!(s.lookup(parent, b"target").unwrap().unwrap().id, src);
@@ -284,18 +285,23 @@ fn a_file_moved_over_a_file_leaves_the_destination_row_with_the_new_file() {
     let s = Store::open(&db).unwrap();
     let root = s.upsert_root(Path::new("/r"), 1).unwrap();
     let doc = s.put(root, b"report.odt", &stat(1, false), 1).unwrap().id;
+    // Written on another filesystem than the original (dev 9, not 1): the device is
+    // taken over too.
     let tmp_stat = Stat {
         size: 4321,
         mtime: 777,
+        dev: 9,
         ..stat(2, false)
     };
     let tmp = s.put(root, b".report.tmp", &tmp_stat, 1).unwrap().id;
-    let gone = s.move_row(tmp, root, b"report.odt", 5).unwrap();
-    assert!(gone.is_empty());
+    let moved = s.move_row(tmp, root, b"report.odt", 5).unwrap();
+    assert!(moved.gone.is_empty());
+    assert!(moved.replaced);
     assert_eq!(s.lookup(root, b"report.odt").unwrap().unwrap().id, doc);
     assert!(s.row(tmp).unwrap().is_none());
     assert!(s.lookup(root, b".report.tmp").unwrap().is_none());
-    assert_eq!(s.row(doc).unwrap().unwrap().ino, 2);
+    let row = s.row(doc).unwrap().unwrap();
+    assert_eq!((row.ino, row.dev), (2, 9));
     let stored: (i64, i64, i64) = Connection::open(&db)
         .unwrap()
         .query_row("SELECT size, mtime, gen FROM entries WHERE id=?1", [doc], |r| {
@@ -303,6 +309,14 @@ fn a_file_moved_over_a_file_leaves_the_destination_row_with_the_new_file() {
         })
         .unwrap();
     assert_eq!(stored, (4321, 777, 5));
+    // No posting left for the temp name in the full-text table itself.
+    let postings: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM names WHERE names MATCH 'tmp'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(postings, 0);
     assert!(s.substring("tmp", 10, 0).unwrap().is_empty());
     let hits = s.substring("report", 10, 0).unwrap();
     assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [doc]);
@@ -315,11 +329,14 @@ fn a_file_moved_over_a_folder_or_a_folder_over_a_file_replaces_the_row() {
     let folder = s.put(root, b"a", &stat(1, true), 1).unwrap().id;
     let inside = s.put(folder, b"inside", &stat(2, false), 1).unwrap().id;
     let file = s.put(root, b"b", &stat(3, false), 1).unwrap().id;
-    assert_eq!(s.move_row(file, root, b"a", 2).unwrap(), [folder]);
+    let moved = s.move_row(file, root, b"a", 2).unwrap();
+    assert!(moved.replaced);
+    assert_eq!(moved.gone, [folder]);
     assert_eq!(s.lookup(root, b"a").unwrap().unwrap().id, file);
     assert!(s.row(folder).unwrap().is_none() && s.row(inside).unwrap().is_none());
     let dir = s.put(root, b"c", &stat(4, true), 2).unwrap().id;
-    assert!(s.move_row(dir, root, b"a", 3).unwrap().is_empty());
+    let moved = s.move_row(dir, root, b"a", 3).unwrap();
+    assert!(moved.replaced && moved.gone.is_empty());
     assert_eq!(s.lookup(root, b"a").unwrap().unwrap().id, dir);
     assert!(s.row(file).unwrap().is_none());
 }

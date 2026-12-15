@@ -370,7 +370,10 @@ event can't leave a wrong row.
 - **Renames:** a `MOVED_FROM` is paired with the `MOVED_TO` of the same cookie found in the
   same read, or in one more read within 10 ms (the kernel queues the two together).
   Paired: the destination row, if any, is deleted with its subtree, then the moved row
-  takes its new parent and name (same id; its subtree and watches follow). If the new
+  takes its new parent and name (same id; its subtree and watches follow). Except a
+  file over a file (an editor's save): the destination keeps its row and id and takes
+  the new file, whose own row goes. Two files swapped (`RENAME_EXCHANGE`), or renamed
+  there and back, are each checked on disk where they are, keeping both rows. If the new
   place is excluded or hidden, or an exclusion lies inside the moved folder, it is
   handled as a hint (deleted, or walked again). Unpaired: each side is a hint.
 - **Walks** keep a stack of folder ids, not handles. For each folder: its path is read
@@ -546,10 +549,12 @@ plasma-workspace 6.3.
   can call the runner and `Search1` (Flatpak apps with full session-bus access too),
   the same exposure as Baloo's `org.kde.runners.baloo`.
 - **Decided by the owner after 2b:** an editor's save (a new file renamed over the old,
-  or the old deleted and made again) keeps the match id, so KRunner's launch counts
-  build up as they do with Baloo, whose ids are paths. Folders still get a new id when
-  replaced. Until the event batch is applied (about 2 s), `Run` refuses the old id as
-  changed.
+  or the old deleted and made again within one event batch) keeps the match id, so
+  KRunner's launch counts build up as they do with Baloo, whose ids are paths. A file
+  deleted in one batch and made again in a later one is a new row with a new id.
+  Folders still get a new id when replaced, and a root replaced while the daemon was
+  stopped loses its old rows. Until the event batch is applied (about 2 s), `Run`
+  refuses the old id as changed.
 - **Build:** `libdbus-1-dev` and `pkg-config` in the build containers, `dbus-daemon` for
   the tests. Tests: portable modules on macOS and Linux; on Linux a private
   `dbus-daemon` per test (skipped if missing; CI has it) for the bus API, `ctl`, and

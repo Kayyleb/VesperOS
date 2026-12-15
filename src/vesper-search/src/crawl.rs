@@ -41,6 +41,12 @@ pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
         };
         store.begin()?;
         let root_id = store.upsert_root(root, generation)?;
+        // Another folder at the root's path: the old one's rows and ids go.
+        if let Some(old) = store.row(root_id)? {
+            if old.ino != 0 && (old.ino, old.dev) != (ino, dev) {
+                store.delete_children(root_id)?;
+            }
+        }
         store.set_ino(root_id, dev, ino)?;
         let mut walk = Walk::new(root_id, generation);
         while !walk.is_done() {

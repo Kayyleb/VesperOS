@@ -784,15 +784,92 @@ fn exchange_of_two_indexed_files_leaves_both_names_with_their_disk_identity() {
     fs::rename(&a, &tmp).unwrap();
     fs::rename(&b, &a).unwrap();
     fs::rename(tmp, &b).unwrap();
+    let ids = [id(&e, &a), id(&e, &b)];
     let mut events = pair_with_cookie(root, b"a", root, b"b", 1);
     events.extend(pair_with_cookie(root, b"b", root, b"a", 2));
     apply(&mut e, events);
-    for path in [a, b] {
-        let row = e.store.row(id(&e, &path)).unwrap().unwrap();
+    // Each name keeps its id (as for a save over it) and has the file now there.
+    for (path, want) in [(&a, ids[0]), (&b, ids[1])] {
+        assert_eq!(id(&e, path), want);
+        let row = e.store.row(want).unwrap().unwrap();
         let disk = fs::metadata(path).unwrap();
         assert_eq!((row.dev, row.ino), (disk.dev(), disk.ino()));
     }
     assert_eq!(e.store.entry_count().unwrap(), 2);
+}
+
+#[test]
+fn a_file_renamed_there_and_back_keeps_its_id_and_the_name_it_left_goes() {
+    let t = TempDir::new();
+    let a = t.file("home/a");
+    let b = t.file("home/b");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let a_id = id(&e, &a);
+    let b_id = id(&e, &b);
+    // a over b, then b back to a: a is the original file, b is gone.
+    fs::rename(&a, &b).unwrap();
+    fs::rename(&b, &a).unwrap();
+    let mut events = pair_with_cookie(root, b"a", root, b"b", 1);
+    events.extend(pair_with_cookie(root, b"b", root, b"a", 2));
+    apply(&mut e, events);
+    assert_eq!(id(&e, &a), a_id);
+    assert!(e.store.row(b_id).unwrap().is_none());
+    assert_eq!(e.store.entry_count().unwrap(), 1);
+}
+
+#[test]
+fn a_save_over_a_name_asks_for_a_checkpoint_for_the_name_that_went() {
+    let t = TempDir::new();
+    t.file("home/report.odt");
+    let tmp = t.file("home/report.odt.new");
+    let db = t.path("index.sqlite");
+    let mut e = start(
+        Store::open(&db).unwrap(),
+        &Policy::default_for(&t.path("home"), b""),
+    );
+    drain(&mut e, &Never);
+    let root = id(&e, &t.path("home"));
+    let tmp_id = id(&e, &tmp);
+    assert!(!e.needs_checkpoint);
+    // A reader holding an older snapshot keeps the checkpoint from finishing.
+    let mut reader = rusqlite::Connection::open(&db).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    snapshot
+        .query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    fs::rename(&tmp, t.path("home/report.odt")).unwrap();
+    apply(&mut e, pair(root, b"report.odt.new", root, b"report.odt"));
+    assert!(e.store.row(tmp_id).unwrap().is_none());
+    assert!(
+        e.needs_checkpoint,
+        "the temp name's row went: a checkpoint is owed"
+    );
+    snapshot.commit().unwrap();
+    e.flush_deleted().unwrap();
+    assert!(!e.needs_checkpoint);
+    assert_eq!(fs::metadata(t.path("index.sqlite-wal")).unwrap().len(), 0);
+}
+
+#[test]
+fn a_root_replaced_while_stopped_gives_its_files_new_ids() {
+    let t = TempDir::new();
+    let p = Policy::default_for(&t.path("work"), b"");
+    let old = t.file("work/report.odt");
+    let mut e = start(Store::open_in_memory().unwrap(), &p);
+    drain(&mut e, &Never);
+    let old_id = id(&e, &old);
+    let root = id(&e, &t.path("work"));
+    // Another folder at the root's path, holding a file of the same name.
+    fs::rename(t.path("work"), t.path("work.old")).unwrap();
+    let new = t.file("work/report.odt");
+    let store = e.store;
+    let mut e = start(store, &p);
+    e.reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert_eq!(id(&e, &t.path("work")), root);
+    assert_ne!(id(&e, &new), old_id);
+    assert!(e.store.row(old_id).unwrap().is_none());
 }
 
 #[test]

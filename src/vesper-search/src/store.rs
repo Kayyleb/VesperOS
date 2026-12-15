@@ -484,6 +484,14 @@ fn existing(path: &Path) -> io::Result<Existing> {
     })
 }
 
+/// What `move_row` did.
+pub struct Moved {
+    /// Folders deleted (the name's old occupant's), to unwatch.
+    pub gone: Vec<i64>,
+    /// Whether a row was deleted: the name's old occupant, or the moving file's own.
+    pub replaced: bool,
+}
+
 impl Store {
     /// Opens the index at `path` for writing, or creates it if there is no file there.
     /// A corrupt index, or one from another schema version, is deleted and created again
@@ -1080,10 +1088,12 @@ impl Store {
     /// subtree. A row already there (what the move replaced) is deleted first, except
     /// that a file moved over a file leaves the row there, which keeps its id. Returns
     /// the folders deleted.
-    pub fn move_row(&self, id: i64, parent: i64, raw: &[u8], generation: i64) -> Result<Vec<i64>> {
+    pub fn move_row(&self, id: i64, parent: i64, raw: &[u8], generation: i64) -> Result<Moved> {
         let mut gone = Vec::new();
+        let mut replaced = false;
         if let Some(old) = self.lookup(parent, raw)? {
             if old.id != id {
+                replaced = true;
                 // A file renamed over a file (how editors save): the file at that name
                 // keeps its id and takes on the new file, whose own row goes.
                 if let Some(moving) = self.row(id)?.filter(|m| !m.is_dir && !old.is_dir) {
@@ -1095,7 +1105,7 @@ impl Store {
                         )?
                         .execute(params![old.id, moving.id, generation])?;
                     self.delete_subtree(moving.id)?;
-                    return Ok(gone);
+                    return Ok(Moved { gone, replaced });
                 }
                 gone = self.delete_subtree(old.id)?;
             }
@@ -1103,6 +1113,21 @@ impl Store {
         self.conn
             .prepare_cached("UPDATE entries SET parent = ?2, raw = ?3, lname = ?4, gen = ?5 WHERE id = ?1")?
             .execute(params![id, parent, raw, fold(raw), generation])?;
+        Ok(Moved { gone, replaced })
+    }
+
+    /// Deletes everything below folder `id` (not the folder itself); returns the
+    /// folders deleted.
+    pub fn delete_children(&self, id: i64) -> Result<Vec<i64>> {
+        let children: Vec<i64> = self
+            .conn
+            .prepare_cached("SELECT id FROM entries WHERE parent = ?1")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut gone = Vec::new();
+        for c in children {
+            gone.extend(self.delete_subtree(c)?);
+        }
         Ok(gone)
     }
 

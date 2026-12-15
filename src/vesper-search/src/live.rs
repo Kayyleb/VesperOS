@@ -362,6 +362,19 @@ impl<N: Notify> Engine<N> {
                             else {
                                 unreachable!()
                             };
+                            // Two files swapped (renameat2's exchange, as some editors
+                            // save) or renamed there and back: each name is checked on
+                            // disk where it is, so both keep their rows (and ids).
+                            if let Some(k) =
+                                self.reciprocal(&events, &used, j, (*dir, name), (*to, to_name))?
+                            {
+                                used[j + 1] = true;
+                                used[k] = true;
+                                self.hint(*dir, name)?;
+                                self.hint(*to, to_name)?;
+                                last = None;
+                                continue;
+                            }
                             self.moved(*dir, name, *to, to_name)?;
                         }
                         None => self.hint(*dir, name)?,
@@ -392,6 +405,42 @@ impl<N: Notify> Engine<N> {
             }
         }
         Ok(())
+    }
+
+    /// The rename right after event `j` (its first half at `j + 1`, second half at the
+    /// returned index), if it goes back the other way, `to` to `from`, between two
+    /// files (or names not in the index).
+    fn reciprocal(
+        &self,
+        events: &[Event],
+        used: &[bool],
+        j: usize,
+        from: (i64, &[u8]),
+        to: (i64, &[u8]),
+    ) -> Result<Option<usize>> {
+        let Some(Event::MovedFrom { dir, name, cookie }) = events.get(j + 1) else {
+            return Ok(None);
+        };
+        if used[j + 1] || (*dir, name.as_slice()) != to {
+            return Ok(None);
+        }
+        let back = events
+            .iter()
+            .enumerate()
+            .skip(j + 2)
+            .find(|(k, e)| !used[*k] && matches!(e, Event::MovedTo { cookie: c, .. } if c == cookie));
+        let Some((k, Event::MovedTo { dir: d, name: n, .. })) = back else {
+            return Ok(None);
+        };
+        if (*d, n.as_slice()) != from {
+            return Ok(None);
+        }
+        for (dir, name) in [from, to] {
+            if self.store.lookup(dir, name)?.is_some_and(|r| r.is_dir) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(k))
     }
 
     /// Like `schedule`, but for a scope that may already have a walk: after an overflow
@@ -491,9 +540,14 @@ impl<N: Notify> Engine<N> {
             return self.hint(to, to_name);
         }
         let generation = self.store.generation()?;
-        for d in self.store.move_row(row.id, to, to_name, generation)? {
+        let moved = self.store.move_row(row.id, to, to_name, generation)?;
+        for d in moved.gone {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
+        }
+        if moved.replaced {
+            // A row deleted: its name leaves the WAL at the next checkpoint.
+            self.needs_checkpoint = true;
         }
         // Its size and time, checked on disk; and whatever is at the old name now.
         self.hint(to, to_name)?;

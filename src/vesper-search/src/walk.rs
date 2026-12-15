@@ -363,6 +363,13 @@ impl Walk {
                 self.stats.lost.push(id);
                 return Ok(None);
             }
+            if row.ino != 0 {
+                // Another folder at a root's path (replaced while no one watched): what
+                // was below the old one isn't this one's, so its rows and ids go.
+                for d in store.delete_children(id)? {
+                    watcher.unwatch(d);
+                }
+            }
             store.set_ino(id, st.dev, st.ino)?;
         }
         match watcher.watch(fd.as_fd(), id) {

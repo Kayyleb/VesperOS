@@ -137,6 +137,25 @@ fn a_second_crawl_sweeps_deleted_entries_and_keeps_ids() {
 }
 
 #[test]
+fn a_root_replaced_between_crawls_gives_its_files_new_ids() {
+    let t = TempDir::new();
+    let work = t.dir("work");
+    t.file("work/report.odt");
+    let store = Store::open_in_memory().unwrap();
+    let r = rules(&work);
+    crawl(&store, &r).unwrap();
+    let before = search(&store, "report", 1, &|_| true).unwrap()[0].id;
+    // Another folder at the root's path, with a file of the same name.
+    fs::rename(&work, t.path("work.old")).unwrap();
+    let new = t.file("work/report.odt");
+    crawl(&store, &r).unwrap();
+    let after = search(&store, "report", 1, &|_| true).unwrap()[0].id;
+    assert_ne!(after, before);
+    assert_eq!(store.entry_count().unwrap(), 1);
+    assert_eq!(find(&store, &r, "report"), set(&[&new]));
+}
+
+#[test]
 fn a_root_dropped_from_the_rules_is_swept() {
     let t = TempDir::new();
     let a = t.dir("a");

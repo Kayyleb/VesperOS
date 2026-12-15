@@ -170,15 +170,14 @@ fn an_unknown_action_does_nothing() {
 }
 
 #[test]
-fn nothing_is_opened_for_forged_stale_excluded_or_replaced_ids() {
+fn nothing_is_opened_for_forged_stale_excluded_or_deleted_ids() {
     let Some(env) = Env::new() else { return };
     let manager = systemd(&env);
     let files = Stub::start(&env.bus.address, FILE_MANAGER, Answer::Nothing);
-    let (d, c) = env.running(&["good.txt", "swap.txt", "gone.txt", "secret/hidden.txt"]);
+    let (d, c) = env.running(&["good.txt", "gone.txt", "secret/hidden.txt"]);
     c.wait_match("hidden", "hidden.txt");
     let good = c.id_of("good.txt");
     let (incarnation, row) = parse_id(&good).unwrap();
-    let swap = c.id_of("swap.txt");
     let gone = c.id_of("gone.txt");
     let hidden = c.id_of("hidden.txt");
 
@@ -200,11 +199,7 @@ fn nothing_is_opened_for_forged_stale_excluded_or_replaced_ids() {
     c.ok("AddExclude", secret.to_str().unwrap());
     c.run(&hidden, "");
     c.run(&hidden, "openParentDir");
-    // The name is another file now (a new inode), or no file.
-    fs::write(env.home().join("swap.new"), b"replacement").unwrap();
-    fs::rename(env.home().join("swap.new"), env.home().join("swap.txt")).unwrap();
-    c.run(&swap, "");
-    c.run(&swap, "openParentDir");
+    // No file at the name any more.
     fs::remove_file(env.home().join("gone.txt")).unwrap();
     c.run(&gone, "");
     c.run(&gone, "openParentDir");
@@ -215,7 +210,35 @@ fn nothing_is_opened_for_forged_stale_excluded_or_replaced_ids() {
     assert_opens(&calls[0], env.home().join("good.txt").to_str().unwrap());
     assert_eq!(manager.calls().len(), 1, "{:?}", manager.calls());
     flush(&c, &files);
-    d.assert_private(&env, &["good", "swap", "gone", "hidden.txt", "nonsense"]);
+    d.assert_private(&env, &["good", "gone", "hidden.txt", "nonsense"]);
+}
+
+#[test]
+fn a_file_saved_over_opens_with_its_id_once_the_index_has_seen_it() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(env) = Env::new() else { return };
+    let manager = systemd(&env);
+    let (_d, c) = env.running(&["swap.txt"]);
+    let swap = c.id_of("swap.txt");
+    let (_, row) = parse_id(&swap).unwrap();
+    // Saved the way editors do: a new file renamed over the old.
+    fs::write(env.home().join("swap.new"), b"replacement").unwrap();
+    fs::rename(env.home().join("swap.new"), env.home().join("swap.txt")).unwrap();
+    let ino = fs::metadata(env.home().join("swap.txt")).unwrap().ino() as i64;
+    let db =
+        rusqlite::Connection::open_with_flags(env.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    busenv::wait("the index to see the new file", 20, || {
+        db.query_row("SELECT ino FROM entries WHERE id = ?1", [row], |r| {
+            r.get::<_, i64>(0)
+        })
+        .is_ok_and(|i| i == ino)
+    });
+    drop(db);
+    // The same id, the new file.
+    assert_eq!(c.id_of("swap.txt"), swap);
+    c.run(&swap, "");
+    let calls = manager.wait_calls(1);
+    assert_opens(&calls[0], env.home().join("swap.txt").to_str().unwrap());
 }
 
 #[test]
