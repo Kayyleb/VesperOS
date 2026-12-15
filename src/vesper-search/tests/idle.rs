@@ -69,29 +69,29 @@ fn asks_for_a_five_minute_notice_and_reports_idle_and_resumed() {
     );
     assert_eq!(read_until(&mut w).unwrap(), None);
     let asks = requests(&mut server, 3);
-    // wl_registry.bind(9, "ext_idle_notifier_v1", 1, 4)
+    // wl_registry.bind(9, "ext_idle_notifier_v1", 1, 4), written out by hand: the
+    // string's length counts its NUL (21), padded to 24 bytes with zeros.
     assert_eq!((asks[0].0, asks[0].1), (2, 0));
-    assert_eq!(
-        asks[0].2,
-        encode(
-            0,
-            0,
-            &[
-                Arg::Uint(9),
-                Arg::Str("ext_idle_notifier_v1"),
-                Arg::Uint(1),
-                Arg::Uint(4)
-            ]
-        )[8..]
-    );
-    assert_eq!(
-        asks[1].2,
-        encode(
-            0,
-            0,
-            &[Arg::Uint(7), Arg::Str("wl_seat"), Arg::Uint(1), Arg::Uint(5)]
-        )[8..]
-    );
+    let mut want = Vec::new();
+    for w in [9u32, 21] {
+        want.extend_from_slice(&w.to_ne_bytes());
+    }
+    want.extend_from_slice(b"ext_idle_notifier_v1\0\0\0\0");
+    for w in [1u32, 4] {
+        want.extend_from_slice(&w.to_ne_bytes());
+    }
+    assert_eq!(asks[0].2, want);
+    // wl_registry.bind(7, "wl_seat", 1, 5): length 8, no padding needed.
+    let mut want = Vec::new();
+    for w in [7u32, 8] {
+        want.extend_from_slice(&w.to_ne_bytes());
+    }
+    want.extend_from_slice(b"wl_seat\0");
+    for w in [1u32, 5] {
+        want.extend_from_slice(&w.to_ne_bytes());
+    }
+    assert_eq!((asks[1].0, asks[1].1), (2, 0));
+    assert_eq!(asks[1].2, want);
     // ext_idle_notifier_v1.get_idle_notification(6, 300000, seat 5)
     assert_eq!((asks[2].0, asks[2].1), (4, 1));
     assert_eq!(words(&asks[2].2), vec![6, TIMEOUT.as_millis() as u32, 5]);
@@ -162,4 +162,73 @@ fn a_malformed_size_is_an_error() {
         read_until(&mut w).unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn the_header_holds_the_size_above_the_opcode() {
+    // wl_display.sync(3): object 1, then size 12 << 16 | opcode 0, then the id.
+    let msg = encode(1, 0, &[Arg::Uint(3)]);
+    let mut want = Vec::new();
+    for w in [1u32, 12 << 16, 3] {
+        want.extend_from_slice(&w.to_ne_bytes());
+    }
+    assert_eq!(msg, want);
+}
+
+#[test]
+fn the_seat_in_use_going_away_ends_the_watch_but_another_global_does_not() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    requests(&mut server, 2);
+    announce(
+        &mut server,
+        &[(3, "wl_compositor"), (7, "wl_seat"), (9, "ext_idle_notifier_v1")],
+    );
+    read_until(&mut w).unwrap();
+    requests(&mut server, 3);
+    server.write_all(&encode(2, 1, &[Arg::Uint(3)])).unwrap();
+    server.write_all(&encode(6, 0, &[])).unwrap();
+    assert_eq!(read_until(&mut w).unwrap(), Some(true));
+    server.write_all(&encode(2, 1, &[Arg::Uint(7)])).unwrap();
+    assert_eq!(
+        read_until(&mut w).unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionReset
+    );
+}
+
+#[test]
+fn requests_wait_while_the_socket_is_full_and_go_out_whole() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    // Fill the client's send buffer before it starts.
+    client.set_nonblocking(true).unwrap();
+    let filler = vec![0u8; 4096];
+    let mut sent = 0usize;
+    loop {
+        match (&client).write(&filler) {
+            Ok(n) => sent += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    let mut w = IdleWatch::start(client).unwrap();
+    assert!(w.wants_write());
+    // Drain the filler; then the two requests arrive whole.
+    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut left = sent;
+    let mut chunk = vec![0u8; 65536];
+    while left > 0 {
+        let n = server.read(&mut chunk[..left.min(65536)]).unwrap();
+        left -= n;
+    }
+    for _ in 0..100 {
+        w.flush().unwrap();
+        if !w.wants_write() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!w.wants_write());
+    let first = requests(&mut server, 2);
+    assert_eq!((first[0].0, first[0].1, words(&first[0].2)), (1, 1, vec![2]));
+    assert_eq!((first[1].0, first[1].1, words(&first[1].2)), (1, 0, vec![3]));
 }

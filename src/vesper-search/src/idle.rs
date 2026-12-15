@@ -40,6 +40,10 @@ pub fn socket_path() -> Option<PathBuf> {
 pub struct IdleWatch {
     stream: UnixStream,
     buf: Vec<u8>,
+    /// Requests not yet written (the socket was full).
+    out: Vec<u8>,
+    /// The registry names of the notifier and seat in use.
+    bound: Vec<u32>,
     /// Globals offered so far: name by interface.
     globals: HashMap<String, (u32, u32)>,
     asked: bool,
@@ -59,6 +63,8 @@ impl IdleWatch {
         let mut w = IdleWatch {
             stream,
             buf: Vec::new(),
+            out: Vec::new(),
+            bound: Vec::new(),
             globals: HashMap::new(),
             asked: false,
             idle: false,
@@ -76,6 +82,27 @@ impl IdleWatch {
 
     pub fn idle(&self) -> bool {
         self.idle
+    }
+
+    /// Whether requests wait to be written (poll for writable).
+    pub fn wants_write(&self) -> bool {
+        !self.out.is_empty()
+    }
+
+    /// Writes what the socket takes now; the rest waits for it to be writable.
+    pub fn flush(&mut self) -> io::Result<()> {
+        while !self.out.is_empty() {
+            match self.stream.write(&self.out) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    self.out.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Reads what the compositor sent. Ok(Some(idle)) when the state changed; an
@@ -125,6 +152,20 @@ impl IdleWatch {
                 self.globals.entry(interface).or_insert((name, version));
                 Ok(())
             }
+            // wl_registry.global_remove(name): the seat or notifier in use going away
+            // ends this connection (the caller connects again).
+            (REGISTRY, 1) => {
+                let mut at = 0;
+                let name = uint(body, &mut at)?;
+                self.globals.retain(|_, g| g.0 != name);
+                if self.bound.contains(&name) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "the seat or idle notifier went away",
+                    ));
+                }
+                Ok(())
+            }
             (REGISTRY, _) => Ok(()),
             // wl_callback.done: every global is known.
             (SYNC, 0) if !self.asked => {
@@ -156,6 +197,7 @@ impl IdleWatch {
                 "the compositor has no idle notifier",
             ));
         };
+        self.bound = vec![notifier, seat];
         // wl_registry.bind(name, new_id with interface and version): version 1 of both,
         // whose events are all known here.
         self.send(
@@ -191,22 +233,8 @@ impl IdleWatch {
     }
 
     fn send(&mut self, object: u32, opcode: u32, args: &[Arg]) -> io::Result<()> {
-        let msg = encode(object, opcode, args);
-        // Small messages to a local socket: written whole, waiting briefly if needed.
-        let mut at = 0;
-        let mut tries = 0;
-        while at < msg.len() {
-            match self.stream.write(&msg[at..]) {
-                Ok(n) => at += n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && tries < 100 => {
-                    tries += 1;
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
+        self.out.extend_from_slice(&encode(object, opcode, args));
+        self.flush()
     }
 }
 

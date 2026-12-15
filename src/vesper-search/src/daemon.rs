@@ -424,6 +424,14 @@ impl WriterThread {
             } else {
                 -1
             };
+            // A retry waiting for its time.
+            let timeout = match engine.next_retry(&gate) {
+                Some(d) => {
+                    let ms = d.as_millis().min(i32::MAX as u128) as i32;
+                    if timeout < 0 { ms } else { timeout.min(ms) }
+                }
+                None => timeout,
+            };
             let mut fds = [
                 poll_fd(engine.notify.raw_fd(), libc::POLLIN),
                 poll_fd(mounts.as_raw_fd(), libc::POLLPRI),

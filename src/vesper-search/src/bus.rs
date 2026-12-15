@@ -226,7 +226,7 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         _policy_lock: policy_lock,
         sources: None,
     };
-    bus.sources = Some(Sources::start(&bus.conn));
+    bus.sources = Some(Sources::start(&bus.conn, Arc::clone(&bus.wake)));
     bus.apply_conditions();
     match &bus.policy {
         PolicyState::Good(p) if p.enabled => {
@@ -266,6 +266,9 @@ impl Bus<'_> {
             if !self.mounts_ok {
                 timeout = if timeout < 0 { 1000 } else { timeout.min(1000) };
             }
+            if let Some(t) = self.sources.as_ref().map(Sources::timeout_ms).filter(|t| *t >= 0) {
+                timeout = if timeout < 0 { t } else { timeout.min(t) };
+            }
             // Replies not yet written go out when the socket takes them, without
             // blocking this thread.
             let out = if self.conn.channel().has_messages_to_send() {
@@ -274,7 +277,7 @@ impl Bus<'_> {
                 0
             };
             let (system_fd, system_events) = self.sources.as_ref().map_or((-1, 0), Sources::system_fd);
-            let wayland_fd = self.sources.as_ref().map_or(-1, Sources::wayland_fd);
+            let (wayland_fd, wayland_events) = self.sources.as_ref().map_or((-1, 0), Sources::wayland_fd);
             // A negative descriptor is skipped by poll.
             let mut fds = [
                 poll_fd(bus_fd, libc::POLLIN | out),
@@ -282,7 +285,7 @@ impl Bus<'_> {
                 poll_fd(signals.as_raw_fd(), libc::POLLIN),
                 poll_fd(mounts.as_raw_fd(), libc::POLLPRI),
                 poll_fd(system_fd, system_events),
-                poll_fd(wayland_fd, libc::POLLIN),
+                poll_fd(wayland_fd, wayland_events),
             ];
             // SAFETY: fds is a valid array of pollfd for its length.
             let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
@@ -306,6 +309,8 @@ impl Bus<'_> {
                 if fds[5].revents != 0 {
                     changed |= src.wayland_ready();
                 }
+                // The system bus once connected, and reconnecting to the compositor.
+                changed |= src.tick();
             }
             if changed {
                 self.apply_conditions();
@@ -374,7 +379,8 @@ impl Bus<'_> {
     }
 
     fn handle(&mut self, msg: Message) {
-        if let Some(changed) = self.sources.as_mut().and_then(|s| s.session_message(&msg)) {
+        let conn = &self.conn;
+        if let Some(changed) = self.sources.as_mut().and_then(|s| s.session_message(conn, &msg)) {
             if changed {
                 self.apply_conditions();
             }

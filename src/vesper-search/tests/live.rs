@@ -1278,3 +1278,85 @@ fn the_routine_rescan_skips_a_root_already_queued() {
     assert!(e.waits_for_gate());
     assert_eq!(e.store.dirty().unwrap(), [root]);
 }
+
+#[test]
+fn a_missing_root_is_retried_later_not_in_a_loop() {
+    let t = TempDir::new();
+    t.file("home/first.txt");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    // The drive is away: the routine rescan can't open the root.
+    fs::rename(t.path("home"), t.path("away")).unwrap();
+    e.routine_reconcile().unwrap();
+    drain(&mut e, &Allow);
+    // One retry, waiting about a minute; kept across restarts and counted as owed.
+    assert_eq!(e.walks_queued(), 1);
+    assert!(!e.has_work(&Allow));
+    let wait = e.next_retry(&Allow).expect("a retry");
+    assert!(wait > std::time::Duration::from_secs(50) && wait <= std::time::Duration::from_secs(60));
+    assert_eq!(e.next_retry(&Never), None);
+    assert_eq!(e.walks_pending(), 1);
+    assert!(e.waits_for_gate());
+    assert_eq!(e.store.dirty().unwrap(), [root]);
+    // Asked for again (a mount appeared, say): due at once, and the drive is back.
+    fs::rename(t.path("away"), t.path("home")).unwrap();
+    let back = t.file("home/while-away.txt");
+    e.reconcile().unwrap();
+    assert!(e.has_work(&Allow) && !e.has_work(&Never));
+    drain(&mut e, &Allow);
+    id(&e, &back);
+    assert_eq!(e.walks_queued(), 0);
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn an_incomplete_routine_rescan_is_kept_and_retried_later() {
+    if is_root() {
+        eprintln!("skipping permission injection as root");
+        return;
+    }
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/a");
+    t.file("home/b");
+    let gone = t.file("home/gone");
+    let mut e = indexed(&t);
+    let root = id(&e, &home);
+    let gone_id = id(&e, &gone);
+    fs::remove_file(&gone).unwrap();
+    e.routine_reconcile().unwrap();
+    assert!(e.store.dirty().unwrap().is_empty());
+    e.step(&Allow, 1).unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o400)).unwrap();
+    drain(&mut e, &Allow);
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    // Nothing swept, the scope now dirty (so a restart finishes it) and a retry due later.
+    assert!(e.store.row(gone_id).unwrap().is_some());
+    assert_eq!(e.store.dirty().unwrap(), [root]);
+    assert_eq!(e.walks_pending(), 1);
+    assert!(!e.has_work(&Allow));
+    assert!(e.next_retry(&Allow).is_some());
+    e.reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert!(e.store.row(gone_id).unwrap().is_none());
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn an_overflow_promotes_the_queued_routine_rescan_instead_of_adding_a_walk() {
+    let t = TempDir::new();
+    t.file("home/first.txt");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    e.routine_reconcile().unwrap();
+    apply(&mut e, vec![Event::Overflow]);
+    assert_eq!(e.walks_queued(), 1);
+    assert_eq!(e.walks_pending(), 1);
+    assert_eq!(e.store.dirty().unwrap(), [root]);
+    let done = e.status.walks_done;
+    let late = t.file("home/late.txt");
+    drain(&mut e, &Allow);
+    assert_eq!(e.status.walks_done, done + 1);
+    id(&e, &late);
+    assert!(e.store.dirty().unwrap().is_empty());
+}
