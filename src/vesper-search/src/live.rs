@@ -702,6 +702,7 @@ impl<N: Notify> Engine<N> {
     pub fn set_policy(&mut self, policy: &Policy, mountinfo: &[u8]) -> Result<()> {
         let old_excludes = self.store.excludes()?;
         let old_hidden = self.store.include_hidden()?;
+        let old_roots = self.store.root_rows()?;
         self.rules = rules_for(policy, mountinfo, &self.private);
         self.store.begin()?;
         let added = self.apply_policy(policy)?;
@@ -715,6 +716,21 @@ impl<N: Notify> Engine<N> {
         }
         for path in old_excludes.iter().filter(|p| !policy.excludes.contains(p)) {
             if !self.rules.roots().iter().any(|r| path.starts_with(r)) {
+                continue;
+            }
+            let mut at: &Path = path;
+            while let Some(parent) = at.parent() {
+                if let Some(id) = self.store.find(parent)? {
+                    again.push(id);
+                    break;
+                }
+                at = parent;
+            }
+        }
+        // A root removed from inside another root: the outer root's walk skipped it, so
+        // the folder above it is walked again to take it back in.
+        for (_, path) in old_roots.iter().filter(|(_, p)| !policy.roots.contains(p)) {
+            if !policy.roots.iter().any(|r| path != r && path.starts_with(r)) {
                 continue;
             }
             let mut at: &Path = path;

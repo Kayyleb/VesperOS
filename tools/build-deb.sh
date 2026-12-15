@@ -33,6 +33,8 @@ rm -rf "$stage/debian"
 # dpkg-shlibdeps sees C symbols only. The index needs FTS5's secure-delete, which
 # SQLite has from 3.42 (trixie: 3.46), so say so.
 depends="$depends, libsqlite3-0 (>= 3.42.0)"
+# Opening a result runs kde-open (over D-Bus, so dpkg-shlibdeps can't see it).
+depends="$depends, kde-cli-tools"
 
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: vesper-search

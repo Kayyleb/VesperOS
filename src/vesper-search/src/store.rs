@@ -80,6 +80,18 @@ pub enum Error {
 }
 
 impl Error {
+    /// For the daemon's log: no file names (SQLite's open errors carry the path).
+    pub fn private(&self) -> String {
+        match self {
+            Error::Sql(rusqlite::Error::SqliteFailure(e, _)) => {
+                format!("index database: {:?} ({})", e.code, e.extended_code)
+            }
+            Error::Sql(_) => "index database: error".into(),
+            Error::Io(e) => format!("index database: {:?}", e.kind()),
+            other => other.to_string(),
+        }
+    }
+
     /// True when the database can't be used and should be deleted and rebuilt.
     pub fn needs_rebuild(&self) -> bool {
         match self {
@@ -276,7 +288,7 @@ pub fn remove_orphan_side_files(path: &Path) -> Result<()> {
     for suffix in SIDE_FILES {
         let side = with_suffix(&path, suffix);
         match fs::symlink_metadata(&side) {
-            Ok(m) if m.is_file() => {
+            Ok(m) if m.is_file() && looks_like_sqlite(&side, suffix) => {
                 check_owner(&side)?;
                 match fs::remove_file(&side) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
@@ -289,6 +301,40 @@ pub fn remove_orphan_side_files(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether a side file holds what SQLite writes there (or nothing), so a file of the
+/// user's that happens to share the name is never removed.
+fn looks_like_sqlite(side: &Path, suffix: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    let Ok(mut f) = File::open(side) else {
+        return false;
+    };
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return false,
+        }
+    }
+    if n == 0 {
+        return true;
+    }
+    match suffix {
+        "-wal" => {
+            n >= 4
+                && matches!(
+                    u32::from_be_bytes([head[0], head[1], head[2], head[3]]),
+                    0x377f_0682 | 0x377f_0683
+                )
+        }
+        // The WAL index header starts with its version, in the machine's byte order.
+        "-shm" => n >= 4 && u32::from_ne_bytes([head[0], head[1], head[2], head[3]]) == 3_007_000,
+        "-journal" => n == 8 && head == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        _ => false,
+    }
 }
 
 /// Takes the writer lock for the index at `path`: an exclusive `flock` on its folder,

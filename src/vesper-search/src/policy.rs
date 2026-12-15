@@ -160,17 +160,14 @@ impl Policy {
     /// to disk, then renamed over the old one, so a crash leaves the old policy or the
     /// new one, never half of one. Creates the folder (mode 0700) if needed.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let dir = path
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
-        if !dir.exists() {
-            fs::create_dir_all(dir)?;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
+        let dir = make_folder(path)?;
         let name = path
             .file_name()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+        self.save_in(dir, name, path)
+    }
+
+    fn save_in(&self, dir: &Path, name: &std::ffi::OsStr, path: &Path) -> io::Result<()> {
         // A new file under a name not in use (never one already there, which could be
         // a link to somewhere else).
         let (tmp, mut f) = (0..16)
@@ -282,7 +279,9 @@ impl Policy {
             Edit::AddRoot(p) => {
                 checked(&p)?;
                 let system = ["/proc", "/sys", "/dev", "/run"];
-                if p.parent().is_none() || system.iter().any(|s| p.starts_with(s)) {
+                let is_system = |p: &Path| p.parent().is_none() || system.iter().any(|s| p.starts_with(s));
+                // Indexing follows links to the real folder, so that is checked too.
+                if is_system(&p) || fs::canonicalize(&p).is_ok_and(|real| is_system(&real)) {
                     return Err(EditError::SystemFolder);
                 }
                 if !fs::metadata(&p).is_ok_and(|m| m.is_dir()) {
@@ -297,6 +296,53 @@ impl Policy {
             Edit::RemoveRoot(p) => remove(&mut self.roots, &p),
             Edit::RemoveExclude(p) => remove(&mut self.excludes, &p),
         })
+    }
+}
+
+/// The policy file's folder, made (private) if it isn't there.
+fn make_folder(path: &Path) -> io::Result<&Path> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
+    if !dir.exists() {
+        fs::create_dir_all(dir)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+/// Takes the lock on the policy file at `path` (an exclusive `flock` on `path.lock`).
+/// The daemon holds it while it runs and `ctl` while it edits the file without the
+/// daemon, so neither works from a copy the other is changing. Tries for `wait`; None
+/// if it is still held then.
+pub fn lock(path: &Path, wait: std::time::Duration) -> io::Result<Option<File>> {
+    use std::os::fd::AsRawFd;
+    make_folder(path)?;
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(PathBuf::from(name))?;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        // SAFETY: a plain flock on a descriptor we own.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(file));
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::WouldBlock {
+            return Err(e);
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 

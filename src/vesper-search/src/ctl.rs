@@ -99,6 +99,19 @@ pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
     if let Some(result) = online::run(&request, out) {
         return result;
     }
+    // The daemon holds this lock while it runs: if it is held, a daemon this command
+    // can't reach (another session bus) has the policy, and editing the file would
+    // be overwritten. Another `ctl` holds it only for a moment.
+    let _lock = match crate::policy::lock(&places.policy, std::time::Duration::from_secs(2)) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            return Err(Error::Failed(
+                "the search daemon is running but not on this session bus".into(),
+            ));
+        }
+        // A folder that can't be written: reading still works, and saving says why.
+        Err(_) => None,
+    };
     offline(request, places, out)
 }
 
@@ -121,7 +134,13 @@ pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
 
 /// Without the daemon: the policy file, and the index for `off`.
 fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(), Error> {
-    let mountinfo = fs::read("/proc/self/mountinfo").unwrap_or_default();
+    // The default policy depends on the mounts (a network home starts off): unknown
+    // mounts must not make one that searches a network home.
+    #[cfg(target_os = "linux")]
+    let mountinfo = fs::read("/proc/self/mountinfo")
+        .map_err(|e| Error::Failed(format!("can't read the mount table: {e}")))?;
+    #[cfg(not(target_os = "linux"))]
+    let mountinfo = Vec::new();
     let loaded = Policy::load(&places.policy);
     let current = match &loaded {
         Ok(Some(p)) => Ok(p.clone()),
@@ -213,6 +232,10 @@ mod online {
                 Edit::Hidden(on) => ("SetHidden", Some(Arg::Bool(*on))),
                 Edit::AddRoot(p) | Edit::AddExclude(p) => {
                     let Some(s) = p.to_str() else {
+                        // Without the daemon the file takes any path.
+                        if !has_owner(&conn) {
+                            return None;
+                        }
                         return Some(Err(Error::Failed(
                             "the daemon takes only UTF-8 paths; stop it to change the file".into(),
                         )));
@@ -265,6 +288,14 @@ mod online {
     enum Arg {
         Bool(bool),
         Text(String),
+    }
+
+    /// Whether the daemon is on the bus (true if the bus can't say).
+    fn has_owner(conn: &Connection) -> bool {
+        let proxy = conn.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
+        let reply: Result<(bool,), dbus::Error> =
+            proxy.method_call("org.freedesktop.DBus", "NameHasOwner", (SERVICE,));
+        reply.map_or(true, |(owned,)| owned)
     }
 
     fn text(v: &dyn RefArg) -> String {

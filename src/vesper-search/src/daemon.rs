@@ -94,8 +94,10 @@ pub struct Counters {
     pub unwatched: AtomicU64,
     pub unreadable: AtomicU64,
     pub overflows: AtomicU64,
-    /// Non-zero while the index is open and a reader may be opened beside it.
+    /// Non-zero while the index is open and a reader may be opened beside it: which
+    /// time it was opened, never the same twice in the daemon's life.
     pub epoch: AtomicU64,
+    opened: AtomicU64,
 }
 
 impl Counters {
@@ -216,6 +218,7 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
                 rx,
                 wake: their_wake,
                 deferred: Vec::new(),
+                paused: false,
             };
             if let Err(e) = w.run(policy) {
                 let _ = notes.send(Note::Fatal(e));
@@ -243,6 +246,8 @@ struct WriterThread {
     wake: Arc<EventFd>,
     /// Commands that came while waiting for something else.
     deferred: Vec<Cmd>,
+    /// Paused by the user: kept when the index is built again.
+    paused: bool,
 }
 
 impl WriterThread {
@@ -265,12 +270,15 @@ impl WriterThread {
             let Some(lock) = self.lock(&mut policy)? else {
                 return Ok(());
             };
-            store::remove_orphan_side_files(&db).map_err(|e| e.to_string())?;
-            let store = Store::open(&db).map_err(|e| e.to_string())?;
-            match self.session(store, &mut policy)? {
+            // Before opening: a removal or replacement from here on is seen.
+            let index_watch =
+                IndexWatch::new(&db).map_err(|e| format!("can't watch the index folder: {e}"))?;
+            store::remove_orphan_side_files(&db).map_err(|e| e.private())?;
+            let store = Store::open(&db).map_err(|e| e.private())?;
+            match self.session(store, &index_watch, &mut policy)? {
                 Ended::Stop => return Ok(()),
                 Ended::Off => {
-                    let r = store::delete_index(&db).map_err(|e| e.to_string());
+                    let r = store::delete_index(&db).map_err(|e| e.private());
                     drop(lock);
                     self.note(Note::Deleted(r));
                     return Ok(());
@@ -290,7 +298,7 @@ impl WriterThread {
             match store::lock_writer(&self.setup.db) {
                 Ok(l) => return Ok(Some(l)),
                 Err(store::Error::InUse) => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e.private()),
             }
             self.setup.counters.set_state(State::Busy);
             let until = Instant::now() + LOCK_RETRY;
@@ -303,6 +311,8 @@ impl WriterThread {
                         return Ok(None);
                     }
                     Ok(Cmd::Policy(p)) => *policy = p,
+                    Ok(Cmd::Pause) => self.paused = true,
+                    Ok(Cmd::Resume) => self.paused = false,
                     Ok(Cmd::ReaderDropped) => {}
                     Ok(other) => self.deferred.push(other),
                     Err(RecvTimeoutError::Timeout) => break,
@@ -329,32 +339,42 @@ impl WriterThread {
         }
     }
 
-    fn session(&mut self, store: Store, policy: &mut Policy) -> Result<Ended, String> {
-        let db = self.setup.db.clone();
+    fn session(
+        &mut self,
+        store: Store,
+        index_watch: &IndexWatch,
+        policy: &mut Policy,
+    ) -> Result<Ended, String> {
         // The descriptor that signals mount changes is opened before the table is read,
         // so a mount made in between is either in the table or signalled.
         let mounts =
             fs::File::open("/proc/self/mountinfo").map_err(|e| format!("can't read the mount table: {e}"))?;
         let mut mountinfo =
             fs::read("/proc/self/mountinfo").map_err(|e| format!("can't read the mount table: {e}"))?;
-        // Policies that came while the lock was awaited are already in `policy`.
-        self.deferred.retain(|c| !matches!(c, Cmd::Policy(_)));
+        // Policies and pauses that came while waiting, in the order they came, before
+        // the engine starts from them.
+        for cmd in std::mem::take(&mut self.deferred) {
+            match cmd {
+                Cmd::Policy(p) => *policy = p,
+                Cmd::Pause => self.paused = true,
+                Cmd::Resume => self.paused = false,
+                other => self.deferred.push(other),
+            }
+        }
         let inotify = Inotify::new().map_err(|e| format!("can't start inotify: {e}"))?;
         let started = Instant::now();
         let mut engine = Engine::start(store, policy, inotify, &mountinfo, &self.setup.private)
-            .map_err(|e| e.to_string())?;
-        let index_watch = IndexWatch::new(&db).map_err(|e| format!("can't watch the index folder: {e}"))?;
+            .map_err(|e| e.private())?;
+        engine.paused = self.paused;
         eprintln!(
             "vesper-search: started in {} ms, {} folders watched, {} walks queued",
             started.elapsed().as_millis(),
             engine.notify.watches(),
             engine.walks_queued()
         );
-        let next = self.setup.counters.epoch.load(Ordering::Acquire);
-        self.setup
-            .counters
-            .epoch
-            .store(next.wrapping_add(1).max(1), Ordering::Release);
+        let c = &self.setup.counters;
+        c.epoch
+            .store(c.opened.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
         self.note(Note::Ready);
         let gate = Never;
         let mut first_pending: Option<Instant> = None;
@@ -426,18 +446,18 @@ impl WriterThread {
                 mountinfo = fs::read("/proc/self/mountinfo").map_err(|e| e.to_string())?;
                 engine
                     .mounts_changed(&mountinfo, policy)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.private())?;
             }
-            engine.flush_deleted().map_err(|e| e.to_string())?;
+            engine.flush_deleted().map_err(|e| e.private())?;
             let due = first_pending.is_some_and(|t| t.elapsed() >= BATCH)
                 || engine.pending() >= BATCH_EVENTS
                 || (engine.pending() > 0 && engine.has_work(&gate));
             if due {
-                engine.apply().map_err(|e| e.to_string())?;
+                engine.apply().map_err(|e| e.private())?;
                 first_pending = None;
             }
             if engine.has_work(&gate) {
-                engine.step(&gate, STEP).map_err(|e| e.to_string())?;
+                engine.step(&gate, STEP).map_err(|e| e.private())?;
                 if engine.status.walks_done != walks_logged && engine.walks_queued() == 0 {
                     walks_logged = engine.status.walks_done;
                     eprintln!(
@@ -450,8 +470,8 @@ impl WriterThread {
         };
         match ended {
             Ended::Stop => {
-                engine.apply().map_err(|e| e.to_string())?;
-                engine.store.checkpoint().map_err(|e| e.to_string())?;
+                engine.apply().map_err(|e| e.private())?;
+                engine.store.checkpoint().map_err(|e| e.private())?;
                 self.setup.counters.epoch.store(0, Ordering::Release);
                 drop(engine);
                 eprintln!("vesper-search: stopped");
@@ -485,12 +505,18 @@ impl WriterThread {
     ) -> Result<Option<Ended>, String> {
         match cmd {
             Cmd::Policy(p) => {
-                engine.set_policy(&p, mountinfo).map_err(|e| e.to_string())?;
+                engine.set_policy(&p, mountinfo).map_err(|e| e.private())?;
                 *policy = p;
             }
-            Cmd::Pause => engine.paused = true,
-            Cmd::Resume => engine.paused = false,
-            Cmd::Reindex => engine.reindex().map_err(|e| e.to_string())?,
+            Cmd::Pause => {
+                engine.paused = true;
+                self.paused = true;
+            }
+            Cmd::Resume => {
+                engine.paused = false;
+                self.paused = false;
+            }
+            Cmd::Reindex => engine.reindex().map_err(|e| e.private())?,
             Cmd::Off => return Ok(Some(Ended::Off)),
             Cmd::Stop => return Ok(Some(Ended::Stop)),
             Cmd::ReaderDropped => {}
@@ -523,7 +549,7 @@ impl WriterThread {
     }
 }
 
-/// Notices the index file deleted or moved away, or its folder: a second inotify
+/// Notices the index file deleted, moved away or replaced, or its folder: a second inotify
 /// instance, so its watch can't collide with the index's own watches (with hidden
 /// files on, the index folder may be indexed too). Writes to the index don't wake it.
 struct IndexWatch {
@@ -552,6 +578,7 @@ impl IndexWatch {
         let cdir = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
         let mask = libc::IN_DELETE
             | libc::IN_MOVED_FROM
+            | libc::IN_MOVED_TO
             | libc::IN_DELETE_SELF
             | libc::IN_MOVE_SELF
             | libc::IN_ONLYDIR;
@@ -608,14 +635,25 @@ pub fn private_files(db: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The policy with its roots and exclusions resolved, as the index stores paths.
+/// The policy with its roots resolved, as the index stores paths. An exclusion keeps
+/// its own name (a link excluded by name stays out) and adds the folder it leads to.
 pub fn resolved(policy: &Policy) -> Policy {
     let mut p = policy.clone();
-    for path in p.roots.iter_mut().chain(p.excludes.iter_mut()) {
+    for path in p.roots.iter_mut() {
         if let Ok(real) = fs::canonicalize(&*path) {
             *path = real;
         }
     }
+    let mut excludes = Vec::new();
+    for path in &policy.excludes {
+        excludes.push(path.clone());
+        if let Ok(real) = fs::canonicalize(path) {
+            if !excludes.contains(&real) {
+                excludes.push(real);
+            }
+        }
+    }
+    p.excludes = excludes;
     p
 }
 

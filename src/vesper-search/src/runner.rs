@@ -186,10 +186,16 @@ pub fn target(store: &Store, id: &str, rules: &Rules) -> Result<std::result::Res
     if !rules.allows(&path) {
         return Ok(Err(Refused::NotAllowed));
     }
-    let same = std::fs::symlink_metadata(&path)
-        .is_ok_and(|m| m.ino() == entry.ino && m.dev() == entry.dev && m.is_dir() == entry.is_dir);
-    if !same {
+    let Some(meta) = std::fs::symlink_metadata(&path)
+        .ok()
+        .filter(|m| m.ino() == entry.ino && m.dev() == entry.dev && m.is_dir() == entry.is_dir)
+    else {
         return Ok(Err(Refused::Changed));
+    };
+    // A link opens what it points to: that must be allowed too.
+    if meta.file_type().is_symlink() && !std::fs::canonicalize(&path).is_ok_and(|real| showable(rules, &real))
+    {
+        return Ok(Err(Refused::NotAllowed));
     }
     // A folder on the way replaced by a link: the path no longer leads where it did.
     if !showable(rules, &path) {

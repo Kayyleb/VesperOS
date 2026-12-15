@@ -476,17 +476,25 @@ plasma-workspace 6.3.
 - **`Run(id, action)`:** the id is parsed; its incarnation must be the reader's (reopened
   first if stale), the row must exist, its path must be allowed by the current rules,
   its folder must resolve to itself, and the name must still be the same file (`lstat`:
-  device, inode and kind as stored). Otherwise nothing opens (a count is logged). Then:
+  device, inode and kind as stored). A link must lead somewhere the rules allow.
+  Otherwise nothing opens (a count is logged). The path can still change between the
+  check and `kde-open` (same-user processes only; they could open the file anyway).
+  Then:
   - default: `kde-open -- <absolute path>` (it turns the path into a local URL itself)
     as a transient service of the user's systemd manager: `StartTransientUnit`, mode
-    `fail`, `Type=exec`, `KillMode=process` (the app it starts must not die when
-    `kde-open` exits), `CollectMode=inactive-or-failed`, named
+    `fail`, `ExecStartEx` with `no-env-expand` (plain `ExecStart` would expand `${...}`
+    in a file name), `Type=exec`, `KillMode=process` (the app it starts must not die
+    when `kde-open` exits), `CollectMode=inactive-or-failed`, output to `null` (`kde-open`
+    may print the path), named
     `app-org.vesper.Search@<random>.service` (the XDG unit name form). A service, not a
     scope: a scope would adopt a child of the daemon, which shares its sandbox (2c).
     Unlike Baloo's runner, `kde-open` doesn't run executables (no open-or-execute
     prompt): a script opens in its app. Names that aren't UTF-8 can't be opened by Qt.
+    A desktop entry (`.desktop`) is shown in its folder instead: KIO follows a
+    `Type=Link` entry to its target, which the policy may exclude.
   - `openParentDir`: `org.freedesktop.FileManager1.ShowItems([url], "")`, letting D-Bus
-    start Dolphin; on an error reply, `kde-open` on the folder (as KIO does).
+    start Dolphin; on an error reply within 30 s, `kde-open` on the folder (as KIO does),
+    after the match is checked again against the policy as it is then.
   - Checked in the VM: the opened app runs in its own unit with the normal environment.
 - **`org.vesper.Search1`** (Settings, step 3, can only make calls, not receive signals,
   with Plasma 6.3's QML D-Bus module, so it polls `Status` while visible):
@@ -520,13 +528,16 @@ plasma-workspace 6.3.
 - **The index deleted while running:** the writer has a second inotify instance on the
   index's folder (the main name deleted or moved, or the folder itself). It then drops
   the index (as above), removes leftover side files under the lock (a stale WAL must
-  not join a new index), recreates the folder if needed, and starts again.
+  not join a new index; only files that hold SQLite's headers, or nothing), recreates the folder if needed, and starts again.
 - **`ctl`:** `vesper-search ctl status | pause | resume | reindex | on | off | policy |
   add PATH | remove PATH | exclude PATH | include PATH | hidden on|off | reset`. Calls
   are sent with `NO_AUTO_START`; with no daemon (`ServiceUnknown`), policy changes edit
   the file, `off` also deletes the index under the lock, and `pause`, `resume`,
   `reindex` fail with "not running". (`on` takes effect at the next start until 2c's
-  unit lets `ctl` start it.)
+  unit lets `ctl` start it.) The daemon holds a lock on the policy file
+  (`search.conf.lock`, `flock`) for its life; `ctl` takes it before editing the file,
+  so an edit never races a starting daemon, and a daemon it can't reach (another
+  session bus) makes it fail rather than edit a file the daemon would overwrite.
 - **`index`** on the default index while the daemon runs fails with "the daemon keeps
   this index; use vesper-search ctl reindex".
 - **Privacy:** no query, path or name in logs or D-Bus errors. Any process of the user

@@ -86,6 +86,22 @@ const ROOT_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Objec
 </node>
 "#;
 
+const ORG_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <node name="vesper"/>
+</node>
+"#;
+
+const VESPER_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <node name="Search"/>
+</node>
+"#;
+
+/// How long a file manager has to answer `ShowItems` before its failure no longer
+/// opens the folder instead.
+const SHOW_WAIT: Duration = Duration::from_secs(30);
+
 /// The policy file, or why it can't be used.
 enum PolicyState {
     Good(Policy),
@@ -116,10 +132,18 @@ struct Bus<'a> {
     wake: Arc<EventFd>,
     counters: Arc<Counters>,
     unwatched: Vec<i64>,
+    /// The writer was told to delete the index and hasn't said it did: no reader may
+    /// be opened, and no writer started.
+    off_sent: bool,
+    /// Calls waiting for the index to be deleted.
     deleting: Vec<Deleting>,
-    /// `ShowItems` calls in flight, by serial: the folder to open if it fails.
-    shows: HashMap<u32, PathBuf>,
+    /// `ShowItems` calls in flight, by serial: the match, checked again before its
+    /// folder is opened instead.
+    shows: HashMap<u32, (String, Instant)>,
+    /// False while the mount table can't be read: searches then find nothing.
+    mounts_ok: bool,
     last_call: Instant,
+    _policy_lock: Option<fs::File>,
 }
 
 pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
@@ -135,6 +159,16 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         eprintln!("vesper-search: already running");
         return Ok(());
     }
+    // Held for the daemon's life, so `ctl` never edits the file behind its back; a
+    // `ctl` holding it now finishes first, and its change is loaded below.
+    let policy_lock = match policy::lock(&opts.policy, Duration::from_secs(5)) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => return Err("another vesper-search daemon holds the search policy".into()),
+        Err(e) => {
+            eprintln!("vesper-search: can't lock the search policy ({:?})", e.kind());
+            None
+        }
+    };
     // Opened before the table is read, so a change in between is signalled.
     let mounts =
         fs::File::open("/proc/self/mountinfo").map_err(|e| format!("can't read the mount table: {e}"))?;
@@ -156,8 +190,12 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
     let wake = Arc::new(EventFd::new().map_err(|e| e.to_string())?);
     let counters = Arc::new(Counters::default());
     let db = store::follow_link(&opts.db).unwrap_or_else(|_| opts.db.clone());
+    let mut private = daemon::private_files(&db);
+    if !private.contains(&opts.db) {
+        private.push(opts.db.clone());
+    }
     let setup = WriterSetup {
-        private: daemon::private_files(&db),
+        private,
         db,
         counters: Arc::clone(&counters),
         notes: notes_tx,
@@ -177,9 +215,12 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         wake,
         counters,
         unwatched: Vec::new(),
+        off_sent: false,
         deleting: Vec::new(),
         shows: HashMap::new(),
+        mounts_ok: true,
         last_call: Instant::now(),
+        _policy_lock: policy_lock,
     };
     match &bus.policy {
         PolicyState::Good(p) if p.enabled => {
@@ -206,7 +247,7 @@ impl Bus<'_> {
         loop {
             self.dispatch()?;
             self.take_notes()?;
-            let timeout = if self.writer.is_none() && self.deleting.is_empty() {
+            let mut timeout = if self.writer.is_none() && !self.off_sent {
                 let left = IDLE_EXIT.saturating_sub(self.last_call.elapsed());
                 if left.is_zero() {
                     eprintln!("vesper-search: off and idle; exiting");
@@ -216,8 +257,18 @@ impl Bus<'_> {
             } else {
                 -1
             };
+            if !self.mounts_ok {
+                timeout = if timeout < 0 { 1000 } else { timeout.min(1000) };
+            }
+            // Replies not yet written go out when the socket takes them, without
+            // blocking this thread.
+            let out = if self.conn.channel().has_messages_to_send() {
+                libc::POLLOUT
+            } else {
+                0
+            };
             let mut fds = [
-                poll_fd(bus_fd, libc::POLLIN),
+                poll_fd(bus_fd, libc::POLLIN | out),
                 poll_fd(self.wake.raw(), libc::POLLIN),
                 poll_fd(signals.as_raw_fd(), libc::POLLIN),
                 poll_fd(mounts.as_raw_fd(), libc::POLLPRI),
@@ -233,11 +284,8 @@ impl Bus<'_> {
             if fds[1].revents != 0 {
                 self.wake.drain();
             }
-            if fds[3].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
-                if let Ok(text) = fs::read("/proc/self/mountinfo") {
-                    self.mountinfo = text;
-                    self.update_rules();
-                }
+            if fds[3].revents & (libc::POLLPRI | libc::POLLERR) != 0 || !self.mounts_ok {
+                self.refresh_mounts();
             }
         }
     }
@@ -259,8 +307,25 @@ impl Bus<'_> {
         while let Some(msg) = self.conn.channel().pop_message() {
             self.handle(msg);
         }
-        self.conn.channel().flush();
         Ok(())
+    }
+
+    /// Reads the mount table again. If that fails, searches find nothing until it
+    /// can be read: a new mount might be one that must not be searched.
+    fn refresh_mounts(&mut self) {
+        match fs::read("/proc/self/mountinfo") {
+            Ok(text) => {
+                self.mountinfo = text;
+                self.mounts_ok = true;
+            }
+            Err(_) => {
+                if self.mounts_ok {
+                    eprintln!("vesper-search: can't read the mount table; searches wait");
+                }
+                self.mounts_ok = false;
+            }
+        }
+        self.update_rules();
     }
 
     fn send(&self, msg: Message) -> Option<u32> {
@@ -292,8 +357,14 @@ impl Bus<'_> {
                     .and_then(|e| e.name().map(str::to_string))
                     .unwrap_or_default();
                 match serial.and_then(|s| self.shows.remove(&s)) {
-                    // No file manager answered: open the folder instead, as KIO does.
-                    Some(folder) => self.open(&folder),
+                    // No file manager answered: open the folder instead, as KIO does,
+                    // if the match may still be opened under the policy as it is now.
+                    Some((id, sent)) if sent.elapsed() < SHOW_WAIT => {
+                        if let Some(path) = self.authorized(&id) {
+                            self.open(path.parent().unwrap_or(Path::new("/")));
+                        }
+                    }
+                    Some(_) => {}
                     None => eprintln!("vesper-search: a call failed ({name})"),
                 }
             }
@@ -306,12 +377,19 @@ impl Bus<'_> {
         let path = msg.path().map(|p| p.to_string()).unwrap_or_default();
         let iface = msg.interface().map(|i| i.to_string()).unwrap_or_default();
         let member = msg.member().map(|m| m.to_string()).unwrap_or_default();
+        if let Some(want) = in_signature(&path, &iface, &member) {
+            if signature(msg) != want {
+                return Some(invalid(msg));
+            }
+        }
         match (path.as_str(), iface.as_str(), member.as_str()) {
             (_, "org.freedesktop.DBus.Introspectable", "Introspect") => {
                 let xml = match path.as_str() {
                     RUNNER_PATH => RUNNER_XML,
                     CONTROL_PATH => CONTROL_XML,
                     "/" => ROOT_XML,
+                    "/org" => ORG_XML,
+                    "/org/vesper" => VESPER_XML,
                     _ => {
                         return Some(error(
                             msg,
@@ -405,14 +483,17 @@ impl Bus<'_> {
             "UnwatchedFolders" => {
                 self.ensure_reader();
                 let mut cache = HashMap::new();
-                let paths: Vec<String> = match &self.reader {
-                    Some((_, store)) => self
+                // Only what the policy allows now: the writer purges newly excluded
+                // folders later.
+                let paths: Vec<String> = match (&self.reader, &self.rules) {
+                    (Some((_, store)), Some(rules)) => self
                         .unwatched
                         .iter()
                         .filter_map(|&id| store.path_of(id, &mut cache).ok().flatten())
+                        .filter(|p| rules.allows(p))
                         .map(|p| escape_path(&p))
                         .collect(),
-                    None => Vec::new(),
+                    _ => Vec::new(),
                 };
                 msg.method_return().append1(paths)
             }
@@ -440,12 +521,16 @@ impl Bus<'_> {
             ));
         };
         let mut p = current.clone();
+        let off = edit == Edit::Enabled(false);
         match p.edit(edit) {
             Err(e) => Some(error(
                 msg,
                 &format!("org.vesper.Search1.Error.{}", e.name()),
                 &e.to_string(),
             )),
+            // Off again: the index may still be there (a delete that failed or is under
+            // way), and off means no index.
+            Ok(false) if off => self.go_off(msg),
             Ok(false) => Some(msg.method_return()),
             Ok(true) => self.set_policy(p, msg),
         }
@@ -462,31 +547,48 @@ impl Bus<'_> {
             ));
         }
         self.policy = PolicyState::Good(p.clone());
-        if p.enabled {
-            self.update_rules();
+        self.update_rules();
+        if !p.enabled {
+            return self.go_off(msg);
+        }
+        if self.off_sent {
+            // The writer is deleting the index; a new one starts once it has.
+        } else {
             match &self.writer {
                 Some(w) => w.send(Cmd::Policy(daemon::resolved(&p))),
                 None => self.turn_on(&p),
             }
-            return Some(msg.method_return());
         }
-        self.rules = None;
-        match self.writer.as_ref() {
-            Some(w) => {
-                // The reader goes first: the writer deletes the index next.
-                self.reader = None;
-                w.send(Cmd::Off);
-                self.deleting.push(Deleting {
-                    ok: msg.method_return(),
-                    failed: error(msg, "org.vesper.Search1.Error.Failed", "can't delete the index"),
-                });
-                None
+        Some(msg.method_return())
+    }
+
+    /// Deletes the index (through the writer, if one runs). The reply waits for it.
+    fn go_off(&mut self, msg: &Message) -> Option<Message> {
+        let failed = || error(msg, "org.vesper.Search1.Error.Failed", "can't delete the index");
+        if !self.off_sent {
+            match self.writer.as_ref() {
+                Some(w) => {
+                    // The reader goes first, and no other opens: the writer deletes
+                    // the index next.
+                    self.reader = None;
+                    self.off_sent = true;
+                    w.send(Cmd::Off);
+                }
+                None => {
+                    return Some(match crate::delete_index_now(&self.setup.db) {
+                        Ok(()) => msg.method_return(),
+                        Err(_) => failed(),
+                    });
+                }
             }
-            None => Some(match crate::delete_index_now(&self.setup.db) {
-                Ok(()) => msg.method_return(),
-                Err(_) => error(msg, "org.vesper.Search1.Error.Failed", "can't delete the index"),
-            }),
         }
+        if !msg.get_no_reply() {
+            self.deleting.push(Deleting {
+                ok: msg.method_return(),
+                failed: failed(),
+            });
+        }
+        None
     }
 
     fn turn_on(&mut self, p: &Policy) {
@@ -500,7 +602,7 @@ impl Bus<'_> {
     /// The rules searches follow, from the policy and the mount table.
     fn update_rules(&mut self) {
         self.rules = match &self.policy {
-            PolicyState::Good(p) if p.enabled => Some(rules_for(
+            PolicyState::Good(p) if p.enabled && self.mounts_ok => Some(rules_for(
                 &daemon::resolved(p),
                 &self.mountinfo,
                 &self.setup.private,
@@ -524,6 +626,8 @@ impl Bus<'_> {
                     if let Some(w) = self.writer.take() {
                         w.join();
                     }
+                    self.off_sent = false;
+                    self.reader = None;
                     self.unwatched.clear();
                     if let Err(e) = &result {
                         eprintln!("vesper-search: can't delete the index: {e}");
@@ -531,7 +635,14 @@ impl Bus<'_> {
                     for d in std::mem::take(&mut self.deleting) {
                         self.send(if result.is_ok() { d.ok } else { d.failed });
                     }
-                    eprintln!("vesper-search: file search is off");
+                    match &self.policy {
+                        // Turned on again while the index was being deleted.
+                        PolicyState::Good(p) if p.enabled => {
+                            let p = p.clone();
+                            self.turn_on(&p);
+                        }
+                        _ => eprintln!("vesper-search: file search is off"),
+                    }
                 }
                 Note::Fatal(e) => {
                     self.reader = None;
@@ -549,7 +660,7 @@ impl Bus<'_> {
     /// already (in this epoch).
     fn ensure_reader(&mut self) {
         let epoch = self.counters.epoch.load(Ordering::Acquire);
-        if epoch == 0 {
+        if epoch == 0 || self.off_sent {
             self.reader = None;
             return;
         }
@@ -586,28 +697,37 @@ impl Bus<'_> {
     }
 
     fn run_match(&mut self, id: &str, action: &str) {
-        if self.rules.is_none() {
-            return;
-        }
-        self.ensure_reader();
-        let (Some((_, store)), Some(rules)) = (&self.reader, &self.rules) else {
+        let Some(path) = self.authorized(id) else {
             return;
         };
-        let path = match runner::target(store, id, rules) {
-            Ok(Ok(path)) => path,
+        match action {
+            // A desktop entry that is a link would open its target, which the policy
+            // may exclude: it is shown in its folder instead.
+            "" if path.extension().is_some_and(|e| e == "desktop") => self.show(id, &path),
+            "" => self.open(&path),
+            a if a == runner::OPEN_FOLDER.0 => self.show(id, &path),
+            _ => {}
+        }
+    }
+
+    /// The path of match `id`, if the policy as it is now lets it be opened.
+    fn authorized(&mut self, id: &str) -> Option<PathBuf> {
+        // Search off, or the mount table unreadable: nothing is opened.
+        self.rules.as_ref()?;
+        self.ensure_reader();
+        let (Some((_, store)), Some(rules)) = (&self.reader, &self.rules) else {
+            return None;
+        };
+        match runner::target(store, id, rules) {
+            Ok(Ok(path)) => Some(path),
             Ok(Err(why)) => {
                 eprintln!("vesper-search: not opened ({why:?})");
-                return;
+                None
             }
             Err(_) => {
                 eprintln!("vesper-search: not opened (index error)");
-                return;
+                None
             }
-        };
-        match action {
-            "" => self.open(&path),
-            a if a == runner::OPEN_FOLDER.0 => self.show(&path),
-            _ => {}
         }
     }
 
@@ -625,18 +745,23 @@ impl Bus<'_> {
             "app-org.vesper.Search@{:016x}.service",
             u64::from_ne_bytes(random)
         );
-        let exec: Vec<(String, Vec<String>, bool)> = vec![(
+        // ExecStartEx with no-env-expand: plain ExecStart would expand `${...}` in a
+        // file name before kde-open saw it.
+        let exec: Vec<(String, Vec<String>, Vec<String>)> = vec![(
             "/usr/bin/kde-open".into(),
             vec!["kde-open".into(), "--".into(), path.into()],
-            false,
+            vec!["no-env-expand".into()],
         )];
         let props: Props = vec![
             (
                 "Description".into(),
                 Variant(Box::new("Opened from search".to_string())),
             ),
-            ("ExecStart".into(), Variant(Box::new(exec))),
+            ("ExecStartEx".into(), Variant(Box::new(exec))),
             ("Type".into(), Variant(Box::new("exec".to_string()))),
+            // kde-open's messages can name the file: keep them out of the journal.
+            ("StandardOutput".into(), Variant(Box::new("null".to_string()))),
+            ("StandardError".into(), Variant(Box::new("null".to_string()))),
             // The app kde-open starts must not end when kde-open does.
             ("KillMode".into(), Variant(Box::new("process".to_string()))),
             (
@@ -660,8 +785,8 @@ impl Bus<'_> {
 
     /// Shows `path` selected in the file manager (D-Bus may start it); if that fails,
     /// opens its folder.
-    fn show(&mut self, path: &Path) {
-        let folder = path.parent().unwrap_or(Path::new("/")).to_path_buf();
+    fn show(&mut self, id: &str, path: &Path) {
+        self.shows.retain(|_, (_, sent)| sent.elapsed() < SHOW_WAIT);
         let Ok(m) = Message::new_method_call(
             "org.freedesktop.FileManager1",
             "/org/freedesktop/FileManager1",
@@ -671,12 +796,12 @@ impl Bus<'_> {
             return;
         };
         if let Some(serial) = self.send(m.append2(vec![runner::file_url(path)], "")) {
-            self.shows.insert(serial, folder);
+            self.shows.insert(serial, (id.to_string(), Instant::now()));
         }
     }
 
     fn status(&mut self) -> PropMap {
-        let (state, reason) = if !self.deleting.is_empty() {
+        let (state, reason) = if self.off_sent {
             ("deleting", None)
         } else {
             match &self.policy {
@@ -743,6 +868,42 @@ fn error(msg: &Message, name: &str, text: &str) -> Message {
         .unwrap_or_else(|_| ErrorName::from("org.vesper.Search1.Error.Failed"));
     let text = CString::new(text).unwrap_or_default();
     msg.error(&name, &text)
+}
+
+/// The arguments each method takes, checked whole before anything is done.
+fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
+    match (path, iface, member) {
+        (_, "org.freedesktop.DBus.Introspectable", "Introspect") => Some(""),
+        (_, "org.freedesktop.DBus.Peer", "Ping") => Some(""),
+        (RUNNER_PATH, RUNNER | "", m) => match m {
+            "Match" | "SetActivationToken" => Some("s"),
+            "Run" => Some("ss"),
+            "Actions" | "Config" | "Teardown" => Some(""),
+            _ => None,
+        },
+        (CONTROL_PATH, CONTROL | "", m) => match m {
+            "SetEnabled" | "SetHidden" => Some("b"),
+            "AddRoot" | "AddExclude" | "RemoveRoot" | "RemoveExclude" => Some("s"),
+            "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex" => {
+                Some("")
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A message's argument types, e.g. `ss`.
+fn signature(msg: &Message) -> String {
+    let mut it = msg.iter_init();
+    let mut sig = String::new();
+    while it.arg_type() != dbus::arg::ArgType::Invalid {
+        sig.push_str(&it.signature());
+        if !it.next() {
+            break;
+        }
+    }
+    sig
 }
 
 fn invalid(msg: &Message) -> Message {
