@@ -246,3 +246,80 @@ fn index_from_before_the_device_column_can_be_indexed_again() {
     );
     assert!(Store::open_read(&db).unwrap().find(&leaf).unwrap().is_some());
 }
+
+#[test]
+fn a_file_replaced_by_another_file_keeps_its_row_and_takes_the_new_identity() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let s = Store::open(&db).unwrap();
+    let root = s.upsert_root(Path::new("/r"), 1).unwrap();
+    let first = s.put(root, b"notes.txt", &stat(7, false), 1).unwrap();
+    assert!(first.fresh);
+    for (dev, ino) in [(1, 8), (2, 8), (2, 0)] {
+        let saved = Stat {
+            dev,
+            ino,
+            size: 99,
+            ..stat(ino, false)
+        };
+        let again = s.put(root, b"notes.txt", &saved, 2).unwrap();
+        assert!(!again.fresh && again.gone_dirs.is_empty());
+        assert_eq!(again.id, first.id);
+        let row = s.row(first.id).unwrap().unwrap();
+        assert_eq!((row.dev, row.ino), (dev, ino));
+    }
+    let size: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT size FROM entries WHERE id=?1", [first.id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(size, 99);
+    let hits = s.substring("notes", 10, 0).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [first.id]);
+}
+
+#[test]
+fn a_file_moved_over_a_file_leaves_the_destination_row_with_the_new_file() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let s = Store::open(&db).unwrap();
+    let root = s.upsert_root(Path::new("/r"), 1).unwrap();
+    let doc = s.put(root, b"report.odt", &stat(1, false), 1).unwrap().id;
+    let tmp_stat = Stat {
+        size: 4321,
+        mtime: 777,
+        ..stat(2, false)
+    };
+    let tmp = s.put(root, b".report.tmp", &tmp_stat, 1).unwrap().id;
+    let gone = s.move_row(tmp, root, b"report.odt", 5).unwrap();
+    assert!(gone.is_empty());
+    assert_eq!(s.lookup(root, b"report.odt").unwrap().unwrap().id, doc);
+    assert!(s.row(tmp).unwrap().is_none());
+    assert!(s.lookup(root, b".report.tmp").unwrap().is_none());
+    assert_eq!(s.row(doc).unwrap().unwrap().ino, 2);
+    let stored: (i64, i64, i64) = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT size, mtime, gen FROM entries WHERE id=?1", [doc], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(stored, (4321, 777, 5));
+    assert!(s.substring("tmp", 10, 0).unwrap().is_empty());
+    let hits = s.substring("report", 10, 0).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [doc]);
+}
+
+#[test]
+fn a_file_moved_over_a_folder_or_a_folder_over_a_file_replaces_the_row() {
+    let s = Store::open_in_memory().unwrap();
+    let root = s.upsert_root(Path::new("/r"), 1).unwrap();
+    let folder = s.put(root, b"a", &stat(1, true), 1).unwrap().id;
+    let inside = s.put(folder, b"inside", &stat(2, false), 1).unwrap().id;
+    let file = s.put(root, b"b", &stat(3, false), 1).unwrap().id;
+    assert_eq!(s.move_row(file, root, b"a", 2).unwrap(), [folder]);
+    assert_eq!(s.lookup(root, b"a").unwrap().unwrap().id, file);
+    assert!(s.row(folder).unwrap().is_none() && s.row(inside).unwrap().is_none());
+    let dir = s.put(root, b"c", &stat(4, true), 2).unwrap().id;
+    assert!(s.move_row(dir, root, b"a", 3).unwrap().is_empty());
+    assert_eq!(s.lookup(root, b"a").unwrap().unwrap().id, dir);
+    assert!(s.row(file).unwrap().is_none());
+}

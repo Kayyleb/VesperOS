@@ -171,8 +171,11 @@ fn queued_hints_restat_coalesce_and_walk_new_folders_ahead_of_recovery() {
     let before = e.status.entries_written;
     e.apply().unwrap();
     assert_eq!(e.status.entries_written, before + 1);
-    assert_ne!(id(&e, &old), original);
-    assert!(e.store.row(original).unwrap().is_none());
+    // Deleted and made again at the same name: the same row, now the new file.
+    assert_eq!(id(&e, &old), original);
+    let row = e.store.row(original).unwrap().unwrap();
+    assert_eq!(row.ino, fs::symlink_metadata(&old).unwrap().ino());
+    assert_ne!(row.ino, fs::symlink_metadata(t.path("held")).unwrap().ino());
 
     e.reconcile().unwrap();
     t.dir("home/new");
@@ -897,4 +900,119 @@ fn rename_on_the_final_recovery_read_indexes_the_newly_allowed_child() {
     drain(&mut e, &Never);
     id(&e, &t.path("home/after/private/leaf"));
     assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn a_save_that_renames_a_new_file_over_the_old_keeps_the_old_id() {
+    let t = TempDir::new();
+    let doc = t.file("home/report.odt");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let original = id(&e, &doc);
+    // How editors save: write a new file beside it, then rename it over the old one.
+    fs::write(t.path("home/report.odt.new"), b"new contents, longer").unwrap();
+    apply(&mut e, vec![changed(root, b"report.odt.new")]);
+    let tmp = id(&e, &t.path("home/report.odt.new"));
+    fs::rename(t.path("home/report.odt.new"), &doc).unwrap();
+    apply(&mut e, pair(root, b"report.odt.new", root, b"report.odt"));
+    assert_eq!(id(&e, &doc), original);
+    let row = e.store.row(original).unwrap().unwrap();
+    assert_eq!(row.ino, fs::symlink_metadata(&doc).unwrap().ino());
+    assert!(e.store.row(tmp).unwrap().is_none());
+    assert!(e.store.lookup(root, b"report.odt.new").unwrap().is_none());
+    let hits = e.store.substring("report", 10, 0).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [original]);
+}
+
+#[test]
+fn a_folder_replaced_by_a_new_folder_still_gets_a_new_id() {
+    let t = TempDir::new();
+    t.file("home/album/one.jpg");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let album = id(&e, &t.path("home/album"));
+    let one = id(&e, &t.path("home/album/one.jpg"));
+    fs::rename(t.path("home/album"), t.path("held")).unwrap();
+    t.file("home/album/two.jpg");
+    apply(&mut e, vec![changed(root, b"album")]);
+    drain(&mut e, &Never);
+    assert_ne!(id(&e, &t.path("home/album")), album);
+    assert!(e.store.row(one).unwrap().is_none());
+    id(&e, &t.path("home/album/two.jpg"));
+}
+
+#[test]
+fn a_save_from_a_new_file_the_index_never_saw_keeps_the_old_id() {
+    let t = TempDir::new();
+    let doc = t.file("home/report.odt");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let original = id(&e, &doc);
+    // The new file is written and renamed over before any event for it is applied.
+    fs::write(t.path("home/report.odt.new"), b"saved again, a bit longer").unwrap();
+    fs::rename(t.path("home/report.odt.new"), &doc).unwrap();
+    apply(&mut e, pair(root, b"report.odt.new", root, b"report.odt"));
+    assert_eq!(id(&e, &doc), original);
+    assert_eq!(
+        e.store.row(original).unwrap().unwrap().ino,
+        fs::symlink_metadata(&doc).unwrap().ino()
+    );
+    assert!(e.store.lookup(root, b"report.odt.new").unwrap().is_none());
+}
+
+#[test]
+fn a_file_moved_over_a_file_in_another_folder_keeps_the_destination_id() {
+    let t = TempDir::new();
+    t.file("home/a/x.txt");
+    let dest = t.file("home/b/x.txt");
+    let mut e = indexed(&t);
+    let a = id(&e, &t.path("home/a"));
+    let b = id(&e, &t.path("home/b"));
+    let moving = id(&e, &t.path("home/a/x.txt"));
+    let kept = id(&e, &dest);
+    fs::rename(t.path("home/a/x.txt"), &dest).unwrap();
+    apply(&mut e, pair(a, b"x.txt", b, b"x.txt"));
+    assert_eq!(id(&e, &dest), kept);
+    assert!(e.store.row(moving).unwrap().is_none());
+    assert!(e.store.lookup(a, b"x.txt").unwrap().is_none());
+    assert_eq!(
+        e.store.row(kept).unwrap().unwrap().ino,
+        fs::symlink_metadata(&dest).unwrap().ino()
+    );
+}
+
+#[test]
+fn a_full_walk_after_a_save_keeps_the_id_and_the_row() {
+    let t = TempDir::new();
+    let doc = t.file("home/notes.txt");
+    let mut e = indexed(&t);
+    let original = id(&e, &doc);
+    // Saved while no events were read (as after an overflow): only a walk sees it.
+    fs::write(t.path("home/notes.txt.new"), b"v2").unwrap();
+    fs::rename(t.path("home/notes.txt.new"), &doc).unwrap();
+    e.reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert_eq!(id(&e, &doc), original);
+    assert_eq!(
+        e.store.row(original).unwrap().unwrap().ino,
+        fs::symlink_metadata(&doc).unwrap().ino()
+    );
+}
+
+#[test]
+fn a_link_replaced_by_a_file_at_the_same_name_keeps_the_id() {
+    let t = TempDir::new();
+    let target = t.file("home/target.txt");
+    std::os::unix::fs::symlink(&target, t.path("home/shortcut")).unwrap();
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let original = id(&e, &t.path("home/shortcut"));
+    fs::remove_file(t.path("home/shortcut")).unwrap();
+    fs::write(t.path("home/shortcut"), b"now a plain file").unwrap();
+    apply(&mut e, vec![changed(root, b"shortcut")]);
+    assert_eq!(id(&e, &t.path("home/shortcut")), original);
+    assert_eq!(
+        e.store.row(original).unwrap().unwrap().ino,
+        fs::symlink_metadata(t.path("home/shortcut")).unwrap().ino()
+    );
 }
