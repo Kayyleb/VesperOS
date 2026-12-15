@@ -285,6 +285,12 @@ impl WriterThread {
                 }
                 Ended::Gone => {
                     eprintln!("vesper-search: the index was removed; building it again");
+                    // A file renamed over the index is discarded too: SQLite leaves the
+                    // old index's WAL when its file has moved, and that WAL would join
+                    // whatever is at the name now. The index is rebuilt from the disk.
+                    if let Err(e) = store::delete_index(&db) {
+                        eprintln!("vesper-search: can't clear the index: {}", e.private());
+                    }
                     drop(lock);
                 }
             }
