@@ -1222,3 +1222,59 @@ fn a_link_replaced_by_a_file_at_the_same_name_keeps_the_id() {
         fs::symlink_metadata(t.path("home/shortcut")).unwrap().ino()
     );
 }
+
+#[test]
+fn the_routine_rescan_waits_for_the_gate_without_counting_as_behind() {
+    let t = TempDir::new();
+    t.file("home/first.txt");
+    let mut e = indexed(&t);
+    // Made while no events were read.
+    let missed = t.file("home/missed.txt");
+    e.routine_reconcile().unwrap();
+    assert_eq!(e.walks_queued(), 1);
+    assert_eq!(e.walks_pending(), 0);
+    assert!(!e.waits_for_gate());
+    assert!(e.store.dirty().unwrap().is_empty());
+    assert!(!e.has_work(&Never));
+    // Queued once only.
+    e.routine_reconcile().unwrap();
+    assert_eq!(e.walks_queued(), 1);
+    drain(&mut e, &Never);
+    assert!(e.store.find(&missed).unwrap().is_none());
+    drain(&mut e, &Allow);
+    id(&e, &missed);
+    assert_eq!(e.walks_queued(), 0);
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn a_recovery_of_a_root_with_a_routine_rescan_queued_counts_and_is_kept() {
+    let t = TempDir::new();
+    t.file("home/first.txt");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    e.routine_reconcile().unwrap();
+    // A recovery of the same root (as after lost events): now owed, and marked dirty
+    // so it survives a restart.
+    e.reconcile().unwrap();
+    assert_eq!(e.walks_queued(), 1);
+    assert_eq!(e.walks_pending(), 1);
+    assert!(e.waits_for_gate());
+    assert_eq!(e.store.dirty().unwrap(), [root]);
+    drain(&mut e, &Allow);
+    assert!(e.store.dirty().unwrap().is_empty());
+    assert!(!e.waits_for_gate());
+}
+
+#[test]
+fn the_routine_rescan_skips_a_root_already_queued() {
+    let t = TempDir::new();
+    t.file("home/first.txt");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    e.reconcile().unwrap();
+    e.routine_reconcile().unwrap();
+    assert_eq!(e.walks_queued(), 1);
+    assert!(e.waits_for_gate());
+    assert_eq!(e.store.dirty().unwrap(), [root]);
+}

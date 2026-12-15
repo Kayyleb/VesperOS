@@ -1,0 +1,165 @@
+//! The Wayland idle client against a stand-in compositor on a socket pair.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+use vesper_search::idle::{Arg, IdleWatch, TIMEOUT, encode};
+
+/// Reads whole messages the client sent: (object, opcode, body).
+fn requests(server: &mut UnixStream, count: usize) -> Vec<(u32, u32, Vec<u8>)> {
+    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    while out.len() < count {
+        let mut chunk = [0u8; 512];
+        let n = server.read(&mut chunk).unwrap();
+        assert!(n > 0, "the client closed");
+        buf.extend_from_slice(&chunk[..n]);
+        while buf.len() >= 8 {
+            let object = u32::from_ne_bytes(buf[0..4].try_into().unwrap());
+            let word = u32::from_ne_bytes(buf[4..8].try_into().unwrap());
+            let size = (word >> 16) as usize;
+            if buf.len() < size {
+                break;
+            }
+            out.push((object, word & 0xffff, buf[8..size].to_vec()));
+            buf.drain(..size);
+        }
+    }
+    out
+}
+
+fn words(body: &[u8]) -> Vec<u32> {
+    body.chunks(4)
+        .map(|c| u32::from_ne_bytes(c.try_into().unwrap()))
+        .collect()
+}
+
+/// Reads until the client reports something or `tries` reads pass.
+fn read_until(w: &mut IdleWatch) -> std::io::Result<Option<bool>> {
+    for _ in 0..200 {
+        match w.read()? {
+            Some(v) => return Ok(Some(v)),
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    Ok(None)
+}
+
+fn announce(server: &mut UnixStream, globals: &[(u32, &str)]) {
+    for (name, iface) in globals {
+        server
+            .write_all(&encode(2, 0, &[Arg::Uint(*name), Arg::Str(iface), Arg::Uint(1)]))
+            .unwrap();
+    }
+    server.write_all(&encode(3, 0, &[Arg::Uint(0)])).unwrap();
+}
+
+#[test]
+fn asks_for_a_five_minute_notice_and_reports_idle_and_resumed() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    let first = requests(&mut server, 2);
+    // wl_display.get_registry(2), wl_display.sync(3)
+    assert_eq!((first[0].0, first[0].1, words(&first[0].2)), (1, 1, vec![2]));
+    assert_eq!((first[1].0, first[1].1, words(&first[1].2)), (1, 0, vec![3]));
+    announce(
+        &mut server,
+        &[(3, "wl_compositor"), (7, "wl_seat"), (9, "ext_idle_notifier_v1")],
+    );
+    assert_eq!(read_until(&mut w).unwrap(), None);
+    let asks = requests(&mut server, 3);
+    // wl_registry.bind(9, "ext_idle_notifier_v1", 1, 4)
+    assert_eq!((asks[0].0, asks[0].1), (2, 0));
+    assert_eq!(
+        asks[0].2,
+        encode(
+            0,
+            0,
+            &[
+                Arg::Uint(9),
+                Arg::Str("ext_idle_notifier_v1"),
+                Arg::Uint(1),
+                Arg::Uint(4)
+            ]
+        )[8..]
+    );
+    assert_eq!(
+        asks[1].2,
+        encode(
+            0,
+            0,
+            &[Arg::Uint(7), Arg::Str("wl_seat"), Arg::Uint(1), Arg::Uint(5)]
+        )[8..]
+    );
+    // ext_idle_notifier_v1.get_idle_notification(6, 300000, seat 5)
+    assert_eq!((asks[2].0, asks[2].1), (4, 1));
+    assert_eq!(words(&asks[2].2), vec![6, TIMEOUT.as_millis() as u32, 5]);
+    assert_eq!(TIMEOUT, Duration::from_secs(300));
+    assert!(!w.idle());
+    // The seat's capabilities are ignored; idled and resumed are reported once each.
+    server.write_all(&encode(5, 0, &[Arg::Uint(3)])).unwrap();
+    server.write_all(&encode(6, 0, &[])).unwrap();
+    assert_eq!(read_until(&mut w).unwrap(), Some(true));
+    assert!(w.idle());
+    server.write_all(&encode(6, 0, &[])).unwrap();
+    assert_eq!(read_until(&mut w).unwrap(), None);
+    server.write_all(&encode(6, 1, &[])).unwrap();
+    assert_eq!(read_until(&mut w).unwrap(), Some(false));
+}
+
+#[test]
+fn messages_split_across_reads_are_put_together() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    requests(&mut server, 2);
+    announce(&mut server, &[(7, "wl_seat"), (9, "ext_idle_notifier_v1")]);
+    read_until(&mut w).unwrap();
+    requests(&mut server, 3);
+    let idled = encode(6, 0, &[]);
+    server.write_all(&idled[..5]).unwrap();
+    assert_eq!(w.read().unwrap(), None);
+    server.write_all(&idled[5..]).unwrap();
+    assert_eq!(read_until(&mut w).unwrap(), Some(true));
+}
+
+#[test]
+fn a_compositor_without_the_protocol_is_an_error() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    requests(&mut server, 2);
+    announce(&mut server, &[(7, "wl_seat")]);
+    let e = read_until(&mut w).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn a_protocol_error_or_a_closed_connection_is_an_error() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    requests(&mut server, 2);
+    server
+        .write_all(&encode(1, 0, &[Arg::Uint(1), Arg::Uint(0), Arg::Str("bad")]))
+        .unwrap();
+    assert!(read_until(&mut w).is_err());
+
+    let (client, server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    drop(server);
+    assert!(read_until(&mut w).is_err());
+}
+
+#[test]
+fn a_malformed_size_is_an_error() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    requests(&mut server, 2);
+    let mut bad = encode(6, 0, &[]);
+    // A size of 6 (not a multiple of 4), opcode 0.
+    bad[4..8].copy_from_slice(&(6u32 << 16).to_ne_bytes());
+    server.write_all(&bad).unwrap();
+    assert_eq!(
+        read_until(&mut w).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+}

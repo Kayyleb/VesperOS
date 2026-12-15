@@ -124,7 +124,11 @@ impl Env {
         let mut cmd = self.t.command();
         // English texts whatever the machine's language.
         cmd.env("DBUS_SESSION_BUS_ADDRESS", &self.bus.address)
-            .env("LC_ALL", "C.UTF-8");
+            .env("LC_ALL", "C.UTF-8")
+            // The private bus stands in for the system bus too (UPower), and no
+            // compositor unless a test brings one: the machine's own never leak in.
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &self.bus.address)
+            .env_remove("WAYLAND_DISPLAY");
         cmd
     }
 
@@ -545,6 +549,10 @@ pub enum Answer {
     Nothing,
     /// An error of this name.
     Error(&'static str),
+    /// A method return holding a boolean (the screen locker's `GetActive`).
+    Bool(bool),
+    /// A method return holding a variant boolean (a property's `Get`).
+    VariantBool(bool),
 }
 
 /// A service on the bus that records the calls it gets and answers them.
@@ -552,6 +560,8 @@ pub struct Stub {
     calls: Arc<Mutex<Vec<Call>>>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    /// Signals for the stub to send from its own connection (so they carry its name).
+    signals: mpsc::Sender<Message>,
 }
 
 impl Stub {
@@ -559,12 +569,17 @@ impl Stub {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel();
+        let (signals, to_send) = mpsc::channel::<Message>();
         let (c, s, address) = (Arc::clone(&calls), Arc::clone(&stop), address.to_string());
         let handle = std::thread::spawn(move || {
             let conn = Connection::new_address(&address).unwrap();
             conn.request_name(name, false, false, true).unwrap();
             ready_tx.send(()).unwrap();
             while !s.load(Ordering::SeqCst) {
+                while let Ok(signal) = to_send.try_recv() {
+                    let _ = conn.channel().send(signal);
+                    conn.channel().flush();
+                }
                 let Ok(Some(msg)) = conn.channel().blocking_pop_message(Duration::from_millis(50)) else {
                     continue;
                 };
@@ -581,6 +596,8 @@ impl Stub {
                     Answer::Error(n) => {
                         msg.error(&ErrorName::new(n).unwrap(), &CString::new("refused").unwrap())
                     }
+                    Answer::Bool(b) => msg.method_return().append1(b),
+                    Answer::VariantBool(b) => msg.method_return().append1(dbus::arg::Variant(b)),
                 };
                 let _ = conn.channel().send(reply);
             }
@@ -590,7 +607,13 @@ impl Stub {
             calls,
             stop,
             handle: Some(handle),
+            signals,
         }
+    }
+
+    /// Sends `signal` from the stub's connection.
+    pub fn emit(&self, signal: Message) {
+        self.signals.send(signal).unwrap();
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -615,4 +638,111 @@ impl Drop for Stub {
 /// A clean exit status: code 0, not a signal.
 pub fn exited_cleanly(s: ExitStatus) -> bool {
     s.code() == Some(0) && s.signal().is_none()
+}
+
+/// A stand-in compositor on a socket in the test's folder: answers the registry with a
+/// seat and the idle notifier, and sends idled or resumed when told.
+pub struct Compositor {
+    pub path: PathBuf,
+    /// The notification object the client asked for, once it has.
+    asked: Arc<Mutex<Option<(u32, u32)>>>,
+    events: mpsc::Sender<u32>,
+    _handle: JoinHandle<()>,
+}
+
+impl Compositor {
+    pub fn start(t: &TempDir) -> Compositor {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        use vesper_search::idle::{Arg, encode};
+        let path = t.path("wayland-test");
+        let listener = UnixListener::bind(&path).unwrap();
+        let asked = Arc::new(Mutex::new(None));
+        let (events, wanted) = mpsc::channel::<u32>();
+        let a = Arc::clone(&asked);
+        let handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+            let mut buf: Vec<u8> = Vec::new();
+            let mut notification = None;
+            loop {
+                let mut chunk = [0u8; 1024];
+                match stream.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(_) => {}
+                }
+                while buf.len() >= 8 {
+                    let object = u32::from_ne_bytes(buf[0..4].try_into().unwrap());
+                    let word = u32::from_ne_bytes(buf[4..8].try_into().unwrap());
+                    let (size, opcode) = ((word >> 16) as usize, word & 0xffff);
+                    if buf.len() < size {
+                        break;
+                    }
+                    let body: Vec<u8> = buf[8..size].to_vec();
+                    buf.drain(..size);
+                    let word_at = |i: usize| u32::from_ne_bytes(body[i * 4..i * 4 + 4].try_into().unwrap());
+                    match (object, opcode) {
+                        // wl_display.sync(callback): announce, then done.
+                        (1, 0) => {
+                            let callback = word_at(0);
+                            for (name, iface) in
+                                [(3, "wl_compositor"), (7, "wl_seat"), (9, "ext_idle_notifier_v1")]
+                            {
+                                let _ = stream.write_all(&encode(
+                                    2,
+                                    0,
+                                    &[Arg::Uint(name), Arg::Str(iface), Arg::Uint(1)],
+                                ));
+                            }
+                            let _ = stream.write_all(&encode(callback, 0, &[Arg::Uint(0)]));
+                        }
+                        // ext_idle_notifier_v1.get_idle_notification(id, timeout, seat)
+                        (4, 1) => {
+                            notification = Some(word_at(0));
+                            *a.lock().unwrap() = Some((word_at(0), word_at(1)));
+                        }
+                        _ => {}
+                    }
+                }
+                while let Ok(opcode) = wanted.try_recv() {
+                    if opcode == u32::MAX {
+                        return; // closes the connection
+                    }
+                    if let Some(id) = notification {
+                        let _ = stream.write_all(&encode(id, opcode, &[]));
+                    }
+                }
+            }
+        });
+        Compositor {
+            path,
+            asked,
+            events,
+            _handle: handle,
+        }
+    }
+
+    /// Waits until the client has asked for its notification: (object, timeout in ms).
+    pub fn wait_asked(&self) -> (u32, u32) {
+        wait("the idle notification request", 20, || {
+            self.asked.lock().unwrap().is_some()
+        });
+        self.asked.lock().unwrap().unwrap()
+    }
+
+    pub fn idled(&self) {
+        self.events.send(0).unwrap();
+    }
+
+    pub fn resumed(&self) {
+        self.events.send(1).unwrap();
+    }
+
+    /// Closes the connection, as a compositor that exits.
+    pub fn close(&self) {
+        self.events.send(u32::MAX).unwrap();
+    }
 }

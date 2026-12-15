@@ -157,7 +157,13 @@ from watch to folder id.
    KIdleTime uses; on Wayland Plasma answers `GetSessionIdleTime` with NotSupported),
    with a 5-minute timeout. A locked screen (`ScreenSaver.ActiveChanged`, with its
    initial state) counts as idle even when an inhibitor, such as music, is active.
-   Without a Wayland connection the session counts as active.
+   Without a Wayland connection the session counts as active. (2c: the few Wayland
+   messages needed are written by hand in `idle.rs`, no crates; the bus thread reads
+   all three sources in its poll loop and `Status` reports `on_ac` and `idle`.)
+7. **The routine rescan:** each start queues a walk of every root that waits for AC and
+   idle. It isn't marked dirty (the next start queues it again) and doesn't make the
+   state "waiting" or count in `walks`: the index isn't known to be behind. A recovery of
+   the same root (lost events, say) turns it into one that counts and is kept.
 6. **Priority:** only the indexing threads run at idle priority (`SCHED_IDLE` and the
    idle I/O class, set per thread). The thread that answers searches does not, so a busy
    CPU doesn't slow search. The `none` I/O scheduler NVMe drives use ignores I/O

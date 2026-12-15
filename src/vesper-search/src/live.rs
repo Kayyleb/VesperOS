@@ -73,6 +73,9 @@ struct Job {
     /// The overflow count when the walk started: its dirty mark is cleared only if no
     /// events were lost since.
     epoch: u64,
+    /// A routine check (changes made while the daemon wasn't running), not a recovery:
+    /// the index isn't known to be behind, so waiting for it isn't "waiting".
+    routine: bool,
 }
 
 /// Counts, for the status (2b) and the logs. No paths or names.
@@ -281,6 +284,11 @@ impl<N: Notify> Engine<N> {
             if self.recovery[at].walk.generation != 0 {
                 self.recovery[at].walk.push(id);
             }
+            if self.recovery[at].routine {
+                // A routine check that is now a recovery: kept as one across restarts.
+                self.recovery[at].routine = false;
+                self.store.mark_dirty(id)?;
+            }
             if urgent {
                 let job = self.recovery.remove(at);
                 self.urgent.push(job);
@@ -294,6 +302,7 @@ impl<N: Notify> Engine<N> {
             // Its generation is taken when it starts.
             walk: Walk::new(id, 0),
             epoch: self.overflows,
+            routine: false,
         };
         if urgent {
             self.urgent.push(job);
@@ -521,6 +530,7 @@ impl<N: Notify> Engine<N> {
             serial: self.serials,
             walk: Walk::new(id, 0),
             epoch: self.overflows,
+            routine: false,
         });
         Ok(())
     }
@@ -665,6 +675,11 @@ impl<N: Notify> Engine<N> {
         self.urgent.len() + self.recovery.len()
     }
 
+    /// Walks queued that the index needs to be current (not the routine check).
+    pub fn walks_pending(&self) -> usize {
+        self.urgent.len() + self.recovery.iter().filter(|j| !j.routine).count()
+    }
+
     /// Runs the next walk for up to `budget` entries, in one transaction. A finished
     /// walk is swept once the events queued meanwhile are applied.
     pub fn step(&mut self, gate: &dyn Gate, budget: usize) -> Result<()> {
@@ -781,6 +796,7 @@ impl<N: Notify> Engine<N> {
                 serial: self.serials,
                 walk: Walk::new(scope, 0),
                 epoch: self.overflows,
+                routine: false,
             });
         }
         if self.urgent.is_empty() && self.store.dirty()?.is_empty() && !self.store.indexed()? {
@@ -798,8 +814,6 @@ impl<N: Notify> Engine<N> {
         Ok(())
     }
 
-    /// Queues a reconcile of every root and of the folders without a watch (when the
-    /// gate allows): changes made while the daemon wasn't running.
     /// Walks every root again, at once (the user asked).
     pub fn reindex(&mut self) -> Result<()> {
         self.store.begin()?;
@@ -864,12 +878,43 @@ impl<N: Notify> Engine<N> {
         self.commit()
     }
 
+    /// Queues a reconcile of every root (when the gate allows), as a recovery: marked
+    /// dirty, so it is done even if the daemon stops first.
     pub fn reconcile(&mut self) -> Result<()> {
         self.store.begin()?;
         for (id, _) in self.store.root_rows()? {
             self.schedule(id, false)?;
         }
         self.commit()
+    }
+
+    /// Queues the routine check at each start: every root not already queued is walked
+    /// when the gate allows (on AC power, idle), to find changes made while the daemon
+    /// wasn't running. Not marked dirty: the next start queues it again anyway.
+    pub fn routine_reconcile(&mut self) -> Result<()> {
+        for (id, _) in self.store.root_rows()? {
+            let queued = self
+                .urgent
+                .iter()
+                .chain(self.recovery.iter())
+                .any(|j| j.walk.scope == id);
+            if !queued {
+                self.serials += 1;
+                self.recovery.push(Job {
+                    serial: self.serials,
+                    walk: Walk::new(id, 0),
+                    epoch: self.overflows,
+                    routine: true,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether walks that matter for the index being current wait for the gate (a
+    /// recovery, not only the routine check).
+    pub fn waits_for_gate(&self) -> bool {
+        self.recovery.iter().any(|j| !j.routine)
     }
 
     /// The mount table changed: a new mount of a skipped type inside a root is purged
