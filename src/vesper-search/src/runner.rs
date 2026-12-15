@@ -183,13 +183,17 @@ pub fn target(store: &Store, id: &str, rules: &Rules) -> Result<std::result::Res
     let Some(path) = store.path_of(row, &mut HashMap::new())? else {
         return Ok(Err(Refused::Stale));
     };
-    if !showable(rules, &path) {
+    if !rules.allows(&path) {
         return Ok(Err(Refused::NotAllowed));
     }
     let same = std::fs::symlink_metadata(&path)
         .is_ok_and(|m| m.ino() == entry.ino && m.dev() == entry.dev && m.is_dir() == entry.is_dir);
     if !same {
         return Ok(Err(Refused::Changed));
+    }
+    // A folder on the way replaced by a link: the path no longer leads where it did.
+    if !showable(rules, &path) {
+        return Ok(Err(Refused::NotAllowed));
     }
     Ok(Ok(path))
 }
