@@ -1,0 +1,40 @@
+# Vesper's file-name index, as a service of the user's session. Started by D-Bus
+# activation (KRunner, Settings, `ctl`) and, once file search is Vesper's default, with
+# the graphical session. With file search off it ends after a minute without calls.
+[Unit]
+Description=Vesper file search
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.vesper.Search
+ExecStart=/usr/bin/vesper-search daemon
+Restart=on-failure
+RestartSec=5s
+
+# Sandbox: names and paths only, read from home; nothing leaves the computer.
+# The buses and the compositor are path sockets, so they still work without a network.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=read-only
+# SQLite needs a writable temp folder (for sorting, say); this one is the unit's own.
+PrivateTmp=yes
+# The index ($XDG_STATE_HOME/vesper/search) and the policy ($XDG_CONFIG_HOME/vesper),
+# the only places it writes.
+StateDirectory=vesper/search
+StateDirectoryMode=0700
+ConfigurationDirectory=vesper
+ConfigurationDirectoryMode=0700
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.vesper.Search
+Exec=/usr/bin/vesper-search daemon
+SystemdService=vesper-search.service

@@ -23,6 +23,10 @@ install -m 0755 "${CARGO_TARGET_DIR:-$crate/target}/release/vesper-search" "$sta
 # The KRunner runner, off by default until the launcher switches to it (M3 step 3).
 mkdir -p "$stage/usr/share/krunner/dbusplugins"
 install -m 0644 "$crate/data/vesper-search.desktop" "$stage/usr/share/krunner/dbusplugins/vesper-search.desktop"
+# The user service (enabled for all users by an image hook) and its D-Bus activation.
+mkdir -p "$stage/usr/lib/systemd/user" "$stage/usr/share/dbus-1/services"
+install -m 0644 "$crate/data/vesper-search.service" "$stage/usr/lib/systemd/user/vesper-search.service"
+install -m 0644 "$crate/data/org.vesper.Search.service" "$stage/usr/share/dbus-1/services/org.vesper.Search.service"
 
 # Library dependencies from the binary itself (libc6, libsqlite3-0).
 mkdir -p "$stage/debian"
