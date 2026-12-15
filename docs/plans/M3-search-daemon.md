@@ -358,9 +358,11 @@ event can't leave a wrong row.
 - **A process lock:** the daemon and `vesper-search index` take an exclusive `flock` on
   the index's folder before opening the index, so only one writes it. `query` with the
   default index follows the policy file (search off: no results).
-- **Inode in each row** (schema 4): a name whose file was replaced by another (a new
-  inode) is a new row with a new id, and a replaced folder's old subtree is deleted. So a
-  2b match id never names a different file.
+- **Inode in each row** (schema 4): a folder replaced by another folder (a new inode)
+  is a new row with a new id, and its old subtree is deleted. A file replaced by another
+  file at the same name (an editor's save) keeps its row and id and takes the new inode,
+  as Baloo's path-based ids do (decided after 2b; see below). `Run` checks the inode
+  stored now, so an id opens the file at that name once the change is indexed.
 - **Applying a hint** `(folder id, name)`: the folder's path comes from the index; the
   name is `lstat`ed now. Missing, excluded or hidden: the row and its subtree are deleted
   and their watches dropped. Present: it is upserted; a new folder, or a folder replaced
@@ -543,10 +545,11 @@ plasma-workspace 6.3.
 - **Privacy:** no query, path or name in logs or D-Bus errors. Any process of the user
   can call the runner and `Search1` (Flatpak apps with full session-bus access too),
   the same exposure as Baloo's `org.kde.runners.baloo`.
-- **For the owner:** an editor's atomic save makes a new inode, so a new row and a new
-  match id, and KRunner's launch counts don't build up for files saved that way
-  (Baloo's ids are paths). Keeping the id when a file is replaced by a file at the
-  same name would fix it; left as is in 2b.
+- **Decided by the owner after 2b:** an editor's save (a new file renamed over the old,
+  or the old deleted and made again) keeps the match id, so KRunner's launch counts
+  build up as they do with Baloo, whose ids are paths. Folders still get a new id when
+  replaced. Until the event batch is applied (about 2 s), `Run` refuses the old id as
+  changed.
 - **Build:** `libdbus-1-dev` and `pkg-config` in the build containers, `dbus-daemon` for
   the tests. Tests: portable modules on macOS and Linux; on Linux a private
   `dbus-daemon` per test (skipped if missing; CI has it) for the bus API, `ctl`, and

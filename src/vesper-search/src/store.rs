@@ -190,8 +190,9 @@ pub struct Stat {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Put {
     pub id: i64,
-    /// A new row: there was none, or the old one named a different file (another inode,
-    /// or a file where a folder was) and was deleted with its subtree.
+    /// A new row: there was none, or the old one was a folder that is now another
+    /// folder (another inode) or a file, or a file that is now a folder; the old row
+    /// was deleted with its subtree.
     pub fresh: bool,
     /// Folders deleted on the way (their watches must go).
     pub gone_dirs: Vec<i64>,
@@ -990,14 +991,15 @@ impl Store {
     }
 
     /// Adds or refreshes `raw` in folder `parent` with what `lstat` said, at generation
-    /// `generation`. A row naming another file (a different inode, or a file where a
-    /// folder was) is deleted with its subtree and a new row made, so an id never moves
-    /// to a different file.
+    /// `generation`. A file replaced by another file at the same name (a save that
+    /// writes a new file) keeps its row and id, as Baloo's path-based ids do, so the
+    /// launcher's memory of it carries on. A folder that is now another folder, or a
+    /// change between file and folder, is deleted with its subtree and a new row made.
     pub fn put(&self, parent: i64, raw: &[u8], st: &Stat, generation: i64) -> Result<Put> {
         let mut out = Put::default();
         if let Some(old) = self.lookup(parent, raw)? {
             let other = old.is_dir != st.is_dir
-                || (old.ino != 0 && st.ino != 0 && (old.ino != st.ino || old.dev != st.dev));
+                || (old.is_dir && old.ino != 0 && st.ino != 0 && (old.ino != st.ino || old.dev != st.dev));
             if !other {
                 self.conn
                     .prepare_cached(
@@ -1075,12 +1077,26 @@ impl Store {
     }
 
     /// Moves row `id` to folder `parent` under the name `raw`, keeping its id and its
-    /// subtree. A row already there (the file the move replaced) is deleted first.
-    /// Returns the folders deleted.
+    /// subtree. A row already there (what the move replaced) is deleted first, except
+    /// that a file moved over a file leaves the row there, which keeps its id. Returns
+    /// the folders deleted.
     pub fn move_row(&self, id: i64, parent: i64, raw: &[u8], generation: i64) -> Result<Vec<i64>> {
         let mut gone = Vec::new();
         if let Some(old) = self.lookup(parent, raw)? {
             if old.id != id {
+                // A file renamed over a file (how editors save): the file at that name
+                // keeps its id and takes on the new file, whose own row goes.
+                if let Some(moving) = self.row(id)?.filter(|m| !m.is_dir && !old.is_dir) {
+                    self.conn
+                        .prepare_cached(
+                            "UPDATE entries SET (size, mtime, ino, dev, gen) =
+                             (SELECT size, mtime, ino, dev, ?3 FROM entries WHERE id = ?2)
+                             WHERE id = ?1",
+                        )?
+                        .execute(params![old.id, moving.id, generation])?;
+                    self.delete_subtree(moving.id)?;
+                    return Ok(gone);
+                }
                 gone = self.delete_subtree(old.id)?;
             }
         }
