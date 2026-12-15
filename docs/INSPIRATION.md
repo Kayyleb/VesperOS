@@ -16,7 +16,7 @@ says otherwise and names the license. A project listed here doesn't endorse Vesp
 
 | Project | What we took |
 |---|---|
-| [Baloo](https://invent.kde.org/frameworks/baloo) and its KRunner runner (KDE, LGPL) | How results look and behave in the launcher: the same categories by file type, the "Open Containing Folder" action, and match ids that stay the same when a file is saved over. At runtime the daemon uses Baloo's runner's own translations (`plasma_runner_baloosearch`), which Debian installs; nothing is copied into Vesper. |
+| [Baloo](https://invent.kde.org/frameworks/baloo) and its KRunner runner (KDE, LGPL) | How results look and behave in the launcher: the same categories by file type, the "Open Containing Folder" action, and match ids that stay the same when a file is saved over. The list of which standard MIME types fall in which category follows Baloo's (`src/vesper-search/src/mime.rs`); that list of type names is the only thing carried over, no code. At runtime the daemon uses Baloo's runner's own translations (`plasma_runner_baloosearch`), which Debian installs. |
 | [Everything](https://www.voidtools.com) (voidtools) | Planned: search filters such as `ext:`, `folder:` and `path:`. |
 | [Arke](https://github.com/Koimsurai/Arke) | The same filter idea (Arke follows Everything's syntax), and publishing a plain table of timings against the tool being replaced. |
 | [VeloFiles](https://github.com/shixiaozhong/VeloFiles) | Planned: acronym matching (`ir` finds `invoice-report.pdf`) and ranking files you open often higher. |
