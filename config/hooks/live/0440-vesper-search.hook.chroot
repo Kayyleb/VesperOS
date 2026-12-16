@@ -5,7 +5,7 @@
 # user (with their session); once it is the default, this enables it for all users.
 set -eu
 
-if [ ! -f /usr/lib/systemd/user/vesper-search.service ]; then
+if [ ! -f "${VESPER_ROOT:-}/usr/lib/systemd/user/vesper-search.service" ]; then
 	echo "vesper-search is not installed (config/packages.chroot)" >&2
 	exit 1
 fi

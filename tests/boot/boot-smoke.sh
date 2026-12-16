@@ -9,6 +9,16 @@
 # least 2% of the screen (the grid gives way to results), and Escape must restore the
 # desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
 # Breeze background), then exit the shell and check desktop recovery again.
+# Still on the light desktop (so recovery uses the same baseline), enable the
+# Vesper file-search trial in KRunner and create a fresh text file. After 5 s
+# for indexing, search its name with Meta and press Enter. Replace the opened
+# document's contents, save, and verify the exact path in the guest. Only the
+# successful comparison emits the per-run acknowledgement on a second UART.
+# Close the editor and check desktop recovery before changing appearance. The
+# CI runs (420 s or longer) start these interactions when two light frames
+# 3 s apart show a settled desktop. All interactions share the boot deadline.
+# Restore light after the dark check and verify final.png at the requested end.
+# Short diagnostic runs keep their initial observation and then exercise the UI.
 # With DARK_COLOR too, once those checks pass the harness switches the desktop to dark
 # the way a user can: Escape, then Alt+F2 opens KRunner, Ctrl+A clears it, then it types
 # "vesper-appearance --mode dark" and Enter. dark.png (polled every 5 s for up to 90 s)
@@ -34,6 +44,8 @@ reason='unexpected error'
 tmp=
 pid=
 start=
+ui_deadline=
+light_baseline=final.png
 
 fail() {
     reason=$1
@@ -113,24 +125,29 @@ qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
     -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
     -drive if=pflash,format=raw,file=vars.fd -cdrom live.iso -boot order=d \
     -vga none -device virtio-vga,xres=1280,yres=800 -nic none -display none -no-reboot \
-    -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log \
+    -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log -serial file:probe.log \
     </dev/null > /dev/null 2>artifacts/qemu.log &
 pid=$!
 start=$(date +%s)
 
 # Each HMP connection consumes the greeting before sending its command. The
 # next prompt marks completion of screendump, even for a slow software guest.
-monitor() {
-    python3 - "$1" "$pid" <<'PY'
+monitor_raw() {
+    remaining=0
+    if [ -n "$ui_deadline" ]; then
+        remaining=$((ui_deadline - $(date +%s)))
+        [ "$remaining" -gt 0 ] || fail 'UI checks exceeded the boot duration'
+    fi
+    python3 - "$1" "$pid" "$remaining" <<'PY'
 import os
 import socket
 import sys
 import time
 
-command, pid = sys.argv[1], int(sys.argv[2])
-deadline = time.monotonic() + 10
+command, pid, budget = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+expires = time.monotonic() + budget if budget else float("inf")
 
-def prompt(sock):
+def prompt(sock, deadline):
     tail = b""
     while not tail.endswith(b"\n(qemu) "):
         remaining = deadline - time.monotonic()
@@ -142,7 +159,8 @@ def prompt(sock):
             raise ConnectionError("monitor closed")
         tail = (tail + chunk)[-32:]
 
-try:
+def send(command):
+    deadline = min(time.monotonic() + 10, expires)
     with socket.socket(socket.AF_UNIX) as sock:
         while True:
             try:
@@ -153,10 +171,27 @@ try:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("monitor socket unavailable")
                 time.sleep(0.1)
-        prompt(sock)
+        prompt(sock, deadline)
         sock.sendall(command.encode("ascii") + b"\n")
         if command != "quit":
-            prompt(sock)
+            prompt(sock, deadline)
+
+try:
+    if command.startswith("type "):
+        keys = {" ": "spc", "-": "minus", "'": "apostrophe", ".": "dot",
+                "/": "slash", "~": "shift-grave_accent", ">": "shift-dot",
+                "&": "shift-7", "|": "shift-backslash"}
+        for char in command[5:]:
+            if char.isupper():
+                key = "shift-" + char.lower()
+            elif char.islower() or char.isdigit():
+                key = char
+            else:
+                key = keys[char]
+            send(f"sendkey {key} 20")
+            time.sleep(0.04)  # Release each key, including Shift, before the next.
+    else:
+        send(command)
 except OSError as error:
     sys.exit(f"HMP: {error}")
 PY
@@ -170,7 +205,7 @@ check_alive() {
 
 capture() {
     check_alive
-    monitor 'screendump frame.png -f png' || {
+    monitor_raw 'screendump frame.png -f png' || {
         check_alive
         fail 'monitor unreachable or screendump did not complete'
     }
@@ -179,10 +214,15 @@ capture() {
     [ "$signature" = 89504e470d0a1a0a ] || fail 'screendump produced no PNG'
     mv -f frame.png "artifacts/$1" || fail 'cannot save screenshot'
     shots=$((shots + 1))
-    if [ -n "$expect_color" ] && { [ -z "$desktop_at" ] || [ "$1" = final.png ]; }; then
+    measure_light=
+    case $1 in
+        final.png|baseline.png) measure_light=yes ;;
+        shot-*) if [ "$duration" -ge 420 ] && [ "$light_baseline" = final.png ]; then measure_light=yes; fi ;;
+    esac
+    if [ -n "$expect_color" ] && { [ -z "$desktop_at" ] || [ -n "$measure_light" ]; }; then
         fraction=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$1" "$expect_color") ||
             fail "cannot measure desktop color in $1"
-        if [ "$1" = final.png ]; then
+        if [ -n "$measure_light" ]; then
             final_fraction=$fraction
             final_bar=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$1" "$expect_color" 4 28) ||
                 fail "cannot measure the top bar in $1"
@@ -198,11 +238,54 @@ capture() {
     fi
 }
 
+# Keep the original 30 s cadence while the UI checks are using the monitor.
+# Screenshot commands use monitor_raw so scheduled captures cannot recurse.
+capture_due() {
+    while [ "$next" -le "$duration" ] && [ "$(( $(date +%s) - start ))" -ge "$next" ]; do
+        capture "$(printf 'shot-%04ds.png' "$next")" "$next"
+        next=$((next + 30))
+    done
+}
+
+monitor() {
+    if [ "$light_baseline" = baseline.png ]; then capture_due; fi
+    monitor_raw "$1"
+}
+
 check_final() {
     reference=$(printf 'shot-%04ds.png' "$1")
     cmp -s artifacts/final.png "artifacts/$reference" &&
         fail "screen stuck: final frame matches the $1 s frame"
     [ "$?" -eq 1 ] || fail 'cannot compare screenshots'
+}
+
+light_visible() {
+    LC_ALL=C awk -v f="$final_fraction" -v bar="$final_bar" 'BEGIN { exit !(f >= 0.10 && bar < 0.5) }'
+}
+
+check_light_frame() {
+    LC_ALL=C awk -v f="$final_fraction" 'BEGIN { exit !(f >= 0.10) }' ||
+        fail "desktop lost: reached at ${desktop_at}s, but final.png has fraction $final_fraction near $expect_color (lock screen or display off?)"
+    LC_ALL=C awk -v f="$final_bar" 'BEGIN { exit !(f < 0.5) }' ||
+        fail "desktop lost: final.png top bar rows are $final_bar bare sky (idle lock screen?)"
+}
+
+ui_sleep() {
+    if [ -n "$ui_deadline" ] && [ "$(( $(date +%s) + $1 ))" -ge "$ui_deadline" ]; then
+        fail 'UI checks exceeded the boot duration'
+    fi
+    if [ "$light_baseline" = baseline.png ]; then
+        sleep_end=$(( $(date +%s) + $1 ))
+        until_shot=$((start + next - $(date +%s)))
+        if [ "$until_shot" -le "$1" ]; then
+            if [ "$until_shot" -gt 0 ]; then sleep "$until_shot"; fi
+            capture_due
+            remaining_sleep=$((sleep_end - $(date +%s)))
+            if [ "$remaining_sleep" -gt 0 ]; then sleep "$remaining_sleep"; fi
+            return
+        fi
+    fi
+    sleep "$1"
 }
 
 capture shot-0000s.png 0
@@ -213,20 +296,29 @@ while :; do
     if [ "$elapsed" -ge "$next" ] && [ "$next" -le "$duration" ]; then
         capture "$(printf 'shot-%04ds.png' "$next")" "$next"
         next=$((next + 30))
+        if [ "$duration" -ge 420 ] && [ -n "$expect_color" ] && light_visible; then
+            ui_deadline=$((start + duration))
+            ui_sleep 3
+            capture baseline.png "$elapsed"
+            if light_visible; then
+                light_baseline=baseline.png
+                break
+            fi
+        fi
     elif [ "$elapsed" -ge "$duration" ]; then
         break
     else
         sleep 1
     fi
 done
-capture final.png "$elapsed"
+if [ "$light_baseline" = final.png ]; then capture final.png "$elapsed"; fi
 if [ -n "$expect_color" ]; then
     [ -n "$desktop_at" ] ||
         fail "desktop not reached: no frame has >=10% pixels near $expect_color (best fraction $best_fraction at $best_shot)"
-    LC_ALL=C awk -v f="$final_fraction" 'BEGIN { exit !(f >= 0.10) }' ||
-        fail "desktop lost: reached at ${desktop_at}s, but final.png has fraction $final_fraction near $expect_color (lock screen or display off?)"
-    LC_ALL=C awk -v f="$final_bar" 'BEGIN { exit !(f < 0.5) }' ||
-        fail "desktop lost: final.png top bar rows are $final_bar bare sky (idle lock screen?)"
+    check_light_frame
+    if [ "$duration" -ge 420 ] && [ "$light_baseline" = final.png ]; then
+        fail 'desktop did not settle in time for UI checks'
+    fi
     reason="pass, desktop reached at ${desktop_at}s and still showing at the end"
 else
     check_final 0
@@ -273,7 +365,7 @@ wait_launcher() {
             return 0
         fi
         [ "$launcher_elapsed" -lt "$limit" ] || return 1
-        sleep 1
+        ui_sleep 1
     done
 }
 
@@ -284,7 +376,7 @@ if [ -n "$expect_color" ]; then
         fail "launcher did not open within 30s: launcher.png fraction $fraction never fell below half of $final_fraction"
     open_at=$launcher_elapsed
     type_text konsole
-    sleep 8
+    ui_sleep 8
     capture launcher-search.png 0
     search_fraction=$(python3 -I "$harness_dir/frame_color.py" artifacts/launcher-search.png "$expect_color") ||
         fail 'cannot measure desktop color in launcher-search.png'
@@ -307,7 +399,7 @@ if [ -n "$expect_color" ]; then
     wait_launcher open 30 launcher-reopened.png ||
         fail "launcher did not reopen within 30s: launcher-reopened.png fraction $fraction never fell below half of $final_fraction"
     type_text konsole
-    sleep 8
+    ui_sleep 8
     launcher_start=$(date +%s)
     monitor 'sendkey ret' || fail 'sendkey failed'
     wait_launcher launched 30 launcher-launched.png '#232627' ||
@@ -321,6 +413,60 @@ if [ -n "$expect_color" ]; then
         fail "desktop did not recover within 20s after Konsole exited: launcher-after.png fraction $fraction did not recover to 90% of $final_fraction"
 fi
 
+# KRunner executes the quoted sh command. The fresh UART file lives in the
+# private QEMU workspace so reusing the screenshot directory cannot supply a pass.
+run_in_guest() {
+    monitor 'sendkey alt-f2' || fail 'sendkey failed'
+    ui_sleep 2
+    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+    monitor "type sh -c '$1'" || fail 'could not type guest command'
+    ui_sleep 1  # Let KRunner update the selected command before Enter.
+    monitor 'sendkey ret' || fail 'sendkey failed'
+}
+
+wait_probe_marker() {
+    waited=0
+    until tr -d '\r' <probe.log | grep -Fxq "$1"; do
+        check_alive
+        [ "$waited" -lt 15 ] || return 1
+        ui_sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+if [ -n "$expect_color" ]; then
+    nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
+    probe=vesperprobe-$nonce.txt
+    run_in_guest "vesper-file-search vesper && systemctl --user is-active --quiet vesper-search.service && vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1"
+    wait_probe_marker "ready-$nonce" || fail 'file probe setup failed: guest did not confirm file creation'
+    ui_sleep 5
+    launcher_start=$(date +%s)
+    monitor 'sendkey meta_l' || fail 'sendkey failed'
+    wait_launcher open 20 file-launcher.png || fail 'file probe launcher did not open'
+    monitor "type $probe" || fail 'could not type probe filename'
+    ui_sleep 5
+    capture file-results.png 0
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    ui_sleep 5
+    capture file-opened.png 0
+    editor_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
+        artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
+    LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }' ||
+        fail "file probe failed: editor frame differs from desktop in only $editor_change of pixels"
+    # Even a plausible application screenshot cannot identify its document.
+    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+    monitor "type edited-$nonce" || fail 'could not type probe challenge'
+    monitor 'sendkey ctrl-s' || fail 'sendkey failed'
+    ui_sleep 1
+    run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
+    wait_probe_marker "saved-$nonce" ||
+        fail 'file probe failed: the opened editor did not save the challenge to the indexed path'
+    monitor 'sendkey alt-f4' || fail 'sendkey failed'
+    launcher_start=$(date +%s)
+    wait_launcher closed 20 file-after.png || fail 'file probe desktop did not recover after closing editor'
+    reason="$reason, indexed file opened and saved"
+fi
+
 if [ -n "$dark_color" ]; then
     switch_start=$(date +%s)
     for attempt in 1 2; do
@@ -328,15 +474,15 @@ if [ -n "$dark_color" ]; then
         printf 'boot-smoke: switching to dark mode, attempt %s\n' "$attempt" >&2
         # Escape first: Alt+F2 toggles KRunner, so close one left open by attempt 1.
         monitor 'sendkey esc' || fail 'sendkey failed'
-        sleep 1
+        ui_sleep 1
         monitor 'sendkey alt-f2' || fail 'sendkey failed'
-        sleep 5
+        ui_sleep 5
         monitor 'sendkey ctrl-a' || fail 'sendkey failed'
         type_text 'vesper-appearance --mode dark'
         monitor 'sendkey ret' || fail 'sendkey failed'
         waited=0
         while [ "$waited" -lt 90 ]; do
-            sleep 5
+            ui_sleep 5
             waited=$((waited + 5))
             capture dark.png 0
             dark_fraction=$(python3 -I "$harness_dir/frame_color.py" artifacts/dark.png "$dark_color") ||
@@ -350,6 +496,25 @@ if [ -n "$dark_color" ]; then
     [ -n "$dark_at" ] ||
         fail "dark mode not reached: dark.png has fraction $dark_fraction near $dark_color after two attempts"
     reason="$reason, dark mode after ${dark_at}s"
+fi
+
+if [ "$light_baseline" = baseline.png ]; then
+    if [ -n "$dark_color" ]; then
+        run_in_guest 'vesper-appearance --mode light'
+        launcher_start=$(date +%s)
+        wait_launcher closed 30 light-restored.png || fail 'light desktop did not return after dark-mode check'
+    fi
+    [ "$(date +%s)" -le "$ui_deadline" ] || fail 'UI checks exceeded the boot duration'
+    ui_deadline=
+    while [ "$(( $(date +%s) - start ))" -lt "$duration" ]; do
+        check_alive
+        capture_due
+        sleep 1
+    done
+    capture_due
+    elapsed=$(( $(date +%s) - start ))
+    capture final.png "$elapsed"
+    check_light_frame
 fi
 
 check_alive
