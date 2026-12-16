@@ -54,8 +54,20 @@ int poll(struct pollfd *fds, nfds_t n, int timeout) {
                 _exit(1);
             close(marker);
         }
-        if (hold)
-            return real_poll(fds, n, -1);
+        if (hold) {
+            // Only a writer command (the shutdown) may wake it: a mount change or index
+            // event would let an ordinary batch apply the row, and the test would pass
+            // without the shutdown flush.
+            struct pollfd command = fds[2];
+            int ready;
+            do
+                ready = real_poll(&command, 1, -1);
+            while (ready == -1 && errno == EINTR);
+            for (nfds_t i = 0; i < n; i++)
+                fds[i].revents = 0;
+            fds[2].revents = command.revents;
+            return ready;
+        }
     }
     return real_poll(fds, n, timeout);
 }

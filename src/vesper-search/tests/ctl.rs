@@ -375,10 +375,15 @@ fn off_deletes_a_linked_index_and_its_side_files_but_preserves_the_link() {
     let o = binary(&t, &["off"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert!(!target.exists());
-    for side in sides {
+    for side in &sides {
         assert!(!side.exists(), "{}", side.display());
     }
-    assert_eq!(fs::read_link(db).unwrap(), target);
+    assert_eq!(fs::read_link(&db).unwrap(), target);
+
+    // Off again, with the link now pointing at nothing: nothing to delete, and fine.
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(fs::read_link(&db).unwrap(), target);
 }
 
 #[test]
