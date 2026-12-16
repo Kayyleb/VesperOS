@@ -420,7 +420,7 @@ run_in_guest() {
     ui_sleep 2
     monitor 'sendkey ctrl-a' || fail 'sendkey failed'
     monitor "type sh -c '$1'" || fail 'could not type guest command'
-    ui_sleep 1  # Let KRunner update the selected command before Enter.
+    ui_sleep 2  # Let KRunner update the selected command before Enter.
     monitor 'sendkey ret' || fail 'sendkey failed'
 }
 
@@ -479,6 +479,9 @@ if [ -n "$dark_color" ]; then
         ui_sleep 5
         monitor 'sendkey ctrl-a' || fail 'sendkey failed'
         type_text 'vesper-appearance --mode dark'
+        # KRunner updates its matches after the typing stops: Enter before that runs the
+        # match for an early prefix ("v" is the Virtual Keyboard settings page).
+        ui_sleep 2
         monitor 'sendkey ret' || fail 'sendkey failed'
         waited=0
         while [ "$waited" -lt 90 ]; do
