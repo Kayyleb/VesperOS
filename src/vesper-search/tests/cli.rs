@@ -50,6 +50,25 @@ fn index_then_query_prints_matching_paths() {
 }
 
 #[test]
+fn query_takes_the_launcher_filters() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let pdf = t.file("home/Tax Returns/return.pdf");
+    t.file("home/Tax Returns/return.txt");
+    t.file("home/return.pdf");
+    let db = t.path("idx.sqlite");
+    let db = db.to_str().unwrap();
+    success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    let out = success(
+        &home,
+        &["query", "--db", db, "return", "ext:pdf", "in:\"tax returns\""],
+    );
+    assert_eq!(text(&out.stdout), format!("{}\n", pdf.display()));
+    let out = success(&home, &["query", "--db", db, "ext:txt"]);
+    assert_eq!(text(&out.stdout).lines().count(), 1);
+}
+
+#[test]
 fn output_never_logs_the_query_or_paths() {
     let t = TempDir::new();
     let home = t.dir("home");

@@ -7,8 +7,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::mime::{self, CATEGORIES, MimeTable};
+use crate::query::parse;
 use crate::rules::Rules;
-use crate::search::search;
+use crate::search::search_query;
 use crate::store::{Result, Store};
 use crate::{i18n, showable};
 
@@ -55,16 +56,22 @@ pub fn parse_id(id: &str) -> Option<(i64, i64)> {
     Some((inc.parse().ok()?, row.parse().ok()?))
 }
 
-/// As Baloo's runner: Highest when the name, or the name without its extension, is
-/// the query; High when the name contains it; Low otherwise (a typo match).
-pub fn category_relevance(name: &str, query: &str) -> i32 {
+/// For a hit of `tier` (as in `search`) found by the name text `text`: Highest when
+/// the name, or the name without its extension, is the text (as Baloo's runner); High
+/// when the name or a word in it starts with the text; Low for a match inside a word or
+/// a typo. A query of filters alone (no text) is High: the user asked for exactly that
+/// set.
+pub fn category_relevance(name: &str, text: &str, tier: u8) -> i32 {
     let name = name.to_lowercase();
-    let query = query.trim().to_lowercase();
+    let text = text.trim().to_lowercase();
+    if text.is_empty() {
+        return HIGH;
+    }
     let first_dot = name.split('.').next().unwrap_or(&name);
     let last_dot = name.rsplit_once('.').map_or(name.as_str(), |(b, _)| b);
-    if name == query || (!query.is_empty() && (first_dot == query || last_dot == query)) {
+    if name == text || first_dot == text || last_dot == text {
         HIGHEST
-    } else if name.contains(&query) {
+    } else if tier <= 1 {
         HIGH
     } else {
         LOW
@@ -129,7 +136,8 @@ pub fn matches(
         return Ok(Vec::new());
     }
     let incarnation = store.incarnation()?;
-    let hits = search(store, query, MATCHES, &|p| showable(rules, p))?;
+    let query = parse(query);
+    let hits = search_query(store, &query, MATCHES, &|p| showable(rules, p))?;
     Ok(hits
         .into_iter()
         .enumerate()
@@ -142,7 +150,7 @@ pub fn matches(
             let look = look(table, &h.path, h.is_dir, h.size);
             Item {
                 id: match_id(incarnation, h.id),
-                category_relevance: category_relevance(&name, query),
+                category_relevance: category_relevance(&name, &query.text, h.tier),
                 relevance: 0.75 - 0.01 * rank as f64,
                 url: file_url(&h.path),
                 subtext: h.path.parent().map(|d| subtext(d, home)).unwrap_or_default(),

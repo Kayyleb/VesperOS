@@ -16,12 +16,17 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, params_from_iter};
+
+use crate::mime::MimeTable;
+use crate::query::Filters;
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// The files SQLite keeps beside a database, by suffix.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -45,10 +50,22 @@ CREATE TABLE IF NOT EXISTS entries(
     gen INTEGER NOT NULL,
     ino INTEGER NOT NULL DEFAULT 0,
     dev INTEGER NOT NULL DEFAULT 0,
+    ext TEXT NOT NULL,
+    kinds INTEGER NOT NULL,
+    initials TEXT NOT NULL,
     UNIQUE(parent, raw));
 CREATE TABLE IF NOT EXISTS dirty(id INTEGER PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS entries_lname ON entries(lname);
 CREATE INDEX IF NOT EXISTS entries_gen ON entries(gen);
+CREATE INDEX IF NOT EXISTS entries_dir ON entries(is_dir, mtime, id);
+CREATE INDEX IF NOT EXISTS entries_ext ON entries(ext, mtime, id);
+CREATE INDEX IF NOT EXISTS entries_initials ON entries(initials);
+CREATE TABLE IF NOT EXISTS entry_kinds(
+    kind INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    PRIMARY KEY(kind, mtime, id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS opens(id INTEGER PRIMARY KEY, score REAL NOT NULL, at INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS names
     USING fts5(lname, content='entries', content_rowid='id', tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN
@@ -61,7 +78,29 @@ CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE OF lname ON entries BEGIN
     INSERT INTO names(names, rowid, lname) VALUES ('delete', old.id, old.lname);
     INSERT INTO names(rowid, lname) VALUES (new.id, new.lname);
 END;
+CREATE TRIGGER IF NOT EXISTS entries_kinds_ai AFTER INSERT ON entries WHEN new.kinds != 0 BEGIN
+    INSERT INTO entry_kinds(kind, mtime, id)
+        SELECT b, new.mtime, new.id FROM (SELECT column1 AS b FROM (VALUES KIND_BITS)) WHERE new.kinds & b;
+END;
+CREATE TRIGGER IF NOT EXISTS entries_kinds_ad AFTER DELETE ON entries WHEN old.kinds != 0 BEGIN
+    DELETE FROM entry_kinds WHERE mtime = old.mtime AND id = old.id
+        AND kind IN (SELECT b FROM (SELECT column1 AS b FROM (VALUES KIND_BITS)) WHERE old.kinds & b);
+END;
+CREATE TRIGGER IF NOT EXISTS entries_kinds_au AFTER UPDATE OF kinds, mtime ON entries
+    WHEN old.kinds != new.kinds OR old.mtime != new.mtime BEGIN
+    DELETE FROM entry_kinds WHERE mtime = old.mtime AND id = old.id
+        AND kind IN (SELECT b FROM (SELECT column1 AS b FROM (VALUES KIND_BITS)) WHERE old.kinds & b);
+    INSERT INTO entry_kinds(kind, mtime, id)
+        SELECT b, new.mtime, new.id FROM (SELECT column1 AS b FROM (VALUES KIND_BITS)) WHERE new.kinds & b;
+END;
+CREATE TRIGGER IF NOT EXISTS entries_opens_ad AFTER DELETE ON entries BEGIN
+    DELETE FROM opens WHERE id = old.id;
+END;
 ";
+
+/// The bits a `kinds` value can hold (one per `mime::Kind` but folders), for the
+/// triggers that keep `entry_kinds` in step with `entries`.
+const KIND_BITS: &str = "(1), (2), (4), (8), (16), (32), (64), (128)";
 
 #[derive(Debug)]
 pub enum Error {
@@ -159,12 +198,28 @@ pub struct Candidate {
     pub is_dir: bool,
     pub mtime: i64,
     pub size: i64,
+    pub ext: String,
+    pub kinds: i64,
 }
+
+/// The columns of a [`Candidate`], from `entries e`.
+const CANDIDATE: &str = "e.id, e.lname, e.is_dir, e.mtime, e.size, e.ext, e.kinds";
 
 pub struct Store {
     conn: Connection,
     /// Rows were deleted since `take_deleted` was last called.
     deleted: Cell<bool>,
+    /// Gives each file its kinds (`kinds` column); empty for a read-only store.
+    mime: Arc<MimeTable>,
+}
+
+/// The columns derived from a name, written by every row writer so walks, crawls and
+/// live renames agree.
+struct Derived {
+    lname: String,
+    ext: String,
+    kinds: i64,
+    initials: String,
 }
 
 /// What the live index knows of a row.
@@ -211,6 +266,44 @@ const SUBTREE: &str = "sub(id) AS (
 /// Lowercased, lossy UTF-8 form of a name, as it is searched.
 pub fn fold(raw: &[u8]) -> String {
     String::from_utf8_lossy(raw).to_lowercase()
+}
+
+/// The extension the index stores for a name folded with [`fold`]: the text after the
+/// last `.` when that `.` is neither the first nor the last character; empty for
+/// folders and for names without one (`.profile`, `name.`, `Makefile`).
+pub fn ext_of(lname: &str, is_dir: bool) -> &str {
+    match lname.rfind('.') {
+        Some(at) if !is_dir && at > 0 && at + 1 < lname.len() => &lname[at + 1..],
+        _ => "",
+    }
+}
+
+/// The initials the index stores for a name: the first character of each word of the
+/// name without its extension, lowercased. Words split at characters that aren't
+/// letters or digits, where a lowercase letter meets an uppercase one
+/// (`InvoiceReport`), and between letters and digits (`report2024`), so the case of the
+/// original name matters: `MyTaxReturn2024.ods` gives `mtr2`.
+pub fn initials_of(raw: &[u8], is_dir: bool) -> String {
+    let name = String::from_utf8_lossy(raw);
+    let stem = match name.rfind('.') {
+        Some(at) if !is_dir && at > 0 && at + 1 < name.len() => &name[..at],
+        _ => &name[..],
+    };
+    let mut out = String::new();
+    let mut prev: Option<char> = None;
+    for c in stem.chars() {
+        if !c.is_alphanumeric() {
+            prev = None;
+            continue;
+        }
+        let starts =
+            prev.is_none_or(|p| p.is_lowercase() && c.is_uppercase() || p.is_numeric() != c.is_numeric());
+        if starts {
+            out.extend(c.to_lowercase());
+        }
+        prev = Some(c);
+    }
+    out
 }
 
 /// User text as one FTS5 phrase: its characters are matched literally, never as syntax.
@@ -497,6 +590,126 @@ pub struct Moved {
     pub replaced: bool,
 }
 
+fn candidate(r: &rusqlite::Row<'_>) -> rusqlite::Result<Candidate> {
+    Ok(Candidate {
+        id: r.get(0)?,
+        lname: r.get(1)?,
+        is_dir: r.get(2)?,
+        mtime: r.get(3)?,
+        size: r.get(4)?,
+        ext: r.get(5)?,
+        kinds: r.get(6)?,
+    })
+}
+
+/// The candidate lookups, for their SQL and query plans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// Name starts: `?1` and `?2` bound the name, `?3` and `?4` are limit and offset.
+    Prefix,
+    /// Substrings: `?1` the FTS5 phrase, `?2` and `?3` limit and offset.
+    Substring,
+    /// The typo fallback: `?1` the FTS5 expression, `?2` the limit.
+    Trigrams,
+    /// A query of filters alone (`Store::newest`): one stream, `?1` the key, `?2` the limit.
+    Newest,
+}
+
+impl Lookup {
+    /// The SQL, with the filters' conditions and their values (numbered after the
+    /// lookup's own parameters). `Newest` gives one stream's SQL and the stream keys.
+    fn sql(self, filters: &Filters) -> (String, Vec<Value>) {
+        let (cond, values) = match self {
+            Lookup::Prefix => conditions(filters, 5),
+            Lookup::Substring => conditions(filters, 4),
+            Lookup::Trigrams => conditions(filters, 3),
+            Lookup::Newest => return newest_sql(filters).unwrap_or_default(),
+        };
+        let sql = match self {
+            Lookup::Prefix => format!(
+                "SELECT {CANDIDATE} FROM entries e
+                 WHERE e.lname >= ?1 AND e.lname < ?2 AND e.parent != 0{cond}
+                 ORDER BY e.mtime DESC LIMIT ?3 OFFSET ?4"
+            ),
+            Lookup::Substring => format!(
+                "SELECT {CANDIDATE} FROM names JOIN entries e ON e.id = names.rowid
+                 WHERE names MATCH ?1 AND e.parent != 0{cond} ORDER BY e.mtime DESC LIMIT ?2 OFFSET ?3"
+            ),
+            _ => format!(
+                "SELECT {CANDIDATE} FROM names JOIN entries e ON e.id = names.rowid
+                 WHERE names MATCH ?1 AND e.parent != 0{cond} ORDER BY names.rank LIMIT ?2"
+            ),
+        };
+        (sql, values)
+    }
+}
+
+/// One stream's SQL for a query of filters alone, and a key per stream: the index of
+/// `ext:`, else `type:` (one stream per kind bit), else `file:` or `folder:`. None when
+/// no filter has an index. Each reads its index in order, so `LIMIT` bounds the rows
+/// examined, not only those returned.
+fn newest_sql(filters: &Filters) -> Option<(String, Vec<Value>)> {
+    let mask = filters.kind_mask();
+    if !filters.ext.is_empty() {
+        Some((
+            format!(
+                "SELECT {CANDIDATE} FROM entries e WHERE e.ext = ?1 AND e.parent != 0
+                 ORDER BY e.mtime DESC, e.id DESC LIMIT ?2"
+            ),
+            filters.ext.iter().map(|e| Value::from(e.clone())).collect(),
+        ))
+    } else if mask != 0 {
+        Some((
+            // CROSS JOIN keeps entry_kinds the outer loop, read in its key order.
+            format!(
+                "SELECT {CANDIDATE} FROM entry_kinds k CROSS JOIN entries e ON e.id = k.id
+                 WHERE k.kind = ?1 ORDER BY k.mtime DESC, k.id DESC LIMIT ?2"
+            ),
+            (0..8)
+                .map(|b| 1i64 << b)
+                .filter(|b| mask & b != 0)
+                .map(Value::from)
+                .collect(),
+        ))
+    } else if filters.file != filters.folder {
+        Some((
+            format!(
+                "SELECT {CANDIDATE} FROM entries e WHERE e.is_dir = ?1 AND e.parent != 0
+                 ORDER BY e.mtime DESC, e.id DESC LIMIT ?2"
+            ),
+            vec![Value::from(filters.folder)],
+        ))
+    } else {
+        None
+    }
+}
+
+/// SQL conditions for `filters` (all but `in:`) on the candidate lookups' `entries e`,
+/// with their values, numbered from `?first`. A unary `+` keeps each from being used as
+/// an index, so the name lookup stays the one that drives the query.
+fn conditions(filters: &Filters, first: usize) -> (String, Vec<Value>) {
+    let mut sql = String::new();
+    let mut values: Vec<Value> = Vec::new();
+    if !filters.ext.is_empty() {
+        let marks: Vec<String> = (0..filters.ext.len())
+            .map(|i| format!("?{}", first + i))
+            .collect();
+        sql.push_str(&format!(" AND +e.ext IN ({})", marks.join(", ")));
+        values.extend(filters.ext.iter().map(|e| Value::from(e.clone())));
+    }
+    let mask = filters.kind_mask();
+    if mask != 0 {
+        sql.push_str(&format!(" AND e.kinds & {mask} != 0"));
+    }
+    match (filters.file, filters.folder) {
+        (true, true) => sql.push_str(" AND 0"),
+        (true, false) => sql.push_str(" AND NOT +e.is_dir"),
+        (false, true) => sql.push_str(" AND +e.is_dir"),
+        (false, false) => {}
+    }
+    (sql, values)
+}
+
 impl Store {
     /// Opens the index at `path` for writing, or creates it if there is no file there.
     /// A corrupt index, or one from another schema version, is deleted and created again
@@ -507,21 +720,28 @@ impl Store {
     /// header itself, and closing that file would drop SQLite's locks held by another
     /// connection in the same process (step 2's readers are opened by the writer).
     pub fn open(path: &Path) -> Result<Store> {
+        Self::open_with(path, Arc::new(MimeTable::system()))
+    }
+
+    /// `open`, with the table that gives files their kinds. An index whose kinds came
+    /// from another `globs2` has them recomputed here (no walk).
+    pub fn open_with(path: &Path, mime: Arc<MimeTable>) -> Result<Store> {
         let path = follow_link(path)?;
         let dir = path.parent().ok_or(Error::NotAnIndex)?;
         check_folder(dir)?;
         remove_stale_staging(&path);
         let store = match existing(&path)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
-            Existing::Nothing => Self::create(&path)?,
-            Existing::Ours => match Self::open_ours(&path) {
+            Existing::Nothing => Self::create(&path, &mime)?,
+            Existing::Ours => match Self::open_ours(&path, &mime) {
                 Err(e) if e.needs_rebuild() => {
                     delete_index(&path)?;
-                    Self::create(&path)?
+                    Self::create(&path, &mime)?
                 }
                 other => other?,
             },
         };
+        store.refresh_kinds()?;
         store.checkpoint()?;
         Ok(store)
     }
@@ -553,6 +773,7 @@ impl Store {
         Ok(Store {
             conn,
             deleted: Cell::new(false),
+            mime: Arc::default(),
         })
     }
 
@@ -574,11 +795,16 @@ impl Store {
         Ok(Store {
             conn,
             deleted: Cell::new(false),
+            mime: Arc::default(),
         })
     }
 
     pub fn open_in_memory() -> Result<Store> {
-        Self::init(Connection::open_in_memory()?)
+        Self::open_in_memory_with(Arc::new(MimeTable::system()))
+    }
+
+    pub fn open_in_memory_with(mime: Arc<MimeTable>) -> Result<Store> {
+        Self::init(Connection::open_in_memory()?, &mime)
     }
 
     /// Creates a new index at `path` without ever replacing a file: it is built under a
@@ -586,7 +812,7 @@ impl Store {
     /// fails if anything appeared there meanwhile. A crash leaves at most a stray
     /// `.NAME.new-*` file, never an empty or half-made index at `path`. Leftover side
     /// files at `path` (someone else's, or ours from an interrupted delete) are refused.
-    fn create(path: &Path) -> Result<Store> {
+    fn create(path: &Path, mime: &Arc<MimeTable>) -> Result<Store> {
         if SIDE_FILES
             .iter()
             .any(|s| fs::symlink_metadata(with_suffix(path, s)).is_ok())
@@ -607,7 +833,7 @@ impl Store {
             .open(&tmp)?;
         let built = Connection::open_with_flags(&tmp, open_flags(false))
             .map_err(Error::from)
-            .and_then(Self::init)
+            .and_then(|conn| Self::init(conn, mime))
             // Closing the only connection empties the WAL into the file.
             .map(drop)
             .and_then(|()| fs::hard_link(&tmp, path).map_err(Error::from));
@@ -615,23 +841,23 @@ impl Store {
             let _ = fs::remove_file(with_suffix(&tmp, suffix));
         }
         match built {
-            Ok(()) => Self::open_ours(path),
+            Ok(()) => Self::open_ours(path, mime),
             // Another process created it first: use it only if it is an index.
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => match existing(path)? {
-                Existing::Ours => Self::open_ours(path),
+                Existing::Ours => Self::open_ours(path, mime),
                 _ => Err(Error::NotAnIndex),
             },
             Err(e) => Err(e),
         }
     }
 
-    fn open_ours(path: &Path) -> Result<Store> {
+    fn open_ours(path: &Path, mime: &Arc<MimeTable>) -> Result<Store> {
         check_owner(path)?;
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
-        Self::init(Connection::open_with_flags(path, open_flags(false))?)
+        Self::init(Connection::open_with_flags(path, open_flags(false))?, mime)
     }
 
-    fn init(conn: Connection) -> Result<Store> {
+    fn init(conn: Connection, mime: &Arc<MimeTable>) -> Result<Store> {
         conn.busy_timeout(Duration::from_secs(5))?;
         // Mark a new index as ours before WAL mode, so the id goes straight into the file's
         // header (in WAL mode it would sit in the -wal file until a checkpoint).
@@ -647,7 +873,7 @@ impl Store {
             return Err(Error::OldSchema);
         }
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")?;
-        if let Err(e) = conn.execute_batch(SCHEMA) {
+        if let Err(e) = conn.execute_batch(&SCHEMA.replace("KIND_BITS", KIND_BITS)) {
             let text = e.to_string();
             if text.contains("no such module") || text.contains("no such tokenizer") {
                 return Err(Error::Unsupported);
@@ -664,6 +890,7 @@ impl Store {
         let store = Store {
             conn,
             deleted: Cell::new(false),
+            mime: Arc::clone(mime),
         };
         match schema {
             None => {
@@ -671,6 +898,7 @@ impl Store {
                 store.begin()?;
                 store.set_meta("schema", SCHEMA_VERSION)?;
                 store.set_meta("incarnation", random_nonzero())?;
+                store.set_meta("globs2", mime.identity())?;
                 store.commit()?;
             }
             Some(SCHEMA_VERSION) => {
@@ -682,6 +910,62 @@ impl Store {
             Some(_) => return Err(Error::OldSchema),
         }
         Ok(store)
+    }
+
+    /// Recomputes every file's kinds if they came from another `globs2` than this
+    /// store's table (shared-mime-info was updated): one batch update, no walk, in its
+    /// own transaction. Returns whether it did.
+    pub fn refresh_kinds(&self) -> Result<bool> {
+        let identity = self.mime.identity();
+        if self.meta("globs2")? == Some(identity) {
+            return Ok(false);
+        }
+        self.begin()?;
+        let result = (|| -> Result<()> {
+            // In pages by id, so memory stays small however big the index.
+            let mut page = self.conn.prepare_cached(
+                "SELECT id, raw, size, kinds FROM entries
+                 WHERE id > ?1 AND parent != 0 AND NOT is_dir ORDER BY id LIMIT 5000",
+            )?;
+            let mut update = self
+                .conn
+                .prepare_cached("UPDATE entries SET kinds = ?2 WHERE id = ?1")?;
+            let mut last = 0;
+            loop {
+                let rows: Vec<(i64, Vec<u8>, i64, i64)> = page
+                    .query_map([last], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let Some(&(id, ..)) = rows.last() else {
+                    break;
+                };
+                last = id;
+                for (id, raw, size, old) in rows {
+                    let kinds = self.mime.kind_bits(&raw, false, size);
+                    if kinds != old {
+                        update.execute(params![id, kinds])?;
+                    }
+                }
+            }
+            self.set_meta("globs2", identity)
+        })();
+        match result {
+            Ok(()) => self.commit()?,
+            Err(e) => {
+                let _ = self.rollback();
+                return Err(e);
+            }
+        }
+        Ok(true)
+    }
+
+    fn derive(&self, name: &[u8], is_dir: bool, size: i64) -> Derived {
+        let lname = fold(name);
+        Derived {
+            ext: ext_of(&lname, is_dir).to_string(),
+            kinds: self.mime.kind_bits(name, is_dir, size),
+            initials: initials_of(name, is_dir),
+            lname,
+        }
     }
 
     /// Replaces what is indexed in one step: roots, exclusions and hidden files, all of
@@ -754,7 +1038,7 @@ impl Store {
     pub fn upsert_root(&self, path: &Path, generation: i64) -> Result<i64> {
         let raw = path.as_os_str().as_bytes();
         let name = path.file_name().map_or(raw, |n| n.as_bytes());
-        self.upsert_row(0, raw, &fold(name), true, 0, 0, generation)
+        self.upsert_row(0, raw, name, true, 0, 0, generation)
     }
 
     /// Adds or refreshes the entry `raw` in folder `parent`; returns its id. An existing
@@ -768,30 +1052,35 @@ impl Store {
         mtime: i64,
         generation: i64,
     ) -> Result<i64> {
-        self.upsert_row(parent, raw, &fold(raw), is_dir, size, mtime, generation)
+        self.upsert_row(parent, raw, raw, is_dir, size, mtime, generation)
     }
 
+    /// `name` is the entry's own name: `raw` itself, or a root's last component.
     #[allow(clippy::too_many_arguments)]
     fn upsert_row(
         &self,
         parent: i64,
         raw: &[u8],
-        lname: &str,
+        name: &[u8],
         is_dir: bool,
         size: i64,
         mtime: i64,
         generation: i64,
     ) -> Result<i64> {
+        let d = self.derive(name, is_dir, size);
         let mut st = self.conn.prepare_cached(
-            "INSERT INTO entries(parent, raw, lname, is_dir, size, mtime, gen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO entries(parent, raw, lname, is_dir, size, mtime, gen, ext, kinds, initials)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(parent, raw) DO UPDATE SET
                  is_dir = excluded.is_dir, size = excluded.size,
-                 mtime = excluded.mtime, gen = excluded.gen
+                 mtime = excluded.mtime, gen = excluded.gen, ext = excluded.ext,
+                 kinds = excluded.kinds, initials = excluded.initials
              RETURNING id",
         )?;
         Ok(st.query_row(
-            params![parent, raw, lname, is_dir, size, mtime, generation],
+            params![
+                parent, raw, d.lname, is_dir, size, mtime, generation, d.ext, d.kinds, d.initials
+            ],
             |r| r.get(0),
         )?)
     }
@@ -917,51 +1206,155 @@ impl Store {
 
     fn candidates(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Candidate>> {
         let mut st = self.conn.prepare_cached(sql)?;
-        let rows = st.query_map(params, |r| {
-            Ok(Candidate {
-                id: r.get(0)?,
-                lname: r.get(1)?,
-                is_dir: r.get(2)?,
-                mtime: r.get(3)?,
-                size: r.get(4)?,
-            })
-        })?;
+        let rows = st.query_map(params, candidate)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Entries whose lowercased name starts with `prefix`, newest first.
     pub fn prefix(&self, prefix: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
+        self.prefix_where(prefix, &Filters::default(), limit, offset)
+    }
+
+    /// `prefix`, keeping only entries that pass `filters` (all but `in:`).
+    pub fn prefix_where(
+        &self,
+        prefix: &str,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
         // U+10FFFF sorts after every character that can follow the prefix.
         let upper = format!("{prefix}\u{10FFFF}");
-        self.candidates(
-            "SELECT id, lname, is_dir, mtime, size FROM entries
-             WHERE lname >= ?1 AND lname < ?2 AND parent != 0
-             ORDER BY mtime DESC LIMIT ?3 OFFSET ?4",
-            params![prefix, upper, limit, offset],
-        )
+        let (sql, mut values) = Lookup::Prefix.sql(filters);
+        let mut all: Vec<Value> = vec![
+            prefix.to_string().into(),
+            upper.into(),
+            limit.into(),
+            offset.into(),
+        ];
+        all.append(&mut values);
+        self.candidates(&sql, params_from_iter(all))
     }
 
     /// Entries whose lowercased name contains `text` (3 characters or more), newest
     /// first, so a common query keeps the most recent matches.
     pub fn substring(&self, text: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
-        self.candidates(
-            "SELECT e.id, e.lname, e.is_dir, e.mtime, e.size FROM names JOIN entries e ON e.id = names.rowid
-             WHERE names MATCH ?1 AND e.parent != 0 ORDER BY e.mtime DESC LIMIT ?2 OFFSET ?3",
-            params![phrase(text), limit, offset],
-        )
+        self.substring_where(text, &Filters::default(), limit, offset)
+    }
+
+    /// `substring`, keeping only entries that pass `filters` (all but `in:`).
+    pub fn substring_where(
+        &self,
+        text: &str,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
+        let (sql, mut values) = Lookup::Substring.sql(filters);
+        let mut all: Vec<Value> = vec![phrase(text).into(), limit.into(), offset.into()];
+        all.append(&mut values);
+        self.candidates(&sql, params_from_iter(all))
     }
 
     /// Entries whose name contains any of the trigrams, those sharing more first.
     pub fn any_trigram(&self, grams: &[String], limit: i64) -> Result<Vec<Candidate>> {
+        self.any_trigram_where(grams, &Filters::default(), limit)
+    }
+
+    /// `any_trigram`, keeping only entries that pass `filters` (all but `in:`).
+    pub fn any_trigram_where(
+        &self,
+        grams: &[String],
+        filters: &Filters,
+        limit: i64,
+    ) -> Result<Vec<Candidate>> {
         if grams.is_empty() {
             return Ok(Vec::new());
         }
         let expr = grams.iter().map(|g| phrase(g)).collect::<Vec<_>>().join(" OR ");
-        self.candidates(
-            "SELECT e.id, e.lname, e.is_dir, e.mtime, e.size FROM names JOIN entries e ON e.id = names.rowid
-             WHERE names MATCH ?1 AND e.parent != 0 ORDER BY names.rank LIMIT ?2",
-            params![expr, limit],
-        )
+        let (sql, mut values) = Lookup::Trigrams.sql(filters);
+        let mut all: Vec<Value> = vec![expr.into(), limit.into()];
+        all.append(&mut values);
+        self.candidates(&sql, params_from_iter(all))
+    }
+
+    /// For a query without name text: entries that pass the indexed part of `filters`,
+    /// newest first (then by id, highest first), read from the index of `ext:`, else
+    /// `type:`, else `file:` or `folder:`, so the read stops as soon as `visit` returns
+    /// false or `max` rows have been read. Several values are read as one stream each,
+    /// merged here (no sort in SQLite). The other filters are the caller's to check;
+    /// a row that has several of the kinds asked for comes once per kind. Returns the
+    /// rows read; none at all when no filter has an index (`in:` alone).
+    pub fn newest(
+        &self,
+        filters: &Filters,
+        max: usize,
+        visit: &mut dyn FnMut(Candidate) -> Result<bool>,
+    ) -> Result<usize> {
+        let Some((sql, keys)) = newest_sql(filters) else {
+            return Ok(0);
+        };
+        let mut statements = keys
+            .iter()
+            .map(|_| self.conn.prepare(&sql))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut streams = Vec::new();
+        for (st, key) in statements.iter_mut().zip(keys) {
+            streams.push(st.query(params![key, max as i64])?);
+        }
+        let mut heads: Vec<Option<Candidate>> = Vec::new();
+        for s in &mut streams {
+            heads.push(s.next()?.map(candidate).transpose()?);
+        }
+        let mut read = 0;
+        while read < max {
+            let Some(best) = (0..heads.len())
+                .filter(|&i| heads[i].is_some())
+                .max_by_key(|&i| heads[i].as_ref().map(|c| (c.mtime, c.id)))
+            else {
+                break;
+            };
+            let next = streams[best].next()?.map(candidate).transpose()?;
+            let Some(c) = std::mem::replace(&mut heads[best], next) else {
+                break;
+            };
+            read += 1;
+            if !visit(c)? {
+                break;
+            }
+        }
+        Ok(read)
+    }
+
+    /// SQLite's plan for a lookup with `filters` (the `detail` column of `EXPLAIN QUERY
+    /// PLAN`, one line per step), to check which index a query reads.
+    pub fn query_plan(&self, lookup: Lookup, filters: &Filters) -> Result<Vec<String>> {
+        let (sql, _) = lookup.sql(filters);
+        let mut st = self.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let nulls = vec![Value::Null; st.parameter_count()];
+        let rows = st.query_map(params_from_iter(nulls), |r| r.get::<_, String>(3))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The folders (roots included) whose lowercased name contains `text`: through the
+    /// trigram index for 3 characters or more, else by reading every folder's name
+    /// (folders are far fewer than files).
+    pub fn folders_named(&self, text: &str) -> Result<Vec<i64>> {
+        let ids = if text.chars().count() >= 3 {
+            self.conn
+                .prepare_cached(
+                    "SELECT e.id FROM names JOIN entries e ON e.id = names.rowid
+                     WHERE names MATCH ?1 AND e.is_dir",
+                )?
+                .query_map([phrase(text)], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            self.conn
+                .prepare_cached("SELECT id FROM entries WHERE is_dir = 1 AND instr(lname, ?1) > 0")?
+                .query_map([text], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        Ok(ids)
     }
 
     // ---- The live index (step 2a): rows by identity, subtrees, scoped sweeps. ----
@@ -1037,33 +1430,48 @@ impl Store {
             let other =
                 old.is_dir != st.is_dir || (old.is_dir && old.ino != 0 && st.ino != 0 && old.ino != st.ino);
             if !other {
+                // The kinds too: an empty file has none until it gets content.
+                let kinds = self.mime.kind_bits(raw, st.is_dir, st.size);
                 self.conn
                     .prepare_cached(
-                        "UPDATE entries SET size = ?2, mtime = ?3, gen = ?4, ino = ?5, dev = ?6 WHERE id = ?1",
+                        "UPDATE entries SET size = ?2, mtime = ?3, gen = ?4, ino = ?5, dev = ?6, kinds = ?7
+                         WHERE id = ?1",
                     )?
-                    .execute(params![old.id, st.size, st.mtime, generation, st.ino as i64, st.dev as i64])?;
+                    .execute(params![
+                        old.id,
+                        st.size,
+                        st.mtime,
+                        generation,
+                        st.ino as i64,
+                        st.dev as i64,
+                        kinds
+                    ])?;
                 out.id = old.id;
                 return Ok(out);
             }
             out.gone_dirs = self.delete_subtree(old.id)?;
         }
+        let d = self.derive(raw, st.is_dir, st.size);
         out.id = self
             .conn
             .prepare_cached(
-                "INSERT INTO entries(parent, raw, lname, is_dir, size, mtime, gen, ino, dev)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
+                "INSERT INTO entries(parent, raw, lname, is_dir, size, mtime, gen, ino, dev, ext, kinds, initials)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id",
             )?
             .query_row(
                 params![
                     parent,
                     raw,
-                    fold(raw),
+                    d.lname,
                     st.is_dir,
                     st.size,
                     st.mtime,
                     generation,
                     st.ino as i64,
-                    st.dev as i64
+                    st.dev as i64,
+                    d.ext,
+                    d.kinds,
+                    d.initials
                 ],
                 |r| r.get(0),
             )?;
@@ -1127,22 +1535,43 @@ impl Store {
                 // A file renamed over a file (how editors save): the file at that name
                 // keeps its id and takes on the new file, whose own row goes.
                 if let Some(moving) = self.row(id)?.filter(|m| !m.is_dir && !old.is_dir) {
+                    // The name stays, so only the kinds can change (an empty file
+                    // replaced by one with content).
+                    let size: i64 = self
+                        .conn
+                        .prepare_cached("SELECT size FROM entries WHERE id = ?1")?
+                        .query_row([moving.id], |r| r.get(0))?;
+                    let kinds = self.mime.kind_bits(raw, false, size);
                     self.conn
                         .prepare_cached(
-                            "UPDATE entries SET (size, mtime, ino, dev, gen) =
-                             (SELECT size, mtime, ino, dev, ?3 FROM entries WHERE id = ?2)
+                            "UPDATE entries SET (size, mtime, ino, dev, gen, kinds) =
+                             (SELECT size, mtime, ino, dev, ?3, ?4 FROM entries WHERE id = ?2)
                              WHERE id = ?1",
                         )?
-                        .execute(params![old.id, moving.id, generation])?;
+                        .execute(params![old.id, moving.id, generation, kinds])?;
                     self.delete_subtree(moving.id)?;
                     return Ok(Moved { gone, replaced });
                 }
                 gone = self.delete_subtree(old.id)?;
             }
         }
+        let Some((is_dir, size)) = self
+            .conn
+            .prepare_cached("SELECT is_dir, size FROM entries WHERE id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+        else {
+            return Ok(Moved { gone, replaced });
+        };
+        let d = self.derive(raw, is_dir, size);
         self.conn
-            .prepare_cached("UPDATE entries SET parent = ?2, raw = ?3, lname = ?4, gen = ?5 WHERE id = ?1")?
-            .execute(params![id, parent, raw, fold(raw), generation])?;
+            .prepare_cached(
+                "UPDATE entries SET parent = ?2, raw = ?3, lname = ?4, gen = ?5, ext = ?6, kinds = ?7,
+                 initials = ?8 WHERE id = ?1",
+            )?
+            .execute(params![
+                id, parent, raw, d.lname, generation, d.ext, d.kinds, d.initials
+            ])?;
         Ok(Moved { gone, replaced })
     }
 
@@ -1456,5 +1885,273 @@ mod tests {
         );
         s.set_excludes(&[]).unwrap();
         assert!(s.excludes().unwrap().is_empty());
+    }
+
+    fn table() -> Arc<MimeTable> {
+        Arc::new(MimeTable::parse(
+            b"50:application/pdf:*.pdf\n50:image/png:*.png\n50:text/plain:*.txt\n\
+              50:application/vnd.oasis.opendocument.presentation:*.odp\n",
+            b"",
+        ))
+    }
+
+    fn columns(s: &Store, id: i64) -> (String, i64, String) {
+        s.conn
+            .query_row(
+                "SELECT ext, kinds, initials FROM entries WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    /// `entry_kinds` holds exactly one row per kind bit of every entry, at its mtime.
+    fn assert_kinds_in_step(s: &Store) {
+        let expected = format!(
+            "SELECT b, e.mtime, e.id FROM entries e, (SELECT column1 AS b FROM (VALUES {KIND_BITS})) WHERE e.kinds & b"
+        );
+        for sql in [
+            format!("SELECT count(*) FROM (SELECT kind, mtime, id FROM entry_kinds EXCEPT {expected})"),
+            format!("SELECT count(*) FROM ({expected} EXCEPT SELECT kind, mtime, id FROM entry_kinds)"),
+        ] {
+            let n: i64 = s.conn.query_row(&sql, [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "{sql}");
+        }
+    }
+
+    use crate::mime::Kind;
+
+    #[test]
+    fn ext_is_the_text_after_an_inner_last_dot_of_a_file() {
+        assert_eq!(ext_of("report.pdf", false), "pdf");
+        assert_eq!(ext_of("archive.tar.gz", false), "gz");
+        assert_eq!(ext_of(".profile", false), "");
+        assert_eq!(ext_of("name.", false), "");
+        assert_eq!(ext_of("makefile", false), "");
+        assert_eq!(ext_of(".config.json", false), "json");
+        assert_eq!(ext_of("photos.2024", true), "");
+        assert_eq!(ext_of("café.ödt", false), "ödt");
+    }
+
+    #[test]
+    fn initials_split_at_symbols_case_changes_and_digits() {
+        assert_eq!(initials_of(b"invoice-report.pdf", false), "ir");
+        assert_eq!(initials_of(b"MyTaxReturn2024.ods", false), "mtr2");
+        assert_eq!(initials_of(b"report2024final", false), "r2f");
+        assert_eq!(initials_of(b"HTMLParser.rs", false), "h");
+        assert_eq!(initials_of(b"Notes", false), "n");
+        assert_eq!(initials_of(b".profile", false), "p");
+        assert_eq!(initials_of(b"name.", false), "n");
+        // A folder's dots are part of its name.
+        assert_eq!(initials_of(b"my.photos", true), "mp");
+        assert_eq!(initials_of(b"my.photos", false), "m");
+        assert_eq!(initials_of("Über Straße_Ελλάδα".as_bytes(), false), "üsε");
+        assert_eq!(initials_of(b"---", false), "");
+        assert_eq!(initials_of(b"caf\xe9 bar", false), "cb");
+    }
+
+    #[test]
+    fn every_writer_fills_the_derived_columns() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/home/u.v"), g).unwrap();
+        assert_eq!(columns(&s, root), (String::new(), 0, "uv".into()));
+        let doc = Kind::Document.bit();
+        let a = s.upsert(root, b"Annual-Report.PDF", false, 5, 1, g).unwrap();
+        assert_eq!(columns(&s, a), ("pdf".into(), doc, "ar".into()));
+        let st = Stat {
+            size: 5,
+            mtime: 2,
+            ino: 9,
+            ..Stat::default()
+        };
+        let b = s.put(root, b"slides.odp", &st, g).unwrap().id;
+        assert_eq!(
+            columns(&s, b),
+            ("odp".into(), doc | Kind::Presentation.bit(), "s".into())
+        );
+        // A folder: no extension and no kinds, whatever its name.
+        let dir = Stat { is_dir: true, ..st };
+        let d = s.put(root, b"backup.pdf", &dir, g).unwrap().id;
+        assert_eq!(columns(&s, d), (String::new(), 0, "bp".into()));
+        // A rename changes them all; an empty file has no kinds.
+        s.move_row(a, root, b"PhotoAlbum.png", g).unwrap();
+        assert_eq!(columns(&s, a), ("png".into(), Kind::Image.bit(), "pa".into()));
+        let empty = Stat { size: 0, ..st };
+        let e = s.put(root, b"empty.pdf", &empty, g).unwrap().id;
+        assert_eq!(columns(&s, e).1, 0);
+        // It gets them with content.
+        s.put(root, b"empty.pdf", &st, g).unwrap();
+        assert_eq!(columns(&s, e).1, doc);
+        assert_kinds_in_step(&s);
+    }
+
+    #[test]
+    fn a_file_saved_over_another_takes_its_kinds_from_the_name_it_keeps() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/r"), g).unwrap();
+        let st = |size, ino| Stat {
+            size,
+            mtime: 1,
+            ino,
+            ..Stat::default()
+        };
+        let target = s.put(root, b"doc.pdf", &st(0, 1), g).unwrap().id;
+        let tmp = s.put(root, b"doc.pdf.tmp", &st(7, 2), g).unwrap().id;
+        assert_eq!(columns(&s, target).1, 0);
+        s.move_row(tmp, root, b"doc.pdf", g).unwrap();
+        assert_eq!(
+            columns(&s, target),
+            ("pdf".into(), Kind::Document.bit(), "d".into())
+        );
+        assert!(s.row(tmp).unwrap().is_none());
+        assert_kinds_in_step(&s);
+    }
+
+    #[test]
+    fn entry_kinds_follow_mtime_changes_and_deletes() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/r"), g).unwrap();
+        let dir = s.upsert(root, b"d", true, 0, 1, g).unwrap();
+        for i in 0..20 {
+            s.upsert(dir, format!("f{i}.odp").as_bytes(), false, 1, i, g)
+                .unwrap();
+        }
+        s.upsert(dir, b"f3.odp", false, 1, 99, g).unwrap();
+        assert_kinds_in_step(&s);
+        s.delete_subtree(dir).unwrap();
+        assert_kinds_in_step(&s);
+        let rows: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM entry_kinds", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        let g2 = s.begin_crawl().unwrap();
+        s.upsert(root, b"x.png", false, 1, 1, g).unwrap();
+        s.sweep(g2).unwrap();
+        assert_kinds_in_step(&s);
+    }
+
+    #[test]
+    fn deleting_an_entry_deletes_its_opens_row() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/r"), g).unwrap();
+        let a = s.upsert(root, b"a.pdf", false, 1, 1, g).unwrap();
+        s.conn
+            .execute("INSERT INTO opens(id, score, at) VALUES (?1, 1.0, 0)", [a])
+            .unwrap();
+        s.delete_subtree(a).unwrap();
+        let n: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM opens", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_changed_globs2_recomputes_kinds_once() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/r"), g).unwrap();
+        let a = s.upsert(root, b"song.mp3", false, 1, 1, g).unwrap();
+        let b = s.upsert(root, b"a.pdf", false, 1, 1, g).unwrap();
+        assert!(!s.refresh_kinds().unwrap(), "same table: nothing to do");
+        assert_eq!(columns(&s, a).1, 0);
+        let s = Store {
+            mime: Arc::new(MimeTable::parse(b"50:audio/mpeg:*.mp3\n", b"")),
+            ..s
+        };
+        assert!(s.refresh_kinds().unwrap());
+        assert_eq!(columns(&s, a).1, Kind::Audio.bit());
+        assert_eq!(columns(&s, b).1, 0);
+        assert_kinds_in_step(&s);
+        assert!(!s.refresh_kinds().unwrap());
+    }
+
+    #[test]
+    fn filter_only_lookups_read_an_index_in_order() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        for (q, index) in [
+            ("ext:pdf", "entries_ext"),
+            ("type:image", "SEARCH k USING PRIMARY KEY (kind=?)"),
+            ("file:", "entries_dir"),
+            ("folder:", "entries_dir"),
+            ("ext:pdf type:image file:", "entries_ext"),
+        ] {
+            let plan = s
+                .query_plan(Lookup::Newest, &crate::query::parse(q).filters)
+                .unwrap()
+                .join("\n");
+            assert!(plan.contains(index), "{q}: {plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{q}: {plan}");
+        }
+    }
+
+    #[test]
+    fn filters_never_take_over_the_name_lookups() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let f = crate::query::parse("ext:pdf;odt type:document file:").filters;
+        let prefix = s.query_plan(Lookup::Prefix, &f).unwrap().join("\n");
+        assert!(prefix.contains("entries_lname"), "{prefix}");
+        let sub = s.query_plan(Lookup::Substring, &f).unwrap().join("\n");
+        assert!(sub.contains("VIRTUAL TABLE"), "{sub}");
+    }
+
+    #[test]
+    fn newest_merges_streams_newest_first_and_stops_at_max() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/r"), g).unwrap();
+        for i in 0..10 {
+            s.upsert(root, format!("{i}.pdf").as_bytes(), false, 1, i * 2, g)
+                .unwrap();
+            s.upsert(root, format!("{i}.txt").as_bytes(), false, 1, i * 2 + 1, g)
+                .unwrap();
+        }
+        let f = crate::query::parse("ext:pdf;txt").filters;
+        let mut got = Vec::new();
+        let read = s
+            .newest(&f, 5, &mut |c| {
+                got.push(c.mtime);
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(read, 5);
+        assert_eq!(got, [19, 18, 17, 16, 15]);
+        let mut n = 0;
+        s.newest(&f, 100, &mut |_| {
+            n += 1;
+            Ok(n < 3)
+        })
+        .unwrap();
+        assert_eq!(n, 3);
+        // in: alone has no index to read.
+        let read = s
+            .newest(&crate::query::parse("in:r").filters, 100, &mut |_| Ok(true))
+            .unwrap();
+        assert_eq!(read, 0);
+    }
+
+    #[test]
+    fn folders_named_uses_trigrams_or_a_scan_of_folders() {
+        let s = Store::open_in_memory_with(table()).unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/home/Projects"), g).unwrap();
+        let tax = s.upsert(root, b"Tax Returns", true, 0, 1, g).unwrap();
+        s.upsert(root, b"tax returns.pdf", false, 1, 1, g).unwrap();
+        let x = s.upsert(tax, b"x", true, 0, 1, g).unwrap();
+        let named = |t| {
+            let mut v = s.folders_named(t).unwrap();
+            v.sort();
+            v
+        };
+        assert_eq!(named("tax ret"), [tax]);
+        assert_eq!(named("proj"), [root]);
+        assert_eq!(named("x"), [tax, x]);
+        assert_eq!(named("ax"), [tax]);
+        assert!(named("zzz").is_empty());
     }
 }

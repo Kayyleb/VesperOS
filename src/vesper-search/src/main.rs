@@ -26,7 +26,8 @@ const USAGE: &str = "usage:
                     hidden on|off, reset)
 
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
-query   prints the paths of the best matches, one per line
+query   prints the paths of the best matches, one per line; TEXT may hold the
+        launcher's filters: ext:pdf;odt type:image file: folder: in:NAME
 daemon  keeps the index current, following the search policy, and answers the
         launcher and Settings on the session bus (Linux)
 ctl     file search's controls: through the daemon when it runs, else on the

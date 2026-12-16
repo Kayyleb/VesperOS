@@ -19,6 +19,7 @@ pub mod inotify;
 pub mod live;
 pub mod mime;
 pub mod policy;
+pub mod query;
 pub mod rules;
 pub mod runner;
 pub mod search;

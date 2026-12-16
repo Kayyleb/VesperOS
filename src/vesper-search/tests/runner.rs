@@ -62,31 +62,34 @@ fn ids_that_are_not_ours_do_not_parse() {
 }
 
 #[test]
-fn category_relevance_ranks_exact_then_containing_then_typos() {
+fn category_relevance_ranks_exact_then_starts_then_inside_words_and_typos() {
     // The name, the name without its extension, or the part before the first dot.
-    assert_eq!(category_relevance("report.pdf", "report.pdf"), HIGHEST);
-    assert_eq!(category_relevance("report.pdf", "report"), HIGHEST);
-    assert_eq!(category_relevance("my.report.pdf", "my.report"), HIGHEST);
-    assert_eq!(category_relevance("my.report.pdf", "my"), HIGHEST);
-    assert_eq!(category_relevance("Makefile", "makefile"), HIGHEST);
+    assert_eq!(category_relevance("report.pdf", "report.pdf", 0), HIGHEST);
+    assert_eq!(category_relevance("report.pdf", "report", 0), HIGHEST);
+    assert_eq!(category_relevance("my.report.pdf", "my.report", 0), HIGHEST);
+    assert_eq!(category_relevance("my.report.pdf", "my", 0), HIGHEST);
+    assert_eq!(category_relevance("Makefile", "makefile", 0), HIGHEST);
     assert_eq!(HIGHEST, 100);
-    // The name contains it.
-    assert_eq!(category_relevance("report.pdf", "port"), HIGH);
-    assert_eq!(category_relevance("report.pdf", ".pdf"), HIGH);
-    assert_eq!(category_relevance("my.report.pdf", "report"), HIGH);
+    // The name, or a word in it, starts with it (tiers 0 and 1).
+    assert_eq!(category_relevance("report.pdf", "rep", 0), HIGH);
+    assert_eq!(category_relevance("my.report.pdf", "report", 1), HIGH);
+    assert_eq!(category_relevance("Annual Report.pdf", "REPORT", 1), HIGH);
     assert_eq!(HIGH, 70);
-    // A typo match.
-    assert_eq!(category_relevance("report.pdf", "reprot"), LOW);
-    assert_eq!(category_relevance("report.pdf", "reports"), LOW);
+    // Inside a word (tier 2), or a typo (tier 3).
+    assert_eq!(category_relevance("report.pdf", "port", 2), LOW);
+    assert_eq!(category_relevance("report.pdf", ".pdf", 2), LOW);
+    assert_eq!(category_relevance("report.pdf", "reprot", 3), LOW);
+    assert_eq!(category_relevance("report.pdf", "reports", 3), LOW);
     assert_eq!(LOW, 30);
-    // Case-insensitive on both sides, and the query is trimmed.
-    assert_eq!(category_relevance("REPORT.PDF", "report"), HIGHEST);
-    assert_eq!(category_relevance("report.pdf", "  RePoRt \t"), HIGHEST);
-    assert_eq!(category_relevance("Annual Report.pdf", "REPORT"), HIGH);
+    // Case-insensitive on both sides, and the text is trimmed.
+    assert_eq!(category_relevance("REPORT.PDF", "report", 0), HIGHEST);
+    assert_eq!(category_relevance("report.pdf", "  RePoRt \t", 0), HIGHEST);
     assert_eq!(
-        category_relevance("Annual Report.pdf", " annual report "),
+        category_relevance("Annual Report.pdf", " annual report ", 0),
         HIGHEST
     );
+    // Filters alone (no name text): exactly the set asked for.
+    assert_eq!(category_relevance("report.pdf", "", 0), HIGH);
 }
 
 #[test]
@@ -431,5 +434,29 @@ fn target_checks_where_an_indexed_symlink_leads_and_returns_the_allowed_link() {
     assert_eq!(
         target(&i, &id_of(&i, "allowed-link"), &r),
         Ok(i.home.join("allowed-link"))
+    );
+}
+
+#[test]
+fn relevance_follows_the_name_text_and_tier_and_filters_alone_are_high() {
+    let i = indexed(&["report.pdf", "my-report.txt", "unreported.pdf", "notes.pdf"]);
+    let r = rules(&i.home, &[]);
+    let items = runner::matches(&i.store, "report", &r, &table(), &i.home).unwrap();
+    let rel = |name: &str| items.iter().find(|m| m.text == name).unwrap().category_relevance;
+    assert_eq!(rel("report.pdf"), HIGHEST);
+    assert_eq!(rel("my-report.txt"), HIGH);
+    assert_eq!(rel("unreported.pdf"), LOW);
+    // The filter words aren't part of the text the name is compared with.
+    let items = runner::matches(&i.store, "report ext:pdf", &r, &table(), &i.home).unwrap();
+    let names: Vec<&str> = items.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(names, ["report.pdf", "unreported.pdf"]);
+    assert_eq!(items[0].category_relevance, HIGHEST);
+    let items = runner::matches(&i.store, "ext:pdf", &r, &table(), &i.home).unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|m| m.category_relevance == HIGH), "{items:?}");
+    assert!(
+        runner::matches(&i.store, "in:home", &r, &table(), &i.home)
+            .unwrap()
+            .is_empty()
     );
 }
