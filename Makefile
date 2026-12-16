@@ -59,6 +59,7 @@ deb:
 			cargo rustc libsqlite3-dev libdbus-1-dev pkg-config dpkg-dev ca-certificates && \
 		CARGO_TARGET_DIR=/tmp/target sh tools/build-deb.sh dist'
 
-# vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie).
+# vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie). On Linux
+# the bus tests need dbus-daemon; VESPER_SKIP_BUS_TESTS=1 skips them outside CI.
 rust-check:
 	cd src/vesper-search && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked

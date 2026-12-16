@@ -5,6 +5,7 @@ mod busenv;
 mod common;
 
 use busenv::{ERR, Env, exited_cleanly, wait};
+use common::output_with_timeout;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -204,13 +205,13 @@ fn index_fails_while_the_daemon_runs() {
     let Some(env) = Env::new() else { return };
     let (_d, c) = env.running(&["alpha.txt"]);
     for o in [
-        env.command().arg("index").arg(env.home()).output().unwrap(),
-        env.command()
-            .args(["index", "--db"])
-            .arg(env.db())
-            .arg(env.home())
-            .output()
-            .unwrap(),
+        output_with_timeout(env.command().arg("index").arg(env.home())),
+        output_with_timeout(
+            env.command()
+                .args(["index", "--db"])
+                .arg(env.db())
+                .arg(env.home()),
+        ),
     ] {
         assert_eq!(o.status.code(), Some(1));
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
@@ -265,16 +266,36 @@ fn ctl_talks_to_the_daemon() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("system folder"));
 
-    // Pause, resume and reindex are the daemon's.
+    // Pause and resume are the daemon's.
     assert_eq!(out(&ctl(&env, &["pause"])), "");
     c.wait_state("paused");
     assert!(out(&ctl(&env, &["status"])).contains("state: paused"));
     assert_eq!(out(&ctl(&env, &["resume"])), "");
     c.wait_state("current");
-    assert_eq!(out(&ctl(&env, &["reindex"])), "");
 
     assert_eq!(out(&ctl(&env, &["reset"])), "");
     assert_eq!(saved(&env), Policy::default_for(&env.home(), b""));
+}
+
+#[test]
+fn ctl_reindex_walks_a_clean_index_and_recovers_a_missed_file() {
+    let Some(env) = Env::new() else { return };
+    let (mut first, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    assert!(exited_cleanly(first.signal(libc::SIGTERM)));
+    busenv::wait_name_free(&env.bus);
+
+    // No watch could have reported this creation. The restart restores the
+    // clean index and its watches without a walk.
+    env.t.file("home/missed.txt");
+    let d = env.daemon("restart.log");
+    c.wait_state("current");
+    assert!(c.names("missed").is_empty());
+    let walks = d.current_lines();
+    assert_eq!(out(&ctl(&env, &["reindex"])), "");
+    wait("ctl reindex to finish a walk", 20, || d.current_lines() > walks);
+    c.wait_state("current");
+    assert_eq!(c.names("missed"), ["missed.txt"]);
 }
 
 #[test]
@@ -369,17 +390,18 @@ fn an_index_replaced_by_rename_is_noticed_and_serves_matches_again() {
     let (d, c) = env.running(&["keepme.txt"]);
     c.wait_state("current");
     let old = parse_id(&c.id_of("keepme.txt")).unwrap().0;
-    // Use a fresh, valid index so the writer can adopt the new file.
+    // Both files are valid. Neither incarnation may be served after the rebuild.
     let replacement = env.t.path("replacement.sqlite");
-    drop(Store::open(&replacement).unwrap());
+    let supplied = Store::open(&replacement).unwrap().incarnation().unwrap();
+    assert_ne!(old, supplied);
     fs::rename(replacement, env.db()).unwrap();
     wait("the daemon to notice the replacement", 20, || {
         d.logs().contains("the index was removed; building it again")
     });
-    wait("a match from the replacement index", 30, || {
+    wait("a match from a freshly rebuilt index", 30, || {
         c.find("keepme")
             .iter()
-            .any(|i| i.text == "keepme.txt" && parse_id(&i.id).unwrap().0 != old)
+            .any(|i| i.text == "keepme.txt" && ![old, supplied].contains(&parse_id(&i.id).unwrap().0))
     });
     c.wait_state("current");
 }

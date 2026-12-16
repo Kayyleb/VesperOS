@@ -58,9 +58,18 @@ fn unit_name(call: &Call) -> String {
     name.clone()
 }
 
+fn assert_show_items(call: &Call) {
+    call.assert_method("/org/freedesktop/FileManager1", FILE_MANAGER, "ShowItems", "ass");
+}
+
 /// Checks a `StartTransientUnit` call that opens `path` with kde-open.
 fn assert_opens(call: &Call, path: &str) {
-    assert_eq!(call.member, "StartTransientUnit");
+    call.assert_method(
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "StartTransientUnit",
+        "ssa(sv)a(sa(sv))",
+    );
     assert_eq!(call.args.len(), 4, "{call:?}");
     unit_name(call);
     assert_eq!(call.args[1], V::s("fail"));
@@ -107,7 +116,7 @@ fn open_containing_folder_shows_the_item_in_the_file_manager() {
     let (_d, c) = env.running(&["alpha.txt", "docs/beta.txt"]);
     c.run(&c.id_of("beta.txt"), "openParentDir");
     let shown = files.wait_calls(1);
-    assert_eq!(shown[0].member, "ShowItems");
+    assert_show_items(&shown[0]);
     let url = file_url(&env.home().join("docs/beta.txt"));
     assert_eq!(shown[0].args, [V::A(vec![V::S(url)]), V::s("")]);
     // A later open goes through, and the first started nothing.
@@ -129,7 +138,7 @@ fn a_file_manager_that_fails_leaves_the_folder_to_be_opened() {
     );
     let (_d, c) = env.running(&["docs/beta.txt"]);
     c.run(&c.id_of("beta.txt"), "openParentDir");
-    assert_eq!(files.wait_calls(1)[0].member, "ShowItems");
+    assert_show_items(&files.wait_calls(1)[0]);
     let calls = manager.wait_calls(1);
     assert_opens(&calls[0], env.home().join("docs").to_str().unwrap());
     assert_eq!(manager.calls().len(), 1);
@@ -288,7 +297,7 @@ fn excluding_the_folder_while_show_items_is_pending_prevents_the_fallback() {
     let (_d, c) = env.running(&["docs/beta.txt"]);
     c.run(&c.id_of("beta.txt"), "openParentDir");
     let show = files.next_message();
-    assert_eq!(show.member().unwrap().to_string(), "ShowItems");
+    assert_show_items(&Call::from_message(&show));
     let (urls, token) = show.read2::<Vec<String>, String>().unwrap();
     assert_eq!(urls, [file_url(&env.home().join("docs/beta.txt"))]);
     assert_eq!(token, "");
@@ -317,7 +326,7 @@ fn default_run_on_a_desktop_file_shows_it_in_the_file_manager() {
     c.run(&c.id_of("shortcut.desktop"), "");
     let calls = files.wait_calls(1);
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].member, "ShowItems");
+    assert_show_items(&calls[0]);
     assert_eq!(
         calls[0].args,
         [

@@ -14,7 +14,7 @@ use dbus::strings::ErrorName;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -53,8 +53,7 @@ impl Drop for Bus {
 }
 
 /// A private bus with no activatable services (nothing outside the test can answer on
-/// it), its files in `t`. None, with the reason printed, when `dbus-daemon` is not
-/// installed.
+/// it), its files in `t`. A missing daemon can be skipped explicitly outside CI.
 pub fn start_bus(t: &TempDir) -> Option<Bus> {
     start_bus_named(t, "bus", "")
 }
@@ -88,12 +87,20 @@ pub fn start_bus_named(t: &TempDir, name: &str, extra: &str) -> Option<Bus> {
     {
         Ok(c) => c,
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            // Output is captured, so a skip is invisible: on CI it is a failure.
             assert!(
                 std::env::var_os("CI").is_none(),
                 "dbus-daemon is not installed, and these tests must run on CI"
             );
-            eprintln!("skipped: dbus-daemon is not installed");
+            assert!(
+                std::env::var("VESPER_SKIP_BUS_TESTS").as_deref() == Ok("1"),
+                "dbus-daemon is required (set VESPER_SKIP_BUS_TESTS=1 to skip locally)"
+            );
+            // Direct stderr keeps the explicit skip visible under libtest capture.
+            writeln!(
+                std::io::stderr().lock(),
+                "skipped: dbus-daemon is not installed and VESPER_SKIP_BUS_TESTS=1"
+            )
+            .unwrap();
             return None;
         }
         Err(e) => panic!("can't start dbus-daemon: {e}"),
@@ -105,6 +112,31 @@ pub fn start_bus_named(t: &TempDir, name: &str, extra: &str) -> Option<Bus> {
     Some(bus)
 }
 
+/// Build a test interposer in the fixture and load it only into this child.
+pub fn preload(t: &TempDir, source: &str, cmd: &mut Command) {
+    let lib = t.path("hook.so");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/busenv")
+        .join(source);
+    let output = Command::new("cc")
+        .current_dir(&t.0)
+        .env("TMPDIR", &t.0)
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&lib)
+        .arg(source)
+        .output()
+        .expect("cc is required to build the daemon test hook");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // ld.so splits LD_PRELOAD on spaces and colons.
+    let text = lib.to_str().expect("a UTF-8 temp path");
+    assert!(!text.contains([' ', ':']), "LD_PRELOAD can't hold {text:?}");
+    cmd.env("LD_PRELOAD", lib);
+}
+
 pub struct Env {
     // Dropped first: the buses end before their folder goes.
     pub bus: Bus,
@@ -114,7 +146,7 @@ pub struct Env {
 }
 
 impl Env {
-    /// None (with the reason printed) when `dbus-daemon` is not installed.
+    /// None only for an explicitly skipped missing bus daemon.
     pub fn new() -> Option<Env> {
         Env::with_session_config("")
     }
@@ -577,11 +609,37 @@ impl V {
 
 #[derive(Debug, Clone)]
 pub struct Call {
+    path: String,
+    interface: String,
+    signature: String,
     pub member: String,
     pub args: Vec<V>,
 }
 
 impl Call {
+    pub fn from_message(msg: &Message) -> Self {
+        let mut signature = String::new();
+        let mut args = msg.iter_init();
+        while args.arg_type() != ArgType::Invalid {
+            signature.push_str(&args.signature());
+            args.next();
+        }
+        Self {
+            path: msg.path().map(|p| p.to_string()).unwrap_or_default(),
+            interface: msg.interface().map(|i| i.to_string()).unwrap_or_default(),
+            member: msg.member().map(|m| m.to_string()).unwrap_or_default(),
+            signature,
+            args: msg.get_items().iter().map(V::from).collect(),
+        }
+    }
+
+    pub fn assert_method(&self, path: &str, interface: &str, member: &str, signature: &str) {
+        assert_eq!(self.path, path);
+        assert_eq!(self.interface, interface);
+        assert_eq!(self.member, member);
+        assert_eq!(self.signature, signature);
+    }
+
     /// A systemd unit property (the value inside its variant).
     pub fn property(&self, name: &str) -> Option<V> {
         let V::A(props) = self.args.get(2)? else {
@@ -647,10 +705,7 @@ impl Stub {
                 if msg.msg_type() != MessageType::MethodCall {
                     continue;
                 }
-                c.lock().unwrap().push(Call {
-                    member: msg.member().map(|m| m.to_string()).unwrap_or_default(),
-                    args: msg.get_items().iter().map(V::from).collect(),
-                });
+                c.lock().unwrap().push(Call::from_message(&msg));
                 let reply = match *current.lock().unwrap() {
                     Answer::Path(p) => msg.method_return().append1(dbus::Path::new(p).unwrap()),
                     Answer::Nothing => msg.method_return(),

@@ -148,15 +148,19 @@ fn hidden_files_off_purges_them_and_on_walks_the_roots_again() {
 fn reindex_makes_every_root_walk_at_once() {
     let t = TempDir::new();
     let home = t.dir("home");
-    t.file("home/old.txt");
-    let mut e = running(&policy(&[&home], &[], false));
-    let late = t.file("home/deep/late.txt");
+    let extra = t.dir("extra");
+    let mut e = running(&policy(&[&home, &extra], &[], false));
+    let missed = [t.file("home/deep/late.txt"), t.file("extra/deep/other.txt")];
     assert!(!e.has_work(&Never) && !e.has_work(&Allow));
-    assert!(gone(&e, &late));
+    for path in &missed {
+        assert!(gone(&e, path), "{}", path.display());
+    }
     e.reindex().unwrap();
     assert!(e.has_work(&Never), "reindex is urgent: it runs without AC power");
     drain(&mut e, &Never);
-    id(&e, &late);
+    for path in &missed {
+        id(&e, path);
+    }
     assert!(e.store.dirty().unwrap().is_empty());
 }
 

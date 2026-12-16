@@ -457,13 +457,45 @@ fn turning_search_off_deletes_the_index_before_the_reply_and_on_brings_it_back()
 }
 
 #[test]
-fn unwatched_folders_is_an_array_of_strings() {
+fn unwatched_folders_reports_the_escaped_path_until_the_exclusion_reply() {
     let Some(env) = Env::new() else { return };
-    let (_d, c) = env.running(&["dir/alpha.txt"]);
-    let reply = c.control("UnwatchedFolders").unwrap();
-    let paths: Vec<String> = reply.read1().unwrap();
-    assert!(paths.is_empty(), "{paths:?}");
-    assert_eq!(c.status()["unwatched"].0.as_u64(), Some(0));
+    let folder = env.t.dir(r"home/watch\probe");
+    env.t.file(r"home/watch\probe/readable.txt");
+    let mut cmd = env.command();
+    busenv::preload(&env.t, "fail_watch.c", &mut cmd);
+    let mut d = env.spawn_logged(
+        "watch.log",
+        cmd.arg("daemon").env("VESPER_TEST_UNWATCHED", &folder),
+    );
+    let c = env.client();
+    wait("the daemon's bus name", 20, || {
+        d.alive();
+        c.has_owner(busenv::SERVICE)
+    });
+    c.wait_match("readable", "readable.txt");
+    c.wait_state("current");
+    let folders = || {
+        c.control("UnwatchedFolders")
+            .unwrap()
+            .read1::<Vec<String>>()
+            .unwrap()
+    };
+    let expected = format!(r"{}/watch\\probe", escape_path(&env.home()));
+    wait("the failed watch to be published", 20, || {
+        folders() == [expected.as_str()]
+    });
+    assert_eq!(c.status()["unwatched"].0.as_u64(), Some(1));
+    assert_eq!(c.status()["unreadable"].0.as_u64(), Some(0));
+
+    // Keep the row in the index so only the bus's new policy can hide it on reply.
+    let db = rusqlite::Connection::open(env.db()).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Still listed with the write lock held: the reader resolves it, so an empty list
+    // below can only come from the new policy.
+    assert_eq!(folders(), [expected.as_str()]);
+    c.ok("AddExclude", folder.to_str().unwrap());
+    assert!(folders().is_empty());
+    db.execute_batch("ROLLBACK").unwrap();
 }
 
 /// Hold a SQLite write transaction so the writer cannot finish the queued reindex
