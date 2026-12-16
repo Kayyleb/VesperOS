@@ -11,8 +11,8 @@
 # the next search in the launcher, KRunner or Kickoff uses the new one, without a restart,
 # and file results never show twice. The old one is turned off first: a switch that
 # stops halfway leaves none on (run it again), never both. Trying Vesper's search leaves
-# Baloo's index as it is; Vesper's search starts by itself (D-Bus activation) and
-# indexes the home folder the first time.
+# Baloo's index as it is. Vesper's search (its user service) starts now and with each
+# session, and indexes the home folder the first time; switching back stops it.
 set -eu
 
 # Where the runners' plugin files are (an override for the tests).
@@ -55,6 +55,13 @@ status() {
 	esac
 }
 
+# The user service with the session: Vesper's search keeps its index current only while
+# it runs. Not fatal: D-Bus activation still starts it at the first search.
+service() {
+	systemctl --user "$@" vesper-search.service ||
+		echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
+}
+
 # use <name> <runner> <plugin file> <other runner> <other's default>
 use() {
 	[ -f "$runners/$3" ] || die "the $2 runner is not installed ($runners/$3)"
@@ -73,7 +80,13 @@ use() {
 [ $# -le 1 ] || usage
 case ${1-} in
 "") status ;;
-vesper) use vesper vesper-search vesper-search.desktop baloosearch true ;;
-baloo) use baloo baloosearch plasma-runner-baloosearch.desktop vesper-search false ;;
+vesper)
+	use vesper vesper-search vesper-search.desktop baloosearch true
+	service enable --now
+	;;
+baloo)
+	use baloo baloosearch plasma-runner-baloosearch.desktop vesper-search false
+	service disable --now
+	;;
 *) usage ;;
 esac
