@@ -1,6 +1,9 @@
 # KDE Plasma 6 desktop (Wayland). The custom shell (launcher, dock) will be
 # added from our own packages later; see docs/ARCHITECTURE.md.
 kde-plasma-desktop
+# The session bus is systemd's, so vesper-search starts in its sandboxed unit (Plasma
+# would also accept dbus-x11, which can't do that).
+dbus-user-session
 sddm
 sddm-theme-breeze
 plasma-nm

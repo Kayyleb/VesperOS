@@ -95,7 +95,7 @@ jobs:
           command: check
 
   build:
-    needs: [check, rust, deb]
+    needs: [check, rust, rust-deny, deb]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -116,7 +116,7 @@ jobs:
 
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
-        run: make iso
+        run: make iso VESPER_DEB="$(ls dist/vesper-search_*_amd64.deb)"
 
       - name: Upload build log
         if: always()

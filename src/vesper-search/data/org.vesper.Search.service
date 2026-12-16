@@ -1,4 +1,6 @@
 [D-BUS Service]
 Name=org.vesper.Search
-Exec=/usr/bin/vesper-search daemon
+# Started only through its systemd unit, in the unit's sandbox (Vesper's session bus is
+# systemd's: dbus-user-session). A bus without systemd activation can't start it bare.
+Exec=/bin/false
 SystemdService=vesper-search.service
