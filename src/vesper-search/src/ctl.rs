@@ -321,6 +321,12 @@ mod online {
                 writeln!(out, "{key}: {}", text(&*v.0))?;
             }
         }
+        for key in ["on_ac", "idle"] {
+            if let Some(v) = m.get(key) {
+                let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
+                writeln!(out, "{key}: {on}")?;
+            }
+        }
         Ok(())
     }
 

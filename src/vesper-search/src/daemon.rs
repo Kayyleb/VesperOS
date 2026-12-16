@@ -11,13 +11,13 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::inotify::Inotify;
-use crate::live::{Engine, Never, Notify, STEP};
+use crate::live::{Engine, Gate, Notify, STEP};
 use crate::policy::Policy;
 use crate::store::{self, Store};
 
@@ -98,6 +98,20 @@ pub struct Counters {
     /// time it was opened, never the same twice in the daemon's life.
     pub epoch: AtomicU64,
     opened: AtomicU64,
+    /// On AC power, as UPower says; false when it doesn't say (counts as battery).
+    pub on_ac: AtomicBool,
+    /// The user is away: no input for a while, or the screen is locked.
+    pub idle: AtomicBool,
+}
+
+/// Rescans and recoveries run on AC power with the session idle (set by the bus
+/// thread from UPower, the compositor and the screen locker).
+struct Conditions(Arc<Counters>);
+
+impl Gate for Conditions {
+    fn may_recover(&self) -> bool {
+        self.0.on_ac.load(Ordering::Acquire) && self.0.idle.load(Ordering::Acquire)
+    }
 }
 
 impl Counters {
@@ -123,6 +137,8 @@ pub enum Cmd {
     Stop,
     /// The answer to `Note::DropReader`.
     ReaderDropped,
+    /// Power or idle changed (`Counters`): whether walks may run is checked again.
+    Conditions,
 }
 
 /// From the writer to the bus thread.
@@ -372,6 +388,8 @@ impl WriterThread {
         let mut engine = Engine::start(store, policy, inotify, &mountinfo, &self.setup.private)
             .map_err(|e| e.private())?;
         engine.paused = self.paused;
+        // Changes made while the daemon wasn't running, found when on AC and idle.
+        engine.routine_reconcile().map_err(|e| e.private())?;
         eprintln!(
             "vesper-search: started in {} ms, {} folders watched, {} walks queued",
             started.elapsed().as_millis(),
@@ -382,7 +400,7 @@ impl WriterThread {
         c.epoch
             .store(c.opened.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
         self.note(Note::Ready);
-        let gate = Never;
+        let gate = Conditions(Arc::clone(&self.setup.counters));
         let mut first_pending: Option<Instant> = None;
         let mut walks_logged = 0;
         let mut unwatched_sent: Option<Vec<i64>> = None;
@@ -405,6 +423,14 @@ impl WriterThread {
                 CHECKPOINT_RETRY.as_millis() as i32
             } else {
                 -1
+            };
+            // A retry waiting for its time.
+            let timeout = match engine.next_retry(&gate) {
+                Some(d) => {
+                    let ms = d.as_millis().min(i32::MAX as u128) as i32;
+                    if timeout < 0 { ms } else { timeout.min(ms) }
+                }
+                None => timeout,
             };
             let mut fds = [
                 poll_fd(engine.notify.raw_fd(), libc::POLLIN),
@@ -464,7 +490,7 @@ impl WriterThread {
             }
             if engine.has_work(&gate) {
                 engine.step(&gate, STEP).map_err(|e| e.private())?;
-                if engine.status.walks_done != walks_logged && engine.walks_queued() == 0 {
+                if engine.status.walks_done != walks_logged && engine.walks_pending() == 0 {
                     walks_logged = engine.status.walks_done;
                     eprintln!(
                         "vesper-search: index current: {} unreadable, {} folders not watched",
@@ -525,24 +551,24 @@ impl WriterThread {
             Cmd::Reindex => engine.reindex().map_err(|e| e.private())?,
             Cmd::Off => return Ok(Some(Ended::Off)),
             Cmd::Stop => return Ok(Some(Ended::Stop)),
-            Cmd::ReaderDropped => {}
+            Cmd::ReaderDropped | Cmd::Conditions => {}
         }
         Ok(None)
     }
 
-    fn publish(&self, engine: &Engine<Inotify>, gate: &Never, sent: &mut Option<Vec<i64>>) {
+    fn publish(&self, engine: &Engine<Inotify>, gate: &Conditions, sent: &mut Option<Vec<i64>>) {
         let c = &self.setup.counters;
         let state = if engine.paused {
             State::Paused
         } else if engine.has_work(gate) {
             State::Indexing
-        } else if engine.walks_queued() > 0 {
+        } else if engine.waits_for_gate() {
             State::Waiting
         } else {
             State::Current
         };
         c.set_state(state);
-        c.walks.store(engine.walks_queued() as u64, Ordering::Relaxed);
+        c.walks.store(engine.walks_pending() as u64, Ordering::Relaxed);
         c.unwatched
             .store(engine.unwatched.len() as u64, Ordering::Relaxed);
         c.unreadable.store(engine.status.errors, Ordering::Relaxed);

@@ -56,9 +56,15 @@ impl Drop for Bus {
 /// it), its files in `t`. None, with the reason printed, when `dbus-daemon` is not
 /// installed.
 pub fn start_bus(t: &TempDir) -> Option<Bus> {
-    let socket = t.path("bus");
+    start_bus_named(t, "bus", "")
+}
+
+/// A second private bus (standing in for the system bus), files named after `name`,
+/// with `extra` added to its configuration.
+pub fn start_bus_named(t: &TempDir, name: &str, extra: &str) -> Option<Bus> {
+    let socket = t.path(name);
     let address = format!("unix:path={}", socket.display());
-    let config = t.path("bus.conf");
+    let config = t.path(&format!("{name}.conf"));
     fs::write(
         &config,
         format!(
@@ -66,7 +72,7 @@ pub fn start_bus(t: &TempDir) -> Option<Bus> {
              \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
              <busconfig>\n  <type>session</type>\n  <listen>{address}</listen>\n  <auth>EXTERNAL</auth>\n  \
              <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    \
-             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n"
+             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n  {extra}\n</busconfig>\n"
         ),
     )
     .unwrap();
@@ -77,7 +83,7 @@ pub fn start_bus(t: &TempDir) -> Option<Bus> {
         .args(["--nofork", "--nopidfile"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(File::create(t.path("bus.log")).unwrap())
+        .stderr(File::create(t.path(&format!("{name}.log"))).unwrap())
         .spawn()
     {
         Ok(c) => c,
@@ -100,17 +106,25 @@ pub fn start_bus(t: &TempDir) -> Option<Bus> {
 }
 
 pub struct Env {
-    // Dropped first: the bus ends before its folder goes.
+    // Dropped first: the buses end before their folder goes.
     pub bus: Bus,
+    /// Stands in for the system bus (UPower).
+    pub system: Bus,
     pub t: TempDir,
 }
 
 impl Env {
     /// None (with the reason printed) when `dbus-daemon` is not installed.
     pub fn new() -> Option<Env> {
+        Env::with_session_config("")
+    }
+
+    /// As `new`, with `extra` added to the session bus's configuration (limits, say).
+    pub fn with_session_config(extra: &str) -> Option<Env> {
         let t = TempDir::new();
-        let bus = start_bus(&t)?;
-        Some(Env { bus, t })
+        let bus = start_bus_named(&t, "bus", extra)?;
+        let system = start_bus_named(&t, "system-bus", "")?;
+        Some(Env { bus, system, t })
     }
 
     pub fn client(&self) -> Client {
@@ -119,12 +133,23 @@ impl Env {
         }
     }
 
+    /// A client of the stand-in system bus.
+    pub fn system_client(&self) -> Client {
+        Client {
+            conn: Connection::new_address(&self.system.address).unwrap(),
+        }
+    }
+
     /// The tool, aimed at the private bus.
     pub fn command(&self) -> Command {
         let mut cmd = self.t.command();
         // English texts whatever the machine's language.
         cmd.env("DBUS_SESSION_BUS_ADDRESS", &self.bus.address)
-            .env("LC_ALL", "C.UTF-8");
+            .env("LC_ALL", "C.UTF-8")
+            // A private system bus too (UPower), and no compositor unless a test brings
+            // one: the machine's own never leak in.
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &self.system.address)
+            .env_remove("WAYLAND_DISPLAY");
         cmd
     }
 
@@ -322,6 +347,41 @@ impl Client {
         .ok()
         .and_then(|r| r.read1::<bool>().ok())
         .unwrap_or(false)
+    }
+
+    /// The unique name that owns `name`, if any.
+    pub fn owner(&self, name: &str) -> Option<String> {
+        self.call_to(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            Duration::from_secs(5),
+            |m| m.append1(name),
+        )
+        .ok()
+        .and_then(|r| r.read1::<String>().ok())
+    }
+
+    /// Every unique name on the bus but this client's own.
+    pub fn others(&self) -> Vec<String> {
+        let names: Vec<String> = self
+            .call_to(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ListNames",
+                Duration::from_secs(5),
+                |m| m,
+            )
+            .unwrap()
+            .read1()
+            .unwrap();
+        let me = self.conn.unique_name().to_string();
+        names
+            .into_iter()
+            .filter(|n| n.starts_with(':') && *n != me)
+            .collect()
     }
 
     pub fn control(&self, member: &str) -> Result<Message, dbus::Error> {
@@ -545,13 +605,22 @@ pub enum Answer {
     Nothing,
     /// An error of this name.
     Error(&'static str),
+    /// A method return holding a boolean (the screen locker's `GetActive`).
+    Bool(bool),
+    /// A method return holding a variant boolean (a property's `Get`).
+    VariantBool(bool),
+    /// No reply at all.
+    Silent,
 }
 
 /// A service on the bus that records the calls it gets and answers them.
 pub struct Stub {
     calls: Arc<Mutex<Vec<Call>>>,
+    answer: Arc<Mutex<Answer>>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    /// Signals for the stub to send from its own connection (so they carry its name).
+    signals: mpsc::Sender<Message>,
 }
 
 impl Stub {
@@ -559,12 +628,19 @@ impl Stub {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel();
+        let (signals, to_send) = mpsc::channel::<Message>();
+        let answer = Arc::new(Mutex::new(answer));
         let (c, s, address) = (Arc::clone(&calls), Arc::clone(&stop), address.to_string());
+        let current = Arc::clone(&answer);
         let handle = std::thread::spawn(move || {
             let conn = Connection::new_address(&address).unwrap();
             conn.request_name(name, false, false, true).unwrap();
             ready_tx.send(()).unwrap();
             while !s.load(Ordering::SeqCst) {
+                while let Ok(signal) = to_send.try_recv() {
+                    let _ = conn.channel().send(signal);
+                    conn.channel().flush();
+                }
                 let Ok(Some(msg)) = conn.channel().blocking_pop_message(Duration::from_millis(50)) else {
                     continue;
                 };
@@ -575,12 +651,15 @@ impl Stub {
                     member: msg.member().map(|m| m.to_string()).unwrap_or_default(),
                     args: msg.get_items().iter().map(V::from).collect(),
                 });
-                let reply = match answer {
+                let reply = match *current.lock().unwrap() {
                     Answer::Path(p) => msg.method_return().append1(dbus::Path::new(p).unwrap()),
                     Answer::Nothing => msg.method_return(),
                     Answer::Error(n) => {
                         msg.error(&ErrorName::new(n).unwrap(), &CString::new("refused").unwrap())
                     }
+                    Answer::Bool(b) => msg.method_return().append1(b),
+                    Answer::VariantBool(b) => msg.method_return().append1(dbus::arg::Variant(b)),
+                    Answer::Silent => continue,
                 };
                 let _ = conn.channel().send(reply);
             }
@@ -588,9 +667,21 @@ impl Stub {
         ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         Stub {
             calls,
+            answer,
             stop,
             handle: Some(handle),
+            signals,
         }
+    }
+
+    /// How later calls are answered.
+    pub fn set_answer(&self, answer: Answer) {
+        *self.answer.lock().unwrap() = answer;
+    }
+
+    /// Sends `signal` from the stub's connection.
+    pub fn emit(&self, signal: Message) {
+        self.signals.send(signal).unwrap();
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -615,4 +706,253 @@ impl Drop for Stub {
 /// A clean exit status: code 0, not a signal.
 pub fn exited_cleanly(s: ExitStatus) -> bool {
     s.code() == Some(0) && s.signal().is_none()
+}
+
+/// What the stand-in compositor is told to do.
+enum Do {
+    Idled,
+    Resumed,
+    Close,
+    RemoveGlobal(u32),
+}
+
+/// A request to the stand-in compositor's registry: wl_registry.bind.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bind {
+    pub name: u32,
+    pub interface: String,
+    pub version: u32,
+    pub id: u32,
+}
+
+/// What the stand-in compositor offers a new connection.
+struct Offer {
+    seat: bool,
+    notifier: bool,
+    /// Closes each new connection at once, before anything is set up.
+    hang_up: bool,
+}
+
+#[derive(Default)]
+struct Seen {
+    connections: usize,
+    binds: Vec<Bind>,
+    /// get_idle_notification: (new id, timeout ms, seat).
+    asks: Vec<(u32, u32, u32)>,
+}
+
+/// A stand-in compositor on a socket in the test's folder: announces a seat (name 7)
+/// and the idle notifier (name 9), records what clients ask, and sends idled or
+/// resumed, closes the connection or removes a global when told. Takes a new
+/// connection after one closes.
+pub struct Compositor {
+    pub path: PathBuf,
+    seen: Arc<Mutex<Seen>>,
+    offer: Arc<Mutex<Offer>>,
+    tell: mpsc::Sender<Do>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Compositor {
+    pub fn start(t: &TempDir) -> Compositor {
+        use std::os::unix::net::UnixListener;
+        let path = t.path("wayland-test");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let (tell, told) = mpsc::channel::<Do>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let offer = Arc::new(Mutex::new(Offer {
+            seat: true,
+            notifier: true,
+            hang_up: false,
+        }));
+        let (seen2, stop2, offer2) = (Arc::clone(&seen), Arc::clone(&stop), Arc::clone(&offer));
+        let handle = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        seen2.lock().unwrap().connections += 1;
+                        if offer2.lock().unwrap().hang_up {
+                            continue;
+                        }
+                        serve(stream, &seen2, &offer2, &told, &stop2);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Compositor {
+            path,
+            seen,
+            offer,
+            tell,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn connections(&self) -> usize {
+        self.seen.lock().unwrap().connections
+    }
+
+    /// Whether new connections are offered a seat and the idle notifier.
+    pub fn offer(&self, seat: bool, notifier: bool) {
+        let mut o = self.offer.lock().unwrap();
+        (o.seat, o.notifier) = (seat, notifier);
+    }
+
+    /// Whether new connections are closed at once, before anything is set up.
+    pub fn hang_up(&self, on: bool) {
+        self.offer.lock().unwrap().hang_up = on;
+    }
+
+    /// Waits until `n` connections have been made in all.
+    pub fn wait_connections(&self, n: usize, secs: u64) {
+        wait(&format!("{n} connections"), secs, || self.connections() >= n);
+    }
+
+    pub fn binds(&self) -> Vec<Bind> {
+        self.seen.lock().unwrap().binds.clone()
+    }
+
+    /// Waits until clients have asked for `n` notifications in all; returns the last.
+    pub fn wait_asks(&self, n: usize) -> (u32, u32, u32) {
+        wait(&format!("{n} idle notification requests"), 20, || {
+            self.seen.lock().unwrap().asks.len() >= n
+        });
+        *self.seen.lock().unwrap().asks.last().unwrap()
+    }
+
+    pub fn idled(&self) {
+        self.tell.send(Do::Idled).unwrap();
+    }
+
+    pub fn resumed(&self) {
+        self.tell.send(Do::Resumed).unwrap();
+    }
+
+    /// Closes the connection, as a compositor that exits.
+    pub fn close(&self) {
+        self.tell.send(Do::Close).unwrap();
+    }
+
+    /// Announces that global `name` (7 is the seat) is gone.
+    pub fn remove_global(&self, name: u32) {
+        self.tell.send(Do::RemoveGlobal(name)).unwrap();
+    }
+}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Serves one client until it closes, or until told to close.
+fn serve(
+    mut stream: std::os::unix::net::UnixStream,
+    seen: &Mutex<Seen>,
+    offer: &Mutex<Offer>,
+    told: &mpsc::Receiver<Do>,
+    stop: &AtomicBool,
+) {
+    use std::io::{Read, Write};
+    use vesper_search::idle::{Arg, encode};
+    stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut notification = None;
+    while !stop.load(Ordering::SeqCst) {
+        let mut chunk = [0u8; 1024];
+        match stream.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => {}
+        }
+        while buf.len() >= 8 {
+            let object = u32::from_ne_bytes(buf[0..4].try_into().unwrap());
+            let word = u32::from_ne_bytes(buf[4..8].try_into().unwrap());
+            let (size, opcode) = ((word >> 16) as usize, word & 0xffff);
+            assert!(size >= 8 && size % 4 == 0, "a malformed request");
+            if buf.len() < size {
+                break;
+            }
+            let body: Vec<u8> = buf[8..size].to_vec();
+            buf.drain(..size);
+            let word_at = |i: usize| u32::from_ne_bytes(body[i..i + 4].try_into().unwrap());
+            match (object, opcode) {
+                // wl_display.sync(callback): announce, then done.
+                (1, 0) => {
+                    let callback = word_at(0);
+                    let (seat, notifier) = {
+                        let o = offer.lock().unwrap();
+                        (o.seat, o.notifier)
+                    };
+                    let globals = [
+                        (3, "wl_compositor", true),
+                        (7, "wl_seat", seat),
+                        (9, "ext_idle_notifier_v1", notifier),
+                    ];
+                    for (name, iface, _) in globals.into_iter().filter(|g| g.2) {
+                        let _ = stream.write_all(&encode(
+                            2,
+                            0,
+                            &[Arg::Uint(name), Arg::Str(iface), Arg::Uint(1)],
+                        ));
+                    }
+                    let _ = stream.write_all(&encode(callback, 0, &[Arg::Uint(0)]));
+                }
+                // wl_registry.bind(name, interface, version, id): the string's length
+                // counts its NUL, padded to 4 bytes with zeros.
+                (2, 0) => {
+                    let len = word_at(4) as usize;
+                    let padded = len.div_ceil(4) * 4;
+                    let text = &body[8..8 + padded];
+                    assert_eq!(text[len - 1], 0, "the interface name ends in NUL");
+                    assert!(text[len..].iter().all(|b| *b == 0), "padding is zeros");
+                    seen.lock().unwrap().binds.push(Bind {
+                        name: word_at(0),
+                        interface: String::from_utf8(text[..len - 1].to_vec()).unwrap(),
+                        version: word_at(8 + padded),
+                        id: word_at(12 + padded),
+                    });
+                }
+                // ext_idle_notifier_v1.get_idle_notification(id, timeout, seat), on the
+                // object the client bound the notifier to.
+                (o, 1)
+                    if seen
+                        .lock()
+                        .unwrap()
+                        .binds
+                        .iter()
+                        .any(|b| b.id == o && b.interface == "ext_idle_notifier_v1") =>
+                {
+                    notification = Some(word_at(0));
+                    seen.lock()
+                        .unwrap()
+                        .asks
+                        .push((word_at(0), word_at(4), word_at(8)));
+                }
+                _ => {}
+            }
+        }
+        while let Ok(what) = told.try_recv() {
+            match what {
+                Do::Close => return,
+                Do::RemoveGlobal(name) => {
+                    let _ = stream.write_all(&encode(2, 1, &[Arg::Uint(name)]));
+                }
+                Do::Idled | Do::Resumed => {
+                    if let Some(id) = notification {
+                        let opcode = if matches!(what, Do::Idled) { 0 } else { 1 };
+                        let _ = stream.write_all(&encode(id, opcode, &[]));
+                    }
+                }
+            }
+        }
+    }
 }

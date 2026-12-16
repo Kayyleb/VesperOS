@@ -13,6 +13,7 @@ pub mod ctl;
 pub mod daemon;
 pub mod fuzzy;
 pub mod i18n;
+pub mod idle;
 #[cfg(target_os = "linux")]
 pub mod inotify;
 pub mod live;
@@ -21,6 +22,8 @@ pub mod policy;
 pub mod rules;
 pub mod runner;
 pub mod search;
+#[cfg(target_os = "linux")]
+pub mod sources;
 pub mod store;
 pub mod walk;
 

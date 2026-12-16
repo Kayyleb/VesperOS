@@ -14,6 +14,7 @@ use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::policy::Policy;
 use crate::rules::{Rules, parse_mountinfo};
@@ -73,7 +74,37 @@ struct Job {
     /// The overflow count when the walk started: its dirty mark is cleared only if no
     /// events were lost since.
     epoch: u64,
+    /// A routine check (changes made while the daemon wasn't running), not a recovery:
+    /// the index isn't known to be behind, so waiting for it isn't "waiting".
+    routine: bool,
+    /// A retry of a root that couldn't be opened or a walk that couldn't read
+    /// everything: not before this time.
+    not_before: Option<Instant>,
+    /// Retries so far, for the wait before the next.
+    tries: u32,
 }
+
+impl Job {
+    fn new(serial: u64, scope: i64, epoch: u64, routine: bool) -> Job {
+        Job {
+            serial,
+            // Its generation is taken when it starts.
+            walk: Walk::new(scope, 0),
+            epoch,
+            routine,
+            not_before: None,
+            tries: 0,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.not_before.is_none_or(|t| now >= t)
+    }
+}
+
+/// The first wait before retrying a walk that failed, doubled each time up to the last.
+const RETRY_FIRST: Duration = Duration::from_secs(60);
+const RETRY_MAX: Duration = Duration::from_secs(3600);
 
 /// Counts, for the status (2b) and the logs. No paths or names.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -281,6 +312,13 @@ impl<N: Notify> Engine<N> {
             if self.recovery[at].walk.generation != 0 {
                 self.recovery[at].walk.push(id);
             }
+            // Asked for again: a retry waiting for its time runs when the gate allows.
+            self.recovery[at].not_before = None;
+            if self.recovery[at].routine {
+                // A routine check that is now a recovery: kept as one across restarts.
+                self.recovery[at].routine = false;
+                self.store.mark_dirty(id)?;
+            }
             if urgent {
                 let job = self.recovery.remove(at);
                 self.urgent.push(job);
@@ -289,12 +327,7 @@ impl<N: Notify> Engine<N> {
         }
         self.store.mark_dirty(id)?;
         self.serials += 1;
-        let job = Job {
-            serial: self.serials,
-            // Its generation is taken when it starts.
-            walk: Walk::new(id, 0),
-            epoch: self.overflows,
-        };
+        let job = Job::new(self.serials, id, self.overflows, false);
         if urgent {
             self.urgent.push(job);
         } else {
@@ -516,12 +549,22 @@ impl<N: Notify> Engine<N> {
             return Ok(());
         }
         self.store.mark_dirty(id)?;
+        // One queued but not started (the routine check, say) reads everything anyway:
+        // it now counts, under the new epoch.
+        let unstarted = self
+            .urgent
+            .iter_mut()
+            .chain(self.recovery.iter_mut())
+            .find(|j| j.walk.scope == id && j.walk.generation == 0);
+        if let Some(job) = unstarted {
+            job.epoch = self.overflows;
+            job.routine = false;
+            job.not_before = None;
+            return Ok(());
+        }
         self.serials += 1;
-        self.recovery.push(Job {
-            serial: self.serials,
-            walk: Walk::new(id, 0),
-            epoch: self.overflows,
-        });
+        self.recovery
+            .push(Job::new(self.serials, id, self.overflows, false));
         Ok(())
     }
 
@@ -657,12 +700,32 @@ impl<N: Notify> Engine<N> {
 
     /// Whether a walk can run now (`gate` decides for recovery walks).
     pub fn has_work(&self, gate: &dyn Gate) -> bool {
-        !self.paused && (!self.urgent.is_empty() || (!self.recovery.is_empty() && gate.may_recover()))
+        let now = Instant::now();
+        !self.paused
+            && (!self.urgent.is_empty() || (gate.may_recover() && self.recovery.iter().any(|j| j.due(now))))
+    }
+
+    /// How long until a retry waiting for its time is due, if the gate allows walks.
+    pub fn next_retry(&self, gate: &dyn Gate) -> Option<Duration> {
+        if self.paused || !gate.may_recover() {
+            return None;
+        }
+        let now = Instant::now();
+        self.recovery
+            .iter()
+            .filter_map(|j| j.not_before)
+            .map(|t| t.saturating_duration_since(now))
+            .min()
     }
 
     /// Whether any walk is queued, runnable or not.
     pub fn walks_queued(&self) -> usize {
         self.urgent.len() + self.recovery.len()
+    }
+
+    /// Walks queued that the index needs to be current (not the routine check).
+    pub fn walks_pending(&self) -> usize {
+        self.urgent.len() + self.recovery.iter().filter(|j| !j.routine).count()
     }
 
     /// Runs the next walk for up to `budget` entries, in one transaction. A finished
@@ -675,7 +738,11 @@ impl<N: Notify> Engine<N> {
         let mut job = if urgent {
             self.urgent.remove(0)
         } else {
-            self.recovery.remove(0)
+            let now = Instant::now();
+            let Some(at) = self.recovery.iter().position(|j| j.due(now)) else {
+                return Ok(());
+            };
+            self.recovery.remove(at)
         };
         self.store.begin()?;
         // Events applied since the last step may have deleted the folder being read
@@ -774,14 +841,26 @@ impl<N: Notify> Engine<N> {
         {
             self.store.clear_dirty(scope)?;
         }
-        if scope_lost {
-            // A root that couldn't be opened: tried again when the gate allows.
-            self.serials += 1;
-            self.recovery.push(Job {
-                serial: self.serials,
-                walk: Walk::new(scope, 0),
-                epoch: self.overflows,
-            });
+        if scope_lost || stats.incomplete {
+            // A root that couldn't be opened, or a walk that couldn't read everything:
+            // kept across restarts, and tried again later, each time later still (a
+            // drive that stays away isn't looked for in a loop).
+            if self.store.row(scope)?.is_some() {
+                self.store.mark_dirty(scope)?;
+            }
+            let already = self
+                .urgent
+                .iter()
+                .chain(self.recovery.iter())
+                .any(|j| j.walk.scope == scope);
+            if !already {
+                self.serials += 1;
+                let mut retry = Job::new(self.serials, scope, self.overflows, false);
+                retry.tries = job.tries + 1;
+                let wait = RETRY_FIRST.saturating_mul(1 << job.tries.min(6)).min(RETRY_MAX);
+                retry.not_before = Some(Instant::now() + wait);
+                self.recovery.push(retry);
+            }
         }
         if self.urgent.is_empty() && self.store.dirty()?.is_empty() && !self.store.indexed()? {
             self.store.set_indexed()?;
@@ -798,8 +877,6 @@ impl<N: Notify> Engine<N> {
         Ok(())
     }
 
-    /// Queues a reconcile of every root and of the folders without a watch (when the
-    /// gate allows): changes made while the daemon wasn't running.
     /// Walks every root again, at once (the user asked).
     pub fn reindex(&mut self) -> Result<()> {
         self.store.begin()?;
@@ -864,6 +941,8 @@ impl<N: Notify> Engine<N> {
         self.commit()
     }
 
+    /// Queues a reconcile of every root (when the gate allows), as a recovery: marked
+    /// dirty, so it is done even if the daemon stops first.
     pub fn reconcile(&mut self) -> Result<()> {
         self.store.begin()?;
         for (id, _) in self.store.root_rows()? {
@@ -872,9 +951,35 @@ impl<N: Notify> Engine<N> {
         self.commit()
     }
 
+    /// Queues the routine check at each start: every root not already queued is walked
+    /// when the gate allows (on AC power, idle), to find changes made while the daemon
+    /// wasn't running. Not marked dirty: the next start queues it again anyway.
+    pub fn routine_reconcile(&mut self) -> Result<()> {
+        for (id, _) in self.store.root_rows()? {
+            let queued = self
+                .urgent
+                .iter()
+                .chain(self.recovery.iter())
+                .any(|j| j.walk.scope == id);
+            if !queued {
+                self.serials += 1;
+                self.recovery
+                    .push(Job::new(self.serials, id, self.overflows, true));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether walks that matter for the index being current wait for the gate (a
+    /// recovery, not only the routine check).
+    pub fn waits_for_gate(&self) -> bool {
+        self.recovery.iter().any(|j| !j.routine)
+    }
+
     /// The mount table changed: a new mount of a skipped type inside a root is purged
     /// at once; any other mount added, removed or replaced inside a root marks its
-    /// folder (or the nearest indexed folder above it) dirty.
+    /// folder (or the nearest indexed folder above it) dirty, and one above a root
+    /// marks that root dirty.
     pub fn mounts_changed(&mut self, mountinfo: &[u8], policy: &Policy) -> Result<()> {
         let new = mount_set(mountinfo);
         let changed: Vec<PathBuf> = new
@@ -885,6 +990,20 @@ impl<N: Notify> Engine<N> {
         self.rules = rules_for(policy, mountinfo, &self.private);
         self.store.begin()?;
         for point in changed {
+            // Roots beneath the mount point (a drive mounted again, say): a retry
+            // waiting for its time runs when the gate allows.
+            let beneath: Vec<PathBuf> = self
+                .rules
+                .roots()
+                .iter()
+                .filter(|r| r.starts_with(&point) && **r != point && !self.rules.excludes(r))
+                .cloned()
+                .collect();
+            for root in beneath {
+                if let Some(id) = self.store.find(&root)? {
+                    self.schedule(id, false)?;
+                }
+            }
             if !self.rules.roots().iter().any(|r| point.starts_with(r)) {
                 continue;
             }

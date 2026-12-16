@@ -347,7 +347,9 @@ impl Walk {
         }
         let fd = match open_dir(&path) {
             Ok(fd) => fd,
-            Err(e) if matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {
+            // Unreadable: skipped. A root, though, counts as lost (below) and is tried
+            // again later: access may come back with no event to say so.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM)) && row.parent != 0 => {
                 self.stats.errors += 1;
                 return Ok(None);
             }

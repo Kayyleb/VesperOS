@@ -29,6 +29,7 @@ use crate::mime::{MIME_DIR, MimeTable};
 use crate::policy::{self, Edit, Policy, escape_path, unescape_path};
 use crate::rules::Rules;
 use crate::runner;
+use crate::sources::Sources;
 use crate::store::{self, Store};
 
 pub const SERVICE: &str = "org.vesper.Search";
@@ -144,6 +145,8 @@ struct Bus<'a> {
     mounts_ok: bool,
     last_call: Instant,
     _policy_lock: Option<fs::File>,
+    /// Power and away, for when rescans may run. Started once the bus is set up.
+    sources: Option<Sources>,
 }
 
 pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
@@ -221,7 +224,10 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         mounts_ok: true,
         last_call: Instant::now(),
         _policy_lock: policy_lock,
+        sources: None,
     };
+    bus.sources = Some(Sources::start(&bus.conn, Arc::clone(&bus.wake)));
+    bus.apply_conditions();
     match &bus.policy {
         PolicyState::Good(p) if p.enabled => {
             let p = p.clone();
@@ -260,6 +266,9 @@ impl Bus<'_> {
             if !self.mounts_ok {
                 timeout = if timeout < 0 { 1000 } else { timeout.min(1000) };
             }
+            if let Some(t) = self.sources.as_ref().map(Sources::timeout_ms).filter(|t| *t >= 0) {
+                timeout = if timeout < 0 { t } else { timeout.min(t) };
+            }
             // Replies not yet written go out when the socket takes them, without
             // blocking this thread.
             let out = if self.conn.channel().has_messages_to_send() {
@@ -267,11 +276,16 @@ impl Bus<'_> {
             } else {
                 0
             };
+            let (system_fd, system_events) = self.sources.as_ref().map_or((-1, 0), Sources::system_fd);
+            let (wayland_fd, wayland_events) = self.sources.as_ref().map_or((-1, 0), Sources::wayland_fd);
+            // A negative descriptor is skipped by poll.
             let mut fds = [
                 poll_fd(bus_fd, libc::POLLIN | out),
                 poll_fd(self.wake.raw(), libc::POLLIN),
                 poll_fd(signals.as_raw_fd(), libc::POLLIN),
                 poll_fd(mounts.as_raw_fd(), libc::POLLPRI),
+                poll_fd(system_fd, system_events),
+                poll_fd(wayland_fd, wayland_events),
             ];
             // SAFETY: fds is a valid array of pollfd for its length.
             let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
@@ -286,6 +300,38 @@ impl Bus<'_> {
             }
             if fds[3].revents & (libc::POLLPRI | libc::POLLERR) != 0 || !self.mounts_ok {
                 self.refresh_mounts();
+            }
+            let mut changed = false;
+            if let Some(src) = &mut self.sources {
+                if fds[4].revents != 0 {
+                    changed |= src.system_ready();
+                }
+                if fds[5].revents != 0 {
+                    changed |= src.wayland_ready();
+                }
+                // The system bus once connected, and reconnecting to the compositor.
+                changed |= src.tick();
+            }
+            if changed {
+                self.apply_conditions();
+            }
+        }
+    }
+
+    /// Publishes power and away for the writer's gate, and has it look again.
+    fn apply_conditions(&mut self) {
+        let Some(src) = &self.sources else {
+            return;
+        };
+        let (ac, away) = (src.on_ac(), src.away());
+        let c = &self.counters;
+        let before = (
+            c.on_ac.swap(ac, Ordering::AcqRel),
+            c.idle.swap(away, Ordering::AcqRel),
+        );
+        if before != (ac, away) {
+            if let Some(w) = &self.writer {
+                w.send(Cmd::Conditions);
             }
         }
     }
@@ -333,6 +379,13 @@ impl Bus<'_> {
     }
 
     fn handle(&mut self, msg: Message) {
+        let conn = &self.conn;
+        if let Some(changed) = self.sources.as_mut().and_then(|s| s.session_message(conn, &msg)) {
+            if changed {
+                self.apply_conditions();
+            }
+            return;
+        }
         match msg.msg_type() {
             MessageType::MethodCall => {
                 self.last_call = Instant::now();
@@ -832,6 +885,9 @@ impl Bus<'_> {
             ("unreadable", Box::new(c.unreadable.load(Ordering::Relaxed))),
             ("walks", Box::new(c.walks.load(Ordering::Relaxed))),
             ("overflows", Box::new(c.overflows.load(Ordering::Relaxed))),
+            // Why walks wait: rescans run on AC power with the user away.
+            ("on_ac", Box::new(c.on_ac.load(Ordering::Relaxed))),
+            ("idle", Box::new(c.idle.load(Ordering::Relaxed))),
         ];
         if let Some(r) = reason {
             values.push(("reason", Box::new(r)));
