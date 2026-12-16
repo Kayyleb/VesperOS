@@ -48,13 +48,14 @@ PlasmoidItem {
     }
 
     // KRunner, merged into one list. An explicit runner list: an empty one would allow
-    // every enabled runner.
+    // every enabled runner. Both file searches are allowed; krunnerrc turns exactly one
+    // on (Baloo by default; vesper-file-search switches), and a change applies at once.
     Kicker.RunnerModel {
         id: runnerModel
         appletInterface: launcher
         mergeResults: true
-        runners: ["krunner_services", "krunner_systemsettings", "baloosearch", "calculator",
-                  "krunner_sessions", "krunner_powerdevil"]
+        runners: ["krunner_services", "krunner_systemsettings", "baloosearch", "vesper-search",
+                  "calculator", "krunner_sessions", "krunner_powerdevil"]
     }
 
     // Created on first use. "var", not LauncherWindow: a typed property would compile

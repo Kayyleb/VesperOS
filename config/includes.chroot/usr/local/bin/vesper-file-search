@@ -1,0 +1,57 @@
+#!/bin/sh
+# vesper-file-search: which file search the launcher, KRunner and Kickoff use.
+#
+# Usage:
+#   vesper-file-search             print which is in use: vesper, baloo, both or none
+#   vesper-file-search vesper      use Vesper's own file search (vesper-search)
+#   vesper-file-search baloo       use Baloo (the default for now)
+#
+# Both are KRunner runners, and the launcher allows both: this turns one on and the other
+# off in the user's krunnerrc ([Plugins]). KRunner and the launcher notice the change at
+# once, and file results never show twice. Trying Vesper's search leaves Baloo's index
+# as it is; Vesper's search starts by itself (D-Bus activation) and indexes the home
+# folder the first time.
+set -eu
+
+usage() {
+	sed -n 's/^#   //p' "$0" >&2
+	exit 2
+}
+
+die() {
+	echo "vesper-file-search: $*" >&2
+	exit 1
+}
+
+enabled() {
+	kreadconfig6 --file krunnerrc --group Plugins --key "$1Enabled" --default "$2"
+}
+
+turn() {
+	kwriteconfig6 --notify --file krunnerrc --group Plugins --key "$1Enabled" --type bool "$2"
+}
+
+[ $# -le 1 ] || usage
+case ${1-} in
+"")
+	vesper=$(enabled vesper-search false)
+	baloo=$(enabled baloosearch true)
+	case $vesper/$baloo in
+	true/true) echo both ;;
+	true/*) echo vesper ;;
+	*/true) echo baloo ;;
+	*) echo none ;;
+	esac
+	;;
+vesper)
+	[ -f /usr/share/krunner/dbusplugins/vesper-search.desktop ] ||
+		die "Vesper's file search (vesper-search) is not installed"
+	turn vesper-search true
+	turn baloosearch false
+	;;
+baloo)
+	turn baloosearch true
+	turn vesper-search false
+	;;
+*) usage ;;
+esac

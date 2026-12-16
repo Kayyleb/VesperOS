@@ -81,8 +81,8 @@ for prop in ('showRecentApps', 'showRecentDocs', 'showAllAppsCategorized',
 locate(root, 'showAllApps: true')
 runner = body(main, 'Kicker.RunnerModel')
 locate(runner, 'mergeResults: true')
-expected = ['krunner_services', 'krunner_systemsettings', 'baloosearch', 'calculator',
-            'krunner_sessions', 'krunner_powerdevil']
+expected = ['krunner_services', 'krunner_systemsettings', 'baloosearch', 'vesper-search',
+            'calculator', 'krunner_sessions', 'krunner_powerdevil']
 runners = body(runner, 'runners:', '[', ']')
 assert ast.literal_eval('[' + ''.join(runners) + ']') == expected, runners
 # activationTogglesExpanded belongs to PlasmoidItem in Plasma 6, not to the Applet.
