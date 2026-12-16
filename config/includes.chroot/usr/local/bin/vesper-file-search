@@ -65,21 +65,29 @@ service() {
 # use <name> <runner> <plugin file> <other runner> <other's default>
 use() {
 	[ -f "$runners/$3" ] || die "the $2 runner is not installed ($runners/$3)"
-	[ "$(status)" != "$1" ] || return 0
+	now=$(status) || exit 1
+	[ "$now" != "$1" ] || return 0
 	turn "$4" false || die "can't change krunnerrc; nothing was switched"
+	# A key locked down ([$i]) is not written, though the write succeeds: never turn the
+	# new one on while the old one is still on.
+	if enabled "$4" "$5"; then
+		die "krunnerrc keeps $4 on (is it locked down?); nothing was switched"
+	fi
 	if ! turn "$2" true; then
 		# Put the old one back rather than leave no file search.
 		turn "$4" true || true
 		die "can't change krunnerrc; nothing was switched"
 	fi
-	# A key marked immutable ([$i]) is not written, though the write succeeds.
-	now=$(status)
+	now=$(status) || exit 1
 	[ "$now" = "$1" ] || die "krunnerrc still says $now (is it locked down?)"
 }
 
 [ $# -le 1 ] || usage
-case ${1-} in
-"") status ;;
+[ $# -eq 1 ] || {
+	status
+	exit
+}
+case $1 in
 vesper)
 	use vesper vesper-search vesper-search.desktop baloosearch true
 	service enable --now
