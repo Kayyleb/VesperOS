@@ -6,6 +6,7 @@
 //! Each crawl has a generation number: rows it doesn't see keep an older one and are
 //! swept when it finishes, so a crawl that is killed midway is simply redone.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
@@ -162,6 +163,8 @@ pub struct Candidate {
 
 pub struct Store {
     conn: Connection,
+    /// Rows were deleted since `take_deleted` was last called.
+    deleted: Cell<bool>,
 }
 
 /// What the live index knows of a row.
@@ -172,7 +175,9 @@ pub struct Row {
     pub is_dir: bool,
     /// The inode number when it was last seen; 0 if not known.
     pub ino: u64,
-    /// The filesystem it was on (with `ino`, the file's identity).
+    /// The filesystem's device number when it was last seen. Not compared: the same
+    /// filesystem can get another number at the next boot (disks found in another order,
+    /// btrfs, LVM), so the inode alone tells a replaced file or folder.
     pub dev: u64,
 }
 
@@ -190,8 +195,9 @@ pub struct Stat {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Put {
     pub id: i64,
-    /// A new row: there was none, or the old one named a different file (another inode,
-    /// or a file where a folder was) and was deleted with its subtree.
+    /// A new row: there was none, or the old one was a folder that is now another
+    /// folder (another inode) or a file, or a file that is now a folder; the old row
+    /// was deleted with its subtree.
     pub fresh: bool,
     /// Folders deleted on the way (their watches must go).
     pub gone_dirs: Vec<i64>,
@@ -483,6 +489,14 @@ fn existing(path: &Path) -> io::Result<Existing> {
     })
 }
 
+/// What `move_row` did.
+pub struct Moved {
+    /// Folders deleted (the name's old occupant's), to unwatch.
+    pub gone: Vec<i64>,
+    /// Whether a row was deleted: the name's old occupant, or the moving file's own.
+    pub replaced: bool,
+}
+
 impl Store {
     /// Opens the index at `path` for writing, or creates it if there is no file there.
     /// A corrupt index, or one from another schema version, is deleted and created again
@@ -536,7 +550,10 @@ impl Store {
         if stored_schema(&conn)? != Some(SCHEMA_VERSION) {
             return Err(Error::OldSchema);
         }
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            deleted: Cell::new(false),
+        })
     }
 
     /// A second, read-only connection to an index this process already has open with
@@ -554,7 +571,10 @@ impl Store {
         if stored_schema(&conn)? != Some(SCHEMA_VERSION) {
             return Err(Error::OldSchema);
         }
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            deleted: Cell::new(false),
+        })
     }
 
     pub fn open_in_memory() -> Result<Store> {
@@ -641,7 +661,10 @@ impl Store {
             // A damaged index fails here too: that one is rebuilt, not reported as old.
             return Err(if e.needs_rebuild() { e } else { Error::Unsupported });
         }
-        let store = Store { conn };
+        let store = Store {
+            conn,
+            deleted: Cell::new(false),
+        };
         match schema {
             None => {
                 // Both in one transaction: an index never exists without its incarnation.
@@ -776,9 +799,23 @@ impl Store {
     /// Deletes every entry an earlier crawl saw and the crawl `generation` did not.
     /// Returns how many were deleted. Their bytes leave the WAL at the next checkpoint.
     pub fn sweep(&self, generation: i64) -> Result<usize> {
-        Ok(self
+        let n = self
             .conn
-            .execute("DELETE FROM entries WHERE gen < ?1", [generation])?)
+            .execute("DELETE FROM entries WHERE gen < ?1", [generation])?;
+        self.note_deleted(n);
+        Ok(n)
+    }
+
+    fn note_deleted(&self, rows: usize) {
+        if rows > 0 {
+            self.deleted.set(true);
+        }
+    }
+
+    /// Whether rows were deleted since the last call: their names stay in the WAL until
+    /// a checkpoint, so the caller owes one once the deletion is committed.
+    pub fn take_deleted(&self) -> bool {
+        self.deleted.replace(false)
     }
 
     /// Moves everything from the WAL into the database and empties the WAL, so deleted
@@ -990,14 +1027,15 @@ impl Store {
     }
 
     /// Adds or refreshes `raw` in folder `parent` with what `lstat` said, at generation
-    /// `generation`. A row naming another file (a different inode, or a file where a
-    /// folder was) is deleted with its subtree and a new row made, so an id never moves
-    /// to a different file.
+    /// `generation`. A file replaced by another file at the same name (a save that
+    /// writes a new file) keeps its row and id, as Baloo's path-based ids do, so the
+    /// launcher's memory of it carries on. A folder that is now another folder, or a
+    /// change between file and folder, is deleted with its subtree and a new row made.
     pub fn put(&self, parent: i64, raw: &[u8], st: &Stat, generation: i64) -> Result<Put> {
         let mut out = Put::default();
         if let Some(old) = self.lookup(parent, raw)? {
-            let other = old.is_dir != st.is_dir
-                || (old.ino != 0 && st.ino != 0 && (old.ino != st.ino || old.dev != st.dev));
+            let other =
+                old.is_dir != st.is_dir || (old.is_dir && old.ino != 0 && st.ino != 0 && old.ino != st.ino);
             if !other {
                 self.conn
                     .prepare_cached(
@@ -1060,12 +1098,14 @@ impl Store {
             ))?
             .query_map([id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        self.conn
+        let n = self
+            .conn
             .prepare_cached(&format!(
                 "WITH RECURSIVE {SUBTREE} DELETE FROM entries
                  WHERE id = ?1 OR id IN (SELECT id FROM sub)"
             ))?
             .execute([id])?;
+        self.note_deleted(n);
         for d in &dirs {
             self.conn
                 .prepare_cached("DELETE FROM dirty WHERE id = ?1")?
@@ -1075,18 +1115,49 @@ impl Store {
     }
 
     /// Moves row `id` to folder `parent` under the name `raw`, keeping its id and its
-    /// subtree. A row already there (the file the move replaced) is deleted first.
-    /// Returns the folders deleted.
-    pub fn move_row(&self, id: i64, parent: i64, raw: &[u8], generation: i64) -> Result<Vec<i64>> {
+    /// subtree. A row already there (what the move replaced) is deleted first, except
+    /// that a file moved over a file leaves the row there, which keeps its id. Returns
+    /// the folders deleted.
+    pub fn move_row(&self, id: i64, parent: i64, raw: &[u8], generation: i64) -> Result<Moved> {
         let mut gone = Vec::new();
+        let mut replaced = false;
         if let Some(old) = self.lookup(parent, raw)? {
             if old.id != id {
+                replaced = true;
+                // A file renamed over a file (how editors save): the file at that name
+                // keeps its id and takes on the new file, whose own row goes.
+                if let Some(moving) = self.row(id)?.filter(|m| !m.is_dir && !old.is_dir) {
+                    self.conn
+                        .prepare_cached(
+                            "UPDATE entries SET (size, mtime, ino, dev, gen) =
+                             (SELECT size, mtime, ino, dev, ?3 FROM entries WHERE id = ?2)
+                             WHERE id = ?1",
+                        )?
+                        .execute(params![old.id, moving.id, generation])?;
+                    self.delete_subtree(moving.id)?;
+                    return Ok(Moved { gone, replaced });
+                }
                 gone = self.delete_subtree(old.id)?;
             }
         }
         self.conn
             .prepare_cached("UPDATE entries SET parent = ?2, raw = ?3, lname = ?4, gen = ?5 WHERE id = ?1")?
             .execute(params![id, parent, raw, fold(raw), generation])?;
+        Ok(Moved { gone, replaced })
+    }
+
+    /// Deletes everything below folder `id` (not the folder itself); returns the
+    /// folders deleted.
+    pub fn delete_children(&self, id: i64) -> Result<Vec<i64>> {
+        let children: Vec<i64> = self
+            .conn
+            .prepare_cached("SELECT id FROM entries WHERE parent = ?1")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut gone = Vec::new();
+        for c in children {
+            gone.extend(self.delete_subtree(c)?);
+        }
         Ok(gone)
     }
 
@@ -1111,6 +1182,7 @@ impl Store {
                 "WITH RECURSIVE {SUBTREE}, {DEAD} DELETE FROM entries WHERE id IN (SELECT id FROM dead)"
             ))?
             .execute(params![scope, generation])?;
+        self.note_deleted(n);
         for d in &dirs {
             self.conn
                 .prepare_cached("DELETE FROM dirty WHERE id = ?1")?

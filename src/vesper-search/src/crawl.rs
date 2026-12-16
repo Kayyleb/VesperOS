@@ -41,6 +41,11 @@ pub fn crawl(store: &Store, rules: &Rules) -> Result<Stats> {
         };
         store.begin()?;
         let root_id = store.upsert_root(root, generation)?;
+        // Another folder at the root's path (by inode: the device number can change at
+        // boot), or one never recorded: the old rows and ids go.
+        if store.row(root_id)?.is_some_and(|old| old.ino != ino) {
+            store.delete_children(root_id)?;
+        }
         store.set_ino(root_id, dev, ino)?;
         let mut walk = Walk::new(root_id, generation);
         while !walk.is_done() {

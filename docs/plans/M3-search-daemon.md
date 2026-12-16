@@ -146,7 +146,8 @@ from watch to folder id.
    priority, even on battery (decision 5).
 2. **Every later start:** add the watches from the folder list already in the index, with
    no walk, so searches work at once. Changes made while the daemon wasn't running are
-   caught by the next reconcile.
+   caught by the next reconcile, except a root that is now another folder: its old rows
+   are deleted and it is walked at once.
 3. **Reconciles and rebuilds** (walks that `stat` everything): only on AC power and when
    the session is idle. A running reconcile pauses at the next batch when input returns or
    the power is unplugged.
@@ -358,9 +359,14 @@ event can't leave a wrong row.
 - **A process lock:** the daemon and `vesper-search index` take an exclusive `flock` on
   the index's folder before opening the index, so only one writes it. `query` with the
   default index follows the policy file (search off: no results).
-- **Inode in each row** (schema 4): a name whose file was replaced by another (a new
-  inode) is a new row with a new id, and a replaced folder's old subtree is deleted. So a
-  2b match id never names a different file.
+- **Inode in each row** (schema 4): a folder replaced by another folder (a new inode)
+  is a new row with a new id, and its old subtree is deleted. A file replaced by another
+  file at the same name (an editor's save) keeps its row and id and takes the new inode,
+  as Baloo's path-based ids do (decided after 2b; see below). `Run` checks the inode
+  stored now, so an id opens the file at that name once the change is indexed. The
+  inode alone tells files and folders apart: the device number is stored but not
+  compared, since the same filesystem can get another one at boot (disks found in
+  another order, btrfs, LVM).
 - **Applying a hint** `(folder id, name)`: the folder's path comes from the index; the
   name is `lstat`ed now. Missing, excluded or hidden: the row and its subtree are deleted
   and their watches dropped. Present: it is upserted; a new folder, or a folder replaced
@@ -368,16 +374,21 @@ event can't leave a wrong row.
 - **Renames:** a `MOVED_FROM` is paired with the `MOVED_TO` of the same cookie found in the
   same read, or in one more read within 10 ms (the kernel queues the two together).
   Paired: the destination row, if any, is deleted with its subtree, then the moved row
-  takes its new parent and name (same id; its subtree and watches follow). If the new
-  place is excluded or hidden, or an exclusion lies inside the moved folder, it is
-  handled as a hint (deleted, or walked again). Unpaired: each side is a hint.
+  takes its new parent and name (same id; its subtree and watches follow). Except a
+  file over a file (an editor's save): the destination keeps its row and id and takes
+  the new file, whose own row goes. Two files swapped (`RENAME_EXCHANGE`), or renamed
+  there and back, are each checked on disk where they are, keeping both rows (events in
+  between that name neither file are passed over; across two batches, the first file
+  gets a new id). If the new place is excluded or hidden, or an exclusion lies inside
+  the moved folder, it is handled as a hint (deleted, or walked again). Unpaired: each
+  side is a hint.
 - **Walks** keep a stack of folder ids, not handles. For each folder: its path is read
   from the index; it is opened from the root down, one `openat` per component with
   `O_NOFOLLOW | O_DIRECTORY`; its inode is checked against the row (a mismatch is a hint
-  on its parent); the watch is added through `/proc/self/fd/N` with `IN_ONLYDIR`; then it
-  is read (through the same handle, `fdopendir`, with `fstatat` for each entry) in
-  batches of 2,000 entries, with queued events
-  applied between batches. No handle is held between folders, so a deep tree can't run
+  on its parent; for a root, or one not recorded yet, the rows below it are deleted);
+  the watch is added through `/proc/self/fd/N` with `IN_ONLYDIR`; then it is read
+  (through the same handle, `fdopendir`, with `fstatat` for each entry) in batches of
+  2,000 entries, with queued events applied between batches. No handle is held between folders, so a deep tree can't run
   out of descriptors, and a folder moved meanwhile is read at its new place. A folder
   moved into the scope of a running walk is pushed onto its stack. A folder an event
   deleted is skipped.
@@ -476,7 +487,7 @@ plasma-workspace 6.3.
 - **`Run(id, action)`:** the id is parsed; its incarnation must be the reader's (reopened
   first if stale), the row must exist, its path must be allowed by the current rules,
   its folder must resolve to itself, and the name must still be the same file (`lstat`:
-  device, inode and kind as stored). A link must lead somewhere the rules allow.
+  inode and kind as stored). A link must lead somewhere the rules allow.
   Otherwise nothing opens (a count is logged). The path can still change between the
   check and `kde-open` (same-user processes only; they could open the file anyway).
   Then:
@@ -543,10 +554,13 @@ plasma-workspace 6.3.
 - **Privacy:** no query, path or name in logs or D-Bus errors. Any process of the user
   can call the runner and `Search1` (Flatpak apps with full session-bus access too),
   the same exposure as Baloo's `org.kde.runners.baloo`.
-- **For the owner:** an editor's atomic save makes a new inode, so a new row and a new
-  match id, and KRunner's launch counts don't build up for files saved that way
-  (Baloo's ids are paths). Keeping the id when a file is replaced by a file at the
-  same name would fix it; left as is in 2b.
+- **Decided by the owner after 2b:** an editor's save (a new file renamed over the old,
+  or the old deleted and made again within one event batch) keeps the match id, so
+  KRunner's launch counts build up as they do with Baloo, whose ids are paths. A file
+  deleted in one batch and made again in a later one is a new row with a new id.
+  Folders still get a new id when replaced, and a root replaced while the daemon was
+  stopped loses its old rows at the next start, which walks it at once. Until the event
+  batch is applied (about 2 s), `Run` refuses the old id as changed.
 - **Build:** `libdbus-1-dev` and `pkg-config` in the build containers, `dbus-daemon` for
   the tests. Tests: portable modules on macOS and Linux; on Linux a private
   `dbus-daemon` per test (skipped if missing; CI has it) for the bus API, `ctl`, and

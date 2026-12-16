@@ -77,8 +77,9 @@ fn move_replaces_the_destination_and_updates_full_text_search() {
     let dest = s.put(parent, b"target", &stat(4, true), 1).unwrap().id;
     let stale = s.put(dest, b"discard", &stat(5, true), 1).unwrap().id;
     s.mark_dirty(stale).unwrap();
-    let gone = s.move_row(src, parent, b"target", 2).unwrap();
-    assert_eq!(BTreeSet::from_iter(gone), BTreeSet::from([dest, stale]));
+    let moved = s.move_row(src, parent, b"target", 2).unwrap();
+    assert!(moved.replaced);
+    assert_eq!(BTreeSet::from_iter(moved.gone), BTreeSet::from([dest, stale]));
     assert!(s.dirty().unwrap().is_empty());
     assert!(s.lookup(root, b"original").unwrap().is_none());
     assert_eq!(s.lookup(parent, b"target").unwrap().unwrap().id, src);
@@ -208,23 +209,28 @@ fn writer_lock_conflicts_through_a_db_symlink_in_a_different_directory() {
 }
 
 #[test]
-fn same_inode_on_another_device_replaces_the_old_subtree() {
+fn a_folder_seen_under_another_device_number_with_its_inode_keeps_its_row() {
+    // The same filesystem can get another device number at boot: the inode decides.
     let s = Store::open_in_memory().unwrap();
     let root = s.upsert_root(Path::new("/r"), 1).unwrap();
     let original = stat(42, true);
     let old = s.put(root, b"tree", &original, 1).unwrap().id;
     let leaf = s.put(old, b"leaf", &stat(13, false), 1).unwrap().id;
-    let replacement = Stat {
+    let renumbered = Stat {
         dev: original.dev + 1,
         ..original
     };
-    let new = s.put(root, b"tree", &replacement, 2).unwrap();
-    assert!(new.fresh);
-    assert_ne!(new.id, old);
-    assert_eq!(new.gone_dirs, [old]);
+    let again = s.put(root, b"tree", &renumbered, 2).unwrap();
+    assert!(!again.fresh && again.gone_dirs.is_empty());
+    assert_eq!(again.id, old);
+    assert!(s.row(leaf).unwrap().is_some());
+    let row = s.row(old).unwrap().unwrap();
+    assert_eq!((row.dev, row.ino), (renumbered.dev, original.ino));
+    // Another inode is another folder.
+    let other = s.put(root, b"tree", &stat(43, true), 3).unwrap();
+    assert!(other.fresh);
+    assert_eq!(other.gone_dirs, [old]);
     assert!(s.row(leaf).unwrap().is_none());
-    let row = s.lookup(root, b"tree").unwrap().unwrap();
-    assert_eq!((row.dev, row.ino), (replacement.dev, original.ino));
 }
 
 #[test]
@@ -245,4 +251,97 @@ fn index_from_before_the_device_column_can_be_indexed_again() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(Store::open_read(&db).unwrap().find(&leaf).unwrap().is_some());
+}
+
+#[test]
+fn a_file_replaced_by_another_file_keeps_its_row_and_takes_the_new_identity() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let s = Store::open(&db).unwrap();
+    let root = s.upsert_root(Path::new("/r"), 1).unwrap();
+    let first = s.put(root, b"notes.txt", &stat(7, false), 1).unwrap();
+    assert!(first.fresh);
+    for (dev, ino) in [(1, 8), (2, 8), (2, 0)] {
+        let saved = Stat {
+            dev,
+            ino,
+            size: 99,
+            ..stat(ino, false)
+        };
+        let again = s.put(root, b"notes.txt", &saved, 2).unwrap();
+        assert!(!again.fresh && again.gone_dirs.is_empty());
+        assert_eq!(again.id, first.id);
+        let row = s.row(first.id).unwrap().unwrap();
+        assert_eq!((row.dev, row.ino), (dev, ino));
+    }
+    let size: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT size FROM entries WHERE id=?1", [first.id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(size, 99);
+    let hits = s.substring("notes", 10, 0).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [first.id]);
+}
+
+#[test]
+fn a_file_moved_over_a_file_leaves_the_destination_row_with_the_new_file() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let s = Store::open(&db).unwrap();
+    let root = s.upsert_root(Path::new("/r"), 1).unwrap();
+    let doc = s.put(root, b"report.odt", &stat(1, false), 1).unwrap().id;
+    // Written on another filesystem than the original (dev 9, not 1): the device is
+    // taken over too.
+    let tmp_stat = Stat {
+        size: 4321,
+        mtime: 777,
+        dev: 9,
+        ..stat(2, false)
+    };
+    let tmp = s.put(root, b".report.tmp", &tmp_stat, 1).unwrap().id;
+    let moved = s.move_row(tmp, root, b"report.odt", 5).unwrap();
+    assert!(moved.gone.is_empty());
+    assert!(moved.replaced);
+    assert_eq!(s.lookup(root, b"report.odt").unwrap().unwrap().id, doc);
+    assert!(s.row(tmp).unwrap().is_none());
+    assert!(s.lookup(root, b".report.tmp").unwrap().is_none());
+    let row = s.row(doc).unwrap().unwrap();
+    assert_eq!((row.ino, row.dev), (2, 9));
+    let stored: (i64, i64, i64) = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT size, mtime, gen FROM entries WHERE id=?1", [doc], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(stored, (4321, 777, 5));
+    // No posting left for the temp name in the full-text table itself.
+    let postings: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM names WHERE names MATCH 'tmp'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(postings, 0);
+    assert!(s.substring("tmp", 10, 0).unwrap().is_empty());
+    let hits = s.substring("report", 10, 0).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [doc]);
+}
+
+#[test]
+fn a_file_moved_over_a_folder_or_a_folder_over_a_file_replaces_the_row() {
+    let s = Store::open_in_memory().unwrap();
+    let root = s.upsert_root(Path::new("/r"), 1).unwrap();
+    let folder = s.put(root, b"a", &stat(1, true), 1).unwrap().id;
+    let inside = s.put(folder, b"inside", &stat(2, false), 1).unwrap().id;
+    let file = s.put(root, b"b", &stat(3, false), 1).unwrap().id;
+    let moved = s.move_row(file, root, b"a", 2).unwrap();
+    assert!(moved.replaced);
+    assert_eq!(moved.gone, [folder]);
+    assert_eq!(s.lookup(root, b"a").unwrap().unwrap().id, file);
+    assert!(s.row(folder).unwrap().is_none() && s.row(inside).unwrap().is_none());
+    let dir = s.put(root, b"c", &stat(4, true), 2).unwrap().id;
+    let moved = s.move_row(dir, root, b"a", 3).unwrap();
+    assert!(moved.replaced && moved.gone.is_empty());
+    assert_eq!(s.lookup(root, b"a").unwrap().unwrap().id, dir);
+    assert!(s.row(file).unwrap().is_none());
 }

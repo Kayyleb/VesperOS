@@ -357,12 +357,23 @@ impl Walk {
             }
         };
         let st = stat_at(fd.as_fd(), b"")?;
-        if row.ino != st.ino || row.dev != st.dev {
+        // The inode alone: the device number of the same filesystem can change at boot.
+        if row.ino != st.ino {
             if row.ino != 0 && row.parent != 0 {
                 // Another folder now has this name: what is there is checked again.
                 self.stats.lost.push(id);
                 return Ok(None);
             }
+            if row.parent == 0 {
+                // Another folder at a root's path (replaced while no one watched), or one
+                // never recorded: what is below may not be this folder's, so its rows and
+                // ids go (none, for a root not walked before).
+                for d in store.delete_children(id)? {
+                    watcher.unwatch(d);
+                }
+            }
+        }
+        if (row.ino, row.dev) != (st.ino, st.dev) {
             store.set_ino(id, st.dev, st.ino)?;
         }
         match watcher.watch(fd.as_fd(), id) {
