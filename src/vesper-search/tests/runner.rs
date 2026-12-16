@@ -350,6 +350,19 @@ fn target_refuses_a_file_that_was_replaced() {
 }
 
 #[test]
+fn target_opens_a_file_whose_device_number_changed_at_boot() {
+    let i = indexed(&["a.txt"]);
+    let r = rules(&i.home, &[]);
+    let a = id_of(&i, "a.txt");
+    // The same filesystem under another device number (disks found in another order).
+    rusqlite::Connection::open(i.t.path("index.sqlite"))
+        .unwrap()
+        .execute("UPDATE entries SET dev = dev + 1", [])
+        .unwrap();
+    assert_eq!(target(&i, &a, &r), Ok(i.home.join("a.txt")));
+}
+
+#[test]
 fn target_refuses_a_file_that_was_deleted_as_changed() {
     let i = indexed(&["b.txt"]);
     let r = rules(&i.home, &[]);

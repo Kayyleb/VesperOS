@@ -156,6 +156,26 @@ fn a_root_replaced_between_crawls_gives_its_files_new_ids() {
 }
 
 #[test]
+fn a_device_number_changed_between_crawls_keeps_the_ids() {
+    let t = TempDir::new();
+    let work = t.dir("work");
+    let doc = t.file("work/docs/report.odt");
+    let db = t.path("index.sqlite");
+    let store = Store::open(&db).unwrap();
+    let r = rules(&work);
+    crawl(&store, &r).unwrap();
+    let ids = |s: &Store| [&work, &t.path("work/docs"), &doc].map(|p| s.find(p).unwrap().unwrap());
+    let before = ids(&store);
+    // The same filesystem under another device number (disks found in another order).
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE entries SET dev = dev + 1", [])
+        .unwrap();
+    crawl(&store, &r).unwrap();
+    assert_eq!(ids(&store), before);
+}
+
+#[test]
 fn a_root_dropped_from_the_rules_is_swept() {
     let t = TempDir::new();
     let a = t.dir("a");

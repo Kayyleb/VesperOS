@@ -6,6 +6,7 @@
 //! Each crawl has a generation number: rows it doesn't see keep an older one and are
 //! swept when it finishes, so a crawl that is killed midway is simply redone.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
@@ -162,6 +163,8 @@ pub struct Candidate {
 
 pub struct Store {
     conn: Connection,
+    /// Rows were deleted since `take_deleted` was last called.
+    deleted: Cell<bool>,
 }
 
 /// What the live index knows of a row.
@@ -172,7 +175,9 @@ pub struct Row {
     pub is_dir: bool,
     /// The inode number when it was last seen; 0 if not known.
     pub ino: u64,
-    /// The filesystem it was on (with `ino`, the file's identity).
+    /// The filesystem's device number when it was last seen. Not compared: the same
+    /// filesystem can get another number at the next boot (disks found in another order,
+    /// btrfs, LVM), so the inode alone tells a replaced file or folder.
     pub dev: u64,
 }
 
@@ -545,7 +550,10 @@ impl Store {
         if stored_schema(&conn)? != Some(SCHEMA_VERSION) {
             return Err(Error::OldSchema);
         }
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            deleted: Cell::new(false),
+        })
     }
 
     /// A second, read-only connection to an index this process already has open with
@@ -563,7 +571,10 @@ impl Store {
         if stored_schema(&conn)? != Some(SCHEMA_VERSION) {
             return Err(Error::OldSchema);
         }
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            deleted: Cell::new(false),
+        })
     }
 
     pub fn open_in_memory() -> Result<Store> {
@@ -650,7 +661,10 @@ impl Store {
             // A damaged index fails here too: that one is rebuilt, not reported as old.
             return Err(if e.needs_rebuild() { e } else { Error::Unsupported });
         }
-        let store = Store { conn };
+        let store = Store {
+            conn,
+            deleted: Cell::new(false),
+        };
         match schema {
             None => {
                 // Both in one transaction: an index never exists without its incarnation.
@@ -785,9 +799,23 @@ impl Store {
     /// Deletes every entry an earlier crawl saw and the crawl `generation` did not.
     /// Returns how many were deleted. Their bytes leave the WAL at the next checkpoint.
     pub fn sweep(&self, generation: i64) -> Result<usize> {
-        Ok(self
+        let n = self
             .conn
-            .execute("DELETE FROM entries WHERE gen < ?1", [generation])?)
+            .execute("DELETE FROM entries WHERE gen < ?1", [generation])?;
+        self.note_deleted(n);
+        Ok(n)
+    }
+
+    fn note_deleted(&self, rows: usize) {
+        if rows > 0 {
+            self.deleted.set(true);
+        }
+    }
+
+    /// Whether rows were deleted since the last call: their names stay in the WAL until
+    /// a checkpoint, so the caller owes one once the deletion is committed.
+    pub fn take_deleted(&self) -> bool {
+        self.deleted.replace(false)
     }
 
     /// Moves everything from the WAL into the database and empties the WAL, so deleted
@@ -1006,8 +1034,8 @@ impl Store {
     pub fn put(&self, parent: i64, raw: &[u8], st: &Stat, generation: i64) -> Result<Put> {
         let mut out = Put::default();
         if let Some(old) = self.lookup(parent, raw)? {
-            let other = old.is_dir != st.is_dir
-                || (old.is_dir && old.ino != 0 && st.ino != 0 && (old.ino != st.ino || old.dev != st.dev));
+            let other =
+                old.is_dir != st.is_dir || (old.is_dir && old.ino != 0 && st.ino != 0 && old.ino != st.ino);
             if !other {
                 self.conn
                     .prepare_cached(
@@ -1070,12 +1098,14 @@ impl Store {
             ))?
             .query_map([id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        self.conn
+        let n = self
+            .conn
             .prepare_cached(&format!(
                 "WITH RECURSIVE {SUBTREE} DELETE FROM entries
                  WHERE id = ?1 OR id IN (SELECT id FROM sub)"
             ))?
             .execute([id])?;
+        self.note_deleted(n);
         for d in &dirs {
             self.conn
                 .prepare_cached("DELETE FROM dirty WHERE id = ?1")?
@@ -1152,6 +1182,7 @@ impl Store {
                 "WITH RECURSIVE {SUBTREE}, {DEAD} DELETE FROM entries WHERE id IN (SELECT id FROM dead)"
             ))?
             .execute(params![scope, generation])?;
+        self.note_deleted(n);
         for d in &dirs {
             self.conn
                 .prepare_cached("DELETE FROM dirty WHERE id = ?1")?

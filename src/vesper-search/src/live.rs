@@ -151,13 +151,15 @@ impl<N: Notify> Engine<N> {
                 engine.store.mark_dirty(id)?;
             }
         }
+        let replaced = engine.replaced_roots()?;
         // Folders already indexed are watched at once, whether or not a walk follows.
         engine.watch_indexed()?;
         for id in engine.store.dirty()? {
-            // The first index, and roots the user just added, are walked at once.
-            engine.schedule(id, first || added.contains(&id))?;
+            // The first index, roots the user just added and roots replaced are walked
+            // at once.
+            engine.schedule(id, first || added.contains(&id) || replaced.contains(&id))?;
         }
-        engine.store.commit()?;
+        engine.commit()?;
         Ok(engine)
     }
 
@@ -204,20 +206,51 @@ impl<N: Notify> Engine<N> {
         Ok(added)
     }
 
+    /// Roots that are not the folder indexed (another folder put at the path while the
+    /// daemon was stopped, or one not recorded yet): the rows below them go now, the
+    /// folder there is recorded and they are marked to be walked at once, whatever the
+    /// gate. Left for a gated walk, the old names would stay searchable and the new
+    /// folder unwatched. Recorded before it is watched, a root that gets rows from
+    /// events before its first walk is still told apart from a folder put in its place
+    /// later. Run inside a transaction.
+    fn replaced_roots(&mut self) -> Result<Vec<i64>> {
+        let mut out = Vec::new();
+        for (id, path) in self.store.root_rows()? {
+            let Some(row) = self.store.row(id)? else {
+                continue;
+            };
+            // Not there: dirty from `watch_indexed`, as before.
+            let Ok(st) = open_dir(&path).and_then(|fd| stat_at(fd.as_fd(), b"")) else {
+                continue;
+            };
+            // The inode alone: the device number can change at boot.
+            if row.ino == st.ino {
+                continue;
+            }
+            for d in self.store.delete_children(id)? {
+                self.notify.unwatch(d);
+                self.unwatched.remove(&d);
+            }
+            self.store.set_ino(id, st.dev, st.ino)?;
+            self.store.mark_dirty(id)?;
+            out.push(id);
+        }
+        Ok(out)
+    }
+
     /// Adds a watch for every indexed folder, checking that each is still the folder
     /// the index knows (same inode, reached without links). One that isn't marks its
     /// parent dirty.
     fn watch_indexed(&mut self) -> Result<()> {
         let mut cache = HashMap::new();
-        for (id, dev, ino) in self.store.folders()? {
+        for (id, _, ino) in self.store.folders()? {
             let Some(path) = self.store.path_of(id, &mut cache)? else {
                 continue;
             };
             let opened = open_dir(&path).and_then(|fd| Ok((stat_at(fd.as_fd(), b"")?, fd)));
             let watched = match opened {
-                Ok((st, fd)) if ino == 0 || (st.ino == ino && st.dev == dev) => {
-                    self.notify.watch(fd.as_fd(), id)
-                }
+                // The inode alone: the device number can change at boot.
+                Ok((st, fd)) if ino == 0 || st.ino == ino => self.notify.watch(fd.as_fd(), id),
                 _ => Watched::Alias, // not the folder indexed: recover from its parent
             };
             match watched {
@@ -270,6 +303,16 @@ impl<N: Notify> Engine<N> {
         Ok(())
     }
 
+    /// Commits; rows deleted in the transaction (by whatever path) owe a checkpoint, so
+    /// their names leave the WAL.
+    fn commit(&mut self) -> Result<()> {
+        self.store.commit()?;
+        if self.store.take_deleted() {
+            self.needs_checkpoint = true;
+        }
+        Ok(())
+    }
+
     fn purge(&mut self, id: i64) -> Result<()> {
         let gone = self.store.delete_subtree(id)?;
         self.status.deleted += 1;
@@ -313,7 +356,7 @@ impl<N: Notify> Engine<N> {
         self.store.begin()?;
         let result = self.apply_events(events);
         match result {
-            Ok(()) => self.store.commit()?,
+            Ok(()) => self.commit()?,
             Err(e) => {
                 let _ = self.store.rollback();
                 return Err(e);
@@ -365,10 +408,10 @@ impl<N: Notify> Engine<N> {
                             // Two files swapped (renameat2's exchange, as some editors
                             // save) or renamed there and back: each name is checked on
                             // disk where it is, so both keep their rows (and ids).
-                            if let Some(k) =
+                            if let Some((back, k)) =
                                 self.reciprocal(&events, &used, j, (*dir, name), (*to, to_name))?
                             {
-                                used[j + 1] = true;
+                                used[back] = true;
                                 used[k] = true;
                                 self.hint(*dir, name)?;
                                 self.hint(*to, to_name)?;
@@ -407,9 +450,10 @@ impl<N: Notify> Engine<N> {
         Ok(())
     }
 
-    /// The rename right after event `j` (its first half at `j + 1`, second half at the
-    /// returned index), if it goes back the other way, `to` to `from`, between two
-    /// files (or names not in the index).
+    /// The rename after event `j` that goes back the other way, `to` to `from`, between
+    /// two files (or names not in the index): the indexes of its two halves. Events in
+    /// between that name neither (another process's, queued between the two halves of
+    /// an exchange) are passed over; one that names either ends the search.
     fn reciprocal(
         &self,
         events: &[Event],
@@ -417,19 +461,36 @@ impl<N: Notify> Engine<N> {
         j: usize,
         from: (i64, &[u8]),
         to: (i64, &[u8]),
-    ) -> Result<Option<usize>> {
-        let Some(Event::MovedFrom { dir, name, cookie }) = events.get(j + 1) else {
+    ) -> Result<Option<(usize, usize)>> {
+        let mut back = None;
+        for (k, e) in events.iter().enumerate().skip(j + 1) {
+            if used[k] {
+                continue;
+            }
+            let (dir, name) = match e {
+                Event::Changed { dir, name } | Event::MovedTo { dir, name, .. } => (*dir, name.as_slice()),
+                Event::MovedFrom { dir, name, cookie } => {
+                    if (*dir, name.as_slice()) == to {
+                        back = Some((k, *cookie));
+                        break;
+                    }
+                    (*dir, name.as_slice())
+                }
+                Event::Gone(_) | Event::Overflow => return Ok(None),
+            };
+            if (dir, name) == from || (dir, name) == to {
+                return Ok(None);
+            }
+        }
+        let Some((back, cookie)) = back else {
             return Ok(None);
         };
-        if used[j + 1] || (*dir, name.as_slice()) != to {
-            return Ok(None);
-        }
-        let back = events
+        let second = events
             .iter()
             .enumerate()
-            .skip(j + 2)
-            .find(|(k, e)| !used[*k] && matches!(e, Event::MovedTo { cookie: c, .. } if c == cookie));
-        let Some((k, Event::MovedTo { dir: d, name: n, .. })) = back else {
+            .skip(back + 1)
+            .find(|(k, e)| !used[*k] && matches!(e, Event::MovedTo { cookie: c, .. } if *c == cookie));
+        let Some((k, Event::MovedTo { dir: d, name: n, .. })) = second else {
             return Ok(None);
         };
         if (*d, n.as_slice()) != from {
@@ -440,7 +501,7 @@ impl<N: Notify> Engine<N> {
                 return Ok(None);
             }
         }
-        Ok(Some(k))
+        Ok(Some((back, k)))
     }
 
     /// Like `schedule`, but for a scope that may already have a walk: after an overflow
@@ -534,7 +595,7 @@ impl<N: Notify> Engine<N> {
         }
         let same = open_dir(&dir_path)
             .and_then(|fd| stat_at(fd.as_fd(), to_name))
-            .is_ok_and(|st| row.ino == 0 || (st.ino == row.ino && st.dev == row.dev));
+            .is_ok_and(|st| row.ino == 0 || st.ino == row.ino);
         if !same {
             self.hint(from, name)?;
             return self.hint(to, to_name);
@@ -643,7 +704,7 @@ impl<N: Notify> Engine<N> {
             self.requeue(job, urgent);
             return Err(e);
         }
-        self.store.commit()?;
+        self.commit()?;
         if !job.walk.is_done() {
             self.requeue(job, urgent);
             return Ok(());
@@ -725,7 +786,7 @@ impl<N: Notify> Engine<N> {
         if self.urgent.is_empty() && self.store.dirty()?.is_empty() && !self.store.indexed()? {
             self.store.set_indexed()?;
         }
-        self.store.commit()?;
+        self.commit()?;
         self.status.deleted += swept as u64;
         self.status.entries_written += stats.entries;
         self.status.errors += stats.errors;
@@ -746,7 +807,7 @@ impl<N: Notify> Engine<N> {
             self.store.mark_dirty(id)?;
             self.schedule(id, true)?;
         }
-        self.store.commit()
+        self.commit()
     }
 
     /// A new policy while running. Dropped roots, new exclusions, newly skipped mounts
@@ -800,7 +861,7 @@ impl<N: Notify> Engine<N> {
             self.store.mark_dirty(id)?;
             self.schedule(id, true)?;
         }
-        self.store.commit()
+        self.commit()
     }
 
     pub fn reconcile(&mut self) -> Result<()> {
@@ -808,7 +869,7 @@ impl<N: Notify> Engine<N> {
         for (id, _) in self.store.root_rows()? {
             self.schedule(id, false)?;
         }
-        self.store.commit()
+        self.commit()
     }
 
     /// The mount table changed: a new mount of a skipped type inside a root is purged
@@ -847,7 +908,7 @@ impl<N: Notify> Engine<N> {
                 }
             }
         }
-        self.store.commit()
+        self.commit()
     }
 }
 

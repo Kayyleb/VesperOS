@@ -209,23 +209,28 @@ fn writer_lock_conflicts_through_a_db_symlink_in_a_different_directory() {
 }
 
 #[test]
-fn same_inode_on_another_device_replaces_the_old_subtree() {
+fn a_folder_seen_under_another_device_number_with_its_inode_keeps_its_row() {
+    // The same filesystem can get another device number at boot: the inode decides.
     let s = Store::open_in_memory().unwrap();
     let root = s.upsert_root(Path::new("/r"), 1).unwrap();
     let original = stat(42, true);
     let old = s.put(root, b"tree", &original, 1).unwrap().id;
     let leaf = s.put(old, b"leaf", &stat(13, false), 1).unwrap().id;
-    let replacement = Stat {
+    let renumbered = Stat {
         dev: original.dev + 1,
         ..original
     };
-    let new = s.put(root, b"tree", &replacement, 2).unwrap();
-    assert!(new.fresh);
-    assert_ne!(new.id, old);
-    assert_eq!(new.gone_dirs, [old]);
+    let again = s.put(root, b"tree", &renumbered, 2).unwrap();
+    assert!(!again.fresh && again.gone_dirs.is_empty());
+    assert_eq!(again.id, old);
+    assert!(s.row(leaf).unwrap().is_some());
+    let row = s.row(old).unwrap().unwrap();
+    assert_eq!((row.dev, row.ino), (renumbered.dev, original.ino));
+    // Another inode is another folder.
+    let other = s.put(root, b"tree", &stat(43, true), 3).unwrap();
+    assert!(other.fresh);
+    assert_eq!(other.gone_dirs, [old]);
     assert!(s.row(leaf).unwrap().is_none());
-    let row = s.lookup(root, b"tree").unwrap().unwrap();
-    assert_eq!((row.dev, row.ino), (replacement.dev, original.ino));
 }
 
 #[test]

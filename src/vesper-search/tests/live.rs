@@ -799,6 +799,32 @@ fn exchange_of_two_indexed_files_leaves_both_names_with_their_disk_identity() {
 }
 
 #[test]
+fn an_exchange_with_another_event_between_its_halves_keeps_both_ids() {
+    let t = TempDir::new();
+    let a = t.file("home/a");
+    let b = t.file("home/b");
+    t.file("home/c");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let tmp = t.path("swap");
+    fs::rename(&a, &tmp).unwrap();
+    fs::rename(&b, &a).unwrap();
+    fs::rename(tmp, &b).unwrap();
+    let ids = [id(&e, &a), id(&e, &b)];
+    let mut events = pair_with_cookie(root, b"a", root, b"b", 1);
+    // Another process's change, queued between the exchange's two halves.
+    events.push(changed(root, b"c"));
+    events.extend(pair_with_cookie(root, b"b", root, b"a", 2));
+    apply(&mut e, events);
+    for (path, want) in [(&a, ids[0]), (&b, ids[1])] {
+        assert_eq!(id(&e, path), want);
+        let row = e.store.row(want).unwrap().unwrap();
+        assert_eq!(row.ino, fs::metadata(path).unwrap().ino());
+    }
+    assert_eq!(e.store.entry_count().unwrap(), 3);
+}
+
+#[test]
 fn a_file_renamed_there_and_back_keeps_its_id_and_the_name_it_left_goes() {
     let t = TempDir::new();
     let a = t.file("home/a");
@@ -852,24 +878,127 @@ fn a_save_over_a_name_asks_for_a_checkpoint_for_the_name_that_went() {
 }
 
 #[test]
-fn a_root_replaced_while_stopped_gives_its_files_new_ids() {
+fn a_root_replaced_while_stopped_is_cleared_and_walked_at_start_whatever_the_gate() {
     let t = TempDir::new();
     let p = Policy::default_for(&t.path("work"), b"");
     let old = t.file("work/report.odt");
+    t.file("work/old-plans/budget.ods");
     let mut e = start(Store::open_in_memory().unwrap(), &p);
     drain(&mut e, &Never);
     let old_id = id(&e, &old);
+    let old_dir = id(&e, &t.path("work/old-plans"));
     let root = id(&e, &t.path("work"));
     // Another folder at the root's path, holding a file of the same name.
     fs::rename(t.path("work"), t.path("work.old")).unwrap();
     let new = t.file("work/report.odt");
+    let new_dir = t.dir("work/new-plans");
     let store = e.store;
+    // The daemon's gate: no routine walk runs.
     let mut e = start(store, &p);
-    e.reconcile().unwrap();
-    drain(&mut e, &Allow);
+    drain(&mut e, &Never);
     assert_eq!(id(&e, &t.path("work")), root);
     assert_ne!(id(&e, &new), old_id);
     assert!(e.store.row(old_id).unwrap().is_none());
+    assert!(e.store.row(old_dir).unwrap().is_none());
+    assert!(e.store.substring("budget", 10, 0).unwrap().is_empty());
+    assert_eq!(e.notify.watched, BTreeSet::from([root, id(&e, &new_dir)]));
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn a_walk_that_clears_a_replaced_root_asks_for_a_checkpoint() {
+    let t = TempDir::new();
+    t.file("work/secret-plan.txt");
+    let p = Policy::default_for(&t.path("work"), b"");
+    let db = t.path("index.sqlite");
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    drain(&mut e, &Never);
+    // Replaced while running, with no event for it: only a walk finds out.
+    fs::rename(t.path("work"), t.path("work.old")).unwrap();
+    t.file("work/other.txt");
+    assert!(!e.needs_checkpoint);
+    // A reader holding an older snapshot keeps the checkpoint from finishing.
+    let mut reader = rusqlite::Connection::open(&db).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    snapshot
+        .query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    e.reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert!(e.store.substring("secret", 10, 0).unwrap().is_empty());
+    assert!(
+        e.needs_checkpoint,
+        "the old root's rows went: a checkpoint is owed"
+    );
+    snapshot.commit().unwrap();
+    e.flush_deleted().unwrap();
+    assert!(!e.needs_checkpoint);
+    assert_eq!(fs::metadata(t.path("index.sqlite-wal")).unwrap().len(), 0);
+}
+
+#[test]
+fn a_root_watched_before_its_first_walk_and_replaced_while_stopped_gives_new_ids() {
+    let t = TempDir::new();
+    let p = Policy::default_for(&t.dir("work"), b"");
+    let mut e = start(Store::open_in_memory().unwrap(), &p);
+    let root = id(&e, &t.path("work"));
+    assert!(e.notify.watched.contains(&root));
+    // Made before the walk reached the root: its event adds the row.
+    let old = t.file("work/report.odt");
+    apply(&mut e, vec![changed(root, b"report.odt")]);
+    let old_id = id(&e, &old);
+    // Stopped before the walk ran; another folder put at the root's path.
+    fs::rename(t.path("work"), t.path("work.old")).unwrap();
+    let new = t.file("work/report.odt");
+    let mut e = start(e.store, &p);
+    drain(&mut e, &Never);
+    assert_ne!(id(&e, &new), old_id);
+    assert!(e.store.row(old_id).unwrap().is_none());
+}
+
+#[test]
+fn a_root_watched_before_its_first_walk_keeps_the_ids_its_events_gave() {
+    let t = TempDir::new();
+    let p = Policy::default_for(&t.dir("work"), b"");
+    let mut e = start(Store::open_in_memory().unwrap(), &p);
+    let root = id(&e, &t.path("work"));
+    let doc = t.file("work/report.odt");
+    apply(&mut e, vec![changed(root, b"report.odt")]);
+    let doc_id = id(&e, &doc);
+    // Stopped before the walk ran; the same folder is there at the next start.
+    let mut e = start(e.store, &p);
+    drain(&mut e, &Never);
+    assert_eq!(id(&e, &doc), doc_id);
+}
+
+#[test]
+fn a_device_number_changed_at_boot_keeps_watches_and_ids() {
+    let t = TempDir::new();
+    let doc = t.file("home/docs/report.odt");
+    let p = Policy::default_for(&t.path("home"), b"");
+    let db = t.path("index.sqlite");
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    drain(&mut e, &Never);
+    let paths = [t.path("home"), t.path("home/docs"), doc.clone()];
+    let ids = paths.clone().map(|p| id(&e, &p));
+    drop(e);
+    // The same filesystem under another device number (disks found in another order).
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE entries SET dev = dev + 1", [])
+        .unwrap();
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    assert_eq!(e.notify.watched, BTreeSet::from([ids[0], ids[1]]));
+    assert_eq!(e.walks_queued(), 0);
+    // A rename seen whole keeps the id, before any walk has refreshed the row.
+    let docs = ids[1];
+    let renamed = t.path("home/docs/final.odt");
+    fs::rename(&doc, &renamed).unwrap();
+    apply(&mut e, pair(docs, b"report.odt", docs, b"final.odt"));
+    assert_eq!(id(&e, &renamed), ids[2]);
+    e.reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert_eq!([&paths[0], &paths[1], &renamed].map(|p| id(&e, p)), ids);
 }
 
 #[test]

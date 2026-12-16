@@ -188,7 +188,8 @@ pub fn target(store: &Store, id: &str, rules: &Rules) -> Result<std::result::Res
     }
     let Some(meta) = std::fs::symlink_metadata(&path)
         .ok()
-        .filter(|m| m.ino() == entry.ino && m.dev() == entry.dev && m.is_dir() == entry.is_dir)
+        // The inode, not the device number, which can change at boot.
+        .filter(|m| m.ino() == entry.ino && m.is_dir() == entry.is_dir)
     else {
         return Ok(Err(Refused::Changed));
     };
