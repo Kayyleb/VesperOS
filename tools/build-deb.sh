@@ -1,9 +1,19 @@
 #!/bin/sh
-# build-deb.sh: build vesper-search and package it as a .deb in OUTDIR (default: .).
-# Runs in a Debian 13 container (make deb) or in CI; needs cargo, rustc,
-# libsqlite3-dev, pkg-config and dpkg-dev. Uses Cargo.lock as committed (--locked).
+# build-deb.sh [--vendor-only] OUTDIR: build vesper-search and package it as a .deb in
+# OUTDIR (default: .). Runs in a Debian 13 container (make deb); needs cargo, rustc,
+# libsqlite3-dev, libdbus-1-dev, pkg-config and dpkg-dev.
+#
+# The crates are vendored into OUTDIR/vendor from Cargo.lock (checksums checked) unless
+# already there; --vendor-only stops after that, so the build itself can run with the
+# network off (make deb does). The build is --frozen --offline: exactly the pinned
+# sources, nothing fetched.
 set -eu
 
+vendor_only=false
+if [ "${1:-}" = --vendor-only ]; then
+	vendor_only=true
+	shift
+fi
 out=${1:-.}
 root=$(cd "$(dirname "$0")/.." && pwd)
 crate=$root/src/vesper-search
@@ -12,9 +22,22 @@ out=$(cd "$out" && pwd)
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$crate/Cargo.toml" | head -n 1)
 [ -n "$version" ] || { echo "build-deb: no version in Cargo.toml" >&2; exit 1; }
-arch=$(dpkg --print-architecture)
+# Vendored again whenever Cargo.lock changes (a copy of it marks what is there).
+vendor=$out/vendor
+if ! cmp -s "$crate/Cargo.lock" "$vendor/.Cargo.lock" 2>/dev/null; then
+	rm -rf "$vendor" "$vendor.tmp"
+	cargo vendor --locked --versioned-dirs --manifest-path "$crate/Cargo.toml" "$vendor.tmp" >/dev/null
+	cp "$crate/Cargo.lock" "$vendor.tmp/.Cargo.lock"
+	mv "$vendor.tmp" "$vendor"
+fi
+$vendor_only && exit 0
 
-cargo build --release --locked --manifest-path "$crate/Cargo.toml"
+arch=$(dpkg --print-architecture)
+# Cargo reads the vendored crates in place of crates.io.
+set -- --frozen --offline --manifest-path "$crate/Cargo.toml" \
+	--config "source.crates-io.replace-with='vendored'" \
+	--config "source.vendored.directory='$vendor'"
+cargo build --release "$@"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -53,6 +76,35 @@ Description: Vesper's file-name index
  Names and paths only, never file contents; nothing leaves the computer.
 CONTROL
 printf 'vesper-search %s, part of Vesper.\n' "$version" >"$stage/usr/share/doc/vesper-search/README"
+
+# License notices of the crates built into the binary (normal dependencies for this
+# machine's target), with each crate's own license files.
+target=$(rustc -vV | sed -n 's/^host: //p')
+copyright=$stage/usr/share/doc/vesper-search/copyright
+{
+	echo "vesper-search includes these Rust crates, under their own licenses:"
+	echo
+	cargo tree "$@" --target "$target" -e normal --prefix none --format '{p}|{l}' |
+		sed 's/ (\*)$//' | sort -u | while IFS='|' read -r pkg license; do
+		name=${pkg%% *}
+		ver=${pkg#* v}
+		ver=${ver%% *}
+		[ "$name" = vesper-search ] && continue
+		echo "== $name $ver ($license)"
+		found=false
+		for f in "$vendor/$name-$ver"/LICENSE* "$vendor/$name-$ver"/LICENCE* \
+			"$vendor/$name-$ver"/COPYING* "$vendor/$name-$ver"/NOTICE*; do
+			[ -f "$f" ] || continue
+			found=true
+			echo
+			echo "-- ${f##*/}"
+			cat "$f"
+		done
+		$found || echo "(no license file in the crate; its license is $license)"
+		echo
+	done
+} >"$copyright"
+grep -q '^== rusqlite ' "$copyright" || { echo "build-deb: no crate notices written" >&2; exit 1; }
 
 deb=$out/vesper-search_${version}_$arch.deb
 dpkg-deb --root-owner-group --build "$stage" "$deb" >/dev/null

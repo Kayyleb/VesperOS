@@ -5,7 +5,12 @@ ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
 .PHONY: iso clean run lint test check-packages gen deb rust-check
 
+# The image installs vesper-search from config/packages.chroot/: the .deb CI tested,
+# or one built here with make deb.
 iso:
+	@ls dist/vesper-search_*_amd64.deb >/dev/null 2>&1 || $(MAKE) deb
+	mkdir -p config/packages.chroot && rm -f config/packages.chroot/vesper-search_*.deb
+	cp "$$(ls -t dist/vesper-search_*_amd64.deb | head -n 1)" config/packages.chroot/
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -51,13 +56,14 @@ test:
 	@set -e; for t in tests/*.sh; do [ -e "$$t" ] || continue; echo "== $$t"; sh "$$t"; done
 
 # vesper-search (src/vesper-search): build the .deb in a trixie container, with
-# trixie's rustc, into dist/.
+# trixie's rustc, into dist/. The crates are vendored first (network on); the build
+# runs with the network off.
 deb:
-	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
-		apt-get update && \
-		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-			cargo rustc libsqlite3-dev libdbus-1-dev pkg-config dpkg-dev ca-certificates && \
-		CARGO_TARGET_DIR=/tmp/target sh tools/build-deb.sh dist'
+	docker build -q --platform=linux/amd64 -t vesper-deb-build -f tools/deb-build.Dockerfile tools >/dev/null
+	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work vesper-deb-build \
+		sh tools/build-deb.sh --vendor-only dist
+	docker run --rm --platform=linux/amd64 --network none -v "$(CURDIR)":/work -w /work \
+		-e CARGO_TARGET_DIR=/tmp/target vesper-deb-build sh tools/build-deb.sh dist
 
 # vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie).
 rust-check:

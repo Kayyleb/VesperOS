@@ -257,7 +257,10 @@ no activation token is checked in the VM.
 - `ProtectSystem=strict` and `ProtectHome=read-only` (through user namespaces, enabled on
   Debian).
 - `StateDirectory=vesper/search` with `StateDirectoryMode=0700` (under
-  `$XDG_STATE_HOME`), plus `ReadWritePaths` for the policy file's folder.
+  `$XDG_STATE_HOME`), and `ConfigurationDirectory=vesper` for the policy file's folder
+  (made 0700 if missing; an existing folder keeps its mode, systemd only notes it).
+- `PrivateTmp=yes`: SQLite needs a writable temp folder, and `ProtectSystem=strict`
+  makes `/tmp` read-only. (Found in the VM: without it the index failed to open.)
 - Checked in the booted image, not only on paper: a write to home fails; index and WAL
   writes work; both buses and the Wayland connection work; an opened app runs outside
   the unit with its normal environment and priority.
@@ -283,6 +286,12 @@ config files.
   - the package carries the crates' license notices in `/usr/share/doc/vesper-search/`;
   - the ISO job waits for the Rust job and installs the exact `.deb` it tested (from
     `config/packages.chroot/`).
+  - (2c, as built) `make deb` builds a toolchain image (`tools/deb-build.Dockerfile`),
+    vendors with the network on (`build-deb.sh --vendor-only`), then builds with
+    `--network none`. CI's `deb` job runs the same command on the host, installs the
+    result in a fresh trixie container, and hands it to the ISO job. The notices are
+    `/usr/share/doc/vesper-search/copyright`: each crate linked into the binary, with its
+    own license files.
 
 Once this pipeline exists, other compiled helpers cost much less. One example is fixed
 chip groups for the launcher, which the owner asked about in M2.

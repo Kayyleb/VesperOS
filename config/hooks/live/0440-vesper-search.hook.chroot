@@ -1,0 +1,10 @@
+#!/bin/sh
+# Vesper file search: its user service starts with every graphical session. It honours
+# the search policy: with search off it ends after a minute without calls.
+set -eu
+
+if [ ! -f /usr/lib/systemd/user/vesper-search.service ]; then
+	echo "vesper-search is not installed (config/packages.chroot)" >&2
+	exit 1
+fi
+systemctl --global enable vesper-search.service
