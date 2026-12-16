@@ -202,8 +202,9 @@ Each match keeps what M2 shows today with Baloo:
 one on: Baloo by default, since the plugin is `EnabledByDefault=false`.
 `vesper-file-search vesper|baloo` flips both keys with `kwriteconfig6 --notify`, and
 KRunner's `RunnerManager` reloads on that notice (its `KConfigWatcher` on the
-`Plugins` group, KRunner 6.13), so the launcher, KRunner and Kickoff all switch at once
-and file results never show twice. (v3 planned a launcher config key instead; one
+`Plugins` group, KRunner 6.13), so the launcher, KRunner and Kickoff all use the new one
+from the next search, without a restart, and file results never show twice. The old
+runner is turned off first, so a switch that stops halfway leaves none on, never both. (v3 planned a launcher config key instead; one
 switch in `krunnerrc` covers every KRunner client.) Step 3 flips the default in
 `/etc/xdg/krunnerrc` and updates the 0430 hook and the launcher tests together.
 

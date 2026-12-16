@@ -49,7 +49,8 @@ PlasmoidItem {
 
     // KRunner, merged into one list. An explicit runner list: an empty one would allow
     // every enabled runner. Both file searches are allowed; krunnerrc turns exactly one
-    // on (Baloo by default; vesper-file-search switches), and a change applies at once.
+    // on (Baloo by default; vesper-file-search switches). KRunner reloads its runners
+    // when that changes: the next search uses the new one, without a restart.
     Kicker.RunnerModel {
         id: runnerModel
         appletInterface: launcher
