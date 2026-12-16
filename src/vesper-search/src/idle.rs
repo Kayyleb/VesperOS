@@ -52,9 +52,10 @@ pub struct IdleWatch {
 
 impl IdleWatch {
     /// Connects to the compositor's socket and starts asking. The answer comes later,
-    /// through `read`, when the socket is readable.
+    /// through `read`, when the socket is readable. Never waits: a compositor whose
+    /// queue of new connections is full is an error (`WouldBlock`), not a stall.
     pub fn connect(path: &std::path::Path) -> io::Result<IdleWatch> {
-        IdleWatch::start(UnixStream::connect(path)?)
+        IdleWatch::start(connect_now(path)?)
     }
 
     /// Starts on a stream already connected (tests use a socket pair).
@@ -82,6 +83,11 @@ impl IdleWatch {
 
     pub fn idle(&self) -> bool {
         self.idle
+    }
+
+    /// Whether the notification has been asked for (the idle notice is set up).
+    pub fn watching(&self) -> bool {
+        !self.bound.is_empty()
     }
 
     /// Whether requests wait to be written (poll for writable).
@@ -187,14 +193,19 @@ impl IdleWatch {
     }
 
     /// Binds the notifier and the first seat, and asks to be told after `TIMEOUT`.
+    /// Without the notifier the compositor lacks the protocol (`Unsupported`); without
+    /// a seat it may not have one yet (`NotFound`).
     fn ask(&mut self) -> io::Result<()> {
-        let (Some(&(notifier, _)), Some(&(seat, _))) = (
-            self.globals.get("ext_idle_notifier_v1"),
-            self.globals.get("wl_seat"),
-        ) else {
+        let Some(&(notifier, _)) = self.globals.get("ext_idle_notifier_v1") else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the compositor has no idle notifier",
+            ));
+        };
+        let Some(&(seat, _)) = self.globals.get("wl_seat") else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the compositor has no seat",
             ));
         };
         self.bound = vec![notifier, seat];
@@ -236,6 +247,58 @@ impl IdleWatch {
         self.out.extend_from_slice(&encode(object, opcode, args));
         self.flush()
     }
+}
+
+/// A stream connected to the Unix socket at `path`, made without blocking. Connecting
+/// to a Unix socket finishes at once or fails; a full queue is `WouldBlock`.
+fn connect_now(path: &std::path::Path) -> io::Result<UnixStream> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: sockaddr_un is plain data; all zeros is a valid value.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_os_str().as_bytes();
+    // Room for the NUL that ends it.
+    if bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for (to, from) in addr.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
+    // SAFETY: socket returns a new descriptor or -1.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is a descriptor we just opened and own.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: fcntl on a descriptor we own.
+    unsafe {
+        libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+    }
+    // SAFETY: addr is a valid sockaddr_un and the length is its size.
+    let rc = unsafe {
+        libc::connect(
+            fd.as_raw_fd(),
+            (&raw const addr).cast::<libc::sockaddr>(),
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        let e = io::Error::last_os_error();
+        // Still connecting (some systems answer a full queue so): tried again later.
+        if e.raw_os_error() == Some(libc::EINPROGRESS) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        return Err(e);
+    }
+    Ok(UnixStream::from(fd))
 }
 
 /// A request's arguments.

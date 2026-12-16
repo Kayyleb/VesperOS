@@ -5,6 +5,9 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use vesper_search::idle::{Arg, IdleWatch, TIMEOUT, encode};
 
+#[cfg(target_os = "linux")]
+mod common;
+
 /// Reads whole messages the client sent: (object, opcode, body).
 fn requests(server: &mut UnixStream, count: usize) -> Vec<(u32, u32, Vec<u8>)> {
     server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -131,6 +134,53 @@ fn a_compositor_without_the_protocol_is_an_error() {
     announce(&mut server, &[(7, "wl_seat")]);
     let e = read_until(&mut w).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn a_compositor_without_a_seat_yet_is_a_different_error() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    requests(&mut server, 2);
+    announce(&mut server, &[(9, "ext_idle_notifier_v1")]);
+    let e = read_until(&mut w).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn the_watch_counts_as_set_up_once_the_notification_is_asked_for() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let mut w = IdleWatch::start(client).unwrap();
+    requests(&mut server, 2);
+    assert!(!w.watching());
+    announce(&mut server, &[(7, "wl_seat"), (9, "ext_idle_notifier_v1")]);
+    read_until(&mut w).unwrap();
+    requests(&mut server, 3);
+    assert!(w.watching());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn connecting_to_a_compositor_with_a_full_queue_fails_at_once_instead_of_waiting() {
+    use std::os::fd::AsRawFd;
+    let t = common::TempDir::new();
+    let path = t.path("wayland-full");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    // A backlog of none: Linux lets one connection wait, and that one is never accepted.
+    // SAFETY: listen on a descriptor the listener owns.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _waiting = UnixStream::connect(&path).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let at = path.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(IdleWatch::connect(&at).map(|_| ()).map_err(|e| e.kind()));
+    });
+    let got = rx.recv_timeout(Duration::from_secs(3));
+    // Closing the listener ends a connect that waited.
+    drop(listener);
+    assert_eq!(
+        got.expect("the connect waited for the compositor"),
+        Err(std::io::ErrorKind::WouldBlock)
+    );
 }
 
 #[test]

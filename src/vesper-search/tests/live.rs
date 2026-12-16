@@ -1360,3 +1360,59 @@ fn an_overflow_promotes_the_queued_routine_rescan_instead_of_adding_a_walk() {
     id(&e, &late);
     assert!(e.store.dirty().unwrap().is_empty());
 }
+
+#[test]
+fn a_root_that_cant_be_opened_for_lack_of_access_is_retried_later() {
+    if is_root() {
+        eprintln!("skipping permission injection as root");
+        return;
+    }
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/first.txt");
+    let mut e = indexed(&t);
+    let root = id(&e, &home);
+    // No access when the walk opens the root.
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o000)).unwrap();
+    e.routine_reconcile().unwrap();
+    drain(&mut e, &Allow);
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    // A retry later, kept across restarts, as for a root that is missing.
+    assert_eq!(e.walks_pending(), 1);
+    assert!(!e.has_work(&Allow));
+    assert!(e.next_retry(&Allow).is_some());
+    assert_eq!(e.store.dirty().unwrap(), [root]);
+    // Access is back (no event says so): the retry finds what is there.
+    let back = t.file("home/while-denied.txt");
+    e.reconcile().unwrap();
+    drain(&mut e, &Allow);
+    id(&e, &back);
+    assert_eq!(e.walks_queued(), 0);
+    assert!(e.store.dirty().unwrap().is_empty());
+}
+
+#[test]
+fn a_mount_above_a_root_wakes_its_waiting_retry() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = TempDir::new();
+    t.file("home/first.txt");
+    let p = Policy::default_for(&t.path("home"), b"");
+    let mut e = indexed(&t);
+    // The drive holding the root is away: the retry waits about a minute.
+    fs::rename(t.path("home"), t.path("away")).unwrap();
+    e.routine_reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert!(!e.has_work(&Allow) && e.next_retry(&Allow).is_some());
+    // Mounted again, at the folder above the root.
+    fs::rename(t.path("away"), t.path("home")).unwrap();
+    let back = t.file("home/while-away.txt");
+    let mut line = b"30 1 0:2 / ".to_vec();
+    line.extend_from_slice(t.0.as_os_str().as_bytes());
+    line.extend_from_slice(b" rw - ext4 fixture rw\n");
+    e.mounts_changed(&line, &p).unwrap();
+    assert!(e.has_work(&Allow) && !e.has_work(&Never));
+    drain(&mut e, &Allow);
+    id(&e, &back);
+    assert_eq!(e.walks_queued(), 0);
+    assert!(e.store.dirty().unwrap().is_empty());
+}

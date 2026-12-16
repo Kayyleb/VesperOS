@@ -153,11 +153,17 @@ from watch to folder id.
    the power is unplugged.
 4. **Power:** UPower's `OnBattery`, on the system bus: the initial value, then its change
    signal. If UPower isn't there or restarts, the state is unknown and counts as battery.
+   Any client can send a signal straight to the daemon, so only UPower's own (by the
+   unique name the bus gives) and name changes from the bus itself count; the same
+   holds for the screen locker.
 5. **Idle:** the daemon is a Wayland client of KWin's `ext-idle-notify-v1` (what
    KIdleTime uses; on Wayland Plasma answers `GetSessionIdleTime` with NotSupported),
    with a 5-minute timeout. A locked screen (`ScreenSaver.ActiveChanged`, with its
-   initial state) counts as idle even when an inhibitor, such as music, is active.
-   Without a Wayland connection the session counts as active. (2c: the few Wayland
+   initial state) counts as idle even when an inhibitor, such as music, is active, but
+   only while its signals are subscribed (an unlock must not be missed). Without a
+   Wayland connection the session counts as active; a lost one is tried again after
+   5 s, doubling to 5 minutes, back to 5 s once the notice is set up. A compositor that
+   lacks the protocol at the first connection isn't asked again. (2c: the few Wayland
    messages needed are written by hand in `idle.rs`, no crates; the bus thread reads
    all three sources in its poll loop and `Status` reports `on_ac` and `idle`.)
 7. **The routine rescan:** each start queues a walk of every root that waits for AC and
@@ -427,7 +433,8 @@ event can't leave a wrong row.
   a descriptor and drop the writer's locks.
 - **Mounts:** mountinfo is parsed with mount ids. A new mount of a skipped type inside a
   root has its subtree purged at once; any other new, removed or replaced mount inside
-  a root marks its folder dirty.
+  a root marks its folder dirty, and one above a root marks the root dirty (a drive
+  mounted again, say).
 
 ### Step 2b design
 

@@ -56,11 +56,12 @@ impl Drop for Bus {
 /// it), its files in `t`. None, with the reason printed, when `dbus-daemon` is not
 /// installed.
 pub fn start_bus(t: &TempDir) -> Option<Bus> {
-    start_bus_named(t, "bus")
+    start_bus_named(t, "bus", "")
 }
 
-/// A second private bus (standing in for the system bus), files named after `name`.
-pub fn start_bus_named(t: &TempDir, name: &str) -> Option<Bus> {
+/// A second private bus (standing in for the system bus), files named after `name`,
+/// with `extra` added to its configuration.
+pub fn start_bus_named(t: &TempDir, name: &str, extra: &str) -> Option<Bus> {
     let socket = t.path(name);
     let address = format!("unix:path={}", socket.display());
     let config = t.path(&format!("{name}.conf"));
@@ -71,7 +72,7 @@ pub fn start_bus_named(t: &TempDir, name: &str) -> Option<Bus> {
              \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
              <busconfig>\n  <type>session</type>\n  <listen>{address}</listen>\n  <auth>EXTERNAL</auth>\n  \
              <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    \
-             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n"
+             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n  {extra}\n</busconfig>\n"
         ),
     )
     .unwrap();
@@ -115,15 +116,27 @@ pub struct Env {
 impl Env {
     /// None (with the reason printed) when `dbus-daemon` is not installed.
     pub fn new() -> Option<Env> {
+        Env::with_session_config("")
+    }
+
+    /// As `new`, with `extra` added to the session bus's configuration (limits, say).
+    pub fn with_session_config(extra: &str) -> Option<Env> {
         let t = TempDir::new();
-        let bus = start_bus(&t)?;
-        let system = start_bus_named(&t, "system-bus")?;
+        let bus = start_bus_named(&t, "bus", extra)?;
+        let system = start_bus_named(&t, "system-bus", "")?;
         Some(Env { bus, system, t })
     }
 
     pub fn client(&self) -> Client {
         Client {
             conn: Connection::new_address(&self.bus.address).unwrap(),
+        }
+    }
+
+    /// A client of the stand-in system bus.
+    pub fn system_client(&self) -> Client {
+        Client {
+            conn: Connection::new_address(&self.system.address).unwrap(),
         }
     }
 
@@ -334,6 +347,41 @@ impl Client {
         .ok()
         .and_then(|r| r.read1::<bool>().ok())
         .unwrap_or(false)
+    }
+
+    /// The unique name that owns `name`, if any.
+    pub fn owner(&self, name: &str) -> Option<String> {
+        self.call_to(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            Duration::from_secs(5),
+            |m| m.append1(name),
+        )
+        .ok()
+        .and_then(|r| r.read1::<String>().ok())
+    }
+
+    /// Every unique name on the bus but this client's own.
+    pub fn others(&self) -> Vec<String> {
+        let names: Vec<String> = self
+            .call_to(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ListNames",
+                Duration::from_secs(5),
+                |m| m,
+            )
+            .unwrap()
+            .read1()
+            .unwrap();
+        let me = self.conn.unique_name().to_string();
+        names
+            .into_iter()
+            .filter(|n| n.starts_with(':') && *n != me)
+            .collect()
     }
 
     pub fn control(&self, member: &str) -> Result<Message, dbus::Error> {
@@ -677,6 +725,14 @@ pub struct Bind {
     pub id: u32,
 }
 
+/// What the stand-in compositor offers a new connection.
+struct Offer {
+    seat: bool,
+    notifier: bool,
+    /// Closes each new connection at once, before anything is set up.
+    hang_up: bool,
+}
+
 #[derive(Default)]
 struct Seen {
     connections: usize,
@@ -692,6 +748,7 @@ struct Seen {
 pub struct Compositor {
     pub path: PathBuf,
     seen: Arc<Mutex<Seen>>,
+    offer: Arc<Mutex<Offer>>,
     tell: mpsc::Sender<Do>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -706,13 +763,21 @@ impl Compositor {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (tell, told) = mpsc::channel::<Do>();
         let stop = Arc::new(AtomicBool::new(false));
-        let (seen2, stop2) = (Arc::clone(&seen), Arc::clone(&stop));
+        let offer = Arc::new(Mutex::new(Offer {
+            seat: true,
+            notifier: true,
+            hang_up: false,
+        }));
+        let (seen2, stop2, offer2) = (Arc::clone(&seen), Arc::clone(&stop), Arc::clone(&offer));
         let handle = std::thread::spawn(move || {
             while !stop2.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         seen2.lock().unwrap().connections += 1;
-                        serve(stream, &seen2, &told, &stop2);
+                        if offer2.lock().unwrap().hang_up {
+                            continue;
+                        }
+                        serve(stream, &seen2, &offer2, &told, &stop2);
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(10)),
                 }
@@ -721,6 +786,7 @@ impl Compositor {
         Compositor {
             path,
             seen,
+            offer,
             tell,
             stop,
             handle: Some(handle),
@@ -729,6 +795,22 @@ impl Compositor {
 
     pub fn connections(&self) -> usize {
         self.seen.lock().unwrap().connections
+    }
+
+    /// Whether new connections are offered a seat and the idle notifier.
+    pub fn offer(&self, seat: bool, notifier: bool) {
+        let mut o = self.offer.lock().unwrap();
+        (o.seat, o.notifier) = (seat, notifier);
+    }
+
+    /// Whether new connections are closed at once, before anything is set up.
+    pub fn hang_up(&self, on: bool) {
+        self.offer.lock().unwrap().hang_up = on;
+    }
+
+    /// Waits until `n` connections have been made in all.
+    pub fn wait_connections(&self, n: usize, secs: u64) {
+        wait(&format!("{n} connections"), secs, || self.connections() >= n);
     }
 
     pub fn binds(&self) -> Vec<Bind> {
@@ -775,6 +857,7 @@ impl Drop for Compositor {
 fn serve(
     mut stream: std::os::unix::net::UnixStream,
     seen: &Mutex<Seen>,
+    offer: &Mutex<Offer>,
     told: &mpsc::Receiver<Do>,
     stop: &AtomicBool,
 ) {
@@ -805,7 +888,16 @@ fn serve(
                 // wl_display.sync(callback): announce, then done.
                 (1, 0) => {
                     let callback = word_at(0);
-                    for (name, iface) in [(3, "wl_compositor"), (7, "wl_seat"), (9, "ext_idle_notifier_v1")] {
+                    let (seat, notifier) = {
+                        let o = offer.lock().unwrap();
+                        (o.seat, o.notifier)
+                    };
+                    let globals = [
+                        (3, "wl_compositor", true),
+                        (7, "wl_seat", seat),
+                        (9, "ext_idle_notifier_v1", notifier),
+                    ];
+                    for (name, iface, _) in globals.into_iter().filter(|g| g.2) {
                         let _ = stream.write_all(&encode(
                             2,
                             0,

@@ -978,7 +978,8 @@ impl<N: Notify> Engine<N> {
 
     /// The mount table changed: a new mount of a skipped type inside a root is purged
     /// at once; any other mount added, removed or replaced inside a root marks its
-    /// folder (or the nearest indexed folder above it) dirty.
+    /// folder (or the nearest indexed folder above it) dirty, and one above a root
+    /// marks that root dirty.
     pub fn mounts_changed(&mut self, mountinfo: &[u8], policy: &Policy) -> Result<()> {
         let new = mount_set(mountinfo);
         let changed: Vec<PathBuf> = new
@@ -989,6 +990,20 @@ impl<N: Notify> Engine<N> {
         self.rules = rules_for(policy, mountinfo, &self.private);
         self.store.begin()?;
         for point in changed {
+            // Roots beneath the mount point (a drive mounted again, say): a retry
+            // waiting for its time runs when the gate allows.
+            let beneath: Vec<PathBuf> = self
+                .rules
+                .roots()
+                .iter()
+                .filter(|r| r.starts_with(&point) && **r != point && !self.rules.excludes(r))
+                .cloned()
+                .collect();
+            for root in beneath {
+                if let Some(id) = self.store.find(&root)? {
+                    self.schedule(id, false)?;
+                }
+            }
             if !self.rules.roots().iter().any(|r| point.starts_with(r)) {
                 continue;
             }
