@@ -370,8 +370,8 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
 
    In the ISO with search **off for the launcher**: Baloo stays the default, and the
    plugin is disabled, so there are no duplicate file results in the launcher, KRunner or
-   Kickoff. The launcher's hidden setting switches a session to vesper-search for the
-   trial. **Gate:** the benchmark below, on the owner's laptop.
+   Kickoff. `vesper-file-search vesper` switches the user to vesper-search for the
+   trial (see Trial and switch). **Gate:** the benchmark below, on the owner's laptop.
 3. **Switch and settings:**
    - the settings page;
    - the launcher uses vesper-search and the plugin is enabled by default; the 0430 hook
