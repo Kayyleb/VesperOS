@@ -460,3 +460,77 @@ fn relevance_follows_the_name_text_and_tier_and_filters_alone_are_high() {
             .is_empty()
     );
 }
+
+#[test]
+fn an_equal_name_is_highest_at_any_tier_and_blank_text_is_high() {
+    for tier in 0..=3 {
+        assert_eq!(
+            category_relevance("Report.PDF", "report", tier),
+            HIGHEST,
+            "{tier}"
+        );
+        assert_eq!(category_relevance("a.b.c", "a.b", tier), HIGHEST, "{tier}");
+        assert_eq!(category_relevance("a.b.c", "a", tier), HIGHEST, "{tier}");
+        assert_eq!(category_relevance("x.pdf", " \t ", tier), HIGH, "{tier}");
+    }
+    // The extension alone isn't the name; a name with a dot inside isn't cut there for
+    // a match in its middle.
+    assert_eq!(category_relevance("report.pdf", "pdf", 2), LOW);
+    assert_eq!(category_relevance("a.b.c", "b", 1), HIGH);
+    assert_eq!(category_relevance("a.b.c", "b", 2), LOW);
+}
+
+#[test]
+fn filter_only_matches_are_high_and_fall_a_hundredth_per_rank_newest_first() {
+    let i = indexed(&[
+        "a.pdf",
+        "b.pdf",
+        "c.pdf",
+        "report.txt",
+        "docs/",
+        "docs/report.pdf",
+    ]);
+    for (name, mtime) in [
+        ("a.pdf", 300),
+        ("b.pdf", 100),
+        ("c.pdf", 200),
+        ("docs/report.pdf", 50),
+    ] {
+        common::set_mtime(&i.home.join(name), mtime);
+    }
+    crawl(&i.store, &Rules::new(vec![i.home.clone()], vec![], true)).unwrap();
+    let r = rules(&i.home, &[]);
+    let items = runner::matches(&i.store, "EXT:PDF  ", &r, &table(), &i.home).unwrap();
+    let names: Vec<&str> = items.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(names, ["a.pdf", "c.pdf", "b.pdf", "report.pdf"]);
+    for (rank, m) in items.iter().enumerate() {
+        assert_eq!(m.category_relevance, HIGH, "{}", m.text);
+        assert!((m.relevance - (0.75 - 0.01 * rank as f64)).abs() < 1e-9, "{m:?}");
+    }
+    // The name text alone decides relevance, whatever the filters.
+    let one = |q: &str| {
+        let items = runner::matches(&i.store, q, &r, &table(), &i.home).unwrap();
+        assert_eq!(items.len(), 1, "{q}: {items:?}");
+        (items[0].text.clone(), items[0].category_relevance)
+    };
+    assert_eq!(one("in:docs REPORT ext:pdf"), ("report.pdf".into(), HIGHEST));
+    assert_eq!(one("repor in:docs file:"), ("report.pdf".into(), HIGH));
+    assert_eq!(one("eport in:docs"), ("report.pdf".into(), LOW));
+    assert_eq!(one("repoet ext:pdf"), ("report.pdf".into(), LOW));
+    assert_eq!(one("report.txt ext:txt"), ("report.txt".into(), HIGHEST));
+    // An invalid filter stays in the text: nothing is equal to it.
+    assert!(
+        runner::matches(&i.store, "report ext:p.df", &r, &table(), &i.home)
+            .unwrap()
+            .is_empty()
+    );
+    // The calculator's queries, with filters or not.
+    for q in ["=ext:pdf", "  =report ext:pdf", "=1+1 folder:"] {
+        assert!(
+            runner::matches(&i.store, q, &r, &table(), &i.home)
+                .unwrap()
+                .is_empty(),
+            "{q}"
+        );
+    }
+}

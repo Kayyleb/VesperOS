@@ -180,3 +180,24 @@ pub fn wait_for(description: &str, mut ready: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+/// A fixed table for filter tests, independent of the host's shared MIME database.
+pub fn filter_table() -> std::sync::Arc<vesper_search::mime::MimeTable> {
+    std::sync::Arc::new(vesper_search::mime::MimeTable::parse(
+        b"50:application/pdf:*.pdf\n50:image/png:*.png\n50:text/plain:*.txt\n\
+          50:application/vnd.oasis.opendocument.presentation:*.odp\n",
+        b"",
+    ))
+}
+
+pub fn crawl_root(store: &vesper_search::store::Store, home: &Path) {
+    let rules = vesper_search::rules::Rules::new(vec![home.to_owned()], vec![], false);
+    assert_eq!(vesper_search::crawl::crawl(store, &rules).unwrap().errors, 0);
+}
+
+pub fn set_mtime(path: &Path, seconds: u64) {
+    fs::File::open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+        .unwrap();
+}
