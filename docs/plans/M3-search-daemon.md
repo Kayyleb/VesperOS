@@ -353,6 +353,8 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
    trial. **Gate:** the benchmark below, on the owner's laptop.
    After 2c, before the switch: **2d**, search filters, acronyms and (opt-in) ranking by
    the files you open, in three PRs (see "Step 2d design").
+   - **2d-1, schema and filters:** built. Filters work in the index, `Match` and the CLI;
+     the launcher still uses Baloo by default.
 3. **Switch and settings:**
    - the settings page;
    - the launcher uses vesper-search and the plugin is enabled by default; the 0430 hook
@@ -734,6 +736,37 @@ substring match for the same text; merged sources keeping best tiers; relevance 
 Opens: what counts and what doesn't, decay, the cutoff, the cap, a deleted file's row
 going with it, `forget-opens` running and stopped, the epoch dropping a queued open,
 `reset` clearing, and the setting off by default.
+
+**2d-1 as built** (where it differs from the above, or settles what it left open):
+- The `globs2` identity in `meta` is a hash of the file's contents (FNV-1a), not its size
+  and mtime: tests inject a table with no file behind it, and a same-size edit is caught.
+- `entry_kinds` is kept by triggers on `entries` (insert, delete, update of `kinds` or
+  `mtime`), not by the writers: bulk deletes (sweeps, subtrees) keep it in step too. The
+  writers fill `ext`, `kinds` and `initials`, and recompute `kinds` whenever the size
+  can change (an empty file has none).
+- Kind lookup uses a suffix map for the literal `*.ext` patterns (all but 44 of trixie's
+  ~1,300), checked against the full scan in a test over the real table. First crawl of
+  101,000 files in the trixie VM: 3.0 s before 2d-1, 4.0 s with the new columns and
+  indexes but no kinds, 4.6 s with kinds. Index size 291 to 381 bytes per entry.
+- Reading the query: `"` anywhere in a word starts or ends a quoted part and is dropped
+  from a filter's value; a quote before the colon makes the word name text, and quotes
+  in name text are searched literally (as today). A filter word leaves the name text
+  with the spaces after it (`a ext:pdf b` is `a b`). A word whose values include an
+  invalid one (`type:image;foo`), or has none (`ext:`, `ext:;`), is name text. Repeated
+  values count once; `;` doesn't split `in:` values (folder names may hold it).
+- With name text, the filters are conditions written with a unary `+` (`+e.ext IN …`),
+  so SQLite never picks their index over the name lookup. Without name text, each
+  stream's SQL holds only its index's key, and the other filters are checked in Rust, so
+  `LIMIT` bounds the rows examined (checked: 20 rows from a common or rare `ext:` take
+  the same ~240 VM steps on SQLite 3.46, an absent one 19, no sort).
+- `in:` gives a set of folder ids (trigram `MATCH` for 3 characters or more, else an
+  `instr` scan over folders only, not otherwise capped); a candidate passes when an
+  ancestor's id is in the set, so nested matches need no deduplication. No folder
+  found: no results at once.
+- Relevance before acronyms (2d-2): Highest for a name equal to the text, High for
+  tiers 0 and 1 (name and word starts), Low for substrings and typos; filters alone
+  High. Filter-only latency on that tree: about 0.1 ms for 20 results of a rare or common
+  value, 0.01 ms for an absent one, 21 ms when `in:` rejects all but 12 of 10,000 rows.
 
 ## Targets and benchmark (owner's laptop, real home folder)
 
