@@ -26,3 +26,4 @@ __pycache__/
 # vesper-search build output
 /src/vesper-search/target/
 /dist/
+/config/packages.chroot/
