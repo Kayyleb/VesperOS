@@ -103,6 +103,10 @@ pub struct Counters {
     pub on_ac: AtomicBool,
     /// The user is away: no input for a while, or the screen is locked.
     pub idle: AtomicBool,
+    /// Bumped by the bus thread each time opens are forgotten (`ForgetOpens`, or
+    /// remembering turned off): an open counted before then is dropped, however late
+    /// it reaches the writer.
+    pub opens_epoch: AtomicU64,
 }
 
 /// Rescans and recoveries run on AC power with the session idle (set by the bus
@@ -140,6 +144,16 @@ pub enum Cmd {
     ReaderDropped,
     /// Power or idle changed (`Counters`): whether walks may run is checked again.
     Conditions,
+    /// A file was opened from search (systemd accepted the unit): count it if
+    /// remembering is on, the index is still `incarnation`, and no forget came since
+    /// `epoch` (`Counters::opens_epoch`).
+    Opened {
+        incarnation: i64,
+        row: i64,
+        epoch: u64,
+    },
+    /// Delete every remembered open; answered with `Note::Forgot`.
+    ForgetOpens,
 }
 
 /// From the writer to the bus thread.
@@ -153,6 +167,8 @@ pub enum Note {
     Deleted(Result<(), String>),
     /// The folders that have no watch, by row id.
     Unwatched(Vec<i64>),
+    /// After `Cmd::ForgetOpens`: the opens are deleted (or why not).
+    Forgot(Result<(), String>),
     /// The writer can't go on.
     Fatal(String),
 }
@@ -393,6 +409,10 @@ impl WriterThread {
         engine.paused = self.paused;
         // Changes made while the daemon wasn't running, found when on AC and idle.
         engine.routine_reconcile().map_err(|e| e.private())?;
+        // Off means none kept, even if the setting was turned off while no writer ran.
+        if !policy.remember_opens {
+            forget_opens(&mut engine).map_err(|e| e.private())?;
+        }
         eprintln!(
             "vesper-search: started in {} ms, {} folders watched, {} walks queued",
             started.elapsed().as_millis(),
@@ -541,7 +561,33 @@ impl WriterThread {
         match cmd {
             Cmd::Policy(p) => {
                 engine.set_policy(&p, mountinfo).map_err(|e| e.private())?;
+                if policy.remember_opens && !p.remember_opens {
+                    forget_opens(engine).map_err(|e| e.private())?;
+                }
                 *policy = p;
+            }
+            Cmd::Opened {
+                incarnation,
+                row,
+                epoch,
+            } => {
+                let current = self.setup.counters.opens_epoch.load(Ordering::Acquire);
+                if policy.remember_opens
+                    && epoch == current
+                    && engine.store.incarnation().map_err(|e| e.private())? == incarnation
+                {
+                    engine
+                        .store
+                        .record_open(row, store::unix_now())
+                        .map_err(|e| e.private())?;
+                    if engine.store.take_deleted() {
+                        engine.needs_checkpoint = true;
+                    }
+                }
+            }
+            Cmd::ForgetOpens => {
+                let result = forget_opens(engine).map_err(|e| e.private());
+                self.note(Note::Forgot(result));
             }
             Cmd::Pause => {
                 engine.paused = true;
@@ -582,6 +628,17 @@ impl WriterThread {
             self.note(Note::Unwatched(now));
         }
     }
+}
+
+/// Deletes every remembered open and checkpoints at once, so the WAL keeps no copy (if
+/// a reader keeps the checkpoint from finishing, the writer retries it later).
+fn forget_opens(engine: &mut Engine<Inotify>) -> crate::store::Result<()> {
+    if engine.store.forget_opens()? > 0 {
+        engine.store.take_deleted();
+        engine.needs_checkpoint = true;
+        engine.flush_deleted()?;
+    }
+    Ok(())
 }
 
 /// Notices the index file deleted, moved away or replaced, or its folder: a second inotify

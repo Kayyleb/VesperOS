@@ -240,7 +240,10 @@ fn ctl_talks_to_the_daemon() {
     let policy = out(&ctl(&env, &["policy"]));
     assert_eq!(
         policy,
-        format!("enabled: true\nhidden: false\nroot: {}\n", env.home().display())
+        format!(
+            "enabled: true\nhidden: false\nremember_opens: false\nroot: {}\n",
+            env.home().display()
+        )
     );
 
     // Edits go through the daemon: in force at once, and no "applies when it starts".

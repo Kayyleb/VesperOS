@@ -202,7 +202,10 @@ fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
     let out = ok(&p, &["policy"]);
     assert_eq!(
         out,
-        format!("enabled: true\nhidden: false\nroot: {}\n", p.home.display())
+        format!(
+            "enabled: true\nhidden: false\nremember_opens: false\nroot: {}\n",
+            p.home.display()
+        )
     );
     let status = ok(&p, &["status"]);
     assert!(status.starts_with("state: not running\n"), "{status}");

@@ -75,3 +75,27 @@ pub fn delete_index_now(db: &Path) -> store::Result<()> {
     store::delete_index(&target)?;
     store::remove_orphan_side_files(&target)
 }
+
+/// Forgets every remembered open without the daemon: under the writer lock, deletes the
+/// `opens` rows and checkpoints, so neither the index nor its WAL keeps them. With no
+/// index there is nothing to do. An index from another schema version is rebuilt, as
+/// any writer does, which forgets them too.
+pub fn forget_opens_now(db: &Path) -> store::Result<()> {
+    let linked = std::fs::symlink_metadata(db).is_ok_and(|m| m.file_type().is_symlink());
+    if !db.parent().is_some_and(|d| d.exists()) || (linked && !db.exists()) {
+        return Ok(());
+    }
+    let target = store::follow_link(db)?;
+    let _lock = store::lock_writer(&target)?;
+    if std::fs::symlink_metadata(&target).is_err() {
+        return Ok(());
+    }
+    let store = Store::open(&target)?;
+    if store.forget_opens()? > 0 && !store.checkpoint()? {
+        // `open` retries the checkpoint next time; say so rather than claim it's done.
+        return Err(store::Error::Io(std::io::Error::other(
+            "the index is busy; its old pages are cleared when it is next opened",
+        )));
+    }
+    Ok(())
+}
