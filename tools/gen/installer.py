@@ -155,6 +155,9 @@ Presentation {{
 
 def build(tokens):
     """Return ({path relative to out or icons: text}, [failures])."""
+    logo_failures = L.check(tokens)
+    if logo_failures:
+        return {}, logo_failures
     colors = sidebar(tokens)
     files = {
         "branding.desc": branding(colors),

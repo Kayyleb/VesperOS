@@ -13,12 +13,14 @@ the end of its bar. Writes:
 
 Other generators draw the mark through mark_group() and icon(): installer.py (the
 installer's logo and the Install Vesper icon) and bootsplash.py (the boot menu splash).
-Every logo color must be #rrggbb, and each root color must reach 3:1 against the
-backgrounds it is drawn on (WCAG's rule for graphics); a failing check prints every
-failure and writes nothing. The star is a decoration on the shape, so its contrast is
+The geometry must make sense, every logo color must be #rrggbb, and each root color
+must reach 3:1 against the backgrounds it is drawn on (WCAG's rule for graphics). A
+failing check prints every failure and writes nothing, here and in the generators that
+draw the mark. The star is a decoration on the shape, so its contrast is
 not checked.
 """
 import argparse
+import math
 import os
 import sys
 
@@ -86,10 +88,30 @@ def icon(tokens, size):
     ]) + "\n"
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def check(tokens):
-    """Every logo color is #rrggbb; root colors reach 3:1 against their backgrounds."""
+    """Every problem with the logo tokens: geometry, #rrggbb colors, and root colors at 3:1
+    against their backgrounds. Generators call it before drawing anything."""
     logo = tokens["logo"]
     failures = []
+    box = logo.get("view_box")
+    if not (isinstance(box, list) and len(box) == 4 and all(number(v) for v in box)
+            and box[2] > 0 and box[3] > 0):
+        failures.append(f"logo.view_box: needs [x, y, width, height] with width and height > 0, got {box!r}")
+    if not (number(logo.get("root_width")) and logo["root_width"] > 0):
+        failures.append(f"logo.root_width: needs a number > 0, got {logo.get('root_width')!r}")
+    for key in ("root", "star"):
+        if not (isinstance(logo.get(key), str) and logo[key].strip()):
+            failures.append(f"logo.{key}: needs a path")
+    tile = logo["tile"]
+    if not (number(tile.get("radius")) and 0 <= tile["radius"] <= 0.5):
+        failures.append(f"logo.tile.radius: needs 0..0.5 of the side, got {tile.get('radius')!r}")
+    if not (number(tile.get("mark_width")) and 0 < tile["mark_width"] <= 1):
+        failures.append(f"logo.tile.mark_width: needs more than 0 and at most 1, got {tile.get('mark_width')!r}")
+    bad = set()
     for group in ("light", "dark", "tile"):
         for key in ("fill", "root", "star"):
             if key in logo[group]:
@@ -97,14 +119,15 @@ def check(tokens):
                     T.rgb(logo[group][key])
                 except ValueError as e:
                     failures.append(f"logo.{group}.{key}: {e}")
-    if failures:
-        return failures
+                    bad.add(logo[group][key])
     pairs = [("light root", logo["light"]["root"], "light window", tokens["modes"]["light"]["surface"]["window"]),
              ("light root", logo["light"]["root"], "light view", tokens["modes"]["light"]["surface"]["view"]),
              ("dark root", logo["dark"]["root"], "dark window", tokens["modes"]["dark"]["surface"]["window"]),
              ("dark root", logo["dark"]["root"], "dark sky", tokens["modes"]["dark"]["sky"]),
              ("tile root", logo["tile"]["root"], "tile", logo["tile"]["fill"])]
     for name, color, bg_name, bg in pairs:
+        if color in bad or bg in bad:
+            continue
         ratio = T.contrast(color, bg)
         if ratio < GRAPHIC_MIN:
             failures.append(f"{name} {color} on {bg_name} {bg}: {ratio:.2f}:1, needs {GRAPHIC_MIN}:1")
@@ -113,13 +136,16 @@ def check(tokens):
 
 def build(tokens):
     """Return ({name: text} for --out, {name: text} for --icons, [failures])."""
+    failures = check(tokens)
+    if failures:
+        return {}, {}, failures
     files = {
         "vesper-light.svg": mark(tokens, "light"),
         "vesper-dark.svg": mark(tokens, "dark"),
         "vesper-icon.svg": icon(tokens, 256),
     }
     icons = {"vesper.svg": icon(tokens, 128)}
-    return files, icons, check(tokens)
+    return files, icons, []
 
 
 def main(argv=None):
@@ -131,7 +157,7 @@ def main(argv=None):
     tokens = T.load(args.tokens)
     files, icons, failures = build(tokens)
     if failures:
-        print("contrast check failed:", *failures, sep="\n  ", file=sys.stderr)
+        print("logo check failed:", *failures, sep="\n  ", file=sys.stderr)
         return 1
     for name, text in files.items():
         T.write(os.path.join(args.out, name), text)

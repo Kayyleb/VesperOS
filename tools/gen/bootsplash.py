@@ -149,11 +149,15 @@ menu tabmsg Press ENTER to boot or TAB to edit a menu entry
 
 
 def build(tokens):
+    """Return ({path relative to out: text}, [failures]); nothing to write on a failure."""
+    failures = L.check(tokens)
+    if failures:
+        return {}, failures
     return {
         "splash.svg": splash(tokens),
         "grub-pc/live-theme/theme.txt": grub_theme(tokens),
         "isolinux/stdmenu.cfg": isolinux_menu(tokens),
-    }
+    }, []
 
 
 def main(argv=None):
@@ -161,7 +165,10 @@ def main(argv=None):
     p.add_argument("--tokens", default=T.TOKENS)
     p.add_argument("--out", default=OUT)
     args = p.parse_args(argv)
-    files = build(T.load(args.tokens))
+    files, failures = build(T.load(args.tokens))
+    if failures:
+        print("logo check failed:", *failures, sep="\n  ", file=sys.stderr)
+        return 1
     for rel, text in files.items():
         T.write(os.path.join(args.out, rel), text)
     print(f"boot splash: {len(files)} files written to {os.path.relpath(args.out, T.ROOT)}")
