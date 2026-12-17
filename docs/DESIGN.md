@@ -48,5 +48,6 @@ CI fails if `make gen` would change a committed file.
 Type: Inter. Icons: the Fluent icon theme
 ([vinceliuice/Fluent-icon-theme](https://github.com/vinceliuice/Fluent-icon-theme),
 GPL-3.0) is the default, a light variant in light mode and `Fluent-dark` in dark mode.
-It isn't packaged in Debian, so the ISO installs a pinned upstream release system-wide.
-It replaces Papirus (Milestone 1's first choice).
+It isn't packaged in Debian, so the ISO will install a pinned upstream release
+system-wide. It replaces Papirus (Milestone 1's first choice), which the ISO ships until
+then.
