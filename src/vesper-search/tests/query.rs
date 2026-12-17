@@ -10,9 +10,10 @@ fn trimming_and_case_folding_precede_the_character_limit() {
     let q = parse(&format!("  {} EXT:PDF ", stem.to_uppercase()));
     assert_eq!(q.text, format!("{stem} ext:"));
     assert!(q.filters.is_empty());
-    // Capital dotted I expands to two lowercase characters.
-    let q = parse(&format!("{}İX", "a".repeat(254)));
-    assert_eq!(q.text, format!("{}i", "a".repeat(254)));
+    // Capital dotted I folds to one character, leaving room for the final x.
+    let stem = "a".repeat(253);
+    let q = parse(&format!("{stem}İX"));
+    assert_eq!(q.text, format!("{stem}ix"));
 }
 
 #[test]

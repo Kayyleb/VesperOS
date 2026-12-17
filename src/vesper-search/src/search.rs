@@ -165,7 +165,7 @@ fn newest(
     Ok(hits)
 }
 
-/// A query with name text, `q`, lowercased.
+/// A query with name text, `q`, folded.
 fn by_name(
     store: &Store,
     q: &str,
