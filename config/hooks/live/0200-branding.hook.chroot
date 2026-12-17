@@ -15,6 +15,7 @@ VERSION_ID="0.1"
 VERSION="0.1"
 ID=vesper
 ID_LIKE=debian
+LOGO=vesper
 HOME_URL="https://example.invalid/vesper"
 VERSION_CODENAME=trixie
 EOF
@@ -22,6 +23,9 @@ ln -sf ../usr/lib/os-release /etc/os-release
 
 # Fail the build here, not at first boot, if something replaced it.
 grep -qx 'ID=vesper' /etc/os-release
+# LOGO names the app icon (tools/gen/logo.py), shown by About this System.
+grep -qx 'LOGO=vesper' /etc/os-release
+[ -f /usr/share/icons/hicolor/scalable/apps/vesper.svg ]
 
 # The live session's hostname comes from the hostname= boot option (auto/config);
 # this is the default for installed systems.

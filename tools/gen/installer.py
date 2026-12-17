@@ -9,8 +9,8 @@ ICONS/vesper-installer.svg (hicolor scalable apps). The image build renders
 logo.svg and welcome.svg to PNG and fills @VERSION@ from os-release
 (config/hooks/live/0400-installer.hook.chroot).
 
-The logo is a placeholder until Vesper has a real mark: the dark wallpaper's moon
-and ridges in a rounded square, dark so it stands out on light backgrounds.
+The logo and the icon are Vesper's app icon (tools/gen/logo.py): the mark on its purple
+tile, which reads on the light sidebar and on any desktop.
 The sidebar colors are checked for 4.5:1 contrast; a failing check prints every
 failure and writes nothing.
 """
@@ -20,6 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tokens as T  # noqa: E402
+import logo as L  # noqa: E402
 import wallpaper as W  # noqa: E402
 
 OUT = os.path.join(T.ROOT, "config", "includes.chroot", "etc", "calamares", "branding", "vesper")
@@ -34,23 +35,6 @@ SLIDES = [
     ("Private by default", "No telemetry. The firewall blocks incoming connections."),
     ("More apps", "Discover installs apps from Debian and Flathub."),
 ]
-
-
-def mark(tokens, size):
-    """Placeholder logo: a square of the dark scene centered on the moon, rounded corners."""
-    wp = tokens["wallpaper"]
-    cw, ch = wp["canvas"]
-    side = ch
-    x = min(max(wp["moon"]["cx"] - side / 2, 0), cw - side)
-    radius = side * 0.22
-    n = W.num
-    lines = ['<svg xmlns="http://www.w3.org/2000/svg" '
-             f'width="{size}" height="{size}" viewBox="{n(x)} 0 {n(side)} {n(side)}">',
-             f'<clipPath id="r"><rect x="{n(x)}" width="{n(side)}" height="{n(side)}" rx="{n(radius)}"/></clipPath>',
-             '<g clip-path="url(#r)">']
-    lines += W.scene(tokens, "dark")
-    lines += ["</g>", "</svg>"]
-    return "\n".join(lines) + "\n"
 
 
 def sidebar(tokens):
@@ -175,7 +159,7 @@ def build(tokens):
     files = {
         "branding.desc": branding(colors),
         "show.qml": show(tokens),
-        "logo.svg": mark(tokens, 256),
+        "logo.svg": L.icon(tokens, 256),
         "welcome.svg": W.svg(tokens, "light", (600, 375)),
     }
     return files, check(colors)
@@ -194,7 +178,7 @@ def main(argv=None):
         return 1
     for name, text in files.items():
         T.write(os.path.join(args.out, name), text)
-    T.write(os.path.join(args.icons, "vesper-installer.svg"), mark(tokens, 128))
+    T.write(os.path.join(args.icons, "vesper-installer.svg"), L.icon(tokens, 128))
     print(f"installer: {len(files)} branding files written to {os.path.relpath(args.out, T.ROOT)}, "
           f"icon to {os.path.relpath(args.icons, T.ROOT)}")
     return 0

@@ -11,6 +11,7 @@
 <path d="M0 640 C200 560 340 600 520 540 S860 470 1060 540 S1300 590 1440 520 L1440 900 L0 900Z" fill="#222328"/>
 <path d="M0 720 C240 650 420 700 640 650 S1000 610 1200 660 S1380 700 1440 670 L1440 900 L0 900Z" fill="#1b1c20"/>
 <path d="M0 790 C300 740 500 790 760 750 S1150 720 1440 780 L1440 900 L0 900Z" fill="#141518"/>
-<text x="216" y="180" font-family="Inter" font-weight="600" font-size="78" fill="#f2f3f5">Vesper</text>
-<text x="219" y="234" font-family="Inter" font-size="30" fill="#a9abb3">@VERSION@</text>
+<g transform="translate(270.2222 153) scale(0.8889) translate(-65 -50)"><path d="M12 54 L24 47 L44 88 L74 12 L94 12" fill="none" stroke="#cbbef7" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="4"/><path d="M110 0 L112 10 L122 12 L112 14 L110 24 L108 14 L98 12 L108 10 Z" fill="#a08be8"/></g>
+<text x="351.4444" y="180" font-family="Inter" font-weight="600" font-size="78" fill="#f2f3f5">Vesper</text>
+<text x="354.4444" y="234" font-family="Inter" font-size="30" fill="#a9abb3">@VERSION@</text>
 </svg>
