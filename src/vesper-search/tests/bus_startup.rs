@@ -137,6 +137,94 @@ fn the_state_is_busy_while_another_process_holds_the_writer_lock() {
     c.wait_state("current");
 }
 
+/// Start with a policy that remembers opens and rows from an earlier session.
+fn seed_remembered(env: &Env, opens: &[(&str, i64)]) {
+    for (name, _) in opens {
+        env.t.file(&format!("home/{name}"));
+    }
+    index_home(env);
+    write_policy(env, |p| p.remember_opens = true);
+    let db = Connection::open(env.db()).unwrap();
+    for &(name, at) in opens {
+        assert_eq!(
+            db.execute(
+                "INSERT INTO opens (id, score, at) SELECT id, 1, ?2 FROM entries WHERE lname = ?1",
+                (name, at),
+            )
+            .unwrap(),
+            1
+        );
+    }
+}
+
+fn forget_while_busy(turn_off: impl FnOnce(&busenv::Client)) {
+    let Some(env) = Env::new() else { return };
+    seed_remembered(&env, &[("alpha.txt", store::unix_now())]);
+    let lock = store::lock_writer(&env.db()).unwrap();
+    let _d = env.daemon("daemon.log");
+    let c = env.client();
+    c.wait_state("busy");
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(1));
+    turn_off(&c);
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(0));
+    c.ok("SetRememberOpens", true);
+    let db = Connection::open_with_flags(env.db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(common::stored_opens(&db).len(), 1);
+    drop(lock);
+    c.wait_state("current");
+    assert_eq!(c.names("alpha"), ["alpha.txt"]);
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(1));
+    wait("the queued forget to clear opens", 20, || {
+        common::stored_opens(&db).is_empty()
+    });
+}
+
+#[test]
+fn turning_remembering_off_then_on_while_the_writer_is_busy_still_forgets() {
+    forget_while_busy(|c| c.ok("SetRememberOpens", false));
+}
+
+#[test]
+fn resetting_then_remembering_again_while_the_writer_is_busy_still_forgets() {
+    forget_while_busy(|c| {
+        c.control("ResetPolicy").unwrap();
+    });
+}
+
+#[test]
+fn writer_start_prunes_only_faded_opens_without_a_new_open() {
+    let Some(env) = Env::new() else { return };
+    let now = store::unix_now();
+    seed_remembered(&env, &[("old.txt", now - 70 * 86_400), ("recent.txt", now)]);
+    let _d = env.daemon("daemon.log");
+    let c = env.client();
+    c.wait_state("current");
+    assert_eq!(c.names("old"), ["old.txt"]);
+    let (_, recent) = parse_id(&c.id_of("recent.txt")).unwrap();
+    let db = Connection::open_with_flags(env.db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(common::stored_opens(&db), [(recent, 1.0, now)]);
+}
+
+#[test]
+fn a_reader_that_blocked_offline_forget_still_blocks_forget_after_daemon_start() {
+    let Some(env) = Env::new() else { return };
+    seed_remembered(&env, &[("alpha.txt", store::unix_now())]);
+    let mut reader = Connection::open(env.db()).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    assert_eq!(common::stored_opens(&snapshot).len(), 1);
+    let o = ctl(&env, &["forget-opens"]);
+    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
+    let db = Connection::open_with_flags(env.db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(common::stored_opens(&db).is_empty());
+
+    let _d = env.daemon("daemon.log");
+    let c = env.client();
+    c.wait_state("current");
+    assert_eq!(c.refused0("ForgetOpens"), format!("{ERR}.Failed"));
+    snapshot.commit().unwrap();
+    c.control("ForgetOpens").unwrap();
+}
+
 #[test]
 fn a_second_daemon_exits_cleanly_and_the_first_keeps_working() {
     let Some(env) = Env::new() else { return };

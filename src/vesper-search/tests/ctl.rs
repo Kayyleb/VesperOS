@@ -702,10 +702,76 @@ fn offline_forget_opens_clears_the_table_and_truncates_the_wal() {
     assert!(fs::metadata(&wal).unwrap().len() > 0);
     ok(&p, &["forget-opens"]);
     assert!(stored_opens(&db).is_empty());
+    assert_wal_empty(&wal);
+}
+
+fn assert_wal_empty(wal: &std::path::Path) {
     match fs::metadata(wal) {
         Ok(m) => assert_eq!(m.len(), 0),
         Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
     }
+}
+
+#[test]
+fn offline_forget_cannot_succeed_on_an_empty_delete_while_a_reader_pins_the_wal() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let db = rusqlite::Connection::open(make_default_index(&t)).unwrap();
+    seed_open(&db);
+    let mut reader = rusqlite::Connection::open(&p.db).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    assert_eq!(stored_opens(&snapshot).len(), 1);
+    let wal = p.db.with_extension("sqlite-wal");
+    for attempt in 1..=2 {
+        let o = binary(&t, &["forget-opens"]);
+        assert_eq!(o.status.code(), Some(1), "attempt {attempt}: {}", stderr(&o));
+        assert!(stored_opens(&db).is_empty());
+        assert!(fs::metadata(&wal).unwrap().len() > 0);
+    }
+    snapshot.commit().unwrap();
+    ok(&p, &["forget-opens"]);
+    assert_wal_empty(&wal);
+}
+
+#[test]
+fn offline_forget_removes_wal_and_shm_beside_a_missing_index() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let source = t.path("source.sqlite");
+    fs::rename(make_default_index(&t), &source).unwrap();
+    let db = rusqlite::Connection::open(&source).unwrap();
+    seed_open(&db);
+    let sides = ["sqlite-wal", "sqlite-shm"].map(|ext| {
+        let side = p.db.with_extension(ext);
+        assert!(fs::copy(source.with_extension(ext), &side).unwrap() > 0);
+        side
+    });
+    assert!(!p.db.exists());
+    ok(&p, &["forget-opens"]);
+    for side in sides {
+        assert!(!side.exists(), "{}", side.display());
+    }
+    assert!(!p.db.exists());
+}
+
+#[test]
+fn offline_reset_retries_the_clear_after_the_policy_already_stopped_remembering() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let db = rusqlite::Connection::open(make_default_index(&t)).unwrap();
+    ok(&p, &["opens", "on"]);
+    seed_open(&db);
+    let lock = store::lock_writer(&p.db).unwrap();
+    failed(&p, &["reset"]);
+    let policy = saved(&p);
+    assert!(policy.enabled);
+    assert!(!policy.remember_opens);
+    assert_eq!(stored_opens(&db).len(), 1);
+    drop(lock);
+    ok(&p, &["reset"]);
+    assert!(stored_opens(&db).is_empty());
+    assert!(p.db.is_file());
+    assert!(saved(&p).enabled);
 }
 
 #[test]

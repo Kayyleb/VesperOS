@@ -5,7 +5,9 @@ mod common;
 use common::TempDir;
 use std::path::Path;
 use vesper_search::query::parse;
-use vesper_search::search::search;
+use vesper_search::rules::Rules;
+use vesper_search::runner::{self, MATCHES, parse_id};
+use vesper_search::search::{search, search_query};
 use vesper_search::store::{Lookup, Store};
 
 struct Index {
@@ -407,4 +409,43 @@ fn opened_name_and_initials_beyond_a_full_candidate_page_rank_first() {
         .unwrap();
     assert_eq!(first("invoice"), [(old, 0)]);
     assert_eq!(first("ir"), [(old, 2)]);
+}
+
+#[test]
+fn search_and_runner_ignore_both_open_scores_and_opened_candidates_when_off() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let home = t.dir("home");
+    let rules = Rules::new(vec![home.clone()], vec![], false);
+    let table = common::filter_table();
+    let query = parse("ir");
+    // Only the opened-candidate lookup can promote this word start: a full
+    // page of newer initials already supplies every result.
+    t.file("home/invoice-report-iron");
+    let old = i.file("invoice-report-iron", 0);
+    for n in MATCHES..2000 {
+        i.file(&format!("invoice-record-{n}"), 1);
+    }
+    let mut by_mtime = Vec::new();
+    for n in (0..MATCHES).rev() {
+        let name = format!("invoice-report-{n}");
+        t.file(&format!("home/{name}"));
+        by_mtime.push(i.file(&name, 2 + n as i64));
+    }
+    let check = |opens, expected: &[i64]| {
+        let hits = search_query(&i.store, &query, MATCHES, &|_| true, opens).unwrap();
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), expected);
+        let items = runner::matches(&i.store, "ir", &rules, &table, &home, opens).unwrap();
+        let rows: Vec<_> = items.iter().map(|m| parse_id(&m.id).unwrap().1).collect();
+        assert_eq!(rows, expected);
+    };
+    check(true, &by_mtime);
+    let opened = *by_mtime.last().unwrap();
+    for id in [old, opened] {
+        assert!(i.store.record_open(id, vesper_search::store::unix_now()).unwrap());
+    }
+    check(false, &by_mtime);
+    let mut remembered = vec![old, opened];
+    remembered.extend_from_slice(&by_mtime[..MATCHES - 2]);
+    check(true, &remembered);
 }

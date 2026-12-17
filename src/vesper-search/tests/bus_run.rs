@@ -447,6 +447,53 @@ fn forget_opens_discards_a_still_pending_systemd_acceptance() {
 }
 
 #[test]
+fn excluding_the_target_folder_before_systemd_accepts_prevents_counting_the_open() {
+    let Some(env) = Env::new() else { return };
+    let manager = env.client();
+    manager.conn.request_name(SYSTEMD, false, false, true).unwrap();
+    let target = env.t.file("home/docs/before.txt");
+    // The link's row survives the purge of docs, so a missing policy recheck
+    // would still leave a counted open in the table.
+    std::os::unix::fs::symlink(target, env.home().join("link.txt")).unwrap();
+    let (_d, c) = env.running(&["after.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
+    let db = open_reader(&env);
+    c.run(&c.id_of("before.txt"), "");
+    let file = pending_unit(&manager, &env, "docs/before.txt");
+    c.run(&c.id_of("link.txt"), "");
+    let link = pending_unit(&manager, &env, "link.txt");
+    c.ok("AddExclude", env.home().join("docs").to_str().unwrap());
+    accept_unit(&manager, &file);
+    accept_unit(&manager, &link);
+    let id = c.id_of("after.txt");
+    c.run(&id, "");
+    accept_unit(&manager, &pending_unit(&manager, &env, "after.txt"));
+    wait_for_only_open(&db, &id);
+}
+
+#[test]
+fn forget_opens_reports_a_blocked_checkpoint_after_deleting_the_rows() {
+    let Some(env) = Env::new() else { return };
+    let _manager = systemd(&env);
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
+    let db = open_reader(&env);
+    let id = c.id_of("alpha.txt");
+    c.run(&id, "");
+    wait_for_only_open(&db, &id);
+
+    let mut reader = open_reader(&env);
+    let snapshot = reader.transaction().unwrap();
+    assert_eq!(common::stored_opens(&snapshot).len(), 1);
+    assert_eq!(c.refused0("ForgetOpens"), format!("{}.Failed", busenv::ERR));
+    assert!(common::stored_opens(&db).is_empty());
+    snapshot.commit().unwrap();
+    c.control("ForgetOpens").unwrap();
+}
+
+#[test]
 fn forget_disable_and_reset_clear_remembered_opens() {
     let Some(env) = Env::new() else { return };
     let _manager = systemd(&env);
