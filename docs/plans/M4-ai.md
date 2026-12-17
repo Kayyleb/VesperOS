@@ -71,7 +71,7 @@ desktop and browser open, desktop smoothness during inference, or embedding spee
 | Machine | Tier | Measures |
 |---|---|---|
 | Lenovo laptop, Ryzen 6000, Radeon 680M, 16 GB | Standard (and Basic, with RAM capped to 8 GB) | `llama-bench` prompt and generation speed, Vulkan vs CPU; memory with Plasma and Brave open; compositor frame times during inference; battery vs AC; heat over 10 minutes; embedding speed |
-| Desktop, RTX 3060 Ti (8 GB), its RAM | Performance | The same, plus Qwen3.5-9B fully on the GPU and the Plus model with experts in system RAM (needs 32 GB) |
+| Desktop, RTX 3060 Ti (8 GB), 32 GB RAM | Performance | The same, plus Qwen3.5-9B fully on the GPU, and the Plus models (Qwen3.6 and Qwen4) with their experts in system RAM, which also measures the cheaper way into Plus; CUDA vs Vulkan |
 | A rented 24 GB GPU, for an hour | Plus | Qwen3.6 vs Qwen4: speed, memory, and answer quality on Vesper's own tasks |
 
 Pass marks to start from: generation at least 10 tok/s for short tasks, prompt reading
