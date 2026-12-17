@@ -124,7 +124,7 @@ struct Bus<'a> {
     /// The rules searches follow: None while search is off or the policy is bad.
     rules: Option<Rules>,
     mountinfo: Vec<u8>,
-    table: MimeTable,
+    table: Arc<MimeTable>,
     /// The read connection, and the writer epoch it was opened in.
     reader: Option<(u64, Store)>,
     writer: Option<Writer>,
@@ -197,7 +197,12 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
     if !private.contains(&opts.db) {
         private.push(opts.db.clone());
     }
+    // One table for the daemon's life: the writer stores kinds with it and the runner
+    // labels results with it, so they always agree. A changed globs2 counts at the
+    // next start.
+    let table = Arc::new(MimeTable::load(Path::new(MIME_DIR)));
     let setup = WriterSetup {
+        mime: Arc::clone(&table),
         private,
         db,
         counters: Arc::clone(&counters),
@@ -210,7 +215,7 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         policy,
         rules: None,
         mountinfo,
-        table: MimeTable::load(Path::new(MIME_DIR)),
+        table,
         reader: None,
         writer: None,
         setup,

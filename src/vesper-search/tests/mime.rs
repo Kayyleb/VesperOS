@@ -249,3 +249,88 @@ fn folders_and_empty_files_have_their_own_rules() {
     assert!(CATEGORIES[category("audio/mpeg", false, 1)].1.is_some());
     assert!(CATEGORIES[category("image/png", false, 1)].1.is_none());
 }
+
+/// Names to try against a table: each pattern made concrete, in both cases, with a
+/// prefix and with another extension after it.
+fn names_for(globs2: &str) -> Vec<String> {
+    let mut names = vec![
+        String::new(),
+        ".".into(),
+        "a.".into(),
+        ".bashrc".into(),
+        "Makefile".into(),
+        "x.tar.gz".into(),
+        "photo.JPG".into(),
+    ];
+    for line in globs2.lines().filter(|l| !l.starts_with('#')) {
+        let Some(pattern) = line.split(':').nth(2) else {
+            continue;
+        };
+        let concrete: String = pattern
+            .replace('*', "Ab")
+            .replace('?', "x")
+            .chars()
+            .filter(|c| !"[]!^".contains(*c))
+            .collect();
+        for n in [
+            concrete.clone(),
+            concrete.to_uppercase(),
+            format!("prefix-{concrete}"),
+            format!("{concrete}.bak"),
+            format!("{concrete}{concrete}"),
+        ] {
+            names.push(n);
+        }
+    }
+    names
+}
+
+#[test]
+fn the_suffix_tables_give_the_same_type_as_trying_every_pattern() {
+    let crafted = "50:text/x-a:*.a\n50:text/x-ab:*.a.b\n60:text/x-b:*.b\n50:text/x-cs:*.C:cs\n\
+                   50:text/x-lower:*.c\n50:text/x-star:*b\n50:text/x-q:*.?b\n40:text/x-first:*.d\n\
+                   40:text/x-second:*.d\n50:text/x-dot:*.\n50:text/x-name:readme\n";
+    let mut tables = vec![(crafted.to_string(), table(crafted))];
+    // The real table, where there is one (Linux).
+    if let Ok(real) = std::fs::read_to_string("/usr/share/mime/globs2") {
+        tables.push((real.clone(), MimeTable::parse(real.as_bytes(), b"")));
+    }
+    for (text, t) in &tables {
+        let mut names = names_for(text);
+        names.extend(
+            [
+                "x.a.b", "X.A.B", "y.b", "z.C", "z.c", "w.xb", "q.d", "r.", "readme", "README",
+            ]
+            .map(String::from),
+        );
+        for n in names {
+            assert_eq!(t.type_of(n.as_bytes()), t.type_of_slowly(n.as_bytes()), "{n:?}");
+        }
+    }
+    let t = &tables[0].1;
+    assert_eq!(t.type_of(b"q.d"), "text/x-first", "ties go to the first listed");
+    assert_eq!(t.type_of(b"x.a.b"), "text/x-b", "the higher weight first");
+    assert_eq!(t.type_of(b"z.C"), "text/x-cs");
+}
+
+#[test]
+fn the_identity_follows_the_globs_only() {
+    let a = MimeTable::parse(b"50:image/png:*.png\n", b"");
+    let b = MimeTable::parse(b"50:image/png:*.png\n", b"image/png:x\n");
+    let c = MimeTable::parse(b"50:image/png:*.PNG\n", b"");
+    assert_eq!(a.identity(), b.identity());
+    assert_ne!(a.identity(), c.identity());
+}
+
+#[test]
+fn kind_bits_follow_the_runner_rules() {
+    let t = table("50:application/pdf:*.pdf\n50:application/vnd.ms-powerpoint:*.ppt\n");
+    assert_eq!(t.kind_bits(b"a.pdf", false, 1), Kind::Document.bit());
+    assert_eq!(t.kind_bits(b"a.pdf", false, 0), 0, "an empty file has no kinds");
+    assert_eq!(t.kind_bits(b"a.pdf", true, 1), 0, "nor has a folder");
+    assert_eq!(
+        t.kind_bits(b"a.ppt", false, 1),
+        Kind::Presentation.bit() | Kind::Document.bit()
+    );
+    assert_eq!(t.kind_bits(b"a.zzz", false, 1), 0);
+}

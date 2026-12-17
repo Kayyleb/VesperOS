@@ -237,3 +237,44 @@ fn incarnation_survives_reopen_and_changes_on_rebuild() {
     assert_ne!(new, original);
     assert!(rebuilt.roots().unwrap().is_empty());
 }
+
+#[test]
+fn reopening_with_another_globs2_recomputes_kinds_without_a_walk() {
+    use std::sync::Arc;
+    use vesper_search::mime::MimeTable;
+    use vesper_search::search::search;
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let home = t.dir("home");
+    t.file("home/song.mp3");
+    t.file("home/a.pdf");
+    let pdf_only = Arc::new(MimeTable::parse(b"50:application/pdf:*.pdf\n", b""));
+    let with_audio = Arc::new(MimeTable::parse(
+        b"50:application/pdf:*.pdf\n50:audio/mpeg:*.mp3\n",
+        b"",
+    ));
+    let store = Store::open_with(&db, Arc::clone(&pdf_only)).unwrap();
+    crawl(&store, &Rules::new(vec![home.clone()], vec![], false)).unwrap();
+    let names = |s: &Store, q: &str| -> Vec<String> {
+        search(s, q, 20, &|_| true)
+            .unwrap()
+            .iter()
+            .map(|h| h.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert!(names(&store, "type:audio").is_empty());
+    assert_eq!(names(&store, "type:document"), ["a.pdf"]);
+    drop(store);
+    // The file is gone from disk: only a recompute, not a walk, can give it its kind.
+    fs::remove_file(home.join("song.mp3")).unwrap();
+    let store = Store::open_with(&db, with_audio).unwrap();
+    assert_eq!(names(&store, "type:audio"), ["song.mp3"]);
+    let globs2: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'globs2'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        globs2,
+        MimeTable::parse(b"50:application/pdf:*.pdf\n50:audio/mpeg:*.mp3\n", b"").identity()
+    );
+}

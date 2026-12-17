@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::inotify::Inotify;
 use crate::live::{Engine, Gate, Notify, STEP};
+use crate::mime::MimeTable;
 use crate::policy::Policy;
 use crate::store::{self, Store};
 
@@ -212,6 +213,8 @@ impl Writer {
 #[derive(Clone)]
 pub struct WriterSetup {
     pub db: PathBuf,
+    /// The file types kinds are stored with (the runner's table).
+    pub mime: Arc<MimeTable>,
     pub private: Vec<PathBuf>,
     pub counters: Arc<Counters>,
     pub notes: Sender<Note>,
@@ -290,7 +293,7 @@ impl WriterThread {
             let index_watch =
                 IndexWatch::new(&db).map_err(|e| format!("can't watch the index folder: {e}"))?;
             store::remove_orphan_side_files(&db).map_err(|e| e.private())?;
-            let store = Store::open(&db).map_err(|e| e.private())?;
+            let store = Store::open_with(&db, Arc::clone(&self.setup.mime)).map_err(|e| e.private())?;
             match self.session(store, &index_watch, &mut policy)? {
                 Ended::Stop => return Ok(()),
                 Ended::Off => {
