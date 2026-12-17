@@ -24,18 +24,20 @@ sha256() {
 	fi
 }
 
-if [ -f "$dest" ] && [ "$(sha256 "$dest")" = "$SHA256" ]; then
-	exit 0
+dir=$(dirname "$dest")
+if [ ! -f "$dest" ] || [ "$(sha256 "$dest")" != "$SHA256" ]; then
+	mkdir -p "$dir"
+	part="$dest.part"
+	curl -fsSL --retry 3 -o "$part" "$URL"
+	got=$(sha256 "$part")
+	if [ "$got" != "$SHA256" ]; then
+		rm -f "$part"
+		echo "fetch-fluent: $URL has SHA-256 $got, expected $SHA256" >&2
+		exit 1
+	fi
+	mv "$part" "$dest"
 fi
-mkdir -p "$(dirname "$dest")"
-part="$dest.part"
-curl -fsSL --retry 3 -o "$part" "$URL"
-got=$(sha256 "$part")
-if [ "$got" != "$SHA256" ]; then
-	rm -f "$part"
-	echo "fetch-fluent: $URL has SHA-256 $got, expected $SHA256" >&2
-	exit 1
-fi
-mv "$part" "$dest"
-# The hook checks the archive again inside the image.
-printf '%s\n' "$SHA256" >"$(dirname "$dest")/fluent-icon-theme.sha256"
+# The hook checks the archive again inside the image against this file. Written every
+# time, also for a cached archive, so a run cut short before it can't break later builds.
+printf '%s\n' "$SHA256" >"$dir/fluent-icon-theme.sha256.part"
+mv "$dir/fluent-icon-theme.sha256.part" "$dir/fluent-icon-theme.sha256"

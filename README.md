@@ -55,7 +55,9 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 ## Try it
 
 Every push to GitHub that changes more than docs runs the **Build ISO** workflow; download the ISO from the run's
-artifacts. Or build it yourself (Docker and about 15 GB of free disk):
+artifacts. Or build it yourself (Docker, `curl` and about 15 GB of free disk; `make iso`
+first downloads the pinned Fluent icon theme with `tools/fetch-fluent.sh`, which a direct
+`lb build` also needs run first):
 
 ```sh
 make iso      # build vesper-*.iso (10-40 minutes the first time)
