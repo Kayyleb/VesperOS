@@ -539,3 +539,49 @@ fn filters_never_drive_the_name_lookups() {
         }
     }
 }
+
+#[test]
+fn opened_candidates_obey_filters_and_visibility() {
+    let t = tree(&[
+        ("Work/report.pdf", 1),
+        ("Work/report.png", 2),
+        ("Work/reports/", 3),
+        ("Other/report.pdf", 4),
+    ]);
+    let now = vesper_search::store::unix_now();
+    for path in [
+        "Work/report.pdf",
+        "Work/report.png",
+        "Work/reports",
+        "Other/report.pdf",
+    ] {
+        t.store.record_open(t.id(path), now).unwrap();
+    }
+    assert_eq!(t.find("report ext:pdf"), ["Other/report.pdf", "Work/report.pdf"]);
+    assert_eq!(t.find("report type:image"), ["Work/report.png"]);
+    assert_eq!(t.find("report folder:"), ["Work/reports"]);
+    assert_eq!(
+        t.find("report file:"),
+        ["Other/report.pdf", "Work/report.png", "Work/report.pdf"]
+    );
+    assert_eq!(
+        t.find("report in:Work"),
+        ["Work/reports", "Work/report.png", "Work/report.pdf"]
+    );
+    assert_eq!(
+        t.hits("report ext:pdf", 10, &|p| !p.ends_with("Other/report.pdf")),
+        named(&[("Work/report.pdf", 0)])
+    );
+}
+
+#[test]
+fn filter_only_queries_ignore_open_scores() {
+    let t = tree(&[("report-new.pdf", 10), ("report-old.pdf", 1)]);
+    t.store
+        .record_open(t.id("report-old.pdf"), vesper_search::store::unix_now())
+        .unwrap();
+    assert_eq!(t.find("report ext:pdf"), ["report-old.pdf", "report-new.pdf"]);
+    for q in ["ext:pdf", "type:document", "file:"] {
+        assert_eq!(t.find(q), ["report-new.pdf", "report-old.pdf"], "{q}");
+    }
+}

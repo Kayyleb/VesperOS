@@ -325,3 +325,86 @@ fn settled_substring_lookup_stops_while_initials_keep_paging() {
         [(initials, 2)]
     );
 }
+
+#[test]
+fn decayed_opens_rank_before_mtime_and_length_within_a_tier() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let recent = i.file("report-long-title", 1);
+    let past = i.file("report", 2);
+    let unopened = i.file("reports", 3);
+    let faded = i.file("report-faded", 1);
+    let substring = i.file("unreported", 9);
+    let now = vesper_search::store::unix_now();
+    for _ in 0..5 {
+        i.store.record_open(substring, now).unwrap();
+    }
+    i.store.record_open(recent, now).unwrap();
+    for _ in 0..3 {
+        i.store.record_open(past, now - 28 * 86_400).unwrap();
+    }
+    // Insert last so no later record_open prunes this row before search sees it.
+    i.store.record_open(faded, now - 61 * 86_400).unwrap();
+    assert_eq!(
+        i.all("report"),
+        [(recent, 0), (past, 0), (unopened, 0), (faded, 0), (substring, 3)]
+    );
+    // At equal mtimes the longer name with a higher score still wins.
+    i.file("report", 1);
+    assert_eq!(i.all("report")[0], (recent, 0));
+}
+
+#[test]
+fn opens_break_typo_ties_but_fewer_typos_still_win() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let opened = i.file("abcxefgh-old", 1);
+    let newer = i.file("abcxefgh", 9);
+    let farther = i.file("abcxeygh", 10);
+    let now = vesper_search::store::unix_now();
+    for id in [opened, farther, farther] {
+        i.store.record_open(id, now).unwrap();
+    }
+    assert_eq!(i.all("abcdefgh"), [(opened, 4), (newer, 4), (farther, 4)]);
+}
+
+#[test]
+fn opened_short_matches_keep_their_tiers_and_substrings_stay_out() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let start = i.file("iron-road", 1);
+    let word = i.file("invoice-iron", 2);
+    let initials = i.file("invoice-report.pdf", 3);
+    let inside = i.file("shirt.pdf", 4);
+    // "invoice-iron" has initials ii: a word start alone is insufficient for ir.
+    let both = i.file("invoice-report-iron", 5);
+    let expected = [(start, 0), (both, 1), (initials, 2)];
+    assert_eq!(i.all("ir"), expected);
+    for id in [start, word, initials, inside, both] {
+        i.store.record_open(id, vesper_search::store::unix_now()).unwrap();
+    }
+    assert_eq!(i.all("ir"), expected);
+    assert_eq!(i.all("s"), [(inside, 0)]);
+    assert!(i.all("p").is_empty()); // Only inside the .pdf extension.
+}
+
+#[test]
+fn opened_name_and_initials_beyond_a_full_candidate_page_rank_first() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let old = i.file("invoice-report-old", 0);
+    let mut newest = old;
+    for n in 1..=2001 {
+        newest = i.file(&format!("invoice-report-{n}"), n);
+    }
+    // Both the prefix and the initials lookup fill the limit on page one.
+    // The initials-only hit must get its tier from the opened candidates.
+    let first = |q| i.hits(q, 1, &|_| true);
+    assert_eq!(first("invoice"), [(newest, 0)]);
+    assert_eq!(first("ir"), [(newest, 2)]);
+    i.store
+        .record_open(old, vesper_search::store::unix_now())
+        .unwrap();
+    assert_eq!(first("invoice"), [(old, 0)]);
+    assert_eq!(first("ir"), [(old, 2)]);
+}

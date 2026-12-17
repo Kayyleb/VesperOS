@@ -27,6 +27,12 @@ fn toggles_report_whether_they_changed_anything() {
     assert_eq!(p.edit(Edit::Hidden(true)), Ok(false));
     assert_eq!(p.edit(Edit::Hidden(false)), Ok(true));
     assert!(!p.hidden);
+    assert_eq!(p.edit(Edit::RememberOpens(false)), Ok(false));
+    assert_eq!(p.edit(Edit::RememberOpens(true)), Ok(true));
+    assert!(p.remember_opens);
+    assert_eq!(p.edit(Edit::RememberOpens(true)), Ok(false));
+    assert_eq!(p.edit(Edit::RememberOpens(false)), Ok(true));
+    assert!(!p.remember_opens);
 }
 
 #[test]

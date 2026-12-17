@@ -1,6 +1,8 @@
-//! `ctl::run` in this process, with no daemon on the bus. One test only: it points the
-//! process's session bus at nothing, and nothing else in this binary may run beside it.
+//! In-process offline ctl and the command on a private bus. Keep them in a
+//! single test: the offline case changes this process's session bus address.
 
+#[cfg(target_os = "linux")]
+mod busenv;
 mod common;
 
 use common::TempDir;
@@ -18,6 +20,12 @@ fn run(p: &Places, words: &[&str]) -> Result<String, Error> {
 }
 
 #[test]
+fn ctl_run_offline_and_on_the_private_bus() {
+    run_edits_the_files_when_no_daemon_is_on_the_bus();
+    #[cfg(target_os = "linux")]
+    online_opens_and_forget_use_the_running_daemon();
+}
+
 fn run_edits_the_files_when_no_daemon_is_on_the_bus() {
     let t = TempDir::new();
     // SAFETY: the only test of this binary, so no other thread reads the environment.
@@ -57,4 +65,44 @@ fn run_edits_the_files_when_no_daemon_is_on_the_bus() {
     fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
     run(&p, &["off"]).unwrap();
     assert!(!Policy::load(&p.policy).unwrap().unwrap().enabled);
+}
+
+#[cfg(target_os = "linux")]
+fn online_opens_and_forget_use_the_running_daemon() {
+    let Some(env) = busenv::Env::new() else { return };
+    let _manager = busenv::Stub::start(
+        &env.bus.address,
+        "org.freedesktop.systemd1",
+        busenv::Answer::Path("/org/freedesktop/systemd1/job/1"),
+    );
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    let ctl = |args: &[&str]| {
+        let o = common::output_with_timeout(env.command().arg("ctl").args(args));
+        assert!(
+            o.status.success(),
+            "ctl {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap()
+    };
+    assert_eq!(ctl(&["opens", "on"]), "");
+    assert!(ctl(&["policy"]).contains("hidden: false\nremember_opens: true\n"));
+    let db =
+        rusqlite::Connection::open_with_flags(env.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let id = c.id_of("alpha.txt");
+    let record = || {
+        c.run(&id, "");
+        busenv::wait("the accepted open", 20, || !common::stored_opens(&db).is_empty());
+    };
+    record();
+    assert_eq!(ctl(&["forget-opens"]), "");
+    assert!(common::stored_opens(&db).is_empty());
+    record();
+    assert_eq!(ctl(&["opens", "off"]), "");
+    busenv::wait("ctl opens off to clear the open rows", 20, || {
+        common::stored_opens(&db).is_empty()
+    });
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(0));
+    assert!(ctl(&["policy"]).contains("hidden: false\nremember_opens: false\n"));
 }

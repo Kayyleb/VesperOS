@@ -90,6 +90,8 @@ fn invalid_runner_and_control_signatures_leave_the_policy_and_index_intact() {
     let extra = c.call(CONTROL_PATH, CONTROL, "SetEnabled", |m| m.append2(false, "x"));
     assert_eq!(error_name(&extra.unwrap_err()), invalid);
     assert_eq!(c.refused("ResetPolicy", "x"), invalid);
+    assert_eq!(c.refused("ForgetOpens", "x"), invalid);
+    assert_eq!(c.refused("SetRememberOpens", "true"), invalid);
     assert_eq!(fs::read(env.policy_file()).unwrap(), before);
     assert!(env.db().is_file());
     assert_eq!(c.names("alpha"), ["alpha.txt"]);
@@ -158,6 +160,8 @@ fn introspection_describes_the_three_objects() {
         "Policy",
         "SetEnabled",
         "SetHidden",
+        "SetRememberOpens",
+        "ForgetOpens",
         "AddRoot",
         "RemoveRoot",
         "AddExclude",
