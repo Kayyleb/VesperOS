@@ -35,13 +35,13 @@ if [ $# -gt 0 ]; then
 		{
 			line = $0
 			sub(/#.*/, "", line)
-			gsub(/^[ \t\r]+|[ \t\r]+$/, "", line)
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
 		}
 		index(line, "=") > 0 {
 			name = substr(line, 1, index(line, "=") - 1)
 			value = substr(line, index(line, "=") + 1)
-			gsub(/^[ \t]+|[ \t]+$/, "", name)
-			gsub(/^[ \t]+|[ \t]+$/, "", value)
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
 			if (section == "Theme" && name == "Current") current = value
 			next
 		}
