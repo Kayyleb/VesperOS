@@ -32,7 +32,11 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
   but no global menu; standard minimize/maximize/close buttons; Marknote as the notes app;
   Brave Origin (Brave's apt repo) as the only and default browser. Flatpak apps we ship are
   preinstalled in the ISO, not installed on first boot.
-- Open: license (owner researching), commit email (owner will change it).
+- Icons (owner, 2026-12-16): the Fluent icon theme
+  (https://github.com/vinceliuice/Fluent-icon-theme, GPL-3.0) is the default, replacing
+  Papirus. Not in Debian, so the ISO will build it from a pinned upstream release (until
+  then the ISO ships Papirus; see the roadmap).
+- Open: license (owner researching).
 
 ## Status
 
