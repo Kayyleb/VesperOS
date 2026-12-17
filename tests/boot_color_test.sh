@@ -294,6 +294,8 @@ def monitor_socket(family):
     return MonitorSocket(fileno=os.dup(int(os.environ["BOOT_TEST_HMP_CLIENT"])))
 
 
+import time
+time.sleep = lambda _: None
 socket.socket = monitor_socket
 sys.argv = sys.argv[1:]
 exec(compile(sys.stdin.buffer.read(), "<boot-smoke monitor>", "exec"), {"__name__": "__main__"})
@@ -309,8 +311,11 @@ SH
 cat >"$work/bin/qemu-system-x86_64" <<'PY'
 #!/usr/bin/env python3
 import os
+import re
+import shlex
 import shutil
 import socket
+import subprocess
 from pathlib import Path
 
 fixtures = Path(os.environ["BOOT_TEST_WORK"])
@@ -323,6 +328,26 @@ opens = 0
 typed = b""
 attempt = 0
 submitted = 0
+probe_phase = None
+probe_text = ""
+home = Path.cwd() / "guest-home"
+home.mkdir()
+Path("probe.log").touch()
+# Run the actual guest shell commands, substituting the trial switch and UART.
+guest_bin = Path.cwd() / "guest-bin"
+guest_bin.mkdir()
+for program, body in {"vesper-file-search": 'if [ "$#" = 0 ]; then echo vesper; else [ "$1" = vesper ]; fi',
+                      "systemctl": '[ "$*" = "--user is-active --quiet vesper-search.service" ]',
+                      "sudo": '[ "$*" = "-n tee /dev/ttyS1" ] && cat >>probe.log'}.items():
+    executable = guest_bin / program
+    executable.write_text("#!/bin/sh\n" + body + "\n")
+    executable.chmod(0o755)
+guest_env = dict(os.environ, HOME=str(home), PATH=str(guest_bin) + ":" + os.environ["PATH"])
+def run_guest(text):
+    shell, opt, script = shlex.split(text)
+    assert (shell, opt) == ("sh", "-c")
+    return subprocess.run(["sh", "-c", script], env=guest_env).returncode
+
 prompt = b"\r\n(qemu) "
 with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn.makefile("rb") as stream:
     for greeting_request in stream:
@@ -330,9 +355,70 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
         conn.sendall(b"QEMU test monitor" + prompt)
         command = stream.readline().rstrip(b"\r\n")
         if command == b"quit":
+            (fixtures / "quit-at").write_text((fixtures / "clock").read_text())
             break
         now = int((fixtures / "clock").read_text())
         if command.startswith(b"sendkey "):
+            key = command.split()[1].decode()
+            if phase == "after" and key == "alt-f2" and probe_phase is None:
+                probe_phase, probe_time = "setup", now
+            if attempt and probe_phase == "done" and key == "alt-f2" and dark_on == attempt:
+                probe_phase, probe_time, probe_text = "restore", now, ""
+            if probe_phase and probe_phase not in ("done", "restored"):
+                if len(command.split()) == 3:
+                    assert command.split()[2] == b"20"
+                    chars = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
+                             "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
+                             "shift-7": "&", "shift-backslash": "|"}
+                    char = chars.get(key, key.removeprefix("shift-").upper() if key.startswith("shift-") else key)
+                    assert len(char) == 1
+                    probe_text += char
+                    last_typed = now
+                elif key == "ctrl-a":
+                    assert probe_phase in ("setup", "verify", "editor", "restore")
+                    assert now - probe_time >= (5 if probe_phase == "editor" else 2)
+                    probe_text = ""
+                elif key == "ret" and probe_phase == "setup":
+                    assert now - last_typed >= 1
+                    assert run_guest(probe_text) == 0
+                    path, = home.iterdir()
+                    nonce, = re.fullmatch(r"vesperprobe-([0-9a-f]{12})\.txt", path.name).groups()
+                    assert path.read_text() == "original\n"
+                    probe_phase, probe_time, probe_text = "index", now, ""
+                    if launcher_failure == "late-setup":
+                        (fixtures / "clock").write_text("418")
+                elif key == "meta_l":
+                    assert probe_phase == "index" and now - probe_time >= 5
+                    probe_phase = "search"
+                elif key == "ret" and probe_phase == "search":
+                    assert probe_text == path.name and now - search_at >= 5
+                    probe_phase, probe_time, probe_text = "editor", now, path.read_text()
+                elif key == "ctrl-s":
+                    assert probe_phase == "editor" and probe_text == "edited-" + nonce
+                    if launcher_failure != "missing-result":
+                        target = home / "other.txt" if launcher_failure == "wrong-file" else path
+                        target.write_text(probe_text + "\n")
+                    probe_phase, probe_text = "saved", ""
+                elif key == "alt-f2" and probe_phase == "saved":
+                    probe_phase, probe_time = "verify", now
+                elif key == "ret" and probe_phase == "verify":
+                    assert now - last_typed >= 1
+                    run_guest(probe_text)
+                    probe_phase = "verified"
+                    (fixtures / "verified-at").write_text(str(now))
+                elif key == "ret" and probe_phase == "restore":
+                    assert now - last_typed >= 1
+                    assert shlex.split(probe_text) == ["sh", "-c", "vesper-appearance --mode light"]
+                    probe_phase = "restored"
+                elif key == "alt-f4":
+                    assert probe_phase == "verified" and Path("probe.log").read_text().splitlines() == [f"ready-{nonce}", f"saved-{nonce}"]
+                    probe_phase, pressed = "done", now
+                else:
+                    assert key == "alt-f2" and probe_phase in ("setup", "restore"), (key, probe_phase)
+                if probe_phase == "search" and key == "meta_l":
+                    search_at = now
+                conn.sendall(prompt)
+                continue
             with (fixtures / "keys").open("ab") as log:
                 log.write(command + b"\n")
             if command == b"sendkey meta_l":
@@ -358,7 +444,14 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                 attempt += 1
                 submitted = int((fixtures / "clock").read_text())
         elif command == b"screendump frame.png -f png":
-            if attempt:
+            if probe_phase == "restored":
+                frame = os.environ["BOOT_TEST_FINAL"]
+            elif probe_phase == "search":
+                frame = "dim-" + suffix
+            elif probe_phase == "editor":
+                frame = {"missing-result": "dim-" + suffix,
+                         "no-window": suffix}.get(launcher_failure, "konsole")
+            elif attempt:
                 elapsed = int((fixtures / "clock").read_text()) - submitted
                 with (fixtures / "polls").open("a") as log:
                     print(attempt, elapsed, file=log)
@@ -415,14 +508,18 @@ boot_case() {
         BOOT_TEST_LAUNCHER_FAILURE="${launcher_failure:-}" \
         BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" \
         "$BOOT_TEST_PYTHON" -I "$work/hmp.py" launch \
-        sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" 31 '#eceef1' "$@" \
+        sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" "${boot_seconds:-31}" '#eceef1' "$@" \
         >"$work/out" 2>"$work/boot.log" || status=$?
     reason=$(sed -n 's/^boot-smoke: .* result=//p' "$work/boot.log")
+    if [ "$expected_reason" = '^UI checks exceeded the boot duration$' ]; then
+        [ ! -e "$output/final.png" ]
+    else
+        cmp "$work/$final_frame.png" "$output/final.png"
+    fi
     if [ "$status" -ne "$expected_status" ] ||
        ! printf '%s\n' "$reason" | grep -Eq "$expected_reason" ||
        ! cmp -s "$work/dark.png" "$output/shot-0000s.png" ||
-       ! cmp -s "$work/$desktop_at_30.png" "$output/shot-0030s.png" ||
-       ! cmp -s "$work/$final_frame.png" "$output/final.png"; then
+       ! cmp -s "$work/$desktop_at_30.png" "$output/shot-0030s.png"; then
         printf 'FAIL: %s (expected status %s and reason "%s", got status %s)\n' \
             "$name" "$expected_status" "$expected_reason" "$status" >&2
         cat "$work/boot.log" >&2
@@ -431,7 +528,7 @@ boot_case() {
     fi
     : >"$work/keys.expected"
     case $reason in
-        'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded the boot duration'|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -525,7 +622,7 @@ check_switch() {
     printf 'PASS: %s\n' "$name"
 }
 
-light_pass='^pass, desktop reached at 30s and still showing at the end, launcher opened after 2s and closed after 3s, Konsole launched after 4s'
+light_pass='^pass, desktop reached at 30s and still showing at the end, launcher opened after 2s and closed after 3s, Konsole launched after 4s, indexed file opened and saved'
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
@@ -554,6 +651,12 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 (launcher_failure=after boot_case 'desktop only partly recovers after exit' desktop desktop 1 \
     '^desktop did not recover within 20s after Konsole exited: launcher-after\.png fraction 0\.6275')
 
+(launcher_failure=no-window boot_case 'no editor window' desktop desktop 1 '^file probe failed: editor frame')
+for failure in missing-result wrong-file; do
+    (launcher_failure=$failure boot_case "$failure" desktop desktop 1 '^file probe failed:'
+     [ "$(cat "$work/clock")" -eq $(( $(cat "$work/verified-at") + 15 )) ])
+done
+
 dark_pass="${light_pass}, dark mode after [0-9]+s$"
 dark_on_attempt=1 boot_case 'dark on first attempt' desktop desktop 0 "$dark_pass" '#27384A'
 check_switch dark-desktop 1
@@ -564,3 +667,17 @@ dark_on_attempt=0 boot_case 'dark never appears' desktop desktop 1 \
 check_switch dark-pending 18 18
 boot_case 'light failure before dark switch' dark dark 1 '^desktop not reached:' '#27384A'
 check_switch ''
+
+boot_seconds=420 dark_on_attempt=1 boot_case 'all UI checks inside CI observation' desktop desktop 0 "$dark_pass" '#27384A'
+check_switch dark-desktop 1
+cmp "$work/desktop.png" "$output/baseline.png"
+cmp "$work/desktop.png" "$output/light-restored.png"
+[ "$(cat "$work/quit-at")" -eq 420 ]
+for second in $(seq 0 30 420); do
+    [ -s "$output/$(printf 'shot-%04ds.png' "$second")" ]
+done
+
+(boot_seconds=420 launcher_failure=late-setup boot_case 'index wait would exceed CI deadline' desktop desktop 1 \
+    '^UI checks exceeded the boot duration$'
+ [ "$(cat "$work/clock")" -eq 418 ]
+ [ ! -e "$output/file-launcher.png" ])

@@ -197,11 +197,16 @@ Each match keeps what M2 shows today with Baloo:
   KRunner merge them with other runners' file results; the launcher shows no other file
   runner.)
 
-**Trial and switch:** step 2 adds a launcher setting (a config key, not in the UI) that
-chooses the file runner in `RunnerModel.runners`: `baloosearch` (default) or
-`vesper-search`. The runner list only picks among enabled plugins, so step 2 also enables
-the plugin for the trial session. Step 3 flips the default and updates the 0430 hook and
-the launcher tests together.
+**Trial and switch:** (2c, as built) the launcher's `RunnerModel.runners` allows both
+`baloosearch` and `vesper-search`, and the user's `krunnerrc` (`[Plugins]`) turns exactly
+one on: Baloo by default, since the plugin is `EnabledByDefault=false`.
+`vesper-file-search vesper|baloo` flips both keys with `kwriteconfig6 --notify`, and
+KRunner's `RunnerManager` reloads on that notice (its `KConfigWatcher` on the
+`Plugins` group, KRunner 6.13), so the launcher, KRunner and Kickoff all use the new one
+from the next search, without a restart, and file results never show twice. The old
+runner is turned off first, so a switch that stops halfway leaves none on, never both. (v3 planned a launcher config key instead; one
+switch in `krunnerrc` covers every KRunner client.) Step 3 flips the default in
+`/etc/xdg/krunnerrc` and updates the 0430 hook and the launcher tests together.
 
 ### Opening a file
 
@@ -366,8 +371,8 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
 
    In the ISO with search **off for the launcher**: Baloo stays the default, and the
    plugin is disabled, so there are no duplicate file results in the launcher, KRunner or
-   Kickoff. The launcher's hidden setting switches a session to vesper-search for the
-   trial. **Gate:** the benchmark below, on the owner's laptop.
+   Kickoff. `vesper-file-search vesper` switches the user to vesper-search for the
+   trial (see Trial and switch). **Gate:** the benchmark below, on the owner's laptop.
 3. **Switch and settings:**
    - the settings page;
    - the launcher uses vesper-search and the plugin is enabled by default; the 0430 hook
