@@ -22,8 +22,8 @@ import tokens as T  # noqa: E402
 OUT = os.path.join(T.ROOT, "config", "includes.chroot", "usr", "share", "plasma", "look-and-feel")
 
 PACKAGES = {
-    "org.vesper.desktop.light": {"mode": "light", "name": "Vesper Light", "icons": "Papirus"},
-    "org.vesper.desktop": {"mode": "dark", "name": "Vesper Dark", "icons": "Papirus-Dark"},
+    "org.vesper.desktop.light": {"mode": "light", "name": "Vesper Light", "icons": "Fluent-light"},
+    "org.vesper.desktop": {"mode": "dark", "name": "Vesper Dark", "icons": "Fluent-dark"},
 }
 
 # Dock order follows the prototype: launcher, Files, Browser, Terminal, Notes, Settings

@@ -13,7 +13,7 @@
 - [x] Wallpaper set (moon and ridges, light and dark)
 - [x] Floating dock configured through Plasma panel defaults
 - [x] Settings: accent color picker works from System Settings (Colors page, ten schemes)
-- [ ] Fluent icon theme as the default (replaces Papirus): a pinned upstream release built
+- [x] Fluent icon theme as the default (replaces Papirus): a pinned upstream release built
       into the ISO, light and dark variants following the mode
 
 ## Milestone 2: launcher and search

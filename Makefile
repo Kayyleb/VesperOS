@@ -13,6 +13,7 @@ iso:
 	@[ -n "$(VESPER_DEB)" ] || $(MAKE) deb
 	mkdir -p config/packages.chroot && rm -f config/packages.chroot/vesper-search_*.deb
 	deb="$(VESPER_DEB)"; cp "$${deb:-$$(ls dist/vesper-search_*_amd64.deb)}" config/packages.chroot/
+	sh tools/fetch-fluent.sh
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

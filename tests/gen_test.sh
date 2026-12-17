@@ -512,8 +512,8 @@ def read_settings(path):
 
 
 for package, scheme, icons in (
-    ('org.vesper.desktop.light', 'VesperLightNeutral', 'Papirus'),
-    ('org.vesper.desktop', 'VesperDarkNeutral', 'Papirus-Dark'),
+    ('org.vesper.desktop.light', 'VesperLightNeutral', 'Fluent-light'),
+    ('org.vesper.desktop', 'VesperDarkNeutral', 'Fluent-dark'),
 ):
     path = out / package / 'contents/defaults'
     settings = read_settings(path)
