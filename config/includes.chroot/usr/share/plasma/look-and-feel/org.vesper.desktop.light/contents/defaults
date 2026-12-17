@@ -5,7 +5,7 @@ widgetStyle=Breeze
 ColorScheme=VesperLightNeutral
 
 [kdeglobals][Icons]
-Theme=Papirus
+Theme=Fluent-light
 
 [plasmarc][Theme]
 name=Vesper

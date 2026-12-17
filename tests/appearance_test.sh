@@ -213,8 +213,8 @@ check_change() {
     label="$* -> $expected_mode/$expected_accent"
     scheme=Vesper$(capitalize "$expected_mode")$(capitalize "$expected_accent")
     case $expected_mode in
-        dark) package=org.vesper.desktop; icons=Papirus-Dark ;;
-        light) package=org.vesper.desktop.light; icons=Papirus ;;
+        dark) package=org.vesper.desktop; icons=Fluent-dark ;;
+        light) package=org.vesper.desktop.light; icons=Fluent-light ;;
     esac
     defaults=$VESPER_LNF_DIR/$package/contents/defaults
     [ -f "$VESPER_SCHEMES_DIR/$scheme.colors" ] || fail "missing $scheme.colors"
@@ -291,7 +291,7 @@ done
 label='icon helper override'
 VESPER_CHANGEICONS="$work/bin/plasma-changeicons" run_appearance --mode dark --accent sage
 expect_success
-printf '%s\n' 'plasma-changeicons <Papirus-Dark>' >"$work/expected-helper"
+printf '%s\n' 'plasma-changeicons <Fluent-dark>' >"$work/expected-helper"
 grep '^plasma-changeicons ' "$APPEARANCE_CALLS" >"$work/helper-calls" || :
 diff -u "$work/expected-helper" "$work/helper-calls" || fail "$label used unexpected helper arguments"
 if grep -Fq 'kwriteconfig6 <--file> <kdeglobals> <--group> <Icons> <--key> <Theme>' "$APPEARANCE_CALLS"; then

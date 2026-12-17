@@ -27,3 +27,6 @@ __pycache__/
 /src/vesper-search/target/
 /dist/
 /config/packages.chroot/
+
+# Fluent icon theme archive, fetched by tools/fetch-fluent.sh for the image build
+/config/includes.chroot/usr/src/vesper/
