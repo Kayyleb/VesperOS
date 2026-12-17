@@ -1,7 +1,8 @@
 #!/bin/sh
-# Check the login screen setup (config/includes.chroot/etc/sddm.conf.d/vesper.conf and
-# /usr/share/sddm/themes/breeze/theme.conf.user) against the built image, so a missing
-# theme, background or a competing theme setting fails the build.
+# Check the login screen setup (/usr/lib/sddm/sddm.conf.d/vesper.conf and
+# /usr/share/sddm/themes/breeze/theme.conf.user, both from config/includes.chroot) against
+# the built image, so a missing theme, background or a competing theme setting fails the
+# build.
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

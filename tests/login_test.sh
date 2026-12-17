@@ -10,7 +10,7 @@ export LC_ALL=C
 hook=config/hooks/live/0160-login.hook.chroot
 wallpaper_hook=config/hooks/live/0150-wallpaper.hook.chroot
 includes=config/includes.chroot
-sddm_config=etc/sddm.conf.d/vesper.conf
+sddm_config=usr/lib/sddm/sddm.conf.d/vesper.conf
 theme_dir=usr/share/sddm/themes/breeze
 theme_config=$theme_dir/theme.conf.user
 
@@ -63,6 +63,12 @@ grep -Eq '^[[:space:]]*sddm-theme-breeze[[:space:]]*$'     config/package-lists/
     fail 'desktop.list.chroot must include sddm-theme-breeze'
 echo 'PASS: desktop package list includes sddm-theme-breeze'
 
+# System Settings > Login Screen saves to /etc/sddm.conf.d/kde_settings.conf; a Vesper file
+# in that folder would sort after it and undo the user's choice.
+[ ! -e "$includes/etc/sddm.conf.d" ] ||
+    fail 'Vesper SDDM defaults belong in usr/lib/sddm/sddm.conf.d, not etc/sddm.conf.d'
+echo 'PASS: Vesper SDDM defaults stay out of etc/sddm.conf.d'
+
 [ -f "$wallpaper_hook" ] && [ -f "$hook" ] &&
     [ "$(printf '%s\n' "$hook" "$wallpaper_hook" | sort | head -n 1)" = "$wallpaper_hook" ] ||
     fail 'login hook must sort after the wallpaper hook'
@@ -72,7 +78,7 @@ background=$(sed -n 's/^background=//p' "$includes/$theme_config")
 [ -n "$background" ] || fail 'theme.conf.user needs a background= line to build the fixture'
 
 base=$work/base
-mkdir -p "$base/etc/sddm.conf.d" "$base/$theme_dir" "${base}${background%/*}"
+mkdir -p "$base/${sddm_config%/*}" "$base/etc/sddm.conf.d" "$base/$theme_dir" "${base}${background%/*}"
 cp "$includes/$sddm_config" "$base/$sddm_config"
 cp "$includes/$theme_config" "$base/$theme_config"
 printf 'Item {}\n' >"$base/$theme_dir/Main.qml"
@@ -131,10 +137,17 @@ new_root main-config
 printf '[Theme]\nCurrent=maui\n' >"$root/etc/sddm.conf"
 check_hook 'sddm.conf wins over etc drop-ins and reports the competing theme' 'maui'
 
-new_root vendor-config
-mkdir -p "$root/usr/lib/sddm/sddm.conf.d"
-printf '[Theme]\nCurrent=other\n' >"$root/usr/lib/sddm/sddm.conf.d/x.conf"
-check_hook 'etc drop-in wins over the vendor drop-in'
+new_root vendor-earlier
+printf '[Theme]\nCurrent=other\n' >"$root/usr/lib/sddm/sddm.conf.d/a.conf"
+check_hook 'vendor drop-in sorting before vesper.conf loses'
+
+new_root vendor-later
+printf '[Theme]\nCurrent=other\n' >"$root/usr/lib/sddm/sddm.conf.d/zz.conf"
+check_hook 'vendor drop-in sorting after vesper.conf wins and is reported' 'other'
+
+new_root settings-page
+printf '[Theme]\nCurrent=sugar\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
+check_hook 'System Settings choice in kde_settings.conf overrides Vesper' 'sugar'
 
 new_root autologin
 printf '[Autologin]\nUser=user\nSession=plasma.desktop\n' >"$root/etc/sddm.conf"
