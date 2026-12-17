@@ -89,7 +89,16 @@ def icon(tokens, size):
 
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def color(value):
+    return isinstance(value, str) and T.HEX.fullmatch(value) is not None
 
 
 def check(tokens):
@@ -111,26 +120,21 @@ def check(tokens):
         failures.append(f"logo.tile.radius: needs 0..0.5 of the side, got {tile.get('radius')!r}")
     if not (number(tile.get("mark_width")) and 0 < tile["mark_width"] <= 1):
         failures.append(f"logo.tile.mark_width: needs more than 0 and at most 1, got {tile.get('mark_width')!r}")
-    bad = set()
     for group in ("light", "dark", "tile"):
         for key in ("fill", "root", "star"):
-            if key in logo[group]:
-                try:
-                    T.rgb(logo[group][key])
-                except ValueError as e:
-                    failures.append(f"logo.{group}.{key}: {e}")
-                    bad.add(logo[group][key])
+            if key in logo[group] and not color(logo[group][key]):
+                failures.append(f"logo.{group}.{key}: not a #rrggbb color: {logo[group][key]!r}")
     pairs = [("light root", logo["light"]["root"], "light window", tokens["modes"]["light"]["surface"]["window"]),
              ("light root", logo["light"]["root"], "light view", tokens["modes"]["light"]["surface"]["view"]),
              ("dark root", logo["dark"]["root"], "dark window", tokens["modes"]["dark"]["surface"]["window"]),
              ("dark root", logo["dark"]["root"], "dark sky", tokens["modes"]["dark"]["sky"]),
              ("tile root", logo["tile"]["root"], "tile", logo["tile"]["fill"])]
-    for name, color, bg_name, bg in pairs:
-        if color in bad or bg in bad:
+    for name, fg, bg_name, bg in pairs:
+        if not (color(fg) and color(bg)):
             continue
-        ratio = T.contrast(color, bg)
+        ratio = T.contrast(fg, bg)
         if ratio < GRAPHIC_MIN:
-            failures.append(f"{name} {color} on {bg_name} {bg}: {ratio:.2f}:1, needs {GRAPHIC_MIN}:1")
+            failures.append(f"{name} {fg} on {bg_name} {bg}: {ratio:.2f}:1, needs {GRAPHIC_MIN}:1")
     return failures
 
 
