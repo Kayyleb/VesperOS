@@ -76,6 +76,12 @@ pub fn search_query(
     limit: usize,
     keep: &dyn Fn(&Path) -> bool,
 ) -> Result<Vec<Hit>> {
+    // One snapshot: folders found for `in:` and the paths shown can't come from
+    // different moments of a changing index.
+    store.snapshot(|| search_now(store, query, limit, keep))
+}
+
+fn search_now(store: &Store, query: &Query, limit: usize, keep: &dyn Fn(&Path) -> bool) -> Result<Vec<Hit>> {
     let f = &query.filters;
     // Without name text, `in:` alone shows nothing: listing everything under folders
     // found by name would need an index of descendants.
@@ -148,6 +154,7 @@ fn by_name(
     // are read only when `keep` or `in:` rejects many (files moved or excluded since
     // the last crawl), so a stale index can't hide a file that still exists. Bounded.
     let mut found: HashMap<i64, Ranked> = HashMap::new();
+    let mut seen = Seen::default();
     let mut hits = Vec::new();
     for page in 0..CANDIDATE_PAGES {
         let offset = page * CANDIDATES;
@@ -172,7 +179,14 @@ fn by_name(
                 found.entry(c.id).or_insert(Ranked { c, tier, typos: 0 });
             }
         }
-        hits = resolve(store, found.values().cloned().collect(), within, limit, keep)?;
+        hits = resolve(
+            store,
+            found.values().cloned().collect(),
+            within,
+            limit,
+            keep,
+            &mut seen,
+        )?;
         // Name starts outrank everything else, so a full results list doesn't stop the
         // search while a later page could still hold a name start that may be shown.
         let starts_shown = hits.iter().filter(|h| h.tier == 0).count();
@@ -199,7 +213,15 @@ fn by_name(
             fuzzy.push(Ranked { c, tier: 3, typos });
         }
     }
-    resolve(store, fuzzy, within, limit, keep)
+    resolve(store, fuzzy, within, limit, keep, &mut seen)
+}
+
+/// What one search has learned about entries: their paths' parts, and for each entry
+/// tried, its path if `in:` and `keep` allow it. Later pages reuse both.
+#[derive(Default)]
+struct Seen {
+    parts: HashMap<i64, (i64, Vec<u8>)>,
+    shown: HashMap<i64, Option<PathBuf>>,
 }
 
 /// Whether entry `id`, whose path `cache` now holds, has a folder from `within` above
@@ -230,6 +252,7 @@ fn resolve(
     within: &Within,
     limit: usize,
     keep: &dyn Fn(&Path) -> bool,
+    seen: &mut Seen,
 ) -> Result<Vec<Hit>> {
     ranked.sort_by_key(|r| {
         (
@@ -240,23 +263,30 @@ fn resolve(
             r.c.id,
         )
     });
-    let mut cache = HashMap::new();
     let mut hits = Vec::new();
     for r in ranked {
         if hits.len() == limit {
             break;
         }
-        if let Some(path) = store.path_of(r.c.id, &mut cache)? {
-            if under(r.c.id, &cache, within) && keep(&path) {
-                hits.push(Hit {
-                    id: r.c.id,
-                    path,
-                    is_dir: r.c.is_dir,
-                    mtime: r.c.mtime,
-                    size: r.c.size,
-                    tier: r.tier,
-                });
+        let path = match seen.shown.get(&r.c.id) {
+            Some(known) => known.clone(),
+            None => {
+                let path = store
+                    .path_of(r.c.id, &mut seen.parts)?
+                    .filter(|p| under(r.c.id, &seen.parts, within) && keep(p));
+                seen.shown.insert(r.c.id, path.clone());
+                path
             }
+        };
+        if let Some(path) = path {
+            hits.push(Hit {
+                id: r.c.id,
+                path,
+                is_dir: r.c.is_dir,
+                mtime: r.c.mtime,
+                size: r.c.size,
+                tier: r.tier,
+            });
         }
     }
     Ok(hits)

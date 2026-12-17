@@ -1281,7 +1281,7 @@ impl Store {
     /// For a query without name text: entries that pass the indexed part of `filters`,
     /// newest first (then by id, highest first), read from the index of `ext:`, else
     /// `type:`, else `file:` or `folder:`, so the read stops as soon as `visit` returns
-    /// false or `max` rows have been read. Several values are read as one stream each,
+    /// false or before more than `max` rows would be read. Several values are read as one stream each,
     /// merged here (no sort in SQLite). The other filters are the caller's to check;
     /// a row that has several of the kinds asked for comes once per kind. Returns the
     /// rows read; none at all when no filter has an index (`in:` alone).
@@ -1302,28 +1302,50 @@ impl Store {
         for (st, key) in statements.iter_mut().zip(keys) {
             streams.push(st.query(params![key, max as i64])?);
         }
-        let mut heads: Vec<Option<Candidate>> = Vec::new();
-        for s in &mut streams {
-            heads.push(s.next()?.map(candidate).transpose()?);
-        }
+        // Each stream's next row, read only when the merge needs it: a stream whose
+        // head was just visited is refilled before choosing again, and the merge stops
+        // when that would read more than `max` rows.
+        let mut heads: Vec<Option<Candidate>> = (0..streams.len()).map(|_| None).collect();
+        let mut stale: Vec<usize> = (0..streams.len()).collect();
         let mut read = 0;
-        while read < max {
+        loop {
+            for &i in &stale {
+                if read == max {
+                    return Ok(read);
+                }
+                heads[i] = streams[i].next()?.map(candidate).transpose()?;
+                read += usize::from(heads[i].is_some());
+            }
             let Some(best) = (0..heads.len())
                 .filter(|&i| heads[i].is_some())
                 .max_by_key(|&i| heads[i].as_ref().map(|c| (c.mtime, c.id)))
             else {
-                break;
+                return Ok(read);
             };
-            let next = streams[best].next()?.map(candidate).transpose()?;
-            let Some(c) = std::mem::replace(&mut heads[best], next) else {
-                break;
+            let Some(c) = heads[best].take() else {
+                return Ok(read);
             };
-            read += 1;
             if !visit(c)? {
-                break;
+                return Ok(read);
             }
+            stale = vec![best];
         }
-        Ok(read)
+    }
+
+    /// Runs `f` in one read transaction, so every read it makes sees the same index;
+    /// as is when a transaction is already open.
+    pub fn snapshot<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        self.conn.execute_batch("BEGIN DEFERRED")?;
+        let r = f();
+        let end = if r.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        match (r, self.conn.execute_batch(end)) {
+            (Ok(v), Ok(())) => Ok(v),
+            (Ok(_), Err(e)) => Err(e.into()),
+            (Err(e), _) => Err(e),
+        }
     }
 
     /// SQLite's plan for a lookup with `filters` (the `detail` column of `EXPLAIN QUERY
@@ -2119,8 +2141,10 @@ mod tests {
                 Ok(true)
             })
             .unwrap();
+        // Five rows read in all: four shown, and the other stream's head that 16 was
+        // compared with.
         assert_eq!(read, 5);
-        assert_eq!(got, [19, 18, 17, 16, 15]);
+        assert_eq!(got, [19, 18, 17, 16]);
         let mut n = 0;
         s.newest(&f, 100, &mut |_| {
             n += 1;
