@@ -5,7 +5,7 @@
 mod busenv;
 mod common;
 
-use common::TempDir;
+use common::{TempDir, output_with_timeout};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -85,12 +85,12 @@ fn saved(p: &Places) -> Policy {
 }
 
 fn binary(t: &TempDir, words: &[&str]) -> Output {
-    t.command()
-        .env("DBUS_SESSION_BUS_ADDRESS", no_bus(t))
-        .arg("ctl")
-        .args(words)
-        .output()
-        .unwrap()
+    output_with_timeout(
+        t.command()
+            .env("DBUS_SESSION_BUS_ADDRESS", no_bus(t))
+            .arg("ctl")
+            .args(words),
+    )
 }
 
 fn stderr(o: &Output) -> String {
@@ -364,6 +364,29 @@ fn off_writes_the_policy_and_deletes_the_index_and_its_side_files() {
 }
 
 #[test]
+fn off_deletes_a_linked_index_and_its_side_files_but_preserves_the_link() {
+    let t = TempDir::new();
+    let db = make_default_index(&t);
+    let target = t.path("target.sqlite");
+    fs::rename(&db, &target).unwrap();
+    symlink(&target, &db).unwrap();
+    let sides = ["target.sqlite-wal", "target.sqlite-shm", "target.sqlite-journal"].map(|s| t.file(s));
+
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!target.exists());
+    for side in &sides {
+        assert!(!side.exists(), "{}", side.display());
+    }
+    assert_eq!(fs::read_link(&db).unwrap(), target);
+
+    // Off again, with the link now pointing at nothing: nothing to delete, and fine.
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(fs::read_link(&db).unwrap(), target);
+}
+
+#[test]
 fn off_deletes_an_index_even_when_the_policy_was_off_already() {
     let t = TempDir::new();
     let p = places(&t);
@@ -465,7 +488,7 @@ fn index_on_the_default_index_fails_while_another_process_holds_the_writer_lock(
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let db = dir.join("index.sqlite");
     let lock = store::lock_writer(&db).unwrap();
-    let o = t.command().arg("index").arg(t.path("home")).output().unwrap();
+    let o = output_with_timeout(t.command().arg("index").arg(t.path("home")));
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert!(
         stderr(&o).contains("the daemon keeps this index"),
@@ -474,13 +497,7 @@ fn index_on_the_default_index_fails_while_another_process_holds_the_writer_lock(
     );
     assert!(!db.exists(), "nothing was written");
     // Named by --db, it is still the default index.
-    let o = t
-        .command()
-        .args(["index", "--db"])
-        .arg(&db)
-        .arg(t.path("home"))
-        .output()
-        .unwrap();
+    let o = t.index(&db, &t.path("home"));
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert!(
         stderr(&o).contains("the daemon keeps this index"),
@@ -517,6 +534,17 @@ fn assert_wrong_bus(o: &Output) {
     );
 }
 
+fn assert_cant_lock(o: &Output) {
+    let msg = stderr(o);
+    assert!(o.status.code().is_some_and(|code| code != 0), "{msg}");
+    assert!(
+        msg.trim_end()
+            .strip_prefix("vesper-search: can't lock the search policy: ")
+            .is_some_and(|reason| !reason.is_empty()),
+        "{msg}"
+    );
+}
+
 #[test]
 fn offline_ctl_cannot_edit_until_the_policy_lock_is_released() {
     let t = TempDir::new();
@@ -542,28 +570,77 @@ fn offline_ctl_cannot_edit_until_the_policy_lock_is_released() {
 }
 
 #[test]
-fn policy_lock_refuses_a_symlink_at_the_lock_name() {
+fn a_symlink_at_the_policy_lock_blocks_every_offline_edit_but_allows_reads() {
     let t = TempDir::new();
+    let db = make_default_index(&t);
+    let p = places(&t);
+    let extra = t.dir("extra");
+    let excluded = t.dir("home/excluded");
+    let mut policy = Policy::default_for(&p.home, b"");
+    policy.excludes.push(excluded.clone());
+    policy.save(&p.policy).unwrap();
+    let before = fs::read(&p.policy).unwrap();
+    let link = t.path("config/vesper/search.conf.lock");
     let target = t.file("other-file");
-    symlink(&target, t.path("search.conf.lock")).unwrap();
-    assert!(policy::lock(&t.path("search.conf"), Duration::ZERO).is_err());
-    assert_eq!(fs::read_link(t.path("search.conf.lock")).unwrap(), target);
+    symlink(&target, &link).unwrap();
+
+    for words in [
+        &["add", extra.to_str().unwrap()][..],
+        &["remove", p.home.to_str().unwrap()],
+        &["exclude", p.home.join("new").to_str().unwrap()],
+        &["include", excluded.to_str().unwrap()],
+        &["hidden", "on"],
+        &["hidden", "off"],
+        &["on"],
+        &["off"],
+        &["reset"],
+    ] {
+        let o = binary(&t, words);
+        assert_cant_lock(&o);
+        assert_eq!(fs::read(&p.policy).unwrap(), before, "{words:?}");
+        assert!(db.is_file(), "{words:?} removed the index");
+    }
+    assert!(ok(&p, &["policy"]).contains(&format!("exclude: {}", excluded.display())));
+    assert!(ok(&p, &["status"]).starts_with("state: not running\n"));
+    assert_eq!(fs::read_link(link).unwrap(), target);
+    assert_eq!(fs::read(&p.policy).unwrap(), before);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_daemon_holds_the_policy_lock_against_ctl_on_an_unreachable_bus() {
+fn ctl_on_another_bus_refuses_both_a_held_policy_lock_and_a_symlink_in_its_place() {
     let Some(env) = busenv::Env::new() else { return };
-    let (_d, _c) = env.running(&["alpha.txt"]);
+    let other = TempDir::new();
+    let Some(bus) = busenv::start_bus(&other) else {
+        return;
+    };
+    let (_d, c) = env.running(&["alpha.txt"]);
     let policy = env.policy_file();
     let before = fs::read(&policy).unwrap();
+    let edit = || {
+        output_with_timeout(
+            env.command()
+                .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+                .args(["ctl", "hidden", "on"]),
+        )
+    };
+
     assert!(
         policy::lock(&policy, Duration::from_millis(20))
             .unwrap()
             .is_none()
     );
-    assert_wrong_bus(&binary(&env.t, &["hidden", "on"]));
-    assert_eq!(fs::read(policy).unwrap(), before);
+    assert_wrong_bus(&edit());
+    assert_eq!(fs::read(&policy).unwrap(), before);
+
+    // The daemon still holds its original inode. Following the link would
+    // give the offline client a lock on an entirely different file.
+    let lock = env.t.path("config/vesper/search.conf.lock");
+    fs::rename(&lock, env.t.path("held.lock")).unwrap();
+    symlink(env.t.file("unlocked-target"), &lock).unwrap();
+    assert_cant_lock(&edit());
+    assert_eq!(fs::read(&policy).unwrap(), before);
+    assert_eq!(c.policy()["hidden"].0.as_i64(), Some(0));
 }
 
 #[cfg(target_os = "linux")]

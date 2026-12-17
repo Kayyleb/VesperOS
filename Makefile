@@ -69,6 +69,7 @@ deb:
 		-e CARGO_TARGET_DIR=/tmp/target -e SOURCE_DATE_EPOCH="$$(git log -1 --format=%ct)" \
 		vesper-deb-build sh tools/build-deb.sh dist
 
-# vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie).
+# vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie). On Linux
+# the bus tests need dbus-daemon; VESPER_SKIP_BUS_TESTS=1 skips them outside CI.
 rust-check:
 	cd src/vesper-search && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
