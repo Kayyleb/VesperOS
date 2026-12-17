@@ -13,9 +13,10 @@ the end of its bar. Writes:
 
 Other generators draw the mark through mark_group() and icon(): installer.py (the
 installer's logo and the Install Vesper icon) and bootsplash.py (the boot menu splash).
-Each root color must reach 3:1 against the backgrounds it is drawn on (WCAG's rule for
-graphics); a failing check prints every failure and writes nothing. The star is a
-decoration on the shape, so it is not checked.
+Every logo color must be #rrggbb, and each root color must reach 3:1 against the
+backgrounds it is drawn on (WCAG's rule for graphics); a failing check prints every
+failure and writes nothing. The star is a decoration on the shape, so its contrast is
+not checked.
 """
 import argparse
 import os
@@ -86,14 +87,23 @@ def icon(tokens, size):
 
 
 def check(tokens):
-    """Root colors against the backgrounds they are drawn on, at 3:1."""
+    """Every logo color is #rrggbb; root colors reach 3:1 against their backgrounds."""
     logo = tokens["logo"]
+    failures = []
+    for group in ("light", "dark", "tile"):
+        for key in ("fill", "root", "star"):
+            if key in logo[group]:
+                try:
+                    T.rgb(logo[group][key])
+                except ValueError as e:
+                    failures.append(f"logo.{group}.{key}: {e}")
+    if failures:
+        return failures
     pairs = [("light root", logo["light"]["root"], "light window", tokens["modes"]["light"]["surface"]["window"]),
              ("light root", logo["light"]["root"], "light view", tokens["modes"]["light"]["surface"]["view"]),
              ("dark root", logo["dark"]["root"], "dark window", tokens["modes"]["dark"]["surface"]["window"]),
              ("dark root", logo["dark"]["root"], "dark sky", tokens["modes"]["dark"]["sky"]),
              ("tile root", logo["tile"]["root"], "tile", logo["tile"]["fill"])]
-    failures = []
     for name, color, bg_name, bg in pairs:
         ratio = T.contrast(color, bg)
         if ratio < GRAPHIC_MIN:
