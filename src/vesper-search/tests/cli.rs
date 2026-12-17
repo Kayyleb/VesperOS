@@ -463,7 +463,9 @@ fn two_letter_cli_query_lists_acronym_matches() {
     let home = t.dir("home");
     let report = t.file("home/invoice-report.pdf");
     t.file("home/extra-invoice-report.pdf");
-    success(&home, &["index", "."]);
-    let out = success(&home, &["query", "ir"]);
+    let db = t.path("idx.sqlite");
+    let db = db.to_str().unwrap();
+    success(&home, &["index", "--db", db, "."]);
+    let out = success(&home, &["query", "--db", db, "ir"]);
     assert_eq!(text(&out.stdout), format!("{}\n", report.display()));
 }

@@ -273,3 +273,55 @@ fn acronym_paging_stops_after_ten_pages() {
         [(last, 2)]
     );
 }
+
+fn shortest_at_page_boundary(query: &str, stem: &str, shortest: &str, tier: u8) {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    for n in 0..2000 {
+        i.file(&format!("{stem}{n}"), 1);
+    }
+    let expected = i.file(shortest, 1);
+    assert_eq!(i.hits(query, 1, &|_| true), [(expected, tier)]);
+}
+
+#[test]
+fn tied_initials_page_returns_the_shortest_name() {
+    shortest_at_page_boundary("ir", "invoice-report", "i-r9", 2);
+}
+
+#[test]
+fn tied_name_start_page_returns_the_shortest_name() {
+    shortest_at_page_boundary("ir", "iron", "irz", 0);
+}
+
+#[test]
+fn tied_substring_page_returns_the_shortest_name() {
+    shortest_at_page_boundary("abc", "xabcdef", "zabc", 3);
+}
+
+#[test]
+fn settled_substring_lookup_stops_while_initials_keep_paging() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    for n in 1..=2000 {
+        i.file(&format!("xabc{n}"), n);
+        i.file(&format!("alpha-beta-cove-{n}"), n);
+    }
+    let initials = i.file("atlas-bay-cove", 0);
+    i.file("draft-abc", 0);
+
+    // Page one fills the limit with a substring. Only initials need another page.
+    // Reading both would let the older word start outrank the visible initials.
+    // This pins the cost bound, and with it a limitation the plan documents (paging
+    // is best effort for word starts found by other lookups). If paging ever becomes
+    // exact, `draft-abc` (tier 1) wins: replace this test, don't keep it as a goal.
+    assert_eq!(
+        i.hits("abc", 1, &|p| !p
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("alpha-")),
+        [(initials, 2)]
+    );
+}

@@ -464,7 +464,7 @@ fn relevance_follows_the_name_text_and_tier_and_filters_alone_are_high() {
 
 #[test]
 fn an_equal_name_is_highest_at_any_tier_and_blank_text_is_high() {
-    for tier in 0..=3 {
+    for tier in 0..=4 {
         assert_eq!(
             category_relevance("Report.PDF", "report", tier),
             HIGHEST,
