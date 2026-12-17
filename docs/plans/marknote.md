@@ -43,8 +43,12 @@ Vesper ships trixie's 1.3, which has no links. Options:
   none are yet), at a pinned commit, checked by a build hook. Notes stay visible:
   Marknote's default folder is `~/Documents/Notes` (`marknotesettings.kcfg`), and the
   Flatpak is granted `--filesystem=xdg-documents`, so they are ordinary files that file
-  search and backups see. Still to measure: the ISO size it adds. It needs the
-  `org.kde.Platform` 6.11 runtime, and no other preinstalled app shares it.
+  search and backups see. Size (measured 2026-12-17, Flathub 1.6.0, aarch64, xz
+  squashfs like the ISO): about **450 MB more ISO** (today's ISO is about 2.5 GB) and
+  1.8 GB more on disk after install, with translations limited to the build's language.
+  With every language it is 670 MB. Almost all of it is the `org.kde.Platform` 6.11
+  runtime and its GL extensions, which no other preinstalled app shares yet; later KDE
+  Flatpaks would reuse it. Marknote itself is 88 MB.
 - **B, backport a newer package** into Vesper's own APT repo. Ruled out: upstream needs
   Qt 6.9 and KDE Frameworks 6.27, newer than trixie's Qt 6.8, so it means backporting much
   of KDE.
