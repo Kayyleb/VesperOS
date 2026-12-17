@@ -1,11 +1,13 @@
 //! Searching the index: candidates from the store, ranked in tiers.
 //!
-//! 1. The name starts with the query's name text.
-//! 2. A word in the name starts with it.
+//! 0. The name starts with the query's name text.
+//! 1. A word in the name starts with it.
+//! 2. The name's initials start with it (`ir` for `invoice-report.pdf`; text of 2 to 8
+//!    letters and digits).
 //! 3. The name contains it.
-//! 4. Only when 1 to 3 find nothing that may be shown: names within a typo or two.
+//! 4. Only when 0 to 3 find nothing that may be shown: names within a typo or two.
 //!
-//! Within a tier: fewer typos, then newer, then shorter names. Filters (`query`) are
+//! A name found several ways keeps its best tier. Within a tier: fewer typos, then newer, then shorter names. Filters (`query`) are
 //! conditions on every candidate lookup; a query of filters alone lists their matches
 //! newest first.
 
@@ -23,6 +25,8 @@ use crate::store::{Candidate, Result, Store};
 const CANDIDATES: i64 = 2000;
 /// At most this many pages of candidates per query (when many are filtered out).
 const CANDIDATE_PAGES: i64 = 10;
+/// Name text this long, of letters and digits only, is also looked up as initials.
+const ACRONYM_LEN: std::ops::RangeInclusive<usize> = 2..=8;
 /// Trigrams of a query used to find typo candidates.
 const TYPO_TRIGRAMS: usize = 24;
 /// A query of filters alone reads at most this many rows: past them, when `in:` or
@@ -36,7 +40,7 @@ pub struct Hit {
     pub is_dir: bool,
     pub mtime: i64,
     pub size: i64,
-    /// 0 to 3, as in the module documentation; 0 for a query of filters alone.
+    /// 0 to 4, as in the module documentation; 0 for a query of filters alone.
     pub tier: u8,
 }
 
@@ -45,6 +49,28 @@ struct Ranked {
     c: Candidate,
     tier: u8,
     typos: usize,
+}
+
+/// The tier of a name `lname` found by a lookup whose own tier is `found`: better when
+/// the name or a word in it starts with the text too.
+fn text_tier(lname: &str, q: &str, found: u8) -> u8 {
+    if lname.starts_with(q) {
+        0
+    } else if word_starts(lname, q) {
+        1
+    } else {
+        found
+    }
+}
+
+/// Adds a candidate found with `tier`, or lowers the tier of one found before.
+fn add(found: &mut HashMap<i64, Ranked>, c: Candidate, tier: u8) {
+    match found.get_mut(&c.id) {
+        Some(r) => r.tier = r.tier.min(tier),
+        None => {
+            found.insert(c.id, Ranked { c, tier, typos: 0 });
+        }
+    }
 }
 
 /// The folders an `in:` filter accepts, by id; `None` without one.
@@ -149,34 +175,47 @@ fn by_name(
     keep: &dyn Fn(&Path) -> bool,
 ) -> Result<Vec<Hit>> {
     let len = q.chars().count();
+    let acronym = ACRONYM_LEN.contains(&len) && q.chars().all(char::is_alphanumeric);
 
     // Candidates come in pages, newest first. Usually one page fills the results; more
     // are read only when `keep` or `in:` rejects many (files moved or excluded since
     // the last crawl), so a stale index can't hide a file that still exists. Bounded.
+    // Pages are in the order `resolve` ranks a tier (newest, shorter, lower id), so a
+    // tie at a page's edge can't hide the name that ranks first.
     let mut found: HashMap<i64, Ranked> = HashMap::new();
     let mut seen = Seen::default();
     let mut hits = Vec::new();
+    // Whether each lookup still reads pages. Trigram matching needs 3 characters, so
+    // shorter text finds name starts and initials only.
+    let mut want_starts = true;
+    let mut want_acronyms = acronym;
+    let mut want_contains = len >= 3;
     for page in 0..CANDIDATE_PAGES {
         let offset = page * CANDIDATES;
-        let starts = store.prefix_where(q, f, CANDIDATES, offset)?;
-        let more_starts = starts.len() as i64 == CANDIDATES;
+        let mut more_starts = false;
+        let mut more_acronyms = false;
         let mut more_contains = false;
-        for c in starts {
-            found.insert(c.id, Ranked { c, tier: 0, typos: 0 });
+        if want_starts {
+            let starts = store.prefix_where(q, f, CANDIDATES, offset)?;
+            more_starts = starts.len() as i64 == CANDIDATES;
+            for c in starts {
+                add(&mut found, c, 0);
+            }
         }
-        // Trigram matching needs 3 characters; shorter queries match name starts only.
-        if len >= 3 {
+        if want_acronyms {
+            let initials = store.acronym_where(q, f, CANDIDATES, offset)?;
+            more_acronyms = initials.len() as i64 == CANDIDATES;
+            for c in initials {
+                let tier = text_tier(&c.lname, q, 2);
+                add(&mut found, c, tier);
+            }
+        }
+        if want_contains {
             let contains = store.substring_where(q, f, CANDIDATES, offset)?;
             more_contains = contains.len() as i64 == CANDIDATES;
             for c in contains {
-                let tier = if c.lname.starts_with(q) {
-                    0
-                } else if word_starts(&c.lname, q) {
-                    1
-                } else {
-                    2
-                };
-                found.entry(c.id).or_insert(Ranked { c, tier, typos: 0 });
+                let tier = text_tier(&c.lname, q, 3);
+                add(&mut found, c, tier);
             }
         }
         hits = resolve(
@@ -187,12 +226,17 @@ fn by_name(
             keep,
             &mut seen,
         )?;
-        // Name starts outrank everything else, so a full results list doesn't stop the
-        // search while a later page could still hold a name start that may be shown.
-        let starts_shown = hits.iter().filter(|h| h.tier == 0).count();
-        let want_starts = more_starts && starts_shown < limit;
-        let want_contains = more_contains && hits.len() < limit;
-        if !want_starts && !want_contains {
+        // A later page holds older matches. Name starts are read on while fewer than
+        // `limit` are shown, initials while fewer than `limit` of tiers 0 to 2 are, and
+        // substrings while the results aren't full. Best effort: an older name found by
+        // its initials or a substring that a word start lifts to tier 1 isn't looked
+        // for once the results are full of tier 2 (or 3). A lookup that stops reads no
+        // more pages, even while another goes on.
+        let shown = |tier: u8| hits.iter().filter(|h| h.tier <= tier).count();
+        want_starts = more_starts && shown(0) < limit;
+        want_acronyms = more_acronyms && shown(2) < limit;
+        want_contains = more_contains && hits.len() < limit;
+        if !want_starts && !want_acronyms && !want_contains {
             break;
         }
     }
@@ -210,7 +254,7 @@ fn by_name(
     for c in store.any_trigram_where(&trigrams(q, TYPO_TRIGRAMS), f, CANDIDATES)? {
         let typos = substring_distance(&pattern, &c.lname.chars().collect::<Vec<_>>());
         if typos <= max {
-            fuzzy.push(Ranked { c, tier: 3, typos });
+            fuzzy.push(Ranked { c, tier: 4, typos });
         }
     }
     resolve(store, fuzzy, within, limit, keep, &mut seen)
@@ -325,7 +369,7 @@ mod tests {
         ]);
         let hits = search(&s, "report", 10, &all).unwrap();
         assert_eq!(names(&hits), ["Report.pdf", "my-report.txt", "unreported.txt"]);
-        assert_eq!(hits.iter().map(|h| h.tier).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(hits.iter().map(|h| h.tier).collect::<Vec<_>>(), [0, 1, 3]);
     }
 
     #[test]
@@ -347,7 +391,7 @@ mod tests {
         ]);
         let hits = search(&s, "invoce", 10, &all).unwrap();
         assert_eq!(names(&hits), ["Invoice-2026.pdf"]);
-        assert_eq!(hits[0].tier, 3);
+        assert_eq!(hits[0].tier, 4);
         // "voice" matches exactly, so "voicr.txt" (one typo away) is not mixed in.
         assert_eq!(
             names(&search(&s, "voice", 10, &all).unwrap()),
@@ -418,10 +462,10 @@ mod tests {
         let hits = search(&s, &query, 10, &all).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].tier, 0);
-        // One character more than the cut would be a typo at best (tier 3).
+        // One character more than the cut would be a typo at best (tier 4).
         let name = format!("{}.txt", "y".repeat(254));
         let s = store_with(&[(name.as_str(), 1)]);
-        assert_eq!(search(&s, &query, 10, &all).unwrap()[0].tier, 3);
+        assert_eq!(search(&s, &query, 10, &all).unwrap()[0].tier, 4);
     }
 
     #[test]
@@ -635,7 +679,7 @@ mod tests {
         let s = tree(&[("invoice.pdf", 1), ("invoice.png", 2)]);
         let hits = search(&s, "invoce ext:pdf", 20, &all).unwrap();
         assert_eq!(rel(&hits), ["invoice.pdf"]);
-        assert_eq!(hits[0].tier, 3);
+        assert_eq!(hits[0].tier, 4);
     }
 
     #[test]

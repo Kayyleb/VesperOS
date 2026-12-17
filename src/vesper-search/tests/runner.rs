@@ -75,11 +75,12 @@ fn category_relevance_ranks_exact_then_starts_then_inside_words_and_typos() {
     assert_eq!(category_relevance("my.report.pdf", "report", 1), HIGH);
     assert_eq!(category_relevance("Annual Report.pdf", "REPORT", 1), HIGH);
     assert_eq!(HIGH, 70);
-    // Inside a word (tier 2), or a typo (tier 3).
-    assert_eq!(category_relevance("report.pdf", "port", 2), LOW);
-    assert_eq!(category_relevance("report.pdf", ".pdf", 2), LOW);
-    assert_eq!(category_relevance("report.pdf", "reprot", 3), LOW);
-    assert_eq!(category_relevance("report.pdf", "reports", 3), LOW);
+    // By initials (tier 2), inside a word (tier 3), or a typo (tier 4).
+    assert_eq!(category_relevance("invoice-report.pdf", "ir", 2), LOW);
+    assert_eq!(category_relevance("report.pdf", "port", 3), LOW);
+    assert_eq!(category_relevance("report.pdf", ".pdf", 3), LOW);
+    assert_eq!(category_relevance("report.pdf", "reprot", 4), LOW);
+    assert_eq!(category_relevance("report.pdf", "reports", 4), LOW);
     assert_eq!(LOW, 30);
     // Case-insensitive on both sides, and the text is trimmed.
     assert_eq!(category_relevance("REPORT.PDF", "report", 0), HIGHEST);
@@ -463,7 +464,7 @@ fn relevance_follows_the_name_text_and_tier_and_filters_alone_are_high() {
 
 #[test]
 fn an_equal_name_is_highest_at_any_tier_and_blank_text_is_high() {
-    for tier in 0..=3 {
+    for tier in 0..=4 {
         assert_eq!(
             category_relevance("Report.PDF", "report", tier),
             HIGHEST,
@@ -533,4 +534,28 @@ fn filter_only_matches_are_high_and_fall_a_hundredth_per_rank_newest_first() {
             "{q}"
         );
     }
+}
+
+#[test]
+fn desktop_runner_accepts_two_letters() {
+    let values: Vec<_> = include_str!("../data/vesper-search.desktop")
+        .lines()
+        .filter_map(|line| line.strip_prefix("X-Plasma-Runner-Min-Letter-Count="))
+        .collect();
+    assert_eq!(values, ["2"]);
+}
+
+#[test]
+fn two_letter_runner_matches_assign_acronyms_low_relevance() {
+    let i = indexed(&["ir", "iron.txt", "invoice-report.pdf"]);
+    let items = runner::matches(&i.store, "ir", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let mut categories: Vec<_> = items
+        .iter()
+        .map(|m| (m.text.as_str(), m.category_relevance))
+        .collect();
+    categories.sort_unstable();
+    assert_eq!(
+        categories,
+        [("invoice-report.pdf", LOW), ("ir", HIGHEST), ("iron.txt", HIGH)]
+    );
 }

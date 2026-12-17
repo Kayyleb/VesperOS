@@ -58,8 +58,8 @@ pub fn parse_id(id: &str) -> Option<(i64, i64)> {
 
 /// For a hit of `tier` (as in `search`) found by the name text `text`: Highest when
 /// the name, or the name without its extension, is the text (as Baloo's runner); High
-/// when the name or a word in it starts with the text; Low for a match inside a word or
-/// a typo. A query of filters alone (no text) is High: the user asked for exactly that
+/// when the name or a word in it starts with the text; Low for a match by initials,
+/// inside a word, or with a typo. A query of filters alone (no text) is High: the user asked for exactly that
 /// set.
 pub fn category_relevance(name: &str, text: &str, tier: u8) -> i32 {
     let name = name.to_lowercase();

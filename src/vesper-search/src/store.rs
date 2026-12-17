@@ -609,6 +609,9 @@ pub enum Lookup {
     Prefix,
     /// Substrings: `?1` the FTS5 phrase, `?2` and `?3` limit and offset.
     Substring,
+    /// Initials starts: `?1` and `?2` bound the initials, `?3` and `?4` are limit and
+    /// offset.
+    Acronym,
     /// The typo fallback: `?1` the FTS5 expression, `?2` the limit.
     Trigrams,
     /// A query of filters alone (`Store::newest`): one stream, `?1` the key, `?2` the limit.
@@ -620,7 +623,7 @@ impl Lookup {
     /// lookup's own parameters). `Newest` gives one stream's SQL and the stream keys.
     fn sql(self, filters: &Filters) -> (String, Vec<Value>) {
         let (cond, values) = match self {
-            Lookup::Prefix => conditions(filters, 5),
+            Lookup::Prefix | Lookup::Acronym => conditions(filters, 5),
             Lookup::Substring => conditions(filters, 4),
             Lookup::Trigrams => conditions(filters, 3),
             Lookup::Newest => return newest_sql(filters).unwrap_or_default(),
@@ -629,11 +632,16 @@ impl Lookup {
             Lookup::Prefix => format!(
                 "SELECT {CANDIDATE} FROM entries e
                  WHERE e.lname >= ?1 AND e.lname < ?2 AND e.parent != 0{cond}
-                 ORDER BY e.mtime DESC LIMIT ?3 OFFSET ?4"
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
+            ),
+            Lookup::Acronym => format!(
+                "SELECT {CANDIDATE} FROM entries e
+                 WHERE e.initials >= ?1 AND e.initials < ?2 AND e.parent != 0{cond}
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
             ),
             Lookup::Substring => format!(
                 "SELECT {CANDIDATE} FROM names JOIN entries e ON e.id = names.rowid
-                 WHERE names MATCH ?1 AND e.parent != 0{cond} ORDER BY e.mtime DESC LIMIT ?2 OFFSET ?3"
+                 WHERE names MATCH ?1 AND e.parent != 0{cond} ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?2 OFFSET ?3"
             ),
             _ => format!(
                 "SELECT {CANDIDATE} FROM names JOIN entries e ON e.id = names.rowid
@@ -1223,9 +1231,33 @@ impl Store {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<Candidate>> {
+        self.range_where(Lookup::Prefix, prefix, filters, limit, offset)
+    }
+
+    /// Entries whose initials (see [`initials_of`]) start with `text`, newest first,
+    /// keeping only entries that pass `filters` (all but `in:`).
+    pub fn acronym_where(
+        &self,
+        text: &str,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
+        self.range_where(Lookup::Acronym, text, filters, limit, offset)
+    }
+
+    /// A lookup of the rows whose column starts with `prefix`, as a range of its index.
+    fn range_where(
+        &self,
+        lookup: Lookup,
+        prefix: &str,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
         // U+10FFFF sorts after every character that can follow the prefix.
         let upper = format!("{prefix}\u{10FFFF}");
-        let (sql, mut values) = Lookup::Prefix.sql(filters);
+        let (sql, mut values) = lookup.sql(filters);
         let mut all: Vec<Value> = vec![
             prefix.to_string().into(),
             upper.into(),
