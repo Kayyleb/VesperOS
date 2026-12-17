@@ -105,7 +105,7 @@ fn a_crawl_fills_the_extension_kinds_and_initials_of_every_name() {
         (
             "MyTaxReturn2024.ods",
             "ods",
-            DOC | 1 << Kind::Spreadsheet as i64,
+            DOC | (1 << Kind::Spreadsheet as i64),
             "mtr2",
         ),
         ("HTMLParser.rs", "rs", 0, "h"),
