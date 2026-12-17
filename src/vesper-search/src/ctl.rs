@@ -32,7 +32,7 @@ pub enum Request {
 impl Request {
     /// Whether it changes the policy file (or deletes the index) when run offline.
     pub fn changes_policy(&self) -> bool {
-        matches!(self, Request::Edit(_) | Request::Reset | Request::ForgetOpens)
+        matches!(self, Request::Edit(_) | Request::Reset)
     }
 }
 
@@ -114,6 +114,11 @@ pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
     #[cfg(target_os = "linux")]
     if let Some(result) = online::run(&request, out) {
         return result;
+    }
+    // Forgetting changes only the index, under its writer lock, which a running daemon
+    // holds: no policy lock (nor its folder) is needed.
+    if request == Request::ForgetOpens {
+        return forget_opens(places);
     }
     // The daemon holds this lock while it runs: if it is held, a daemon this command
     // can't reach (another session bus) has the policy, and editing the file would
