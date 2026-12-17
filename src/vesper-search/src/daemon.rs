@@ -32,6 +32,9 @@ const CHECKPOINT_RETRY: Duration = Duration::from_secs(30);
 const PAIR_WAIT: Duration = Duration::from_millis(10);
 /// How often to try the writer lock again while another process holds it.
 const LOCK_RETRY: Duration = Duration::from_secs(5);
+/// How often remembered opens that faded out are deleted, besides at start and with
+/// each new open.
+const PRUNE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub struct Options {
     pub db: PathBuf,
@@ -152,7 +155,10 @@ pub enum Cmd {
         row: i64,
         epoch: u64,
     },
-    /// Delete every remembered open; answered with `Note::Forgot`.
+    /// Delete every remembered open; answered with `Note::Forgot`, an error if a reader
+    /// kept the WAL from being emptied (the writer retries that; the call can be
+    /// repeated). Sent too when remembering is turned off, so a clear queued while the
+    /// writer waits survives later policies.
     ForgetOpens,
 }
 
@@ -313,7 +319,11 @@ impl WriterThread {
             match self.session(store, &index_watch, &mut policy)? {
                 Ended::Stop => return Ok(()),
                 Ended::Off => {
-                    let r = store::delete_index(&db).map_err(|e| e.private());
+                    // Side files too, even without a main file: a WAL left alone holds
+                    // names and opens.
+                    let r = store::delete_index(&db)
+                        .and_then(|()| store::remove_orphan_side_files(&db))
+                        .map_err(|e| e.private());
                     drop(lock);
                     self.note(Note::Deleted(r));
                     return Ok(());
@@ -409,10 +419,13 @@ impl WriterThread {
         engine.paused = self.paused;
         // Changes made while the daemon wasn't running, found when on AC and idle.
         engine.routine_reconcile().map_err(|e| e.private())?;
-        // Off means none kept, even if the setting was turned off while no writer ran.
+        // Off means none kept, even if the setting was turned off while no writer ran;
+        // on, the ones that faded out go.
         if !policy.remember_opens {
             forget_opens(&mut engine).map_err(|e| e.private())?;
         }
+        prune_opens(&mut engine).map_err(|e| e.private())?;
+        let mut pruned = Instant::now();
         eprintln!(
             "vesper-search: started in {} ms, {} folders watched, {} walks queued",
             started.elapsed().as_millis(),
@@ -447,13 +460,12 @@ impl WriterThread {
             } else {
                 -1
             };
-            // A retry waiting for its time.
-            let timeout = match engine.next_retry(&gate) {
-                Some(d) => {
-                    let ms = d.as_millis().min(i32::MAX as u128) as i32;
-                    if timeout < 0 { ms } else { timeout.min(ms) }
-                }
-                None => timeout,
+            // A retry waiting for its time, and the next pruning of faded opens.
+            let prune_in = PRUNE_EVERY.saturating_sub(pruned.elapsed());
+            let wait = engine.next_retry(&gate).map_or(prune_in, |d| d.min(prune_in));
+            let timeout = {
+                let ms = wait.as_millis().min(i32::MAX as u128) as i32;
+                if timeout < 0 { ms } else { timeout.min(ms) }
             };
             let mut fds = [
                 poll_fd(engine.notify.raw_fd(), libc::POLLIN),
@@ -504,6 +516,10 @@ impl WriterThread {
                     .map_err(|e| e.private())?;
             }
             engine.flush_deleted().map_err(|e| e.private())?;
+            if pruned.elapsed() >= PRUNE_EVERY {
+                prune_opens(&mut engine).map_err(|e| e.private())?;
+                pruned = Instant::now();
+            }
             let due = first_pending.is_some_and(|t| t.elapsed() >= BATCH)
                 || engine.pending() >= BATCH_EVENTS
                 || (engine.pending() > 0 && engine.has_work(&gate));
@@ -561,9 +577,6 @@ impl WriterThread {
         match cmd {
             Cmd::Policy(p) => {
                 engine.set_policy(&p, mountinfo).map_err(|e| e.private())?;
-                if policy.remember_opens && !p.remember_opens {
-                    forget_opens(engine).map_err(|e| e.private())?;
-                }
                 *policy = p;
             }
             Cmd::Opened {
@@ -586,7 +599,11 @@ impl WriterThread {
                 }
             }
             Cmd::ForgetOpens => {
-                let result = forget_opens(engine).map_err(|e| e.private());
+                let result = match forget_opens(engine) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err("the index is busy; try again shortly".to_string()),
+                    Err(e) => Err(e.private()),
+                };
                 self.note(Note::Forgot(result));
             }
             Cmd::Pause => {
@@ -630,10 +647,21 @@ impl WriterThread {
     }
 }
 
-/// Deletes every remembered open and checkpoints at once, so the WAL keeps no copy (if
-/// a reader keeps the checkpoint from finishing, the writer retries it later).
-fn forget_opens(engine: &mut Engine<Inotify>) -> crate::store::Result<()> {
+/// Deletes every remembered open and checkpoints at once, so the WAL keeps no copy.
+/// False if a reader kept the checkpoint from finishing (or an earlier one is still
+/// owed): the writer retries it later.
+fn forget_opens(engine: &mut Engine<Inotify>) -> crate::store::Result<bool> {
     if engine.store.forget_opens()? > 0 {
+        engine.store.take_deleted();
+        engine.needs_checkpoint = true;
+    }
+    engine.flush_deleted()?;
+    Ok(!engine.needs_checkpoint)
+}
+
+/// Deletes the remembered opens that faded out (and any past the cap), then checkpoints.
+fn prune_opens(engine: &mut Engine<Inotify>) -> crate::store::Result<()> {
+    if engine.store.prune_opens(store::unix_now())? > 0 {
         engine.store.take_deleted();
         engine.needs_checkpoint = true;
         engine.flush_deleted()?;

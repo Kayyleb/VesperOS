@@ -105,6 +105,9 @@ const VESPER_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Obj
 /// opens the folder instead.
 const SHOW_WAIT: Duration = Duration::from_secs(30);
 
+/// How long systemd has to accept a unit for its open to count.
+const OPEN_WAIT: Duration = Duration::from_secs(120);
+
 /// The policy file, or why it can't be used.
 enum PolicyState {
     Good(Policy),
@@ -629,8 +632,10 @@ impl Bus<'_> {
                 "can't write the search policy",
             ));
         }
-        // Turned off: opens counted before now are dropped (the writer deletes the rest
-        // when it gets the policy).
+        // Turned off (or from a policy that may have had it on): opens counted before
+        // now are dropped, and the writer is told to delete the rest.
+        let was_off = matches!(&self.policy, PolicyState::Good(old) if !old.remember_opens);
+        let forget = !p.remember_opens && !was_off;
         if !p.remember_opens {
             self.drop_pending_opens();
         }
@@ -643,7 +648,14 @@ impl Bus<'_> {
             // The writer is deleting the index; a new one starts once it has.
         } else {
             match &self.writer {
-                Some(w) => w.send(Cmd::Policy(daemon::resolved(&p))),
+                Some(w) => {
+                    w.send(Cmd::Policy(daemon::resolved(&p)));
+                    if forget {
+                        w.send(Cmd::ForgetOpens);
+                        self.forgetting.push_back(None);
+                    }
+                }
+                // A new writer starting with remembering off deletes them.
                 None => self.turn_on(&p),
             }
         }
@@ -688,7 +700,15 @@ impl Bus<'_> {
     /// Sends an open systemd accepted to the writer, if it may still be counted.
     fn count_open(&mut self, open: PendingOpen) {
         let on = matches!(&self.policy, PolicyState::Good(p) if p.remember_opens);
-        if !on || self.off_sent || open.epoch != self.counters.opens_epoch.load(Ordering::Acquire) {
+        if !on
+            || self.off_sent
+            || open.sent.elapsed() >= OPEN_WAIT
+            || open.epoch != self.counters.opens_epoch.load(Ordering::Acquire)
+        {
+            return;
+        }
+        // The policy may have changed since `Run`: count only what it allows now.
+        if self.authorized(&open.id).is_none() {
             return;
         }
         if let Some(w) = &self.writer {
@@ -833,9 +853,11 @@ impl Bus<'_> {
         let (Some((_, store)), Some(rules)) = (&self.reader, &self.rules) else {
             return Ok(Vec::new());
         };
-        let items = runner::matches(store, query, rules, &self.table, &self.opts.home).map_err(|_| {
-            eprintln!("vesper-search: a search failed");
-        })?;
+        let opens = matches!(&self.policy, PolicyState::Good(p) if p.remember_opens);
+        let items =
+            runner::matches(store, query, rules, &self.table, &self.opts.home, opens).map_err(|_| {
+                eprintln!("vesper-search: a search failed");
+            })?;
         Ok(items
             .into_iter()
             .map(|i| {
@@ -865,10 +887,11 @@ impl Bus<'_> {
                 if let (Some(serial), Some((incarnation, row)), true) =
                     (serial, runner::parse_id(id), remember)
                 {
-                    self.opens.retain(|_, o| o.sent.elapsed() < SHOW_WAIT);
+                    self.opens.retain(|_, o| o.sent.elapsed() < OPEN_WAIT);
                     self.opens.insert(
                         serial,
                         PendingOpen {
+                            id: id.to_string(),
                             incarnation,
                             row,
                             epoch: self.counters.opens_epoch.load(Ordering::Acquire),
@@ -1024,6 +1047,8 @@ type MatchTuple = (String, String, String, i32, f64, PropMap);
 
 /// A file opened from search, waiting for systemd to accept its unit.
 struct PendingOpen {
+    /// The match id, checked again against the policy when systemd accepts.
+    id: String,
     incarnation: i64,
     row: i64,
     /// `Counters::opens_epoch` when it was opened.

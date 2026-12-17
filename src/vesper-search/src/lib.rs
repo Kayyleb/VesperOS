@@ -87,14 +87,21 @@ pub fn forget_opens_now(db: &Path) -> store::Result<()> {
     }
     let target = store::follow_link(db)?;
     let _lock = store::lock_writer(&target)?;
-    if std::fs::symlink_metadata(&target).is_err() {
-        return Ok(());
+    match std::fs::symlink_metadata(&target) {
+        // No index, but a WAL left beside it would still hold opens.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return store::remove_orphan_side_files(&target);
+        }
+        Err(e) => return Err(store::Error::Io(e)),
+        Ok(_) => {}
     }
     let store = Store::open(&target)?;
-    if store.forget_opens()? > 0 && !store.checkpoint()? {
-        // `open` retries the checkpoint next time; say so rather than claim it's done.
+    store.forget_opens()?;
+    // Always checkpoint: a retry after a busy one must not succeed on an empty delete
+    // while the WAL still holds the rows.
+    if !store.checkpoint()? {
         return Err(store::Error::Io(std::io::Error::other(
-            "the index is busy; its old pages are cleared when it is next opened",
+            "the index is busy; try again shortly",
         )));
     }
     Ok(())

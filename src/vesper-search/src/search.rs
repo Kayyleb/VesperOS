@@ -94,24 +94,33 @@ fn word_starts(name: &str, query: &str) -> bool {
 
 /// Up to `limit` results for `query` (name text and filters, see `query`), best first.
 /// `keep` decides whether a path may be shown (exclusions, hidden files, whether it
-/// still exists).
+/// still exists). Remembered opens count.
 pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> bool) -> Result<Vec<Hit>> {
-    search_query(store, &parse(query), limit, keep)
+    search_query(store, &parse(query), limit, keep, true)
 }
 
-/// `search`, for a query already parsed.
+/// `search`, for a query already parsed. Remembered opens count only when `opens` (the
+/// policy's `remember_opens` as it is now): rows the writer hasn't deleted yet, after
+/// the setting was turned off, are never used.
 pub fn search_query(
     store: &Store,
     query: &Query,
     limit: usize,
     keep: &dyn Fn(&Path) -> bool,
+    opens: bool,
 ) -> Result<Vec<Hit>> {
     // One snapshot: folders found for `in:` and the paths shown can't come from
     // different moments of a changing index.
-    store.snapshot(|| search_now(store, query, limit, keep))
+    store.snapshot(|| search_now(store, query, limit, keep, opens))
 }
 
-fn search_now(store: &Store, query: &Query, limit: usize, keep: &dyn Fn(&Path) -> bool) -> Result<Vec<Hit>> {
+fn search_now(
+    store: &Store,
+    query: &Query,
+    limit: usize,
+    keep: &dyn Fn(&Path) -> bool,
+    opens: bool,
+) -> Result<Vec<Hit>> {
     let f = &query.filters;
     // Without name text, `in:` alone shows nothing: listing everything under folders
     // found by name would need an index of descendants.
@@ -134,7 +143,11 @@ fn search_now(store: &Store, query: &Query, limit: usize, keep: &dyn Fn(&Path) -
     if query.text.is_empty() {
         return newest(store, f, &within, limit, keep);
     }
-    let scores = store.open_scores(unix_now())?;
+    let scores = if opens {
+        store.open_scores(unix_now())?
+    } else {
+        Scores::new()
+    };
     by_name(store, &query.text, f, &within, &scores, limit, keep)
 }
 

@@ -193,12 +193,12 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
         Request::Reset => {
             let p = Policy::default_for(&places.home, &mountinfo);
             let changed = current.as_ref().map_or(true, |c| *c != p);
-            // An unreadable policy may have had remembering on.
-            let forget = current.as_ref().map_or(true, |c| c.remember_opens);
             save(&p, places)?;
             if !p.enabled {
                 delete(places)?;
-            } else if forget {
+            } else {
+                // Always, not only when the old policy remembered: a reset whose clear
+                // failed and is run again must still clear.
                 forget_opens(places)?;
             }
             if p.enabled && changed {
