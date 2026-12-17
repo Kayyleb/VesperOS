@@ -40,9 +40,11 @@ Vesper ships trixie's 1.3, which has no links. Options:
   drop the trixie package. Links work now, and Discover keeps it current. The desktop
   file keeps its name, so the dock launcher is unchanged. Work: the first Flatpak
   preinstall in the build (CLAUDE.md already says shipped Flatpaks are preinstalled, but
-  none are yet), at a pinned commit, checked by a build hook. To measure: how much the
-  KDE runtime adds to the ISO, and where the Flatpak keeps notes by default (inside
-  `~/.var/app` would hide them from file search and make backups easy to miss).
+  none are yet), at a pinned commit, checked by a build hook. Notes stay visible:
+  Marknote's default folder is `~/Documents/Notes` (`marknotesettings.kcfg`), and the
+  Flatpak is granted `--filesystem=xdg-documents`, so they are ordinary files that file
+  search and backups see. Still to measure: the ISO size it adds. It needs the
+  `org.kde.Platform` 6.11 runtime, and no other preinstalled app shares it.
 - **B, backport a newer package** into Vesper's own APT repo. Ruled out: upstream needs
   Qt 6.9 and KDE Frameworks 6.27, newer than trixie's Qt 6.8, so it means backporting much
   of KDE.
