@@ -31,6 +31,8 @@
 - [ ] Settings page for what gets indexed
 
 ## Milestone 4: optional AI
+Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
+- [ ] Measure the tiers on real machines (the plan's test table)
 - [ ] Tier detection at first boot
 - [ ] Model manager (download, swap, remove)
 - [ ] Semantic search and file tagging on mid and high tiers
