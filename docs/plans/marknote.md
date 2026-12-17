@@ -1,6 +1,6 @@
 # Plan: notes with links (Marknote)
 
-Status: draft, waiting on the owner decisions at the end.
+Status: draft. Flathub and the tag syntax are decided; upstream vs Vesper-side is open.
 
 Goal: notes as plain Markdown files that link to each other, with backlinks, tags and a
 graph view, so people can move through their notes quickly and a local AI (M4) can read
@@ -16,6 +16,7 @@ app; a Vesper notes app of our own stays a possible stretch goal.
 | Flathub (`org.kde.marknote`) | 1.6.0 |
 | Upstream | 1.7.0 (2026-11-28), active: several contributors this week |
 | License | GPL-2.0-or-later (Flathub metadata) |
+| Stack | C++17 and QML (Kirigami) on Qt 6.9+ and KDE Frameworks 6.27+; md4qt and md4c parse Markdown; CMake |
 
 - **Storage:** each note is a `.md` file and each notebook a folder. There is no database
   or index; the note list is a view of the folder.
@@ -35,16 +36,16 @@ app; a Vesper notes app of our own stays a possible stretch goal.
 
 Vesper ships trixie's 1.3, which has no links. Options:
 
-- **A, Flathub (recommended):** preinstall `org.kde.marknote` from Flathub in the ISO and
+- **A, Flathub (chosen, owner 2026-12-17):** preinstall `org.kde.marknote` from Flathub in the ISO and
   drop the trixie package. Links work now, and Discover keeps it current. The desktop
   file keeps its name, so the dock launcher is unchanged. Work: the first Flatpak
   preinstall in the build (CLAUDE.md already says shipped Flatpaks are preinstalled, but
   none are yet), at a pinned commit, checked by a build hook. To measure: how much the
   KDE runtime adds to the ISO, and where the Flatpak keeps notes by default (inside
   `~/.var/app` would hide them from file search and make backups easy to miss).
-- **B, backport the 1.6 package** from sid into Vesper's own APT repo. This needs the
-  repo first (see `docs/plans/updates.md`), and may need newer KDE Frameworks than trixie
-  has.
+- **B, backport a newer package** into Vesper's own APT repo. Ruled out: upstream needs
+  Qt 6.9 and KDE Frameworks 6.27, newer than trixie's Qt 6.8, so it means backporting much
+  of KDE.
 - **C, stay on 1.3** until Debian 14. No links until then.
 
 ## Step 2: backlinks, tags and graph
@@ -66,11 +67,10 @@ Vesper ships trixie's 1.3, which has no links. Options:
 - **Path 3, fork Marknote.** Last resort. Upstream moves fast (1.7 rewrote the editor),
   so a fork means repeatedly merging their changes into ours.
 
-Tags in the note itself, so the file stays the source of truth: inline `#tag` words,
-`tags:` in YAML front matter, or both. Reading both is easy; which one Vesper's own UI
-writes is a choice to make.
+Tags live in the note itself, so the file stays the source of truth: both inline `#tag`
+words and `tags:` in YAML front matter are read (owner, 2026-12-17).
 
-**Recommendation:** Step 1 option A. Then do Path 2 as the main track, since we control it
+**Recommendation:** Path 2 as the main track, since we control it
 and it fits vesper-search and M4. Offer upstream (Path 1) a backlinks panel only if
 Marknote's maintainers welcome it on Matrix first.
 
@@ -85,7 +85,7 @@ Marknote's maintainers welcome it on Matrix first.
 
 ## Owner decisions
 
-1. Marknote from Flathub (A), a backported package (B), or stay on 1.3 (C)?
-2. Backlinks and tags: upstream (Path 1), in Vesper (Path 2), or both? Path 1 means
-   submitting AI-written code under Marknote's AI policy, with your name on it.
-3. Tag syntax Vesper writes: inline `#tag`, front matter `tags:`, or both.
+1. Decided: Marknote from Flathub (A).
+2. Open: backlinks and tags upstream (Path 1), in Vesper (Path 2), or both? Path 1 means
+   C++ and QML changes submitted under Marknote's AI policy, with your name on them.
+3. Decided: tags read from both inline `#tag` and front matter `tags:`.
