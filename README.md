@@ -47,7 +47,8 @@ called **Vesper**.
   actions. With no query it shows an app grid with category chips. It keeps no search history. Files are
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search.
 - **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
-  Discover with Flathub.
+  Discover with Flathub. Links between notes, backlinks and tags are planned
+  ([plan](docs/plans/marknote.md)).
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
   disk encryption offered in the installer.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite

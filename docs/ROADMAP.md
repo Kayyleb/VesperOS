@@ -48,5 +48,7 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
       Welcome Center (install button in the live session, network, app store, settings tour).
       KDE's Welcome Center stays off until then.
 - [ ] Signed APT repo for project packages, update path tested
+- [ ] Notes that link: a current Marknote, then backlinks, tags and a graph
+      (`docs/plans/marknote.md`)
 - [ ] Dual-boot with Debian on the same disk (Debian's signed GRUB reads `EFI/debian`
       first; see `docs/plans/M1-look-and-feel.md` item 14)
