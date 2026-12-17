@@ -50,6 +50,62 @@ fn index_then_query_prints_matching_paths() {
 }
 
 #[test]
+fn query_takes_the_launcher_filters() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let pdf = t.file("home/Tax Returns/return.pdf");
+    t.file("home/Tax Returns/return.txt");
+    t.file("home/return.pdf");
+    let db = t.path("idx.sqlite");
+    let db = db.to_str().unwrap();
+    success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    let out = success(
+        &home,
+        &["query", "--db", db, "return", "ext:pdf", "in:\"tax returns\""],
+    );
+    assert_eq!(text(&out.stdout), format!("{}\n", pdf.display()));
+    let out = success(&home, &["query", "--db", db, "ext:txt"]);
+    assert_eq!(text(&out.stdout).lines().count(), 1);
+}
+
+#[test]
+fn query_joins_its_words_with_one_space_before_reading_filters() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let pdf = t.file("home/Tax Returns/return.pdf");
+    t.file("home/Tax Returns/return.txt");
+    t.file("home/return.pdf");
+    let notes = t.file("home/notes.txt");
+    let db = t.path("idx.sqlite");
+    let db = db.to_str().unwrap();
+    common::set_mtime(&notes, 100);
+    common::set_mtime(&t.path("home/Tax Returns/return.txt"), 200);
+    success(&home, &["index", "--db", db, home.to_str().unwrap()]);
+    // The quoted folder name spans two arguments: joined, it is "tax returns".
+    let out = success(
+        &home,
+        &["query", "--db", db, "return", "in:\"Tax", "Returns\"", "EXT:pdf"],
+    );
+    assert_eq!(text(&out.stdout), format!("{}\n", pdf.display()));
+    // Filters alone: every text file, newest first.
+    let out = success(&home, &["query", "--db", db, "ext:txt"]);
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{}\n{}\n",
+            t.path("home/Tax Returns/return.txt").display(),
+            notes.display()
+        )
+    );
+    // in: alone, or naming no folder, prints nothing.
+    for q in [&["in:tax"][..], &["return", "in:nowhere"]] {
+        let mut args = vec!["query", "--db", db];
+        args.extend_from_slice(q);
+        assert_eq!(text(&success(&home, &args).stdout), "", "{q:?}");
+    }
+}
+
+#[test]
 fn output_never_logs_the_query_or_paths() {
     let t = TempDir::new();
     let home = t.dir("home");
@@ -399,4 +455,17 @@ fn a_symlink_in_the_db_path_keeps_the_real_index_and_side_files_private() {
             assert_eq!(text(&out.stdout), "", "{db_arg}: printed the database symlink");
         }
     }
+}
+
+#[test]
+fn two_letter_cli_query_lists_acronym_matches() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let report = t.file("home/invoice-report.pdf");
+    t.file("home/extra-invoice-report.pdf");
+    let db = t.path("idx.sqlite");
+    let db = db.to_str().unwrap();
+    success(&home, &["index", "--db", db, "."]);
+    let out = success(&home, &["query", "--db", db, "ir"]);
+    assert_eq!(text(&out.stdout), format!("{}\n", report.display()));
 }

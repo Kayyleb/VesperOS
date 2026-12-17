@@ -27,7 +27,9 @@
 | high | 16 GB+ RAM or a discrete GPU | Larger local models |
 
 Cloud models are never on by default. When enabled, a visible indicator shows
-whenever data leaves the device. The thresholds are a first guess.
+whenever data leaves the device. The thresholds are a first guess; the M4 plan
+(`docs/plans/M4-ai.md`) replaces these three tiers with five (Off, Basic, Standard,
+Performance, Plus) once our own tests confirm them.
 
 ## Design rules
 

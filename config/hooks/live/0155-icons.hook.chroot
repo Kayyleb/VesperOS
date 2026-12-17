@@ -1,0 +1,62 @@
+#!/bin/sh
+# The Fluent icon theme (vinceliuice/Fluent-icon-theme, GPL-3.0), Vesper's default icons:
+# Fluent-light in light mode and Fluent-dark in dark mode (the global themes' defaults).
+# Debian doesn't package it. `make iso` runs tools/fetch-fluent.sh, which puts a pinned
+# upstream archive and its SHA-256 in /usr/src/vesper through includes.chroot; this hook
+# checks the archive again, runs upstream's installer for the standard color (Fluent,
+# Fluent-light, Fluent-dark in /usr/share/icons) and, once everything checks out, removes
+# the archive from the image.
+set -e
+
+src=/usr/src/vesper
+archive=$src/fluent-icon-theme.tar.gz
+die() { echo "icons: $*" >&2; exit 1; }
+
+# Run again after a full run (the archive removed), it only repeats the checks below; cut
+# short before the end, the archive is still there and it installs again.
+if [ -f "$archive" ] || [ ! -f /usr/share/icons/Fluent-light/index.theme ]; then
+	[ -f "$archive" ] || die "no $archive (does make iso run tools/fetch-fluent.sh?)"
+	[ -f "$src/fluent-icon-theme.sha256" ] || die "no $src/fluent-icon-theme.sha256"
+	echo "$(cat "$src/fluent-icon-theme.sha256")  $archive" | sha256sum -c --quiet - ||
+		die "$archive doesn't match its pinned SHA-256"
+
+	rm -rf /tmp/fluent-icon-theme
+	mkdir /tmp/fluent-icon-theme
+	tar -xzf "$archive" -C /tmp/fluent-icon-theme --strip-components=1
+	# As root, the installer writes to /usr/share/icons; no color arguments: standard only.
+	bash /tmp/fluent-icon-theme/install.sh -d /usr/share/icons
+	rm -rf /tmp/fluent-icon-theme
+	# Upstream links a few icons (some search apps, muted microphones) to files it
+	# doesn't have. Drop those links so the lookup goes on to the inherited Breeze icon.
+	find /usr/share/icons/.Fluent-base /usr/share/icons/.Fluent-dark-base \
+		/usr/share/icons/.Fluent-light-base -xtype l -delete
+fi
+
+# Fluent inherits only hicolor, so KDE icons it doesn't draw (actions, status, some
+# apps) would fall back to generic ones. Inherit Breeze first, in the matching
+# brightness; Breeze is part of Plasma.
+for theme in Fluent Fluent-light; do
+	sed -i 's/^Inherits=hicolor$/Inherits=breeze,hicolor/' "/usr/share/icons/$theme/index.theme"
+done
+sed -i 's/^Inherits=hicolor$/Inherits=breeze-dark,hicolor/' /usr/share/icons/Fluent-dark/index.theme
+
+# Fail the build here if what the desktop defaults rely on is missing.
+for theme in Fluent-light Fluent-dark; do
+	[ -f "/usr/share/icons/$theme/index.theme" ] || die "no /usr/share/icons/$theme"
+done
+grep -qx 'Inherits=breeze,hicolor' /usr/share/icons/Fluent-light/index.theme ||
+	die "Fluent-light doesn't inherit Breeze"
+grep -qx 'Inherits=breeze-dark,hicolor' /usr/share/icons/Fluent-dark/index.theme ||
+	die "Fluent-dark doesn't inherit Breeze Dark"
+[ -d /usr/share/icons/breeze ] && [ -d /usr/share/icons/breeze-dark ] ||
+	die "Breeze icons are missing (Fluent inherits them)"
+[ -e /usr/share/icons/Fluent-light/scalable/apps/org.kde.dolphin.svg ] ||
+	die "Fluent-light has no Dolphin icon (did the installer's links break?)"
+
+# No icon may point at a missing file (the cleanup above), in a first run or a rerun.
+broken=$(find /usr/share/icons/.Fluent-base /usr/share/icons/.Fluent-dark-base \
+	/usr/share/icons/.Fluent-light-base -xtype l | head -n 3)
+[ -z "$broken" ] || die "Fluent has broken icon links, for example: $broken"
+
+# All checks passed: the source archive doesn't ship in the image.
+rm -rf /usr/src/vesper

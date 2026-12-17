@@ -62,4 +62,10 @@ The star keeps one color on light and dark backgrounds. Each square-root color r
 3:1 against its backgrounds, WCAG's rule for graphics; `logo.py` refuses to write if one
 falls short.
 
-Type: Inter. Icons: Papirus for now; a custom set later.
+Type: Inter. Icons: the Fluent icon theme
+([vinceliuice/Fluent-icon-theme](https://github.com/vinceliuice/Fluent-icon-theme),
+GPL-3.0) is the default: `Fluent-light` (dark panel icons, for the light top bar) in
+light mode and `Fluent-dark` in dark mode. It isn't packaged in Debian, so the ISO installs
+a pinned upstream release system-wide (`tools/fetch-fluent.sh`, the 0155-icons hook), and
+it inherits Breeze for icons it doesn't draw. It replaced Papirus (Milestone 1's first
+choice) on 2026-12-16.

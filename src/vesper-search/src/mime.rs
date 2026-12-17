@@ -4,6 +4,8 @@
 //! The type comes from shared-mime-info's `globs2` table, by name only: the daemon never
 //! reads a file's contents. Baloo's indexer also goes by name.
 
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -27,6 +29,14 @@ struct Glob {
 pub struct MimeTable {
     globs: Vec<Glob>,
     icons: Vec<(String, String)>,
+    /// Most patterns are a literal suffix (`*.pdf`, `*.tar.gz`): those are found by the
+    /// name's suffixes from each `.` (lowercased, and as is for case-sensitive ones),
+    /// so a lookup doesn't try every pattern. The index computes a type per file.
+    suffixes: HashMap<String, Vec<usize>>,
+    cs_suffixes: HashMap<String, Vec<usize>>,
+    /// The other patterns, tried one by one.
+    others: Vec<usize>,
+    identity: i64,
 }
 
 impl MimeTable {
@@ -68,6 +78,20 @@ impl MimeTable {
                 case_sensitive,
             });
         }
+        for (i, g) in table.globs.iter().enumerate() {
+            let literal = g
+                .pattern
+                .strip_prefix('*')
+                .filter(|rest| rest.starts_with('.') && !rest.contains(['*', '?', '[']));
+            match literal {
+                Some(rest) if g.case_sensitive => {
+                    table.cs_suffixes.entry(rest.to_string()).or_default().push(i)
+                }
+                Some(rest) => table.suffixes.entry(rest.to_string()).or_default().push(i),
+                None => table.others.push(i),
+            }
+        }
+        table.identity = fnv1a(globs2);
         for line in String::from_utf8_lossy(icons).lines() {
             if let Some((mime, icon)) = line.split_once(':') {
                 if !mime.is_empty() && !icon.is_empty() {
@@ -78,9 +102,50 @@ impl MimeTable {
         table
     }
 
+    /// The tables at `/usr/share/mime`.
+    pub fn system() -> MimeTable {
+        MimeTable::load(Path::new(MIME_DIR))
+    }
+
+    /// A number that changes when `globs2` does (a hash of its contents), so an index
+    /// can tell that the types it stored are out of date.
+    pub fn identity(&self) -> i64 {
+        self.identity
+    }
+
     /// The type of a file called `name`: of the patterns that match, the one with the
-    /// highest weight, then the longest pattern (shared-mime-info's rule).
+    /// highest weight, then the longest pattern, then the first listed
+    /// (shared-mime-info's rule).
     pub fn type_of(&self, name: &[u8]) -> &str {
+        let name = String::from_utf8_lossy(name);
+        let lower = name.to_lowercase();
+        let mut matched: Vec<usize> = Vec::new();
+        for (subject, map) in [(lower.as_str(), &self.suffixes), (&*name, &self.cs_suffixes)] {
+            if map.is_empty() {
+                continue;
+            }
+            for (at, _) in subject.match_indices('.') {
+                if let Some(found) = map.get(&subject[at..]) {
+                    matched.extend(found);
+                }
+            }
+        }
+        for &i in &self.others {
+            let g = &self.globs[i];
+            let subject = if g.case_sensitive { &*name } else { &lower };
+            if glob_match(g.pattern.as_bytes(), subject.as_bytes()) {
+                matched.push(i);
+            }
+        }
+        matched
+            .into_iter()
+            .max_by_key(|&i| (self.globs[i].weight, self.globs[i].pattern.len(), Reverse(i)))
+            .map_or(UNKNOWN, |i| &self.globs[i].mime)
+    }
+
+    /// `type_of` by trying every pattern in turn: what the suffix tables must agree with.
+    #[doc(hidden)]
+    pub fn type_of_slowly(&self, name: &[u8]) -> &str {
         let name = String::from_utf8_lossy(name);
         let lower = name.to_lowercase();
         let mut best: Option<&Glob> = None;
@@ -100,6 +165,15 @@ impl MimeTable {
         best.map_or(UNKNOWN, |g| &g.mime)
     }
 
+    /// The kinds of a file as a bit set ([`Kind::bit`]), as the runner's category sees
+    /// them: none for a folder or an empty file.
+    pub fn kind_bits(&self, name: &[u8], is_dir: bool, size: i64) -> i64 {
+        if is_dir || size == 0 {
+            return 0;
+        }
+        kinds(self.type_of(name)).iter().fold(0, |bits, k| bits | k.bit())
+    }
+
     /// The icon name for a type: the one `icons` lists, else the type with `/` as `-`
     /// (what `QMimeType::iconName()` gives).
     pub fn icon_of(&self, mime: &str) -> String {
@@ -108,6 +182,16 @@ impl MimeTable {
             .find(|(m, _)| m == mime)
             .map_or_else(|| mime.replace('/', "-"), |(_, icon)| icon.clone())
     }
+}
+
+/// 64-bit FNV-1a: small, and stable across Rust versions (unlike std's hasher).
+fn fnv1a(bytes: &[u8]) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h as i64
 }
 
 /// `*`, `?` and `[...]` (with `!` or `^` to negate and `a-z` ranges), on bytes.
@@ -202,6 +286,29 @@ pub enum Kind {
     Text,
     Folder,
 }
+
+impl Kind {
+    /// The kind's bit in the index's `kinds` column (folders are never stored there).
+    pub fn bit(self) -> i64 {
+        1 << self as i64
+    }
+}
+
+/// The kinds a `type:` filter names, with the file kinds each takes: `document` also
+/// takes presentations and spreadsheets.
+pub const TYPE_NAMES: &[(&str, &[Kind])] = &[
+    (
+        "document",
+        &[Kind::Document, Kind::Presentation, Kind::Spreadsheet],
+    ),
+    ("image", &[Kind::Image]),
+    ("audio", &[Kind::Audio]),
+    ("video", &[Kind::Video]),
+    ("archive", &[Kind::Archive]),
+    ("text", &[Kind::Text]),
+    ("presentation", &[Kind::Presentation]),
+    ("spreadsheet", &[Kind::Spreadsheet]),
+];
 
 /// Baloo's table of types by exact mime type (from its `typesForMimeType`).
 const KINDS: &[(&str, &[Kind])] = {

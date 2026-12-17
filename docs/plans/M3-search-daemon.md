@@ -373,6 +373,12 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
    plugin is disabled, so there are no duplicate file results in the launcher, KRunner or
    Kickoff. `vesper-file-search vesper` switches the user to vesper-search for the
    trial (see Trial and switch). **Gate:** the benchmark below, on the owner's laptop.
+   After 2c, before the switch: **2d**, search filters, acronyms and (opt-in) ranking by
+   the files you open, in three PRs (see "Step 2d design").
+   - **2d-1, schema and filters:** built. Filters work in the index, `Match` and the CLI;
+     the launcher still uses Baloo by default.
+   - **2d-2, acronyms:** built. Initials are a tier between word starts and substrings,
+     and the runner takes queries from 2 characters.
 3. **Switch and settings:**
    - the settings page;
    - the launcher uses vesper-search and the plugin is enabled by default; the 0430 hook
@@ -600,6 +606,224 @@ plasma-workspace 6.3.
   the tests. Tests: portable modules on macOS and Linux; on Linux a private
   `dbus-daemon` per test (skipped if missing; CI has it) for the bus API, `ctl`, and
   `Run` against stub systemd and `FileManager1` services on that bus.
+
+### Step 2d design: filters, acronyms, files you open
+
+v2 (2026-12-16), after Codex's critique of v1. Ideas credited in `docs/INSPIRATION.md`:
+filters from Everything (and Arke), acronyms and ranking by opens from VeloFiles. Three
+PRs, in order: **2d-1** schema and filters, **2d-2** acronyms, **2d-3** opens. One schema
+bump, in 2d-1, carries every new column and table, so upgrading costs one rebuild (and
+one change of KRunner ids), not three.
+
+**Query syntax.** The query (cut to 255 characters, as today) is read left to right into
+words: runs of non-spaces, or a double-quoted run (`"Tax Returns"`). An unfinished quote
+runs to the end (the user is still typing). A word `key:value` whose key is known and
+whose value is valid is a filter; anything else, including an unknown key (`re:`, `C:`)
+and a known key with an invalid value (`type:foo`), is name text. The name text is the
+remaining words in their original order with their original spacing (the query minus
+the filter words, trimmed), so `smoke test` and `a  b` match exactly as today. Keys are
+English and case-insensitive; values are lowercased. Filters combine with AND; a key
+given twice or with `;`-separated values (`ext:pdf;odt`) takes any of them. At most 8
+values per key; extra values and empty ones (`ext:pdf;`) are ignored.
+
+| Filter | Keeps | Valid values |
+|---|---|---|
+| `ext:<e>[;<e>…]` | files with one of these extensions | letters, digits, `_`, `-`, `+`, at most 16 characters each |
+| `file:` | files only | the empty value only (`file:foo` is name text) |
+| `folder:` | folders only (Everything's meaning) | the empty value only |
+| `type:<kind>[;…]` | files of one of these kinds | `document`, `image`, `audio`, `video`, `archive`, `text`, `presentation`, `spreadsheet` (`mime::kinds`; `document` includes presentations and spreadsheets) |
+| `in:<text>` | items with a folder above them (up to and including the indexed root, never the item itself) whose name contains `<text>` | 1 to 64 characters; quoted for spaces (`in:"Tax Returns"`) |
+
+`file:` with `folder:` matches nothing. Invalid filters become name text rather than
+errors because the launcher can't show an inert row: a KRunner D-Bus match is always a
+result that Enter opens, so a "bad filter" row would be worse than no row. The
+launcher's footer help (step 3) lists the keys. `path:` is left out: `in:` covers its
+common use, and whole-path matching needs paths stored as text, which the index avoids.
+
+**Schema (one version bump; an older index is rebuilt, as on every bump).** Derived
+columns are filled in one place, the store's row writers (`upsert_row`, `put`,
+`move_row`), so walks, crawls and live renames can't disagree.
+- `ext TEXT NOT NULL`: the lowercased text after the last `.` of a file's name when that
+  `.` is neither the first nor the last character; `''` for files without one
+  (`.profile`, `name.`, `Makefile`); folders `''` too (dotted folders get no extension).
+- `kinds INTEGER NOT NULL`: a bit set of `mime::kinds` from the name, the same `globs2`
+  lookup the runner does. Empty files follow the runner's rule (their category is
+  "Files", no kind). The index records the `globs2` it was built with (size and mtime in
+  `meta`); a changed table makes the next start recompute `kinds` (a batch update, no
+  walk). Kind lookup is benchmarked in the first crawl (`type_of` walks the glob list
+  per name); if it is too slow, a suffix map from the literal `*.ext` globs goes first.
+- `initials TEXT NOT NULL`: one character per word of the name before its extension,
+  from the original name (case boundaries need it), then lowercased. Words split at
+  characters that aren't letters or digits, at a lowercase-to-uppercase change
+  (`InvoiceReport`), and between letters and digits (`report2024`): `invoice-report.pdf`
+  gives `ir`, `MyTaxReturn2024.ods` gives `mtr2`.
+- Indexes, chosen so each filter-only query reads in order and stops (SQLite's `LIMIT`
+  counts rows returned, not rows examined, so an index that only orders isn't enough):
+  `(is_dir, mtime, id)`, `(ext, mtime, id)`, `(initials)`, and a table
+  `entry_kinds(kind, mtime, id)` (primary key in that order, a row per kind bit, kept by
+  the same writers) for `type:`. Several values (`ext:pdf;odt`, `type:image;video`) are
+  read as one ordered stream per value, merged newest first in Rust, each stream
+  `LIMIT`ed: no temporary sort.
+
+**Where filters apply.**
+- With name text: the filters become SQL conditions on every candidate lookup (prefix,
+  substring, typo, acronym), so pages aren't spent on rows a filter drops. `in:` is
+  checked while resolving paths (each candidate's ancestors are read to build its path
+  anyway), and rows it rejects count like rows `keep` rejects, within the existing
+  bound of 10 pages of 2,000.
+- Without name text: `ext:`, `type:`, `file:` and `folder:` read their index newest
+  first, merged as above, with `in:` checked per row; the walk stops at 20 shown or
+  20,000 rows read. Results are the newest matches globally, except when `in:` rejects
+  most rows read: then they are best effort, which the runner can't show and the plan
+  accepts. `in:` alone (no other filter, no name text) shows nothing in v1: a fast
+  newest-first listing under folders found by name needs an index of descendants,
+  which isn't worth it yet.
+- `in:` text of 3 or more characters finds its folders through the FTS trigram table
+  (phrase-quoted `MATCH`, joined to `entries` by rowid, `is_dir = 1`); shorter text
+  through a bounded `instr` scan of folders only, which are far fewer than files.
+  Nested matching folders are deduplicated.
+
+**Acronyms (2d-2).** Name text of 2 to 8 letters and digits, no spaces, also reads
+`initials >= q AND initials < q_next` (a binary range on the folded text, like the
+existing prefix lookup; no `LIKE`). Prefix-only: predictable, and an index range.
+Acronym matches are a tier between word starts and substrings:
+
+1. name starts with the text;
+2. a word in the name starts with it;
+3. **the name's initials start with it** (new);
+4. the name contains it;
+5. the typo fallback, only when nothing visible was found in 1 to 4.
+
+Candidates from every source are merged by id, each keeping its best tier, before
+filters, `keep` and truncation. KRunner only sends queries of at least the runner's
+minimum length, 3 today (`X-Plasma-Runner-Min-Letter-Count` in `vesper-search.desktop`),
+so `ir` never arrives. 2d-2 lowers it to 2, which also gives two-letter name starts;
+the benchmark checks two-letter queries stay inside the targets (median under 20 ms,
+p95 under 50 ms) before it ships. One-letter text never uses acronyms.
+
+**Relevance in the launcher.** The runner gets the parsed name text and each hit's
+tier. `category_relevance` uses the name text (not the raw query): Highest for a name
+equal to it, High for tiers 1 and 2, Low for 3 and 4 and typos; filter-only results
+are High (the user asked for exactly that set), ordered newest first by `relevance`.
+KRunner's own launch boost (by match id) still applies on top. The existing tests that
+assert substring tier 2 and typo tier 3 move to 3 and 4.
+
+**Files you open (2d-3), off by default.** KRunner already boosts matches it has seen
+launched, but only among the results the daemon returns, so a file you open daily that
+ranks 40th never reaches it. A daemon-side count fixes that, at a cost: it is a record
+of which files you open and when, readable by any program running as you. Vesper is
+private by default, so this is **opt-in** (`remember_opens = false` in the policy; the
+Settings page in step 3 shows the switch). KRunner's own launch counts are KDE's and
+unchanged.
+
+- What counts: a `Run` with the open action whose `StartTransientUnit` call systemd
+  accepted, for a file that passes the policy at that moment. Not "open containing
+  folder", not a `.desktop` file shown in its folder, not a refused or failed request.
+  Whether the app then opened it isn't known (and doesn't need to be).
+- The bus thread sends the writer `(incarnation, id)`; the writer, the only writer,
+  rechecks the incarnation and the policy and updates `opens(id PRIMARY KEY, score REAL,
+  at INTEGER)`, whose rows go with their entry (trigger).
+- Frecency: an open sets `score = score * 0.5^((now - at) / 14 days) + 1`, `at = now`.
+  Ranking uses the score decayed to the query time; scores below 0.05 count as 0 (one
+  open fades out after about 61 days). The writer's maintenance deletes rows whose
+  decayed score is below 0.05 and keeps at most 2,000 rows, evicting by score decayed
+  to the same instant.
+- Ranking: within a tier and typo count, a higher decayed score first, then newer, then
+  shorter. Opens never cross tiers and never reorder filter-only results (those stay
+  newest first). Candidates: each query also reads the opened rows whose name matches
+  the text, through the same filters, so a frequently opened file is found outside the
+  first pages.
+- Clearing: `ctl forget-opens` and a new `ForgetOpens()` on `org.vesper.Search1` (the
+  control interface changes; the runner interface doesn't), and turning the setting off,
+  delete the table's rows through the writer, then checkpoint (FTS5 secure-delete and
+  the WAL checkpoint already used for deleted names), and bump an opens epoch so a
+  queued open from before the clear is dropped. They work with the daemon running or
+  stopped (offline, under the writer lock, as other `ctl` edits). `ctl off` deletes the
+  index and with it the table; `ctl reset` restores policy defaults, which turns opens
+  off and so clears them too.
+
+**Not changed:** results stay names and paths; nothing reads file contents. Other
+runners in the launcher see the same text: with the merged runner list, `ext:pdf` can
+still bring unrelated rows from other runners (services, settings); the launcher tests
+check what actually shows with the real runner list before the README promises
+anything.
+
+**Tests.** The parser: keys, quotes (multiword, unfinished), `;`, empty and extra values,
+invalid values as name text, unknown keys, repeated spaces preserved, the 255-character
+cut. Derived columns: `.profile`, `name.`, `Makefile`, dotted folders, camelCase, digits,
+non-Latin letters, one-word names, empty files' kinds, a changed `globs2`. Each filter
+alone and combined, with and without name text; filter-only queries reading their
+index in order (`EXPLAIN QUERY PLAN`, and a count of rows examined with rare, absent and
+common values on SQLite 3.46). `in:` with short and long text, nested matching folders,
+the root as ancestor, and the 20,000-row bound. Tier order with an acronym and a
+substring match for the same text; merged sources keeping best tiers; relevance values.
+Opens: what counts and what doesn't, decay, the cutoff, the cap, a deleted file's row
+going with it, `forget-opens` running and stopped, the epoch dropping a queued open,
+`reset` clearing, and the setting off by default.
+
+**2d-1 as built** (where it differs from the above, or settles what it left open):
+- The `globs2` identity in `meta` is a hash of the file's contents (FNV-1a), not its size
+  and mtime: tests inject a table with no file behind it, and a same-size edit is caught.
+- `entry_kinds` is kept by triggers on `entries` (insert, delete, update of `kinds` or
+  `mtime`), not by the writers: bulk deletes (sweeps, subtrees) keep it in step too. The
+  writers fill `ext`, `kinds` and `initials`, and recompute `kinds` whenever the size
+  can change (an empty file has none).
+- Kind lookup uses a suffix map for the literal `*.ext` patterns (all but 44 of trixie's
+  ~1,300), checked against the full scan in a test over the real table. First crawl of
+  101,000 files in the trixie VM: 3.0 s before 2d-1, 4.0 s with the new columns and
+  indexes but no kinds, 4.6 s with kinds. Index size 291 to 381 bytes per entry.
+- Reading the query: `"` anywhere in a word starts or ends a quoted part and is dropped
+  from a filter's value; a quote before the colon makes the word name text, and quotes
+  in name text are searched literally (as today). A filter word leaves the name text
+  with the spaces after it (`a ext:pdf b` is `a b`). A word whose values include an
+  invalid one (`type:image;foo`), or has none (`ext:`, `ext:;`), is name text. Repeated
+  values count once; `;` doesn't split `in:` values (folder names may hold it).
+- With name text, the filters are conditions written with a unary `+` (`+e.ext IN …`),
+  so SQLite never picks their index over the name lookup. Without name text, each
+  stream's SQL holds only its index's key, and the other filters are checked in Rust, so
+  `LIMIT` bounds the rows examined (checked: 20 rows from a common or rare `ext:` take
+  the same ~240 VM steps on SQLite 3.46, an absent one 19, no sort).
+- `in:` gives a set of folder ids (trigram `MATCH` for 3 characters or more, else an
+  `instr` scan over folders only, not otherwise capped); a candidate passes when an
+  ancestor's id is in the set, so nested matches need no deduplication. No folder
+  found: no results at once.
+- Relevance before acronyms (2d-2): Highest for a name equal to the text, High for
+  tiers 0 and 1 (name and word starts), Low for substrings and typos; filters alone
+  High. Filter-only latency on that tree: about 0.1 ms for 20 results of a rare or common
+  value, 0.01 ms for an absent one, 21 ms when `in:` rejects all but 12 of 10,000 rows.
+
+**2d-2 as built:**
+- Tiers in the code are 0 to 4 (name start, word start, initials, substring, typo). A
+  name found by several lookups keeps its best tier, and a name found by its initials
+  or a substring that also starts with the text, or has a word that does, takes that
+  tier (`a1` starts with its own initials).
+- Paging: a later page holds older matches. Name starts are read on while fewer than
+  the limit are shown, initials while fewer than the limit of tiers 0 to 2 are,
+  substrings while the results aren't full. Best effort, as substrings have been since
+  step 1: an older name found by initials or a substring, which a word start lifts to
+  tier 1, isn't looked for once the results are full of lower tiers (finding it would
+  mean reading every page).
+- Text under 3 characters finds name starts and initials, not word starts or
+  substrings (those need trigrams): `re` doesn't find `my-report.pdf`.
+- Pages come in the order a tier is ranked (newest, then shorter name, then lower id),
+  so names sharing an mtime across a page's edge can't hide the one that ranks first;
+  each lookup stops paging on its own rule.
+
+**One case folding (after 2d-2, schema 7).** Stored names (`lname`, and so `ext` and
+the trigram index), initials, queries and the runner's relevance all fold with
+`store::fold_char`. It lowercases one character at a time with Rust (so `Σ` is always
+`σ`), treats `İ` as `i`, then maps the 13 lowercase forms that SQLite 3.46's FTS5 folds
+further (final sigma, `µ`, `ſ`, the Greek symbol forms; found by folding every letter
+and digit both ways). Before, text under 3 characters (matched against `lname` and the
+initials) and longer text (trigrams) could disagree: `in:ασ` missed a folder named
+`αθηνας` that `in:νασ` found, `ΟΣ` missed the initials of `Ομάδα-Στοιχεία.pdf`, and
+`ext:İ` was name text. An older index is rebuilt once.
+- Relevance is unchanged in code: tiers 2 to 4 are Low.
+- The gate, in the trixie VM on an index of 101,000 entries with realistic names
+  (release build, 60 runs each): two-letter queries take 0.1 to 8 ms median, p95 under
+  9 ms; the slowest is a name start shared by about 20,000 names (`im` for `IMG_…`).
+  Acronym lookups take under 0.4 ms. Three letters and more are unchanged. The owner's
+  laptop benchmark still confirms both before the switch (step 3).
 
 ## Targets and benchmark (owner's laptop, real home folder)
 

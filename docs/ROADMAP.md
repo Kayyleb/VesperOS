@@ -13,6 +13,8 @@
 - [x] Wallpaper set (moon and ridges, light and dark)
 - [x] Floating dock configured through Plasma panel defaults
 - [x] Settings: accent color picker works from System Settings (Colors page, ten schemes)
+- [x] Fluent icon theme as the default (replaces Papirus): a pinned upstream release built
+      into the ISO, light and dark variants following the mode
 
 ## Milestone 2: launcher and search
 - [x] Launcher widget (QML): search bar, category chips, app grid, results list
@@ -24,16 +26,18 @@
   - [x] Store, crawler, ranking and CLI (step 1)
   - [x] Live index from file events, policy file (step 2a)
   - [x] KRunner runner and control over D-Bus, `ctl` (2b)
-  - [ ] Service, sandbox, power and idle, ISO (2c)
+  - [x] Service, sandbox, power and idle, ISO (2c)
   - [ ] Search filters (`ext:`, `folder:`, `path:`, file type), acronym matching, ranking
         by files opened (ideas credited in `docs/INSPIRATION.md`)
 - [ ] D-Bus interface used by the launcher
 - [ ] Settings page for what gets indexed
 
 ## Milestone 4: optional AI
-- [ ] Tier detection at first boot
-- [ ] Model manager (download, swap, remove)
-- [ ] Semantic search and file tagging on mid and high tiers
+Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
+- [ ] Measure the tiers on real machines (the plan's test table)
+- [ ] Tier detection and the AI choice at first login after install (nothing runs before it)
+- [ ] Model manager (signed manifest; download, verify, swap, remove)
+- [ ] Semantic search and file tagging, from the Basic tier up
 - [ ] Search inside documents (their text), optional and off by default; works with AI off
 - [ ] Opt-in cloud mode with a visible indicator
 

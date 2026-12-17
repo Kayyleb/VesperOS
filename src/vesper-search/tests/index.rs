@@ -707,7 +707,7 @@ fn typo_fallback_runs_after_deleted_and_excluded_matches_are_filtered() {
     let hits = search(&store, "invoice", 10, &|p| showable(&filtered, p)).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, typo);
-    assert_eq!(hits[0].tier, 3);
+    assert_eq!(hits[0].tier, 4);
 }
 
 #[test]
