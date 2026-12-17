@@ -648,13 +648,13 @@ impl WriterThread {
 }
 
 /// Deletes every remembered open and checkpoints at once, so the WAL keeps no copy.
-/// False if a reader kept the checkpoint from finishing (or an earlier one is still
-/// owed): the writer retries it later.
+/// False if a reader kept the checkpoint from finishing: the writer retries it later.
+/// The checkpoint runs even when no row was deleted: an earlier delete (an offline
+/// `forget-opens` whose checkpoint a reader blocked) may still be in the WAL.
 fn forget_opens(engine: &mut Engine<Inotify>) -> crate::store::Result<bool> {
-    if engine.store.forget_opens()? > 0 {
-        engine.store.take_deleted();
-        engine.needs_checkpoint = true;
-    }
+    engine.store.forget_opens()?;
+    engine.store.take_deleted();
+    engine.needs_checkpoint = true;
     engine.flush_deleted()?;
     Ok(!engine.needs_checkpoint)
 }
