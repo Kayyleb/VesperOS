@@ -797,9 +797,14 @@ going with it, `forget-opens` running and stopped, the epoch dropping a queued o
   name found by several lookups keeps its best tier, and a name found by its initials
   or a substring that also starts with the text, or has a word that does, takes that
   tier (`a1` starts with its own initials).
-- Paging: a later page holds older matches, so it is read only while it could still
-  change the results: name starts while fewer than the limit are shown, initials while
-  fewer than the limit of tiers 0 to 2 are, substrings while the results aren't full.
+- Paging: a later page holds older matches. Name starts are read on while fewer than
+  the limit are shown, initials while fewer than the limit of tiers 0 to 2 are,
+  substrings while the results aren't full. Best effort, as substrings have been since
+  step 1: an older name found by initials or a substring, which a word start lifts to
+  tier 1, isn't looked for once the results are full of lower tiers (finding it would
+  mean reading every page).
+- Text under 3 characters finds name starts and initials, not word starts or
+  substrings (those need trigrams): `re` doesn't find `my-report.pdf`.
 - Relevance is unchanged in code: tiers 2 to 4 are Low.
 - The gate, in the trixie VM on an index of 101,000 entries with realistic names
   (release build, 60 runs each): two-letter queries take 0.1 to 8 ms median, p95 under

@@ -217,9 +217,11 @@ fn by_name(
             keep,
             &mut seen,
         )?;
-        // A later page holds older matches, so it can still change the results only
-        // with a tier better than some result shown: name starts while fewer than
-        // `limit` are shown, initials while fewer than `limit` of tiers 0 to 2 are.
+        // A later page holds older matches. Name starts are read on while fewer than
+        // `limit` are shown, initials while fewer than `limit` of tiers 0 to 2 are, and
+        // substrings while the results aren't full. Best effort: an older name found by
+        // its initials or a substring that a word start lifts to tier 1 isn't looked
+        // for once the results are full of tier 2 (or 3).
         let shown = |tier: u8| hits.iter().filter(|h| h.tier <= tier).count();
         let want_starts = more_starts && shown(0) < limit;
         let want_acronyms = more_acronyms && shown(2) < limit;
