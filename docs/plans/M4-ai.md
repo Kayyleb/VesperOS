@@ -158,3 +158,128 @@ Not covered by our machines, so deferred until someone measures them: Basic on a
 9 tok/s, is near the gate), the Plus CPU-only route (published results are 2-bit; we
 offer 4-bit), Strix Halo, and Intel CPUs on the Standard CPU route. Options: community
 testers with a published test script, or a rented machine.
+
+### The test script (`tools/ai-bench.py`)
+
+One script runs the workload above, so the owner's machines and later community testers
+measure the same way. Revised after Codex's critique. It reports each gate as **pass,
+fail, inconclusive or unmeasured**; a route stays deferred until it has been measured.
+
+**Where and how it runs**
+- Linux x86_64 in a Plasma Wayland session, as a normal user (it refuses root); Vesper
+  installed or live, or another distribution with Plasma. Python 3 standard library only;
+  nothing installed system-wide.
+- `--screen` (default, about 30 minutes per model and backend: 5 trials per case) for a
+  first look; `--qualify` (20 trials per case, the full embedding run, separate AC and
+  battery runs on laptops) for a tier decision. Only `--qualify` results can pass a gate.
+- `--tier basic|standard|performance|plus` picks models from the tier table (default:
+  `vesper-ai-tier`'s recommendation, or Basic). The Basic 2B and its 0.8B fallback, and
+  each Plus option, are separate rows.
+
+**Downloads**
+- `tools/ai-bench.pins` (committed beside the script, so a reviewed commit fixes both)
+  lists each llama.cpp build (ggml-org's x86_64 CPU, Vulkan, and CUDA 12 builds with the
+  matching `cudart` archive) and each model file (Hugging Face repository, revision
+  commit, file name), all with SHA-256.
+- Into `~/.cache/vesper-ai-bench` (locked while in use): free disk checked first for
+  compressed plus unpacked size, the total shown before downloading, resumed downloads,
+  verified before use. Archives unpack into a private staging folder with Python's
+  `data` extraction filter (no entry may escape it), then move into place. `--clean`
+  deletes only that folder.
+
+**Backends and devices**
+- Devices are listed with the pinned `llama-server --list-devices`; each run names its
+  device explicitly for every tool, maps it to the device whose telemetry is read, and
+  checks the load log for where the layers went. CPU runs force zero GPU offload. A run
+  that fell back to another device or split unexpectedly is invalid, not slow.
+- CUDA only when the NVIDIA driver meets the build's minimum and a tiny model runs on the
+  GPU before any large download; otherwise CUDA is reported "unsupported" with the reason.
+  On the desktop, the 9B fully on the GPU and each Plus experts-in-RAM setup are separate
+  results.
+
+**What a trial measures (all on the pinned `llama-server`)**
+- Server settings recorded: one slot, context 8k, threads, batch sizes, KV cache type,
+  offload, sampling settings; thinking off per request in the pinned chat template
+  (and a check that off, on, off leaves it off).
+- **Latency:** prompt-prefix caching off (`cache_prompt: false`) and the evaluated
+  prompt-token count checked against the expected length after templating. Monotonic
+  time from sending the request to the first printable answer text (role-only events,
+  whitespace and reasoning fields don't count), reported as "client time to first
+  visible content". Three states: *resident* (model loaded); *unloaded* (new server
+  process, file cache uncontrolled and labelled so: the 60 s unload case); *first use
+  after boot* (a separate `--first-use` run right after a reboot, before anything touches
+  the model). Launch-to-ready and request-to-content are recorded separately. Both the
+  512- and 2,048-token gates are reported for resident and unloaded.
+- **Generation speed:** a fixed-length answer after each 512- and 2,048-token prompt,
+  tokens counted by the server's tokenizer, not stream events. `llama-bench` prompt and
+  generation rates are kept as diagnostics only. A separate run near a full 8k context
+  checks memory.
+- **Memory:** sampled from before the server starts until after it exits and memory has
+  recovered: `MemAvailable` (absolute; the 4 GiB floor), swap activity, memory pressure
+  (`/proc/pressure/memory`), the server's `VmHWM` high-water mark; on AMD, VRAM and GTT
+  used and total separately (the 680M's GPU memory is mostly GTT, system RAM, counted
+  once); on NVIDIA, free device memory against the 1 GiB reserve, telling the server's
+  use apart from Brave's and KWin's.
+- **Statistics:** every trial saved; p95 by nearest rank (with 5 trials that is the
+  slowest, so `--screen` results are at best inconclusive); generation speed as the
+  median with its spread.
+
+**Desktop smoothness**
+- KWin's missed frames can't be measured by an app: a Qt `FrameAnimation` window shows
+  when Qt ran, not when KWin presented. Version 1 of the script reports the compositor
+  gate as **unmeasured**. Later, a small Wayland client using the presentation-time
+  protocol (`wp_presentation`) measures its own surface's presentation gaps in matched
+  AI-off and AI-on windows (fixed refresh rate, VRR off), reported as "surface
+  smoothness" with the allowed difference set in advance.
+
+**Embedding**
+- `--screen`: 500 chunks, chunks per second, the 10,000-chunk time labelled as an
+  estimate. `--qualify`: 10,000 fixed chunks through the indexing path, on AC at
+  background priority (`nice`, `ionice` idle), writing results to a SQLite file; the gate
+  is 2.78 chunks/s sustained over the run, with the language model unloaded first on
+  16 GB machines.
+
+**Comparable runs**
+- The 10 pages are local, versioned copies served from 127.0.0.1 into a fresh Brave
+  profile, waited on until loaded; testers' browsers contact no public site. Recorded:
+  script, pins and page versions, Brave, Plasma, KWin, kernel, Mesa or NVIDIA driver,
+  screen mode and refresh, power profile, power source (and any change during a run),
+  RAM size and speed when readable, installed or live.
+- Laptops: AC and battery are separate runs; backends run in alternating order, each
+  after cooling to within 3 °C of the starting temperature; `--sustained MINUTES`
+  (10 for the owner's laptop) logs speed, clocks and temperatures every 30 s and reports
+  the final rate beside the first. `--no-browser` runs are marked diagnostic.
+
+**Quality**
+- Synthetic, versioned tasks (tag suggestions, summaries, launcher requests), each with
+  its rule written down first: acceptable tags, facts a summary must keep, the launcher
+  intent and arguments expected. Same decoding settings for every model. Outputs go into
+  a review sheet with model names hidden; the reviewer's verdict and critical errors are
+  recorded. A bigger model has to win on named tasks to justify its download.
+
+**Not measured yet** (reported as unmeasured, so those options can't qualify): the
+vision files, the photo tagger, Qwen4's lookup table from SSD, and the compositor gate.
+
+**Output and privacy**
+- `ai-bench-<date>/`: `results.json` and `summary.md`, both built from an allowlisted set
+  of fields (no hostname, user name, serials, GPU UUIDs, paths or keys; error messages
+  cleaned); raw logs stay in a local subfolder that is never packed. A `.tar.gz` of the
+  two reports with owner and group set to 0 and no names. The script shows exactly what
+  the archive holds; nothing is uploaded.
+- Hardware and driver details together can still identify a machine; the summary says
+  so before the person shares it.
+
+**Safety and clean-up**
+- The server listens on 127.0.0.1 on a port it picks, with a random key passed through
+  the environment (never the command line or the reports); start-up and request
+  timeouts. Every process the script starts (servers, Brave, the page server) runs in its
+  own process group, stopped on Ctrl-C, SIGTERM or an error; nothing else is touched.
+
+**Tests** (`tests/ai_bench_test.sh`; no network; macOS and Debian), with fakes for
+`llama-server` and `/proc` and `/sys`: parsing streamed output (first visible content,
+reasoning fields ignored), token counts and settings checks, the gate states and
+percentiles, VRAM/GTT/NVIDIA memory parsing, pin verification and safe extraction (bad
+hash, partial file, an archive escaping its folder), device-selection checks (a fallback
+is invalid), and the shared archive: sentinel user names, paths, keys and GPU UUIDs must
+not appear in it or its headers. One Linux test interrupts a run and checks that every
+process it started is gone.
