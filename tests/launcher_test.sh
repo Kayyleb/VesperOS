@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 plasmoids = Path('config/includes.chroot/usr/share/plasma/plasmoids')
@@ -26,8 +27,16 @@ for applet in (launcher, button):
     assert metadata['X-Plasma-API-Minimum-Version'] == '6.0', applet
     if applet == launcher:
         assert metadata['X-Plasma-Provides'] == ['org.kde.plasma.launchermenu'], applet
+        assert metadata['KPlugin']['Icon'] == 'vesper', applet
     else:
         assert 'X-Plasma-Provides' not in metadata, applet
+
+config = ET.parse(launcher / 'contents/config/main.xml')
+kcfg = {'k': 'http://www.kde.org/standards/kcfg/1.0'}
+icon_entries = config.findall("k:group[@name='General']/k:entry[@name='icon']", kcfg)
+assert len(icon_entries) == 1 and icon_entries[0].findtext('k:default', namespaces=kcfg) == 'vesper', (
+    'launcher icon configuration must default to vesper'
+)
 
 # Match code tokens so comments, string contents and line wrapping cannot stand in
 # for executable statements. Extract balanced blocks before checking a handler.
@@ -88,6 +97,7 @@ assert ast.literal_eval('[' + ''.join(runners) + ']') == expected, runners
 # activationTogglesExpanded belongs to PlasmoidItem in Plasma 6, not to the Applet.
 item = body(main, 'PlasmoidItem')
 locate(direct(item), 'activationTogglesExpanded: false')
+locate(direct(item), 'Plasmoid.icon: Plasmoid.configuration.icon')
 assert 'Plasmoid . activationTogglesExpanded' not in ' '.join(main)
 # The window is created lazily; a typed property would compile it with the applet.
 locate(main, 'property var window: null')
@@ -101,6 +111,7 @@ limits = body(icon, 'width: Math.min', '(', ')')
 assert set(''.join(limits).split(',')) == {
     'parent.width', 'parent.height', 'Kirigami.Units.iconSizes.huge'}, limits
 locate(icon, 'height: width')
+locate(icon, 'source: Plasmoid.icon')
 locate(icon, 'anchors.centerIn: parent')
 locate(direct(button_area), 'onClicked: launcher.toggle()')
 locate(body(main, 'Connections { target: Plasmoid function onActivated()'), 'launcher.toggle()')
