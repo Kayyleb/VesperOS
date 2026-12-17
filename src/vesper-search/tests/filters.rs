@@ -105,16 +105,16 @@ fn each_filter_narrows_the_name_matches_and_keeps_their_tiers() {
             ("report.png", 0),
             ("report.pdf", 0),
             ("annual-report.odp", 1),
-            ("unreported.pdf", 2),
+            ("unreported.pdf", 3),
         ])
     );
     assert_eq!(
         q("report ext:pdf"),
-        named(&[("report.pdf", 0), ("unreported.pdf", 2)])
+        named(&[("report.pdf", 0), ("unreported.pdf", 3)])
     );
     assert_eq!(
         q("report type:document"),
-        named(&[("report.pdf", 0), ("annual-report.odp", 1), ("unreported.pdf", 2)])
+        named(&[("report.pdf", 0), ("annual-report.odp", 1), ("unreported.pdf", 3)])
     );
     assert_eq!(q("report type:image"), named(&[("report.png", 0)]));
     assert_eq!(q("report folder:"), named(&[("reports", 0)]));
@@ -124,12 +124,12 @@ fn each_filter_narrows_the_name_matches_and_keeps_their_tiers() {
             ("report.png", 0),
             ("report.pdf", 0),
             ("annual-report.odp", 1),
-            ("unreported.pdf", 2),
+            ("unreported.pdf", 3),
         ])
     );
     assert_eq!(
         q("file: report EXT:ODP;pdf"),
-        named(&[("report.pdf", 0), ("annual-report.odp", 1), ("unreported.pdf", 2)])
+        named(&[("report.pdf", 0), ("annual-report.odp", 1), ("unreported.pdf", 3)])
     );
     assert!(q("report ext:txt").is_empty());
     // An invalid filter is name text, which matches nothing here.
@@ -141,8 +141,8 @@ fn the_typo_fallback_runs_when_filters_drop_every_exact_match() {
     let t = report_tree();
     let q = |q: &str| t.hits(q, 50, &all);
     // "invoce.png" matches exactly but isn't a pdf: the fallback finds the pdf, a typo away.
-    assert_eq!(q("invoce ext:pdf"), named(&[("invoice.pdf", 3)]));
-    assert_eq!(q("invoce type:document"), named(&[("invoice.pdf", 3)]));
+    assert_eq!(q("invoce ext:pdf"), named(&[("invoice.pdf", 4)]));
+    assert_eq!(q("invoce type:document"), named(&[("invoice.pdf", 4)]));
     assert_eq!(q("invoce"), named(&[("invoce.png", 0)]));
     assert_eq!(q("invoce type:image"), named(&[("invoce.png", 0)]));
     assert!(q("invoce folder:").is_empty());

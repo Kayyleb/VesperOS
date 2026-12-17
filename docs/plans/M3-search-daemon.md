@@ -377,6 +377,8 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
    the files you open, in three PRs (see "Step 2d design").
    - **2d-1, schema and filters:** built. Filters work in the index, `Match` and the CLI;
      the launcher still uses Baloo by default.
+   - **2d-2, acronyms:** built. Initials are a tier between word starts and substrings,
+     and the runner takes queries from 2 characters.
 3. **Switch and settings:**
    - the settings page;
    - the launcher uses vesper-search and the plugin is enabled by default; the 0430 hook
@@ -789,6 +791,21 @@ going with it, `forget-opens` running and stopped, the epoch dropping a queued o
   tiers 0 and 1 (name and word starts), Low for substrings and typos; filters alone
   High. Filter-only latency on that tree: about 0.1 ms for 20 results of a rare or common
   value, 0.01 ms for an absent one, 21 ms when `in:` rejects all but 12 of 10,000 rows.
+
+**2d-2 as built:**
+- Tiers in the code are 0 to 4 (name start, word start, initials, substring, typo). A
+  name found by several lookups keeps its best tier, and a name found by its initials
+  or a substring that also starts with the text, or has a word that does, takes that
+  tier (`a1` starts with its own initials).
+- Paging: a later page holds older matches, so it is read only while it could still
+  change the results: name starts while fewer than the limit are shown, initials while
+  fewer than the limit of tiers 0 to 2 are, substrings while the results aren't full.
+- Relevance is unchanged in code: tiers 2 to 4 are Low.
+- The gate, in the trixie VM on an index of 101,000 entries with realistic names
+  (release build, 60 runs each): two-letter queries take 0.1 to 8 ms median, p95 under
+  9 ms; the slowest is a name start shared by about 20,000 names (`im` for `IMG_…`).
+  Acronym lookups take under 0.4 ms. Three letters and more are unchanged. The owner's
+  laptop benchmark still confirms both before the switch (step 3).
 
 ## Targets and benchmark (owner's laptop, real home folder)
 

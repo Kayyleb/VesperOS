@@ -75,11 +75,12 @@ fn category_relevance_ranks_exact_then_starts_then_inside_words_and_typos() {
     assert_eq!(category_relevance("my.report.pdf", "report", 1), HIGH);
     assert_eq!(category_relevance("Annual Report.pdf", "REPORT", 1), HIGH);
     assert_eq!(HIGH, 70);
-    // Inside a word (tier 2), or a typo (tier 3).
-    assert_eq!(category_relevance("report.pdf", "port", 2), LOW);
-    assert_eq!(category_relevance("report.pdf", ".pdf", 2), LOW);
-    assert_eq!(category_relevance("report.pdf", "reprot", 3), LOW);
-    assert_eq!(category_relevance("report.pdf", "reports", 3), LOW);
+    // By initials (tier 2), inside a word (tier 3), or a typo (tier 4).
+    assert_eq!(category_relevance("invoice-report.pdf", "ir", 2), LOW);
+    assert_eq!(category_relevance("report.pdf", "port", 3), LOW);
+    assert_eq!(category_relevance("report.pdf", ".pdf", 3), LOW);
+    assert_eq!(category_relevance("report.pdf", "reprot", 4), LOW);
+    assert_eq!(category_relevance("report.pdf", "reports", 4), LOW);
     assert_eq!(LOW, 30);
     // Case-insensitive on both sides, and the text is trimmed.
     assert_eq!(category_relevance("REPORT.PDF", "report", 0), HIGHEST);
