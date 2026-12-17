@@ -27,6 +27,15 @@ const FORMS: &[(char, char, char)] = &[
     ('İ', 'I', 'i'),
 ];
 
+const NONCHARACTERS: [char; 2] = ['\u{fffe}', '\u{ffff}'];
+
+#[test]
+fn noncharacters_fold_to_the_replacement_character() {
+    for c in NONCHARACTERS {
+        assert_eq!(fold_char(c).collect::<String>(), "\u{fffd}", "{c:?}");
+    }
+}
+
 #[test]
 fn characters_strings_and_name_bytes_share_one_idempotent_fold() {
     let mut sample = String::from("ΟΣ ");
@@ -48,18 +57,21 @@ fn characters_strings_and_name_bytes_share_one_idempotent_fold() {
     assert_eq!(fold_str(&fold_str(&sample)), expected);
 }
 
-// Ask the actual trigram tokenizer whether it changes any folded alphanumeric.
+// Ask whether the trigram tokenizer changes any folded letter, digit, or tested noncharacter.
 // Pack many three-character names into one row to avoid a search per code point.
 #[test]
-fn sqlite_preserves_the_folded_trigram_for_every_letter_and_digit() {
+fn sqlite_preserves_folded_trigrams_for_letters_digits_and_noncharacters() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE VIRTUAL TABLE names USING fts5(name, tokenize='trigram');
                       CREATE VIRTUAL TABLE tokens USING fts5vocab(names, 'instance');",
     )
     .unwrap();
+    let chars = (char::MIN..=char::MAX)
+        .filter(|c| c.is_alphanumeric())
+        .chain(NONCHARACTERS);
     let mut names = String::new();
-    for c in (char::MIN..=char::MAX).filter(|c| c.is_alphanumeric()) {
+    for c in chars.clone() {
         names.push('x');
         names.push_str(&fold_str(&c.to_string()));
         names.push('y');
@@ -69,7 +81,7 @@ fn sqlite_preserves_the_folded_trigram_for_every_letter_and_digit() {
         .prepare("SELECT term FROM tokens WHERE offset % 3 = 0 ORDER BY offset")
         .unwrap();
     let mut terms = stmt.query([]).unwrap();
-    for c in (char::MIN..=char::MAX).filter(|c| c.is_alphanumeric()) {
+    for c in chars {
         let term: String = terms.next().unwrap().unwrap().get(0).unwrap();
         assert_eq!(term, fold_str(&format!("x{c}y")), "U+{:04X}", c as u32);
     }
@@ -121,6 +133,26 @@ fn short_and_long_in_filters_match_the_same_final_sigma_folder() {
     put(&s, root, "report.txt", false);
     for q in ["in:ασ report", "in:νας report", "in:νασ report"] {
         assert_eq!(hits(&s, q), [(child, 0)], "{q}");
+    }
+}
+
+#[test]
+fn short_and_long_in_filters_match_folders_with_noncharacters() {
+    let t = TempDir::new();
+    for c in NONCHARACTERS {
+        let (s, root) = index(&t);
+        let folder = put(&s, root, &format!("x{c}y"), true);
+        let child = put(&s, folder, "report.txt", false);
+        put(&s, root, "report.txt", false);
+
+        for query_char in ['\u{fffd}', c] {
+            for q in [
+                format!("in:x{query_char} report"),
+                format!("in:x{query_char}y report"),
+            ] {
+                assert_eq!(hits(&s, &q), [(child, 0)], "{q:?} against {c:?}");
+            }
+        }
     }
 }
 
