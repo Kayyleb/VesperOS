@@ -180,19 +180,29 @@ fn by_name(
     // Candidates come in pages, newest first. Usually one page fills the results; more
     // are read only when `keep` or `in:` rejects many (files moved or excluded since
     // the last crawl), so a stale index can't hide a file that still exists. Bounded.
+    // Pages are in the order `resolve` ranks a tier (newest, shorter, lower id), so a
+    // tie at a page's edge can't hide the name that ranks first.
     let mut found: HashMap<i64, Ranked> = HashMap::new();
     let mut seen = Seen::default();
     let mut hits = Vec::new();
+    // Whether each lookup still reads pages. Trigram matching needs 3 characters, so
+    // shorter text finds name starts and initials only.
+    let mut want_starts = true;
+    let mut want_acronyms = acronym;
+    let mut want_contains = len >= 3;
     for page in 0..CANDIDATE_PAGES {
         let offset = page * CANDIDATES;
-        let starts = store.prefix_where(q, f, CANDIDATES, offset)?;
-        let more_starts = starts.len() as i64 == CANDIDATES;
+        let mut more_starts = false;
         let mut more_acronyms = false;
         let mut more_contains = false;
-        for c in starts {
-            add(&mut found, c, 0);
+        if want_starts {
+            let starts = store.prefix_where(q, f, CANDIDATES, offset)?;
+            more_starts = starts.len() as i64 == CANDIDATES;
+            for c in starts {
+                add(&mut found, c, 0);
+            }
         }
-        if acronym {
+        if want_acronyms {
             let initials = store.acronym_where(q, f, CANDIDATES, offset)?;
             more_acronyms = initials.len() as i64 == CANDIDATES;
             for c in initials {
@@ -200,8 +210,7 @@ fn by_name(
                 add(&mut found, c, tier);
             }
         }
-        // Trigram matching needs 3 characters; shorter queries match name starts only.
-        if len >= 3 {
+        if want_contains {
             let contains = store.substring_where(q, f, CANDIDATES, offset)?;
             more_contains = contains.len() as i64 == CANDIDATES;
             for c in contains {
@@ -221,11 +230,12 @@ fn by_name(
         // `limit` are shown, initials while fewer than `limit` of tiers 0 to 2 are, and
         // substrings while the results aren't full. Best effort: an older name found by
         // its initials or a substring that a word start lifts to tier 1 isn't looked
-        // for once the results are full of tier 2 (or 3).
+        // for once the results are full of tier 2 (or 3). A lookup that stops reads no
+        // more pages, even while another goes on.
         let shown = |tier: u8| hits.iter().filter(|h| h.tier <= tier).count();
-        let want_starts = more_starts && shown(0) < limit;
-        let want_acronyms = more_acronyms && shown(2) < limit;
-        let want_contains = more_contains && hits.len() < limit;
+        want_starts = more_starts && shown(0) < limit;
+        want_acronyms = more_acronyms && shown(2) < limit;
+        want_contains = more_contains && hits.len() < limit;
         if !want_starts && !want_acronyms && !want_contains {
             break;
         }

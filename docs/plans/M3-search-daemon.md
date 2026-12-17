@@ -805,6 +805,12 @@ going with it, `forget-opens` running and stopped, the epoch dropping a queued o
   mean reading every page).
 - Text under 3 characters finds name starts and initials, not word starts or
   substrings (those need trigrams): `re` doesn't find `my-report.pdf`.
+- Pages come in the order a tier is ranked (newest, then shorter name, then lower id),
+  so names sharing an mtime across a page's edge can't hide the one that ranks first;
+  each lookup stops paging on its own rule.
+- Not yet: initials and queries fold case differently for a few letters (Greek final
+  sigma, Turkish dotted I: `ΟΣ` misses `Ομάδα-Στοιχεία.pdf`). One folding for stored
+  names, initials and queries is a small change after 2d-2, before the switch.
 - Relevance is unchanged in code: tiers 2 to 4 are Low.
 - The gate, in the trixie VM on an index of 101,000 entries with realistic names
   (release build, 60 runs each): two-letter queries take 0.1 to 8 ms median, p95 under

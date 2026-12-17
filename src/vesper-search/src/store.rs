@@ -632,16 +632,16 @@ impl Lookup {
             Lookup::Prefix => format!(
                 "SELECT {CANDIDATE} FROM entries e
                  WHERE e.lname >= ?1 AND e.lname < ?2 AND e.parent != 0{cond}
-                 ORDER BY e.mtime DESC LIMIT ?3 OFFSET ?4"
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
             ),
             Lookup::Acronym => format!(
                 "SELECT {CANDIDATE} FROM entries e
                  WHERE e.initials >= ?1 AND e.initials < ?2 AND e.parent != 0{cond}
-                 ORDER BY e.mtime DESC LIMIT ?3 OFFSET ?4"
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
             ),
             Lookup::Substring => format!(
                 "SELECT {CANDIDATE} FROM names JOIN entries e ON e.id = names.rowid
-                 WHERE names MATCH ?1 AND e.parent != 0{cond} ORDER BY e.mtime DESC LIMIT ?2 OFFSET ?3"
+                 WHERE names MATCH ?1 AND e.parent != 0{cond} ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?2 OFFSET ?3"
             ),
             _ => format!(
                 "SELECT {CANDIDATE} FROM names JOIN entries e ON e.id = names.rowid
