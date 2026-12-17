@@ -27,8 +27,8 @@
   - [x] Live index from file events, policy file (step 2a)
   - [x] KRunner runner and control over D-Bus, `ctl` (2b)
   - [x] Service, sandbox, power and idle, ISO (2c)
-  - [ ] Search filters (`ext:`, `folder:`, `path:`, file type), acronym matching, ranking
-        by files opened (ideas credited in `docs/INSPIRATION.md`)
+  - [x] Search filters (`ext:`, `folder:`, `in:`, file type), acronym matching, ranking
+        by files opened, opt-in (2d; ideas credited in `docs/INSPIRATION.md`)
 - [ ] D-Bus interface used by the launcher
 - [ ] Settings page for what gets indexed
 
