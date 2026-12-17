@@ -76,10 +76,16 @@ check_download() {
 check_install() {
     cmp -s archive "$dest" || fail "$1 did not install the downloaded bytes"
     cmp -s fixture.sha256 "$sidecar" || fail "$1 did not write the correct SHA-256 sidecar"
-    [ ! -e "$dest.part" ] || fail "$1 left a .part file behind"
+    check_no_parts "$1"
+}
+
+check_no_parts() {
+    parts=$(find "$(dirname "$dest")" -name '*.part' -print) || fail "$1 could not check for .part files"
+    [ -z "$parts" ] || fail "$1 left a .part file behind"
 }
 
 printf '%s\n' "$fixture_sha" > fixture.sha256
+printf '%s\n' "$pinned_sha" > pinned.sha256
 setup_fetch success
 sh "$work/fetch-fixture.sh" "$dest" || fail 'matching download failed'
 check_download 'matching download'
@@ -92,7 +98,8 @@ if sh "$fetch" "$dest" 2>"$stderr"; then
 fi
 check_download 'mismatched download'
 [ ! -e "$dest" ] || fail 'hash mismatch left a destination file'
-[ ! -e "$dest.part" ] || fail 'hash mismatch left a .part file'
+[ ! -e "$sidecar" ] || fail 'hash mismatch wrote a SHA-256 sidecar'
+check_no_parts 'hash mismatch'
 grep -Fq "expected $pinned_sha" "$stderr" || fail 'hash mismatch omitted the expected hash'
 echo 'PASS: real pin rejects and cleans up mismatched bytes and reports the expected hash'
 
@@ -104,16 +111,27 @@ set -eu
 printf '%s  %s\n' "$CACHED_SHA" "$1"
 SH
 chmod +x cached-bin/sha256sum
+check_cache() {
+    PATH="$work/cached-bin:$PATH" CACHED_DEST="$dest" CACHED_SHA="$pinned_sha" \
+        sh "$fetch" "$dest" || fail "$1 was rejected"
+    [ ! -e "$CURL_ARGS" ] || fail "$1 called curl"
+    cmp -s archive "$dest" || fail "$1 was modified"
+    cmp -s pinned.sha256 "$sidecar" || fail "$1 did not write the pinned SHA-256 sidecar"
+    check_no_parts "$1"
+}
+
 setup_fetch cached
 mkdir "$(dirname "$dest")"
 cp archive "$dest"
-cache_status=0
-PATH="$work/cached-bin:$PATH" CACHED_DEST="$dest" CACHED_SHA="$pinned_sha" \
-    sh "$fetch" "$dest" || cache_status=$?
-[ ! -e "$CURL_ARGS" ] || fail 'matching cache called curl'
-[ "$cache_status" -eq 0 ] || fail 'matching cache was rejected'
-cmp -s archive "$dest" || fail 'matching cache was modified'
-echo 'PASS: the real fetch script skips curl for a matching cache'
+check_cache 'matching cache'
+echo 'PASS: a matching cache skips curl and writes the missing checksum'
+
+setup_fetch stale-sidecar
+mkdir "$(dirname "$dest")"
+cp archive "$dest"
+cp fixture.sha256 "$sidecar"
+check_cache 'matching cache with a stale sidecar'
+echo 'PASS: a matching cache skips curl and replaces a stale checksum'
 
 setup_fetch stale
 mkdir "$(dirname "$dest")"
@@ -131,7 +149,9 @@ if sh "$work/fetch-fixture.sh" "$dest" 2>"$stderr"; then
 fi
 check_download 'failed transfer'
 [ ! -e "$dest" ] || fail 'curl failure left a destination file'
-echo 'PASS: a failed transfer exits non-zero without publishing the archive'
+[ ! -e "$sidecar" ] || fail 'curl failure wrote a SHA-256 sidecar'
+[ ! -e "$sidecar.part" ] || fail 'curl failure left a partial SHA-256 sidecar'
+echo 'PASS: a failed transfer exits non-zero without publishing the archive or checksum'
 
 # Inspect the chroot hook as text since it writes to absolute paths in the image.
 sed 's/^[[:blank:]]*//' "$hook" > hook
@@ -147,11 +167,29 @@ awk '
     /^bash \/tmp\/fluent-icon-theme\/install\.sh -d \/usr\/share\/icons$/ && extracted {
         installed = 1
     }
-    /^rm -rf / && installed {
-        for (i = 3; i <= NF; i++) if ($i == "/usr/src/vesper") cleaned = 1
+    END { if (!installed) exit 1 }
+' hook || fail 'hook must verify the checksum before extracting and install to /usr/share/icons'
+
+awk '
+    /^[[:blank:]]*(#|$)/ { next }
+    /\\$/ { sub(/\\$/, ""); continued = continued $0; next }
+    { $0 = continued $0; continued = ""; last = $0 }
+    /^if \[ -f "\$archive" \] \|\| / { in_install = 1 }
+    /^fi$/ && in_install { in_install = 0; install_closed = 1 }
+    /^broken=\$\(find \/usr\/share\/icons\/\.Fluent-base \/usr\/share\/icons\/\.Fluent-dark-base +\/usr\/share\/icons\/\.Fluent-light-base -xtype l( \| head -n [1-9][0-9]*)?\)$/ && install_closed {
+        found_broken_check = 1
     }
-    END { if (!cleaned) exit 1 }
-' hook || fail 'hook must verify the checksum before extracting, install to /usr/share/icons, and remove /usr/src/vesper'
+    /^\[ -z "\$broken" \] \|\| die / && found_broken_check { checks_links = 1 }
+    /^rm -rf / {
+        for (i = 3; i <= NF; i++) {
+            if ($i == "/usr/src/vesper") {
+                removals++
+                if (!install_closed || in_install || !checks_links) exit 1
+            }
+        }
+    }
+    END { if (removals != 1 || last != "rm -rf /usr/src/vesper" || continued != "") exit 1 }
+' hook || fail 'hook must die on broken links under the three Fluent base dirs and remove /usr/src/vesper once, as its final command outside the install block'
 
 sed -n '/^for theme in Fluent Fluent-light; do$/,/^done$/p' hook |
     grep -Fxq "sed -i 's/^Inherits=hicolor\$/Inherits=breeze,hicolor/' \"/usr/share/icons/\$theme/index.theme\"" ||
