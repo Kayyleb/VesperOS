@@ -34,7 +34,7 @@
 
 ## Milestone 4: optional AI
 Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
-- [ ] Measure the tiers on real machines (the plan's test table)
+- [ ] Measure the tiers on real machines (the plan's test table; `tools/ai-bench.py`)
 - [ ] Tier detection and the AI choice at first login after install (nothing runs before it)
 - [ ] Model manager (signed manifest; download, verify, swap, remove)
 - [ ] Semantic search and file tagging, from the Basic tier up
