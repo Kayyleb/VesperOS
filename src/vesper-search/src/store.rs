@@ -2,7 +2,7 @@
 //!
 //! Every file and folder is a row in `entries`, stored as a parent id plus its name, so a
 //! rename changes one row. An indexed root has parent 0 and its full path as its name.
-//! `names` is an FTS5 trigram index over the lowercased names, kept in step by triggers.
+//! `names` is an FTS5 trigram index over the folded names (`fold`), kept in step by triggers.
 //! Each crawl has a generation number: rows it doesn't see keep an older one and are
 //! swept when it finishes, so a crawl that is killed midway is simply redone.
 
@@ -26,7 +26,7 @@ use crate::mime::MimeTable;
 use crate::query::Filters;
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// The files SQLite keeps beside a database, by suffix.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -263,9 +263,44 @@ const SUBTREE: &str = "sub(id) AS (
     SELECT id FROM entries WHERE parent = ?1
     UNION ALL SELECT e.id FROM entries e JOIN sub ON e.parent = sub.id)";
 
-/// Lowercased, lossy UTF-8 form of a name, as it is searched.
+/// Lossy UTF-8 form of a name, folded as it is searched ([`fold_str`]).
 pub fn fold(raw: &[u8]) -> String {
-    String::from_utf8_lossy(raw).to_lowercase()
+    fold_str(&String::from_utf8_lossy(raw))
+}
+
+/// Text folded as the index searches it: names, initials and queries alike.
+pub fn fold_str(text: &str) -> String {
+    text.chars().flat_map(fold_char).collect()
+}
+
+/// One character folded: Rust's lowercasing, one character at a time (so `Σ` is always
+/// `σ`, never the final `ς`), with `İ` as plain `i`, then the lowercase forms SQLite's
+/// FTS5 folds further. The trigram index folds what it is given; folding the same way
+/// here means a name matches text the same through trigrams (3 characters or more)
+/// and through `lname` and the initials (shorter text). The forms are those where
+/// SQLite 3.46's fold differs from Rust's lowercasing, over every letter and digit.
+pub fn fold_char(c: char) -> impl Iterator<Item = char> {
+    let lower = if c == '\u{130}' {
+        'i'.to_lowercase()
+    } else {
+        c.to_lowercase()
+    };
+    lower.map(|l| match l {
+        '\u{b5}' => '\u{3bc}',    // micro sign: mu
+        '\u{17f}' => 's',         // long s
+        '\u{345}' => '\u{3b9}',   // combining ypogegrammeni: iota
+        '\u{3c2}' => '\u{3c3}',   // final sigma: sigma
+        '\u{3d0}' => '\u{3b2}',   // beta symbol
+        '\u{3d1}' => '\u{3b8}',   // theta symbol
+        '\u{3d5}' => '\u{3c6}',   // phi symbol
+        '\u{3d6}' => '\u{3c0}',   // pi symbol
+        '\u{3f0}' => '\u{3ba}',   // kappa symbol
+        '\u{3f1}' => '\u{3c1}',   // rho symbol
+        '\u{3f5}' => '\u{3b5}',   // lunate epsilon
+        '\u{1e9b}' => '\u{1e61}', // long s with dot above
+        '\u{1fbe}' => '\u{3b9}',  // prosgegrammeni: iota
+        other => other,
+    })
 }
 
 /// The extension the index stores for a name folded with [`fold`]: the text after the
@@ -279,7 +314,7 @@ pub fn ext_of(lname: &str, is_dir: bool) -> &str {
 }
 
 /// The initials the index stores for a name: the first character of each word of the
-/// name without its extension, lowercased. Words split at characters that aren't
+/// name without its extension, folded ([`fold_char`]). Words split at characters that aren't
 /// letters or digits, where a lowercase letter meets an uppercase one
 /// (`InvoiceReport`), and between letters and digits (`report2024`), so the case of the
 /// original name matters: `MyTaxReturn2024.ods` gives `mtr2`.
@@ -299,7 +334,7 @@ pub fn initials_of(raw: &[u8], is_dir: bool) -> String {
         let starts =
             prev.is_none_or(|p| p.is_lowercase() && c.is_uppercase() || p.is_numeric() != c.is_numeric());
         if starts {
-            out.extend(c.to_lowercase());
+            out.extend(fold_char(c));
         }
         prev = Some(c);
     }
@@ -1218,7 +1253,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Entries whose lowercased name starts with `prefix`, newest first.
+    /// Entries whose folded name starts with `prefix`, newest first.
     pub fn prefix(&self, prefix: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
         self.prefix_where(prefix, &Filters::default(), limit, offset)
     }
@@ -1268,7 +1303,7 @@ impl Store {
         self.candidates(&sql, params_from_iter(all))
     }
 
-    /// Entries whose lowercased name contains `text` (3 characters or more), newest
+    /// Entries whose folded name contains `text` (3 characters or more), newest
     /// first, so a common query keeps the most recent matches.
     pub fn substring(&self, text: &str, limit: i64, offset: i64) -> Result<Vec<Candidate>> {
         self.substring_where(text, &Filters::default(), limit, offset)
@@ -1390,7 +1425,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The folders (roots included) whose lowercased name contains `text`: through the
+    /// The folders (roots included) whose folded name contains `text`: through the
     /// trigram index for 3 characters or more, else by reading every folder's name
     /// (folders are far fewer than files).
     pub fn folders_named(&self, text: &str) -> Result<Vec<i64>> {

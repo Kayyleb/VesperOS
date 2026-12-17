@@ -8,6 +8,7 @@
 //! errors, because the launcher can't show an inert "bad filter" row.
 
 use crate::mime::TYPE_NAMES;
+use crate::store::fold_str;
 
 /// Longer queries are cut to this many characters (no file name is longer; it also
 /// bounds the typo fallback's work).
@@ -22,7 +23,7 @@ pub const MAX_IN: usize = 64;
 /// Filters combine with AND; the values of one key with OR.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
-    /// Extensions, lowercased, without the dot.
+    /// Extensions, folded, without the dot.
     pub ext: Vec<String>,
     /// `type:` values, as names from [`TYPE_NAMES`].
     pub types: Vec<String>,
@@ -30,7 +31,7 @@ pub struct Filters {
     pub file: bool,
     /// `folder:`: folders only.
     pub folder: bool,
-    /// `in:` texts, lowercased: an item matches if a folder above it has one in its name.
+    /// `in:` texts, folded: an item matches if a folder above it has one in its name.
     pub within: Vec<String>,
 }
 
@@ -66,16 +67,16 @@ impl Filters {
 /// A parsed query.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
-    /// The name text, lowercased: the query without its filter words, trimmed, with
+    /// The name text, folded (`store::fold_str`): the query without its filter words, trimmed, with
     /// the spacing between the remaining words kept (each filter word goes with the
     /// spaces after it).
     pub text: String,
     pub filters: Filters,
 }
 
-/// Reads a query. Keys are English and case-insensitive; values are lowercased.
+/// Reads a query. Keys are English and case-insensitive; values are folded.
 pub fn parse(query: &str) -> Query {
-    let q: String = query.trim().to_lowercase().chars().take(MAX_QUERY).collect();
+    let q: String = fold_str(query.trim()).chars().take(MAX_QUERY).collect();
     let mut out = Query::default();
     let mut text = String::new();
     let mut rest = q.as_str();

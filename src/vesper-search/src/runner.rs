@@ -10,7 +10,7 @@ use crate::mime::{self, CATEGORIES, MimeTable};
 use crate::query::parse;
 use crate::rules::Rules;
 use crate::search::search_query;
-use crate::store::{Result, Store};
+use crate::store::{Result, Store, fold_str};
 use crate::{i18n, showable};
 
 /// Results per `Match`.
@@ -62,8 +62,8 @@ pub fn parse_id(id: &str) -> Option<(i64, i64)> {
 /// inside a word, or with a typo. A query of filters alone (no text) is High: the user asked for exactly that
 /// set.
 pub fn category_relevance(name: &str, text: &str, tier: u8) -> i32 {
-    let name = name.to_lowercase();
-    let text = text.trim().to_lowercase();
+    let name = fold_str(name);
+    let text = fold_str(text.trim());
     if text.is_empty() {
         return HIGH;
     }

@@ -808,9 +808,15 @@ going with it, `forget-opens` running and stopped, the epoch dropping a queued o
 - Pages come in the order a tier is ranked (newest, then shorter name, then lower id),
   so names sharing an mtime across a page's edge can't hide the one that ranks first;
   each lookup stops paging on its own rule.
-- Not yet: initials and queries fold case differently for a few letters (Greek final
-  sigma, Turkish dotted I: `ΟΣ` misses `Ομάδα-Στοιχεία.pdf`). One folding for stored
-  names, initials and queries is a small change after 2d-2, before the switch.
+
+**One case folding (after 2d-2, schema 7).** Stored names (`lname`, and so `ext` and
+the trigram index), initials, queries and the runner's relevance all fold with
+`store::fold_char`. It lowercases one character at a time with Rust (so `Σ` is always
+`σ`), treats `İ` as `i`, then maps the 13 lowercase forms that SQLite 3.46's FTS5 folds
+further (final sigma, `µ`, `ſ`, the Greek symbol forms; found by folding every letter
+and digit both ways). Before, text under 3 characters (matched against `lname` and the
+initials) and longer text (trigrams) could disagree: `ασ` missed `αθηνας`, `ΟΣ` missed
+`Ομάδα-Στοιχεία.pdf`, and `ext:İ` was name text. An older index is rebuilt once.
 - Relevance is unchanged in code: tiers 2 to 4 are Low.
 - The gate, in the trixie VM on an index of 101,000 entries with realistic names
   (release build, 60 runs each): two-letter queries take 0.1 to 8 ms median, p95 under

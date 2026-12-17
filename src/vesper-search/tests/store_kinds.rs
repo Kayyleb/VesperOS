@@ -517,6 +517,6 @@ fn an_index_of_schema_five_is_rebuilt_on_open() {
         .unwrap()
         .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!((schema, SCHEMA_VERSION), (6, 6));
+    assert_eq!((schema, SCHEMA_VERSION), (7, 7));
     assert_eq!(globs2(&db), table().identity());
 }
