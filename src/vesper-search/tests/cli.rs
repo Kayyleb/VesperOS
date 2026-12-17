@@ -456,3 +456,14 @@ fn a_symlink_in_the_db_path_keeps_the_real_index_and_side_files_private() {
         }
     }
 }
+
+#[test]
+fn two_letter_cli_query_lists_acronym_matches() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let report = t.file("home/invoice-report.pdf");
+    t.file("home/extra-invoice-report.pdf");
+    success(&home, &["index", "."]);
+    let out = success(&home, &["query", "ir"]);
+    assert_eq!(text(&out.stdout), format!("{}\n", report.display()));
+}

@@ -535,3 +535,27 @@ fn filter_only_matches_are_high_and_fall_a_hundredth_per_rank_newest_first() {
         );
     }
 }
+
+#[test]
+fn desktop_runner_accepts_two_letters() {
+    let values: Vec<_> = include_str!("../data/vesper-search.desktop")
+        .lines()
+        .filter_map(|line| line.strip_prefix("X-Plasma-Runner-Min-Letter-Count="))
+        .collect();
+    assert_eq!(values, ["2"]);
+}
+
+#[test]
+fn two_letter_runner_matches_assign_acronyms_low_relevance() {
+    let i = indexed(&["ir", "iron.txt", "invoice-report.pdf"]);
+    let items = runner::matches(&i.store, "ir", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let mut categories: Vec<_> = items
+        .iter()
+        .map(|m| (m.text.as_str(), m.category_relevance))
+        .collect();
+    categories.sort_unstable();
+    assert_eq!(
+        categories,
+        [("invoice-report.pdf", LOW), ("ir", HIGHEST), ("iron.txt", HIGH)]
+    );
+}
