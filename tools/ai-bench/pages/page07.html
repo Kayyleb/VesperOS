@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<!-- Synthetic test page for tools/ai-bench.py. Version 1. No third-party content. -->
+<title>Bench page 07: Form</title>
+<link rel="icon" href="data:,">
+<style>
+body { font: 16px/1.5 sans-serif; margin: 2rem auto; max-width: 52rem; color: #27272a; background: #fafafa; }
+h1 { font-size: 1.6rem; } .card { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; padding: 1rem; margin: .6rem 0; }
+
+</style></head>
+<body>
+<h1>Form</h1>
+<form class="card" onsubmit="return false"><p><label>Harbor <input name="harbor"></label></p><p><label>Lantern <input name="lantern"></label></p><p><label>Meadow <input name="meadow"></label></p><p><label>Copper <input name="copper"></label></p><p><label>Signal <input name="signal"></label></p><p><label>Orchard <input name="orchard"></label></p><p><label>Winter <input name="winter"></label></p><p><label>Ribbon <input name="ribbon"></label></p><button>Save</button></form>
+<script>
+// Tell the page server this page has loaded (the bench waits for all ten).
+window.addEventListener("load", function () { fetch("/loaded?p=07").catch(function () {}); });
+
+</script>
+</body></html>
