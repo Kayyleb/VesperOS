@@ -54,7 +54,9 @@ called **Vesper**.
   other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
   partition with a system already there.
 
-Planned next: optional on-device AI.
+Planned next: optional on-device AI. To help choose its hardware tiers,
+`python3 tools/ai-bench.py` measures local models on a Linux machine and writes a report
+that stays on the machine unless you share it.
 See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Try it
