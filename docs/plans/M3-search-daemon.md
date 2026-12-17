@@ -197,11 +197,16 @@ Each match keeps what M2 shows today with Baloo:
   KRunner merge them with other runners' file results; the launcher shows no other file
   runner.)
 
-**Trial and switch:** step 2 adds a launcher setting (a config key, not in the UI) that
-chooses the file runner in `RunnerModel.runners`: `baloosearch` (default) or
-`vesper-search`. The runner list only picks among enabled plugins, so step 2 also enables
-the plugin for the trial session. Step 3 flips the default and updates the 0430 hook and
-the launcher tests together.
+**Trial and switch:** (2c, as built) the launcher's `RunnerModel.runners` allows both
+`baloosearch` and `vesper-search`, and the user's `krunnerrc` (`[Plugins]`) turns exactly
+one on: Baloo by default, since the plugin is `EnabledByDefault=false`.
+`vesper-file-search vesper|baloo` flips both keys with `kwriteconfig6 --notify`, and
+KRunner's `RunnerManager` reloads on that notice (its `KConfigWatcher` on the
+`Plugins` group, KRunner 6.13), so the launcher, KRunner and Kickoff all use the new one
+from the next search, without a restart, and file results never show twice. The old
+runner is turned off first, so a switch that stops halfway leaves none on, never both. (v3 planned a launcher config key instead; one
+switch in `krunnerrc` covers every KRunner client.) Step 3 flips the default in
+`/etc/xdg/krunnerrc` and updates the 0430 hook and the launcher tests together.
 
 ### Opening a file
 
@@ -245,9 +250,12 @@ no activation token is checked in the VM.
 
 ### Start and stop
 
-- `WantedBy=graphical-session.target`, enabled for all users with
-  `systemctl --global enable` in a build hook. D-Bus activation goes through the unit
-  (`SystemdService=vesper-search.service`). Both honour the policy file (above).
+- `WantedBy=graphical-session.target`. While Baloo is the default it is not enabled for
+  everyone (a second indexer would cost battery for nothing): `vesper-file-search vesper`
+  enables it for that user, `baloo` disables it. Step 3 enables it for all users with
+  `systemctl --global enable` in the 0440 hook. D-Bus activation goes through the unit
+  only (`SystemdService=`, with `Exec=/bin/false`, so it never starts outside the
+  sandbox; the ISO ships `dbus-user-session`). Both honour the policy file (above).
 
 ### Sandbox (user unit)
 
@@ -257,7 +265,15 @@ no activation token is checked in the VM.
 - `ProtectSystem=strict` and `ProtectHome=read-only` (through user namespaces, enabled on
   Debian).
 - `StateDirectory=vesper/search` with `StateDirectoryMode=0700` (under
-  `$XDG_STATE_HOME`), plus `ReadWritePaths` for the policy file's folder.
+  `$XDG_STATE_HOME`), and `ConfigurationDirectory=vesper` for the policy file's folder
+  (made 0700 if missing; an existing folder keeps its mode, systemd only notes it).
+- `SQLITE_TMPDIR` is the state folder: SQLite needs a writable temp folder, and
+  `ProtectSystem=strict` makes `/tmp` read-only. (Found in the VM: without one the index
+  failed to open.) Not `PrivateTmp`, which would hide a search folder under `/tmp`.
+- The session bus is not filtered: opening a file goes through systemd's
+  `StartTransientUnit`, which no D-Bus filter can narrow to `kde-open`. A daemon taken
+  over could ask systemd to run something else, as any program in the session can; the
+  sandbox bounds what the daemon's own code can do with files and the network.
 - Checked in the booted image, not only on paper: a write to home fails; index and WAL
   writes work; both buses and the Wayland connection work; an opened app runs outside
   the unit with its normal environment and priority.
@@ -283,6 +299,12 @@ config files.
   - the package carries the crates' license notices in `/usr/share/doc/vesper-search/`;
   - the ISO job waits for the Rust job and installs the exact `.deb` it tested (from
     `config/packages.chroot/`).
+  - (2c, as built) `make deb` builds a toolchain image (`tools/deb-build.Dockerfile`),
+    vendors with the network on (`build-deb.sh --vendor-only`), then builds with
+    `--network none`. CI's `deb` job runs the same command on the host, installs the
+    result in a fresh trixie container, and hands it to the ISO job. The notices are
+    `/usr/share/doc/vesper-search/copyright`: each crate linked into the binary, with its
+    own license files.
 
 Once this pipeline exists, other compiled helpers cost much less. One example is fixed
 chip groups for the launcher, which the owner asked about in M2.
@@ -349,8 +371,8 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
 
    In the ISO with search **off for the launcher**: Baloo stays the default, and the
    plugin is disabled, so there are no duplicate file results in the launcher, KRunner or
-   Kickoff. The launcher's hidden setting switches a session to vesper-search for the
-   trial. **Gate:** the benchmark below, on the owner's laptop.
+   Kickoff. `vesper-file-search vesper` switches the user to vesper-search for the
+   trial (see Trial and switch). **Gate:** the benchmark below, on the owner's laptop.
    After 2c, before the switch: **2d**, search filters, acronyms and (opt-in) ranking by
    the files you open, in three PRs (see "Step 2d design").
    - **2d-1, schema and filters:** built. Filters work in the index, `Match` and the CLI;

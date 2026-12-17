@@ -47,25 +47,7 @@ impl TempDir {
 
     /// Bound the competing writer's lifetime even if its lock accidentally blocks.
     pub fn index(&self, db: &Path, root: &Path) -> Output {
-        let mut child = self
-            .command()
-            .args(["index", "--db"])
-            .arg(db)
-            .arg(root)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                child.wait().unwrap();
-                panic!("index did not return from the writer lock");
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        child.wait_with_output().unwrap()
+        output_with_timeout(self.command().args(["index", "--db"]).arg(db).arg(root))
     }
 
     /// Sorted paths of the entries directly inside the temp folder.
@@ -92,6 +74,23 @@ impl TempDir {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
+}
+
+/// A short-lived command that should return even while the parent holds a lock. Its
+/// output is read only once it exits: a child printing more than a pipe holds (about
+/// 64 KiB) would block and be killed as timed out.
+pub fn output_with_timeout(cmd: &mut Command) -> Output {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("timed out waiting for {cmd:?}");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    child.wait_with_output().unwrap()
 }
 
 fn make_writable(p: &Path) {

@@ -44,6 +44,9 @@ for runner in krunner_services krunner_systemsettings calculator krunner_session
 done
 [ -f "$root/usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop" ] ||
 	fail "missing the Baloo file search runner (plasma-runner-baloosearch.desktop)"
+# Vesper's own file search, off until switched on (vesper-file-search vesper).
+[ -f "$root/usr/share/krunner/dbusplugins/vesper-search.desktop" ] ||
+	fail "missing Vesper's file search runner (vesper-search.desktop, from the vesper-search package)"
 # Debian ships Baloo with indexing off, which would leave file search empty; Vesper's
 # system default turns on file-name indexing.
 baloo=$root/etc/xdg/baloofilerc

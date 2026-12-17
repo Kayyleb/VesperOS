@@ -26,6 +26,13 @@ pub enum Request {
     Reset,
 }
 
+impl Request {
+    /// Whether it changes the policy file (or deletes the index) when run offline.
+    pub fn changes_policy(&self) -> bool {
+        matches!(self, Request::Edit(_) | Request::Reset)
+    }
+}
+
 /// Where things are, for the file and the index.
 pub struct Places {
     pub db: PathBuf,
@@ -109,7 +116,12 @@ pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
                 "the search daemon is running but not on this session bus".into(),
             ));
         }
-        // A folder that can't be written: reading still works, and saving says why.
+        // A lock that can't be taken (a folder that can't be written, a link in the
+        // lock's place): reading still works, but no change is made without it, or a
+        // daemon on another bus could overwrite it.
+        Err(e) if request.changes_policy() => {
+            return Err(Error::Failed(format!("can't lock the search policy: {e}")));
+        }
         Err(_) => None,
     };
     offline(request, places, out)

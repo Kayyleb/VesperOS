@@ -202,50 +202,31 @@ fn sigkill_after_commit_preserves_ids_and_restart_resumes_watching_without_a_wal
 
 #[test]
 fn sigint_applies_events_already_read_by_the_daemon() {
-    let t = TempDir::new();
-    let Some(bus) = busenv::start_bus(&t) else { return };
-    let first = t.file("home/first");
-    let mut d = Daemon::spawn(&t, &bus, "sigint.log", false);
-    wait_indexed(&t, &mut d, &first);
-    wait_for("first walk to finish logging", || {
+    let Some(env) = busenv::Env::new() else { return };
+    env.t.file("home/first");
+    let marker = env.t.path("batch-pending");
+    let mut cmd = env.command();
+    busenv::preload(&env.t, "pending_batch.c", &mut cmd);
+    let mut d = env.spawn_logged(
+        "sigint.log",
+        cmd.arg("daemon").env("VESPER_TEST_BATCH_PENDING", &marker),
+    );
+    wait_for("the initial walk", || {
         d.alive();
         d.logs().contains("index current")
     });
 
-    // The idle daemon's next read is from inotify. Observe the read before
-    // signalling so this tests the userspace queue, without a timing sleep.
-    // /proc/<pid>/io adds up all threads; the writer thread is the one that reads
-    // inotify (its name is cut to 15 characters).
-    let task = format!("/proc/{}/task", d.child.id());
-    let io = fs::read_dir(&task)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| fs::read_to_string(p.join("comm")).is_ok_and(|name| name.starts_with("vesper-search w")))
-        .expect("the writer thread")
-        .join("io");
-    let read_calls = || -> u64 {
-        fs::read_to_string(&io)
-            .unwrap()
-            .lines()
-            .find_map(|line| line.strip_prefix("syscr: "))
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
-    let before = read_calls();
-    let queued = t.file("home/queued-before-signal");
-    wait_for("daemon to read the queued event", || {
+    // One IN_CREATE, with no later write/close event that could index it independently.
+    let queued = env.home().join("queued-before-signal");
+    fs::hard_link(env.t.file("source"), &queued).unwrap();
+    wait_for("the writer to park with the named event queued", || {
         d.alive();
-        read_calls() > before
+        marker.exists()
     });
-    assert_eq!(d.signal(libc::SIGINT).code(), Some(0));
-    assert!(
-        Store::open_read(&t.path(DB))
-            .unwrap()
-            .find(&queued)
-            .unwrap()
-            .is_some()
-    );
+    let row = || Store::open_read(&env.db()).unwrap().find(&queued).unwrap();
+    assert_eq!(row(), None, "normal batching already applied the event");
+    assert_eq!(d.signal(libc::SIGINT).code(), Some(0), "{}", d.logs());
+    assert!(row().is_some(), "shutdown did not commit the pending event");
 }
 
 #[test]

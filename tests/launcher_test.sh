@@ -81,8 +81,8 @@ for prop in ('showRecentApps', 'showRecentDocs', 'showAllAppsCategorized',
 locate(root, 'showAllApps: true')
 runner = body(main, 'Kicker.RunnerModel')
 locate(runner, 'mergeResults: true')
-expected = ['krunner_services', 'krunner_systemsettings', 'baloosearch', 'calculator',
-            'krunner_sessions', 'krunner_powerdevil']
+expected = ['krunner_services', 'krunner_systemsettings', 'baloosearch', 'vesper-search',
+            'calculator', 'krunner_sessions', 'krunner_powerdevil']
 runners = body(runner, 'runners:', '[', ']')
 assert ast.literal_eval('[' + ''.join(runners) + ']') == expected, runners
 # activationTogglesExpanded belongs to PlasmoidItem in Plasma 6, not to the Applet.
@@ -414,6 +414,8 @@ for runner in ('krunner_services', 'krunner_systemsettings', 'calculator', 'krun
     plugins[qt / 'plugins/kf6/krunner' / (runner + '.so')] = runner
 baloo = Path('usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop')
 plugins[baloo] = baloo.name
+vesper_runner = Path('usr/share/krunner/dbusplugins/vesper-search.desktop')
+plugins[vesper_runner] = vesper_runner.name
 for relative in plugins:
     (image / relative).parent.mkdir(parents=True, exist_ok=True)
     (image / relative).touch()

@@ -1,0 +1,100 @@
+#!/bin/sh
+# vesper-file-search: which file search the launcher, KRunner and Kickoff use.
+#
+# Usage:
+#   vesper-file-search             print which is in use: vesper, baloo, both or none
+#   vesper-file-search vesper      use Vesper's own file search (vesper-search)
+#   vesper-file-search baloo       use Baloo (the default for now)
+#
+# Both are KRunner runners, and the launcher allows both: this turns one on and the other
+# off in the user's krunnerrc ([Plugins]). KRunner reloads its runners on the change, so
+# the next search in the launcher, KRunner or Kickoff uses the new one, without a restart,
+# and file results never show twice. The old one is turned off first: a switch that
+# stops halfway leaves none on (run it again), never both. Trying Vesper's search leaves
+# Baloo's index as it is. Vesper's search (its user service) starts now and with each
+# session, and indexes the home folder the first time; switching back stops it.
+set -eu
+
+# Where the runners' plugin files are (an override for the tests).
+runners=${VESPER_RUNNER_DIR:-/usr/share/krunner/dbusplugins}
+
+usage() {
+	sed -n 's/^#   //p' "$0" >&2
+	exit 2
+}
+
+die() {
+	echo "vesper-file-search: $*" >&2
+	exit 1
+}
+
+# Whether a runner is on: KConfig's own reading of the value ("yes", "1" and so on count
+# too), told by kreadconfig6's exit code.
+enabled() {
+	if kreadconfig6 --file krunnerrc --group Plugins --key "$1Enabled" --type bool --default "$2"; then
+		return 0
+	else
+		rc=$?
+	fi
+	[ "$rc" -eq 1 ] || die "can't read krunnerrc (kreadconfig6 failed: $rc)"
+	return 1
+}
+
+turn() {
+	kwriteconfig6 --notify --file krunnerrc --group Plugins --key "$1Enabled" --type bool "$2"
+}
+
+status() {
+	if enabled vesper-search false; then vesper=on; else vesper=off; fi
+	if enabled baloosearch true; then baloo=on; else baloo=off; fi
+	case $vesper/$baloo in
+	on/on) echo both ;;
+	on/off) echo vesper ;;
+	off/on) echo baloo ;;
+	*) echo none ;;
+	esac
+}
+
+# The user service with the session: Vesper's search keeps its index current only while
+# it runs. Not fatal: D-Bus activation still starts it at the first search.
+service() {
+	systemctl --user "$@" vesper-search.service ||
+		echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
+}
+
+# use <name> <runner> <plugin file> <other runner> <other's default>
+use() {
+	[ -f "$runners/$3" ] || die "the $2 runner is not installed ($runners/$3)"
+	now=$(status) || exit 1
+	[ "$now" != "$1" ] || return 0
+	turn "$4" false || die "can't change krunnerrc; nothing was switched"
+	# A key locked down ([$i]) is not written, though the write succeeds: never turn the
+	# new one on while the old one is still on.
+	if enabled "$4" "$5"; then
+		die "krunnerrc keeps $4 on (is it locked down?); nothing was switched"
+	fi
+	if ! turn "$2" true; then
+		# Put the old one back rather than leave no file search.
+		turn "$4" true || true
+		die "can't change krunnerrc; nothing was switched"
+	fi
+	now=$(status) || exit 1
+	[ "$now" = "$1" ] || die "krunnerrc still says $now (is it locked down?)"
+}
+
+[ $# -le 1 ] || usage
+[ $# -eq 1 ] || {
+	status
+	exit
+}
+case $1 in
+vesper)
+	use vesper vesper-search vesper-search.desktop baloosearch true
+	service enable --now
+	;;
+baloo)
+	use baloo baloosearch plasma-runner-baloosearch.desktop vesper-search false
+	service disable --now
+	;;
+*) usage ;;
+esac
