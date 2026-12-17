@@ -148,6 +148,7 @@ _KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 def parse_pins(text):
     """Parse ai-bench.pins text into {(kind, key): Pin}; raise PinError naming the line."""
     pins = {}
+    llama_tag = None                      # (tag, line) of the first llama entry
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -184,10 +185,13 @@ def parse_pins(text):
             raise PinError(f"line {n}: license {lic!r} is not apache-2.0 or mit")
         if (kind, key) in pins:
             raise PinError(f"line {n}: duplicate entry {kind} {key}")
+        if kind == "llama":
+            if llama_tag is None:
+                llama_tag = (rev, n)
+            elif rev != llama_tag[0]:
+                raise PinError(f"line {n}: llama tag {rev} differs from {llama_tag[0]} on "
+                               f"line {llama_tag[1]}; all llama entries share one release tag")
         pins[(kind, key)] = Pin(kind, key, repo, rev, name, int(size), sha, lic, optional)
-    for k in ("cpu", "vulkan", "cuda", "cudart"):
-        if ("llama", k) in pins and pins[("llama", k)].revision != _first_llama_tag(pins):
-            raise PinError("all llama entries must share one release tag")
     return pins
 
 
@@ -269,6 +273,27 @@ def download_pin(pin, cache, opener=None, log=print, chunk=1 << 20):
 
 # --------------------------------------------------------------- safe extraction
 
+def _exchange(a, b):
+    """Swap two paths in one step (Linux renameat2 RENAME_EXCHANGE, macOS renamex_np
+    RENAME_SWAP), so b is never missing. False when the system can't, and the caller
+    falls back to two renames."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+            at_fdcwd, rename_exchange = -100, 2
+            r = libc.renameat2(at_fdcwd, os.fsencode(a), at_fdcwd, os.fsencode(b),
+                               rename_exchange)
+        elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+            rename_swap = 2
+            r = libc.renamex_np(os.fsencode(a), os.fsencode(b), rename_swap)
+        else:
+            return False
+        return r == 0
+    except (OSError, AttributeError):
+        return False
+
+
 def safe_extract(archive, dest, free_bytes=None):
     """Unpack a tar archive into dest through a private staging folder next to it, with
     Python's "data" filter (no absolute paths, no "..", no links or devices leaving the
@@ -288,11 +313,19 @@ def safe_extract(archive, dest, free_bytes=None):
             if unpacked > free:
                 raise BenchError(f"not enough disk to unpack: {unpacked / GiB:.2f} GiB needed")
             tar.extractall(staging, filter="data")
-        if os.path.lexists(dest):
-            old = tempfile.mkdtemp(prefix=".old-", dir=parent)
-            os.rename(dest, os.path.join(old, "x"))
-        os.rename(staging, dest)
-        staging = None
+        if os.path.lexists(dest) and _exchange(staging, dest):
+            pass                          # staging now holds the old install; removed below
+        else:
+            if os.path.lexists(dest):
+                old = tempfile.mkdtemp(prefix=".old-", dir=parent)
+                os.rename(dest, os.path.join(old, "x"))
+            try:
+                os.rename(staging, dest)
+            except OSError:
+                if old:                   # put the old install back
+                    os.rename(os.path.join(old, "x"), dest)
+                raise
+            staging = None
     except tarfile.FilterError as e:
         raise BenchError(f"unsafe archive {os.path.basename(archive)}: {type(e).__name__}") from None
     except tarfile.TarError as e:
@@ -373,7 +406,7 @@ def select_device(devices, backend, wanted=None):
 
 _OFFLOAD_RE = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 _USING_RE = re.compile(r"using device (\S+) \(")
-_BUFFER_RE = re.compile(r"(\S+) (?:model|KV) buffer size\s*=\s*([\d.]+) MiB")
+_BUFFER_RE = re.compile(r"(\S+) (model|KV) buffer size\s*=\s*([\d.]+) MiB")
 
 
 def _is_device_buffer(name):
@@ -384,15 +417,17 @@ def check_offload(log_text, backend, device_name, placement="full"):
     """Check from the server's load log where the model went. Returns (valid, reason,
     info). A CPU run must put nothing on a GPU; a GPU run must offload every layer to its
     named device and no other. A fallback or unexpected split makes the run invalid."""
-    info = {"offloaded": None, "layers": None, "devices": [], "buffers": {}}
+    info = {"offloaded": None, "layers": None, "devices": [], "buffers": {}, "kv": {}}
     m = None
     for m in _OFFLOAD_RE.finditer(log_text):
         pass
     if m:
         info["offloaded"], info["layers"] = int(m[1]), int(m[2])
     info["devices"] = sorted(set(_USING_RE.findall(log_text)))
-    for name, mib in _BUFFER_RE.findall(log_text):
+    for name, kind, mib in _BUFFER_RE.findall(log_text):
         info["buffers"][name] = info["buffers"].get(name, 0.0) + float(mib)
+        if kind == "KV":
+            info["kv"][name] = info["kv"].get(name, 0.0) + float(mib)
     gpu_buffers = sorted(n for n in info["buffers"] if _is_device_buffer(n))
 
     if backend == "cpu":
@@ -412,9 +447,15 @@ def check_offload(log_text, backend, device_name, placement="full"):
         return False, f"model split onto {', '.join(others)} besides {device_name}", info
     if info["offloaded"] != info["layers"]:
         return False, f"only {info['offloaded']}/{info['layers']} layers on {device_name}", info
-    if placement == "experts-in-ram" and not any(
-            n.startswith("CPU") for n in info["buffers"]):
-        return False, "experts were not kept in RAM (no CPU model buffer)", info
+    if placement == "experts-in-ram":
+        # Only the expert weights belong in RAM; the KV cache stays on the GPU.
+        cpu_model = [n for n in info["buffers"]
+                     if n.startswith("CPU") and info["buffers"][n] > info["kv"].get(n, 0.0)]
+        if not cpu_model:
+            return False, "experts were not kept in RAM (no CPU model buffer)", info
+        cpu_kv = sorted(n for n in info["kv"] if not _is_device_buffer(n))
+        if cpu_kv:
+            return False, f"KV cache went to {', '.join(cpu_kv)} instead of {device_name}", info
     return True, "", info
 
 
@@ -461,6 +502,8 @@ def visible_content(text):
     """True when answer text holds something printable: whitespace and a leading
     <think>...</think> block (thinking printed into the answer) don't count."""
     s = text.lstrip()
+    if s and "<think>".startswith(s):
+        return False                      # maybe the start of a <think> tag split across deltas
     if s.startswith("<think>"):
         end = s.find("</think>")
         if end < 0:
@@ -1129,11 +1172,13 @@ def clean_text(text, secret_words=(), limit=300):
     words (key, user name, host name, home folder), paths, UUIDs, long hex strings,
     e-mail addresses and PCI addresses."""
     s = str(text)
+    # Paths first: replacing a user name inside one first would leave "/home/[removed]/x",
+    # which the path pattern no longer matches.
+    s = _PATH_RE.sub("[path]", s)
     for w in sorted((w for w in secret_words if w and len(w) >= 2), key=len, reverse=True):
         s = s.replace(w, "[removed]")
     s = _UUID_RE.sub("[id]", s)
     s = _EMAIL_RE.sub("[email]", s)
-    s = _PATH_RE.sub("[path]", s)
     s = _PCI_RE.sub("[pci]", s)
     s = _HEX_RE.sub("[hex]", s)
     s = "".join(c if c.isprintable() else " " for c in s)
@@ -1359,11 +1404,15 @@ def auto_check(task, output):
         return {"ok": all(kept) and not too_long,
                 "detail": f"{sum(kept)}/{len(kept)} facts kept" + ("; too long" if too_long else "")}
     if kind == "launcher":
-        m = re.search(r"\{.*\}", text, re.S)
-        try:
-            got = json.loads(m[0]) if m else None
-        except ValueError:
-            got = None
+        got = None
+        dec = json.JSONDecoder()
+        for i, c in enumerate(text):      # the first complete JSON object in the answer
+            if c == "{":
+                try:
+                    got = dec.raw_decode(text, i)[0]
+                    break
+                except ValueError:
+                    continue
         if not isinstance(got, dict):
             return {"ok": False, "detail": "no JSON object"}
 
