@@ -4,7 +4,7 @@ Source: Claude artifact "Debian-based OS: desktop prototype" (`project/Main.dc.h
 
 Legend: **[custom]** = Plasma cannot do this out of the box. **[conflict]** = disagrees with `docs/DESIGN.md`.
 
-Font: Inter 400/500/600, fallback `system-ui`. Fractional sizes are used (12.5, 13.5, 21). Icons in the prototype are inline line icons (24px viewBox, stroke 1.7 to 2, round caps and joins), not Papirus.
+Font: Inter 400/500/600, fallback `system-ui`. Fractional sizes are used (12.5, 13.5, 21). Icons in the prototype are inline line icons (24px viewBox, stroke 1.7 to 2, round caps and joins), not taken from an icon theme.
 
 ## 0. Tokens (as used by the prototype)
 
@@ -148,7 +148,7 @@ Not covered by DESIGN.md:
 
 Conflicts or doubtful points:
 1. **[conflict] Naming**: About page says "YourOS" and Base "Debian stable"; project is Vesper on Debian 13. Treat as placeholder.
-2. **[conflict] Icons**: DESIGN.md says Papirus for now; prototype draws custom line glyphs (stroke 1.7-2) and letter-initial tiles for apps. Use Papirus; the dock/menu/launcher glyphs are a stylistic reference.
+2. **[conflict] Icons**: DESIGN.md names the Fluent icon theme (Papirus before 2026-12-16); prototype draws custom line glyphs (stroke 1.7-2) and letter-initial tiles for apps. Use Fluent; the dock/menu/launcher glyphs are a stylistic reference.
 3. **[conflict-ish] Platform**: a macOS-style top menu bar (app name + File/Edit/...) plus a floating dock is a different model from default Plasma; the spec for Milestone 1 mentions a dock via Plasma panel but not a top bar. Confirm whether the top bar is in scope.
 4. Accent set matches DESIGN.md exactly (Neutral, Sage, Amber, Rose, Blue; hex values identical): no conflict.
 5. "System" app category has no chip; chip list is 6 entries (All apps + 5 categories) while the data has 6 categories (adds System).
