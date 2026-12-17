@@ -249,15 +249,70 @@ for path in Path(sys.argv[1]).rglob('*.svg'):
 PY
 }
 
-logo_expect_rejection() {
-    rejected=$1
+expect_logo_rejection() {
+    generator=$1
+    rejected=$2
     status=0
-    gen_logo "$rejected" --tokens "$work/logo-invalid.json" 2>"$work/logo.stderr" || status=$?
+    "$generator" "$rejected" --tokens "$work/logo-invalid.json" 2>"$work/logo.stderr" || status=$?
     if [ "$status" -ne 1 ]; then
-        printf 'logo.py exited %s, expected 1\n' "$status"
+        printf '%s exited %s, expected 1\n' "$generator" "$status"
         cat "$work/logo.stderr"
         return 1
     fi
+}
+
+reject_logo_with_seeded_outputs() {
+    fixture=$(mktemp -d "$work/seeded.XXXXXXXX")
+    reference="$fixture/reference"
+    seeded="$fixture/output"
+    cp -R "$2" "$reference"
+    # Seed every output with different bytes so even a write of valid output is visible.
+    find "$reference" -type f -exec sh -c '
+        for file do
+            printf "existing output\000\377\n" >"$file" || exit 1
+        done
+    ' sh {} +
+    cp -R "$reference" "$seeded"
+    expect_logo_rejection "$1" "$seeded"
+    compare_outputs "$seeded" "$reference"
+    cat "$work/logo.stderr"
+    if [ "$1" = gen_logo ]; then
+        grep -Fxq 'logo check failed:' "$work/logo.stderr"
+    fi
+}
+
+logo_reject_geometry() {
+    change_token "$work/logo-invalid.json" "$1" "$2"
+    reject_logo_with_seeded_outputs gen_logo "$logo"
+    grep -Fq "$1:" "$work/logo.stderr"
+}
+
+logo_reject_nonfinite() {
+    # 1e999 is valid JSON syntax and overflows to infinity when decoded.
+    change_token "$work/logo-overflow.json" "$1" "$2"
+    sed 's/"1e999"/1e999/g' "$work/logo-overflow.json" >"$work/logo-invalid.json"
+    reject_logo_with_seeded_outputs gen_logo "$logo"
+    grep -Fq "$1:" "$work/logo.stderr"
+}
+
+tile_contrast_failure='tile root #123456 on tile #123456: 1.00:1, needs 3.0:1'
+
+logo_reports_independent_failures() {
+    change_token "$work/logo-invalid.json" logo.dark.star '"#12345g"' \
+        logo.tile.root '"#123456"' logo.tile.fill '"#123456"'
+    reject_logo_with_seeded_outputs gen_logo "$logo"
+    grep -Fq 'logo.dark.star:' "$work/logo.stderr"
+    grep -Fq "$tile_contrast_failure" "$work/logo.stderr"
+}
+
+generator_rejects_logo() {
+    entry_point=$1
+    valid_outputs=$2
+    expected=$3
+    shift 3
+    change_token "$work/logo-invalid.json" "$@"
+    reject_logo_with_seeded_outputs "$entry_point" "$valid_outputs"
+    grep -Fq "$expected" "$work/logo.stderr"
 }
 
 logo_reject_contrast() {
@@ -278,7 +333,7 @@ for pair in pairs:
     target[field] = tokens['logo'][mode]['root']
 Path(destination).write_text(json.dumps(tokens))
 PY
-    logo_expect_rejection "$work/logo-rejected"
+    expect_logo_rejection gen_logo "$work/logo-rejected"
     [ ! -e "$work/logo-rejected" ]
     for pair do
         mode=${pair%%:*}
@@ -292,7 +347,7 @@ PY
         printf 'existing %s\000\377\n' "$file" >"$work/logo-seeded-reference/$file"
     done
     cp -R "$work/logo-seeded-reference" "$work/logo-seeded"
-    logo_expect_rejection "$work/logo-seeded"
+    expect_logo_rejection gen_logo "$work/logo-seeded"
     compare_outputs "$work/logo-seeded" "$work/logo-seeded-reference"
     rm -r "$work/logo-seeded"
 }
@@ -301,7 +356,7 @@ logo_bad_hex() {
     # Every logo color, the unchecked-contrast stars included, must be #rrggbb.
     for key in light.root light.star dark.root dark.star tile.fill tile.root tile.star; do
         change_token "$work/logo-invalid.json" "logo.$key" '"#12345g"'
-        logo_expect_rejection "$work/logo-bad-hex"
+        expect_logo_rejection gen_logo "$work/logo-bad-hex"
         grep -F "logo.$key: not a #rrggbb color: '#12345g'" "$work/logo.stderr"
         [ ! -e "$work/logo-bad-hex" ]
     done
@@ -314,7 +369,7 @@ logo_contrast_threshold() {
     gen_logo "$work/logo-just-passes" --tokens "$work/logo-just-passes.json"
     change_token "$work/logo-invalid.json" logo.light.root '"#959595"' \
         modes.light.surface.window '"#ffffff"' modes.light.surface.view '"#ffffff"'
-    logo_expect_rejection "$work/logo-just-fails"
+    expect_logo_rejection gen_logo "$work/logo-just-fails"
     grep -F 'light root #959595 on light window #ffffff:' "$work/logo.stderr"
     [ ! -e "$work/logo-just-fails" ]
 }
@@ -1626,11 +1681,6 @@ make_gen_outputs() {
         cat "$work/make-gen.log" "$work/make-gen.stderr"
         return 1
     }
-    first_command=$(sed -n '1p' "$work/make-gen.log")
-    if [ "$first_command" != 'python3 tools/gen/logo.py' ]; then
-        printf 'expected logo.py first in make gen, got: %s\n' "$first_command"
-        return 1
-    fi
     logo_committed "$staging/$committed_logo" "$staging/$committed_icons"
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
     compare_outputs "$staging/$committed_plasmatheme" "$committed_plasmatheme"
@@ -1788,6 +1838,32 @@ done
 run_case 'logo: reports all five failures and preserves outputs' logo_reject_contrast "$@"
 run_case 'logo: enforces the 3:1 threshold' logo_contrast_threshold
 run_case 'logo: rejects malformed hex in any logo color without writing' logo_bad_hex
+while IFS='|' read -r key value; do
+    run_case "logo: rejects $key = $value and preserves outputs" logo_reject_geometry "$key" "$value"
+done <<'EOF'
+logo.view_box|[0, 0, 100]
+logo.view_box|["0", 0, 100, 100]
+logo.view_box|[0, 0, 0, 100]
+logo.view_box|[0, 0, -1, 100]
+logo.view_box|[0, 0, 100, 0]
+logo.view_box|[0, 0, 100, -1]
+logo.root_width|0
+logo.root_width|-1
+logo.root_width|true
+logo.root|""
+logo.star|""
+logo.tile.radius|-0.01
+logo.tile.radius|0.51
+logo.tile.mark_width|0
+logo.tile.mark_width|-0.01
+logo.tile.mark_width|1.01
+logo.root_width|10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+logo.dark.star|["#a08be8"]
+logo.tile.fill|null
+EOF
+run_case 'logo: rejects a nonfinite view box coordinate' logo_reject_nonfinite logo.view_box '["1e999", 0, 100, 100]'
+run_case 'logo: rejects a nonfinite root width' logo_reject_nonfinite logo.root_width '"1e999"'
+run_case 'logo: reports an invalid dark star and independent tile contrast failure' logo_reports_independent_failures
 
 run_case 'colors: generates exactly ten named schemes' colors_generate
 run_case 'colors: scheme names, sections and RGB values' check_colors format
@@ -1850,7 +1926,20 @@ run_case 'boot splash: SVG geometry, dark scene, title, version and stars' check
 run_case 'boot splash: excludes star centers on all four title box edges' bootsplash_title_edges
 run_case 'boot splash: GRUB template changes only the title and dark palette colors' bootsplash_grub_theme
 run_case 'boot splash: ISOLINUX template changes only ARGB colors and uses translucent selection' bootsplash_isolinux_menu
-run_case 'make gen: runs logo first and reproduces logo, installer, Plasma theme and boot splash' make_gen_outputs
+for entry in installer bootsplash; do
+    case $entry in
+        installer) valid_outputs=$installer ;;
+        bootsplash) valid_outputs=$bootsplash ;;
+    esac
+    run_case "$entry: rejects 1:1 logo tile contrast and preserves outputs" \
+        generator_rejects_logo "gen_$entry" "$valid_outputs" "$tile_contrast_failure" \
+        logo.tile.root '"#123456"' logo.tile.fill '"#123456"'
+    run_case "$entry: rejects an invalid dark star and preserves outputs" \
+        generator_rejects_logo "gen_$entry" "$valid_outputs" 'logo.dark.star:' logo.dark.star '"#12345g"'
+    run_case "$entry: rejects a bad logo view box and preserves outputs" \
+        generator_rejects_logo "gen_$entry" "$valid_outputs" 'logo.view_box:' logo.view_box '[0, 0, 0, 100]'
+done
+run_case 'make gen: reproduces logo, installer, Plasma theme and boot splash' make_gen_outputs
 
 if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 9))' >/dev/null 2>&1; then
     run_case 'generators: /usr/bin/python3 outputs match the committed files' python39_generators

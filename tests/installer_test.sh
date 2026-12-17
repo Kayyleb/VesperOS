@@ -290,40 +290,41 @@ run_hook() {
 check_system_logo_branding() {
     python3 -I - "$work" "$includes" <<'PY'
 import os
-import re
-import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 work, includes = map(Path, sys.argv[1:])
-source = Path('config/hooks/live/0200-branding.hook.chroot').read_text()
+hook = Path('config/hooks/live/0200-branding.hook.chroot')
 icon = Path('usr/share/icons/hicolor/scalable/apps/vesper.svg')
 stubs = work / 'branding-bin'
 stubs.mkdir()
 divert = stubs / 'dpkg-divert'
-divert.write_text('#!/bin/sh\nexit 0\n')
+divert.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >>"$DIVERT_LOG"\n')
 divert.chmod(0o755)
 env = dict(os.environ, PATH=str(stubs) + os.pathsep + os.environ['PATH'])
 
 for case in ('valid', 'missing-icon', 'missing-logo-line'):
-    root = work / ('branding-' + case)
+    root = work / ('branding root ' + case)
     (root / 'etc').mkdir(parents=True)
     (root / 'usr/lib').mkdir(parents=True)
     if case != 'missing-icon':
         (root / icon).parent.mkdir(parents=True)
         shutil.copyfile(includes / icon, root / icon)
-    # Relocate absolute image paths for the fixture, retaining the relative symlink target.
-    script = re.sub(r'(?<!\.)/(?:etc|usr)/[\w./-]+',
-                    lambda match: shlex.quote(str(root) + match[0]), source)
+    script = hook
     if case == 'missing-logo-line':
-        script = script.replace('\nLOGO=vesper\n', '\n')
-    result = subprocess.run(['sh', '-s'], input=script, text=True, capture_output=True, env=env)
+        script = work / 'branding-without-logo.hook.chroot'
+        script.write_text(hook.read_text().replace('\nLOGO=vesper\n', '\n'))
+    divert_log = root / 'divert.log'
+    result = subprocess.run(['sh', str(script)], text=True, capture_output=True,
+                            env=dict(env, VESPER_ROOT=str(root), DIVERT_LOG=str(divert_log)))
+    assert result.returncode == (0 if case == 'valid' else 1), (case, result)
+    args = divert_log.read_text().splitlines()
+    assert args[:2] == ['--root', str(root)], (case, args)
     release = (root / 'etc/os-release').read_text().splitlines()
     lines = [line for line in release if line.startswith('LOGO=')]
     assert lines == ([] if case == 'missing-logo-line' else ['LOGO=vesper']), (case, lines)
-    assert result.returncode == (0 if case == 'valid' else 1), (case, result)
     assert (root / 'etc/hostname').exists() == (case == 'valid'), case
 PY
 }
