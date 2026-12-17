@@ -19,9 +19,34 @@ bg=$(sed -n 's/^background=//p' "$theme/theme.conf.user")
 [ -n "$bg" ] || fail "no background= in $theme/theme.conf.user"
 [ -s "$root$bg" ] || fail "background $bg missing or empty"
 
-# SDDM reads /usr/lib/sddm/sddm.conf.d, then /etc/sddm.conf.d (each in name order), then
-# /etc/sddm.conf; the last Current= wins.
-current=$(for f in "$root"/usr/lib/sddm/sddm.conf.d/*.conf "$root"/etc/sddm.conf.d/*.conf "$root"/etc/sddm.conf; do
-	[ -f "$f" ] && sed -n 's/^[[:space:]]*Current[[:space:]]*=[[:space:]]*//p' "$f"
-done | tail -n 1)
+# Read the files the way SDDM 0.21 does (src/common/ConfigReader.cpp): every non-hidden file
+# in /usr/lib/sddm/sddm.conf.d, then in /etc/sddm.conf.d (each in name order, any name, not
+# only *.conf), then /etc/sddm.conf. Each file starts outside any section, text from the
+# first # is a comment, and the last [Theme] Current= wins. SDDM sorts names locale-aware;
+# the shell glob sorts by the build's locale, the same for plain names like these.
+set --
+for f in "$root"/usr/lib/sddm/sddm.conf.d/* "$root"/etc/sddm.conf.d/* "$root"/etc/sddm.conf; do
+	if [ -f "$f" ]; then set -- "$@" "$f"; fi
+done
+current=
+if [ $# -gt 0 ]; then
+	current=$(awk '
+		FNR == 1 { section = "" }
+		{
+			line = $0
+			sub(/#.*/, "", line)
+			gsub(/^[ \t\r]+|[ \t\r]+$/, "", line)
+		}
+		index(line, "=") > 0 {
+			name = substr(line, 1, index(line, "=") - 1)
+			value = substr(line, index(line, "=") + 1)
+			gsub(/^[ \t]+|[ \t]+$/, "", name)
+			gsub(/^[ \t]+|[ \t]+$/, "", value)
+			if (section == "Theme" && name == "Current") current = value
+			next
+		}
+		line ~ /^\[.*\]$/ { section = substr(line, 2, length(line) - 2) }
+		END { print current }
+	' "$@")
+fi
 [ "$current" = breeze ] || fail "SDDM theme is '$current', not breeze"
