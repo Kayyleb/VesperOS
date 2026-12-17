@@ -8,7 +8,7 @@
 //! errors, because the launcher can't show an inert "bad filter" row.
 
 use crate::mime::TYPE_NAMES;
-use crate::store::fold_str;
+use crate::store::fold_char;
 
 /// Longer queries are cut to this many characters (no file name is longer; it also
 /// bounds the typo fallback's work).
@@ -76,7 +76,8 @@ pub struct Query {
 
 /// Reads a query. Keys are English and case-insensitive; values are folded.
 pub fn parse(query: &str) -> Query {
-    let q: String = fold_str(query.trim()).chars().take(MAX_QUERY).collect();
+    // Folded as it is cut, so a huge paste costs no more than its first characters.
+    let q: String = query.trim().chars().flat_map(fold_char).take(MAX_QUERY).collect();
     let mut out = Query::default();
     let mut text = String::new();
     let mut rest = q.as_str();

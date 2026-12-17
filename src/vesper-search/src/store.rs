@@ -278,7 +278,8 @@ pub fn fold_str(text: &str) -> String {
 /// FTS5 folds further. The trigram index folds what it is given; folding the same way
 /// here means a name matches text the same through trigrams (3 characters or more)
 /// and through `lname` and the initials (shorter text). The forms are those where
-/// SQLite 3.46's fold differs from Rust's lowercasing, over every letter and digit.
+/// SQLite 3.46's fold differs from Rust's lowercasing, over every letter and digit,
+/// and the noncharacters U+FFFE and U+FFFF, which its tokenizer reads as U+FFFD.
 pub fn fold_char(c: char) -> impl Iterator<Item = char> {
     let lower = if c == '\u{130}' {
         'i'.to_lowercase()
@@ -286,19 +287,20 @@ pub fn fold_char(c: char) -> impl Iterator<Item = char> {
         c.to_lowercase()
     };
     lower.map(|l| match l {
-        '\u{b5}' => '\u{3bc}',    // micro sign: mu
-        '\u{17f}' => 's',         // long s
-        '\u{345}' => '\u{3b9}',   // combining ypogegrammeni: iota
-        '\u{3c2}' => '\u{3c3}',   // final sigma: sigma
-        '\u{3d0}' => '\u{3b2}',   // beta symbol
-        '\u{3d1}' => '\u{3b8}',   // theta symbol
-        '\u{3d5}' => '\u{3c6}',   // phi symbol
-        '\u{3d6}' => '\u{3c0}',   // pi symbol
-        '\u{3f0}' => '\u{3ba}',   // kappa symbol
-        '\u{3f1}' => '\u{3c1}',   // rho symbol
-        '\u{3f5}' => '\u{3b5}',   // lunate epsilon
-        '\u{1e9b}' => '\u{1e61}', // long s with dot above
-        '\u{1fbe}' => '\u{3b9}',  // prosgegrammeni: iota
+        '\u{b5}' => '\u{3bc}',                 // micro sign: mu
+        '\u{17f}' => 's',                      // long s
+        '\u{345}' => '\u{3b9}',                // combining ypogegrammeni: iota
+        '\u{3c2}' => '\u{3c3}',                // final sigma: sigma
+        '\u{3d0}' => '\u{3b2}',                // beta symbol
+        '\u{3d1}' => '\u{3b8}',                // theta symbol
+        '\u{3d5}' => '\u{3c6}',                // phi symbol
+        '\u{3d6}' => '\u{3c0}',                // pi symbol
+        '\u{3f0}' => '\u{3ba}',                // kappa symbol
+        '\u{3f1}' => '\u{3c1}',                // rho symbol
+        '\u{3f5}' => '\u{3b5}',                // lunate epsilon
+        '\u{1e9b}' => '\u{1e61}',              // long s with dot above
+        '\u{1fbe}' => '\u{3b9}',               // prosgegrammeni: iota
+        '\u{fffe}' | '\u{ffff}' => '\u{fffd}', // noncharacters
         other => other,
     })
 }

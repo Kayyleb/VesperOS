@@ -815,8 +815,9 @@ the trigram index), initials, queries and the runner's relevance all fold with
 `σ`), treats `İ` as `i`, then maps the 13 lowercase forms that SQLite 3.46's FTS5 folds
 further (final sigma, `µ`, `ſ`, the Greek symbol forms; found by folding every letter
 and digit both ways). Before, text under 3 characters (matched against `lname` and the
-initials) and longer text (trigrams) could disagree: `ασ` missed `αθηνας`, `ΟΣ` missed
-`Ομάδα-Στοιχεία.pdf`, and `ext:İ` was name text. An older index is rebuilt once.
+initials) and longer text (trigrams) could disagree: `in:ασ` missed a folder named
+`αθηνας` that `in:νασ` found, `ΟΣ` missed the initials of `Ομάδα-Στοιχεία.pdf`, and
+`ext:İ` was name text. An older index is rebuilt once.
 - Relevance is unchanged in code: tiers 2 to 4 are Low.
 - The gate, in the trixie VM on an index of 101,000 entries with realistic names
   (release build, 60 runs each): two-letter queries take 0.1 to 8 ms median, p95 under
