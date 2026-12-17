@@ -54,7 +54,9 @@ called **Vesper**.
   other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
   partition with a system already there.
 
-Planned next: optional on-device AI.
+Planned next: optional on-device AI. Vesper's own parts don't update on an installed system
+yet (Debian's, Brave's and Flathub's do): reinstall from a new ISO for now. The plan to fix
+that is in [`docs/plans/updates.md`](docs/plans/updates.md).
 See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Try it
