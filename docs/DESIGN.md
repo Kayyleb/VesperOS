@@ -27,6 +27,9 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 (hover, scrim, shadow, selection alpha), the window surfaces and the semantic colors
 (link, visited, negative, neutral, positive). Change a value there, then run `make gen`:
 
+- `tools/gen/logo.py` writes the logo (below): the mark for light and dark backgrounds and
+  the app icon, in `design/logo/` and as the `vesper` icon (os-release `LOGO`, the dock's
+  launcher button). The other generators draw the mark from the same tokens.
 - `tools/gen/colorschemes.py` writes ten Plasma color schemes,
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
   text color falls under 4.5:1 contrast against its background.
@@ -35,15 +38,29 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 - `tools/gen/lookandfeel.py` writes the Vesper Light and Vesper Dark global themes and
   their desktop layout (top bar and dock).
 - `tools/gen/installer.py` writes the installer (Calamares) branding: sidebar colors,
-  slideshow, logo and welcome image. The logo is a placeholder, the dark wallpaper scene
-  in a rounded square, until Vesper has a real mark.
+  slideshow, logo (the app icon) and welcome image.
 - `tools/gen/plasmatheme.py` writes the `Vesper` Plasma theme: the translucent dock and top
   bar frames (with an opaque variant for when a window covers them), task highlights and
   popup frames. Their colors follow the active color scheme.
-- `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, "Vesper", version) and
+- `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, logo, "Vesper", version) and
   the GRUB and isolinux menu colors.
 
 CI fails if `make gen` would change a committed file.
+
+## Logo
+
+A square-root sign, which is the V of Vesper, with the evening star at the end of its
+bar. The owner's design, subject to change.
+
+| Where | Square root | Star | Background |
+|---|---|---|---|
+| Light backgrounds (`design/logo/vesper-light.svg`) | `#4e3d7e` | `#a08be8` | none |
+| Dark backgrounds (`design/logo/vesper-dark.svg`, boot splash) | `#cbbef7` | `#a08be8` | none |
+| App icon (`design/logo/vesper-icon.svg`, `vesper`; dock, installer, About this System) | `#cbbef7` | `#e4dcff` | `#4e3d7e` rounded tile |
+
+The star keeps one color on light and dark backgrounds. Each square-root color reaches
+3:1 against its backgrounds, WCAG's rule for graphics; `logo.py` refuses to write if one
+falls short.
 
 Type: Inter. Icons: the Fluent icon theme
 ([vinceliuice/Fluent-icon-theme](https://github.com/vinceliuice/Fluent-icon-theme),

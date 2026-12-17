@@ -9,7 +9,7 @@
         "Category": "Application Launchers",
         "Description": "Search apps, files and settings",
         "EnabledByDefault": true,
-        "Icon": "search",
+        "Icon": "vesper",
         "Id": "org.vesper.launcher",
         "Name": "Vesper Launcher"
     },

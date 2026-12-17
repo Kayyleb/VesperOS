@@ -25,6 +25,7 @@ iso:
 # Regenerate color schemes, wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
 # Outputs are committed; CI fails if running this changes any file.
 gen:
+	python3 tools/gen/logo.py
 	python3 tools/gen/colorschemes.py
 	python3 tools/gen/wallpaper.py
 	python3 tools/gen/lookandfeel.py

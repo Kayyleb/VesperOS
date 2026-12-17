@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="design/logo/vesper-dark.svg">
+  <img src="design/logo/vesper-light.svg" alt="The Vesper logo: a square-root sign with a star at the end of its bar" width="96">
+</picture>
+
 # VesperOS
 
 A fast, private, good-looking desktop built on Debian. Inside the system it is simply
@@ -37,9 +42,9 @@ called **Vesper**.
   <img src="docs/screenshots/vesper-settings.png" alt="Vesper Settings, with the accent bar under its dock icon" width="60%">
 </p>
 
-- **Launcher:** press Meta, the dock's first button or the search icon in the top bar to
-  search apps, settings pages and files, with a calculator and power actions. With no
-  query it shows an app grid with category chips. It keeps no search history. Files are
+- **Launcher:** press Meta, the dock's first button (the Vesper logo) or the search icon
+  in the top bar to search apps, settings pages and files, with a calculator and power
+  actions. With no query it shows an app grid with category chips. It keeps no search history. Files are
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search.
 - **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
   Discover with Flathub.

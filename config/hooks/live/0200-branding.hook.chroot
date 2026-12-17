@@ -5,24 +5,31 @@
 # package owns. Writing through the symlink would be undone by the next
 # base-files upgrade, so divert Debian's copy aside and install ours in its place.
 set -e
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
 
-dpkg-divert --local --rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release
+dpkg-divert ${root:+--root "$root"} --local --rename --divert /usr/lib/os-release.debian \
+	--add /usr/lib/os-release
 
-cat > /usr/lib/os-release <<'EOF'
+cat > "$root/usr/lib/os-release" <<'EOF'
 PRETTY_NAME="Vesper 0.1 (Debian 13 base)"
 NAME="Vesper"
 VERSION_ID="0.1"
 VERSION="0.1"
 ID=vesper
 ID_LIKE=debian
+LOGO=vesper
 HOME_URL="https://example.invalid/vesper"
 VERSION_CODENAME=trixie
 EOF
-ln -sf ../usr/lib/os-release /etc/os-release
+ln -sf ../usr/lib/os-release "$root/etc/os-release"
 
 # Fail the build here, not at first boot, if something replaced it.
-grep -qx 'ID=vesper' /etc/os-release
+grep -qx 'ID=vesper' "$root/etc/os-release"
+# LOGO names the app icon (tools/gen/logo.py), shown by About this System.
+grep -qx 'LOGO=vesper' "$root/etc/os-release"
+[ -f "$root/usr/share/icons/hicolor/scalable/apps/vesper.svg" ]
 
 # The live session's hostname comes from the hostname= boot option (auto/config);
 # this is the default for installed systems.
-echo "vesper" > /etc/hostname
+echo "vesper" > "$root/etc/hostname"

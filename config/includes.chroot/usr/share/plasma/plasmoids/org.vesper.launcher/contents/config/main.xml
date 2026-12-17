@@ -6,7 +6,7 @@
   <kcfgfile name=""/>
   <group name="General">
     <entry name="icon" type="String">
-      <default>search</default>
+      <default>vesper</default>
     </entry>
   </group>
 </kcfg>

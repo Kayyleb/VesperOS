@@ -287,6 +287,48 @@ run_hook() {
     VESPER_ROOT="$1" sh "$hook"
 }
 
+check_system_logo_branding() {
+    python3 -I - "$work" "$includes" <<'PY'
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+work, includes = map(Path, sys.argv[1:])
+hook = Path('config/hooks/live/0200-branding.hook.chroot')
+icon = Path('usr/share/icons/hicolor/scalable/apps/vesper.svg')
+stubs = work / 'branding-bin'
+stubs.mkdir()
+divert = stubs / 'dpkg-divert'
+divert.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >>"$DIVERT_LOG"\n')
+divert.chmod(0o755)
+env = dict(os.environ, PATH=str(stubs) + os.pathsep + os.environ['PATH'])
+
+for case in ('valid', 'missing-icon', 'missing-logo-line'):
+    root = work / ('branding root ' + case)
+    (root / 'etc').mkdir(parents=True)
+    (root / 'usr/lib').mkdir(parents=True)
+    if case != 'missing-icon':
+        (root / icon).parent.mkdir(parents=True)
+        shutil.copyfile(includes / icon, root / icon)
+    script = hook
+    if case == 'missing-logo-line':
+        script = work / 'branding-without-logo.hook.chroot'
+        script.write_text(hook.read_text().replace('\nLOGO=vesper\n', '\n'))
+    divert_log = root / 'divert.log'
+    result = subprocess.run(['sh', str(script)], text=True, capture_output=True,
+                            env=dict(env, VESPER_ROOT=str(root), DIVERT_LOG=str(divert_log)))
+    assert result.returncode == (0 if case == 'valid' else 1), (case, result)
+    args = divert_log.read_text().splitlines()
+    assert args[:2] == ['--root', str(root)], (case, args)
+    release = (root / 'etc/os-release').read_text().splitlines()
+    lines = [line for line in release if line.startswith('LOGO=')]
+    assert lines == ([] if case == 'missing-logo-line' else ['LOGO=vesper']), (case, lines)
+    assert (root / 'etc/hostname').exists() == (case == 'valid'), case
+PY
+}
+
 check_success() {
     root=$1
     cal=$root/etc/calamares
@@ -645,6 +687,7 @@ run_case() {
 failed=0
 set +e
 run_case 'installer: offline EFI and BIOS package lists cover Calamares and keep conflicting GRUB packages apart' check_installer_package_lists
+run_case 'branding: os-release carries LOGO=vesper and the hook requires the line and icon' check_system_logo_branding
 run_case 'installer: brands the Debian fixtures, renders PNGs and preserves the tree on repeat' success_and_repeat
 run_case 'installer: handles a root path with spaces' space_in_path
 run_case 'installer: rejects missing settings.conf' reject_hook missing-settings 'missing '"$work/missing-settings/etc/calamares/settings.conf"

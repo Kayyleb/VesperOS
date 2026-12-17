@@ -9,6 +9,7 @@ export TMPDIR="$work" PYTHONDONTWRITEBYTECODE=1
 unset PYTHONOPTIMIZE
 
 tokens=design/tokens.json
+logo="$work/logo"
 colors="$work/colors"
 wallpapers="$work/wallpapers"
 lookandfeel="$work/look-and-feel"
@@ -16,6 +17,7 @@ plasmatheme="$work/Vesper"
 installer="$work/installer"
 bootsplash="$work/bootsplash"
 share=config/includes.chroot/usr/share
+committed_logo=design/logo
 committed_lookandfeel="$share/plasma/look-and-feel"
 committed_plasmatheme="$share/plasma/desktoptheme/Vesper"
 committed_branding=config/includes.chroot/etc/calamares/branding/vesper
@@ -44,6 +46,12 @@ gen_colors() {
     output=$1
     shift
     python3 tools/gen/colorschemes.py --out "$output" "$@"
+}
+
+gen_logo() {
+    output=$1
+    shift
+    python3 -I -B tools/gen/logo.py --out "$output/design" --icons "$output/icons" "$@"
 }
 
 gen_wallpaper() {
@@ -115,6 +123,255 @@ for relative in sorted(left_paths):
         assert a.is_file() and b.is_file(), f'expected files: {a}, {b}'
         assert a.read_bytes() == b.read_bytes(), f'different bytes: {a}, {b}'
 PY
+}
+
+logo_generate() {
+    gen_logo "$logo"
+    python3 -I - "$logo" <<'PY'
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+files = {'design/vesper-light.svg', 'design/vesper-dark.svg',
+         'design/vesper-icon.svg', 'icons/vesper.svg'}
+expected = files | {'design', 'icons'}
+actual = {path.relative_to(out).as_posix() for path in out.rglob('*')}
+assert actual == expected, f'missing {sorted(expected - actual)}, extra {sorted(actual - expected)}'
+assert all((out / path).is_file() for path in files), 'expected SVG files'
+PY
+}
+
+logo_committed() {
+    compare_outputs "$1" "$committed_logo"
+    compare_outputs "$2" "$committed_icons" 'vesper.svg'
+}
+
+check_logo_svg() {
+    python3 -I - "$@" <<'PY'
+import json
+import math
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+out, token_file = map(Path, sys.argv[1:])
+logo = json.loads(token_file.read_text())['logo']
+tile = logo['tile']
+x, y, width, height = logo['view_box']
+ns = 'http://www.w3.org/2000/svg'
+
+
+def tags(parent):
+    return [child.tag for child in parent]
+
+
+for name, mode, pixels in (
+    ('design/vesper-light.svg', 'light', None),
+    ('design/vesper-dark.svg', 'dark', None),
+    ('design/vesper-icon.svg', 'tile', 256),
+    ('icons/vesper.svg', 'tile', 128),
+):
+    path = out / name
+    svg = ET.parse(path).getroot()
+    assert svg.tag == f'{{{ns}}}svg', path
+    box = tuple(map(float, svg.attrib['viewBox'].split()))
+    size = tuple(float(svg.attrib[key]) for key in ('width', 'height'))
+    group = svg[-1]
+
+    if mode == 'tile':
+        assert box == (0, 0, 512, 512) and size == (pixels, pixels), path
+        assert tags(svg) == [f'{{{ns}}}rect', f'{{{ns}}}g'], path
+        rect = svg[0]
+        assert tuple(float(rect.get(key, '0')) for key in ('x', 'y', 'width', 'height')) == box, path
+        assert math.isclose(float(rect.attrib['rx']), 512 * tile['radius'], abs_tol=0.00005), path
+        assert rect.get('fill') == tile['fill'], path
+        center = (256, 256)
+        expected_scale = 512 * tile['mark_width'] / width
+    else:
+        assert box == (x, y, width, height) and size == (2 * width, 2 * height), path
+        assert tags(svg) == [f'{{{ns}}}title', f'{{{ns}}}g'] and svg[0].text == 'Vesper', path
+        center = (x + width / 2, y + height / 2)
+        expected_scale = 1
+
+    transform = group.attrib['transform']
+    match = re.fullmatch(r'translate\(([^ ]+) ([^ )]+)\) scale\(([^ )]+)\) translate\(([^ ]+) ([^ )]+)\)',
+                         transform)
+    assert match, (path, transform)
+    tx, ty, scale, dx, dy = map(float, match.groups())
+    assert math.isclose(scale, expected_scale, abs_tol=0.00005), (path, transform)
+    assert (tx, ty) == center and (dx, dy) == (-x - width / 2, -y - height / 2), (path, transform)
+
+    assert tags(group) == [f'{{{ns}}}path'] * 2, path
+    root, star = group
+    stroke = root.attrib.copy()
+    assert float(stroke.pop('stroke-width')) == logo['root_width'], path
+    assert stroke == {
+        'd': logo['root'], 'fill': 'none', 'stroke': logo[mode]['root'],
+        'stroke-linecap': 'butt', 'stroke-linejoin': 'miter', 'stroke-miterlimit': '4',
+    }, (path, stroke)
+    assert star.attrib == {'d': logo['star'], 'fill': logo[mode]['star']}, (path, star.attrib)
+PY
+}
+
+logo_changed_tokens() {
+    # Vary the view box, paths, stroke and tile dimensions. Each star is allowed
+    # to match a background, even though this would fail a contrast check.
+    change_token "$work/logo-changed.json" \
+        logo.view_box '[-13, 5, 100, 80]' logo.root '"M0 30 L5 34 L10 10 L50 10"' \
+        logo.star '"M52 8 L54 10 L52 12 Z"' logo.root_width '6.5' \
+        logo.light.root '"#000000"' logo.dark.root '"#ffffff"' logo.tile.root '"#eeeeee"' \
+        logo.light.star '"#ffffff"' modes.light.surface.view '"#ffffff"' \
+        logo.dark.star '"#000000"' modes.dark.sky '"#000000"' \
+        logo.tile.star '"#123456"' logo.tile.fill '"#123456"' \
+        logo.tile.radius '0.18' logo.tile.mark_width '0.72'
+    gen_logo "$work/logo-changed" --tokens "$work/logo-changed.json"
+    check_logo_svg "$work/logo-changed" "$work/logo-changed.json"
+}
+
+logo_deterministic() {
+    gen_logo "$work/logo-second"
+    compare_outputs "$logo" "$work/logo-second"
+}
+
+logo_idempotent() {
+    cp -R "$logo" "$work/logo-before-repeat"
+    find "$logo" -type f -exec touch -t 200001010000 {} +
+    gen_logo "$logo"
+    compare_outputs "$logo" "$work/logo-before-repeat"
+    python3 -I - "$logo" <<'PY'
+import sys
+from datetime import datetime
+from pathlib import Path
+
+for path in Path(sys.argv[1]).rglob('*.svg'):
+    assert datetime.fromtimestamp(path.stat().st_mtime) == datetime(2000, 1, 1), f'{path}: rewritten'
+PY
+}
+
+expect_logo_rejection() {
+    generator=$1
+    rejected=$2
+    status=0
+    "$generator" "$rejected" --tokens "$work/logo-invalid.json" 2>"$work/logo.stderr" || status=$?
+    if [ "$status" -ne 1 ]; then
+        printf '%s exited %s, expected 1\n' "$generator" "$status"
+        cat "$work/logo.stderr"
+        return 1
+    fi
+}
+
+reject_logo_with_seeded_outputs() {
+    fixture=$(mktemp -d "$work/seeded.XXXXXXXX")
+    reference="$fixture/reference"
+    seeded="$fixture/output"
+    cp -R "$2" "$reference"
+    # Seed every output with different bytes so even a write of valid output is visible.
+    find "$reference" -type f -exec sh -c '
+        for file do
+            printf "existing output\000\377\n" >"$file" || exit 1
+        done
+    ' sh {} +
+    cp -R "$reference" "$seeded"
+    expect_logo_rejection "$1" "$seeded"
+    compare_outputs "$seeded" "$reference"
+    cat "$work/logo.stderr"
+    if [ "$1" = gen_logo ]; then
+        grep -Fxq 'logo check failed:' "$work/logo.stderr"
+    fi
+}
+
+logo_reject_geometry() {
+    change_token "$work/logo-invalid.json" "$1" "$2"
+    reject_logo_with_seeded_outputs gen_logo "$logo"
+    grep -Fq "$1:" "$work/logo.stderr"
+}
+
+logo_reject_nonfinite() {
+    # 1e999 is valid JSON syntax and overflows to infinity when decoded.
+    change_token "$work/logo-overflow.json" "$1" "$2"
+    sed 's/"1e999"/1e999/g' "$work/logo-overflow.json" >"$work/logo-invalid.json"
+    reject_logo_with_seeded_outputs gen_logo "$logo"
+    grep -Fq "$1:" "$work/logo.stderr"
+}
+
+tile_contrast_failure='tile root #123456 on tile #123456: 1.00:1, needs 3.0:1'
+
+logo_reports_independent_failures() {
+    change_token "$work/logo-invalid.json" logo.dark.star '"#12345g"' \
+        logo.tile.root '"#123456"' logo.tile.fill '"#123456"'
+    reject_logo_with_seeded_outputs gen_logo "$logo"
+    grep -Fq 'logo.dark.star:' "$work/logo.stderr"
+    grep -Fq "$tile_contrast_failure" "$work/logo.stderr"
+}
+
+generator_rejects_logo() {
+    entry_point=$1
+    valid_outputs=$2
+    expected=$3
+    shift 3
+    change_token "$work/logo-invalid.json" "$@"
+    reject_logo_with_seeded_outputs "$entry_point" "$valid_outputs"
+    grep -Fq "$expected" "$work/logo.stderr"
+}
+
+logo_reject_contrast() {
+    # Change the background only so a failure isolates the named pair.
+    python3 -I - "$tokens" "$work/logo-invalid.json" "$@" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source, destination, *pairs = sys.argv[1:]
+tokens = json.loads(Path(source).read_text())
+for pair in pairs:
+    mode, background, _ = pair.split(':')
+    target = tokens
+    *parents, field = background.split('.')
+    for key in parents:
+        target = target[key]
+    target[field] = tokens['logo'][mode]['root']
+Path(destination).write_text(json.dumps(tokens))
+PY
+    expect_logo_rejection gen_logo "$work/logo-rejected"
+    [ ! -e "$work/logo-rejected" ]
+    for pair do
+        mode=${pair%%:*}
+        background=${pair##*:}
+        grep -E "$mode root #[0-9a-fA-F]{6} on $background #[0-9a-fA-F]{6}: 1\.00:1, needs 3\.0:1" "$work/logo.stderr"
+    done
+    [ "$(grep -c 'needs 3\.0:1' "$work/logo.stderr")" -eq "$#" ]
+
+    mkdir -p "$work/logo-seeded-reference/design" "$work/logo-seeded-reference/icons"
+    for file in design/vesper-light.svg design/vesper-dark.svg design/vesper-icon.svg icons/vesper.svg icons/other.svg; do
+        printf 'existing %s\000\377\n' "$file" >"$work/logo-seeded-reference/$file"
+    done
+    cp -R "$work/logo-seeded-reference" "$work/logo-seeded"
+    expect_logo_rejection gen_logo "$work/logo-seeded"
+    compare_outputs "$work/logo-seeded" "$work/logo-seeded-reference"
+    rm -r "$work/logo-seeded"
+}
+
+logo_bad_hex() {
+    # Every logo color, the unchecked-contrast stars included, must be #rrggbb.
+    for key in light.root light.star dark.root dark.star tile.fill tile.root tile.star; do
+        change_token "$work/logo-invalid.json" "logo.$key" '"#12345g"'
+        expect_logo_rejection gen_logo "$work/logo-bad-hex"
+        grep -F "logo.$key: not a #rrggbb color: '#12345g'" "$work/logo.stderr"
+        [ ! -e "$work/logo-bad-hex" ]
+    done
+}
+
+logo_contrast_threshold() {
+    # On white, #949494 has just over 3:1 contrast and #959595 has just under it.
+    change_token "$work/logo-just-passes.json" logo.light.root '"#949494"' \
+        modes.light.surface.window '"#ffffff"' modes.light.surface.view '"#ffffff"'
+    gen_logo "$work/logo-just-passes" --tokens "$work/logo-just-passes.json"
+    change_token "$work/logo-invalid.json" logo.light.root '"#959595"' \
+        modes.light.surface.window '"#ffffff"' modes.light.surface.view '"#ffffff"'
+    expect_logo_rejection gen_logo "$work/logo-just-fails"
+    grep -F 'light root #959595 on light window #ffffff:' "$work/logo.stderr"
+    [ ! -e "$work/logo-just-fails" ]
 }
 
 colors_generate() {
@@ -993,13 +1250,15 @@ plasmatheme_resize() {
 
 installer_generate() {
     gen_installer "$installer"
-    python3 - "$installer" "$tokens" <<'PY'
+    cmp "$installer/branding/logo.svg" "$logo/design/vesper-icon.svg"
+    cmp "$installer/icons/vesper-installer.svg" "$logo/icons/vesper.svg"
+    python3 -I -B - "$installer" "$tokens" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "tools/gen")
+sys.path.insert(0, str(Path("tools/gen").resolve()))
 from installer import SLIDES
 
 out, token_file = map(Path, sys.argv[1:])
@@ -1101,6 +1360,8 @@ bootsplash_deterministic() {
 check_bootsplash_svg() {
     python3 -I -B - "$@" <<'PY'
 import json
+import math
+import re
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -1113,6 +1374,7 @@ svg, token_file = map(Path, sys.argv[1:])
 tokens = json.loads(token_file.read_text())
 wp = tokens['wallpaper']
 dark = tokens['modes']['dark']
+logo = tokens['logo']
 ns = {'svg': 'http://www.w3.org/2000/svg'}
 root = ET.parse(svg).getroot()
 assert root.tag == f'{{{ns["svg"]}}}svg', f'{svg}: missing SVG root'
@@ -1126,8 +1388,35 @@ x, y, width, height = box
 assert any(rect.get('fill') == dark['sky'] and
            tuple(float(rect.attrib[attr]) for attr in ('width', 'height')) == tuple(wp['canvas'])
            for rect in root.findall('.//svg:rect', ns)), f'{svg}: missing dark sky'
-assert [path.get('fill') for path in root.findall('.//svg:path', ns)] == dark['ridge'], (
-    f'{svg}: wrong dark ridge fills'
+ridge_paths = root.findall('svg:path', ns)
+assert [(path.get('d'), path.get('fill')) for path in ridge_paths] == list(zip(wp['ridges'], dark['ridge'])), (
+    f'{svg}: wrong dark ridge paths or fills'
+)
+groups = root.findall('svg:g[svg:path]', ns)
+assert len(groups) == 1, f'{svg}: expected one group with mark paths'
+mark_paths = groups[0].findall('svg:path', ns)
+assert root.findall('.//svg:path', ns) == ridge_paths + mark_paths and len(mark_paths) == 2, (
+    f'{svg}: expected the ridges followed by the root and star'
+)
+mark_root, star = mark_paths
+assert mark_root.get('d') == logo['root'] and mark_root.get('fill') == 'none', f'{svg}: wrong logo root'
+assert mark_root.get('stroke') == logo['dark']['root'], f'{svg}: wrong logo stroke color'
+assert float(mark_root.attrib['stroke-width']) == logo['root_width'], f'{svg}: wrong logo stroke width'
+assert star.attrib == {'d': logo['star'], 'fill': logo['dark']['star']}, f'{svg}: wrong logo star'
+
+transform = groups[0].attrib['transform']
+match = re.fullmatch(r'translate\(([^ ]+) ([^ )]+)\) scale\(([^ )]+)\) translate\(([^ ]+) ([^ )]+)\)',
+                     transform)
+assert match, f'{svg}: wrong logo transform {transform}'
+tx, ty, scale, dx, dy = map(float, match.groups())
+lx, ly, lw, lh = logo['view_box']
+s = width / size[0]
+logo_width = 64 * lw / lh
+expected_transform = (x + (64 + logo_width / 2) * s, y + 102 * s, 64 * s / lh,
+                      -lx - lw / 2, -ly - lh / 2)
+assert all(math.isclose(actual, expected, abs_tol=0.00005)
+           for actual, expected in zip((tx, ty, scale, dx, dy), expected_transform)), (
+    f'{svg}: wrong logo position or scale: {transform}'
 )
 
 circles = root.findall('.//svg:circle', ns)
@@ -1140,15 +1429,20 @@ assert len(moons) == 1, f'{svg}: expected one moon with token geometry and dark 
 texts = root.findall('.//svg:text', ns)
 assert Counter(text.text for text in texts) == Counter(('Vesper', '@VERSION@')), f'{svg}: wrong title or version'
 fills = {'Vesper': dark['text'], '@VERSION@': dark['sub']}
+title_x = 64 + logo_width + 18
+positions_px = {'Vesper': (title_x, 120), '@VERSION@': (title_x + 2, 156)}
 for text in texts:
     assert text.get('font-family') == tokens['font']['family'], f'{svg}: wrong font for {text.text}'
     assert text.get('fill') == fills[text.text], f'{svg}: wrong fill for {text.text}'
+    px, py = positions_px[text.text]
+    assert math.isclose(float(text.attrib['x']), x + px * s, abs_tol=0.00005), f'{svg}: wrong x for {text.text}'
+    assert math.isclose(float(text.attrib['y']), y + py * s, abs_tol=0.00005), f'{svg}: wrong y for {text.text}'
 
 
 def in_title_box(star):
     sx, sy, _ = star
     px, py = (sx - x) * size[0] / width, (sy - y) * size[1] / height
-    return 48 <= px <= 320 and 56 <= py <= 172
+    return 48 <= px <= 400 and 56 <= py <= 172
 
 
 stars = Counter(positions[circle] for circle in circles if circle not in moons)
@@ -1160,10 +1454,10 @@ PY
 }
 
 bootsplash_title_edges() {
-    # For the default canvas, the title box spans x=192..600 and y=84..258.
+    # For the default canvas, the title box spans x=192..720 and y=84..258.
     # Put one star on each edge and one just outside each edge.
     change_token "$work/title-edges.json" wallpaper.stars \
-        '[[192,150,2],[600,150,2],[300,84,2],[300,258,2],[191,150,2],[601,150,2],[300,83,2],[300,259,2]]'
+        '[[192,150,2],[720,150,2],[300,84,2],[300,258,2],[191,150,2],[721,150,2],[300,83,2],[300,259,2]]'
     gen_bootsplash "$work/bootsplash-edges" --tokens "$work/title-edges.json"
     check_bootsplash_svg "$work/bootsplash-edges/splash.svg" "$work/title-edges.json"
 }
@@ -1383,13 +1677,18 @@ make_gen_outputs() {
     cp Makefile "$staging/"
     cp tools/gen/*.py "$staging/tools/gen/"
     cp "$tokens" "$staging/design/"
-    (cd "$staging" && make gen)
+    (cd "$staging" && make --no-print-directory gen) >"$work/make-gen.log" 2>"$work/make-gen.stderr" || {
+        cat "$work/make-gen.log" "$work/make-gen.stderr"
+        return 1
+    }
+    logo_committed "$staging/$committed_logo" "$staging/$committed_icons"
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
     compare_outputs "$staging/$committed_plasmatheme" "$committed_plasmatheme"
     bootsplash_committed "$staging/$committed_bootloaders"
 }
 
 python39_generators() {
+    /usr/bin/python3 -I -B tools/gen/logo.py --out "$work/py39-logo" --icons "$work/py39-icons"
     /usr/bin/python3 tools/gen/colorschemes.py --out "$work/py39-colors"
     /usr/bin/python3 tools/gen/wallpaper.py --out "$work/py39-wallpapers"
     /usr/bin/python3 tools/gen/lookandfeel.py --out "$work/py39-look-and-feel"
@@ -1399,6 +1698,7 @@ python39_generators() {
     compare_outputs "$work/py39-colors" "$share/color-schemes" 'Vesper*.colors'
     compare_outputs "$work/py39-wallpapers" "$share/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
+    logo_committed "$work/py39-logo" "$work/py39-icons"
     installer_committed "$work/py39-branding" "$work/py39-icons"
     compare_outputs "$work/py39-plasma-theme" "$committed_plasmatheme"
     bootsplash_committed "$work/py39-bootsplash"
@@ -1524,6 +1824,47 @@ hook_space_in_name() {
 
 # Collect failures across cases while keeping errexit enabled inside each case.
 set +e
+run_case 'logo: generates exactly four named SVGs' logo_generate
+run_case 'logo: matches the committed design and hicolor SVGs' logo_committed "$logo/design" "$logo/icons"
+run_case 'logo: SVG geometry, stroke, title and token colors' check_logo_svg "$logo" "$tokens"
+run_case 'logo: responds to changed tokens and allows low-contrast stars' logo_changed_tokens
+run_case 'logo: deterministic across output directories' logo_deterministic
+run_case 'logo: repeat generation preserves bytes and mtimes' logo_idempotent
+set -- 'light:modes.light.surface.window:light window' 'light:modes.light.surface.view:light view' \
+    'dark:modes.dark.surface.window:dark window' 'dark:modes.dark.sky:dark sky' 'tile:logo.tile.fill:tile'
+for pair do
+    run_case "logo: rejects low contrast on ${pair##*:} without writing" logo_reject_contrast "$pair"
+done
+run_case 'logo: reports all five failures and preserves outputs' logo_reject_contrast "$@"
+run_case 'logo: enforces the 3:1 threshold' logo_contrast_threshold
+run_case 'logo: rejects malformed hex in any logo color without writing' logo_bad_hex
+while IFS='|' read -r key value; do
+    run_case "logo: rejects $key = $value and preserves outputs" logo_reject_geometry "$key" "$value"
+done <<'EOF'
+logo.view_box|[0, 0, 100]
+logo.view_box|["0", 0, 100, 100]
+logo.view_box|[0, 0, 0, 100]
+logo.view_box|[0, 0, -1, 100]
+logo.view_box|[0, 0, 100, 0]
+logo.view_box|[0, 0, 100, -1]
+logo.root_width|0
+logo.root_width|-1
+logo.root_width|true
+logo.root|""
+logo.star|""
+logo.tile.radius|-0.01
+logo.tile.radius|0.51
+logo.tile.mark_width|0
+logo.tile.mark_width|-0.01
+logo.tile.mark_width|1.01
+logo.root_width|10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+logo.dark.star|["#a08be8"]
+logo.tile.fill|null
+EOF
+run_case 'logo: rejects a nonfinite view box coordinate' logo_reject_nonfinite logo.view_box '["1e999", 0, 100, 100]'
+run_case 'logo: rejects a nonfinite root width' logo_reject_nonfinite logo.root_width '"1e999"'
+run_case 'logo: reports an invalid dark star and independent tile contrast failure' logo_reports_independent_failures
+
 run_case 'colors: generates exactly ten named schemes' colors_generate
 run_case 'colors: scheme names, sections and RGB values' check_colors format
 run_case 'colors: palettes and exact accent fills and decorations' check_colors palette
@@ -1574,7 +1915,7 @@ run_case 'Plasma theme: a 30 px dock radius resizes the frame and shadow corners
 
 run_case 'launcher: committed Tokens.qml, palette, radii and geometry' launcher_tokens
 
-run_case 'installer: exact output files, branding fields, token colors and slideshow' installer_generate
+run_case 'installer: exact output files, shared app icons, branding fields and slideshow' installer_generate
 run_case 'installer: branding and icon match the committed files' installer_committed "$installer/branding" "$installer/icons"
 run_case 'installer: deterministic across output directories' installer_deterministic
 run_case 'installer: rejects low sidebar text contrast without writing files' installer_reject_low_contrast
@@ -1585,7 +1926,20 @@ run_case 'boot splash: SVG geometry, dark scene, title, version and stars' check
 run_case 'boot splash: excludes star centers on all four title box edges' bootsplash_title_edges
 run_case 'boot splash: GRUB template changes only the title and dark palette colors' bootsplash_grub_theme
 run_case 'boot splash: ISOLINUX template changes only ARGB colors and uses translucent selection' bootsplash_isolinux_menu
-run_case 'make gen: generates installer branding, icon, Plasma theme and boot splash' make_gen_outputs
+for entry in installer bootsplash; do
+    case $entry in
+        installer) valid_outputs=$installer ;;
+        bootsplash) valid_outputs=$bootsplash ;;
+    esac
+    run_case "$entry: rejects 1:1 logo tile contrast and preserves outputs" \
+        generator_rejects_logo "gen_$entry" "$valid_outputs" "$tile_contrast_failure" \
+        logo.tile.root '"#123456"' logo.tile.fill '"#123456"'
+    run_case "$entry: rejects an invalid dark star and preserves outputs" \
+        generator_rejects_logo "gen_$entry" "$valid_outputs" 'logo.dark.star:' logo.dark.star '"#12345g"'
+    run_case "$entry: rejects a bad logo view box and preserves outputs" \
+        generator_rejects_logo "gen_$entry" "$valid_outputs" 'logo.view_box:' logo.view_box '[0, 0, 0, 100]'
+done
+run_case 'make gen: reproduces logo, installer, Plasma theme and boot splash' make_gen_outputs
 
 if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 9))' >/dev/null 2>&1; then
     run_case 'generators: /usr/bin/python3 outputs match the committed files' python39_generators
