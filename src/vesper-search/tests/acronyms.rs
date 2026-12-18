@@ -5,7 +5,9 @@ mod common;
 use common::TempDir;
 use std::path::Path;
 use vesper_search::query::parse;
-use vesper_search::search::search;
+use vesper_search::rules::Rules;
+use vesper_search::runner::{self, MATCHES, parse_id};
+use vesper_search::search::{search, search_query};
 use vesper_search::store::{Lookup, Store};
 
 struct Index {
@@ -324,4 +326,126 @@ fn settled_substring_lookup_stops_while_initials_keep_paging() {
             .starts_with("alpha-")),
         [(initials, 2)]
     );
+}
+
+#[test]
+fn decayed_opens_rank_before_mtime_and_length_within_a_tier() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let recent = i.file("report-long-title", 1);
+    let past = i.file("report", 2);
+    let unopened = i.file("reports", 3);
+    let faded = i.file("report-faded", 1);
+    let substring = i.file("unreported", 9);
+    let now = vesper_search::store::unix_now();
+    for _ in 0..5 {
+        i.store.record_open(substring, now).unwrap();
+    }
+    i.store.record_open(recent, now).unwrap();
+    for _ in 0..3 {
+        i.store.record_open(past, now - 28 * 86_400).unwrap();
+    }
+    // Insert last so no later record_open prunes this row before search sees it.
+    i.store.record_open(faded, now - 61 * 86_400).unwrap();
+    assert_eq!(
+        i.all("report"),
+        [(recent, 0), (past, 0), (unopened, 0), (faded, 0), (substring, 3)]
+    );
+    // At equal mtimes the longer name with a higher score still wins.
+    i.file("report", 1);
+    assert_eq!(i.all("report")[0], (recent, 0));
+}
+
+#[test]
+fn opens_break_typo_ties_but_fewer_typos_still_win() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let opened = i.file("abcxefgh-old", 1);
+    let newer = i.file("abcxefgh", 9);
+    let farther = i.file("abcxeygh", 10);
+    let now = vesper_search::store::unix_now();
+    for id in [opened, farther, farther] {
+        i.store.record_open(id, now).unwrap();
+    }
+    assert_eq!(i.all("abcdefgh"), [(opened, 4), (newer, 4), (farther, 4)]);
+}
+
+#[test]
+fn opened_short_matches_keep_their_tiers_and_substrings_stay_out() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let start = i.file("iron-road", 1);
+    let word = i.file("invoice-iron", 2);
+    let initials = i.file("invoice-report.pdf", 3);
+    let inside = i.file("shirt.pdf", 4);
+    // "invoice-iron" has initials ii: a word start alone is insufficient for ir.
+    let both = i.file("invoice-report-iron", 5);
+    let expected = [(start, 0), (both, 1), (initials, 2)];
+    assert_eq!(i.all("ir"), expected);
+    for id in [start, word, initials, inside, both] {
+        i.store.record_open(id, vesper_search::store::unix_now()).unwrap();
+    }
+    assert_eq!(i.all("ir"), expected);
+    assert_eq!(i.all("s"), [(inside, 0)]);
+    assert!(i.all("p").is_empty()); // Only inside the .pdf extension.
+}
+
+#[test]
+fn opened_name_and_initials_beyond_a_full_candidate_page_rank_first() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let old = i.file("invoice-report-old", 0);
+    let mut newest = old;
+    for n in 1..=2001 {
+        newest = i.file(&format!("invoice-report-{n}"), n);
+    }
+    // Both the prefix and the initials lookup fill the limit on page one.
+    // The initials-only hit must get its tier from the opened candidates.
+    let first = |q| i.hits(q, 1, &|_| true);
+    assert_eq!(first("invoice"), [(newest, 0)]);
+    assert_eq!(first("ir"), [(newest, 2)]);
+    i.store
+        .record_open(old, vesper_search::store::unix_now())
+        .unwrap();
+    assert_eq!(first("invoice"), [(old, 0)]);
+    assert_eq!(first("ir"), [(old, 2)]);
+}
+
+#[test]
+fn search_and_runner_ignore_both_open_scores_and_opened_candidates_when_off() {
+    let t = TempDir::new();
+    let i = Index::new(&t);
+    let home = t.dir("home");
+    let rules = Rules::new(vec![home.clone()], vec![], false);
+    let table = common::filter_table();
+    let query = parse("ir");
+    // Only the opened-candidate lookup can promote this word start: a full
+    // page of newer initials already supplies every result.
+    t.file("home/invoice-report-iron");
+    let old = i.file("invoice-report-iron", 0);
+    for n in MATCHES..2000 {
+        i.file(&format!("invoice-record-{n}"), 1);
+    }
+    let mut by_mtime = Vec::new();
+    for n in (0..MATCHES).rev() {
+        let name = format!("invoice-report-{n}");
+        t.file(&format!("home/{name}"));
+        by_mtime.push(i.file(&name, 2 + n as i64));
+    }
+    let check = |opens, expected: &[i64]| {
+        let hits = search_query(&i.store, &query, MATCHES, &|_| true, opens).unwrap();
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), expected);
+        let items = runner::matches(&i.store, "ir", &rules, &table, &home, opens).unwrap();
+        let rows: Vec<_> = items.iter().map(|m| parse_id(&m.id).unwrap().1).collect();
+        assert_eq!(rows, expected);
+    };
+    check(true, &by_mtime);
+    let opened = *by_mtime.last().unwrap();
+    for id in [old, opened] {
+        assert!(i.store.record_open(id, vesper_search::store::unix_now()).unwrap());
+    }
+    check(false, &by_mtime);
+    let mut remembered = vec![old, opened];
+    remembered.extend_from_slice(&by_mtime[..MATCHES - 2]);
+    check(true, &remembered);
 }

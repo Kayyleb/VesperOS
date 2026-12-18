@@ -60,6 +60,7 @@ fn malformed_lines_report_only_the_line_number() {
     for bad in [
         &b"secret"[..],
         b"enabled=secret",
+        b"remember_opens=yes",
         b"hidden=TRUE-secret",
         b"root=relative-secret",
         b"exclude=relative-secret",
@@ -134,4 +135,21 @@ fn save_leaves_an_unrelated_temp_symlink_and_its_target_intact() {
     assert!(fs::symlink_metadata(&path).unwrap().is_file());
     assert_eq!(Policy::load(&path).unwrap(), Some(policy));
     assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}
+
+#[test]
+fn remember_opens_defaults_to_false_and_round_trips_both_values() {
+    let mut p = Policy::default_for(Path::new("/home/user"), b"");
+    assert!(!p.remember_opens);
+    assert!(
+        !Policy::parse(b"enabled=true\nhidden=true\n")
+            .unwrap()
+            .remember_opens
+    );
+    for on in [false, true] {
+        p.remember_opens = on;
+        let text = String::from_utf8(p.to_text()).unwrap();
+        assert!(text.lines().any(|line| line == format!("remember_opens={on}")));
+        assert_eq!(Policy::parse(text.as_bytes()).unwrap(), p);
+    }
 }

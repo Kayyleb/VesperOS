@@ -200,3 +200,13 @@ pub fn set_mtime(path: &Path, seconds: u64) {
         .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
         .unwrap();
 }
+
+#[cfg(test)]
+pub fn stored_opens(db: &rusqlite::Connection) -> Vec<(i64, f64, i64)> {
+    db.prepare("SELECT id, score, at FROM opens ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}

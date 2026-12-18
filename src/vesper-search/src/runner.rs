@@ -130,6 +130,7 @@ pub fn matches(
     rules: &Rules,
     table: &MimeTable,
     home: &Path,
+    opens: bool,
 ) -> Result<Vec<Item>> {
     // As Baloo's runner: a query starting with `=` is left to the calculator.
     if query.trim_start().starts_with('=') {
@@ -137,7 +138,7 @@ pub fn matches(
     }
     let incarnation = store.incarnation()?;
     let query = parse(query);
-    let hits = search_query(store, &query, MATCHES, &|p| showable(rules, p))?;
+    let hits = search_query(store, &query, MATCHES, &|p| showable(rules, p), opens)?;
     Ok(hits
         .into_iter()
         .enumerate()

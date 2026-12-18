@@ -809,6 +809,26 @@ going with it, `forget-opens` running and stopped, the epoch dropping a queued o
   so names sharing an mtime across a page's edge can't hide the one that ranks first;
   each lookup stops paging on its own rule.
 
+**2d-3 as built:**
+- No schema change: the `opens` table and its trigger came with 2d-1.
+- The policy key is `remember_opens` (off by default). Settings will show it in step 3;
+  until then `ctl opens on|off`, or `SetRememberOpens(b)` on `org.vesper.Search1`.
+- The bus thread keeps each counted open's `StartTransientUnit` serial and sends the
+  writer `Opened` only when systemd's reply is a success. The folder opened when no file
+  manager answers `ShowItems` uses the same call and isn't counted.
+- The opens epoch is a counter the bus thread bumps on `ForgetOpens` and whenever the
+  policy has remembering off; an open carries the value from its `Run`.
+- `ForgetOpens` replies once the writer has deleted the rows, or, with no writer (search
+  off, or a bad policy), after deleting them itself under the writer lock. Offline
+  `ctl forget-opens` takes only the writer lock (no policy lock, so it creates nothing
+  when there is no index). A writer starting with remembering off deletes any rows, so
+  a setting turned off by hand in the file is honoured too.
+- Decay is computed in Rust (SQLite's math functions aren't always built in); the table
+  holds at most 2,001 rows during a write, so reading all of them per query is cheap.
+  Opened candidates come from one query with `opens` as the outer loop: name start,
+  substring (text of 3 characters or more, as for unopened names) or initials, each
+  given the tier the lookups would give it.
+
 **One case folding (after 2d-2, schema 7).** Stored names (`lname`, and so `ext` and
 the trigram index), initials, queries and the runner's relevance all fold with
 `store::fold_char`. It lowercases one character at a time with Rust (so `Σ` is always

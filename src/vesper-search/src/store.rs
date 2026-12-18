@@ -98,6 +98,29 @@ CREATE TRIGGER IF NOT EXISTS entries_opens_ad AFTER DELETE ON entries BEGIN
 END;
 ";
 
+/// An open's weight halves every 14 days (step 2d-3).
+pub const OPENS_HALF_LIFE: i64 = 14 * 86_400;
+/// A decayed score below this counts as 0, and its row is deleted: one open fades out
+/// after about 61 days.
+pub const OPENS_FLOOR: f64 = 0.05;
+/// At most this many rows in `opens`; past it the lowest decayed scores go.
+pub const OPENS_MAX: usize = 2000;
+
+/// A score set to `score` at `at`, decayed to `now` (Unix seconds); 0 below
+/// [`OPENS_FLOOR`]. A time after `now` (the clock went back) counts as `now`.
+pub fn decayed(score: f64, at: i64, now: i64) -> f64 {
+    let age = now.saturating_sub(at).max(0) as f64;
+    let s = score * 0.5f64.powf(age / OPENS_HALF_LIFE as f64);
+    if s.is_finite() && s >= OPENS_FLOOR { s } else { 0.0 }
+}
+
+/// Now, in Unix seconds (0 if the clock is before 1970).
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
 /// The bits a `kinds` value can hold (one per `mime::Kind` but folders), for the
 /// triggers that keep `entry_kinds` in step with `entries`.
 const KIND_BITS: &str = "(1), (2), (4), (8), (16), (32), (64), (128)";
@@ -1247,6 +1270,134 @@ impl Store {
 
     pub fn include_hidden(&self) -> Result<bool> {
         Ok(self.meta("hidden")? == Some(1))
+    }
+
+    /// Counts an open of entry `id` at `now` (Unix seconds): its score decays to `now`
+    /// and gains 1. Then rows that faded out are deleted and at most [`OPENS_MAX`] kept.
+    /// False, and nothing changed, if the entry is gone (or is a root). The writer is
+    /// the only caller; deleted rows are reported by `take_deleted`.
+    pub fn record_open(&self, id: i64, now: i64) -> Result<bool> {
+        self.conn.execute_batch("SAVEPOINT record_open")?;
+        let result = (|| -> Result<bool> {
+            let exists = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM entries WHERE id = ?1 AND parent != 0",
+                    [id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !exists {
+                return Ok(false);
+            }
+            let old: Option<(f64, i64)> = self
+                .conn
+                .query_row("SELECT score, at FROM opens WHERE id = ?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            let score = old.map_or(0.0, |(s, at)| decayed(s, at, now)) + 1.0;
+            self.conn.execute(
+                "INSERT INTO opens(id, score, at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET score = excluded.score, at = excluded.at",
+                params![id, score, now],
+            )?;
+            self.prune_opens(now)?;
+            Ok(true)
+        })();
+        match result {
+            Ok(_) => self.conn.execute_batch("RELEASE record_open")?,
+            Err(_) => self
+                .conn
+                .execute_batch("ROLLBACK TO record_open; RELEASE record_open")?,
+        }
+        result
+    }
+
+    /// Deletes the `opens` rows whose score decayed to `now` is 0, then the lowest
+    /// beyond [`OPENS_MAX`] (of equal scores, the older open goes first, then the lower
+    /// id). Returns how many went.
+    pub fn prune_opens(&self, now: i64) -> Result<usize> {
+        let rows: Vec<(i64, f64, i64)> = {
+            let mut st = self.conn.prepare_cached("SELECT id, score, at FROM opens")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut gone = Vec::new();
+        let mut kept = Vec::new();
+        for (id, score, at) in rows {
+            match decayed(score, at, now) {
+                d if d > 0.0 => kept.push((d, at, id)),
+                _ => gone.push(id),
+            }
+        }
+        if kept.len() > OPENS_MAX {
+            kept.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
+            gone.extend(kept.drain(OPENS_MAX..).map(|(_, _, id)| id));
+        }
+        for id in &gone {
+            self.conn.execute("DELETE FROM opens WHERE id = ?1", [id])?;
+        }
+        self.note_deleted(gone.len());
+        Ok(gone.len())
+    }
+
+    /// Deletes every `opens` row; returns how many there were. The caller owes a
+    /// checkpoint (`take_deleted`), so the WAL keeps no copy.
+    pub fn forget_opens(&self) -> Result<usize> {
+        let n = self.conn.execute("DELETE FROM opens", [])?;
+        self.note_deleted(n);
+        Ok(n)
+    }
+
+    /// Each opened entry's score decayed to `now`; those that faded out are left out.
+    pub fn open_scores(&self, now: i64) -> Result<HashMap<i64, f64>> {
+        let mut st = self.conn.prepare_cached("SELECT id, score, at FROM opens")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut scores = HashMap::new();
+        for row in rows {
+            let (id, score, at) = row?;
+            let d = decayed(score, at, now);
+            if d > 0.0 {
+                scores.insert(id, d);
+            }
+        }
+        Ok(scores)
+    }
+
+    /// Opened entries whose folded name matches the folded `text` as a search finds
+    /// names: it starts with the text, or contains it when `substrings` (text of 3
+    /// characters or more), or their initials start with it when `initials`. Kept only
+    /// if they pass `filters` (all but `in:`). Each comes with whether its initials
+    /// matched. At most [`OPENS_MAX`] rows are read: `opens` drives the query.
+    pub fn opened_where(
+        &self,
+        text: &str,
+        filters: &Filters,
+        substrings: bool,
+        initials: bool,
+    ) -> Result<Vec<(Candidate, bool)>> {
+        let upper = format!("{text}\u{10FFFF}");
+        let (cond, mut values) = conditions(filters, 5);
+        // CROSS JOIN keeps `opens` the outer loop.
+        let sql = format!(
+            "SELECT {CANDIDATE}, (?4 AND e.initials >= ?1 AND e.initials < ?2)
+             FROM opens o CROSS JOIN entries e ON e.id = o.id
+             WHERE e.parent != 0 AND ((e.lname >= ?1 AND e.lname < ?2)
+                OR (?3 AND instr(e.lname, ?1) > 0)
+                OR (?4 AND e.initials >= ?1 AND e.initials < ?2)){cond}"
+        );
+        let mut all: Vec<Value> = vec![
+            text.to_string().into(),
+            upper.into(),
+            substrings.into(),
+            initials.into(),
+        ];
+        all.append(&mut values);
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let rows = st.query_map(params_from_iter(all), |r| Ok((candidate(r)?, r.get(7)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn candidates(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Candidate>> {

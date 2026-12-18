@@ -3,9 +3,10 @@ mod common;
 use common::TempDir;
 use std::collections::BTreeSet;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use vesper_search::policy::Policy;
+use vesper_search::store::{Store, unix_now};
 
 fn paths(out: Output) -> BTreeSet<PathBuf> {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -66,6 +67,46 @@ fn default_queries_apply_current_policy_even_when_named_by_db_or_a_link() {
     assert_off(query());
     assert_off(query_db(&db));
     assert_off(query_db(&alias));
+}
+
+#[test]
+fn query_uses_opens_only_for_the_default_index_with_remembering_on() {
+    let t = TempDir::new();
+    let old = t.file("home/report-old");
+    let new = t.file("home/report-new");
+    common::set_mtime(&old, 100);
+    common::set_mtime(&new, 200);
+    let home = t.path("home");
+    let db = t.path("state/vesper/search/index.sqlite");
+    let other = t.path("other.sqlite");
+    for path in [&db, &other] {
+        let out = t.index(path, &home);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let store = Store::open(path).unwrap();
+        let id = store.find(&old).unwrap().unwrap();
+        assert!(store.record_open(id, unix_now()).unwrap());
+    }
+    let check = |index: Option<&Path>, first: &Path| {
+        let mut cmd = t.command();
+        cmd.args(["query", "--limit", "1"]);
+        if let Some(index) = index {
+            cmd.arg("--db").arg(index);
+        }
+        assert_eq!(
+            paths(cmd.arg("report").output().unwrap()),
+            BTreeSet::from([first.to_owned()])
+        );
+    };
+    check(None, &new);
+    let mut policy = Policy::default_for(&home, b"");
+    for remember in [true, false] {
+        policy.remember_opens = remember;
+        policy.save(&t.path("config/vesper/search.conf")).unwrap();
+        let first = if remember { &old } else { &new };
+        check(None, first);
+        check(Some(&db), first);
+        check(Some(&other), &new);
+    }
 }
 
 #[test]
