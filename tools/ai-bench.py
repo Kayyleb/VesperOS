@@ -3017,7 +3017,8 @@ class Bench:
         started = time.monotonic()
         date = datetime.date.today().isoformat()
         rep = self.report
-        pins_text = open(PINS_PATH, encoding="utf-8").read()
+        with open(PINS_PATH, encoding="utf-8") as f:
+            pins_text = f.read()
         pins = parse_pins(pins_text)
         rep["script"] = {"version": VERSION, "sha256": sha256_file(os.path.abspath(__file__)),
                          "pins_sha256": hashlib.sha256(pins_text.encode()).hexdigest(),
