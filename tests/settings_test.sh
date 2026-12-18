@@ -25,12 +25,15 @@ includes = Path('config/includes.chroot').resolve()
 hook = Path('config/hooks/live/0420-vesper-settings.hook.chroot').resolve()
 qml = Path('usr/share/vesper/settings/Main.qml')
 launcher = Path('usr/local/bin/vesper-settings')
+file_search = qml.with_name('FileSearch.qml')
+switch = launcher.with_name('vesper-file-search')
 desktop = Path('usr/share/applications/vesper-settings.desktop')
 qt = Path('usr/lib/x86_64-linux-gnu/qt6')
 kcms = qt / 'plugins/plasma/kcms'
 engine = qt / 'plugins/plasma5support/dataengine/plasma_engine_executable.so'
-programs = ('qml6', 'kcmshell6', 'systemsettings', 'plasma-discover')
-modules = ('QtQuick/Controls', 'QtQuick/Layouts', 'org/kde/kirigami', 'org/kde/plasma/plasma5support')
+programs = ('qml6', 'kcmshell6', 'systemsettings', 'plasma-discover', 'flock')
+modules = ('QtCore', 'QtQuick/Controls', 'QtQuick/Dialogs', 'QtQuick/Layouts', 'org/kde/kirigami',
+           'org/kde/plasma/plasma5support', 'org/kde/plasma/workspace/dbus')
 
 source = (includes / qml).read_text()
 # Parse the whole literal array so a malformed tile cannot quietly drop out of the test.
@@ -66,12 +69,12 @@ class Settings(unittest.TestCase):
             for key in ('id', 'name', 'icon', 'keywords'):
                 self.assertIsInstance(tile.get(key), str, tile)
                 self.assertTrue(tile[key].strip(), tile)
-            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates)$')
+            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates|filesearch)$')
         for key in ('id', 'name'):
             values = [tile[key] for tile in tiles]
             self.assertCountEqual(values, set(values), f'duplicate tile {key}')
         ids = {tile['id'] for tile in tiles}
-        self.assertTrue({'all', 'updates'} <= ids, 'missing all/updates tile')
+        self.assertFalse({'all', 'updates', 'filesearch'} - ids, 'missing required tile')
 
         def function(name):
             match = re.search(r'\bfunction\s+' + name + r'\s*\(\s*id\s*\)\s*\{([^{}]*)\}', source)
@@ -84,7 +87,8 @@ class Settings(unittest.TestCase):
                               [('all', 'systemsettings'), ('updates', 'plasma-discover --mode update')])
         self.assertRegex(command, '^' + '(?:' + branch + '){2}' + r'return\s+"kcmshell6 "\s*\+\s*id\s*;?$')
         self.assertRegex(function('open'),
-                         r'^launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 &"\s*\)\s*;?$')
+                         r'^if\s*\(\s*id\s*===\s*"filesearch"\s*\)\s*return\s+showFileSearch\(\s*\)\s*;\s*'
+                         r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 &"\s*\)\s*;?$')
 
     def test_keyboard(self):
         field = self.qml_block(r'contentItem:\s*Kirigami\.SearchField')
@@ -117,8 +121,8 @@ class Settings(unittest.TestCase):
         for query, expected in [('wifi', 'kcm_networkmanagement'), ('Wi-Fi', 'kcm_networkmanagement'),
                                 ('volume', 'kcm_pulseaudio'), ('dark mode', 'kcm_colors'),
                                 ('date time', 'kcm_clock'), ('battery', 'kcm_powerdevilprofilesconfig'),
-                                ('browser', 'kcm_componentchooser'), ('file search', 'kcm_baloofile'),
-                                ('indexing', 'kcm_baloofile'), ('zzzz', None)]:
+                                ('browser', 'kcm_componentchooser'), ('file search', 'filesearch'),
+                                ('indexing', 'filesearch'), ('zzzz', None)]:
             with self.subTest(query=query):
                 q = squash(query)
                 first = next((t['id'] for t in tiles if q in squash(t['name']) or q in squash(t['keywords'])), None)
@@ -141,7 +145,7 @@ class Settings(unittest.TestCase):
 
     def test_build_hook(self):
         root = work / 'image root'
-        for path in (qml, launcher, desktop):
+        for path in (qml, file_search, launcher, switch, desktop):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
             shutil.copy2(includes / path, root / path)
 
@@ -157,6 +161,8 @@ class Settings(unittest.TestCase):
             path = kcms / directory / (ident + '.so')
             touch(path)
             plugins.append(path)
+        baloo = kcms / 'systemsettings/kcm_baloofile.so'
+        touch(baloo)
         binaries = [Path('usr/bin') / name for name in programs]
         for path in binaries:
             touch(path)
@@ -201,7 +207,7 @@ class Settings(unittest.TestCase):
         run_hook('keep each tile on one line')
         (root / qml).write_text(source)
 
-        for path in [plugins[0], *binaries, *imports, engine, qml, launcher, desktop]:
+        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, launcher, switch, baloo, desktop]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')
                 try:
@@ -220,7 +226,7 @@ class Settings(unittest.TestCase):
                 (root / qml).write_text(changed)
                 run_hook(bad_id)
 
-        for special in ('updates', 'all'):
+        for special in ('updates', 'all', 'filesearch'):
             with self.subTest(missing_tile=special):
                 changed, count = re.subn(r'^\s*\{ id: "' + special + r'".*?\},?\s*$', '', source, flags=re.M)
                 self.assertEqual(count, 1)
@@ -233,7 +239,8 @@ class Settings(unittest.TestCase):
             self.skipTest('SKIP: offscreen Main.qml load (qml6 and qml absent)')
         # Quit only after Qt has instantiated the shipped window and run its completion handlers.
         wrapper = work / 'Offscreen.qml'
-        shutil.copy2(includes / qml, work / 'Main.qml')
+        for sibling in (includes / qml.parent).glob('*.qml'):
+            shutil.copy2(sibling, work / sibling.name)
         wrapper.write_text('''import QtQuick
 Main {
     Component.onCompleted: Qt.callLater(function() { console.log("VESPER_WINDOW_READY"); Qt.quit() })

@@ -1,0 +1,594 @@
+import QtQuick
+import QtQuick.Controls as Controls
+import QtQuick.Dialogs as Dialogs
+import QtQuick.Templates as T
+import QtTest
+import org.kde.kirigami as Kirigami
+import org.kde.plasma.workspace.dbus as DBus
+
+Item {
+    Main {
+        id: app
+        visible: true
+        width: 960
+        height: 720
+
+        TestCase {
+            name: "FileSearch"
+            when: windowShown
+            parent: app.contentItem
+
+            readonly property string service: "org.vesper.Search"
+            readonly property string prefix: "org.vesper.Search1.Error."
+            readonly property string privatePath: "/private/reply-path"
+            property var tilesPage
+            property var page
+            property string owner
+            property string home
+
+            // A separate fixture interface configures replies. Assertions use
+            // the messages received on the wire, including their signatures.
+            function fixture(command) {
+                const reply = DBus.SessionBus.asyncCall({
+                    service: "org.vesper.SettingsTest", path: "/fixture",
+                    iface: "org.vesper.SettingsTest", member: "Request",
+                    arguments: [JSON.stringify(command)], signature: "(s)"
+                })
+                tryVerify(() => reply.isFinished, 5000, "fixture control timed out")
+                verify(!reply.isError, reply.isError ? reply.error.message : "")
+                let raw = reply.value
+                while (typeof raw === "object" && raw !== null && "value" in raw)
+                    raw = raw.value
+                return JSON.parse(raw)
+            }
+
+            function events() { return fixture({}).events }
+
+            function helper(target) {
+                return {member: "helper", args: target === undefined ? [] : [target]}
+            }
+
+            function call(member, destination, signature, args) {
+                return {member: member, destination: destination, signature: signature || "", args: args || []}
+            }
+
+            function reads() { return [call("Policy", owner), call("Status", owner)] }
+
+            function traffic(start, expected) {
+                const found = events().slice(start)
+                compare(found.map(e => e.member).join(","), expected.map(e => e.member).join(","),
+                        JSON.stringify(found))
+                for (let i = 0; i < expected.length; ++i) {
+                    const e = expected[i]
+                    compare(JSON.stringify(found[i].args), JSON.stringify(e.args), e.member)
+                    if (e.destination !== undefined) {
+                        compare(found[i].signature, e.signature, e.member)
+                        compare(found[i].interface, "org.vesper.Search1", e.member)
+                        compare(found[i].path, "/org/vesper/Search", e.member)
+                        compare(found[i].destination, e.destination, e.member)
+                    }
+                }
+            }
+
+            function visual(root, predicate) {
+                if (!root || !root.visible)
+                    return null
+                if (predicate(root))
+                    return root
+                for (const child of root.children || []) {
+                    const found = visual(child, predicate)
+                    if (found)
+                        return found
+                }
+                return null
+            }
+
+            function buttonAt(root, text) {
+                return visual(root, item => item instanceof T.AbstractButton && item.text === text)
+            }
+
+            function press(text, root) {
+                const button = buttonAt(root || page, text)
+                verify(!!button && button.enabled, "missing or disabled button: " + text)
+                // A real click: emitting clicked() doesn't trigger a button's Action.
+                mouseClick(button)
+            }
+
+            function toggle(text) {
+                const control = buttonAt(page, text)
+                verify(!!control && control.enabled, text)
+                // The page may move focus once after a switch (Qt.callLater): take it back.
+                tryVerify(() => { control.forceActiveFocus(); return control.activeFocus }, 5000, text)
+                keyClick(Qt.Key_Space)
+            }
+
+            function inlineAction(label) {
+                const message = visual(page, item => item instanceof Kirigami.InlineMessage
+                    && Array.from(item.actions).some(a => a.text === label && a.visible))
+                if (!message)
+                    return null
+                return Array.from(message.actions).find(a => a.text === label)
+            }
+
+            function action(label) {
+                const a = inlineAction(label)
+                verify(!!a && a.enabled, "missing or disabled action: " + label)
+                a.trigger()
+            }
+
+            function shown(text) {
+                return !!visual(app.contentItem, item => typeof item.text === "string" && item.text.includes(text))
+            }
+
+            function settled() {
+                tryVerify(() => page.idle && !page.reading, 5000, "page did not finish its request")
+            }
+
+            function tile() {
+                return visual(tilesPage, item => item instanceof T.ItemDelegate
+                              && item.Accessible.name === "File Search")
+            }
+
+            function openPage() {
+                const target = tile()
+                verify(!!target && target.enabled, "File Search tile")
+                target.clicked()
+                tryVerify(() => app.pageStack.currentItem !== tilesPage)
+                page = app.pageStack.currentItem
+                tryCompare(page, "current", true)
+                settled()
+            }
+
+            function back() {
+                press("Back")
+                tryCompare(app.pageStack, "currentItem", tilesPage)
+                tryVerify(() => tile() && tile().highlighted, 5000, "focus returned to File Search")
+            }
+
+            function initTestCase() {
+                app.requestActivate()
+                tryVerify(() => app.active && app.pageStack.currentItem !== null)
+                tilesPage = app.pageStack.currentItem
+                tilesPage.header.contentItem.text = "file search"
+                tryVerify(() => !!tile())
+                fixture({reset: true})
+                openPage()
+                // All cases except the polling tests control when a read occurs.
+                page.windowActive = false
+                back()
+            }
+
+            function init() {
+                // A folder dialog from an earlier case can leave the window inactive.
+                app.requestActivate()
+                tryVerify(() => app.active, 5000, "window active")
+                const state = fixture({reset: true})
+                owner = state.owner
+                home = state.home
+                verify(owner.startsWith(":"))
+            }
+
+            function cleanup() {
+                if (page && page.current)
+                    app.closeFileSearch()
+                if (page)
+                    page.windowActive = false
+                fixture({release: true})
+                if (page)
+                    tryVerify(() => !page.inFlight.length)
+                tryCompare(app.pageStack, "currentItem", tilesPage)
+            }
+
+            function vesper(options) {
+                options = options || {}
+                options.choice = "vesper"
+                fixture(options)
+                openPage()
+                compare(page.choice, "vesper")
+                traffic(0, [helper(), ...reads()])
+            }
+
+            function checkAction(member, activate, signature, args) {
+                const start = events().length
+                activate()
+                settled()
+                traffic(start, [call(member, service, signature, args), ...reads()])
+            }
+
+            function confirm(label) {
+                const overlay = Controls.Overlay.overlay
+                // Its buttons stay disabled until the dialog has finished opening.
+                tryVerify(() => { const b = buttonAt(overlay, label); return !!b && b.enabled }, 3000,
+                          "confirmation: " + label)
+                press(label, overlay)
+            }
+
+            function test_navigation() {
+                // This filter also matches Wi-Fi. Restoring focus to the first
+                // tile unconditionally must not satisfy the Back check.
+                tilesPage.header.contentItem.text = "fi"
+                // The grid refills as the filter changes: let it render, then look the tile up.
+                waitForRendering(app.contentItem)
+                tryVerify(() => { const t = tile(); if (!t) return false; t.forceActiveFocus(); return t.activeFocus },
+                          5000, "File Search tile focused")
+                keyClick(Qt.Key_Return)
+                tryVerify(() => app.pageStack.currentItem === page)
+                settled()
+                const backButton = buttonAt(page, "Back")
+                verify(!!backButton)
+                tryCompare(backButton, "activeFocus", true)
+                keyClick(Qt.Key_Space)
+                tryCompare(page, "current", false)
+                tryVerify(() => tile() && tile().highlighted)
+                openPage()
+                tryCompare(backButton, "activeFocus", true)
+                keyClick(Qt.Key_Escape)
+                tryCompare(page, "current", false)
+                tryCompare(app.pageStack, "currentItem", tilesPage)
+                tryVerify(() => tile() && tile().highlighted)
+                traffic(0, [helper(), helper()])
+                tilesPage.header.contentItem.text = "file search"
+            }
+
+            function test_balooThenSwitch() {
+                page.windowActive = true
+                openPage()
+                compare(page.choice, "baloo")
+                wait(20500) // Also cover two ticks of the slow (10 s) interval.
+                traffic(0, [helper()])
+                compare(fixture({}).ownerQueries.length, 0)
+                press("Use Vesper's Search")
+                settled()
+                compare(page.choice, "vesper")
+                compare(page.owner, owner)
+                traffic(0, [helper(), helper("vesper"), helper(), ...reads()])
+                const switched = fixture({})
+                verify(switched.ownerQueries.some(t => t >= switched.events[2].time),
+                       "GetNameOwner after the helper confirmed Vesper")
+                press("Use Baloo")
+                settled()
+                compare(page.choice, "baloo")
+                wait(2200)
+                traffic(0, [helper(), helper("vesper"), helper(), ...reads(), helper("baloo"), helper()])
+            }
+
+            function test_policyAndControls() {
+                vesper({status: {unwatched: 1}})
+                verify(page.policy.hidden)
+                compare(page.policy.rememberOpens, false)
+                compare(page.status.onAc, false)
+                compare(page.status.idle, false)
+                compare(page.status.entries, 0)
+                compare(page.status.folders, 0)
+                verify(shown("0 items, including 0 folders"))
+                verify(shown("No folders") && shown("No skipped folders"))
+                compare(buttonAt(page, "Rank files you open higher").checked, false)
+                compare(buttonAt(page, "Include hidden files and folders").checked, true)
+                const rank = "Rank files you open higher"
+                checkAction("SetHidden", () => toggle("Include hidden files and folders"), "b", [false])
+                checkAction("SetRememberOpens", () => toggle(rank), "b", [true])
+                checkAction("ForgetOpens", () => { press("Forget Opened Files…"); confirm("Forget") })
+                verify(shown("Opened files forgotten."))
+                checkAction("SetRememberOpens", () => toggle(rank), "b", [false])
+                checkAction("SetEnabled", () => { toggle("File search"); confirm("Turn Off") }, "b", [false])
+                checkAction("SetEnabled", () => toggle("File search"), "b", [true])
+                checkAction("Pause", () => press("Pause"))
+                checkAction("Resume", () => press("Resume"))
+                checkAction("Reindex", () => press("Rescan Now"))
+                checkAction("ResetPolicy", () => { press("Reset to Defaults…"); confirm("Reset") })
+                verify(page.note && page.note.text === "Settings reset to defaults.")
+            }
+
+            function test_unwatchedOnlyWhenExpanded() {
+                vesper({status: {unwatched: 1}})
+                const start = events().length
+                action("Show Folders")
+                tryVerify(() => shown("/unwatched"))
+                const list = events().slice(start)
+                compare(list.length, 1)
+                compare(list[0].member, "UnwatchedFolders")
+                compare(list[0].signature, "")
+                compare(JSON.stringify(list[0].args), "[]")
+                // A read: it goes to the running daemon's unique name, never starting one.
+                compare(list[0].destination, owner)
+                action("Hide Folders")
+                verify(!shown("/unwatched"))
+                traffic(start + 1, [])
+            }
+
+            function test_wrappedValues() {
+                // Exercise nested variants and a list-like object in addition to
+                // the actual Plasma unmarshalling exercised by the other tests.
+                const wrap = value => ({value: value})
+                const p = page.normalisePolicy(wrap({enabled: wrap(false), hidden: wrap(true),
+                    remember_opens: wrap(false), roots: wrap({length: 1, 0: wrap("/a")}), excludes: wrap([])}))
+                verify(p !== null)
+                compare(p.enabled, false)
+                compare(p.hidden, true)
+                compare(JSON.stringify(p.roots), '["/a"]')
+                compare(p.excludes.length, 0)
+                const s = page.normaliseStatus({state: wrap("off"), entries: wrap(wrap(0)), idle: wrap(false)})
+                compare(s.entries, 0)
+                compare(s.idle, false)
+            }
+
+            function test_removeOriginalTokens() {
+                const root = home + "/name\\xFF"
+                const exclude = home + "/excluded\\x5C"
+                vesper({policy: {roots: [root], excludes: [exclude]}})
+                for (const row of [[root, "RemoveRoot"], [exclude, "RemoveExclude"]]) {
+                    const label = "~" + row[0].slice(home.length)
+                    verify(shown(label))
+                    const remove = visual(page, item => item instanceof T.AbstractButton
+                        && item.Accessible.name === "Remove " + label)
+                    verify(!!remove && remove.enabled)
+                    checkAction(row[1], () => remove.clicked(), "s", [row[0]])
+                }
+            }
+
+            function test_folderUrls_data() {
+                return [
+                    {tag: "space", url: "file:///tmp/a%20b", path: "/tmp/a b"},
+                    {tag: "hash", url: "file:///tmp/a%23b", path: "/tmp/a#b"},
+                    {tag: "percent", url: "file:///tmp/a%25b", path: "/tmp/a%b"},
+                    {tag: "once", url: "file:///tmp/%2523", path: "/tmp/%23"},
+                    {tag: "unicode", url: "file:///tmp/caf%C3%A9雪", path: "/tmp/café雪"},
+                    {tag: "backslash", url: "file:///tmp/a%5Cb", path: "/tmp/a\\b"},
+                    {tag: "host", url: "file://server/share"},
+                    {tag: "query", url: "file:///private/url-path?q"},
+                    {tag: "fragment", url: "file:///private/url-path#f"},
+                    {tag: "invalid-utf8", url: "file:///private/url-path%FF"},
+                    {tag: "http", url: "http://server/private/url-path"},
+                    {tag: "relative", url: "file:relative"}
+                ]
+            }
+
+            function test_folderUrls(row) {
+                vesper()
+                const parsed = page.folderFromUrl(row.url)
+                // Deliver the selection as a real QUrl through onAccepted as
+                // well. This catches extra escaping or decoding at that boundary.
+                const dialog = folderDialog()
+                verify(!!dialog, "find the production FolderDialog")
+                dialog.member = "AddRoot"
+                dialog.selectedFolder = row.url
+                if (row.path !== undefined) {
+                    compare(parsed.path, row.path)
+                    checkAction("AddRoot", () => dialog.accepted(), "s", [row.path])
+                } else {
+                    const message = row.tag === "invalid-utf8"
+                        ? "That folder's name can't be used here (it isn't valid UTF-8)."
+                        : "Choose a folder on this computer."
+                    compare(parsed.error, message)
+                    const start = events().length
+                    dialog.accepted()
+                    verify(shown(message))
+                    verify(!shown(row.url) && !shown("/private/url-path"))
+                    traffic(start, [])
+                }
+            }
+
+            function folderDialog() {
+                // FolderDialog is a nonvisual QObject. Include resources and
+                // contentData as well as the visual children of ScrollablePage.
+                const queue = [page]
+                const seen = new Set()
+                while (queue.length) {
+                    const item = queue.shift()
+                    if (!item || seen.has(item))
+                        continue
+                    if (item instanceof Dialogs.FolderDialog)
+                        return item
+                    seen.add(item)
+                    for (const key of ["data", "resources", "contentData", "children"]) {
+                        if (item[key] && typeof item[key].length === "number") {
+                            for (const child of Array.from(item[key]))
+                                queue.push(child)
+                        }
+                    }
+                }
+                return null
+            }
+
+            function test_folderDialogAccept() {
+                vesper()
+                for (const spec of [["Add a folder to search", "AddRoot"], ["Add a folder to skip", "AddExclude"]]) {
+                    const add = visual(page, item => item instanceof T.AbstractButton
+                        && item.Accessible.name === spec[0])
+                    verify(!!add && add.enabled)
+                    checkAction(spec[1], () => {
+                        add.clicked()
+                        const dialog = folderDialog()
+                        verify(!!dialog, "find the production FolderDialog")
+                        tryCompare(dialog, "visible", true)
+                        dialog.selectedFolder = "file://" + home + "/chosen%20folder"
+                        dialog.accepted()
+                        dialog.close()
+                    }, "s", [home + "/chosen folder"])
+                }
+            }
+
+            function test_namedErrors_data() {
+                const bus = "org.freedesktop.DBus.Error."
+                return [
+                    {tag: "NotRunning", name: prefix + "NotRunning", text: "File search is off, so that can't be done now."},
+                    {tag: "PolicyError", name: prefix + "PolicyError", text: "Vesper's search settings have an error. Reset them to fix it."},
+                    {tag: "NotAbsolute", name: prefix + "NotAbsolute", text: "That folder can't be used: it needs a full path."},
+                    {tag: "SystemFolder", name: prefix + "SystemFolder", text: "That's a system folder, which can't be searched."},
+                    {tag: "NotAFolder", name: prefix + "NotAFolder", text: "That isn't a folder, or it no longer exists."},
+                    {tag: "NoReply", name: bus + "NoReply", text: "Vesper's search didn't answer in time, so the change may or may not have been made."},
+                    {tag: "Timeout", name: bus + "Timeout", text: "Vesper's search didn't answer in time, so the change may or may not have been made."},
+                    {tag: "ServiceUnknown", name: bus + "ServiceUnknown", text: "Vesper's search isn't running."},
+                    {tag: "Failed", name: prefix + "Failed", text: "Vesper's search couldn't do that."},
+                    {tag: "unknown", name: prefix + "Unexpected", text: "Couldn't change the setting."}
+                ]
+            }
+
+            function test_namedErrors(row) {
+                vesper({errors: {Reindex: [row.name, "failed at " + privatePath]}})
+                checkAction("Reindex", () => press("Rescan Now"))
+                verify(shown(row.text), row.name)
+                verify(!shown(privatePath), row.name)
+            }
+
+            function test_policyErrorReason() {
+                vesper({errors: {Policy: [prefix + "PolicyError", "invalid setting on line 4"]}})
+                verify(shown("invalid setting on line 4"))
+                verify(!buttonAt(page, "File search"))
+                verify(!!buttonAt(page, "Reset to Defaults…"))
+            }
+
+            function test_replyPathPrivacy_data() {
+                return [{tag: "policy", policy: true}, {tag: "status", policy: false}]
+            }
+
+            function test_replyPathPrivacy(row) {
+                const reason = "failed at " + privatePath
+                vesper(row.policy ? {errors: {Policy: [prefix + "PolicyError", reason]}}
+                                  : {status: {state: "error", reason: reason}})
+                verify(shown(row.policy ? "Vesper's search settings have an error" : "Status: Error"))
+                verify(!shown(privatePath), "a reply path appeared in message text")
+                verify(shown("details hidden"))
+            }
+
+            function test_deleteRetry() {
+                vesper()
+                const failure = {SetEnabled: [prefix + "Failed", privatePath]}
+                fixture({errors: failure, policy: {enabled: false}})
+                checkAction("SetEnabled", () => { toggle("File search"); confirm("Turn Off") }, "b", [false])
+                verify(shown("Couldn't delete the index."))
+                verify(!shown(privatePath))
+                compare(buttonAt(page, "File search").checked, false)
+                const retry = "Retry Deleting the Index"
+                checkAction("SetEnabled", () => action(retry), "b", [false])
+                verify(!!inlineAction(retry))
+                fixture({errors: {}})
+                checkAction("SetEnabled", () => action(retry), "b", [false])
+                verify(!inlineAction(retry))
+                verify(shown("File search is off, and its index is deleted."))
+            }
+
+            function test_delayedRead_data() {
+                return [{tag: "Policy-Back", member: "Policy", leave: true},
+                        {tag: "Policy-switch", member: "Policy", leave: false},
+                        {tag: "Status-Back", member: "Status", leave: true},
+                        {tag: "Status-switch", member: "Status", leave: false}]
+            }
+
+            function test_delayedRead(row) {
+                vesper()
+                fixture({hold: row.member, policy: {hidden: false}, status: {entries: 12345}})
+                const start = events().length
+                page.refresh()
+                tryVerify(() => events().slice(start).some(e => e.member === row.member))
+                traffic(start, row.member === "Policy" ? [helper(), reads()[0]] : [helper(), ...reads()])
+                if (row.leave) {
+                    back()
+                } else {
+                    press("Use Baloo")
+                    settled()
+                    compare(page.choice, "baloo")
+                }
+                const snapshot = () => JSON.stringify([page.choice, page.owner, page.policy, page.status,
+                    page.readError, page.policyError, page.note, page.switchNote, page.reading])
+                const before = snapshot()
+                const mark = events().length
+                verify(page.inFlight.length > 0)
+                fixture({release: true})
+                tryVerify(() => !page.inFlight.length)
+                compare(snapshot(), before)
+                traffic(mark, [])
+            }
+
+            function test_pollWhileIndexing() {
+                page.windowActive = true
+                vesper({status: {state: "indexing"}})
+                const mark = events().length
+                tryVerify(() => events().length >= mark + 2, 6500, "two indexing polls")
+                traffic(mark, [call("Status", owner), call("Status", owner)])
+                const samples = events().filter(e => e.member === "Status")
+                for (let i = 1; i < samples.length; ++i) {
+                    const seconds = samples[i].time - samples[i - 1].time
+                    verify(seconds >= 1.6 && seconds <= 3.5, "indexing poll interval: " + seconds)
+                }
+                settled()
+                page.windowActive = false
+                const inactive = events().length
+                wait(10500)
+                traffic(inactive, [])
+                page.windowActive = true
+                settled()
+                traffic(inactive, [helper(), ...reads()])
+            }
+
+            function test_stoppedPolling_data() { return [{tag: "off"}, {tag: "error"}] }
+
+            function test_stoppedPolling(row) {
+                page.windowActive = true
+                vesper({status: {state: row.tag}})
+                const mark = events().length
+                wait(10500)
+                traffic(mark, [])
+            }
+
+            function test_daemonGoneAndStart() {
+                page.windowActive = true
+                vesper({status: {state: "indexing"}})
+                fixture({drop: true})
+                tryVerify(() => page.ownerKnown && page.owner === "" && !page.reading, 5000)
+                verify(shown("Vesper's search isn't running."))
+                traffic(0, [helper(), ...reads()])
+                const mark = events().length
+                press("Start")
+                settled()
+                const restarted = fixture({})
+                verify(restarted.owner.startsWith(":") && restarted.owner !== owner)
+                owner = restarted.owner
+                traffic(mark, [{member: "activate", args: []}, call("Status", service), ...reads()])
+            }
+
+            function test_helperFailures_data() {
+                return [
+                    {tag: "service", code: 3, text: "The launcher now uses Vesper's search, but its service couldn't be started."},
+                    {tag: "write", code: 1, text: "Couldn't switch the launcher's file search."},
+                    {tag: "lock", code: 4, text: "Another switch is in progress. Try again in a moment."}
+                ]
+            }
+
+            function test_helperFailures(row) {
+                fixture({helper: {switchCode: row.code}})
+                openPage()
+                press("Use Vesper's Search")
+                settled()
+                verify(shown(row.text))
+                verify(!shown("/private/helper-"))
+                compare(page.switchNote.type, row.code === 3 ? Kirigami.MessageType.Warning : Kirigami.MessageType.Error)
+                const switched = row.code === 3
+                compare(page.choice, switched ? "vesper" : "baloo")
+                traffic(0, [helper(), helper("vesper"), helper()].concat(switched ? reads() : []))
+                if (switched) {
+                    const mark = events().length
+                    fixture({helper: {switchCode: 0}})
+                    action("Retry")
+                    settled()
+                    traffic(mark, [helper("vesper"), helper(), ...reads()])
+                    verify(!inlineAction("Retry") && !shown("/private/helper-"))
+                }
+            }
+
+            function test_unreadableHelper() {
+                fixture({choice: "/private/helper-garbage"})
+                openPage()
+                compare(page.choice, "unreadable")
+                verify(shown("Couldn't tell which file search the launcher uses."))
+                verify(!shown("/private/helper-"))
+                traffic(0, [helper()])
+                fixture({choice: "vesper", helper: {readCode: 1}})
+                press("Try Again")
+                settled()
+                compare(page.choice, "unreadable")
+                traffic(0, [helper(), helper()])
+            }
+        }
+    }
+}

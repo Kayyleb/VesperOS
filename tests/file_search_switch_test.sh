@@ -1,10 +1,33 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-work=$(mktemp -d)
+work=$(mktemp -d /tmp/vesper-switch.XXXXXXXX)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
-mkdir "$work/bin" "$work/runners"
+mkdir "$work/bin" "$work/runners" "$work/run"
+chmod 700 "$work/run"
+export XDG_RUNTIME_DIR="$work/run"
+# Like util-linux flock, lock the inherited open file description so the calling
+# shell retains the lock. Shorten the wait to keep contention tests fast.
+cat >"$work/bin/flock" <<'FAKE'
+#!/usr/bin/env python3
+import fcntl
+import sys
+import time
+
+flag, timeout, fd = sys.argv[1:]
+assert flag == "-w" and float(timeout) > 0
+deadline = time.monotonic() + min(float(timeout), 0.1)
+while True:
+    try:
+        fcntl.flock(int(fd), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.01)
+FAKE
+chmod +x "$work/bin/flock"
 cat >"$work/bin/kreadconfig6" <<'FAKE'
 #!/usr/bin/env python3
 import json
@@ -58,10 +81,13 @@ ln -s kreadconfig6 "$work/bin/kwriteconfig6"
 ln -s kreadconfig6 "$work/bin/systemctl"
 
 python3 -I - "$work" <<'PY'
+import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -81,8 +107,10 @@ def write(key, value):
 
 class FileSearch(unittest.TestCase):
     def invoke(self, args, keys, calls, *, rc=0, stdout=None, stderr=(),
-               fail_read=0, fail_write="", lock="", service_rc=0, default_dir=False):
-        (work / "krunnerrc").write_text(json.dumps(keys))
+               fail_read=0, fail_write="", lock="", service_rc=0, default_dir=False,
+               runtime=work / "run", unprivileged=False):
+        if keys is not None:
+            (work / "krunnerrc").write_text(json.dumps(keys))
         (work / "calls").write_text("")
         (work / "both").write_text("")
         env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work),
@@ -91,7 +119,26 @@ class FileSearch(unittest.TestCase):
                    LOCK_KEY=lock, SERVICE_RC=str(service_rc))
         if default_dir:
             del env["VESPER_RUNNER_DIR"]
-        result = subprocess.run([str(switch), *args], env=env, cwd=work, capture_output=True)
+        if runtime is None:
+            env.pop("XDG_RUNTIME_DIR")
+        else:
+            env["XDG_RUNTIME_DIR"] = str(runtime)
+        program = switch
+        credentials = {}
+        if unprivileged and os.geteuid() == 0:
+            # CI runs as root, which can write through mode 0444. Only the
+            # switch subprocess needs to run as an ordinary user for this check.
+            nobody = pwd.getpwnam("nobody")
+            credentials = dict(user=nobody.pw_uid, group=nobody.pw_gid, extra_groups=[])
+            work.chmod(0o711)
+            program = work / switch.name
+            shutil.copy2(switch, program)
+        try:
+            result = subprocess.run([str(program), *args], env=env, cwd=work, capture_output=True,
+                                    timeout=10, **credentials)
+        finally:
+            if credentials:
+                work.chmod(0o700)
         actual = [json.loads(line) for line in (work / "calls").read_text().splitlines()]
         unsafe = (work / "both").read_text()
         self.assertEqual(result.returncode, rc, f"stderr={result.stderr!r}, calls={actual}")
@@ -114,6 +161,36 @@ class FileSearch(unittest.TestCase):
             with self.subTest(failed_read=n):
                 self.invoke([], {}, reads[:n], rc=1, stdout=b"", stderr=("can't read krunnerrc",),
                             fail_read=n)
+
+    def test_lock_contention(self):
+        with (work / "run/vesper-file-search.lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.invoke(["vesper"], {}, [], rc=4, stderr=("another switch",))
+            self.invoke([], {}, reads, stdout=b"baloo\n")
+
+        fresh = work / "unused-runtime"
+        fresh.mkdir(mode=0o700)
+        self.invoke([], {}, reads, stdout=b"baloo\n", runtime=fresh)
+        self.assertEqual(list(fresh.iterdir()), [])
+
+    def test_runtime_directory(self):
+        for runtime in (None, work / "missing", work / "krunnerrc"):
+            with self.subTest(runtime=runtime):
+                self.invoke(["vesper"], {}, [], rc=1, stderr=("XDG_RUNTIME_DIR",), runtime=runtime)
+
+        restricted = work / "restricted"
+        restricted.mkdir(mode=0o555)
+        try:
+            self.invoke(["vesper"], {}, [], rc=1, stderr=("XDG_RUNTIME_DIR",),
+                        runtime=restricted, unprivileged=True)
+            if os.geteuid() == 0:
+                os.chown(restricted, pwd.getpwnam("nobody").pw_uid, -1)
+            restricted.chmod(0o700)
+            (restricted / "vesper-file-search.lock").touch(mode=0o444)
+            self.invoke(["vesper"], {}, [], rc=1, stderr=("can't open",),
+                        runtime=restricted, unprivileged=True)
+        finally:
+            restricted.chmod(0o700)
 
     def test_usage(self):
         for args in (["other"], [""], ["vesper", "baloo"]):
@@ -157,11 +234,13 @@ class FileSearch(unittest.TestCase):
             with self.subTest(target=target, case="second write fails"):
                 self.invoke(args, initial, reads + [off, check, on, undo], rc=1, fail_write=new)
             with self.subTest(target=target, immutable=new):
-                self.invoke(args, initial, change, rc=1, stderr=("still says",), lock=new)
+                self.invoke(args, initial, change + [undo], rc=1, stderr=("still says",), lock=new)
             with self.subTest(target=target, immutable=old):
                 self.invoke(args, initial, reads + [off, check], rc=1, stderr=("keeps",), lock=old)
             with self.subTest(target=target, case="service unavailable"):
-                self.invoke(args, initial, change + service, service_rc=1, stderr=("vesper-search.service",))
+                self.invoke(args, initial, change + service, rc=3, service_rc=1, stderr=("vesper-search.service",))
+                self.assertEqual(json.loads((work / "krunnerrc").read_text()), {old: "false", new: "true"})
+                self.invoke(args, None, reads + service)
             for n in (1, 2, 3, 4, 5):
                 expected = (reads[:n] if n <= 2 else reads + [off, check] if n == 3
                             else reads + [off, check, on] + reads[:n - 3])

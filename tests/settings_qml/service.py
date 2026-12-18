@@ -1,0 +1,183 @@
+"""A private Search1 service and its out-of-band test controls."""
+import json
+import os
+from pathlib import Path
+import time
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+SEARCH = "org.vesper.Search"
+IFACE = SEARCH + "1"
+CONTROL = "org.vesper.SettingsTest"
+WORK = Path(os.environ["SETTINGS_TEST_DIR"])
+EVENTS = WORK / "events"
+
+
+def record(**fields):
+    with EVENTS.open("a") as log:
+        print(json.dumps(dict(time=time.monotonic(), **fields)), file=log)
+
+
+def variant(value):
+    if isinstance(value, bool):
+        return dbus.Boolean(value)
+    if isinstance(value, int):
+        return dbus.UInt64(value)
+    if isinstance(value, list):
+        return dbus.Array(value, signature="s")
+    return dbus.String(value)
+
+
+def search_method(member, inputs="", output=""):
+    # dbus-python uses the Python parameter list for introspection.
+    def no_arg(self, success, failure, message):
+        self.respond(message, success, failure)
+
+    def one_arg(self, value, success, failure, message):
+        self.respond(message, success, failure)
+
+    fn = one_arg if inputs else no_arg
+    fn.__name__ = member
+    return dbus.service.method(IFACE, in_signature=inputs, out_signature=output,
+                               message_keyword="message", async_callbacks=("success", "failure"))(fn)
+
+
+class Search(dbus.service.Object):
+    # The activation test re-exports this fixture on a new connection.
+    SUPPORTS_MULTIPLE_CONNECTIONS = True
+
+    Status = search_method("Status", output="a{sv}")
+    Policy = search_method("Policy", output="a{sv}")
+    UnwatchedFolders = search_method("UnwatchedFolders", output="as")
+    SetEnabled = search_method("SetEnabled", "b")
+    SetHidden = search_method("SetHidden", "b")
+    SetRememberOpens = search_method("SetRememberOpens", "b")
+    ForgetOpens = search_method("ForgetOpens")
+    AddRoot = search_method("AddRoot", "s")
+    AddExclude = search_method("AddExclude", "s")
+    RemoveRoot = search_method("RemoveRoot", "s")
+    RemoveExclude = search_method("RemoveExclude", "s")
+    ResetPolicy = search_method("ResetPolicy")
+    Pause = search_method("Pause")
+    Resume = search_method("Resume")
+    Reindex = search_method("Reindex")
+
+    def reset(self):
+        self.policy = dict(enabled=True, hidden=True, remember_opens=False, roots=[], excludes=[])
+        self.status = dict(state="current", entries=0, folders=0, unwatched=0, on_ac=False, idle=False)
+        self.errors = {}
+        self.hold = ""
+        self.pending = []
+
+    def respond(self, message, success, failure):
+        member = message.get_member()
+        args = [bool(x) if isinstance(x, dbus.Boolean) else x for x in message.get_args_list()]
+        record(member=member, args=args, signature=str(message.get_signature()),
+               interface=message.get_interface(), path=message.get_path(),
+               destination=message.get_destination())
+        if member in self.errors:
+            name, reason = self.errors[member]
+            error = dbus.exceptions.DBusException(reason, name=name)
+            reply = lambda: failure(error)
+        else:
+            result = []
+            if member in ("Policy", "Status"):
+                data = self.policy if member == "Policy" else self.status
+                result = [{k: variant(v) for k, v in data.items()}]
+            elif member == "UnwatchedFolders":
+                result = [["/unwatched"]]
+            elif member in ("SetEnabled", "SetHidden", "SetRememberOpens"):
+                key = {"SetEnabled": "enabled", "SetHidden": "hidden", "SetRememberOpens": "remember_opens"}[member]
+                self.policy[key] = args[0]
+            elif member in ("Pause", "Resume"):
+                self.status["state"] = "paused" if member == "Pause" else "current"
+            reply = lambda: success(*result)
+        # Capture the reply at call time. The test can release it at precisely
+        # the point where the page has left or the helper has switched runners.
+        if member == self.hold:
+            self.pending.append(reply)
+        else:
+            reply()
+
+    def release(self):
+        self.hold = ""
+        while self.pending:
+            self.pending.pop(0)()
+
+
+class Fixture(dbus.service.Object):
+    # Use a separate connection so dropping the daemon really invalidates its
+    # unique address. The out-of-band test controls stay available throughout.
+    daemon = None
+
+    def start_daemon(self):
+        if self.daemon is None:
+            self.daemon = dbus.SessionBus(private=True)
+            # libdbus ends the process when a private bus connection is closed unless told
+            # not to, and "drop" closes this one.
+            self.daemon.set_exit_on_disconnect(False)
+            search.add_to_connection(self.daemon, "/org/vesper/Search")
+            self.daemon.request_name(SEARCH)
+
+    @dbus.service.method(CONTROL, in_signature="", out_signature="")
+    def Own(self):
+        record(member="activate", args=[])
+        self.start_daemon()
+
+    @dbus.service.method(CONTROL, in_signature="s", out_signature="s")
+    def Request(self, request):
+        cmd = json.loads(request)
+        if cmd.get("reset"):
+            owner_queries.clear()
+            search.release()
+            self.start_daemon()
+            EVENTS.write_text("")
+            search.reset()
+            (WORK / "helper.json").write_text("{}")
+            (WORK / "choice").write_text("baloo")
+        if "helper" in cmd:
+            (WORK / "helper.json").write_text(json.dumps(cmd["helper"]))
+        if "choice" in cmd:
+            (WORK / "choice").write_text(cmd["choice"])
+        search.policy.update(cmd.get("policy", {}))
+        search.status.update(cmd.get("status", {}))
+        if "errors" in cmd:
+            search.errors = cmd["errors"]
+        if "hold" in cmd:
+            search.hold = cmd["hold"]
+        if cmd.get("release"):
+            search.release()
+        if cmd.get("drop"):
+            search.remove_from_connection(self.daemon, "/org/vesper/Search")
+            self.daemon.close()
+            self.daemon = None
+        return json.dumps(dict(owner=self.daemon.get_unique_name() if self.daemon else "", home=os.environ["HOME"],
+                               ownerQueries=owner_queries, events=[json.loads(line) for line in EVENTS.read_text().splitlines()]))
+
+
+DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+# A dedicated observer can see the request addressed to the bus daemon. The
+# Search object itself sees only calls sent to one of its own two addresses.
+owner_queries = []
+observer = dbus.SessionBus(private=True)
+observer.add_match_string("type='method_call',eavesdrop='true',destination='org.freedesktop.DBus',"
+                          "interface='org.freedesktop.DBus',member='GetNameOwner',arg0='org.vesper.Search'")
+
+
+def observe(connection, message):
+    if message.get_member() == "GetNameOwner" and message.get_args_list() == [SEARCH]:
+        owner_queries.append(time.monotonic())
+
+
+observer.add_message_filter(observe)
+search = Search()
+search.reset()
+fixture = Fixture(bus, "/fixture")
+bus.request_name(CONTROL)
+fixture.Request('{"reset": true}')
+(WORK / "ready").touch()
+GLib.MainLoop().run()
