@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<!-- Synthetic test page for tools/ai-bench.py. Version 1. No third-party content. -->
+<title>Bench page 04: Photo grid</title>
+<link rel="icon" href="data:,">
+<style>
+body { font: 16px/1.5 sans-serif; margin: 2rem auto; max-width: 52rem; color: #27272a; background: #fafafa; }
+h1 { font-size: 1.6rem; } .card { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; padding: 1rem; margin: .6rem 0; }
+.grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; } .tile { height: 120px; border-radius: 8px; }
+</style></head>
+<body>
+<h1>Photo grid</h1>
+<div class="grid"><div class="tile" style="background:hsl(120,40%,64%)"></div><div class="tile" style="background:hsl(52,40%,78%)"></div><div class="tile" style="background:hsl(202,40%,70%)"></div><div class="tile" style="background:hsl(79,40%,57%)"></div><div class="tile" style="background:hsl(34,40%,55%)"></div><div class="tile" style="background:hsl(205,40%,72%)"></div><div class="tile" style="background:hsl(148,40%,80%)"></div><div class="tile" style="background:hsl(30,40%,62%)"></div><div class="tile" style="background:hsl(266,40%,72%)"></div><div class="tile" style="background:hsl(184,40%,63%)"></div><div class="tile" style="background:hsl(88,40%,58%)"></div><div class="tile" style="background:hsl(134,40%,61%)"></div><div class="tile" style="background:hsl(13,40%,75%)"></div><div class="tile" style="background:hsl(133,40%,80%)"></div><div class="tile" style="background:hsl(139,40%,61%)"></div><div class="tile" style="background:hsl(84,40%,64%)"></div><div class="tile" style="background:hsl(148,40%,75%)"></div><div class="tile" style="background:hsl(190,40%,57%)"></div><div class="tile" style="background:hsl(310,40%,65%)"></div><div class="tile" style="background:hsl(343,40%,67%)"></div><div class="tile" style="background:hsl(259,40%,62%)"></div><div class="tile" style="background:hsl(91,40%,62%)"></div><div class="tile" style="background:hsl(242,40%,63%)"></div><div class="tile" style="background:hsl(45,40%,72%)"></div></div>
+<script>
+// Tell the page server this page has loaded (the bench waits for all ten).
+window.addEventListener("load", function () { fetch("/loaded?p=04").catch(function () {}); });
+
+</script>
+</body></html>

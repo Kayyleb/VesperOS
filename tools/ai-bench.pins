@@ -1,0 +1,36 @@
+# Files tools/ai-bench.py may download, pinned so a reviewed commit fixes both the script
+# and what it runs. A file is used only if its size and SHA-256 match this list.
+#
+# One entry per line, fields separated by spaces:
+#   kind  key  repo  revision  file  size  sha256  license  [optional]
+# kind llama: a ggml-org/llama.cpp release asset; revision is the release tag.
+#   URL: https://github.com/<repo>/releases/download/<revision>/<file>
+# kind model: a Hugging Face file; revision is the repository commit.
+#   URL: https://huggingface.co/<repo>/resolve/<revision>/<file>
+# license is the SPDX id from the upstream repository (models: the card's license field,
+# checked when pinned). Only apache-2.0 and mit are accepted.
+# optional: downloaded only when a run asks for it (Plus models, 20 GB and up).
+#
+# Pinned 2026-12-17. To update: change the tag or revision, then copy each file's size and
+# SHA-256 from the GitHub release (assets[].digest) or the Hugging Face tree API
+# (lfs.size, lfs.oid) for that exact revision.
+
+# llama.cpp b13435: x86_64 CPU, Vulkan, and CUDA 12.8 with its runtime libraries.
+llama cpu    ggml-org/llama.cpp b13435 llama-b13435-bin-ubuntu-x64.tar.gz             24713351  019514439e3397a7c83686c3529132bfe75787e6fd9893214a1416b84763f045 mit
+llama vulkan ggml-org/llama.cpp b13435 llama-b13435-bin-ubuntu-vulkan-x64.tar.gz      29285949  ee501b9984abf969c13f98bf05b71046f8d15020fcf7049af11bc17769afc2e4 mit
+llama cuda   ggml-org/llama.cpp b13435 llama-b13435-bin-ubuntu-cuda-12.8-x64.tar.gz   243208307 1d675766960981da835b23a5ef0031a2d86992b3782572a0123f34157f18ac52 mit
+llama cudart ggml-org/llama.cpp b13435 cudart-llama-b13435-bin-ubuntu-cuda-12.8-x64.tar.gz 594379621 9c1068ed3402dffdea1e91656ca65b4f4d7be9360702275b5cba1a6337479eea mit
+
+# Embedding model (every tier). Q8_0 is the smallest quantization the repository offers.
+model qwen3-embedding-0.6b Qwen/Qwen3-Embedding-0.6B-GGUF 370f27d7550e0def9b39c1f16d3fbaa13aa67728 Qwen3-Embedding-0.6B-Q8_0.gguf 639150592 06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439 apache-2.0
+
+# Language models, 4-bit (Q4_K_M).
+model qwen3.5-0.8b unsloth/Qwen3.5-0.8B-GGUF 6ab461498e2023f6e3c1baea90a8f0fe38ab64d0 Qwen3.5-0.8B-Q4_K_M.gguf 532517120  bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517 apache-2.0
+model qwen3.5-2b   unsloth/Qwen3.5-2B-GGUF   f6d5376be1edb4d416d56da11e5397a961aca8ae Qwen3.5-2B-Q4_K_M.gguf   1280835840 aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223 apache-2.0
+model qwen3.5-4b   unsloth/Qwen3.5-4B-GGUF   e87f176479d0855a907a41277aca2f8ee7a09523 Qwen3.5-4B-Q4_K_M.gguf   2740937888 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4 apache-2.0
+model qwen3.5-9b   unsloth/Qwen3.5-9B-GGUF   3885219b6810b007914f3a7950a8d1b469d598a5 Qwen3.5-9B-Q4_K_M.gguf   5680522464 03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8 apache-2.0
+
+# Plus model (Plus tier, and the Performance tier's experts-in-RAM option). 22 GB, so
+# optional. Qwen4-35B-A3B is not pinned: it needs its lookup table read from SSD, which
+# version 1 does not measure.
+model qwen3.6-35b-a3b unsloth/Qwen3.6-35B-A3B-GGUF a483e9e6cbd595906af30beda3187c2663a1118c Qwen3.6-35B-A3B-UD-Q4_K_M.gguf 22134528992 ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61 apache-2.0 optional
