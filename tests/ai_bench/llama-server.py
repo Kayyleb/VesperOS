@@ -49,7 +49,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/tokenize":
             self.reply({"tokens": list(map(ord, body["content"]))})
         elif self.path == "/detokenize":
-            self.reply({"content": "".join(map(chr, body["tokens"]))})
+            tokens = body["tokens"]
+            if scenario == "lost" and len(tokens) > 6000:
+                # Calibration and evaluation agree, but neither can reach the target.
+                tokens = tokens[:6000]
+            self.reply({"content": "".join(map(chr, tokens))})
         elif self.path == "/apply-template":
             self.reply({"prompt": prompt(body["messages"])})
         elif self.path == "/v1/embeddings":
@@ -58,14 +62,20 @@ class Handler(BaseHTTPRequestHandler):
                            "fixture failure opening /home/zzsentineluser/models/m.gguf"}}, 500)
             else:
                 self.reply({"data": [{"embedding": [0.25, 0.75]} for _ in body["input"]]})
-        elif self.path == "/v1/chat/completions" and body.get("stream") is True:
+        elif self.path == "/v1/chat/completions":
+            cache_n = 0 if body.get("cache_prompt") is False else 1
+            if cache_n:
+                self.reply({"error": {"message": "cache_prompt must be false"},
+                            "timings": {"cache_n": cache_n}}, 400)
+                return
+            assert body.get("stream") is True
             n = body["max_tokens"] if body["ignore_eos"] else 1
             deltas = [{"role": "assistant"}]
             if body["chat_template_kwargs"]["enable_thinking"]:
                 deltas.append({"reasoning_content": "considering"})
             deltas.extend({"content": " blue"} for _ in range(n))
             events = [{"choices": [{"delta": d}]} for d in deltas]
-            events.append({"timings": {"cache_n": 0, "prompt_n": len(prompt(body["messages"])),
+            events.append({"timings": {"cache_n": cache_n, "prompt_n": len(prompt(body["messages"])),
                                        "predicted_n": n, "prompt_per_second": 50,
                                        "predicted_per_second": 20}})
             stream = "".join("data: " + json.dumps(e) + "\n\n" for e in events)
@@ -94,7 +104,15 @@ else:
     print(f"using device {device} (fixture)\noffloaded 29/29 layers to GPU\n"
           f"{device} model buffer size = 32 MiB", flush=True)
 
+if scenario == "startup-error":
+    (state / f"server-{os.getpid()}.json").write_text(json.dumps(record))
+    print("fixture startup error with private detail", flush=True)
+    sys.exit(1)
+
 with HTTPServer(("127.0.0.1", int(option("--port"))), Handler) as server:
+    print(f"srv  server_on_li: listening on http://127.0.0.1:{server.server_port}", flush=True)
+    if scenario == "lost":
+        (state / "end-browser").touch()
     if scenario == "interrupt":
         # Only the benchmark signals the child. Reap it so kill(0) is meaningful
         # even when PID 1 in a CI container doesn't collect orphaned zombies.

@@ -10,6 +10,7 @@ export TMPDIR="$PWD" HOME="$PWD/zzsentinelhome" XDG_CACHE_HOME="$PWD/cache"
 export USER=zzsentineluser LOGNAME=zzsentineluser
 
 python3 -I -B - "$repo" <<'PY'
+import contextlib
 import fcntl
 import gzip
 import hashlib
@@ -24,6 +25,7 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -34,7 +36,7 @@ from unittest.mock import patch
 
 TMP = Path.cwd()
 TOOLS = Path(sys.argv.pop()) / "tools"
-SERVER = TOOLS.parent / "tests/ai_bench/llama-server.py"
+FIXTURES = TOOLS.parent / "tests/ai_bench"
 # Containers often run make test as root. Exercise the real normal-user CLI
 # there too, including when the checkout itself is in a root-only directory.
 if os.geteuid() == 0:
@@ -45,8 +47,8 @@ if os.geteuid() == 0:
     for name in ("ai-bench.py", "ai-bench.pins"):
         shutil.copyfile(TOOLS / name, subject / name)
     shutil.copytree(TOOLS / "ai-bench", subject / "ai-bench")
-    shutil.copyfile(SERVER, subject / "llama-server.py")
-    TOOLS, SERVER = subject, subject / "llama-server.py"
+    shutil.copytree(FIXTURES, subject / "fixtures")
+    TOOLS, FIXTURES = subject, subject / "fixtures"
     os.chown(TMP, nobody.pw_uid, nobody.pw_gid)
     os.setgroups([])
     os.setgid(nobody.pw_gid)
@@ -72,7 +74,7 @@ CPUINFO = "\n\n".join(
 LLAMA = TMP / "llama"
 (LLAMA / "bin").mkdir(parents=True)
 exe = LLAMA / "bin/llama-server"
-shutil.copyfile(SERVER, exe)
+shutil.copyfile(FIXTURES / "llama-server.py", exe)
 exe.chmod(0o755)
 MODEL = TMP / "m.gguf"
 MODEL.write_bytes(b"fixture")
@@ -90,9 +92,12 @@ write(ROOT, "proc/uptime", "123.45 67.89")
 write(ROOT, "etc/os-release", 'PRETTY_NAME="Test Linux"')
 for name, value in {"plasmashell": "plasmashell 6.3.5 /home/zzsentineluser/x",
                     "kwin_wayland": "kwin 6.3.5", "kscreen-doctor": "1:1920x1080@60*",
-                    "powerprofilesctl": "balanced", "vesper-ai-tier": "basic",
-                    "brave-browser": "Brave fixture"}.items():
+                    "powerprofilesctl": "balanced"}.items():
     write(BIN, name, "#!/bin/sh\nprintf '%s\\n' '" + value + "'").chmod(0o755)
+write(BIN, "vesper-ai-tier", '#!/bin/sh\necho "${BENCH_TIER:-mid}"').chmod(0o755)
+brave = BIN / "brave"
+shutil.copyfile(FIXTURES / "brave.py", brave)
+brave.chmod(0o755)
 write(BIN, "nvidia-smi", """#!/bin/sh
 [ "$2" = --format=csv,noheader,nounits ] || exit 1
 case "$1" in
@@ -124,7 +129,14 @@ sys.addaudithook(offline)
 '''
 guard = TMP / "guard"
 guard.mkdir()
-(guard / "sitecustomize.py").write_text(GUARD)
+shutil.copyfile(FIXTURES / "process_records.py", guard / "process_records.py")
+(guard / "sitecustomize.py").write_text(GUARD + """
+if "BENCH_STATE" in os.environ:
+    from process_records import observe_children
+    observe_children(os.environ["BENCH_STATE"])
+""")
+sys.path.insert(0, str(guard))
+from process_records import identity
 os.environ["BENCH_NETWORK_ATTEMPT"] = str(TMP / "network-attempts")
 exec(GUARD, {})
 ENV = {k: os.environ[k] for k in ("TMPDIR", "HOME", "XDG_CACHE_HOME", "USER", "LOGNAME",
@@ -224,6 +236,45 @@ class Pins(Case):
             if state == "bad-hash":
                 self.assertEqual(m.verify_file(path, self.pin, check_hash=False)[0], "ok")
 
+    def test_corrupt_file_in_download_plan(self):
+        bench = m.Bench(m.parse_args(["--yes"]))
+        bench.cache = self.dir
+        dest = Path(m.pin_path(self.dir, self.pin))
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"x" * self.pin.size)
+        # Scale the display unit so the ten-byte pin has a distinguishable printed total.
+        with patch.object(m, "GiB", 10), patch.object(m, "sha256_file", wraps=m.sha256_file) as hashed, \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            bench.confirm_downloads([self.pin])
+        hashed.assert_called_once_with(str(dest))
+        self.assertFalse(dest.exists())
+        self.assertEqual(bench.to_download, {("model", "sample")})
+        self.assertIn("Download 1.00 GiB", log.getvalue())
+
+    def test_long_response(self):
+        dest = Path(m.pin_path(self.dir, self.pin))
+        part = Path(str(dest) + ".part")
+        class Response(io.BytesIO):
+            def close(self):
+                self.consumed = self.tell()
+                super().close()
+        response = Response(self.data + b"!" * 100)
+        class Opener:
+            def open(_, request, timeout):
+                return response
+        sizes = []
+        unlink = os.remove
+        def removing(path):
+            sizes.append(Path(path).stat().st_size)
+            unlink(path)
+        with patch.object(os, "remove", side_effect=removing), self.assertRaises(m.BenchError) as error:
+            m.download_pin(self.pin, self.dir, opener=Opener(), chunk=5, log=lambda _: None)
+        self.assertEqual(error.exception.code, "download")
+        self.assertEqual(sizes, [self.pin.size])
+        self.assertEqual(response.consumed, self.pin.size + 5)
+        self.assertFalse(part.exists())
+        self.assertFalse(dest.exists())
+
     def test_download(self):
         for case, partial, status, body, start in [
                 ("resume", b"012", 206, self.data[3:], 3),
@@ -294,22 +345,72 @@ class Extraction(Case):
         dest = self.dir / "install"
         write(dest, "obsolete", "old")
         archive = self.archive("build/bin/llama-server")
-        # Observe the public path at each rename boundary, without racing a
-        # polling thread. Readers must see the old or new installation.
-        snapshots = []
-        watching = True
-        def observe(event, args):
-            if watching and event == "os.rename":
-                snapshots.append(dest.is_dir())
-        sys.addaudithook(observe)
-        try:
+        with self.assertRaisesRegex(m.BenchError, "already exists"):
             m.safe_extract(archive, dest)
-        finally:
-            watching = False
-        self.assertEqual((dest / "build/bin/llama-server").read_bytes(), b"new")
-        self.assertFalse((dest / "obsolete").exists())
+        self.assertEqual(list(dest.iterdir()), [dest / "obsolete"])
+        self.assertEqual((dest / "obsolete").read_text(), "old\n")
         self.assertCountEqual(self.dir.iterdir(), [archive, dest])
-        self.assertNotIn(False, snapshots, "existing install disappeared between renames")
+
+    def test_install_manifest(self):
+        archive = self.archive("bin/llama-server")
+        for damage in ("changed", "added", "missing"):
+            with self.subTest(damage=damage):
+                top = self.dir / damage
+                m.install_build([(archive, "")], top, "pins")
+                digest = hashlib.sha256(b"new").hexdigest()
+                manifest = json.loads((top / m.MANIFEST).read_text())
+                self.assertEqual(manifest, {"pins": "pins", "files": {
+                    f: {"sha256": digest} for f in ("first", "bin/llama-server")}})
+                self.assertTrue(m.check_install(top, "pins")[0])
+                server = top / "bin/llama-server"
+                if damage == "changed":
+                    server.write_bytes(b"bad")
+                elif damage == "missing":
+                    server.unlink()
+                else:
+                    write(top, "bin/extra", "extra").chmod(0o755)
+                self.assertFalse(m.check_install(top, "pins")[0])
+
+    def test_cuda_install_and_repair(self):
+        bench = m.Bench(m.parse_args([]))
+        bench.cache = self.dir
+        pins = {}
+        def cache_archive(key, archive):
+            data = archive.read_bytes()
+            pin = m.Pin("llama", key, "a/b", "b123", key + ".tar", len(data),
+                        hashlib.sha256(data).hexdigest(), "mit")
+            dest = Path(m.pin_path(self.dir, pin))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            pins["llama", key] = pin
+
+        cache_archive("cuda", self.archive("bin/llama-server"))
+        cache_archive("cudart", self.archive("bad-link", "../../../outside"))
+        parent = self.dir / "llama/b123"
+        with patch.object(os, "rename", wraps=os.rename) as rename:
+            with self.assertRaisesRegex(m.BenchError, "unsafe archive"):
+                bench.get_build(pins, "cuda")
+            rename.assert_not_called()
+        cached_files = {parent / (key + ".tar" + suffix)
+                        for key in ("cuda", "cudart") for suffix in ("", ".verified")}
+        self.assertEqual(set(parent.iterdir()), cached_files)
+
+        cache_archive("cudart", self.archive("lib/libcudart.so"))
+        real_rename = os.rename
+        def publish(src, dst):
+            self.assertFalse(Path(dst).exists())
+            for f in ("bin/llama-server", "cudart/lib/libcudart.so", m.MANIFEST):
+                self.assertTrue((Path(src) / f).is_file(), f)
+            real_rename(src, dst)
+        with patch.object(os, "rename", side_effect=publish) as rename:
+            build = bench.get_build(pins, "cuda")
+            rename.assert_called_once()
+            self.assertEqual(Path(rename.call_args.args[1]), Path(build["top"]))
+        server = Path(build["server"])
+        server.write_bytes(b"damaged")
+        self.assertEqual(bench.get_build(pins, "cuda"), build)
+        self.assertEqual(server.read_bytes(), b"new")
+        self.assertEqual(set(parent.iterdir()), cached_files | {Path(build["top"])})
 
     def test_unsafe_members_and_space(self):
         parent = self.dir / "installs"
@@ -387,9 +488,9 @@ class Devices(Case):
                 ("vulkan", full + "\nusing device Vulkan1 (AMD)", "full", False),
                 ("vulkan", full + "\nCUDA1 KV buffer size = 16 MiB", "full", False),
                 ("vulkan", full.replace("Vulkan0", "Vulkan1"), "full", False),
-                ("vulkan", full + "\n" + ram, "experts-in-ram", True),
-                ("vulkan", full, "experts-in-ram", False),
-                ("vulkan", full + "\nCPU KV buffer size = 16 MiB", "experts-in-ram", False)]:
+                ("vulkan", full + "\n" + ram + "\nVulkan0 KV buffer size = 16 MiB",
+                 "experts-in-ram", True),
+                ("vulkan", full, "experts-in-ram", False)]:
             with self.subTest(backend=backend, log=log, placement=placement):
                 ok, reason, info = m.check_offload(log, backend, None if backend == "cpu"
                                                    else "Vulkan0", placement)
@@ -398,6 +499,22 @@ class Devices(Case):
                     self.assertTrue(reason)
                 if backend == "vulkan" and "Vulkan0" not in log:
                     self.assertIn("fell back", reason)
+
+        experts = full + "\nCPU model buffer size = 64 MiB"
+        for kv, reason in [("\nCPU KV buffer size = 16 MiB", "KV cache went to CPU instead of Vulkan0"),
+                           ("", "no KV buffer on Vulkan0")]:
+            ok, why, _ = m.check_offload(experts + kv, "vulkan", "Vulkan0", "experts-in-ram")
+            self.assertFalse(ok)
+            self.assertIn(reason, why)
+
+    def test_cuda_index_mapping(self):
+        for visible, index, expected in [(None, 1, 1), ("1", 0, 1), ("2,0", 0, 2),
+                                         ("2,0", 1, 0), (GPU_ID + "," + GPU_ID, 0, None)]:
+            env = {} if visible is None else {"CUDA_VISIBLE_DEVICES": visible}
+            actual, why = m.cuda_smi_index(index, env)
+            self.assertEqual(actual, expected, (visible, index))
+            if expected is None:
+                self.assertIn("UUID", why)
 
 
 def event(delta=None, **more):
@@ -523,7 +640,7 @@ class Sampling(Case):
         self.assertEqual(m.read_amdgpu_mem(self.root, "card0"), {**mem, "gtt_used": 333,
                                                                  "gtt_total": 999})
         self.assertEqual(m.parse_pp_dpm("0: 200Mhz\n1: 2200Mhz *\n"), 2200)
-        self.assertEqual(m.telemetry_for(cu, cards, self.root, gpus), ("nvidia", 0))
+        self.assertEqual(m.telemetry_for(cu, cards, self.root, gpus, env={}), ("nvidia", 0))
         self.assertEqual(m.telemetry_for(vk, cards, self.root, gpus), ("amdgpu", "card0"))
         card("card3", "0x1002", 7500 * 2**20)
         cards = m.amd_cards(self.root)
@@ -614,6 +731,36 @@ class Statistics(Case):
                              [("vulkan", first), ("cpu", first), ("cpu", last), ("vulkan", last)])
         self.assertEqual(m.plan_passes(["cpu"], 5), [("cpu", 5)])
 
+    def test_configuration_gate_prerequisites(self):
+        bench = m.Bench(m.parse_args(["--qualify"]))
+        bench.trials = 1
+        trials = [{"state": "ok", "prompt": n, "first_content_s": 0.1, "gen_tok_s": 100}
+                  for n in (512, 2048)]
+        good = {"config": "control", "backend": "cuda", "state": "valid",
+                "resident": trials, "unloaded": trials, "thinking": {"state": "pass"},
+                "memory": {"mem_available_min": 10 * m.GiB, "nv_free_min_mib": 4096},
+                "full_context": [{"state": "ok", "memory_samples": 2}]}
+        latency = {f"first_content_{n}_{state}" for n in (512, 2048) for state in
+                   ("resident", "unloaded")}
+        speed = latency | {"generation_speed"}
+        memory = {"mem_available_floor", "vram_reserve"}
+        for change, gates, state, reason in [
+                ({"thinking": {"state": "fail"}}, speed, "fail", "thinking"),
+                ({"full_context": good["full_context"] + [{"state": "invalid", "memory_samples": 2}]},
+                 memory, "unmeasured", "near-full-context"),
+                ({"cooling": [{"state": "ok"}, {"state": "timeout"}]},
+                 speed, "inconclusive", "cooling timed out")]:
+            with self.subTest(change=change):
+                bench.report["results"] = [good, {**good, **change, "config": "affected"}]
+                measured = [g for g in bench.gates([], 15) if g.get("config")]
+                self.assertEqual(len(measured), 2 * len(speed | memory))
+                for gate in measured:
+                    if gate["config"] == "affected" and gate["gate"] in gates:
+                        self.assertEqual(gate["state"], state, gate)
+                        self.assertIn(reason, gate["reason"])
+                    else:
+                        self.assertEqual(gate["state"], "pass", gate)
+
     def test_gates(self):
         options = dict(stat="p95", higher_is_better=False, mode="qualify",
                        unmeasured_reason="fixture unavailable")
@@ -701,6 +848,42 @@ class Reports(Case):
         self.assertIn(report["system"]["cpu"], summary)
         self.assertRegex(summary.rstrip().splitlines()[-1], r"hardware.*identify a machine")
 
+    def test_privacy_in_finished_archive(self):
+        # Use a hostname which is also an allowlisted buffer key so the secret
+        # check, not just the buffer-name pattern, has to remove it.
+        host = "Vulkan7"
+        private_path = "/mnt/Team Files/Acquisition Q4"
+        detail = "upstream server returned a confidential diagnostic"
+        bench = m.Bench(m.parse_args([]))
+        bench.out, bench.raw = str(self.dir), str(self.dir / "raw")
+        Path(bench.raw).mkdir()
+        bench.sampler = m.Sampler(bench.root)
+        bench.trials = 1
+        bench.secrets = [host]
+        bench.report.update(
+            run={"error": "failed to read " + private_path, "error_code": "server_http",
+                 "error_detail": detail},
+            system={"cpu": "Example preVULKAN7post SN X9T", "plasma": "Plasma 6.3.5-preVulkan7"},
+            results=[{"config": "sample", "backend": "cpu", "state": "error", "reason": "request failed",
+                      "offload": {"buffers": {host: 32, "CPU": 64}}}])
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.finish([], {"gen_min": 15}, time.monotonic())
+        archive = self.dir / (self.dir.name + ".tar.gz")
+        with tarfile.open(archive, "r:gz") as tar:
+            def member(name):
+                return tar.extractfile(f"{self.dir.name}/{name}").read().decode()
+            results, summary = member("results.json"), member("summary.md")
+        for payload in (results, summary):
+            for secret in (host, "/mnt/", "Team", "Files", "Acquisition", "Q4", "X9T", detail):
+                self.assertNotIn(secret.lower(), payload.lower())
+            self.assertIn("failed to read [path]", payload)
+            self.assertIn("Example", payload)
+            self.assertIn("6.3.5", payload)
+        clean = json.loads(results)
+        self.assertEqual(clean["system"], {"cpu": "Example", "plasma": "6.3.5"})
+        self.assertEqual(clean["results"][0]["offload"]["buffers"], {"CPU": 64})
+        self.assertEqual(clean["run"]["error_code"], "server_http")
+
     def test_archive_and_personal_words(self):
         for name in ("results.json", "summary.md", "raw.log"):
             write(self.dir, name, "contents of " + name)
@@ -783,6 +966,97 @@ class Quality(Case):
                 self.assertRegex(html, r"""fetch\(\s*["']/loaded\?p=""" + p.stem[-2:] + r"""["']""")
 
 
+class Registry(Case):
+    def setUp(self):
+        super().setUp()
+        self.reg = m.Registry()
+        self.addCleanup(self.reg.stop_all)
+        self.sleeper = [sys.executable, "-I", "-c", "import time; time.sleep(30)"]
+
+    def test_run_reaps_group(self):
+        # In Linux containers PID 1 need not reap orphans. Adopt this helper
+        # so the test can reap it, but only after run() itself has killed it.
+        linux = sys.platform.startswith("linux")
+        if linux:
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            old = ctypes.c_int()
+            self.assertEqual(libc.prctl(37, ctypes.byref(old), 0, 0, 0), 0)  # GET_CHILD_SUBREAPER
+            self.assertEqual(libc.prctl(36, 1, 0, 0, 0), 0)                 # SET_CHILD_SUBREAPER
+            self.addCleanup(libc.prctl, 36, old.value, 0, 0, 0)
+
+        # The leader reports the forked helper and exits. The helper stays
+        # alive until killed (or the fallback removes its sentinel).
+        sentinel = write(self.dir, "running", "hold")
+        leader = """import os, sys, time
+pid = os.fork()
+if pid:
+    print(pid, flush=True)
+    os._exit(0)
+os.close(1)
+os.close(2)
+while os.path.exists(sys.argv[1]):
+    time.sleep(0.05)
+"""
+        pid = None
+        try:
+            rc, output = self.reg.run([sys.executable, "-I", "-c", leader, str(sentinel)], timeout=5)
+            self.assertEqual(rc, 0, output)
+            pid = int(output.strip())
+            end = time.monotonic() + 3
+            while time.monotonic() < end:
+                if linux:
+                    got, status = os.waitpid(pid, os.WNOHANG)
+                    if got:
+                        self.assertTrue(os.WIFSIGNALED(status))
+                        break
+                else:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                time.sleep(0.02)
+            with self.assertRaises(ProcessLookupError, msg="helper survived run()"):
+                os.kill(pid, 0)
+        finally:
+            sentinel.unlink()
+            if linux and pid is not None:
+                with contextlib.suppress(ChildProcessError):
+                    os.waitpid(pid, 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "SigBlk is Linux-specific")
+    def test_spawn_unblocks_stop_signals(self):
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, m.STOP_SIGNALS)
+        try:
+            proc = self.reg.spawn(self.sleeper)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+        status = Path(f"/proc/{proc.pid}/status").read_text()
+        mask = int(re.search(r"^SigBlk:\s*([0-9a-f]+)$", status, re.M)[1], 16)
+        for sig in m.STOP_SIGNALS:
+            self.assertFalse(mask & (1 << (sig - 1)), sig)
+
+    def test_spawn_after_stop(self):
+        self.reg.stop_all()
+        children = []
+        popen = subprocess.Popen
+        def capture(*args, **kw):
+            proc = popen(*args, **kw)
+            children.append(proc)
+            return proc
+        try:
+            with patch.object(subprocess, "Popen", side_effect=capture), self.assertRaises(m.BenchError):
+                self.reg.spawn(self.sleeper)
+            proc, = children
+            self.assertIsNotNone(proc.poll())
+            self.assertLess(proc.returncode, 0)
+        finally:
+            for proc in children:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+
 class Commands(Case):
     def setUp(self):
         super().setUp()
@@ -793,6 +1067,19 @@ class Commands(Case):
         result = run_cli("--help")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertFalse(CACHE.exists())
+
+    def test_detector_tiers(self):
+        args = m.parse_args(["--root", str(ROOT), "--backend", "cpu", "--first-use"])
+        for word, tier in [("low", "basic"), ("mid", "basic"), ("high", "standard")]:
+            with self.subTest(word=word), patch.dict(os.environ, PATH=str(BIN), BENCH_TIER=word):
+                bench = m.Bench(args)
+                bench.cache = self.dir
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                        m.BenchError, "doesn't download"):
+                    bench.execute()
+                run = bench.report["run"]
+                self.assertEqual(run["tier"], tier)
+                self.assertIn("vesper-ai-tier said " + word, run["tier_source"])
 
     def test_clean(self):
         sibling = write(CACHE.parent, "keep", "sibling")
@@ -810,7 +1097,10 @@ class Commands(Case):
 
     def test_lock(self):
         keep = write(CACHE, "keep", "locked")
-        with (CACHE / ".lock").open("w") as lock:
+        path = CACHE.parent / "vesper-ai-bench.lock"
+        self.assertEqual(Path(m.lock_path(CACHE)), path)
+        path.write_bytes(b"existing contents")
+        with path.open("rb+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for args in [("--clean",), ("--root", ROOT, "--yes", "--no-browser")]:
                 with self.subTest(args=args):
@@ -818,6 +1108,37 @@ class Commands(Case):
                     self.assertEqual(result.returncode, 2, result.stdout)
                     self.assertIn("another ai-bench run", result.stdout)
                     self.assertEqual(keep.read_text(), "locked\n")
+
+        with m.lock_cache(CACHE):
+            self.assertEqual(path.read_bytes(), b"existing contents")
+        path.unlink()
+        path.symlink_to(keep)
+        self.addCleanup(path.unlink)
+        result = run_cli("--root", ROOT, "--yes", "--no-browser")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("lock file", result.stdout)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(keep.read_text(), "locked\n")
+
+    def test_clean_holds_lock_during_removal(self):
+        write(CACHE, "remove", "cache")
+        remove = shutil.rmtree
+        def while_locked(path):
+            self.assertEqual(Path(path), CACHE)
+            remove(path)
+            with open(m.lock_path(CACHE), "rb+") as f:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch.object(shutil, "rmtree", side_effect=while_locked) as rmtree:
+            self.assertEqual(m.main(["--cache", str(CACHE), "--clean"]), 0)
+            rmtree.assert_called_once()
+
+    def test_clean_refuses_root(self):
+        keep = write(CACHE, "keep", "cache")
+        with patch.object(os, "geteuid", return_value=0), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(m.main(["--cache", str(CACHE), "--clean"]), 2)
+        self.assertIn("refusing to run as root", err.getvalue())
+        self.assertTrue(keep.is_file())
 
     @unittest.skipIf((platform.system(), platform.machine()) == ("Linux", "x86_64"),
                      "host supports native benchmark runs")
@@ -840,15 +1161,17 @@ class Integration(Case):
         self.env = {**ENV, "BENCH_STATE": str(self.dir)}
 
     def command(self, backend, trials):
-        args = ["--root", ROOT, "--llama-dir", LLAMA, "--tier", "basic", "--backend", backend,
-                "--trials", trials, "--embed-chunks", 8, "--yes", "--no-browser",
+        args = ["--root", ROOT, "--llama-dir", LLAMA, "--backend", backend,
+                "--trials", trials, "--embed-chunks", 8, "--yes", "--brave", brave,
                 "--start-timeout", 8, "--request-timeout", 8]
         for key in MODELS_ALL:
             args.extend(["--model-file", f"{key}={MODEL}"])
         return cli(*args)
 
     def records(self):
-        return [json.loads(p.read_text()) for p in self.dir.glob("*.json")]
+        # Request and argv history is never used to choose a cleanup target.
+        return [json.loads(p.read_text()) for pattern in ("server-*.json", "list-*.json")
+                for p in self.dir.glob(pattern)]
 
     def output(self):
         paths = set(OUT.glob("ai-bench-*")) - self.before
@@ -882,20 +1205,51 @@ class Integration(Case):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(5)
-        for record in self.records():
-            if not record.get("key"):
+        for path in self.dir.glob("*.live"):
+            try:
+                record = json.loads(path.read_text())
+            except FileNotFoundError:  # a surviving fixture reaped its child
                 continue
-            for field in ("child", "pid"):
-                if field in record:
-                    try:
-                        if os.getpgid(record[field]) == record["pid"]:
-                            os.kill(record[field], signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+            pid = record["pid"]
+            if record["identity"] and identity(pid) == record["identity"]:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            path.unlink(missing_ok=True)
+
+    def startup_logs(self):
+        logs = [self.log.read_text()]
+        for folder in set(OUT.glob("ai-bench-*")) - self.before:
+            for name in ("pages.log", "brave.log"):
+                path = folder / "raw" / name
+                if path.exists():
+                    logs.append(path.read_text())
+        return "\n".join(logs)
+
+    def assert_browser_stopped(self):
+        # Called after the benchmark exits and before unittest runs cleanup_processes.
+        browser_file = self.dir / "browser.json"
+        if not browser_file.exists():
+            self.fail("fake browser did not finish loading its pages\n" + self.startup_logs())
+        browser = json.loads(browser_file.read_text())
+        profile = Path(browser["profile"])
+        self.assertEqual(profile.parent.resolve(), TMP)
+        self.assertFalse(profile.exists(), "temporary profile survived")
+        for kind in ("browser", "pages"):
+            records = [p for p in self.dir.glob(kind + "-*") if p.suffix in (".live", ".exited")]
+            self.assertEqual(len(records), 1, records)
+            pid = json.loads(records[0].read_text())["pid"]
+            if kind == "browser":
+                self.assertEqual(pid, browser["pid"])
+            self.assertFalse(self.alive(pid), f"{kind} survived benchmark exit")
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", browser["port"]), timeout=1).close()
 
     def completed(self, backend, scenario):
         proc = self.start(backend, 1, scenario)
         self.assertEqual(proc.wait(timeout=90), 0, self.log.read_text())
+        self.assert_browser_stopped()
         folder, report = self.output()
         self.assertTrue((folder / "raw").is_dir())
         self.assertTrue((folder / "review-sheet.md").is_file())
@@ -906,13 +1260,16 @@ class Integration(Case):
         self.assertTrue(servers, "no fake servers executed")
         keys = []
         for server in servers:
+            args = server["argv"]
+            self.assertEqual(args[args.index("--port") + 1], "0")
             self.assertTrue(server["key"], "server started without LLAMA_API_KEY")
             keys.append(server["key"])
         argv = json.dumps([r["argv"] for r in records])
         for key in keys:
             self.assertFalse(key in argv, "API key in a recorded command line")
         self.assertIn("6.3.5", report["system"]["plasma"])
-        forbidden = ["zzsentinel", "/home/", "GPU-12345678", str(TMP), *keys]
+        forbidden = ["fixture failure opening", "fixture startup error", "zzsentinel", "/home/",
+                     "GPU-12345678", str(TMP), *keys]
         # Check member headers and payloads together. Inspect every public file
         # for keys, including the local review sheet and any future artifacts.
         for p in folder.rglob("*"):
@@ -923,6 +1280,10 @@ class Integration(Case):
                 self.assertFalse(any(word.encode() in data for word in forbidden),
                                  f"private data in {p.name}")
         self.assertCountEqual([r["config"] for r in report["results"]], MODELS)
+        self.assertEqual(report["run"]["tier"], "basic")
+        self.assertIn("said mid", report["run"]["tier_source"])
+        self.assertEqual(report["baseline"]["pages_loaded"], 10)
+        self.assertEqual(report["baseline"]["browser"], "lost" if scenario == "lost" else "measured")
         self.assertTrue(report["run"]["caps"])
         self.assertTrue(report["gates"])
         self.assertNotIn("pass", [g["state"] for g in report["gates"]])
@@ -940,11 +1301,13 @@ class Integration(Case):
             self.assertEqual(res["backend"], "cpu")
             self.assertEqual(res["state"], "valid", res.get("reason"))
             self.assertEqual(res["thinking"]["state"], "pass")
-            for kind in ("resident", "unloaded"):
-                self.assertCountEqual([t["prompt"] for t in res[kind]], [512, 2048])
+            self.assertEqual(res["desktop_load"], ["valid", "valid"])
+            for kind, targets in (("resident", [512, 2048]), ("unloaded", [512, 2048]),
+                                  ("full_context", [7900])):
+                self.assertCountEqual([t["prompt"] for t in res[kind]], targets)
                 for trial in res[kind]:
                     self.assertEqual(trial["state"], "ok", trial.get("problems"))
-                    self.assertGreater(trial["prompt_tokens"], 0)
+                    self.assertEqual(trial["prompt_tokens"], trial["prompt"])
                     self.assertEqual(trial["prompt_tokens"], trial["expected_prompt_tokens"])
 
     def test_gpu_fallback_and_private_error(self):
@@ -959,7 +1322,28 @@ class Integration(Case):
             self.assertTrue(gates)
             self.assertTrue(all(g["state"] == "unmeasured" for g in gates))
         self.assertEqual(report["embedding"]["state"], "error")
-        self.assertIn("fixture failure", report["embedding"]["reason"])
+        self.assertEqual(report["embedding"]["error_code"], "server_http")
+        folder, _ = self.output()
+        self.assertIn("fixture failure opening", (folder / "raw/full-report.json").read_text())
+
+    def test_browser_cleanup_on_startup_error(self):
+        report = self.completed("cpu", "startup-error")
+        for result in report["results"]:
+            self.assertEqual((result["state"], result["error_code"]), ("error", "server_start"))
+
+    def test_lost_browser_and_off_target_prompt(self):
+        report = self.completed("cpu", "lost")
+        self.assertEqual(report["results"][0]["desktop_load"], ["valid", "invalid"])
+        for res in report["results"]:
+            self.assertIn("invalid", res["desktop_load"])
+            trial, = res["full_context"]
+            self.assertEqual(trial["state"], "invalid")
+            self.assertEqual(trial["prompt_tokens"], trial["expected_prompt_tokens"])
+            self.assertGreater(trial["prompt"] - trial["prompt_tokens"], m.PROMPT_TOLERANCE)
+            self.assertIn("target", " ".join(trial["problems"]))
+            speed, = [g for g in report["gates"] if g.get("config") == res["config"] and
+                      g["gate"] == "generation_speed"]
+            self.assertIn("browser load was lost", speed["reason"])
 
     def interrupt(self, sig, status):
         # Match a non-interactive shell's background SIGINT disposition.
@@ -971,7 +1355,7 @@ class Integration(Case):
         deadline = time.monotonic() + 30
         while not list(self.dir.glob("server-*.json")):
             if proc.poll() is not None or time.monotonic() >= deadline:
-                self.fail("server failed to record pid within 30 s:\n" + self.log.read_text())
+                self.fail("server did not publish its PID\n" + self.startup_logs())
             time.sleep(0.05)
         first = self.records()
         self.assertTrue(any(r.get("child") for r in first))
@@ -981,6 +1365,7 @@ class Integration(Case):
             for field in ("pid", "child"):
                 if field in record:
                     self.assertFalse(self.alive(record[field]), f"{field} survived {sig.name}")
+        self.assert_browser_stopped()
         _, report = self.output()
         self.assertIs(report["run"]["interrupted"], True)
 
