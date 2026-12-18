@@ -136,12 +136,21 @@ fn a_file_manager_that_fails_leaves_the_folder_to_be_opened() {
         FILE_MANAGER,
         Answer::Error("org.freedesktop.DBus.Error.Failed"),
     );
-    let (_d, c) = env.running(&["docs/beta.txt"]);
+    let (_d, c) = env.running(&["docs/beta.txt", "count.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
     c.run(&c.id_of("beta.txt"), "openParentDir");
     assert_show_items(&files.wait_calls(1)[0]);
     let calls = manager.wait_calls(1);
     assert_opens(&calls[0], env.home().join("docs").to_str().unwrap());
     assert_eq!(manager.calls().len(), 1);
+    let id = c.id_of("count.txt");
+    c.run(&id, "");
+    assert_opens(
+        &manager.wait_calls(2)[1],
+        env.home().join("count.txt").to_str().unwrap(),
+    );
+    wait_for_only_open(&open_reader(&env), &id);
 }
 
 #[test]
@@ -338,4 +347,187 @@ fn default_run_on_a_desktop_file_shows_it_in_the_file_manager() {
     let opens = manager.wait_calls(1);
     assert_eq!(opens.len(), 1, "{opens:?}");
     assert_opens(&opens[0], env.home().join("ordinary.txt").to_str().unwrap());
+}
+
+fn open_reader(env: &Env) -> rusqlite::Connection {
+    rusqlite::Connection::open_with_flags(env.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+}
+
+/// A later accepted Run acts as a marker for earlier bus replies and writer
+/// commands. Check the whole table only once that open has reached the index.
+fn wait_for_only_open(db: &rusqlite::Connection, id: &str) {
+    let (_, row) = parse_id(id).unwrap();
+    busenv::wait("the accepted open to reach the writer", 20, || {
+        common::stored_opens(db).iter().any(|r| r.0 == row)
+    });
+    let rows = common::stored_opens(db);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].0, rows[0].1), (row, 1.0));
+}
+
+fn pending_unit(manager: &Client, env: &Env, path: &str) -> dbus::Message {
+    let msg = manager.next_message();
+    assert_opens(&Call::from_message(&msg), env.home().join(path).to_str().unwrap());
+    msg
+}
+
+fn accept_unit(manager: &Client, msg: &dbus::Message) {
+    let job = dbus::Path::new("/org/freedesktop/systemd1/job/1").unwrap();
+    manager
+        .conn
+        .channel()
+        .send(msg.method_return().append1(job))
+        .unwrap();
+    manager.conn.channel().flush();
+}
+
+#[test]
+fn only_an_opted_in_accepted_file_open_is_recorded() {
+    let Some(env) = Env::new() else { return };
+    let manager = env.client();
+    manager.conn.request_name(SYSTEMD, false, false, true).unwrap();
+    let files = env.client();
+    files.conn.request_name(FILE_MANAGER, false, false, true).unwrap();
+    let (_d, c) = env.running(&[
+        "default.txt",
+        "refused.txt",
+        "docs/show.txt",
+        "shortcut.desktop",
+        "count.txt",
+    ]);
+    c.wait_state("current");
+    let db = open_reader(&env);
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(0));
+    c.run(&c.id_of("default.txt"), "");
+    accept_unit(&manager, &pending_unit(&manager, &env, "default.txt"));
+    // Same sender: process the acceptance before changing the setting.
+    manager.ok("SetRememberOpens", true);
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(1));
+
+    c.run(&c.id_of("refused.txt"), "");
+    let unit = pending_unit(&manager, &env, "refused.txt");
+    let error = dbus::strings::ErrorName::new("org.freedesktop.DBus.Error.Failed").unwrap();
+    manager
+        .conn
+        .channel()
+        .send(unit.error(&error, c"refused"))
+        .unwrap();
+    for (name, action) in [("show.txt", "openParentDir"), ("shortcut.desktop", "")] {
+        c.run(&c.id_of(name), action);
+        let show = files.next_message();
+        assert_show_items(&Call::from_message(&show));
+        files.conn.channel().send(show.method_return()).unwrap();
+    }
+    // A reply from this sender to either reveal has reached the daemon before
+    // Status returns. Any resulting writer command precedes the marker below.
+    files.control("Status").unwrap();
+    let id = c.id_of("count.txt");
+    c.run(&id, "");
+    accept_unit(&manager, &pending_unit(&manager, &env, "count.txt"));
+    wait_for_only_open(&db, &id);
+}
+
+#[test]
+fn forget_opens_discards_a_still_pending_systemd_acceptance() {
+    let Some(env) = Env::new() else { return };
+    let manager = env.client();
+    manager.conn.request_name(SYSTEMD, false, false, true).unwrap();
+    let (_d, c) = env.running(&["before.txt", "after.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
+    let db = open_reader(&env);
+    c.run(&c.id_of("before.txt"), "");
+    let pending = pending_unit(&manager, &env, "before.txt");
+    c.control("ForgetOpens").unwrap();
+    accept_unit(&manager, &pending);
+    let id = c.id_of("after.txt");
+    c.run(&id, "");
+    accept_unit(&manager, &pending_unit(&manager, &env, "after.txt"));
+    wait_for_only_open(&db, &id);
+}
+
+#[test]
+fn excluding_the_target_folder_before_systemd_accepts_prevents_counting_the_open() {
+    let Some(env) = Env::new() else { return };
+    let manager = env.client();
+    manager.conn.request_name(SYSTEMD, false, false, true).unwrap();
+    let target = env.t.file("home/docs/before.txt");
+    // The link's row survives the purge of docs, so a missing policy recheck
+    // would still leave a counted open in the table.
+    std::os::unix::fs::symlink(target, env.home().join("link.txt")).unwrap();
+    let (_d, c) = env.running(&["after.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
+    let db = open_reader(&env);
+    c.run(&c.id_of("before.txt"), "");
+    let file = pending_unit(&manager, &env, "docs/before.txt");
+    c.run(&c.id_of("link.txt"), "");
+    let link = pending_unit(&manager, &env, "link.txt");
+    c.ok("AddExclude", env.home().join("docs").to_str().unwrap());
+    accept_unit(&manager, &file);
+    accept_unit(&manager, &link);
+    let id = c.id_of("after.txt");
+    c.run(&id, "");
+    accept_unit(&manager, &pending_unit(&manager, &env, "after.txt"));
+    wait_for_only_open(&db, &id);
+}
+
+#[test]
+fn forget_opens_reports_a_blocked_checkpoint_after_deleting_the_rows() {
+    let Some(env) = Env::new() else { return };
+    let _manager = systemd(&env);
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
+    let db = open_reader(&env);
+    let id = c.id_of("alpha.txt");
+    c.run(&id, "");
+    wait_for_only_open(&db, &id);
+
+    let mut reader = open_reader(&env);
+    let snapshot = reader.transaction().unwrap();
+    assert_eq!(common::stored_opens(&snapshot).len(), 1);
+    assert_eq!(c.refused0("ForgetOpens"), format!("{}.Failed", busenv::ERR));
+    assert!(common::stored_opens(&db).is_empty());
+    snapshot.commit().unwrap();
+    c.control("ForgetOpens").unwrap();
+}
+
+#[test]
+fn forget_disable_and_reset_clear_remembered_opens() {
+    let Some(env) = Env::new() else { return };
+    let _manager = systemd(&env);
+    let (_d, c) = env.running(&["alpha.txt"]);
+    c.wait_state("current");
+    let db = open_reader(&env);
+    let id = c.id_of("alpha.txt");
+    let record = || {
+        c.run(&id, "");
+        wait_for_only_open(&db, &id);
+    };
+    c.ok("SetRememberOpens", true);
+    record();
+    c.control("ForgetOpens").unwrap();
+    assert!(
+        common::stored_opens(&db).is_empty(),
+        "empty when the reply arrives"
+    );
+    record();
+    c.ok("SetRememberOpens", false);
+    busenv::wait("turning remembering off to clear opens", 20, || {
+        common::stored_opens(&db).is_empty()
+    });
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(0));
+    c.ok("SetRememberOpens", true);
+    record();
+    c.control("ResetPolicy").unwrap();
+    busenv::wait("reset to clear opens", 20, || {
+        common::stored_opens(&db).is_empty()
+    });
+    assert_eq!(c.policy()["remember_opens"].0.as_i64(), Some(0));
+
+    drop(db);
+    c.ok("SetEnabled", false);
+    c.control("ForgetOpens").unwrap();
+    assert!(!env.db().exists());
 }

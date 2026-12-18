@@ -168,7 +168,7 @@ fn matches_carry_ids_ranks_urls_subtext_and_categories() {
         "docs/other.bin",
         "my file#1.txt",
     ]);
-    let items = runner::matches(&i.store, "report", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "report", &rules(&i.home, &[]), &table(), &i.home, false).unwrap();
     assert_eq!(items.len(), 2);
     let inc = i.store.incarnation().unwrap();
     for (rank, item) in items.iter().enumerate() {
@@ -199,7 +199,15 @@ fn matches_carry_ids_ranks_urls_subtext_and_categories() {
     assert_ne!(pdf.id, txt.id);
     assert_eq!(pdf.id, id_of(&i, "report.pdf"));
 
-    let odd = runner::matches(&i.store, "my file", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let odd = runner::matches(
+        &i.store,
+        "my file",
+        &rules(&i.home, &[]),
+        &table(),
+        &i.home,
+        false,
+    )
+    .unwrap();
     assert_eq!(odd.len(), 1);
     assert!(odd[0].url.ends_with("/home/my%20file%231.txt"), "{}", odd[0].url);
 }
@@ -207,11 +215,11 @@ fn matches_carry_ids_ranks_urls_subtext_and_categories() {
 #[test]
 fn folders_and_unknown_files_are_categorized() {
     let i = indexed(&["photos/", "photos/blob.xyz"]);
-    let items = runner::matches(&i.store, "photos", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "photos", &rules(&i.home, &[]), &table(), &i.home, false).unwrap();
     let folder = items.iter().find(|m| m.text == "photos").unwrap();
     assert_eq!(folder.category, "Folders");
     assert_eq!(folder.icon, "inode-directory");
-    let blob = runner::matches(&i.store, "blob", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let blob = runner::matches(&i.store, "blob", &rules(&i.home, &[]), &table(), &i.home, false).unwrap();
     assert_eq!(blob[0].category, "Files");
     assert_eq!(blob[0].icon, "application-octet-stream");
     assert_eq!(blob[0].subtext, "~/photos");
@@ -221,7 +229,7 @@ fn folders_and_unknown_files_are_categorized() {
 fn a_query_starting_with_an_equals_sign_is_left_to_the_calculator() {
     let i = indexed(&["=calc", "calc.txt"]);
     let rules = rules(&i.home, &[]);
-    let find = |q: &str| runner::matches(&i.store, q, &rules, &table(), &i.home).unwrap();
+    let find = |q: &str| runner::matches(&i.store, q, &rules, &table(), &i.home, false).unwrap();
     assert!(find("=calc").is_empty());
     assert!(find("  =calc").is_empty());
     assert!(find("=").is_empty());
@@ -235,7 +243,7 @@ fn at_most_twenty_matches_ranked_down_by_a_hundredth() {
     let names: Vec<String> = (0..MATCHES + 5).map(|n| format!("item{n:02}.txt")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let i = indexed(&refs);
-    let items = runner::matches(&i.store, "item", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "item", &rules(&i.home, &[]), &table(), &i.home, false).unwrap();
     assert_eq!(items.len(), MATCHES);
     assert_eq!(MATCHES, 20);
     assert!((items[0].relevance - 0.75).abs() < 1e-9);
@@ -254,7 +262,7 @@ fn excluded_paths_and_hidden_ones_are_not_returned() {
         "secret-d.txt",
     ]);
     let find = |r: &Rules| {
-        let mut names: Vec<String> = runner::matches(&i.store, "secret", r, &table(), &i.home)
+        let mut names: Vec<String> = runner::matches(&i.store, "secret", r, &table(), &i.home, false)
             .unwrap()
             .into_iter()
             .map(|m| m.url[m.url.rfind('/').unwrap() + 1..].to_string())
@@ -442,21 +450,21 @@ fn target_checks_where_an_indexed_symlink_leads_and_returns_the_allowed_link() {
 fn relevance_follows_the_name_text_and_tier_and_filters_alone_are_high() {
     let i = indexed(&["report.pdf", "my-report.txt", "unreported.pdf", "notes.pdf"]);
     let r = rules(&i.home, &[]);
-    let items = runner::matches(&i.store, "report", &r, &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "report", &r, &table(), &i.home, false).unwrap();
     let rel = |name: &str| items.iter().find(|m| m.text == name).unwrap().category_relevance;
     assert_eq!(rel("report.pdf"), HIGHEST);
     assert_eq!(rel("my-report.txt"), HIGH);
     assert_eq!(rel("unreported.pdf"), LOW);
     // The filter words aren't part of the text the name is compared with.
-    let items = runner::matches(&i.store, "report ext:pdf", &r, &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "report ext:pdf", &r, &table(), &i.home, false).unwrap();
     let names: Vec<&str> = items.iter().map(|m| m.text.as_str()).collect();
     assert_eq!(names, ["report.pdf", "unreported.pdf"]);
     assert_eq!(items[0].category_relevance, HIGHEST);
-    let items = runner::matches(&i.store, "ext:pdf", &r, &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "ext:pdf", &r, &table(), &i.home, false).unwrap();
     assert_eq!(items.len(), 3);
     assert!(items.iter().all(|m| m.category_relevance == HIGH), "{items:?}");
     assert!(
-        runner::matches(&i.store, "in:home", &r, &table(), &i.home)
+        runner::matches(&i.store, "in:home", &r, &table(), &i.home, false)
             .unwrap()
             .is_empty()
     );
@@ -501,7 +509,7 @@ fn filter_only_matches_are_high_and_fall_a_hundredth_per_rank_newest_first() {
     }
     crawl(&i.store, &Rules::new(vec![i.home.clone()], vec![], true)).unwrap();
     let r = rules(&i.home, &[]);
-    let items = runner::matches(&i.store, "EXT:PDF  ", &r, &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "EXT:PDF  ", &r, &table(), &i.home, false).unwrap();
     let names: Vec<&str> = items.iter().map(|m| m.text.as_str()).collect();
     assert_eq!(names, ["a.pdf", "c.pdf", "b.pdf", "report.pdf"]);
     for (rank, m) in items.iter().enumerate() {
@@ -510,7 +518,7 @@ fn filter_only_matches_are_high_and_fall_a_hundredth_per_rank_newest_first() {
     }
     // The name text alone decides relevance, whatever the filters.
     let one = |q: &str| {
-        let items = runner::matches(&i.store, q, &r, &table(), &i.home).unwrap();
+        let items = runner::matches(&i.store, q, &r, &table(), &i.home, false).unwrap();
         assert_eq!(items.len(), 1, "{q}: {items:?}");
         (items[0].text.clone(), items[0].category_relevance)
     };
@@ -521,14 +529,14 @@ fn filter_only_matches_are_high_and_fall_a_hundredth_per_rank_newest_first() {
     assert_eq!(one("report.txt ext:txt"), ("report.txt".into(), HIGHEST));
     // An invalid filter stays in the text: nothing is equal to it.
     assert!(
-        runner::matches(&i.store, "report ext:p.df", &r, &table(), &i.home)
+        runner::matches(&i.store, "report ext:p.df", &r, &table(), &i.home, false)
             .unwrap()
             .is_empty()
     );
     // The calculator's queries, with filters or not.
     for q in ["=ext:pdf", "  =report ext:pdf", "=1+1 folder:"] {
         assert!(
-            runner::matches(&i.store, q, &r, &table(), &i.home)
+            runner::matches(&i.store, q, &r, &table(), &i.home, false)
                 .unwrap()
                 .is_empty(),
             "{q}"
@@ -548,7 +556,7 @@ fn desktop_runner_accepts_two_letters() {
 #[test]
 fn two_letter_runner_matches_assign_acronyms_low_relevance() {
     let i = indexed(&["ir", "iron.txt", "invoice-report.pdf"]);
-    let items = runner::matches(&i.store, "ir", &rules(&i.home, &[]), &table(), &i.home).unwrap();
+    let items = runner::matches(&i.store, "ir", &rules(&i.home, &[]), &table(), &i.home, false).unwrap();
     let mut categories: Vec<_> = items
         .iter()
         .map(|m| (m.text.as_str(), m.category_relevance))

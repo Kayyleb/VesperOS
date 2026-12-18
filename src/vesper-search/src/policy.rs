@@ -1,5 +1,5 @@
-//! The search policy: on or off, the folders indexed, the folders excluded, and hidden
-//! files. It lives in `$XDG_CONFIG_HOME/vesper/search.conf`, outside the index, so a
+//! The search policy: on or off, the folders indexed, the folders excluded, hidden
+//! files, and whether files opened from search are remembered for ranking. It lives in `$XDG_CONFIG_HOME/vesper/search.conf`, outside the index, so a
 //! rebuild or a crash can't lose it, and the daemon reads it before it touches the index
 //! or the disk.
 //!
@@ -9,6 +9,7 @@
 //! ```text
 //! enabled=true
 //! hidden=false
+//! remember_opens=false
 //! root=/home/u
 //! exclude=/home/u/Private
 //! ```
@@ -34,6 +35,9 @@ pub struct Policy {
     pub roots: Vec<PathBuf>,
     pub excludes: Vec<PathBuf>,
     pub hidden: bool,
+    /// Files opened from search rank higher in later searches (step 2d-3). A record of
+    /// what was opened and when, so off unless the user turns it on.
+    pub remember_opens: bool,
 }
 
 #[derive(Debug)]
@@ -84,6 +88,7 @@ impl Policy {
             roots: vec![home.to_path_buf()],
             excludes: Vec::new(),
             hidden: false,
+            remember_opens: false,
         }
     }
 
@@ -93,6 +98,7 @@ impl Policy {
             roots: Vec::new(),
             excludes: Vec::new(),
             hidden: false,
+            remember_opens: false,
         };
         for (i, line) in text.split(|&b| b == b'\n').enumerate() {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -109,6 +115,7 @@ impl Policy {
             match key {
                 b"enabled" => p.enabled = boolean(value).ok_or_else(bad)?,
                 b"hidden" => p.hidden = boolean(value).ok_or_else(bad)?,
+                b"remember_opens" => p.remember_opens = boolean(value).ok_or_else(bad)?,
                 b"root" | b"exclude" => {
                     let path = PathBuf::from(OsString::from_vec(unescape(value).ok_or_else(bad)?));
                     // Only absolute paths: a relative one would depend on the daemon's
@@ -135,7 +142,13 @@ impl Policy {
         let mut out = b"# Vesper file search. Changed by Vesper Settings (File Search) and\n\
                         # `vesper-search ctl`; edits by hand are read on the next start.\n"
             .to_vec();
-        out.extend_from_slice(format!("enabled={}\nhidden={}\n", self.enabled, self.hidden).as_bytes());
+        out.extend_from_slice(
+            format!(
+                "enabled={}\nhidden={}\nremember_opens={}\n",
+                self.enabled, self.hidden, self.remember_opens
+            )
+            .as_bytes(),
+        );
         for (key, list) in [("root", &self.roots), ("exclude", &self.excludes)] {
             for path in list {
                 out.extend_from_slice(key.as_bytes());
@@ -213,6 +226,7 @@ fn nanos() -> u32 {
 pub enum Edit {
     Enabled(bool),
     Hidden(bool),
+    RememberOpens(bool),
     AddRoot(PathBuf),
     RemoveRoot(PathBuf),
     AddExclude(PathBuf),
@@ -276,6 +290,7 @@ impl Policy {
         Ok(match edit {
             Edit::Enabled(on) => std::mem::replace(&mut self.enabled, on) != on,
             Edit::Hidden(on) => std::mem::replace(&mut self.hidden, on) != on,
+            Edit::RememberOpens(on) => std::mem::replace(&mut self.remember_opens, on) != on,
             Edit::AddRoot(p) => {
                 checked(&p)?;
                 let system = ["/proc", "/sys", "/dev", "/run"];
@@ -450,9 +465,10 @@ mod tests {
             roots: vec!["/home/u".into(), odd.clone()],
             excludes: vec![odd],
             hidden: true,
+            remember_opens: true,
         };
         let text = p.to_text();
-        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 7);
+        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 8);
         assert_eq!(Policy::parse(&text).unwrap(), p);
     }
 

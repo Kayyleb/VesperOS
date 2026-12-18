@@ -5,7 +5,7 @@
 mod busenv;
 mod common;
 
-use common::{TempDir, output_with_timeout};
+use common::{TempDir, output_with_timeout, stored_opens};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -106,6 +106,9 @@ fn parse_accepts_every_command() {
     assert_eq!(p(&["resume"]), Request::Resume);
     assert_eq!(p(&["reindex"]), Request::Reindex);
     assert_eq!(p(&["reset"]), Request::Reset);
+    assert_eq!(p(&["opens", "on"]), Request::Edit(Edit::RememberOpens(true)));
+    assert_eq!(p(&["opens", "off"]), Request::Edit(Edit::RememberOpens(false)));
+    assert_eq!(p(&["forget-opens"]), Request::ForgetOpens);
     assert_eq!(p(&["on"]), Request::Edit(Edit::Enabled(true)));
     assert_eq!(p(&["off"]), Request::Edit(Edit::Enabled(false)));
     assert_eq!(p(&["hidden", "on"]), Request::Edit(Edit::Hidden(true)));
@@ -185,6 +188,9 @@ fn the_binary_exits_2_for_usage_errors() {
         &["add"],
         &["hidden", "maybe"],
         &["status", "x"],
+        &["opens"],
+        &["opens", "yes"],
+        &["forget-opens", "extra"],
     ] {
         let o = binary(&t, words);
         assert_eq!(o.status.code(), Some(2), "{words:?}: {}", stderr(&o));
@@ -192,7 +198,7 @@ fn the_binary_exits_2_for_usage_errors() {
         assert!(stderr(&o).contains("ctl"), "{}", stderr(&o));
     }
     // And nothing was created.
-    assert!(!t.path("config").exists() && !t.path("state").exists());
+    assert!(t.listing().is_empty());
 }
 
 #[test]
@@ -202,7 +208,10 @@ fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
     let out = ok(&p, &["policy"]);
     assert_eq!(
         out,
-        format!("enabled: true\nhidden: false\nroot: {}\n", p.home.display())
+        format!(
+            "enabled: true\nhidden: false\nremember_opens: false\nroot: {}\n",
+            p.home.display()
+        )
     );
     let status = ok(&p, &["status"]);
     assert!(status.starts_with("state: not running\n"), "{status}");
@@ -660,4 +669,142 @@ fn exclude_saves_a_non_utf8_path_offline_on_a_bus_without_a_daemon() {
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert!(String::from_utf8(o.stdout).unwrap().contains(NOTE));
     assert_eq!(saved(&p).excludes, [path]);
+}
+
+fn seed_open(db: &rusqlite::Connection) {
+    assert_eq!(
+        db.execute(
+            "INSERT INTO opens SELECT id, 2.0, 123 FROM entries WHERE parent != 0",
+            []
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn forget_opens_without_an_index_creates_nothing() {
+    let t = TempDir::new();
+    let o = binary(&t, &["forget-opens"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(t.listing(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn offline_forget_opens_clears_the_table_and_truncates_the_wal() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let db = rusqlite::Connection::open(make_default_index(&t)).unwrap();
+    // Keep this connection open: closing the last connection could truncate the
+    // WAL on its own and make a missing checkpoint go unnoticed.
+    seed_open(&db);
+    let wal = p.db.with_extension("sqlite-wal");
+    assert!(fs::metadata(&wal).unwrap().len() > 0);
+    ok(&p, &["forget-opens"]);
+    assert!(stored_opens(&db).is_empty());
+    assert_wal_empty(&wal);
+}
+
+fn assert_wal_empty(wal: &std::path::Path) {
+    match fs::metadata(wal) {
+        Ok(m) => assert_eq!(m.len(), 0),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+    }
+}
+
+#[test]
+fn offline_forget_cannot_succeed_on_an_empty_delete_while_a_reader_pins_the_wal() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let db = rusqlite::Connection::open(make_default_index(&t)).unwrap();
+    seed_open(&db);
+    let mut reader = rusqlite::Connection::open(&p.db).unwrap();
+    let snapshot = reader.transaction().unwrap();
+    assert_eq!(stored_opens(&snapshot).len(), 1);
+    let wal = p.db.with_extension("sqlite-wal");
+    for attempt in 1..=2 {
+        let o = binary(&t, &["forget-opens"]);
+        assert_eq!(o.status.code(), Some(1), "attempt {attempt}: {}", stderr(&o));
+        assert!(stored_opens(&db).is_empty());
+        assert!(fs::metadata(&wal).unwrap().len() > 0);
+    }
+    snapshot.commit().unwrap();
+    ok(&p, &["forget-opens"]);
+    assert_wal_empty(&wal);
+}
+
+#[test]
+fn offline_forget_removes_wal_and_shm_beside_a_missing_index() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let source = t.path("source.sqlite");
+    fs::rename(make_default_index(&t), &source).unwrap();
+    let db = rusqlite::Connection::open(&source).unwrap();
+    seed_open(&db);
+    let sides = ["sqlite-wal", "sqlite-shm"].map(|ext| {
+        let side = p.db.with_extension(ext);
+        assert!(fs::copy(source.with_extension(ext), &side).unwrap() > 0);
+        side
+    });
+    assert!(!p.db.exists());
+    ok(&p, &["forget-opens"]);
+    for side in sides {
+        assert!(!side.exists(), "{}", side.display());
+    }
+    assert!(!p.db.exists());
+}
+
+#[test]
+fn offline_reset_retries_the_clear_after_the_policy_already_stopped_remembering() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let db = rusqlite::Connection::open(make_default_index(&t)).unwrap();
+    ok(&p, &["opens", "on"]);
+    seed_open(&db);
+    let lock = store::lock_writer(&p.db).unwrap();
+    failed(&p, &["reset"]);
+    let policy = saved(&p);
+    assert!(policy.enabled);
+    assert!(!policy.remember_opens);
+    assert_eq!(stored_opens(&db).len(), 1);
+    drop(lock);
+    ok(&p, &["reset"]);
+    assert!(stored_opens(&db).is_empty());
+    assert!(p.db.is_file());
+    assert!(saved(&p).enabled);
+}
+
+#[test]
+fn offline_opens_on_keeps_rows_while_off_and_reset_delete_them() {
+    let t = TempDir::new();
+    let p = places(&t);
+    let db = rusqlite::Connection::open(make_default_index(&t)).unwrap();
+    for clear in [&["opens", "off"][..], &["reset"]] {
+        seed_open(&db);
+        let before = stored_opens(&db);
+        ok(&p, &["opens", "on"]);
+        assert!(saved(&p).remember_opens);
+        assert!(ok(&p, &["policy"]).contains("hidden: false\nremember_opens: true\n"));
+        assert_eq!(stored_opens(&db), before);
+        ok(&p, clear);
+        assert!(!saved(&p).remember_opens);
+        assert!(stored_opens(&db).is_empty(), "{clear:?}");
+    }
+}
+
+#[test]
+fn offline_forget_opens_respects_the_writer_lock() {
+    let t = TempDir::new();
+    let path = make_default_index(&t);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    seed_open(&db);
+    let before = stored_opens(&db);
+    let lock = store::lock_writer(&path).unwrap();
+    let o = binary(&t, &["forget-opens"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(stored_opens(&db), before);
+    drop(lock);
+    let o = binary(&t, &["forget-opens"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stored_opens(&db).is_empty());
 }

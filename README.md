@@ -29,7 +29,8 @@ called **Vesper**.
   wallpaper with light and dark versions, a translucent top bar with tray and clock, and
   a floating dock that marks the active app with a bar in the accent color, and the
   [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons. Neutral is
-  the default accent. The boot menu, login screen and installer are themed to match.
+  the default accent. The boot menu, login screen and installer are themed to match;
+  a login theme picked in System Settings takes precedence.
 - **Settings:** a Vesper Settings window in the dock, with search and tiles for everyday
   settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
   Each tile opens KDE's page for it; "All settings" opens KDE System Settings.
@@ -55,7 +56,9 @@ called **Vesper**.
   other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
   partition with a system already there.
 
-Planned next: optional on-device AI.
+Planned next: optional on-device AI. Vesper's own parts don't update on an installed system
+yet (Debian's, Brave's and Flathub's do): reinstall from a new ISO for now. The plan to fix
+that is in [`docs/plans/updates.md`](docs/plans/updates.md).
 See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Try it
@@ -102,7 +105,7 @@ computer's boot menu next to the other system.
 |---|---|
 | `auto/config` | live-build settings |
 | `config/` | Package lists, build hooks, and files copied into the image |
-| `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`) (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and `vesper-file-search vesper` switches to it for a trial and starts the service) |
+| `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them) (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and `vesper-file-search vesper` switches to it for a trial and starts the service) |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
 | `tools/` | Generators and helper scripts |
 | `tests/` | Tests (`make test`) and the QEMU boot check |

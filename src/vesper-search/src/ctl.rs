@@ -1,7 +1,8 @@
 //! `vesper-search ctl`: file search's controls from a terminal. With the daemon on the
 //! session bus it asks the daemon (`org.vesper.Search1`), so a change applies at once;
-//! without it, policy changes edit the policy file, and turning search off also deletes
-//! the index.
+//! without it, policy changes edit the policy file, turning search off also deletes
+//! the index, and forgetting opened files (or turning remembering them off) deletes
+//! them from the index.
 
 use std::ffi::OsString;
 use std::fs;
@@ -12,7 +13,7 @@ use crate::policy::{Edit, Policy, escape_path};
 
 pub const USAGE: &str = "vesper-search ctl status | policy | pause | resume | reindex | on | off |
                    add PATH | remove PATH | exclude PATH | include PATH |
-                   hidden on|off | reset";
+                   hidden on|off | opens on|off | forget-opens | reset";
 
 /// One `ctl` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub enum Request {
     Reindex,
     Edit(Edit),
     Reset,
+    /// Delete the files remembered as opened (step 2d-3).
+    ForgetOpens,
 }
 
 impl Request {
@@ -83,6 +86,12 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
             Some("off") => Request::Edit(Edit::Hidden(false)),
             _ => return Err(Error::Usage("hidden takes on or off".into())),
         },
+        Some("opens") => match word(1) {
+            Some("on") => Request::Edit(Edit::RememberOpens(true)),
+            Some("off") => Request::Edit(Edit::RememberOpens(false)),
+            _ => return Err(Error::Usage("opens takes on or off".into())),
+        },
+        Some("forget-opens") => Request::ForgetOpens,
         Some("add") => Request::Edit(Edit::AddRoot(path_arg(args.get(1), true)?)),
         Some("remove") => Request::Edit(Edit::RemoveRoot(path_arg(args.get(1), false)?)),
         Some("exclude") => Request::Edit(Edit::AddExclude(path_arg(args.get(1), false)?)),
@@ -105,6 +114,11 @@ pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
     #[cfg(target_os = "linux")]
     if let Some(result) = online::run(&request, out) {
         return result;
+    }
+    // Forgetting changes only the index, under its writer lock, which a running daemon
+    // holds: no policy lock (nor its folder) is needed.
+    if request == Request::ForgetOpens {
+        return forget_opens(places);
     }
     // The daemon holds this lock while it runs: if it is held, a daemon this command
     // can't reach (another session bus) has the policy, and editing the file would
@@ -135,6 +149,7 @@ fn io(e: std::io::Error) -> Error {
 pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, "enabled: {}", p.enabled)?;
     writeln!(out, "hidden: {}", p.hidden)?;
+    writeln!(out, "remember_opens: {}", p.remember_opens)?;
     for r in &p.roots {
         writeln!(out, "root: {}", escape_path(r))?;
     }
@@ -174,13 +189,19 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
         Request::Pause | Request::Resume | Request::Reindex => {
             Err(Error::Failed("the daemon is not running".into()))
         }
+        Request::ForgetOpens => forget_opens(places),
         Request::Reset => {
             let p = Policy::default_for(&places.home, &mountinfo);
             let changed = current.as_ref().map_or(true, |c| *c != p);
             save(&p, places)?;
             if !p.enabled {
                 delete(places)?;
-            } else if changed {
+            } else {
+                // Always, not only when the old policy remembered: a reset whose clear
+                // failed and is run again must still clear.
+                forget_opens(places)?;
+            }
+            if p.enabled && changed {
                 writeln!(out, "the daemon is not running; this applies when it starts").map_err(io)?;
             }
             Ok(())
@@ -188,6 +209,7 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
         Request::Edit(edit) => {
             let mut p = current.map_err(|why| Error::Failed(format!("{why}; use ctl reset")))?;
             let off = edit == Edit::Enabled(false);
+            let forget = edit == Edit::RememberOpens(false);
             let changed = p.edit(edit).map_err(|e| Error::Failed(e.to_string()))?;
             if changed {
                 save(&p, places)?;
@@ -195,6 +217,9 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
             if off {
                 // Off really means off, daemon or not.
                 delete(places)?;
+            } else if forget {
+                // So does not remembering: any opens kept are deleted, changed or not.
+                forget_opens(places)?;
             } else if changed {
                 writeln!(out, "the daemon is not running; this applies when it starts").map_err(io)?;
             }
@@ -206,6 +231,11 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
 fn save(p: &Policy, places: &Places) -> Result<(), Error> {
     p.save(&places.policy)
         .map_err(|e| Error::Failed(format!("can't write the search policy: {e}")))
+}
+
+fn forget_opens(places: &Places) -> Result<(), Error> {
+    crate::forget_opens_now(&places.db)
+        .map_err(|e| Error::Failed(format!("can't forget the opened files: {}", e.private())))
 }
 
 fn delete(places: &Places) -> Result<(), Error> {
@@ -239,9 +269,11 @@ mod online {
             Request::Resume => ("Resume", None),
             Request::Reindex => ("Reindex", None),
             Request::Reset => ("ResetPolicy", None),
+            Request::ForgetOpens => ("ForgetOpens", None),
             Request::Edit(e) => match e {
                 Edit::Enabled(on) => ("SetEnabled", Some(Arg::Bool(*on))),
                 Edit::Hidden(on) => ("SetHidden", Some(Arg::Bool(*on))),
+                Edit::RememberOpens(on) => ("SetRememberOpens", Some(Arg::Bool(*on))),
                 Edit::AddRoot(p) | Edit::AddExclude(p) => {
                     let Some(s) = p.to_str() else {
                         // Without the daemon the file takes any path.
@@ -343,7 +375,7 @@ mod online {
     }
 
     fn print_policy_map(m: &PropMap, out: &mut dyn Write) -> std::io::Result<()> {
-        for key in ["enabled", "hidden"] {
+        for key in ["enabled", "hidden", "remember_opens"] {
             if let Some(v) = m.get(key) {
                 let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
                 writeln!(out, "{key}: {on}")?;

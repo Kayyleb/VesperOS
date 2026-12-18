@@ -7,9 +7,13 @@
 //! 3. The name contains it.
 //! 4. Only when 0 to 3 find nothing that may be shown: names within a typo or two.
 //!
-//! A name found several ways keeps its best tier. Within a tier: fewer typos, then newer, then shorter names. Filters (`query`) are
-//! conditions on every candidate lookup; a query of filters alone lists their matches
-//! newest first.
+//! A name found several ways keeps its best tier. Within a tier: fewer typos, then files
+//! opened from search more often and more recently (step 2d-3, when the user turned it
+//! on; `store::decayed`), then newer, then shorter names. Opened files whose names match
+//! are read as candidates too, so one opened daily is found however old it is. Opens
+//! never move a file to another tier. Filters (`query`) are conditions on every
+//! candidate lookup; a query of filters alone lists their matches newest first, opens
+//! not counted.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -18,7 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::fuzzy::{allowed_typos, substring_distance, trigrams};
 pub use crate::query::MAX_QUERY;
 use crate::query::{Filters, Query, parse};
-use crate::store::{Candidate, Result, Store};
+use crate::store::{Candidate, Result, Store, unix_now};
 
 /// Candidates read per query before ranking. A common short query can match far more
 /// names; the tiers above fill the results long before these run out.
@@ -90,24 +94,33 @@ fn word_starts(name: &str, query: &str) -> bool {
 
 /// Up to `limit` results for `query` (name text and filters, see `query`), best first.
 /// `keep` decides whether a path may be shown (exclusions, hidden files, whether it
-/// still exists).
+/// still exists). Remembered opens count.
 pub fn search(store: &Store, query: &str, limit: usize, keep: &dyn Fn(&Path) -> bool) -> Result<Vec<Hit>> {
-    search_query(store, &parse(query), limit, keep)
+    search_query(store, &parse(query), limit, keep, true)
 }
 
-/// `search`, for a query already parsed.
+/// `search`, for a query already parsed. Remembered opens count only when `opens` (the
+/// policy's `remember_opens` as it is now): rows the writer hasn't deleted yet, after
+/// the setting was turned off, are never used.
 pub fn search_query(
     store: &Store,
     query: &Query,
     limit: usize,
     keep: &dyn Fn(&Path) -> bool,
+    opens: bool,
 ) -> Result<Vec<Hit>> {
     // One snapshot: folders found for `in:` and the paths shown can't come from
     // different moments of a changing index.
-    store.snapshot(|| search_now(store, query, limit, keep))
+    store.snapshot(|| search_now(store, query, limit, keep, opens))
 }
 
-fn search_now(store: &Store, query: &Query, limit: usize, keep: &dyn Fn(&Path) -> bool) -> Result<Vec<Hit>> {
+fn search_now(
+    store: &Store,
+    query: &Query,
+    limit: usize,
+    keep: &dyn Fn(&Path) -> bool,
+    opens: bool,
+) -> Result<Vec<Hit>> {
     let f = &query.filters;
     // Without name text, `in:` alone shows nothing: listing everything under folders
     // found by name would need an index of descendants.
@@ -130,7 +143,12 @@ fn search_now(store: &Store, query: &Query, limit: usize, keep: &dyn Fn(&Path) -
     if query.text.is_empty() {
         return newest(store, f, &within, limit, keep);
     }
-    by_name(store, &query.text, f, &within, limit, keep)
+    let scores = if opens {
+        store.open_scores(unix_now())?
+    } else {
+        Scores::new()
+    };
+    by_name(store, &query.text, f, &within, &scores, limit, keep)
 }
 
 /// A query of filters alone, with one that has an index: their matches, newest first.
@@ -171,6 +189,7 @@ fn by_name(
     q: &str,
     f: &Filters,
     within: &Within,
+    scores: &Scores,
     limit: usize,
     keep: &dyn Fn(&Path) -> bool,
 ) -> Result<Vec<Hit>> {
@@ -190,6 +209,15 @@ fn by_name(
     let mut want_starts = true;
     let mut want_acronyms = acronym;
     let mut want_contains = len >= 3;
+    // Opened files that match, in the tier the lookups below would give them.
+    if !scores.is_empty() {
+        for (c, by_initials) in store.opened_where(q, f, len >= 3, acronym)? {
+            if scores.contains_key(&c.id) {
+                let tier = text_tier(&c.lname, q, if by_initials { 2 } else { 3 });
+                add(&mut found, c, tier);
+            }
+        }
+    }
     for page in 0..CANDIDATE_PAGES {
         let offset = page * CANDIDATES;
         let mut more_starts = false;
@@ -222,6 +250,7 @@ fn by_name(
             store,
             found.values().cloned().collect(),
             within,
+            scores,
             limit,
             keep,
             &mut seen,
@@ -257,8 +286,11 @@ fn by_name(
             fuzzy.push(Ranked { c, tier: 4, typos });
         }
     }
-    resolve(store, fuzzy, within, limit, keep, &mut seen)
+    resolve(store, fuzzy, within, scores, limit, keep, &mut seen)
 }
+
+/// Decayed open scores by entry id (`Store::open_scores`); empty when opens are off.
+type Scores = HashMap<i64, f64>;
 
 /// What one search has learned about entries: their paths' parts, and for each entry
 /// tried, its path if `in:` and `keep` allow it. Later pages reuse both.
@@ -288,12 +320,13 @@ fn under(id: i64, cache: &HashMap<i64, (i64, Vec<u8>)>, within: &Within) -> bool
     false
 }
 
-/// Sorts candidates (tier, typos, newest, shortest name) and returns the first `limit`
-/// that `in:` and `keep` allow, with their paths.
+/// Sorts candidates (tier, typos, open score, newest, shortest name) and returns the
+/// first `limit` that `in:` and `keep` allow, with their paths.
 fn resolve(
     store: &Store,
     mut ranked: Vec<Ranked>,
     within: &Within,
+    scores: &Scores,
     limit: usize,
     keep: &dyn Fn(&Path) -> bool,
     seen: &mut Seen,
@@ -302,6 +335,8 @@ fn resolve(
         (
             r.tier,
             r.typos,
+            // Scores are finite and not negative, so their bits sort as they do.
+            Reverse(scores.get(&r.c.id).copied().unwrap_or(0.0).to_bits()),
             Reverse(r.c.mtime),
             r.c.lname.chars().count(),
             r.c.id,
