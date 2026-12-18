@@ -385,7 +385,8 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
      tile opens Vesper's own page. It shows which search the launcher uses, lets the user
      try Vesper's (the trial switch, without a terminal) or go back, and, while Vesper's
      is in use, its status and settings over `org.vesper.Search1`. Baloo stays the
-     default.
+     default. Built; where it differs from the design, see "As built" at the end of the
+     design.
    - **3b, the switch** (after the benchmark on the owner's laptop): the launcher uses
      vesper-search and the plugin is enabled by default; the 0430 hook and the launcher
      tests change with it; Baloo indexing goes off, after the Dolphin report (decision 3);
@@ -975,6 +976,28 @@ explicit check for `kcm_baloofile.so` (the page's button still opens it), and ch
   Vesper's search"), then keep the existing proof (an indexed file found and opened),
   switch back the same way, and check the helper's state and the stopped unit through
   the serial marker. Screenshots are supporting evidence.
+
+**As built** (differences from the above):
+- The helper's lock covers the service step too, not only the two writes, so two
+  switches can't leave the runner and the service disagreeing. It waits up to 30 s,
+  and needs `$XDG_RUNTIME_DIR` (no fallback; without it nothing is switched). Exit codes:
+  0 done; 1 the switch failed and the launcher keeps its search; 2 usage; 3 switched, but
+  the service step failed (the same command again retries it); 4 another switch held
+  the lock for 30 s. A switch whose new runner doesn't take (locked down) now turns the
+  old one back on, so exit 1 always leaves the search the launcher had.
+- The D-Bus module wraps more than numbers: any value inside a map can arrive as
+  `{value: x}`, and so can a top-level string (`GetNameOwner`'s reply); lists arrive as
+  list-like objects, not JS arrays. One `unwrap` handles all of them.
+- The page is made once and kept (Back pops it without destroying it), so a late reply
+  reaches a live page that drops it. The window shows one page at a time
+  (`SingleColumn`), also when wide.
+- The home folder for `~` labels comes from `QtCore`'s `StandardPaths`; the hook checks
+  `QtCore` too.
+- The fake daemon in the QML test needs `python3-gi` besides `python3-dbus` (its main
+  loop).
+- Boot test: Vesper Settings is opened by running `vesper-settings` from KRunner (Alt+F2),
+  then by keyboard: "file search", Enter, Tab, Space. Back has focus when the page opens,
+  and the switch button is the next Tab stop in every state.
 
 ## Targets and benchmark (owner's laptop, real home folder)
 

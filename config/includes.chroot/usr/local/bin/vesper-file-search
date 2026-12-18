@@ -13,6 +13,12 @@
 # stops halfway leaves none on (run it again), never both. Trying Vesper's search leaves
 # Baloo's index as it is. Vesper's search (its user service) starts now and with each
 # session, and indexes the home folder the first time; switching back stops it.
+#
+# Exit codes, for Vesper Settings' File Search page (which shows its own messages, not
+# this output): 0 done; 1 the switch failed, and the launcher keeps the search it had;
+# 2 usage; 3 the launcher was switched, but starting or stopping vesper-search.service
+# failed (run the same command again to retry); 4 another switch is running, so nothing
+# was switched.
 set -eu
 
 # Where the runners' plugin files are (an override for the tests).
@@ -56,10 +62,37 @@ status() {
 }
 
 # The user service with the session: Vesper's search keeps its index current only while
-# it runs. Not fatal: D-Bus activation still starts it at the first search.
+# it runs. The switch stands if this fails (D-Bus activation still starts the service at
+# the first search), but the exit code tells Settings so it can offer to retry.
 service() {
-	systemctl --user "$@" vesper-search.service ||
-		echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
+	systemctl --user "$@" vesper-search.service && return
+	echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
+	exit 3
+}
+
+# One switch at a time, from Settings (each window) or a terminal: two at once could
+# each turn their runner on after the other turned it off, and leave both on. The lock
+# is on a file in the user's runtime folder and is held until this script ends, so the
+# service step is covered too. It is released however the script ends.
+lock() {
+	dir=${XDG_RUNTIME_DIR:-}
+	[ -n "$dir" ] && [ -d "$dir" ] && [ -w "$dir" ] ||
+		die "no runtime folder (XDG_RUNTIME_DIR) to lock in; nothing was switched"
+	file=$dir/vesper-file-search.lock
+	# Checked first: a failed redirection on exec would end the script without a message.
+	[ ! -e "$file" ] || [ -w "$file" ] || die "can't open $file; nothing was switched"
+	exec 9>>"$file"
+	if flock -w 30 9; then
+		return 0
+	else
+		rc=$?
+	fi
+	# flock exits 1 when the wait times out.
+	if [ "$rc" -eq 1 ]; then
+		echo "vesper-file-search: another switch is running; nothing was switched" >&2
+		exit 4
+	fi
+	die "can't lock $file (flock failed: $rc); nothing was switched"
 }
 
 # use <name> <runner> <plugin file> <other runner> <other's default>
@@ -79,7 +112,11 @@ use() {
 		die "can't change krunnerrc; nothing was switched"
 	fi
 	now=$(status) || exit 1
-	[ "$now" = "$1" ] || die "krunnerrc still says $now (is it locked down?)"
+	if [ "$now" != "$1" ]; then
+		# The new one didn't take (locked down): the old one back on, rather than none.
+		turn "$4" true || true
+		die "krunnerrc still says $now (is it locked down?); nothing was switched"
+	fi
 }
 
 [ $# -le 1 ] || usage
@@ -87,6 +124,10 @@ use() {
 	status
 	exit
 }
+case $1 in
+vesper | baloo) lock ;;
+*) usage ;;
+esac
 case $1 in
 vesper)
 	use vesper vesper-search vesper-search.desktop baloosearch true
@@ -96,5 +137,4 @@ baloo)
 	use baloo baloosearch plasma-runner-baloosearch.desktop vesper-search false
 	service disable --now
 	;;
-*) usage ;;
 esac

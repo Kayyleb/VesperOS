@@ -9,12 +9,17 @@
 # least 2% of the screen (the grid gives way to results), and Escape must restore the
 # desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
 # Breeze background), then exit the shell and check desktop recovery again.
-# Still on the light desktop (so recovery uses the same baseline), enable the
-# Vesper file-search trial in KRunner and create a fresh text file. After 5 s
+# Still on the light desktop (so recovery uses the same baseline), turn on the
+# Vesper file-search trial the way a user can: open Vesper Settings, type "file
+# search" and Enter (its File Search page, Back focused), then Tab and Space
+# ("Use Vesper's Search"), and Alt+F4. The guest confirms the helper's state and
+# the running unit, and creates a fresh text file. After 5 s
 # for indexing, search its name with Meta and press Enter. Replace the opened
 # document's contents, save, and verify the exact path in the guest. Only the
 # successful comparison emits the per-run acknowledgement on a second UART.
-# Close the editor and check desktop recovery before changing appearance. The
+# Close the editor and check desktop recovery, then switch back the same way
+# ("Use Baloo") and have the guest confirm Baloo and the stopped unit before
+# changing appearance. The
 # CI runs (420 s or longer) start these interactions when two light frames
 # 3 s apart show a settled desktop. All interactions share the boot deadline.
 # Restore light after the dark check and verify final.png at the requested end.
@@ -434,11 +439,60 @@ wait_probe_marker() {
     done
 }
 
+# Wait up to $2 s for a window over the desktop: $1 differs from the light baseline in
+# at least 5% of pixels.
+wait_window() {
+    waited=0
+    while :; do
+        capture "$1" 0
+        window_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
+            "artifacts/$1") || fail "cannot compare $1 and the desktop"
+        LC_ALL=C awk -v f="$window_change" 'BEGIN { exit !(f >= 0.05) }' && return 0
+        [ "$waited" -lt "$2" ] || return 1
+        ui_sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+# Press the File Search page's switch button by keyboard, then close Settings: $1 names
+# the screenshots. Settings opens with its search field focused; "file search" and
+# Enter open the page with Back focused, the next Tab stop is the switch button ("Use
+# Vesper's Search" with Baloo in use, "Use Baloo" with Vesper's), and Space presses it.
+switch_file_search() {
+    run_in_guest vesper-settings
+    ui_sleep 2  # KRunner closes.
+    wait_window "settings-$1.png" 60 || fail "Vesper Settings did not open within 60s (settings-$1.png)"
+    ui_sleep 3
+    type_text 'file search'
+    ui_sleep 1
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    ui_sleep 5  # The page reads which search is in use.
+    capture "filesearch-$1.png" 0
+    monitor 'sendkey tab' || fail 'sendkey failed'
+    monitor 'sendkey spc' || fail 'sendkey failed'
+    ui_sleep 10  # The switch, and the service starting or stopping.
+    capture "filesearch-$1-done.png" 0
+    monitor 'sendkey alt-f4' || fail 'sendkey failed'
+    launcher_start=$(date +%s)
+    wait_launcher closed 20 "settings-$1-closed.png" ||
+        fail "desktop did not recover within 20s after closing Vesper Settings (settings-$1-closed.png)"
+}
+
+# Runs $1 in the guest until it prints marker $2 on the probe UART: a second try for a
+# switch that was still finishing.
+guest_confirms() {
+    run_in_guest "$1"
+    wait_probe_marker "$2" && return 0
+    run_in_guest "$1"
+    wait_probe_marker "$2"
+}
+
 if [ -n "$expect_color" ]; then
     nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
     probe=vesperprobe-$nonce.txt
-    run_in_guest "vesper-file-search vesper && systemctl --user is-active --quiet vesper-search.service && vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1"
-    wait_probe_marker "ready-$nonce" || fail 'file probe setup failed: guest did not confirm file creation'
+    switch_file_search vesper
+    guest_confirms "vesper-file-search | grep -Fxq vesper && systemctl --user is-active --quiet vesper-search.service && echo original > ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1" "ready-$nonce" ||
+        fail 'file probe setup failed: the File Search page did not switch to vesper, or the guest did not confirm file creation'
     ui_sleep 5
     launcher_start=$(date +%s)
     monitor 'sendkey meta_l' || fail 'sendkey failed'
@@ -465,6 +519,11 @@ if [ -n "$expect_color" ]; then
     launcher_start=$(date +%s)
     wait_launcher closed 20 file-after.png || fail 'file probe desktop did not recover after closing editor'
     reason="$reason, indexed file opened and saved"
+
+    switch_file_search baloo
+    guest_confirms "vesper-file-search | grep -Fxq baloo && systemctl --user is-active vesper-search.service | grep -Fxq inactive && echo baloo-$nonce | sudo -n tee /dev/ttyS1" "baloo-$nonce" ||
+        fail 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still running'
+    reason="$reason, switched in Settings and back"
 fi
 
 if [ -n "$dark_color" ]; then

@@ -1,13 +1,15 @@
 #!/bin/sh
 # Check Vesper Settings (/usr/share/vesper/settings/Main.qml) against the built image: every
 # tile's KDE settings page (kcm_* plugin) must exist, and so must the programs and QML
-# modules it uses. A page renamed or dropped by a Plasma update fails the build here
-# instead of shipping a tile that does nothing. Changes nothing; idempotent.
+# modules it uses, its File Search page (FileSearch.qml) included. A page renamed or
+# dropped by a Plasma update fails the build here instead of shipping a tile that does
+# nothing. Changes nothing; idempotent.
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.
 root=${VESPER_ROOT:-}
-qml=$root/usr/share/vesper/settings/Main.qml
+pages=$root/usr/share/vesper/settings
+qml=$pages/Main.qml
 
 fail() {
 	echo "vesper-settings: $*" >&2
@@ -15,11 +17,13 @@ fail() {
 }
 
 [ -f "$qml" ] || fail "missing $qml"
+[ -f "$pages/FileSearch.qml" ] || fail "missing $pages/FileSearch.qml"
 [ -x "$root/usr/local/bin/vesper-settings" ] || fail "missing $root/usr/local/bin/vesper-settings"
 [ -f "$root/usr/share/applications/vesper-settings.desktop" ] ||
 	fail "missing $root/usr/share/applications/vesper-settings.desktop"
 
-# Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates" and "all".
+# Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates", "all" and
+# "filesearch" (Vesper's own page).
 ids=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' "$qml")
 [ -n "$ids" ] || fail "no tiles found in $qml"
 # A tile split over lines would be skipped above; every id: "..." must have been read.
@@ -33,7 +37,7 @@ while IFS= read -r id; do
 	# Letters spelled out: in some locales [a-z] also matches capitals.
 	case $id in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* | '') fail "unexpected characters in tile id '$id'" ;; esac
 	case $id in
-	updates | all) continue ;;
+	updates | all | filesearch) continue ;;
 	kcm_*) ;;
 	*) fail "unexpected tile id '$id' in $qml" ;;
 	esac
@@ -50,18 +54,31 @@ done <<EOF
 $ids
 EOF
 [ "$kcms" -gt 0 ] || fail "no kcm_* tiles in $qml"
-for special in updates all; do
+for special in updates all filesearch; do
 	printf '%s\n' "$ids" | grep -qx "$special" || fail "no '$special' tile in $qml"
 done
 
-# Programs the tiles and the launcher run.
-for prog in qml6 kcmshell6 systemsettings plasma-discover; do
+# File Search's page opens Baloo's own settings page with a button, not a tile.
+found=
+for kdir in "$root"/usr/lib/*/qt6/plugins/plasma/kcms; do
+	for sub in "" /systemsettings /systemsettings_qwidgets; do
+		[ -f "$kdir$sub/kcm_baloofile.so" ] && found=yes
+	done
+done
+[ -n "$found" ] || fail "File Search: no settings page kcm_baloofile.so for its Baloo settings button"
+
+# Programs the tiles, the launcher and the File Search page run (the switch takes a
+# lock with flock).
+for prog in qml6 kcmshell6 systemsettings plasma-discover flock; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
 done
-# QML modules it imports, and the engine that runs its commands.
-for dir in QtQuick/Controls QtQuick/Layouts org/kde/kirigami org/kde/plasma/plasma5support; do
-	found=$(find "$root"/usr/lib/*/qt6/qml/$dir -maxdepth 0 -type d 2>/dev/null | head -n 1)
-	[ -n "$found" ] || fail "missing QML module $dir"
+[ -x "$root/usr/local/bin/vesper-file-search" ] || fail "missing /usr/local/bin/vesper-file-search"
+# QML modules it imports (D-Bus from plasma-workspace, the folder dialog), and the
+# engine that runs its commands.
+for module in QtCore QtQuick/Controls QtQuick/Dialogs QtQuick/Layouts org/kde/kirigami \
+	org/kde/plasma/plasma5support org/kde/plasma/workspace/dbus; do
+	found=$(find "$root"/usr/lib/*/qt6/qml/$module -maxdepth 0 -type d 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "missing QML module $module"
 done
 found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plasma_engine_executable.so' 2>/dev/null | head -n 1)
 [ -n "$found" ] || fail "missing Plasma's executable engine (plasma_engine_executable.so)"
@@ -71,7 +88,8 @@ found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plas
 if [ -z "$root" ]; then
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
-	cp "$qml" "$tmp/Main.qml"
+	# Every page of the window, so Main.qml finds FileSearch.qml beside it.
+	cp "$pages"/*.qml "$tmp/"
 	cat >"$tmp/Load.qml" <<'QML'
 import QtQuick
 Main {

@@ -94,8 +94,34 @@ jobs:
           manifest-path: src/vesper-search/Cargo.toml
           command: check
 
+  # Vesper Settings' File Search page (FileSearch.qml) in trixie: qmltestrunner under a
+  # private session bus, offscreen, with Plasma's real D-Bus QML module and executable
+  # engine (plasma-workspace), a fake vesper-search daemon (python3-dbus, with python3-gi
+  # for its main loop) and a fake switch helper.
+  settings-qml:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Qt, Plasma's QML modules and the test tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            qml-qt6 qt6-declarative-dev-tools qml6-module-qttest qml6-module-qtcore \
+            qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
+            qml6-module-qtquick-window qml6-module-org-kde-kirigami \
+            qml6-module-org-kde-plasma-plasma5support plasma-workspace \
+            dbus-daemon python3 python3-dbus python3-gi
+      - name: Test the File Search page
+        run: |
+          if [ ! -f tests/settings_qml_test.sh ]; then
+            echo "tests/settings_qml_test.sh not written yet; skipped"
+            exit 0
+          fi
+          sh tests/settings_qml_test.sh
+
   build:
-    needs: [check, rust, rust-deny, deb]
+    needs: [check, rust, rust-deny, deb, settings-qml]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
