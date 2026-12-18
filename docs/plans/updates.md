@@ -1,0 +1,298 @@
+# Updates: packages, the Vesper repository, and the update path
+
+Draft v3, 2026-12-17: v1 critiqued by Opus, v2 by Codex. For Milestone 5 ("Signed APT
+repo for project packages, update path tested"), but meant to land before v1, so the
+testers get real updates and the path is tested on real machines.
+
+## The problem
+
+An installed Vesper updates Debian's packages (apt, Discover), Brave (Brave's apt repo)
+and Flatpak apps (Flathub). Vesper's own parts don't: apart from `vesper-search`, they
+are copied into the image when it is built (`config/includes.chroot`) or made there by
+the build hooks (`config/hooks/live`), and the packages the image needs are listed in
+`config/package-lists`, which only new installs see:
+
+- The look: color schemes, global themes (with the dock and top bar layout), the Plasma
+  theme, wallpapers, the Fluent icons (fetched and pinned at build time).
+- Branding: os-release (`LOGO=vesper`, diverted), the logo icon, the login screen's
+  background and font, GRUB's menu settings (`/etc/default/grub.d/vesper.cfg`).
+- The launcher and the top bar's search button (plasmoids), Vesper Settings and
+  `vesper-settings`, `vesper-appearance`, `vesper-file-search`, `vesper-ai-tier` (in
+  `/usr/local/bin`).
+- Defaults in `/etc/xdg` (`kdeglobals`, `plasmarc`, `baloofilerc`, `mimeapps.list`, ...)
+  and privacy settings (ufw enabled and denying incoming, AppArmor).
+- Third-party sources: Brave's repo, the Flathub remote.
+- The packages all of this needs (Inter, the QML modules, the KDE settings pages behind
+  Settings' tiles, Discover, flatpak, ufw...).
+- Live-session and installer files: Calamares branding and modules, `vesper-install`,
+  live-config, the USB stick's boot menu and splash (`config/bootloaders`). These matter
+  only on the USB stick; installed systems have no boot splash.
+
+A fix to any of these reaches only new installs. Until this plan is done, testers
+reinstall from a new ISO to get one (said in the README).
+
+## Where updates start
+
+Installs from today's ISOs are never updated in place: they have no Vesper source or key,
+and their files aren't owned by packages, so moving them to packages would need a
+one-off migration tool that checks every file. Not worth it for a few testers. Instead:
+
+- The **first supported ISO** is the first one built from packages and pointing at the
+  repository, named by its release number and signed checksum. Testers back up their
+  home folder and reinstall from it once; from then on they update.
+- Intermediate ISOs (partly packaged, built while step 2 of the order of work runs) are
+  never published to the repository's channels.
+- That first ISO is the oldest upgrade-test fixture, kept for as long as it is supported.
+- Its build must not leave the old image-made state behind: no local os-release divert
+  from the `0200-branding` hook, nothing in `/usr/local/bin`.
+
+## The plan
+
+### 1. Vesper's parts become packages
+
+Built from this repo (no separate repos), each a plain `.deb` like `vesper-search` is
+today (`tools/build-deb.sh`, reproducible, network off):
+
+| Package | Holds | Depends on (examples) |
+|---|---|---|
+| `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo | as now |
+| `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build), a `vesper` SDDM theme | `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
+| `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; its source archive is published beside it (GPL-3.0) | `breeze-icon-theme` (inherited) |
+| `vesper-branding` | Logo icons, the os-release divert and `LOGO=`, GRUB settings | `base-files` |
+| `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports |
+| `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open |
+| `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
+| `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
+| `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate, Brave...). Carries the product release number | |
+| `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
+
+Every package declares the packages it really needs (`Depends`), so a new requirement
+reaches installed machines with the update. `config/package-lists` shrinks to what only
+the live session and the installer need, so `make check-packages` grows to resolve the
+built `vesper-desktop` against trixie plus the staged Vesper packages (today it reads only
+the lists). The image installs `vesper-desktop` as the one manually installed package,
+the rest marked automatic, checked on the installed disk with `apt-mark` and a simulated
+`autoremove`. Removing `vesper-desktop` then makes `apt autoremove` offer to remove the
+desktop it pulled in, as with Debian's task packages; documented.
+
+Versions: each package has its own version, raised whenever its bytes change (Fluent
+keeps its pin's version across Vesper releases; `vesper-search` gets a packaging revision
+separate from `Cargo.toml`). Debian revisions end in `+deb13` (later `+deb14`, which sorts
+higher); pre-releases use `~rc1`. The release number ("Vesper 0.4") lives in
+`vesper-desktop` and a release manifest listing every package and version. Publishing
+different bytes under an existing package, version and architecture is refused.
+
+Rules:
+- Programs move from `/usr/local/bin` to `/usr/bin` or `/usr/lib/vesper` (packages never
+  own `/usr/local`).
+- Files go under `/usr` wherever the program reads them from there. `/etc` only for what
+  must be there, declared as conffiles explicitly (the current `dpkg-deb --build` script
+  declares none, so it gains a `conffiles` list or moves to debhelper).
+- **No file another package owns, and no editing other packages' files.**
+  - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
+    now, because apt needs both before it can resolve `brave-origin`. On the installed
+    disk the key must end up owned by `brave-keyring` (checked).
+  - ufw: Debian's ufw already denies incoming; Vesper only enables it, by preseeding
+    ufw's debconf question in the image before ufw is configured. A package's `postinst`
+    would be too late for that.
+  - The login screen: a `vesper` SDDM theme that inherits Breeze (Breeze's background
+    is read from its own theme folder, which Vesper must not write to), selected in
+    `/usr/lib/sddm/sddm.conf.d/` so the login-screen settings page overrides it (done in
+    PR #28 for today's settings). Tested with the real greeter: Vesper's background shows,
+    and a theme the user picks wins.
+  - GRUB: only `/etc/default/grub.d/vesper.cfg`, then `update-grub` in `postinst` when
+    `/boot/grub/grub.cfg` exists, and again on purge. Never `GRUB_DISTRIBUTOR`: the
+    installer sets it, and grub's postinst picks the EFI folder from it.
+- os-release: diverted by the package: `dpkg-divert --package vesper-branding --rename
+  --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`, kept on
+  upgrade, removed in `postrm` on remove and on a failed first install (`abort-install`).
+  Tested: after a Debian point release updates `base-files`, removing `vesper-branding`
+  restores the newest Debian file. `/etc/os-release` (base-files' symlink) is left alone.
+- The Flathub remote ships in `/usr/share/flatpak/remotes.d/` (a vendor default the
+  user's `/etc` can override); no network in a maintainer script.
+- What a hook does at build time moves into the package build (rendering, fetching) or
+  its maintainer scripts. Scripts must be idempotent and work with no running init system
+  (they run in the image chroot too). First-install policy stays in the image or
+  installer: Brave's bootstrap, removing other browsers, the default-browser
+  alternative, ufw's preseed. Routine package upgrades never purge packages, run
+  `autoremove` or change the hostname.
+- The live-session and installer files stay in the image. The installed disk is checked
+  for leftovers (Calamares branding, the installer icon), which are removed at install.
+
+The image installs `vesper-desktop` from the packages built in the same CI run, and the
+hooks shrink to checks. Ownership is checked at each stage: package payloads against
+`config/includes.chroot` before the build (includes are copied after packages and would
+silently win), and owners and contents on the installed disk after an install (`dpkg -S`
+misses files that maintainer scripts create).
+
+### 2. The Vesper repository
+
+- An APT repository with two distributions: **`trixie-testing`** (every release, for the
+  owner and testers) and **`trixie`** (a release that has been on testing for a week or
+  more without problems; everyone from v1). `Origin: Vesper`, `Label: Vesper`, so apt
+  pinning and unattended-upgrades can tell it from Debian. Debian 14 later gets
+  `forky-testing` and `forky`. A tester moving from testing to stable waits on the
+  packages they have until stable catches up; switching sources never downgrades.
+- **Package names are limited.** `signed-by` limits who can sign for the source, not
+  which packages it may supply: a higher-versioned `libfoo` in Vesper's archive would win
+  over Debian's. So publishing refuses any package not on an allowlist (`vesper-*`), and
+  `vesper-defaults` ships apt preferences that give the Vesper origin priority only for
+  `vesper-*`. Tested with `apt-cache policy` and a deliberately colliding name.
+- **Signing.** An Ed25519 OpenPGP signing subkey with an expiry signs `InRelease`; an
+  offline primary key makes and revokes subkeys. Installs trust what
+  `vesper-archive-keyring` holds (in `/usr/share/keyrings`, readable by `_apt`), seeded
+  by the ISO, and the source file names it with `signed-by`.
+  - Rotation: the new public subkey ships in the keyring package and on new ISOs at least
+    three months before the old one expires. A machine offline longer than that (the
+    supported offline interval) recovers by installing the keyring `.deb` by hand from
+    the project site, checking its fingerprint against the website and the README; or by
+    reinstalling. Both tested, from the oldest supported ISO and from a machine that
+    skipped the keyring update.
+  - `Valid-Until` (about 21 days), so a mirror or attacker can't serve old metadata
+    forever. It lives inside the signed `Release` contents, so the weekly job regenerates
+    `Release` (new `Date` and `Valid-Until`) for every suite, signs it, publishes it,
+    then runs an authenticated `apt-get update` against the public address. A separate
+    check alerts the owner a week before expiry, so a disabled schedule (GitHub disables
+    them after 60 days without activity) is caught without a release.
+  - Building and signing are separate jobs. The build runs unprivileged. The signing job
+    runs in a protected GitHub environment holding only the exported signing subkey
+    (`--export-secret-subkeys`), allowed for `v*` tags (deployment policy, plus a tag
+    ruleset so only the owner makes them) and for the refresh workflow on the default
+    branch (scheduled runs only run there). No third-party actions except ones pinned by
+    commit hash; never `pull_request_target`.
+- **Publishing.** A release builds an immutable candidate: the packages plus a manifest
+  binding them to the commit and to the passing test run of those exact bytes. Only a
+  candidate whose tests passed goes to `trixie-testing`; promotion to `trixie` copies that
+  same manifest's files. Publishing, promotion and the weekly refresh run one at a time
+  (a shared concurrency group). Each publish uploads pool files and indexes first and
+  switches the signed `InRelease` last; indexes are also served by hash
+  (`Acquire-By-Hash`). Pruning keeps every file that either channel, or any metadata still
+  within its `Valid-Until`, refers to.
+- The AI model manifest (M4) could ship as a `.deb` from this repository instead of a
+  separately signed file: apt's check then covers it, and the key has one use. To decide
+  in M4.
+- **Hosting.** Static files behind a project domain, so the address never changes.
+  GitHub Pages works for the repository to start (1 GB per site, about 100 GB a month).
+  The ISOs need somewhere else: today's is 2.5 GB, over GitHub's 2 GiB limit per release
+  file. The domain and key are fixed before any package that embeds them is built, and
+  before the first supported ISO.
+- **The source file.** deb822 `/etc/apt/sources.list.d/vesper.sources` with `signed-by`.
+  `vesper-defaults` writes it on first install only (not as a conffile): if an admin
+  edits or deletes it, upgrades leave it so; purge removes it. `vesper-channel
+  testing|stable` switches it. Tested with an edited and a deleted file.
+
+### 3. Updates keep the user's choices
+
+- Vesper's defaults are system-wide (`/usr/share`, `/etc/xdg`). A user's changes live in
+  their home folder (`~/.config`) and always win, so a new default never undoes a choice.
+- Conffiles: dpkg asks before replacing an edited one, which a desktop user must never
+  see. So Vesper's conffiles are ones nobody needs to edit, or drop-ins (`*.d/`) where
+  the user adds their own file beside Vesper's. The upgrade test fails on any prompt.
+- Some defaults are copied into the user's config when applied (a color scheme's colors
+  into `~/.config/kdeglobals`, a global theme's settings), and the dock and top bar are
+  made once per user at first login. Fixes that must reach existing users come as
+  **migrations**: kconf_update scripts (`/usr/share/kconf_update/vesper-*.upd`) and Plasma
+  update scripts (`.../org.kde.plasma.desktop/contents/updates/vesper-*.js`), each run
+  once per user and named by a permanent id. A migration changes a value only when it
+  still equals a known old Vesper default (for example the exact old dock launcher list),
+  and leaves anything else alone: an item missing from the dock may be one the user
+  removed. Tested on an untouched profile, a customized one and a fresh one, at a second
+  login and after skipping a release.
+- Removing a Vesper package leaves the user's files alone. Purging removes only what the
+  package made system-wide (the divert, its sources).
+- `popularity-contest` stays out of the image; packages don't conflict with it, so a user
+  who installs it keeps it.
+
+### 4. What the user sees
+
+- Updates come through Discover (Discover reads apt through PackageKit), or
+  `sudo apt update && sudo apt full-upgrade`.
+- Discover's offline updates (installed at the next restart) are turned on
+  (`/etc/xdg/discoverrc`, `[Software] UseOfflineUpdates=true`; off upstream), so a desktop
+  isn't changed under a running session. Tested on Debian's PackageKit before relying on it.
+- Security updates: see "Decisions".
+
+### 5. Testing the update path
+
+Every release, in CI:
+
+1. **Package upgrade (fast gate):** in a trixie container with Vesper's signed indexes,
+   install the previous release, then upgrade with `apt full-upgrade`, stdin closed and a
+   timeout. Fails on any debconf or conffile prompt, an error, an unexpected removal or
+   hold, or `dpkg --audit` output; checks the exact expected versions and that
+   `vesper-desktop` is still installed. From the previous testing release, the previous
+   stable one, and the oldest supported one (a skipped release). Also: remove, purge,
+   reinstall, and a fresh install.
+2. **Installed-system gate:** the previous release's ISO installed through Calamares onto
+   a disk in QEMU (bootloader, final sources and user account included), booted, the user
+   changes the accent and removes a dock app; that disk is saved as a fixture. One copy
+   is upgraded with apt, another through Discover's offline update (prepare, reboot with
+   the network off, check the result and versions). Both boot, log in, run the boot test
+   with screenshots, and check the user's changes survived. The live-ISO boot test stays
+   a separate gate.
+3. **Failure tests (before v1):** cut an upgrade off mid-unpack and after a failed
+   `postinst`, then recover with `dpkg --configure -a` and `apt -f install`; a full
+   `/boot`; booting the previous kernel (apt keeps it) and repairing from the USB stick.
+   The steps go in the docs. Releases can be stopped before promotion, and a broken
+   release is fixed by publishing a higher version, never by deleting one.
+4. **Evidence kept:** a manifest of every `amd64` and `all` package handed from build to
+   publish (not one `vesper-search` file), `lintian`, two clean builds compared before
+   calling them reproducible, and each release's packages, packaging sources and
+   installed-disk fixture kept (CI artifacts expire after days), the first one before the
+   second release needs it.
+
+Weekly, without a release: the launcher and Settings checks (`0430`, `0420`) run against
+current trixie, because the launcher uses Plasma's private `kicker` module and a Debian
+point release could change it on installed machines.
+
+### 6. Debian releases
+
+- Point releases (13.x) and security updates come from Debian as now.
+- Debian 14 (about mid-2027): Vesper's packages are rebuilt for it and published as
+  `forky` and `forky-testing`. Discover and PackageKit can't do a release upgrade, so
+  `vesper-release-upgrade` is required, shipped to trixie machines (with any new keys)
+  well before it is needed. Following Debian's forky release notes when they exist, it:
+  checks package health and free space; backs up and rewrites every source (the
+  installer's `/etc/apt/sources.list` with updates, security, backports and `deb-src`,
+  any deb822 files, Brave's and Vesper's), reporting entries it doesn't know; simulates
+  the upgrade and stops on unexpected removals; pauses Discover and unattended-upgrades;
+  records its stages so an interrupted run resumes. After the reboot it checks the
+  codename, Debian's security source, the Vesper channel, Brave updates and the
+  bootloader. Tested like step 5, including an interrupted run.
+
+## Order of work
+
+1. Fix the login-screen settings bug (PR #28).
+2. The owner decides hosting and the domain; the key is made (primary offline, signing
+   subkey in the protected environment). First, because both are written into packages
+   and installs.
+3. Package the parts one at a time, the image installing each package in place of its
+   files, with the boot test unchanged: `vesper-icons-fluent` and `vesper-theme` first,
+   then `vesper-branding`, the launcher and Settings, then `vesper-defaults`. Each gets its
+   `Depends` and the ownership checks from the first.
+4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
+   repository and `trixie-testing`.
+5. The upgrade and failure tests (5). **No update goes to testers until they pass.** Then
+   the first supported ISO; testers reinstall once from it, and update after that.
+6. `trixie` (stable), at v1.
+
+## Decisions for the owner
+
+1. **Security updates:** installed automatically (unattended-upgrades) or offered in
+   Discover like the rest? Vesper's stable channel can't tell security fixes from other
+   updates, and Brave's source doesn't either. So the choice is: all updates from Debian
+   security, Brave and Vesper stable installed automatically; only Debian security
+   automatic; or Vesper publishes urgent fixes to a separate `trixie-security` suite
+   (with a fast path past the week on testing). Checked with `unattended-upgrade
+   --dry-run --debug`. Suggested: Debian security automatic, the rest offered.
+2. **Undo:** a snapshot before each update (Btrfs and Snapper, or similar) would change
+   the install layout (the installer uses ext4). Suggested: later, not for v1; the
+   failure tests and recovery docs cover v1.
+3. **Hosting:** GitHub Pages for the repository behind a project domain, plus a host for
+   ISOs (over GitHub's 2 GiB file limit), or one host for both. Needed first.
+4. **Release rhythm:** tags when ready, or a fixed rhythm (for example monthly to stable).
+
+## Not in this plan
+
+Image-based or atomic updates (OSTree and similar): Vesper stays a normal Debian system,
+updated package by package, which keeps Debian's tools and documentation working.

@@ -12,8 +12,9 @@ use std::time::Instant;
 
 use vesper_search::crawl::crawl;
 use vesper_search::policy::{self, Policy};
+use vesper_search::query::parse;
 use vesper_search::rules::Rules;
-use vesper_search::search::search;
+use vesper_search::search::search_query;
 use vesper_search::store::{self, Store};
 use vesper_search::{showable, stored_rules};
 
@@ -300,9 +301,9 @@ fn ctl(args: &[OsString]) -> Result<(), Fail> {
     })
 }
 
-/// The policy file's rules for the default index; None when there is no policy file.
-/// File search off is an error.
-fn policy_rules() -> Result<Option<Rules>, Fail> {
+/// The policy file's rules for the default index, and whether opens are remembered; None
+/// when there is no policy file. File search off is an error.
+fn policy_rules() -> Result<Option<(Rules, bool)>, Fail> {
     let Some(path) = policy::default_path() else {
         return Ok(None);
     };
@@ -317,11 +318,12 @@ fn policy_rules() -> Result<Option<Rules>, Fail> {
             *r = real;
         }
     }
-    Ok(Some(
+    Ok(Some((
         Rules::new(p.roots, p.excludes, p.hidden)
             .with_default_excludes()
             .with_system_mounts()?,
-    ))
+        p.remember_opens,
+    )))
 }
 
 fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool) -> Result<(), Fail> {
@@ -348,12 +350,13 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     };
     // The default index follows the policy file, which the daemon also follows; another
     // index follows what is stored in it.
-    let rules = match from_policy {
+    // Opens count only when the policy file says they are remembered.
+    let (rules, opens) = match from_policy {
         Some(r) => r,
-        None => stored_rules(&store)?,
+        None => (stored_rules(&store)?, false),
     };
     let rules = with_private(rules, db)?;
-    let hits = search(&store, &text, limit, &|p| showable(&rules, p))?;
+    let hits = search_query(&store, &parse(&text), limit, &|p| showable(&rules, p), opens)?;
     let mut out = io::stdout().lock();
     for h in hits {
         out.write_all(h.path.as_os_str().as_bytes())?;

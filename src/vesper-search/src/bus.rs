@@ -6,7 +6,7 @@
 //! (systemd, the file manager) are sent without waiting; their replies come back
 //! through the same loop, so a slow callee never stalls a search.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::fs;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -64,6 +64,8 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="Policy"><arg name="policy" type="a{sv}" direction="out"/></method>
     <method name="SetEnabled"><arg name="enabled" type="b" direction="in"/></method>
     <method name="SetHidden"><arg name="hidden" type="b" direction="in"/></method>
+    <method name="SetRememberOpens"><arg name="remember" type="b" direction="in"/></method>
+    <method name="ForgetOpens"/>
     <method name="AddRoot"><arg name="path" type="s" direction="in"/></method>
     <method name="RemoveRoot"><arg name="path" type="s" direction="in"/></method>
     <method name="AddExclude"><arg name="path" type="s" direction="in"/></method>
@@ -103,6 +105,9 @@ const VESPER_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Obj
 /// opens the folder instead.
 const SHOW_WAIT: Duration = Duration::from_secs(30);
 
+/// How long systemd has to accept a unit for its open to count.
+const OPEN_WAIT: Duration = Duration::from_secs(120);
+
 /// The policy file, or why it can't be used.
 enum PolicyState {
     Good(Policy),
@@ -141,6 +146,12 @@ struct Bus<'a> {
     /// `ShowItems` calls in flight, by serial: the match, checked again before its
     /// folder is opened instead.
     shows: HashMap<u32, (String, Instant)>,
+    /// `StartTransientUnit` calls for files opened from search, by serial: the open to
+    /// count once systemd accepts the unit.
+    opens: HashMap<u32, PendingOpen>,
+    /// `ForgetOpens` calls waiting for the writer, in the order sent (None: no reply
+    /// wanted).
+    forgetting: VecDeque<Option<Deleting>>,
     /// False while the mount table can't be read: searches then find nothing.
     mounts_ok: bool,
     last_call: Instant,
@@ -226,6 +237,8 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         off_sent: false,
         deleting: Vec::new(),
         shows: HashMap::new(),
+        opens: HashMap::new(),
+        forgetting: VecDeque::new(),
         mounts_ok: true,
         last_call: Instant::now(),
         _policy_lock: policy_lock,
@@ -404,6 +417,9 @@ impl Bus<'_> {
             MessageType::MethodReturn => {
                 if let Some(serial) = msg.get_reply_serial() {
                     self.shows.remove(&serial);
+                    if let Some(open) = self.opens.remove(&serial) {
+                        self.count_open(open);
+                    }
                 }
             }
             MessageType::Error => {
@@ -414,6 +430,11 @@ impl Bus<'_> {
                     .err()
                     .and_then(|e| e.name().map(str::to_string))
                     .unwrap_or_default();
+                // A unit systemd refused: the file wasn't opened, so it isn't counted.
+                if serial.and_then(|s| self.opens.remove(&s)).is_some() {
+                    eprintln!("vesper-search: not opened ({name})");
+                    return;
+                }
                 match serial.and_then(|s| self.shows.remove(&s)) {
                     // No file manager answered: open the folder instead, as KIO does,
                     // if the match may still be opened under the policy as it is now.
@@ -506,11 +527,18 @@ impl Bus<'_> {
                 PolicyState::Good(p) => msg.method_return().append1(policy_map(p)),
                 PolicyState::Bad(why) => error(msg, "org.vesper.Search1.Error.PolicyError", why),
             },
-            "SetEnabled" | "SetHidden" => match msg.read1::<bool>() {
-                Ok(on) if member == "SetEnabled" => return self.edit(Edit::Enabled(on), msg),
-                Ok(on) => return self.edit(Edit::Hidden(on), msg),
+            "SetEnabled" | "SetHidden" | "SetRememberOpens" => match msg.read1::<bool>() {
+                Ok(on) => {
+                    let e = match member {
+                        "SetEnabled" => Edit::Enabled(on),
+                        "SetHidden" => Edit::Hidden(on),
+                        _ => Edit::RememberOpens(on),
+                    };
+                    return self.edit(e, msg);
+                }
                 Err(_) => invalid(msg),
             },
+            "ForgetOpens" => return self.forget_opens(msg),
             "AddRoot" | "AddExclude" => match path_arg() {
                 Some(p) => {
                     let p = PathBuf::from(p);
@@ -604,6 +632,13 @@ impl Bus<'_> {
                 "can't write the search policy",
             ));
         }
+        // Turned off (or from a policy that may have had it on): opens counted before
+        // now are dropped, and the writer is told to delete the rest.
+        let was_off = matches!(&self.policy, PolicyState::Good(old) if !old.remember_opens);
+        let forget = !p.remember_opens && !was_off;
+        if !p.remember_opens {
+            self.drop_pending_opens();
+        }
         self.policy = PolicyState::Good(p.clone());
         self.update_rules();
         if !p.enabled {
@@ -613,7 +648,14 @@ impl Bus<'_> {
             // The writer is deleting the index; a new one starts once it has.
         } else {
             match &self.writer {
-                Some(w) => w.send(Cmd::Policy(daemon::resolved(&p))),
+                Some(w) => {
+                    w.send(Cmd::Policy(daemon::resolved(&p)));
+                    if forget {
+                        w.send(Cmd::ForgetOpens);
+                        self.forgetting.push_back(None);
+                    }
+                }
+                // A new writer starting with remembering off deletes them.
                 None => self.turn_on(&p),
             }
         }
@@ -649,6 +691,71 @@ impl Bus<'_> {
         None
     }
 
+    /// Opens counted but not yet recorded are dropped, wherever they are.
+    fn drop_pending_opens(&mut self) {
+        self.opens.clear();
+        self.counters.opens_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Sends an open systemd accepted to the writer, if it may still be counted.
+    fn count_open(&mut self, open: PendingOpen) {
+        let on = matches!(&self.policy, PolicyState::Good(p) if p.remember_opens);
+        if !on
+            || self.off_sent
+            || open.sent.elapsed() >= OPEN_WAIT
+            || open.epoch != self.counters.opens_epoch.load(Ordering::Acquire)
+        {
+            return;
+        }
+        // The policy may have changed since `Run`: count only what it allows now.
+        if self.authorized(&open.id).is_none() {
+            return;
+        }
+        if let Some(w) = &self.writer {
+            w.send(Cmd::Opened {
+                incarnation: open.incarnation,
+                row: open.row,
+                epoch: open.epoch,
+            });
+        }
+    }
+
+    /// Deletes every remembered open: through the writer when it runs (the reply waits
+    /// for it), else here under the writer lock. While the index is being deleted, the
+    /// reply waits for that instead.
+    fn forget_opens(&mut self, msg: &Message) -> Option<Message> {
+        self.drop_pending_opens();
+        let failed = || {
+            error(
+                msg,
+                "org.vesper.Search1.Error.Failed",
+                "can't forget the opened files",
+            )
+        };
+        let waiter = (!msg.get_no_reply()).then(|| Deleting {
+            ok: msg.method_return(),
+            failed: failed(),
+        });
+        if self.off_sent {
+            self.deleting.extend(waiter);
+            return None;
+        }
+        match &self.writer {
+            Some(w) => {
+                w.send(Cmd::ForgetOpens);
+                self.forgetting.push_back(waiter);
+                None
+            }
+            None => Some(match crate::forget_opens_now(&self.setup.db) {
+                Ok(()) => msg.method_return(),
+                Err(e) => {
+                    eprintln!("vesper-search: can't forget the opened files: {}", e.private());
+                    failed()
+                }
+            }),
+        }
+    }
+
     fn turn_on(&mut self, p: &Policy) {
         self.update_rules();
         match daemon::spawn_writer(self.setup.clone(), daemon::resolved(p)) {
@@ -680,6 +787,14 @@ impl Bus<'_> {
                 }
                 Note::Ready => {}
                 Note::Unwatched(ids) => self.unwatched = ids,
+                Note::Forgot(result) => {
+                    if let Err(e) = &result {
+                        eprintln!("vesper-search: can't forget the opened files: {e}");
+                    }
+                    if let Some(Some(d)) = self.forgetting.pop_front() {
+                        self.send(if result.is_ok() { d.ok } else { d.failed });
+                    }
+                }
                 Note::Deleted(result) => {
                     if let Some(w) = self.writer.take() {
                         w.join();
@@ -690,7 +805,9 @@ impl Bus<'_> {
                     if let Err(e) = &result {
                         eprintln!("vesper-search: can't delete the index: {e}");
                     }
-                    for d in std::mem::take(&mut self.deleting) {
+                    // Forgets the writer didn't reach went with the index.
+                    let forgets = std::mem::take(&mut self.forgetting).into_iter().flatten();
+                    for d in std::mem::take(&mut self.deleting).into_iter().chain(forgets) {
                         self.send(if result.is_ok() { d.ok } else { d.failed });
                     }
                     match &self.policy {
@@ -736,9 +853,11 @@ impl Bus<'_> {
         let (Some((_, store)), Some(rules)) = (&self.reader, &self.rules) else {
             return Ok(Vec::new());
         };
-        let items = runner::matches(store, query, rules, &self.table, &self.opts.home).map_err(|_| {
-            eprintln!("vesper-search: a search failed");
-        })?;
+        let opens = matches!(&self.policy, PolicyState::Good(p) if p.remember_opens);
+        let items =
+            runner::matches(store, query, rules, &self.table, &self.opts.home, opens).map_err(|_| {
+                eprintln!("vesper-search: a search failed");
+            })?;
         Ok(items
             .into_iter()
             .map(|i| {
@@ -762,7 +881,25 @@ impl Bus<'_> {
             // A desktop entry that is a link would open its target, which the policy
             // may exclude: it is shown in its folder instead.
             "" if path.extension().is_some_and(|e| e == "desktop") => self.show(id, &path),
-            "" => self.open(&path),
+            "" => {
+                let serial = self.open(&path);
+                let remember = matches!(&self.policy, PolicyState::Good(p) if p.remember_opens);
+                if let (Some(serial), Some((incarnation, row)), true) =
+                    (serial, runner::parse_id(id), remember)
+                {
+                    self.opens.retain(|_, o| o.sent.elapsed() < OPEN_WAIT);
+                    self.opens.insert(
+                        serial,
+                        PendingOpen {
+                            id: id.to_string(),
+                            incarnation,
+                            row,
+                            epoch: self.counters.opens_epoch.load(Ordering::Acquire),
+                            sent: Instant::now(),
+                        },
+                    );
+                }
+            }
             a if a == runner::OPEN_FOLDER.0 => self.show(id, &path),
             _ => {}
         }
@@ -790,11 +927,12 @@ impl Bus<'_> {
     }
 
     /// Opens `path` with `kde-open`, in a transient service of the user's systemd
-    /// manager (not a child of the daemon, which will run sandboxed).
-    fn open(&mut self, path: &Path) {
+    /// manager (not a child of the daemon, which will run sandboxed). The call's serial,
+    /// if it was sent.
+    fn open(&mut self, path: &Path) -> Option<u32> {
         let Some(path) = path.to_str() else {
             eprintln!("vesper-search: not opened (name not UTF-8)");
-            return;
+            return None;
         };
         let mut random = [0u8; 8];
         // SAFETY: fills a valid buffer of its length.
@@ -834,10 +972,11 @@ impl Bus<'_> {
             "org.freedesktop.systemd1.Manager",
             "StartTransientUnit",
         ) {
-            Ok(m) => {
-                self.send(m.append3(unit, "fail", props).append1(aux));
+            Ok(m) => self.send(m.append3(unit, "fail", props).append1(aux)),
+            Err(_) => {
+                eprintln!("vesper-search: not opened");
+                None
             }
-            Err(_) => eprintln!("vesper-search: not opened"),
         }
     }
 
@@ -905,6 +1044,17 @@ impl Bus<'_> {
 }
 
 type MatchTuple = (String, String, String, i32, f64, PropMap);
+
+/// A file opened from search, waiting for systemd to accept its unit.
+struct PendingOpen {
+    /// The match id, checked again against the policy when systemd accepts.
+    id: String,
+    incarnation: i64,
+    row: i64,
+    /// `Counters::opens_epoch` when it was opened.
+    epoch: u64,
+    sent: Instant,
+}
 /// systemd's `a(sv)` unit properties.
 type Props = Vec<(String, Variant<Box<dyn RefArg>>)>;
 
@@ -913,6 +1063,10 @@ fn policy_map(p: &Policy) -> PropMap {
     let paths = |list: &[PathBuf]| list.iter().map(|p| escape_path(p)).collect::<Vec<String>>();
     map.insert("enabled".into(), Variant(Box::new(p.enabled) as Box<dyn RefArg>));
     map.insert("hidden".into(), Variant(Box::new(p.hidden) as Box<dyn RefArg>));
+    map.insert(
+        "remember_opens".into(),
+        Variant(Box::new(p.remember_opens) as Box<dyn RefArg>),
+    );
     map.insert(
         "roots".into(),
         Variant(Box::new(paths(&p.roots)) as Box<dyn RefArg>),
@@ -943,11 +1097,10 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
             _ => None,
         },
         (CONTROL_PATH, CONTROL | "", m) => match m {
-            "SetEnabled" | "SetHidden" => Some("b"),
+            "SetEnabled" | "SetHidden" | "SetRememberOpens" => Some("b"),
             "AddRoot" | "AddExclude" | "RemoveRoot" | "RemoveExclude" => Some("s"),
-            "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex" => {
-                Some("")
-            }
+            "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex"
+            | "ForgetOpens" => Some(""),
             _ => None,
         },
         _ => None,

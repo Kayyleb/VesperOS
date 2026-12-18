@@ -27,8 +27,8 @@
   - [x] Live index from file events, policy file (step 2a)
   - [x] KRunner runner and control over D-Bus, `ctl` (2b)
   - [x] Service, sandbox, power and idle, ISO (2c)
-  - [ ] Search filters (`ext:`, `folder:`, `path:`, file type), acronym matching, ranking
-        by files opened (ideas credited in `docs/INSPIRATION.md`)
+  - [x] Search filters (`ext:`, `folder:`, `in:`, file type), acronym matching, ranking
+        by files opened, opt-in (2d; ideas credited in `docs/INSPIRATION.md`)
 - [ ] D-Bus interface used by the launcher
 - [ ] Settings page for what gets indexed
 
@@ -47,6 +47,7 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 - [ ] "Welcome to Vesper" app for first login and the live session, built from the core of KDE's
       Welcome Center (install button in the live session, network, app store, settings tour).
       KDE's Welcome Center stays off until then.
-- [ ] Signed APT repo for project packages, update path tested
+- [ ] Signed APT repo for project packages, update path tested (plan, draft:
+      `docs/plans/updates.md`; meant to land before v1, for the testers)
 - [ ] Dual-boot with Debian on the same disk (Debian's signed GRUB reads `EFI/debian`
       first; see `docs/plans/M1-look-and-feel.md` item 14)
