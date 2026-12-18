@@ -41,6 +41,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import statistics
 import subprocess
 import sys
@@ -69,6 +70,7 @@ EMBED_CHUNKS = {"screen": 500, "qualify": 10000}
 EMBED_BATCH = 8
 EMBED_WORDS = 180            # about 250 tokens per chunk
 SAMPLING = {"temperature": 0.0, "top_k": 1, "top_p": 1.0, "seed": 42}
+PROMPT_TOLERANCE = 2         # tokens a templated prompt may miss its target length by
 
 # Gates to start from.
 GATE_FIRST_CONTENT = {512: 2.0, 2048: 5.0}   # seconds, p95, strictly under
@@ -92,6 +94,11 @@ TIERS = {
                     "backends": ["vulkan"]},
     "plus": {"gen_min": 15, "rows": [("qwen3.6-35b-a3b", "full")], "backends": ["vulkan"]},
 }
+# vesper-ai-tier (config/includes.chroot/usr/local/bin) prints low, mid or high; the
+# benchmark tier each maps to, with a note for the summary.
+DETECTED_TIERS = {"low": ("basic", ", below the Basic minimum"),
+                  "mid": ("basic", ""),
+                  "high": ("standard", "; choose --tier performance or --tier plus to test those")}
 EMBED_MODEL = "qwen3-embedding-0.6b"
 TINY_MODEL = "qwen3.5-0.8b"   # the CUDA preflight runs this before any large download
 
@@ -107,8 +114,23 @@ UNMEASURED = [
 ]
 
 
+# Short error codes for the shared report; the full text stays in the local raw/ folder.
+ERROR_CODES = ("download", "verify", "archive", "install", "disk", "lock", "server_start",
+               "server_timeout", "server_http", "server_stream", "request", "device",
+               "cancelled", "interrupted", "other")
+
+
 class BenchError(Exception):
-    """A failure to report to the user (message already free of secrets)."""
+    """A failure to report. msg is the script's own wording (numbers, pinned file names,
+    device names); detail is outside text (a server message, a log line), kept only in the
+    local raw/ folder; code is one of ERROR_CODES, for the shared report."""
+
+    def __init__(self, msg, code="other", detail=None):
+        super().__init__(msg)
+        self.msg, self.code, self.detail = msg, code, detail
+
+    def __str__(self):
+        return self.msg + (f": {self.detail}" if self.detail else "")
 
 
 # ---------------------------------------------------------------------------- pins
@@ -234,13 +256,83 @@ def pin_path(cache, pin):
     return os.path.join(cache, "models", pin.repo.replace("/", "__"), pin.revision, pin.file)
 
 
-def download_pin(pin, cache, opener=None, log=print, chunk=1 << 20):
+# A verification record sits next to each cached file after a full SHA-256 check: the
+# digest and the file's stat. While both still match, the file counts as verified without
+# reading it again (first-use runs must not warm the file cache before the timed start).
+
+def record_path(path):
+    return path + ".verified"
+
+
+def _stat_key(st):
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ino": st.st_ino, "dev": st.st_dev}
+
+
+def write_record(path, sha256, before=None):
+    """Note a fully checked file's digest and stat next to it. before is the stat taken
+    before hashing: if the file changed since, no record is written."""
+    st = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(st.st_mode) or (before is not None and _stat_key(before) != _stat_key(st)):
+        return False
+    tmp = record_path(path) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"sha256": sha256, **_stat_key(st)}, f)
+    os.replace(tmp, record_path(path))
+    return True
+
+
+def drop_record(path):
+    try:
+        os.remove(record_path(path))
+    except FileNotFoundError:
+        pass
+
+
+def verified_quickly(path, pin):
+    """True when path has a verification record matching both its current stat and the
+    pin's size and SHA-256 (no reading of the file itself)."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        with open(record_path(path), encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return (stat.S_ISREG(st.st_mode) and st.st_size == pin.size and
+            rec == {"sha256": pin.sha256, **_stat_key(st)})
+
+
+def verify_and_record(path, pin):
+    """verify_file with the full hash; on success write the verification record."""
+    try:
+        before = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return "missing", f"{pin.file} is missing"
+    state, why = verify_file(path, pin)
+    if state == "ok":
+        write_record(path, pin.sha256, before)
+    else:
+        drop_record(path)
+    return state, why
+
+
+def download_pin(pin, cache, opener=None, log=print, chunk=1 << 20, allow_download=True):
     """Download a pinned file into the cache, resuming a .part file, and verify it before
     moving it into place. Returns the verified path; a file that doesn't verify is deleted
-    and BenchError raised."""
+    and BenchError raised. Writing stops as soon as the server sends more than the pinned
+    size. allow_download=False only accepts a cached copy (the run's download plan said
+    none was needed)."""
     dest = pin_path(cache, pin)
-    if verify_file(dest, pin)[0] == "ok":
+    if verified_quickly(dest, pin):
         return dest
+    if os.path.lexists(dest):
+        if verify_and_record(dest, pin)[0] == "ok":
+            return dest
+        if not allow_download:
+            raise BenchError(f"{pin.file} no longer matches its pin; run again to download it",
+                             "verify")
+        os.remove(dest)
+    elif not allow_download:
+        raise BenchError(f"{pin.file} is missing; run again to download it", "download")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
     have = os.path.getsize(part) if os.path.exists(part) else 0
@@ -249,7 +341,7 @@ def download_pin(pin, cache, opener=None, log=print, chunk=1 << 20):
         have = 0
     if have < pin.size:
         if not pin.url.startswith("https://"):
-            raise BenchError(f"refusing a non-HTTPS URL for {pin.file}")
+            raise BenchError(f"refusing a non-HTTPS URL for {pin.file}", "download")
         req = urllib.request.Request(pin.url, headers={"User-Agent": f"vesper-ai-bench/{VERSION}"})
         if have:
             req.add_header("Range", f"bytes={have}-")
@@ -258,84 +350,147 @@ def download_pin(pin, cache, opener=None, log=print, chunk=1 << 20):
             + (f", resuming at {have / GiB:.2f}" if have else "") + ")")
         with opener.open(req, timeout=60) as resp:
             # A server that ignores Range sends the whole file again: start over.
-            mode = "ab" if have and getattr(resp, "status", 200) == 206 else "wb"
-            with open(part, mode) as out:
+            resumed = bool(have) and getattr(resp, "status", 200) == 206
+            headers = getattr(resp, "headers", None)
+            span = headers.get("Content-Range") if resumed and headers is not None else None
+            if span is not None and not span.startswith(f"bytes {have}-"):
+                raise BenchError(f"the server resumed {pin.file} at the wrong offset", "download")
+            written = have if resumed else 0
+            too_long = False
+            with open(part, "ab" if resumed else "wb") as out:
                 while block := resp.read(chunk):
+                    if written + len(block) > pin.size:
+                        too_long = True
+                        break
                     out.write(block)
+                    written += len(block)
+            if too_long:
+                os.remove(part)
+                raise BenchError(f"the server sent more than the pinned {pin.size} bytes of "
+                                 f"{pin.file}", "download")
+    before = os.stat(part)
     state, reason = verify_file(part, pin)
     if state != "ok":
         if state != "partial":
             os.remove(part)
-        raise BenchError(f"download did not verify: {reason}")
+        raise BenchError(f"download did not verify: {reason}", "verify")
     os.replace(part, dest)
+    write_record(dest, pin.sha256, before)
     return dest
 
 
 # --------------------------------------------------------------- safe extraction
 
-def _exchange(a, b):
-    """Swap two paths in one step (Linux renameat2 RENAME_EXCHANGE, macOS renamex_np
-    RENAME_SWAP), so b is never missing. False when the system can't, and the caller
-    falls back to two renames."""
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
-            at_fdcwd, rename_exchange = -100, 2
-            r = libc.renameat2(at_fdcwd, os.fsencode(a), at_fdcwd, os.fsencode(b),
-                               rename_exchange)
-        elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
-            rename_swap = 2
-            r = libc.renamex_np(os.fsencode(a), os.fsencode(b), rename_swap)
-        else:
-            return False
-        return r == 0
-    except (OSError, AttributeError):
-        return False
-
-
-def safe_extract(archive, dest, free_bytes=None):
-    """Unpack a tar archive into dest through a private staging folder next to it, with
-    Python's "data" filter (no absolute paths, no "..", no links or devices leaving the
-    folder). The finished folder is moved into place in one rename; on any error the
-    staging folder is removed and dest is left as it was. free_bytes, if given, is a
-    callable(path) used to check room for the unpacked size first."""
+def unpack(archive, folder, free_bytes=None):
+    """Unpack a tar archive into folder (created if needed) with Python's "data" filter: no
+    absolute paths, no "..", no links or devices leaving the folder. free_bytes, if given,
+    is a callable(path) used to check room for the unpacked size first."""
     if not hasattr(tarfile, "data_filter"):
-        raise BenchError("this Python has no tarfile extraction filters; use 3.11.4 or newer")
-    parent = os.path.dirname(os.path.abspath(dest))
-    os.makedirs(parent, exist_ok=True)
-    staging = tempfile.mkdtemp(prefix=".staging-", dir=parent)
-    old = None
+        raise BenchError("this Python has no tarfile extraction filters; use 3.11.4 or newer",
+                         "archive")
+    os.makedirs(folder, exist_ok=True)
     try:
         with tarfile.open(archive, "r:*") as tar:
             unpacked = sum(m.size for m in tar.getmembers() if m.isfile())
-            free = (free_bytes or (lambda p: shutil.disk_usage(p).free))(parent)
+            free = (free_bytes or (lambda p: shutil.disk_usage(p).free))(folder)
             if unpacked > free:
-                raise BenchError(f"not enough disk to unpack: {unpacked / GiB:.2f} GiB needed")
-            tar.extractall(staging, filter="data")
-        if os.path.lexists(dest) and _exchange(staging, dest):
-            pass                          # staging now holds the old install; removed below
-        else:
-            if os.path.lexists(dest):
-                old = tempfile.mkdtemp(prefix=".old-", dir=parent)
-                os.rename(dest, os.path.join(old, "x"))
-            try:
-                os.rename(staging, dest)
-            except OSError:
-                if old:                   # put the old install back
-                    os.rename(os.path.join(old, "x"), dest)
-                raise
-            staging = None
+                raise BenchError(f"not enough disk to unpack: {unpacked / GiB:.2f} GiB needed",
+                                 "disk")
+            tar.extractall(folder, filter="data")
     except tarfile.FilterError as e:
-        raise BenchError(f"unsafe archive {os.path.basename(archive)}: {type(e).__name__}") from None
+        raise BenchError(f"unsafe archive {os.path.basename(archive)}: {type(e).__name__}",
+                         "archive") from None
     except tarfile.TarError as e:
-        raise BenchError(f"bad archive {os.path.basename(archive)}: {e}") from None
+        raise BenchError(f"bad archive {os.path.basename(archive)}", "archive",
+                         detail=str(e)) from None
+
+
+def safe_extract(archive, dest, free_bytes=None):
+    """Unpack a tar archive (see unpack) into a private staging folder next to dest, then
+    move it to dest in one rename. dest must not exist: an install is never swapped in
+    place. On any error the staging folder is removed and nothing is left behind."""
+    dest = os.path.abspath(dest)
+    if os.path.lexists(dest):
+        raise BenchError(f"{os.path.basename(dest)} already exists", "install")
+    parent = os.path.dirname(dest)
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".staging-", dir=parent)
+    try:
+        unpack(archive, staging, free_bytes)
+        os.rename(staging, dest)
+        staging = None
     finally:
         if staging:
             shutil.rmtree(staging, ignore_errors=True)
-        if old:
-            shutil.rmtree(old, ignore_errors=True)
     return dest
+
+
+MANIFEST = ".vesper-manifest.json"
+
+
+def scan_install(top):
+    """{relative path: {"sha256": hex} or {"link": target}} for everything under top except
+    the manifest; None if it holds anything else (a device, a socket, a FIFO)."""
+    out = {}
+    for d, dirs, files in os.walk(top):
+        dirs.sort()
+        for name in sorted(files) + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
+            path = os.path.join(d, name)
+            rel = os.path.relpath(path, top)
+            if rel == MANIFEST:
+                continue
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode):
+                out[rel] = {"link": os.readlink(path)}
+            elif stat.S_ISREG(st.st_mode):
+                out[rel] = {"sha256": sha256_file(path)}
+            else:
+                return None
+    return out
+
+
+def write_manifest(top, pins_digest):
+    with open(os.path.join(top, MANIFEST), "w", encoding="utf-8") as f:
+        json.dump({"pins": pins_digest, "files": scan_install(top)}, f, indent=0, sort_keys=True)
+
+
+def check_install(top, pins_digest):
+    """Whether an installed build still matches its manifest: every file present with its
+    SHA-256, no file added, every link pointing where it did. Returns (ok, reason)."""
+    if os.path.islink(top) or not os.path.isdir(top):
+        return False, "not a folder"
+    try:
+        with open(os.path.join(top, MANIFEST), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return False, "no readable manifest"
+    if not isinstance(manifest, dict) or manifest.get("pins") != pins_digest:
+        return False, "manifest is for other pins"
+    if scan_install(top) != manifest.get("files"):
+        return False, "installed files differ from the manifest"
+    return True, ""
+
+
+def install_build(parts, top, pins_digest, free_bytes=None):
+    """Install a build: parts is [(archive, subfolder)] (the build, and for CUDA its runtime
+    in "cudart"), unpacked together into one private staging folder with a manifest, then
+    published under top with one rename. top must not exist."""
+    top = os.path.abspath(top)
+    if os.path.lexists(top):
+        raise BenchError(f"{os.path.basename(top)} already exists", "install")
+    parent = os.path.dirname(top)
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".staging-", dir=parent)
+    try:
+        for archive, sub in parts:
+            unpack(archive, os.path.join(staging, sub) if sub else staging, free_bytes)
+        write_manifest(staging, pins_digest)
+        os.rename(staging, top)
+        staging = None
+    finally:
+        if staging:
+            shutil.rmtree(staging, ignore_errors=True)
+    return top
 
 
 def find_file(top, name):
@@ -405,7 +560,7 @@ def select_device(devices, backend, wanted=None):
 
 
 _OFFLOAD_RE = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
-_USING_RE = re.compile(r"using device (\S+) \(")
+_USING_RE = re.compile(r"using device ([A-Za-z][A-Za-z_]*\d+) \(")
 _BUFFER_RE = re.compile(r"(\S+) (model|KV) buffer size\s*=\s*([\d.]+) MiB")
 
 
@@ -456,6 +611,9 @@ def check_offload(log_text, backend, device_name, placement="full"):
         cpu_kv = sorted(n for n in info["kv"] if not _is_device_buffer(n))
         if cpu_kv:
             return False, f"KV cache went to {', '.join(cpu_kv)} instead of {device_name}", info
+        # Positive evidence is required: a log without KV lines proves nothing.
+        if not info["kv"].get(device_name, 0) > 0:
+            return False, f"no KV buffer on {device_name} in the load log", info
     return True, "", info
 
 
@@ -528,12 +686,12 @@ def scan_stream(chunks, t0, clock):
         try:
             ev = json.loads(data)
         except ValueError:
-            raise BenchError("server sent an event that is not JSON") from None
+            raise BenchError("server sent an event that is not JSON", "server_stream") from None
         res["events"] += 1
         if isinstance(ev, dict) and ev.get("error"):
             err = ev["error"]
             msg = err.get("message") if isinstance(err, dict) else str(err)
-            raise BenchError(f"server error in stream: {msg}")
+            raise BenchError("server error in stream", "server_stream", detail=str(msg))
         if not isinstance(ev, dict):
             return
         for ch in ev.get("choices") or []:
@@ -559,7 +717,7 @@ def scan_stream(chunks, t0, clock):
     return res
 
 
-def check_counts(timings, expected_prompt, expected_answer, tolerance=2):
+def check_counts(timings, expected_prompt, expected_answer, tolerance=PROMPT_TOLERANCE):
     """Check the server's own token counts for one request. Returns a list of problems
     (empty when fine): prompt-cache use, a prompt that isn't the expected length after
     templating, or an answer that isn't the fixed length."""
@@ -572,7 +730,7 @@ def check_counts(timings, expected_prompt, expected_answer, tolerance=2):
     if not isinstance(pn, int):
         problems.append("no prompt token count")
     elif expected_prompt is None:
-        problems.append("expected prompt length unknown (no /apply-template)")
+        problems.append("expected prompt length unknown (no apply-template answer)")
     elif abs(pn - expected_prompt) > tolerance:
         problems.append(f"evaluated {pn} prompt tokens, expected {expected_prompt}")
     if expected_answer is not None:
@@ -593,6 +751,18 @@ def check_props(props, threads=None):
     if slots != 1:
         problems.append(f"{slots} slots, expected 1")
     return problems
+
+
+def combine_thinking(checks):
+    """One thinking state from the off/on/off checks of every pass: a failure in any pass
+    fails, and it passes only when every pass passed."""
+    if not checks:
+        return {"state": "unmeasured", "reason": "not run"}
+    for want_fail in (True, False):
+        for c in checks:
+            if (c["state"] == "fail") == want_fail and c["state"] != "pass":
+                return dict(c)
+    return {"state": "pass", "reason": ""}
 
 
 def thinking_verdict(off1, on, off2):
@@ -885,16 +1055,36 @@ def cpu_model(cpuinfo):
     return m[1].strip() if m else None
 
 
-def telemetry_for(device, cards, root, nvidia):
+def cuda_smi_index(cuda_index, env=None):
+    """The nvidia-smi index of llama.cpp's CUDA<n>, or (None, reason). CUDA_DEVICE_ORDER=
+    PCI_BUS_ID (set for every run) makes CUDA's order match nvidia-smi's; with
+    CUDA_VISIBLE_DEVICES set, CUDA<n> is the n-th listed GPU. UUIDs or MIG instances there
+    can't be matched to nvidia-smi rows."""
+    env = os.environ if env is None else env
+    visible = env.get("CUDA_VISIBLE_DEVICES")
+    if visible is None:
+        return cuda_index, ""
+    listed = [p.strip() for p in visible.split(",")]
+    if not all(p.isdigit() for p in listed):
+        return None, ("CUDA_VISIBLE_DEVICES is not a list of plain GPU indexes (UUIDs or MIG), "
+                      "so this GPU can't be matched to nvidia-smi")
+    if cuda_index >= len(listed):
+        return None, "CUDA_VISIBLE_DEVICES lists fewer GPUs than llama.cpp reported"
+    return int(listed[cuda_index]), ""
+
+
+def telemetry_for(device, cards, root, nvidia, env=None):
     """Map a llama.cpp device to where its memory is read. Returns ("amdgpu", card),
     ("nvidia", index) or (None, reason)."""
     if device is None:
         return None, "cpu run"
     desc = device.description.lower()
     if device.backend == "CUDA":
-        # CUDA_DEVICE_ORDER=PCI_BUS_ID makes CUDA's order match nvidia-smi's.
-        if any(g["index"] == device.index for g in nvidia):
-            return "nvidia", device.index
+        index, why = cuda_smi_index(device.index, env)
+        if index is None:
+            return None, why
+        if any(g["index"] == index for g in nvidia):
+            return "nvidia", index
         return None, "nvidia-smi doesn't list this GPU"
     if "nvidia" in desc or "geforce" in desc or "rtx" in desc:
         named = [g for g in nvidia if g["name"] and g["name"].lower() in desc]
@@ -981,8 +1171,7 @@ class Sampler:
             self._stop.wait(self.interval)
 
     def start(self):
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
+        self._thread = start_thread(self._loop)
 
     def stop(self):
         self._stop.set()
@@ -1101,15 +1290,20 @@ def evaluate_gate(values, threshold, *, stat, higher_is_better, mode, expected_n
 
 # ------------------------------------------------------------------ the report
 
-# Allowlist of what results.json may hold. Leaves: "str" (cleaned), "num", "bool",
-# "sha" (64 hex), "states". Lists use a one-element list with the item schema; "*" in a
-# dict allows any key whose name is a plain identifier (for buffer and setting maps).
+# Allowlist of what results.json may hold. Leaves: "str" (free text, cleaned), "num",
+# "bool", "sha" (64 hex), "states", "code" (one of ERROR_CODES), "version" (reduced to a
+# version number), "name" (a hardware or system name, reduced to plain words), "devname"
+# (a llama.cpp device such as Vulkan0), "screen" (a mode such as 1920x1080@60). Lists use
+# a one-element list with the item schema. "*" in a dict allows other keys whose name
+# passes the "*key" check ("ident": a lowercase identifier; "buffer": a llama.cpp buffer
+# name) and holds no secret word.
 _GATE = {"gate": "str", "config": "str", "backend": "str", "state": "states", "value": "num",
          "median": "num", "threshold": "num", "unit": "str", "stat": "str", "n": "num",
          "reason": "str"}
 _TRIAL = {"state": "str", "prompt": "num", "first_content_s": "num", "launch_to_ready_s": "num",
           "prompt_tokens": "num", "expected_prompt_tokens": "num", "answer_tokens": "num",
-          "prompt_tok_s": "num", "gen_tok_s": "num", "problems": ["str"]}
+          "prompt_tok_s": "num", "gen_tok_s": "num", "problems": ["str"],
+          "memory_samples": "num", "mem_available_min": "num"}
 _MEMORY = {"samples": "num", "mem_available_min": "num", "swap_in_pages": "num",
            "swap_out_pages": "num", "swap_used_max": "num", "psi_some_us": "num",
            "psi_full_us": "num", "psi_some_avg10_max": "num", "server_vmhwm": "num",
@@ -1117,65 +1311,83 @@ _MEMORY = {"samples": "num", "mem_available_min": "num", "swap_in_pages": "num",
            "gtt_used_max": "num", "gtt_total": "num", "nv_free_min_mib": "num",
            "nv_used_max_mib": "num", "nv_server_max_mib": "num", "nv_others_mib": "num",
            "cpu_temp_max": "num", "gpu_temp_max": "num", "power_sources": ["str"]}
+_THINKING = {"state": "str", "reason": "str"}
 REPORT_SCHEMA = {
     "schema": "num",
-    "script": {"version": "str", "sha256": "sha", "pins_sha256": "sha", "pages_sha256": "sha",
-               "tasks_sha256": "sha", "llama_tag": "str"},
+    "script": {"version": "version", "sha256": "sha", "pins_sha256": "sha", "pages_sha256": "sha",
+               "tasks_sha256": "sha", "llama_tag": "version"},
     "run": {"date": "str", "mode": "str", "tier": "str", "tier_source": "str",
             "backends": ["str"], "trials": "num", "first_use": "bool",
             "uptime_min": "num", "sustained_min": "num", "no_browser": "bool",
             "caps": ["str"], "started_power": "str", "power_changes": ["str"],
-            "duration_min": "num", "interrupted": "bool", "error": "str"},
-    "system": {"kernel": "str", "distro": "str", "install": "str", "session": "str",
-               "desktop": "str", "plasma": "str", "kwin": "str", "brave": "str",
-               "mesa": "str", "nvidia_driver": "str", "cpu": "str", "logical_cpus": "num",
-               "physical_cores": "num", "avx2": "bool", "mem_total": "num",
-               "screens": ["str"], "power_profile": "str", "laptop": "bool"},
-    "devices": [{"name": "str", "description": "str", "total_mib": "num", "free_mib": "num",
-                 "backend_build": "str"}],
-    "cuda": {"state": "str", "reason": "str"},
+            "duration_min": "num", "interrupted": "bool", "error": "str", "error_code": "code"},
+    "system": {"kernel": "version", "distro": "name", "install": "str", "session": "name",
+               "desktop": "name", "plasma": "version", "kwin": "version", "brave": "version",
+               "mesa": "version", "nvidia_driver": "version", "cpu": "name",
+               "logical_cpus": "num", "physical_cores": "num", "avx2": "bool", "mem_total": "num",
+               "screens": ["screen"], "power_profile": "name", "laptop": "bool"},
+    "devices": [{"name": "devname", "description": "name", "total_mib": "num", "free_mib": "num",
+                 "backend_build": "name"}],
+    "cuda": {"state": "str", "reason": "str", "error_code": "code"},
     "baseline": {"browser": "str", "reason": "str", "pages_loaded": "num", "load_s": "num",
                  "memory": _MEMORY},
     "results": [{"config": "str", "model": "str", "quant": "str", "backend": "str",
-                 "device": "str", "placement": "str", "state": "str", "reason": "str",
-                 "telemetry": "str",
-                 "settings": {"*": "str"}, "offload": {"offloaded": "num", "layers": "num",
-                                                       "devices": ["str"], "buffers": {"*": "num"}},
-                 "thinking": {"state": "str", "reason": "str"},
+                 "device": "devname", "placement": "str", "state": "str", "reason": "str",
+                 "error_code": "code", "telemetry": "str",
+                 "settings": {"*": "str", "*key": "ident"},
+                 "offload": {"offloaded": "num", "layers": "num", "devices": ["devname"],
+                             "buffers": {"*": "num", "*key": "buffer"}},
+                 "thinking": _THINKING, "thinking_checks": [_THINKING],
                  "resident": [_TRIAL], "unloaded": [_TRIAL], "first_use": [_TRIAL],
-                 "full_context": _TRIAL,
-                 "metrics": {"*": "num"}, "memory": _MEMORY,
-                 "sustained": {"minutes": "num", "first_tok_s": "num", "final_tok_s": "num",
-                               "log": [{"t_s": "num", "tok_s": "num", "cpu_mhz": "num",
-                                        "cpu_temp": "num", "gpu_temp": "num",
-                                        "gpu_mhz": "num"}]},
+                 "full_context": [_TRIAL],
+                 "cooling": [{"state": "str", "temp": "num"}], "desktop_load": ["str"],
+                 "metrics": {"*": "num", "*key": "ident"}, "memory": _MEMORY,
+                 "sustained": [{"minutes": "num", "first_tok_s": "num", "final_tok_s": "num",
+                                "log": [{"t_s": "num", "tok_s": "num", "cpu_mhz": "num",
+                                         "cpu_temp": "num", "gpu_temp": "num",
+                                         "gpu_mhz": "num"}]}],
                  "llama_bench": {"pp_tok_s": "num", "tg_tok_s": "num"}}],
-    "embedding": {"state": "str", "reason": "str", "backend": "str", "device": "str",
-                  "chunks": "num", "seconds": "num", "chunks_per_s": "num",
-                  "estimated_10k_min": "num", "estimate": "bool", "memory": _MEMORY},
-    "quality": {"state": "str", "reason": "str", "tasks": "num",
-                "auto_checks": [{"config": "str", "passed": "num", "total": "num"}]},
+    "embedding": {"state": "str", "reason": "str", "error_code": "code", "backend": "str",
+                  "device": "devname", "chunks": "num", "seconds": "num", "chunks_per_s": "num",
+                  "estimated_10k_min": "num", "estimate": "bool", "desktop_load": ["str"],
+                  "memory": _MEMORY},
+    "quality": {"state": "str", "reason": "str", "error_code": "code", "tasks": "num",
+                "auto_checks": [{"config": "str", "passed": "num", "total": "num"}],
+                "skipped": [{"config": "str", "reason": "str"}]},
     "gates": [_GATE],
     "unmeasured": [{"item": "str", "reason": "str"}],
 }
 
-_PATH_RE = re.compile(r"(?<![\w.~-])(?:~|/)[\w.+-]*(?:/[\w.+@-]+)+/?")
+# A path runs from a leading / or ~/ (not inside a word, so "20/33" and "tok/s" stay) to
+# the end of the text or a closing quote or bracket: spaces can't split it.
+_PATH_RE = re.compile(r"(?<![\w.~-])(?:~[\w.-]*/|/)(?=[\w.+@~-])[^\"'`)\]}>]*")
 _UUID_RE = re.compile(r"\b(?:GPU-|MIG-)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                       r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _HEX_RE = re.compile(r"\b[0-9a-fA-F]{24,}\b")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PCI_RE = re.compile(r"\b[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]\b")
+_VERSION_RE = re.compile(r"(?<![\w.+~-])(b\d{1,7}|\d{1,6}(?:\.\d{1,9}){0,4})"
+                         r"([-+~][0-9A-Za-z]{1,20}(?:[.+~-][0-9A-Za-z]{1,20}){0,5})?(?![\w.])")
+_NAME_TOKEN_RE = re.compile(r"[A-Za-z0-9()._+,-]+")
+_NAME_LABELS = ("sn", "s/n", "serial", "uuid", "id", "pci", "bus")
+DEVNAME_RE = re.compile(r"(?:Vulkan|CUDA|ROCm|SYCL|Metal)\d{1,2}")
+BUFFER_NAME_RE = re.compile(r"CPU(?:_Mapped|_REPACK|_AARCH64)?|"
+                            r"(?:CUDA|Vulkan|ROCm|SYCL|Metal)(?:\d{1,2}(?:_Split)?|_Host|_Split)")
+_KEY_PATTERNS = {"ident": re.compile(r"[a-z0-9_]{1,48}"), "buffer": BUFFER_NAME_RE}
+
+
+def _secret_list(secret_words):
+    return sorted((w for w in secret_words if w and len(w) >= 2), key=len, reverse=True)
 
 
 def clean_text(text, secret_words=(), limit=300):
-    """Remove what could identify a person or machine from free text: the given secret
-    words (key, user name, host name, home folder), paths, UUIDs, long hex strings,
-    e-mail addresses and PCI addresses."""
+    """Remove what could identify a person or machine from free text: paths, the given
+    secret words (key, user name, host name, home folder), UUIDs, long hex strings, e-mail
+    addresses and PCI addresses."""
     s = str(text)
-    # Paths first: replacing a user name inside one first would leave "/home/[removed]/x",
-    # which the path pattern no longer matches.
+    # Paths first: replacing a user name inside one first would leave "/home/[removed]/x".
     s = _PATH_RE.sub("[path]", s)
-    for w in sorted((w for w in secret_words if w and len(w) >= 2), key=len, reverse=True):
+    for w in _secret_list(secret_words):
         s = s.replace(w, "[removed]")
     s = _UUID_RE.sub("[id]", s)
     s = _EMAIL_RE.sub("[email]", s)
@@ -1185,17 +1397,70 @@ def clean_text(text, secret_words=(), limit=300):
     return s[:limit]
 
 
+def _has_secret(text, secret_words):
+    low = text.lower()
+    return any(w.lower() in low for w in secret_words if w and len(w) >= 3)
+
+
+def clean_version(text, secret_words=()):
+    """The first version number in text ("plasmashell 6.3.5" -> "6.3.5", "b13435",
+    "6.12.43+deb13-amd64"), or None. A suffix holding a secret word or a long hex string is
+    dropped, leaving the number."""
+    m = _VERSION_RE.search(_PATH_RE.sub(" ", str(text)))
+    if not m:
+        return None
+    core, suffix = m[1], m[2] or ""
+    if suffix and (len(suffix) > 40 or _has_secret(suffix, secret_words) or
+                   re.search(r"[0-9a-fA-F]{8,}", suffix)):
+        suffix = ""
+    return core + suffix
+
+
+def clean_name(text, secret_words=(), limit=80):
+    """A hardware or system name reduced to plain words: tokens with characters outside
+    letters, digits and ()._+,- are dropped (paths, addresses, markers), as are serial-like
+    tokens (long, six or more digits, long hex), the token after a label such as "SN", and
+    any token holding a secret word. None if nothing is left."""
+    s = clean_text(text, secret_words, limit=1000)
+    out, skip = [], False
+    for tok in s.split():
+        if skip:
+            skip = False
+            continue
+        bare = tok.strip("()[],.:;")
+        if bare.lower() in _NAME_LABELS:
+            skip = True
+            continue
+        if not _NAME_TOKEN_RE.fullmatch(tok):
+            continue
+        digits = sum(c.isdigit() for c in bare)
+        if len(bare) > 20 or digits >= 6:
+            continue
+        if len(bare) >= 8 and digits and re.fullmatch(r"[0-9A-Fa-f-]+", bare):
+            continue
+        if _has_secret(tok, secret_words):
+            continue
+        out.append(tok)
+    s = " ".join(out)[:limit].strip()
+    return s or None
+
+
+def _key_ok(key, kind, secret_words):
+    return (isinstance(key, str) and _KEY_PATTERNS[kind].fullmatch(key) is not None and
+            not _has_secret(key, secret_words))
+
+
 def filter_report(data, schema=REPORT_SCHEMA, secret_words=()):
-    """Copy only allowlisted fields from data, cleaning every string. Unknown keys and
-    values of the wrong type are dropped."""
+    """Copy only allowlisted fields from data, reducing every string to its expected form.
+    Unknown keys and values of the wrong type are dropped."""
     if isinstance(schema, dict):
         if not isinstance(data, dict):
             return None
         out = {}
         for k, v in data.items():
-            if k in schema:
+            if isinstance(k, str) and not k.startswith("*") and k in schema:
                 sub = schema[k]
-            elif "*" in schema and isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", k):
+            elif "*" in schema and _key_ok(k, schema.get("*key", "ident"), secret_words):
                 sub = schema["*"]
             else:
                 continue
@@ -1220,10 +1485,21 @@ def filter_report(data, schema=REPORT_SCHEMA, secret_words=()):
         return data if isinstance(data, str) and re.fullmatch(r"[0-9a-f]{64}", data) else None
     if schema == "states":
         return data if data in STATES else None
+    if schema == "code":
+        return data if data in ERROR_CODES else None
+    if isinstance(data, bool) or not isinstance(data, (str, int, float)):
+        return None
     if schema == "str":
-        if isinstance(data, bool) or not isinstance(data, (str, int, float)):
-            return None
         return clean_text(data, secret_words)
+    if schema == "version":
+        return clean_version(data, secret_words)
+    if schema == "name":
+        return clean_name(data, secret_words)
+    if schema == "devname":
+        return data if isinstance(data, str) and DEVNAME_RE.fullmatch(data) else None
+    if schema == "screen":
+        ok = isinstance(data, str) and re.fullmatch(r"\d{2,5}x\d{2,5}@\d{1,3}(?:\.\d{1,3})?", data)
+        return data if ok else None
     raise ValueError(f"bad schema leaf {schema!r}")
 
 
@@ -1307,6 +1583,8 @@ def build_summary(report):
         lines += ["## Quality", "", f"- {q.get('state')}: {q.get('reason') or ''}"]
         for a in q.get("auto_checks") or []:
             lines.append(f"- {a.get('config')}: automatic rubric checks {a.get('passed')}/{a.get('total')}")
+        for sk in q.get("skipped") or []:
+            lines.append(f"- {sk.get('config')}: not run ({sk.get('reason')})")
         lines.append("")
     lines += ["## Not measured", ""]
     for u in r.get("unmeasured", []):
@@ -1471,19 +1749,53 @@ def run_dir_name(base, date):
 
 # --------------------------------------------------------- process control
 
+# Signals that end a run. They are blocked while a child is started and registered, and
+# blocked for good in our worker threads, so they always reach the main thread outside
+# that window and never leave a started process group unregistered.
+STOP_SIGNALS = frozenset({signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+
+
+def _child_unblock():
+    """Runs in the child between fork and exec: the child must not inherit our blocked
+    mask (a mask survives exec)."""
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+
+
+def start_thread(target, *args):
+    """A daemon thread that never receives STOP_SIGNALS (it inherits a blocked mask)."""
+    t = threading.Thread(target=target, args=args, daemon=True)
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        t.start()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+    return t
+
+
 class Registry:
     """Every child runs in its own process group (start_new_session); stop_all signals
-    exactly those groups, never anything else."""
+    exactly those groups, never anything else. A group leader is never reaped before its
+    group has been killed, so its group id can't be reused while we may still signal it."""
 
     def __init__(self):
         self.procs = []
+        self.closed = False
         self._lock = threading.Lock()
 
     def spawn(self, argv, **kw):
         kw.setdefault("stdin", subprocess.DEVNULL)
-        p = subprocess.Popen(argv, start_new_session=True, **kw)
-        with self._lock:
-            self.procs.append(p)
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+        try:
+            p = subprocess.Popen(argv, start_new_session=True, preexec_fn=_child_unblock, **kw)
+            with self._lock:
+                closed = self.closed
+                if not closed:
+                    self.procs.append(p)
+            if closed:                    # stop_all already ran (another thread is exiting)
+                self._kill(p)
+                raise BenchError("the run is stopping", "interrupted")
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
         return p
 
     @staticmethod
@@ -1500,6 +1812,18 @@ class Registry:
             return r is None
         return p.poll() is None
 
+    @staticmethod
+    def _kill(p):
+        """SIGKILL the whole group (leader still unreaped), then reap the leader."""
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+
     def stop(self, p, grace=5.0):
         """SIGTERM the group, wait for the leader, SIGKILL whatever is left of the group,
         then reap. The leader is only reaped after the group has been killed."""
@@ -1511,38 +1835,55 @@ class Registry:
             end = time.monotonic() + grace
             while self.alive(p) and time.monotonic() < end:
                 time.sleep(0.05)
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                p.wait(5)
-            except subprocess.TimeoutExpired:
-                pass
+            self._kill(p)
         with self._lock:
             if p in self.procs:
                 self.procs.remove(p)
 
     def stop_all(self):
         with self._lock:
+            self.closed = True
             procs = list(reversed(self.procs))
         for p in procs:
             self.stop(p, grace=3.0)
 
     def run(self, argv, timeout=30, env=None):
         """Run a short command in its own group; returns (exit code, stdout+stderr text)
-        or (None, reason) when it can't run or times out."""
+        or (None, reason) when it can't run or times out. Output is read on a thread; when
+        the leader exits (seen without reaping it) the group is killed, so a helper it left
+        behind can't outlive it, and only then is the leader reaped."""
         try:
             p = self.spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         except OSError as e:
             return None, f"can't run {os.path.basename(argv[0])}: {e.strerror}"
-        try:
-            out, _ = p.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        chunks = []
+
+        def read():
+            try:
+                while c := p.stdout.read1(65536):
+                    chunks.append(c)
+            except (OSError, ValueError):
+                pass
+        reader = start_thread(read)
+        end = time.monotonic() + timeout
+        while self.alive(p) and time.monotonic() < end:
+            time.sleep(0.01)
+        timed_out = self.alive(p)
+        if timed_out:
             self.stop(p)
+        else:
+            self._kill(p)
+            with self._lock:
+                if p in self.procs:
+                    self.procs.remove(p)
+        reader.join(5)
+        try:
+            p.stdout.close()
+        except OSError:
+            pass
+        if timed_out:
             return None, f"{os.path.basename(argv[0])} timed out"
-        self.stop(p)
-        return p.returncode, out.decode("utf-8", "replace")
+        return p.returncode, b"".join(chunks).decode("utf-8", "replace")
 
 
 def install_signal_handlers(registry):
@@ -1557,10 +1898,20 @@ def install_signal_handlers(registry):
     atexit.register(registry.stop_all)
 
 
-def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+# llama-server b13435 logs each address once it has loaded the model and is ready:
+# "srv  server_on_li: listening on http://127.0.0.1:PORT" (tools/server/server.cpp,
+# server_on_listening; the host may be shown as localhost).
+_LISTENING_RE = re.compile(r"listening on https?://(?:127\.0\.0\.1|localhost):(\d{1,5})\b")
+# python3 -m http.server 0: "Serving HTTP on 127.0.0.1 port PORT (http://...) ..."
+_SERVING_RE = re.compile(r"Serving HTTP on 127\.0\.0\.1 port (\d{1,5})\b")
+
+
+def listening_port(log_text, pattern=_LISTENING_RE):
+    """The loopback port a server says it is listening on, or None."""
+    m = pattern.search(log_text or "")
+    if not m or not 0 < int(m[1]) < 65536:
+        return None
+    return int(m[1])
 
 
 def http_json(port, method, path, body=None, key=None, timeout=30):
@@ -1598,8 +1949,10 @@ class Server:
         self.proc = self.port = None
         self.log_path = None
 
-    def argv(self, port):
-        a = [self.build["server"], "-m", self.model, "--host", "127.0.0.1", "--port", str(port),
+    def argv(self):
+        # --port 0: the server binds a free port itself and logs it (no window in which
+        # another process could take a port we picked and receive the key).
+        a = [self.build["server"], "-m", self.model, "--host", "127.0.0.1", "--port", "0",
              "-c", str(CTX), "-np", "1", "-b", str(BATCH), "-ub", str(UBATCH),
              "-t", str(self.b.threads), "--jinja", "--reasoning-format", "deepseek"]
         if self.backend == "cpu":
@@ -1631,48 +1984,46 @@ class Server:
                 "priority": "nice 19, ionice idle" if self.priority_low else "normal"}
 
     def start(self):
-        """Start and wait for /health. Retries on a port taken between our check and the
-        server's bind. Returns launch-to-ready seconds."""
+        """Start, read the bound port from the log, then wait for /health. Returns
+        launch-to-ready seconds."""
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("LLAMA_ARG_", "GGML_", "LLAMA_API_KEY"))}
         env["LLAMA_API_KEY"] = self.key
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         env["LD_LIBRARY_PATH"] = ":".join(self.build["libs"] + [env.get("LD_LIBRARY_PATH", "")]).rstrip(":")
-        last = ""
-        for attempt in range(3):
-            self.port = free_port()
-            self.log_path = os.path.join(self.b.raw, f"{self.log_name}-{self.b.next_id()}.log")
-            log = open(self.log_path, "wb")
-            t0 = time.monotonic()
-            try:
-                self.proc = self.b.reg.spawn(self.argv(self.port), stdout=log,
-                                             stderr=subprocess.STDOUT, env=env)
-            except OSError as e:
-                log.close()
-                raise BenchError(f"can't start llama-server: {e.strerror}") from None
+        self.b.touched.add(self.model)
+        self.port = None
+        self.log_path = os.path.join(self.b.raw, f"{self.log_name}-{self.b.next_id()}.log")
+        log = open(self.log_path, "wb")
+        t0 = time.monotonic()
+        try:
+            self.proc = self.b.reg.spawn(self.argv(), stdout=log, stderr=subprocess.STDOUT, env=env)
+        except OSError as e:
+            raise BenchError(f"can't start llama-server: {e.strerror}", "server_start") from None
+        finally:
             log.close()
-            self.b.sampler.pid = self.proc.pid
-            deadline = t0 + self.b.args.start_timeout
-            while time.monotonic() < deadline:
-                if not Registry.alive(self.proc):
-                    break
+        self.b.sampler.pid = self.proc.pid
+        deadline = t0 + self.b.args.start_timeout
+        while time.monotonic() < deadline and Registry.alive(self.proc):
+            if self.port is None:
+                self.port = listening_port(self.log_text())
+            if self.port is not None:
                 try:
                     st, _ = http_json(self.port, "GET", "/health", key=self.key, timeout=5)
                     if st == 200:
                         return time.monotonic() - t0
                 except (OSError, http.client.HTTPException):
                     pass
-                time.sleep(0.1)
-            alive = Registry.alive(self.proc)
-            self.stop()
-            last = self.log_tail()
-            if alive:
-                raise BenchError(f"llama-server not ready after {self.b.args.start_timeout} s")
-            if not re.search(r"bind|address already in use", last, re.I):
-                break
-        raise BenchError("llama-server exited during start-up: " +
-                         clean_text(last.strip().splitlines()[-1] if last.strip() else "no output",
-                                    self.b.secrets))
+            time.sleep(0.1)
+        alive = Registry.alive(self.proc)
+        self.stop()
+        last = self.log_tail()
+        if alive:
+            what = "not ready" if self.port else "no listening port in its log"
+            raise BenchError(f"llama-server {what} after {self.b.args.start_timeout} s",
+                             "server_timeout")
+        raise BenchError("llama-server exited during start-up", "server_start",
+                         detail=last.strip().splitlines()[-1] if last.strip() else "no output")
 
     def log_text(self):
         try:
@@ -1694,11 +2045,13 @@ class Server:
             st, data = http_json(self.port, method, path, body, self.key,
                                  timeout or self.b.args.request_timeout)
         except (OSError, http.client.HTTPException) as e:
-            raise BenchError(f"{path} failed: {type(e).__name__}") from None
+            raise BenchError(f"{path.strip('/')} request failed: {type(e).__name__}",
+                             "request") from None
         if st != 200:
             msg = (data or {}).get("error", {}) if isinstance(data, dict) else {}
             msg = msg.get("message") if isinstance(msg, dict) else msg
-            raise BenchError(f"{path} returned HTTP {st}: {clean_text(msg or '', self.b.secrets)}")
+            raise BenchError(f"{path.strip('/')} request returned HTTP {st}", "server_http",
+                             detail=str(msg) if msg else None)
         return data
 
     def chat(self, messages, max_tokens, thinking=False, ignore_eos=True):
@@ -1716,20 +2069,20 @@ class Server:
                                   "Authorization": f"Bearer {self.key}"})
             resp = conn.getresponse()
             if resp.status != 200:
-                raise BenchError(f"chat request returned HTTP {resp.status}")
+                raise BenchError(f"chat request returned HTTP {resp.status}", "server_http")
             deadline = t0 + timeout
 
             def chunks():
                 while True:
                     if time.monotonic() > deadline:
-                        raise BenchError(f"request timed out after {timeout} s")
+                        raise BenchError(f"request timed out after {timeout} s", "request")
                     c = resp.read1(65536)
                     if not c:
                         return
                     yield c
             return scan_stream(chunks(), t0, time.monotonic)
         except (OSError, http.client.HTTPException) as e:
-            raise BenchError(f"chat request failed: {type(e).__name__}") from None
+            raise BenchError(f"chat request failed: {type(e).__name__}", "request") from None
         finally:
             conn.close()
 
@@ -1763,19 +2116,34 @@ class Prompts:
         return [{"role": "user", "content": self.INSTRUCTION + body}]
 
     def make(self, target):
-        """(messages, expected prompt tokens) with about target tokens after templating."""
+        """(messages, expected prompt tokens) aiming at target tokens after templating.
+        The expected count may still miss target after the attempts; the trial checks it
+        against target (prompt_problems) and is invalid when it does."""
         if target in self.cache:
             return self.cache[target]
         n = max(16, target - 40)
-        for _ in range(3):
+        for _ in range(4):
             body = self.s.api("POST", "/detokenize", {"tokens": self.tokens[:n]})["content"]
             msgs = self.messages(body)
             exp = expected_tokens(self.s, msgs)
-            if exp is None or abs(exp - target) <= 2:
+            if exp is None or abs(exp - target) <= PROMPT_TOLERANCE:
                 break
-            n += target - exp
+            n = max(1, n + target - exp)
         self.cache[target] = (msgs, exp)
         return msgs, exp
+
+
+def prompt_problems(target, expected, timings):
+    """Problems with a trial's prompt length against the size it stands for: the
+    calibrated (templated) length and the server's own count must both be within
+    PROMPT_TOLERANCE of target."""
+    problems = []
+    if expected is not None and abs(expected - target) > PROMPT_TOLERANCE:
+        problems.append(f"calibrated prompt is {expected} tokens, target {target}")
+    pn = timings.get("prompt_n") if isinstance(timings, dict) else None
+    if isinstance(pn, int) and abs(pn - target) > PROMPT_TOLERANCE:
+        problems.append(f"evaluated {pn} prompt tokens for a {target}-token trial")
+    return problems
 
 
 # ------------------------------------------------------------------- the run
@@ -1791,6 +2159,9 @@ class Bench:
         self.threads = None
         self.sampler = None
         self.raw = None
+        self.touched = set()        # model files read so far in this run (hashed or loaded)
+        self.to_download = set()    # (kind, key) of the pins the download plan accepted
+        self.browser_lost = False
 
     def next_id(self):
         self._id += 1
@@ -1862,14 +2233,20 @@ class Bench:
         return parse_nvidia_gpus(self.nvidia_smi("gpus"))
 
     def resolve_tier(self):
+        """(tier, source). vesper-ai-tier prints the shipped hardware tiers low, mid or high;
+        they map to the benchmark's: low -> basic (below the Basic minimum), mid -> basic,
+        high -> standard. Performance and Plus are never detected: choose them with --tier."""
         if self.args.tier:
-            return self.args.tier, "chosen"
+            return self.args.tier, "chosen with --tier"
         if shutil.which("vesper-ai-tier"):
             rc, out = self.reg.run(["vesper-ai-tier"], timeout=20)
             words = re.findall(r"[a-z]+", (out or "").lower()) if rc == 0 else []
             for w in reversed(words):
+                if w in DETECTED_TIERS:
+                    tier, note = DETECTED_TIERS[w]
+                    return tier, f"vesper-ai-tier said {w}{note}"
                 if w in TIERS:
-                    return w, "vesper-ai-tier"
+                    return w, f"vesper-ai-tier said {w}"
         return "basic", "default (vesper-ai-tier gave no tier)"
 
     # ---- downloads
@@ -1893,69 +2270,95 @@ class Bench:
                 out.append(p)
         return out
 
+    def plan_state(self, pin):
+        """("cached", 0) for a verified file, else ("download", bytes still to fetch). A
+        complete file without a matching verification record is hashed now, so the plan
+        (and its consent and space budget) is based on verified state."""
+        path = pin_path(self.cache, pin)
+        if verified_quickly(path, pin):
+            return "cached", 0
+        if verify_file(path, pin, check_hash=False)[0] == "ok":
+            self.say(f"  checking {pin.file} ({pin.size / GiB:.2f} GiB) against its pin")
+            self.touched.add(path)
+            if verify_and_record(path, pin)[0] == "ok":
+                return "cached", 0
+            self.say(f"  {pin.file} doesn't match its pin; it will be downloaded again")
+            os.remove(path)                      # corrupt, so of no use
+            return "download", pin.size
+        part = path + ".part"
+        have = os.path.getsize(part) if os.path.isfile(part) else 0
+        return "download", pin.size - have if have <= pin.size else pin.size
+
     def confirm_downloads(self, files):
-        # Size only here: get_file verifies the hash before a file is used.
-        todo = [p for p in files
-                if verify_file(pin_path(self.cache, p), p, check_hash=False)[0] != "ok"]
+        plan = [(p, *self.plan_state(p)) for p in files]
+        todo = [(p, left) for p, state, left in plan if state != "cached"]
         if todo and self.args.first_use:
-            raise BenchError("--first-use doesn't download: run once without it first, then reboot")
-        compressed = sum(p.size for p in todo)
+            raise BenchError("--first-use doesn't download: run once without it first, then reboot",
+                             "download")
+        compressed = sum(left for _, left in todo)
         # Archive contents aren't pinned, so their unpacked size is estimated at 3x;
-        # safe_extract checks the exact size before unpacking.
-        unpacked = sum(3 * p.size for p in todo if p.is_archive)
+        # unpack checks the exact size before unpacking.
+        unpacked = sum(3 * p.size for p, _ in todo if p.is_archive)
         need = compressed + unpacked + GiB
         free = shutil.disk_usage(self.cache).free
         self.say("Files for this run:")
-        for p in files:
-            state = "cached" if p not in todo else f"{p.size / GiB:.2f} GiB"
-            self.say(f"  {p.repo} {p.revision[:12]} {p.file} ({p.license}): {state}")
+        for p, state, left in plan:
+            shown = "cached" if state == "cached" else (
+                f"{left / GiB:.2f} GiB" + (f" (resuming; {p.size / GiB:.2f} GiB in all)"
+                                           if left < p.size else ""))
+            self.say(f"  {p.repo} {p.revision[:12]} {p.file} ({p.license}): {shown}")
         self.say(f"Download {compressed / GiB:.2f} GiB; with unpacking about {need / GiB:.2f} GiB "
                  f"of disk; free: {free / GiB:.2f} GiB.")
         if need > free:
-            raise BenchError("not enough free disk for this run")
+            raise BenchError("not enough free disk for this run", "disk")
         if todo and not self.args.yes:
             if not sys.stdin.isatty():
-                raise BenchError("downloads needed: run again with --yes to accept them")
+                raise BenchError("downloads needed: run again with --yes to accept them", "download")
             if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
-                raise BenchError("cancelled")
+                raise BenchError("cancelled", "cancelled")
+        self.to_download = {(p.kind, p.key) for p, _ in todo}
 
-    def get_file(self, pin, check_hash=True):
-        """A verified local copy of a pinned file, downloading it if needed. With
-        check_hash=False (first use) only the size is checked now; the caller verifies
-        the hash after the timed request, so hashing doesn't warm the file cache."""
+    def get_file(self, pin):
+        """A verified local copy of a pinned file. Only files the accepted plan listed are
+        downloaded; any other must still verify (by its record, or hashed now)."""
         override = dict(self.args.model_file or [])
         if pin.kind == "model" and pin.key in override:
             return override[pin.key]
-        if not check_hash:
-            path = pin_path(self.cache, pin)
-            state, why = verify_file(path, pin, check_hash=False)
-            if state != "ok":
-                raise BenchError(why)
-            return path
+        path = pin_path(self.cache, pin)
+        if not verified_quickly(path, pin):
+            self.touched.add(path)
         try:
-            return download_pin(pin, self.cache, log=self.say)
+            return download_pin(pin, self.cache, log=self.say,
+                                allow_download=(pin.kind, pin.key) in self.to_download)
         except OSError as e:
-            raise BenchError(f"download of {pin.file} failed: {type(e).__name__}") from None
+            raise BenchError(f"download of {pin.file} failed: {type(e).__name__}",
+                             "download") from None
 
     def get_build(self, pins, backend):
-        """Unpacked llama.cpp build for a backend: {"server", "bench", "libs", "top"}."""
+        """Unpacked llama.cpp build for a backend: {"server", "bench", "libs", "top"}.
+        Each build lives in a folder named from the pins it holds (for CUDA, the build and
+        its runtime), installed in one rename with a manifest that is checked before every
+        use; an install that doesn't match is removed and installed again."""
         if self.args.llama_dir:
             top = self.args.llama_dir
         else:
             pin = pins[("llama", backend)]
-            top = os.path.join(self.cache, "llama", pin.revision, backend)
-            mark = os.path.join(top, ".vesper-verified")
-            if not (os.path.exists(mark) and open(mark).read().strip() == pin.sha256):
-                archive = self.get_file(pin)
-                safe_extract(archive, top)
-                if backend == "cuda":
-                    rt = pins[("llama", "cudart")]
-                    safe_extract(self.get_file(rt), os.path.join(top, "cudart"))
-                with open(mark, "w") as f:
-                    f.write(pin.sha256 + "\n")
+            parts = [(pin, "")] + ([(pins[("llama", "cudart")], "cudart")] if backend == "cuda" else [])
+            digest = hashlib.sha256("\n".join(p.sha256 for p, _ in parts).encode()).hexdigest()
+            top = os.path.join(self.cache, "llama", pin.revision, f"{backend}-{digest[:16]}")
+            if os.path.lexists(top):
+                ok, why = check_install(top, digest)
+                if not ok:
+                    self.say(f"  the {backend} build doesn't match its manifest ({why}); reinstalling")
+                    if os.path.islink(top) or not os.path.isdir(top):
+                        os.remove(top)
+                    else:
+                        shutil.rmtree(top)
+            if not os.path.lexists(top):
+                install_build([(self.get_file(p), sub) for p, sub in parts], top, digest)
         server = find_file(top, "llama-server")
         if not server:
-            raise BenchError(f"no llama-server in the {backend} build")
+            raise BenchError(f"no llama-server in the {backend} build", "install")
         return {"server": server, "bench": find_file(top, "llama-bench"),
                 "libs": lib_dirs(top), "top": top}
 
@@ -1987,16 +2390,19 @@ class Bench:
         pages = os.path.join(FIXTURES, "pages")
         names = sorted(n for n in os.listdir(pages) if n.endswith(".html"))
         log_path = os.path.join(self.raw, "pages.log")
-        for _ in range(3):
-            port = free_port()
-            with open(log_path, "wb") as log:
-                self.page_server = self.reg.spawn(
-                    [sys.executable, "-I", "-u", "-m", "http.server", str(port),
-                     "--bind", "127.0.0.1", "--directory", pages], stdout=log, stderr=subprocess.STDOUT)
-            if self._wait_port(port, self.page_server):
-                break
-            self.reg.stop(self.page_server)
-        else:
+        # Port 0: the page server binds a free port and prints it.
+        with open(log_path, "wb") as log:
+            self.page_server = self.reg.spawn(
+                [sys.executable, "-I", "-u", "-m", "http.server", "0",
+                 "--bind", "127.0.0.1", "--directory", pages], stdout=log, stderr=subprocess.STDOUT)
+        port = None
+        end = time.monotonic() + 10
+        while port is None and time.monotonic() < end and Registry.alive(self.page_server):
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                port = listening_port(f.read(), _SERVING_RE)
+            if port is None:
+                time.sleep(0.1)
+        if port is None or not self._wait_port(port, self.page_server):
             base["reason"] = "the page server didn't start"
             return
         self.profile = tempfile.mkdtemp(prefix="ai-bench-brave-")
@@ -2022,6 +2428,23 @@ class Bench:
         base["browser"] = "measured"
         time.sleep(5)          # let the pages settle before the baseline
 
+    def browser_check(self):
+        """At the start and end of each measured block: "valid" while the benchmark's Brave
+        and page server still run, "invalid" once either has gone (the baseline is then
+        marked lost), "none" in a run without the browser load."""
+        base = self.report.get("baseline") or {}
+        if self.browser_lost:
+            return "invalid"
+        if base.get("browser") != "measured":
+            return "none"
+        if all(Registry.alive(p) for p in (getattr(self, "browser", None),
+                                           getattr(self, "page_server", None)) if p):
+            return "valid"
+        self.browser_lost = True
+        base.update(browser="lost", reason="Brave or its page server exited during the run")
+        self.say("  the benchmark browser has exited: later blocks have no desktop load")
+        return "invalid"
+
     @staticmethod
     def _wait_port(port, proc, timeout=10):
         end = time.monotonic() + timeout
@@ -2045,46 +2468,78 @@ class Bench:
     # ---- cooling
 
     def wait_cool(self, start_temp):
-        """Laptops: wait until the CPU is within COOL_DELTA of the starting temperature."""
+        """Laptops: wait until the CPU is within COOL_DELTA of the starting temperature.
+        Returns {"state": "not needed" | "cooled" | "timeout", "temp": C or None}."""
         if start_temp is None or not self.report["system"].get("laptop"):
-            return None
+            return {"state": "not needed", "temp": None}
         end = time.monotonic() + 15 * 60
+        t = None
         while time.monotonic() < end:
             t = cpu_temp(read_temps(self.root))
             if t is None or t <= start_temp + COOL_DELTA:
-                return t
+                return {"state": "cooled", "temp": t}
             self.say(f"  cooling: {t:.0f} C, waiting for {start_temp + COOL_DELTA:.0f} C")
             time.sleep(15)
-        return "timeout"
+        self.say("  cooling timed out: this pass can't qualify speed gates")
+        return {"state": "timeout", "temp": t}
 
     # ---- one model on one backend
 
     @staticmethod
     def new_result(pin, placement, backend, device, telemetry):
+        # Lists hold one entry per pass (laptop runs measure each backend in two passes).
         return {"config": pin.key, "model": pin.file,
                 "quant": "Q4_K_M" if "Q4_K_M" in pin.file else None,
                 "backend": backend, "device": device.name if device else None,
                 "placement": placement, "state": "valid", "reason": "",
                 "telemetry": telemetry[0] or telemetry[1],
-                "resident": [], "unloaded": [], "first_use": [], "metrics": {}}
+                "resident": [], "unloaded": [], "first_use": [], "full_context": [],
+                "thinking_checks": [], "sustained": [], "cooling": [], "desktop_load": [],
+                "metrics": {}}
+
+    def fit_check(self, pin, placement, backend, device):
+        """Why the model can't be loaded now (rough fit: file + 1.5 GiB working set, keeping
+        the memory floor and the VRAM reserve), or None."""
+        avail = self._mem_available() or 0
+        need_ram = pin.size + int(1.5 * GiB) if backend == "cpu" or placement == "experts-in-ram" \
+            else int(1.5 * GiB)
+        if avail - need_ram < MEM_FLOOR:
+            return (f"not enough free memory: needs about {need_ram / GiB:.1f} GiB plus the "
+                    "4 GiB floor")
+        if device and placement == "full" and pin.size + GiB > device.free_mib * MiB - VRAM_RESERVE:
+            return (f"{device.name} has {device.free_mib} MiB free; the model doesn't fit with "
+                    "the 1 GiB reserve")
+        return None
+
+    def first_use_file(self, pin):
+        """(path, reason first use is unmeasured or None, hash after the run). A cold start
+        needs a file nothing in this run has read: launched unhashed only when its
+        verification record matches; otherwise it is hashed first and the start is warm."""
+        override = dict(self.args.model_file or [])
+        if pin.key in override:
+            return override[pin.key], None, False
+        path = pin_path(self.cache, pin)
+        if path in self.touched:
+            return self.get_file(pin), "the model was already read in this run (warm start)", False
+        if verified_quickly(path, pin):
+            return path, None, True
+        return (self.get_file(pin), "not verified before the cold start (hashed first, so warm)",
+                False)
+
+    def _sample_now(self):
+        try:
+            self.sampler.sample_once()
+        except Exception:        # a sampler hiccup must not end the run
+            pass
 
     def run_block(self, res, pin, placement, backend, device, build, trials, telemetry):
         """Measure one model on one backend into res (see new_result)."""
         key = pin.key
-        # Rough fit check before loading: file + 1.5 GiB working set, keeping the floors.
-        avail = parse_meminfo(self.root.read("proc", "meminfo")).get("MemAvailable") or 0
-        need_ram = pin.size + int(1.5 * GiB) if backend == "cpu" or placement == "experts-in-ram" \
-            else int(1.5 * GiB)
-        if avail - need_ram < MEM_FLOOR:
-            res.update(state="skipped", reason=f"not enough free memory: needs about "
-                       f"{need_ram / GiB:.1f} GiB plus the 4 GiB floor")
-            return res
-        if device and placement == "full" and pin.size + GiB > device.free_mib * MiB - VRAM_RESERVE:
-            res.update(state="skipped", reason=f"{device.name} has {device.free_mib} MiB free; "
-                       "the model doesn't fit with the 1 GiB reserve")
+        why = self.fit_check(pin, placement, backend, device)
+        if why:
+            res.update(state="skipped", reason=why)
             return res
         first_use = self.args.first_use
-        model_path = self.get_file(pin, check_hash=not first_use)
         mark = self.sampler.mark()
         before = self._mem_available()
         current = []            # the running server, stopped in finally
@@ -2099,6 +2554,7 @@ class Bench:
             r = srv.chat(msgs, ANSWER_TOKENS)
             t = r["timings"] or {}
             problems = check_counts(r["timings"], expected, ANSWER_TOKENS)
+            problems += prompt_problems(n_prompt, expected, r["timings"])
             if r["first_visible"] is None:
                 problems.append("no visible content")
             return {"state": "invalid" if problems else "ok", "prompt": n_prompt,
@@ -2110,9 +2566,10 @@ class Bench:
 
         try:
             if first_use:
+                model_path, warm, hash_after = self.first_use_file(pin)
                 # Right after boot the first thing to touch the model is this request, so
-                # the prompt (about 512 tokens) isn't calibrated first; its length and the
-                # file's hash are checked afterwards.
+                # the prompt (about 512 tokens) isn't calibrated first; its length is
+                # checked afterwards and the server's own count reported.
                 srv = server()
                 launch = srv.start()
                 res["settings"] = srv.settings()
@@ -2127,17 +2584,21 @@ class Bench:
                     problems.append("no visible content")
                 if not ok:
                     problems.append("offload check failed")
-                state, why = verify_file(model_path, pin)
-                if state != "ok" and key not in dict(self.args.model_file or []):
-                    problems.append(why)
-                    res.update(state="invalid", reason=why)
+                if hash_after:            # after the timed request, so it can't warm it
+                    state, why = verify_and_record(model_path, pin)
+                    if state != "ok":
+                        problems.append(why)
+                        res.update(state="invalid", reason=why)
                 res["first_use"].append({
-                    "state": "invalid" if problems else "ok", "prompt": 512,
+                    "state": "invalid" if problems else ("unmeasured" if warm else "ok"),
+                    "prompt": t.get("prompt_n"),
                     "first_content_s": r["first_visible"], "launch_to_ready_s": launch,
                     "prompt_tokens": t.get("prompt_n"), "expected_prompt_tokens": exp,
-                    "answer_tokens": t.get("predicted_n"), "problems": problems})
+                    "answer_tokens": t.get("predicted_n"),
+                    "problems": problems + ([warm] if warm else [])})
                 return res
 
+            model_path = self.get_file(pin)
             srv = server()
             srv.start()
             res["settings"] = srv.settings()
@@ -2154,14 +2615,24 @@ class Bench:
             short = [{"role": "user", "content": "Name one colour of the sky, in one word."}]
             th = [srv.chat(short, 256, thinking=t, ignore_eos=False) for t in (False, True, False)]
             st, why = thinking_verdict(*th)
-            res["thinking"] = {"state": st, "reason": why}
+            res["thinking_checks"].append({"state": st, "reason": why})
+            res["thinking"] = combine_thinking(res["thinking_checks"])
             self.say(f"  {key} on {backend}: resident trials")
             for _ in range(trials):
                 for n in PROMPT_SIZES:
                     res["resident"].append(trial(srv, n, *made[n]))
-            res["full_context"] = trial(srv, FULL_CTX_PROMPT, *prompts.make(FULL_CTX_PROMPT))
+            # Near-full context, for the memory gates: samples are taken right before and
+            # after it (server still loaded) on top of the sampler's own.
+            fc_mark = self.sampler.mark()
+            self._sample_now()
+            fc = trial(srv, FULL_CTX_PROMPT, *prompts.make(FULL_CTX_PROMPT))
+            self._sample_now()
+            fc_samples = [x for x in self.sampler.since(fc_mark) if x.get("mem_available") is not None]
+            fc["memory_samples"] = len(fc_samples)
+            fc["mem_available_min"] = min((x["mem_available"] for x in fc_samples), default=None)
+            res["full_context"].append(fc)
             if self.args.sustained:
-                res["sustained"] = self.sustained(srv, made[512], telemetry)
+                res["sustained"].append(self.sustained(srv, made[512], telemetry))
             srv.stop()
             if self.args.llama_bench and build.get("bench"):
                 res["llama_bench"] = self.llama_bench(build, model_path, backend, device, placement)
@@ -2181,9 +2652,10 @@ class Bench:
                     res["unloaded"].append(tr)
                     srv.stop()
         except BenchError as e:
-            res.update(state="error", reason=str(e))
+            res.update(state="error", reason=e.msg, error_code=e.code, error_detail=str(e))
         except BaseException:
-            res.update(state="interrupted", reason="the run was interrupted")
+            res.update(state="interrupted", reason="the run was interrupted",
+                       error_code="interrupted")
             raise
         finally:
             self._metrics(res)
@@ -2237,8 +2709,9 @@ class Bench:
         if ready:
             m["launch_to_ready_median_s"] = statistics.median(ready)
         for t in res["first_use"]:
-            m["first_use_launch_to_ready_s"] = t["launch_to_ready_s"]
-            m["first_use_first_content_s"] = t["first_content_s"]
+            if t["state"] == "ok":
+                m["first_use_launch_to_ready_s"] = t["launch_to_ready_s"]
+                m["first_use_first_content_s"] = t["first_content_s"]
 
     def sustained(self, srv, made, telemetry):
         """--sustained: generate continuously, logging speed, clocks and temperatures
@@ -2292,38 +2765,40 @@ class Bench:
 
     def cuda_preflight(self, pins, devices_by_backend):
         """CUDA only when the driver is new enough and the tiny model runs fully on the
-        GPU, before any large download. Returns (ok, reason)."""
+        GPU, before any large download. Returns (ok, reason, BenchError or None)."""
         gpus = self.nvidia_gpus()
         if not gpus:
-            return False, "nvidia-smi found no NVIDIA GPU"
+            return False, "nvidia-smi found no NVIDIA GPU", None
         drv = gpus[0]["driver_version"]
         if not driver_meets(drv):
             return False, (f"driver {drv} is older than {'.'.join(map(str, CUDA_MIN_DRIVER))}, "
-                           "the minimum for CUDA 12.8")
+                           "the minimum for CUDA 12.8"), None
         try:
             build = self.get_build(pins, "cuda")
         except BenchError as e:
-            return False, str(e)
+            return False, e.msg, e
         devices = self.list_devices(build)
         devices_by_backend["cuda"] = (devices, build)
         dev, err = select_device(devices, "cuda", self.args.device.get("cuda"))
         if err:
-            return False, err
-        srv = Server(self, build, self.get_file(pins[("model", TINY_MODEL)]), "cuda", dev, "full",
-                     log_name="cuda-preflight")
+            return False, err, None
+        srv = None
         try:
+            srv = Server(self, build, self.get_file(pins[("model", TINY_MODEL)]), "cuda", dev,
+                         "full", log_name="cuda-preflight")
             srv.start()
             ok, reason, _ = check_offload(srv.log_text(), "cuda", dev.name)
             if not ok:
-                return False, f"tiny model check: {reason}"
+                return False, f"tiny model check: {reason}", None
             r = srv.chat([{"role": "user", "content": "Say hello."}], 8, ignore_eos=False)
             if not r["content"].strip():
-                return False, "tiny model produced no text on the GPU"
+                return False, "tiny model produced no text on the GPU", None
         except BenchError as e:
-            return False, f"tiny model check: {e}"
+            return False, f"tiny model check: {e.msg}", e
         finally:
-            srv.stop()
-        return True, ""
+            if srv:
+                srv.stop()
+        return True, "", None
 
     # ---- embedding
 
@@ -2366,22 +2841,39 @@ class Bench:
 
     # ---- quality
 
-    def quality(self, pins, rows, backend, device, build):
+    def quality(self, pins, configs, chosen):
+        """Quality tasks on the configurations measured valid: configs is [(key, placement,
+        backend)]. Each is checked again for fit and, once loaded, for placement."""
         with open(os.path.join(FIXTURES, "tasks.json"), encoding="utf-8") as f:
             tasks = json.load(f)["tasks"]
-        outputs = {}
-        for key, placement in rows:
-            if placement != "full":
+        outputs, skipped = {}, []
+        for key, placement, b in configs:
+            dev, build, _ = chosen[b]
+            pin = pins[("model", key)]
+            label = key if placement == "full" else f"{key} ({placement})"
+            why = self.fit_check(pin, placement, b, dev)
+            if why:
+                skipped.append({"config": label, "reason": why})
                 continue
-            srv = Server(self, build, self.get_file(pins[("model", key)]), backend, device,
-                         placement, log_name=f"quality-{key}")
+            srv = Server(self, build, self.get_file(pin), b, dev, placement,
+                         log_name=f"quality-{key}")
             try:
                 srv.start()
-                outputs[key] = {t["id"]: srv.chat(quality_messages(t), 256,
-                                                  ignore_eos=False)["content"].strip()
-                                for t in tasks}
+                ok, why, _ = check_offload(srv.log_text(), b, dev.name if dev else None, placement)
+                if not ok:
+                    skipped.append({"config": label, "reason": why})
+                    continue
+                outputs[label] = {t["id"]: srv.chat(quality_messages(t), 256,
+                                                    ignore_eos=False)["content"].strip()
+                                  for t in tasks}
             finally:
                 srv.stop()
+        if not outputs:
+            with open(os.path.join(self.out, "review-sheet.md"), "w", encoding="utf-8") as f:
+                f.write("# Quality review sheet\n\nNo configuration was measured valid and "
+                        "loaded, so there is nothing to review.\n")
+            return {"state": "unmeasured", "tasks": len(tasks), "skipped": skipped,
+                    "reason": "no configuration was measured valid and loaded"}
         # Review sheet with model names hidden: labels shuffled per task, key kept apart.
         rng = random.SystemRandom()
         sheet = ["# Quality review sheet", "",
@@ -2407,7 +2899,7 @@ class Bench:
             f.write("\n".join(sheet))
         with open(os.path.join(self.raw, "review-key.json"), "w", encoding="utf-8") as f:
             json.dump(key_map, f, indent=1)
-        return {"state": "unmeasured", "tasks": len(tasks),
+        return {"state": "unmeasured", "tasks": len(tasks), "skipped": skipped,
                 "reason": "awaiting the reviewer's verdicts (review-sheet.md); "
                           "automatic rubric checks are hints only",
                 "auto_checks": [{"config": k, "passed": v[0], "total": v[1]} for k, v in autos.items()]}
@@ -2428,26 +2920,54 @@ class Bench:
                 continue
             if self.args.first_use:
                 continue
+            if "invalid" in res.get("desktop_load", []):
+                block_caps.append("the browser load was lost during this configuration")
+            # Speed gates need every pass to start cool and a validated decoding workload.
+            speed_caps = list(block_caps)
+            if any(c.get("state") == "timeout" for c in res.get("cooling", [])):
+                speed_caps.append("cooling timed out before a pass, so its speed may be "
+                                  "throttled; it can't qualify sustained speed")
+            th = res.get("thinking") or {"state": "unmeasured", "reason": "not run"}
+            th_why = None
+            if th["state"] != "pass":
+                th_why = "thinking off/on/off check " + th["state"] + \
+                    (f": {th['reason']}" if th.get("reason") else "")
+            th_state = "fail" if th["state"] == "fail" else "unmeasured"
+            # Memory gates need a valid near-full-context trial in every pass, sampled.
+            fcs = res.get("full_context") or []
+            bad = [t for t in fcs if t.get("state") != "ok"]
+            if not fcs:
+                fc_why = "no near-full-context trial"
+            elif bad:
+                fc_why = "near-full-context trial invalid: " + "; ".join(bad[0].get("problems") or [])
+            elif any(not t.get("memory_samples") for t in fcs):
+                fc_why = "no memory samples during the near-full-context trial"
+            else:
+                fc_why = None
+
             for state in ("resident", "unloaded"):
                 for n in PROMPT_SIZES:
                     vals = [t["first_content_s"] for t in res[state]
                             if t["prompt"] == n and t["state"] == "ok"]
                     g = evaluate_gate(vals, GATE_FIRST_CONTENT[n], stat="p95", higher_is_better=False,
-                                      mode=mode, expected_n=trials, caps=block_caps)
+                                      mode=mode, expected_n=trials, caps=speed_caps)
                     if state == "unloaded":
                         g["reason"] = "; ".join(x for x in (g["reason"], "file cache uncontrolled") if x)
-                    out.append({**base, **g, "gate": f"first_content_{n}_{state}",
+                    out.append({**base, **_require(g, th_why, th_state),
+                                "gate": f"first_content_{n}_{state}",
                                 "threshold": GATE_FIRST_CONTENT[n], "unit": "s", "stat": "p95"})
             gen = [t["gen_tok_s"] for t in res["resident"] if t["state"] == "ok"]
-            out.append({**base, **evaluate_gate(gen, gen_min, stat="median", higher_is_better=True,
-                                                mode=mode, expected_n=2 * trials, caps=block_caps),
+            g = evaluate_gate(gen, gen_min, stat="median", higher_is_better=True,
+                              mode=mode, expected_n=2 * trials, caps=speed_caps)
+            out.append({**base, **_require(g, th_why, th_state),
                         "gate": "generation_speed", "threshold": gen_min, "unit": "tok/s",
                         "stat": "median"})
             mem = res.get("memory") or {}
             mins = [mem.get("mem_available_min")]
-            out.append({**base, **evaluate_gate(mins, MEM_FLOOR, stat="min", higher_is_better=True,
-                                                mode=mode, caps=block_caps,
-                                                unmeasured_reason="MemAvailable not readable"),
+            g = evaluate_gate(mins, MEM_FLOOR, stat="min", higher_is_better=True,
+                              mode=mode, caps=block_caps,
+                              unmeasured_reason="MemAvailable not readable")
+            out.append({**base, **_require(g, fc_why, "unmeasured"),
                         "gate": "mem_available_floor", "threshold": MEM_FLOOR, "unit": "bytes",
                         "stat": "min"})
             if res["backend"] != "cpu":
@@ -2460,11 +2980,12 @@ class Bench:
                         free = mem["vram_free_min"]
                     else:
                         why = "integrated GPU: its memory is RAM, covered by the MemAvailable gate"
-                out.append({**base, **evaluate_gate([free], VRAM_RESERVE, stat="min",
-                                                    higher_is_better=True, mode=mode, caps=block_caps,
-                                                    unmeasured_reason=why),
-                            "gate": "vram_reserve", "threshold": VRAM_RESERVE, "unit": "bytes",
-                            "stat": "min"})
+                g = evaluate_gate([free], VRAM_RESERVE, stat="min", higher_is_better=True,
+                                  mode=mode, caps=block_caps, unmeasured_reason=why)
+                if free is not None:
+                    g = _require(g, fc_why, "unmeasured")
+                out.append({**base, **g, "gate": "vram_reserve", "threshold": VRAM_RESERVE,
+                            "unit": "bytes", "stat": "min"})
         out.append({"gate": "compositor_missed_frames", "state": "unmeasured",
                     "reason": UNMEASURED[0][1]})
         emb = self.report.get("embedding")
@@ -2474,6 +2995,8 @@ class Bench:
                 ecaps.append("the qualifying embedding run must be on AC power")
             if emb.get("estimate"):
                 ecaps.append("10,000-chunk time is an estimate from a shorter run")
+            if "invalid" in emb.get("desktop_load", []):
+                ecaps.append("the browser load was lost during the embedding run")
             vals = [emb.get("chunks_per_s")] if emb.get("state") == "measured" else []
             out.append({**evaluate_gate(vals, EMBED_RATE, stat="min", higher_is_better=True,
                                         mode=mode, caps=ecaps,
@@ -2506,6 +3029,7 @@ class Bench:
         self.trials = a.trials or TRIALS[a.mode]
         rep["system"] = self.system_info()
         tier, source = self.resolve_tier()
+        self.say(f"tier: {tier} ({source})")
         spec = TIERS[tier]
         rows = list(spec["rows"])
         if a.plus_option and spec.get("plus_option"):
@@ -2557,8 +3081,10 @@ class Bench:
             # Builds and devices; CUDA first so its preflight runs before large downloads.
             builds = {}
             if "cuda" in backends:
-                ok, why = self.cuda_preflight(pins, builds)
+                ok, why, err = self.cuda_preflight(pins, builds)
                 rep["cuda"] = {"state": "supported" if ok else "unsupported", "reason": why}
+                if err:
+                    rep["cuda"].update(error_code=err.code, detail=str(err))
                 if not ok:
                     self.say(f"CUDA unsupported: {why}")
                     backends = [b for b in backends if b != "cuda"]
@@ -2594,7 +3120,7 @@ class Bench:
                 for b, n in passes:
                     if placement == "experts-in-ram" and b == "cpu":
                         continue
-                    self.wait_cool(start_temp)
+                    cooling = self.wait_cool(start_temp)
                     dev, build, tel = chosen[b]
                     self.say(f"{key} on {b} ({dev.name if dev else 'CPU'}): {n} trials")
                     pin = pins[("model", key)]
@@ -2602,41 +3128,51 @@ class Bench:
                     r = self.new_result(pin, placement, b, dev, tel)
                     if b not in done:
                         rep["results"].append(r)
-                    self.run_block(r, pin, placement, b, dev, build, n, tel)
-                    if b in done:              # second pass: merge into the first
-                        prev = done[b]
-                        for k in ("resident", "unloaded"):
-                            prev[k] += r[k]
-                        if r["state"] != "valid" and prev["state"] == "valid":
-                            prev.update(state=r["state"], reason=r["reason"])
-                        prev["memory"] = _merge_memory(prev.get("memory"), r.get("memory"))
-                        prev["metrics"] = {}
-                        self._metrics(prev)
-                    else:
-                        done[b] = r
+                    r["cooling"].append(cooling)
+                    r["desktop_load"].append(self.browser_check())
+                    try:
+                        self.run_block(r, pin, placement, b, dev, build, n, tel)
+                    finally:
+                        r["desktop_load"].append(self.browser_check())
+                        if b in done:          # second pass: merge into the first
+                            _merge_pass(done[b], r)
+                            self._metrics(done[b])
+                        else:
+                            done[b] = r
 
             if not a.skip_embedding and backends and not a.first_use:
                 b = backends[0]
                 dev, build, tel = chosen[b]
                 self.sampler.telemetry = tel
                 self.say(f"embedding on {b}")
+                load = [self.browser_check()]
                 try:
                     rep["embedding"] = self.embedding(pins, b, dev, build)
                 except BenchError as e:
-                    rep["embedding"] = {"state": "error", "reason": str(e), "backend": b}
+                    rep["embedding"] = {"state": "error", "reason": e.msg, "error_code": e.code,
+                                        "detail": str(e), "backend": b}
+                rep["embedding"]["desktop_load"] = load + [self.browser_check()]
             if not a.skip_quality and backends and not a.first_use:
-                b = backends[0]
-                dev, build, _ = chosen[b]
+                # Only configurations measured valid, each on its first valid backend.
+                configs = []
+                for key, placement in rows:
+                    for b in backends:
+                        if any(r.get("config") == key and r.get("placement") == placement and
+                               r.get("backend") == b and r.get("state") == "valid"
+                               for r in rep["results"]):
+                            configs.append((key, placement, b))
+                            break
                 self.say("quality tasks")
                 try:
-                    rep["quality"] = self.quality(pins, rows, b, dev, build)
+                    rep["quality"] = self.quality(pins, configs, chosen)
                 except BenchError as e:
-                    rep["quality"] = {"state": "unmeasured", "reason": f"error: {e}"}
+                    rep["quality"] = {"state": "unmeasured", "reason": f"error: {e.msg}",
+                                      "error_code": e.code, "detail": str(e)}
         except BenchError as e:
-            rep["run"]["error"] = str(e)
+            rep["run"].update(error=e.msg, error_code=e.code, error_detail=str(e))
         except (KeyboardInterrupt, SystemExit) as e:
             # Stop everything first, write what was measured, then let the exit go on.
-            rep["run"].update(interrupted=True, error="interrupted")
+            rep["run"].update(interrupted=True, error="interrupted", error_code="interrupted")
             self.stop_browser()
             self.reg.stop_all()
             self.sampler.stop()
@@ -2682,6 +3218,31 @@ class Bench:
                  "still identify a machine. Nothing has been uploaded.")
 
 
+def _require(gate, why, state):
+    """A gate whose prerequisite failed: keep its measurement, set state, add the reason."""
+    if not why:
+        return gate
+    return {**gate, "state": state,
+            "reason": "; ".join(x for x in (why, gate.get("reason")) if x)}
+
+
+def _merge_pass(prev, r):
+    """Merge a configuration's second pass into its first. Every record of both passes is
+    kept (trials, near-full-context runs, thinking checks, sustained logs, cooling and
+    browser checks), so gates are derived from both: a failure in either counts."""
+    for k in ("resident", "unloaded", "first_use", "full_context", "thinking_checks",
+              "sustained", "cooling", "desktop_load"):
+        prev[k] += r[k]
+    prev["thinking"] = combine_thinking(prev["thinking_checks"])
+    if r["state"] != "valid" and prev["state"] == "valid":
+        prev.update(state=r["state"], reason=r["reason"])
+        for k in ("error_code", "error_detail"):
+            if k in r:
+                prev[k] = r[k]
+    prev["memory"] = _merge_memory(prev.get("memory"), r.get("memory"))
+    prev["metrics"] = {}
+
+
 def _merge_memory(a, b):
     """Combine two memory summaries of the same model and backend (two passes)."""
     if not a or not b:
@@ -2709,27 +3270,39 @@ def cache_dir():
     return os.path.join(base, "vesper-ai-bench")
 
 
-def lock_cache(path):
-    """Hold an exclusive lock on the cache for this run (fcntl, released at exit)."""
+def lock_path(cache):
+    """The lock file: next to the cache, not in it, so --clean can hold it while it
+    deletes the cache."""
+    return os.path.join(os.path.dirname(os.path.abspath(cache)), "vesper-ai-bench.lock")
+
+
+def lock_cache(cache):
+    """Hold an exclusive lock on the cache for this run (fcntl, released when closed or at
+    exit). The lock file is never followed through a symlink and never truncated."""
     import fcntl
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    f = open(os.path.join(path, ".lock"), "w")
+    path = lock_path(cache)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as e:
+        raise BenchError(f"can't open the lock file {path}: {e.strerror}", "lock") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        raise BenchError("another ai-bench run is using the cache") from None
-    return f
+        os.close(fd)
+        raise BenchError("another ai-bench run is using the cache", "lock") from None
+    return os.fdopen(fd, "r+b", buffering=0)
 
 
 def clean_cache(path):
-    """--clean: delete the cache folder, and only it."""
+    """--clean: delete the cache folder, and only it, holding the lock throughout."""
     if os.path.basename(path.rstrip("/")) != "vesper-ai-bench" or os.path.islink(path):
         raise BenchError("refusing to delete an unexpected cache path")
-    if not os.path.exists(path):
-        print("Nothing to clean.")
-        return 0
     lock = lock_cache(path)
     try:
+        if not os.path.exists(path):
+            print("Nothing to clean.")
+            return 0
         shutil.rmtree(path)
     finally:
         lock.close()
@@ -2802,17 +3375,19 @@ def main(argv=None):
     args = parse_args(argv)
     cache = args.cache or cache_dir()
     try:
-        if args.clean:
-            return clean_cache(cache)
-        with open(PINS_PATH, encoding="utf-8") as f:
-            pins = parse_pins(f.read())
         if args.check_pins:
+            with open(PINS_PATH, encoding="utf-8") as f:
+                pins = parse_pins(f.read())
             for p in pins.values():
                 print(f"{p.kind} {p.key}: {p.url} ({p.size} bytes, {p.license}"
                       f"{', optional' if p.optional else ''})")
             return 0
         if os.geteuid() == 0:
             raise BenchError("refusing to run as root; run as your normal user")
+        if args.clean:
+            return clean_cache(cache)
+        with open(PINS_PATH, encoding="utf-8") as f:
+            parse_pins(f.read())
         if args.root == "/" and (platform.system() != "Linux" or platform.machine() != "x86_64"):
             raise BenchError("this script runs on Linux x86_64 only")
         os.makedirs(cache, mode=0o700, exist_ok=True)
