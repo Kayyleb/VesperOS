@@ -100,23 +100,33 @@ use() {
 	[ -f "$runners/$3" ] || die "the $2 runner is not installed ($runners/$3)"
 	now=$(status) || exit 1
 	[ "$now" != "$1" ] || return 0
-	turn "$4" false || die "can't change krunnerrc; nothing was switched"
+	# Both runners as they were, so a switch that fails part way can put them back:
+	# exit 1 always means the launcher keeps the search it had.
+	# (Read from the status just taken: it is "both", "none" or the name of the one on.)
+	new_runner=$2 old_runner=$4 new_was=false old_was=false
+	case $now in
+	both) new_was=true old_was=true ;;
+	none) ;;
+	*) old_was=true ;;
+	esac
+	turn "$4" false || undo "can't change krunnerrc"
 	# A key locked down ([$i]) is not written, though the write succeeds: never turn the
 	# new one on while the old one is still on.
 	if enabled "$4" "$5"; then
 		die "krunnerrc keeps $4 on (is it locked down?); nothing was switched"
 	fi
-	if ! turn "$2" true; then
-		# Put the old one back rather than leave no file search.
-		turn "$4" true || true
-		die "can't change krunnerrc; nothing was switched"
-	fi
-	now=$(status) || exit 1
-	if [ "$now" != "$1" ]; then
-		# The new one didn't take (locked down): the old one back on, rather than none.
-		turn "$4" true || true
-		die "krunnerrc still says $now (is it locked down?); nothing was switched"
-	fi
+	turn "$2" true || undo "can't change krunnerrc"
+	now=$(status) || undo "can't read krunnerrc"
+	# The new one didn't take (locked down).
+	[ "$now" = "$1" ] || undo "krunnerrc still says $now (is it locked down?)"
+}
+
+# Put both runners back as they were (the new one first, so both are never on), then
+# fail. Best effort: a write that fails here can't be helped.
+undo() {
+	turn "$new_runner" "$new_was" || true
+	turn "$old_runner" "$old_was" || true
+	die "$1; nothing was switched"
 }
 
 [ $# -le 1 ] || usage

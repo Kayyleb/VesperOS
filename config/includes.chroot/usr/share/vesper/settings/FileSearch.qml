@@ -164,6 +164,7 @@ Kirigami.ScrollablePage {
             s.reason = "";
         if (typeof s.reason !== "string")
             return null;
+        s.reason = shownReason(s.reason);
         for (const key of ["onAc", "idle"]) {
             if (s[key] === undefined)
                 s[key] = null;
@@ -258,6 +259,15 @@ Kirigami.ScrollablePage {
         default:
             return "Unknown";
         }
+    }
+
+    // The daemon's reasons (a policy error, why search is off) are its own sentences with
+    // no path in them; in case one ever has, anything that looks like a path, or is too
+    // long to be one of those sentences, is not shown.
+    function shownReason(text) {
+        if (text === "" || (text.length <= 200 && !/[\/~\\]/.test(text)))
+            return text;
+        return "details hidden because they may include a file name; run vesper-search ctl status in a terminal";
     }
 
     // The message for an error reply, by name. The daemon's own text is not used (only
@@ -434,7 +444,7 @@ Kirigami.ScrollablePage {
                     return lost(again);
                 policy = null;
                 if (reply.error.name === errorPrefix + "PolicyError") {
-                    policyError = reply.error.message || "unknown error";
+                    policyError = shownReason(reply.error.message || "unknown error");
                 } else {
                     policyError = "";
                     readError = readErrorText(reply);
@@ -679,6 +689,10 @@ Kirigami.ScrollablePage {
         property string okText: "OK"
         property var run: null
         standardButtons: QQC2.Dialog.NoButton
+        // Set here: Kirigami 6.13's defaults for these name its own enum before it exists
+        // and log a TypeError each time the dialog is made.
+        dialogType: 4  // PromptDialog.None
+        iconName: ""
         customFooterActions: [
             Kirigami.Action {
                 text: confirmDialog.okText
