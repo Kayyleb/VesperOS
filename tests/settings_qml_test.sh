@@ -2,14 +2,26 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# CI's settings-qml job sets VESPER_REQUIRE_QML_TESTS=1: there a missing part fails the
+# job instead of skipping the suite.
+skip() {
+    if [ "${VESPER_REQUIRE_QML_TESTS:-}" = 1 ]; then
+        echo "FAIL: $1" >&2
+        exit 1
+    fi
+    echo "SKIP: $1"
+    exit 0
+}
+
+if [ ! -f tests/settings_qml/tst_FileSearch.qml ]; then
+    skip "settings QML tests (tests/settings_qml/tst_FileSearch.qml missing)"
+fi
 runner=/usr/lib/qt6/bin/qmltestrunner
 if [ ! -x "$runner" ]; then
-    echo "SKIP: settings QML tests ($runner unavailable)"
-    exit 0
+    skip "settings QML tests ($runner unavailable)"
 fi
 if ! command -v dbus-run-session >/dev/null || ! python3 -B -c 'import dbus, dbus.mainloop.glib; from gi.repository import GLib' 2>/dev/null; then
-    echo "SKIP: settings QML tests need dbus-run-session, python3-dbus and python3-gi"
-    exit 0
+    skip "settings QML tests need dbus-run-session, python3-dbus and python3-gi"
 fi
 
 work=$(mktemp -d)

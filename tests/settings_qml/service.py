@@ -14,6 +14,8 @@ IFACE = SEARCH + "1"
 CONTROL = "org.vesper.SettingsTest"
 WORK = Path(os.environ["SETTINGS_TEST_DIR"])
 EVENTS = WORK / "events"
+# While this file exists, the fake helper's no-argument read waits (see vesper-file-search).
+HELPER_HOLD = WORK / "helper-hold"
 
 
 def record(**fields):
@@ -68,6 +70,7 @@ class Search(dbus.service.Object):
     def reset(self):
         self.policy = dict(enabled=True, hidden=True, remember_opens=False, roots=[], excludes=[])
         self.status = dict(state="current", entries=0, folders=0, unwatched=0, on_ac=False, idle=False)
+        self.unwatched = ["/unwatched"]
         self.errors = {}
         self.hold = ""
         self.pending = []
@@ -88,7 +91,7 @@ class Search(dbus.service.Object):
                 data = self.policy if member == "Policy" else self.status
                 result = [{k: variant(v) for k, v in data.items()}]
             elif member == "UnwatchedFolders":
-                result = [["/unwatched"]]
+                result = [dbus.Array(self.unwatched, signature="s")]
             elif member in ("SetEnabled", "SetHidden", "SetRememberOpens"):
                 key = {"SetEnabled": "enabled", "SetHidden": "hidden", "SetRememberOpens": "remember_opens"}[member]
                 self.policy[key] = args[0]
@@ -132,6 +135,7 @@ class Fixture(dbus.service.Object):
         cmd = json.loads(request)
         if cmd.get("reset"):
             owner_queries.clear()
+            HELPER_HOLD.unlink(missing_ok=True)
             search.release()
             self.start_daemon()
             EVENTS.write_text("")
@@ -146,9 +150,14 @@ class Fixture(dbus.service.Object):
         search.status.update(cmd.get("status", {}))
         if "errors" in cmd:
             search.errors = cmd["errors"]
+        if "unwatched" in cmd:
+            search.unwatched = list(cmd["unwatched"])
         if "hold" in cmd:
             search.hold = cmd["hold"]
+        if cmd.get("holdHelper"):
+            HELPER_HOLD.touch()
         if cmd.get("release"):
+            HELPER_HOLD.unlink(missing_ok=True)
             search.release()
         if cmd.get("drop"):
             search.remove_from_connection(self.daemon, "/org/vesper/Search")

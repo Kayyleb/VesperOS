@@ -149,10 +149,41 @@ Item {
                 app.requestActivate()
                 tryVerify(() => app.active && app.pageStack.currentItem !== null)
                 tilesPage = app.pageStack.currentItem
-                tilesPage.header.contentItem.text = "file search"
+                const state = fixture({reset: true})
+                owner = state.owner
+                // A fresh window: typing goes to the search field, also once everything
+                // deferred at activation has run (Kirigami's page focused its grid).
+                wait(300)
+                verify(search().activeFocus, "the search field has focus in a fresh window")
+                for (const c of "file search")
+                    keyClick(c)
+                compare(search().text, "file search")
                 tryVerify(() => !!tile())
-                fixture({reset: true})
-                openPage()
+                keyClick(Qt.Key_Return)
+                tryVerify(() => app.pageStack.currentItem !== tilesPage, 5000, "Return opened File Search")
+                page = app.pageStack.currentItem
+                tryCompare(page, "current", true)
+                tryCompare(page, "checking", false)
+                compare(page.choice, "baloo")
+                const backButton = buttonAt(page, "Back")
+                tryCompare(backButton, "activeFocus", true)
+                keyClick(Qt.Key_Tab)
+                tryCompare(buttonAt(page, "Use Vesper's Search"), "activeFocus", true)
+                keyClick(Qt.Key_Space)
+                tryCompare(page, "choice", "vesper")
+                // Focus follows the read to the button now in place of the one pressed.
+                tryVerify(() => { const b = buttonAt(page, "Use Baloo"); return !!b && b.activeFocus },
+                          5000, "focus on Use Baloo after the switch")
+                settled()
+                // And back: Tab from Back reaches the choice button shown.
+                backButton.forceActiveFocus()
+                keyClick(Qt.Key_Tab)
+                tryCompare(buttonAt(page, "Use Baloo"), "activeFocus", true)
+                keyClick(Qt.Key_Space)
+                tryCompare(page, "choice", "baloo")
+                settled()
+                tryCompare(page, "checking", false)
+                traffic(0, [helper(), helper("vesper"), helper(), ...reads(), helper("baloo"), helper()])
                 // All cases except the polling tests control when a read occurs.
                 page.windowActive = false
                 back()
@@ -166,6 +197,9 @@ Item {
                 owner = state.owner
                 home = state.home
                 verify(owner.startsWith(":"))
+                // The page lives as long as the window, and a turn-off's outcome is kept
+                // across Back by design: start each case without one.
+                page.deleteUnconfirmed = false
             }
 
             function cleanup() {
@@ -188,11 +222,31 @@ Item {
                 traffic(0, [helper(), ...reads()])
             }
 
-            function checkAction(member, activate, signature, args) {
+            function checkAction(member, activate, signature, args, before) {
                 const start = events().length
                 activate()
                 settled()
-                traffic(start, [call(member, service, signature, args), ...reads()])
+                traffic(start, [...(before || []), call(member, service, signature, args), ...reads()])
+            }
+
+            function search() { return tilesPage.header.contentItem }
+
+            // Kirigami's own Back: its PageRow's StandardKey.Back shortcut.
+            function altLeft() {
+                keyClick(Qt.Key_Left, Qt.AltModifier)
+                tryCompare(page, "current", false)
+                tryCompare(app.pageStack, "depth", 1)
+                compare(app.pageStack.currentItem, tilesPage)
+                tryVerify(() => tile() && tile().highlighted, 5000, "focus returned to File Search")
+            }
+
+            function dialogClosed() {
+                tryVerify(() => !buttonAt(Controls.Overlay.overlay, "Turn Off")
+                          && !buttonAt(Controls.Overlay.overlay, "Reset"), 3000, "confirmation closed")
+            }
+
+            function plainLabel(text) {
+                return visual(page, item => item instanceof T.Label && item.text === text)
             }
 
             function confirm(label) {
@@ -354,7 +408,7 @@ Item {
                 dialog.selectedFolder = row.url
                 if (row.path !== undefined) {
                     compare(parsed.path, row.path)
-                    checkAction("AddRoot", () => dialog.accepted(), "s", [row.path])
+                    checkAction("AddRoot", () => dialog.accepted(), "s", [row.path], [helper()])
                 } else {
                     const message = row.tag === "invalid-utf8"
                         ? "That folder's name can't be used here (it isn't valid UTF-8)."
@@ -404,7 +458,7 @@ Item {
                         dialog.selectedFolder = "file://" + home + "/chosen%20folder"
                         dialog.accepted()
                         dialog.close()
-                    }, "s", [home + "/chosen folder"])
+                    }, "s", [home + "/chosen folder"], [helper()])
                 }
             }
 
@@ -433,7 +487,15 @@ Item {
 
             function test_policyErrorReason() {
                 vesper({errors: {Policy: [prefix + "PolicyError", "invalid setting on line 4"]}})
-                verify(shown("invalid setting on line 4"))
+                // The reason is in a plain-text label of its own, not the InlineMessage
+                // (which would show markup as rich text).
+                const reason = plainLabel("The error: invalid setting on line 4")
+                verify(!!reason, "the reason's label")
+                compare(reason.textFormat, Text.PlainText)
+                const message = visual(page, item => item instanceof Kirigami.InlineMessage
+                                       && item.text.includes("settings have an error"))
+                verify(!!message)
+                verify(!message.text.includes("invalid setting"))
                 verify(!buttonAt(page, "File search"))
                 verify(!!buttonAt(page, "Reset to Defaults…"))
             }
@@ -469,10 +531,12 @@ Item {
             }
 
             function test_delayedRead_data() {
-                return [{tag: "Policy-Back", member: "Policy", leave: true},
-                        {tag: "Policy-switch", member: "Policy", leave: false},
-                        {tag: "Status-Back", member: "Status", leave: true},
-                        {tag: "Status-switch", member: "Status", leave: false}]
+                return [{tag: "Policy-Back", member: "Policy", leave: "back"},
+                        {tag: "Policy-AltLeft", member: "Policy", leave: "altLeft"},
+                        {tag: "Policy-switch", member: "Policy", leave: ""},
+                        {tag: "Status-Back", member: "Status", leave: "back"},
+                        {tag: "Status-AltLeft", member: "Status", leave: "altLeft"},
+                        {tag: "Status-switch", member: "Status", leave: ""}]
             }
 
             function test_delayedRead(row) {
@@ -482,8 +546,10 @@ Item {
                 page.refresh()
                 tryVerify(() => events().slice(start).some(e => e.member === row.member))
                 traffic(start, row.member === "Policy" ? [helper(), reads()[0]] : [helper(), ...reads()])
-                if (row.leave) {
+                if (row.leave === "back") {
                     back()
+                } else if (row.leave === "altLeft") {
+                    altLeft()
                 } else {
                     press("Use Baloo")
                     settled()
@@ -551,7 +617,9 @@ Item {
                 return [
                     {tag: "service", code: 3, text: "The launcher now uses Vesper's search, but its service couldn't be started."},
                     {tag: "write", code: 1, text: "Couldn't switch the launcher's file search."},
-                    {tag: "lock", code: 4, text: "Another switch is in progress. Try again in a moment."}
+                    {tag: "lock", code: 4, text: "Another switch is in progress. Try again in a moment."},
+                    {tag: "incomplete", code: 5,
+                     text: "The switch didn't finish, and the launcher's file search may not be as it was. Try it again."}
                 ]
             }
 
@@ -562,11 +630,14 @@ Item {
                 settled()
                 verify(shown(row.text))
                 verify(!shown("/private/helper-"))
-                compare(page.switchNote.type, row.code === 3 ? Kirigami.MessageType.Warning : Kirigami.MessageType.Error)
+                const retry = row.code === 3 || row.code === 5
+                compare(page.switchNote.type, retry ? Kirigami.MessageType.Warning : Kirigami.MessageType.Error)
+                // The fake helper switches only for 0 and 3.
                 const switched = row.code === 3
                 compare(page.choice, switched ? "vesper" : "baloo")
                 traffic(0, [helper(), helper("vesper"), helper()].concat(switched ? reads() : []))
-                if (switched) {
+                verify(!!inlineAction("Retry") === retry, "Retry offered for " + row.code)
+                if (retry) {
                     const mark = events().length
                     fixture({helper: {switchCode: 0}})
                     action("Retry")
@@ -588,6 +659,200 @@ Item {
                 settled()
                 compare(page.choice, "unreadable")
                 traffic(0, [helper(), helper()])
+            }
+
+            function test_reactivateDuringAction() {
+                vesper({policy: {remember_opens: true}})
+                fixture({hold: "ForgetOpens"})
+                const start = events().length
+                press("Forget Opened Files…")
+                confirm("Forget")
+                tryVerify(() => events().slice(start).some(e => e.member === "ForgetOpens"), 5000, "ForgetOpens sent")
+                // The window comes back while the action is in flight: the read waits for it.
+                page.windowActive = false
+                page.windowActive = true
+                verify(page.refreshQueued)
+                verify(!page.confirmed)
+                verify(!page.canAct)
+                verify(buttonAt(page, "Use Baloo").enabled)
+                traffic(start, [call("ForgetOpens", service)])
+                fixture({release: true})
+                settled()
+                traffic(start, [call("ForgetOpens", service), helper(), ...reads()])
+                verify(!page.refreshQueued)
+                verify(page.canAct, "controls work again after the action settles")
+                verify(page.note && page.note.text === "Opened files forgotten.")
+                verify(shown("Opened files forgotten."))
+            }
+
+            function test_externalSwitchDuringRead() {
+                vesper()
+                // A failed turn-off leaves a Retry to try while the read is held.
+                fixture({errors: {SetEnabled: [prefix + "Failed", privatePath]}})
+                checkAction("SetEnabled", () => { toggle("File search"); confirm("Turn Off") }, "b", [false])
+                const retry = "Retry Deleting the Index"
+                verify(!!inlineAction(retry) && inlineAction(retry).enabled)
+                verify(page.deleteUnconfirmed)
+                // Switched to Baloo elsewhere while the window was away.
+                fixture({errors: {}, choice: "baloo", holdHelper: true})
+                const start = events().length
+                page.windowActive = false
+                page.windowActive = true
+                tryVerify(() => events().length > start, 5000, "the helper read started")
+                verify(page.checking)
+                verify(!page.confirmed && !page.canAct)
+                compare(page.choice, "vesper")
+                const enabledSwitch = buttonAt(page, "File search")
+                verify(!!enabledSwitch && !enabledSwitch.enabled, "the switch is disabled during the read")
+                verify(!buttonAt(page, "Reset to Defaults…").enabled)
+                verify(!buttonAt(page, "Rescan Now").enabled)
+                mouseClick(enabledSwitch)
+                const retryAction = inlineAction(retry)
+                verify(!!retryAction && !retryAction.enabled)
+                retryAction.trigger()
+                // Even a handler reached some other way sends nothing.
+                verify(!page.setEnabled(false))
+                verify(!page.simple("Reindex", ""))
+                traffic(start, [helper()])
+                verify(page.deleteUnconfirmed)
+                fixture({release: true})
+                tryCompare(page, "choice", "baloo")
+                tryVerify(() => !page.checking && !page.reading)
+                compare(page.pending, null)
+                traffic(start, [helper()])
+                verify(page.deleteUnconfirmed)
+            }
+
+            function test_confirmAcrossRead_data() {
+                return [{tag: "baloo", choice: "baloo"}, {tag: "vesper", choice: "vesper"}]
+            }
+
+            function test_confirmAcrossRead(row) {
+                vesper()
+                press("Reset to Defaults…")
+                const overlay = Controls.Overlay.overlay
+                tryVerify(() => { const b = buttonAt(overlay, "Reset"); return !!b && b.enabled }, 3000, "dialog open")
+                fixture({choice: row.choice, holdHelper: true})
+                const start = events().length
+                page.revalidate()
+                verify(!page.canAct)
+                tryVerify(() => events().length > start, 5000, "the helper read started")
+                confirm("Reset")
+                dialogClosed()
+                // Nothing goes out before the read says which search is in use.
+                traffic(start, [helper()])
+                fixture({release: true})
+                tryCompare(page, "choice", row.choice)
+                if (row.choice === "baloo") {
+                    tryVerify(() => !page.checking && !page.reading)
+                    traffic(start, [helper()])
+                    verify(!page.note)
+                } else {
+                    settled()
+                    traffic(start, [helper(), call("ResetPolicy", service), ...reads()])
+                    verify(page.note && page.note.text === "Settings reset to defaults.")
+                }
+                compare(page.pending, null)
+            }
+
+            function test_deletePendingAcrossBack_data() {
+                return [{tag: "failed", failed: true}, {tag: "succeeded", failed: false}]
+            }
+
+            function test_deletePendingAcrossBack(row) {
+                vesper()
+                const warning = "The index may not have been deleted."
+                const retry = "Retry Deleting the Index"
+                fixture({hold: "SetEnabled", errors: row.failed ? {SetEnabled: [prefix + "Failed", privatePath]} : {}})
+                const start = events().length
+                toggle("File search")
+                confirm("Turn Off")
+                dialogClosed()
+                tryVerify(() => events().slice(start).some(e => e.member === "SetEnabled"), 5000, "SetEnabled sent")
+                verify(page.deleteUnconfirmed)
+                // Not while it is in flight.
+                verify(!shown(warning))
+                back()
+                fixture({release: true})
+                tryVerify(() => !page.inFlight.length)
+                compare(page.deleteUnconfirmed, row.failed)
+                openPage()
+                traffic(start, [call("SetEnabled", service, "b", [false]), helper(), ...reads()])
+                compare(shown(warning), row.failed)
+                compare(!!inlineAction(retry), row.failed)
+                verify(!shown(privatePath))
+                if (row.failed) {
+                    verify(inlineAction(retry).enabled)
+                    fixture({errors: {}})
+                    checkAction("SetEnabled", () => action(retry), "b", [false])
+                    verify(!inlineAction(retry) && !shown(warning))
+                }
+            }
+
+            function test_turnOnRetiresRetry() {
+                vesper()
+                const warning = "The index may not have been deleted."
+                const retry = "Retry Deleting the Index"
+                fixture({errors: {SetEnabled: [prefix + "Failed", privatePath]}})
+                checkAction("SetEnabled", () => { toggle("File search"); confirm("Turn Off") }, "b", [false])
+                verify(!!inlineAction(retry) && shown(warning))
+                // Off after all (as the daemon saves it before deleting): turn it back on.
+                fixture({errors: {}, policy: {enabled: false}})
+                page.refresh()
+                settled()
+                compare(buttonAt(page, "File search").checked, false)
+                checkAction("SetEnabled", () => toggle("File search"), "b", [true])
+                verify(!page.deleteUnconfirmed)
+                verify(!inlineAction(retry) && !shown(warning))
+            }
+
+            function test_altLeft() {
+                vesper()
+                altLeft()
+                openPage()
+                traffic(0, [helper(), ...reads(), helper(), ...reads()])
+                compare(app.pageStack.depth, 2)
+            }
+
+            function test_unwatchedCleared() {
+                vesper({status: {unwatched: 1}})
+                action("Show Folders")
+                tryVerify(() => shown("/unwatched"))
+                const add = visual(page, item => item instanceof T.AbstractButton
+                    && item.Accessible.name === "Add a folder to skip")
+                verify(!!add && add.enabled)
+                checkAction("AddExclude", () => {
+                    add.clicked()
+                    const dialog = folderDialog()
+                    tryCompare(dialog, "visible", true)
+                    dialog.selectedFolder = "file://" + home + "/chosen%20folder"
+                    dialog.accepted()
+                    dialog.close()
+                }, "s", [home + "/chosen folder"], [helper()])
+                // The list was for the old settings; the note (still one unwatched) stays.
+                compare(page.unwatched, null)
+                verify(!shown("/unwatched"))
+                verify(!!inlineAction("Show Folders"))
+                action("Show Folders")
+                tryVerify(() => shown("/unwatched"))
+                fixture({status: {unwatched: 0}})
+                const mark = events().length
+                page.poll()
+                tryVerify(() => !page.reading && page.unwatched === null, 5000, "the list cleared")
+                traffic(mark, [call("Status", owner)])
+                verify(!page.unwatchedShown)
+                verify(!shown("/unwatched"))
+            }
+
+            function test_plainTextNames() {
+                const root = home + "/<b>bold</b>"
+                vesper({policy: {roots: [root]}, status: {unwatched: 1}, unwatched: [home + "/<i>it</i>"]})
+                const row = plainLabel("~/<b>bold</b>")
+                verify(!!row, "the folder's label shows the name as it is")
+                compare(row.textFormat, Text.PlainText)
+                action("Show Folders")
+                tryVerify(() => !!plainLabel("~/<i>it</i>"), 5000, "the unwatched folder's label")
+                compare(plainLabel("~/<i>it</i>").textFormat, Text.PlainText)
             }
         }
     }
