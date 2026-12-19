@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Plasma executable engine fixture. Only a successful runner switch changes state.
+
+A read is logged when it starts. While the test holds reads (the helper-hold file), it
+waits before it reads the choice, so the test can act while the page waits for it."""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+work = Path(os.environ["SETTINGS_TEST_DIR"])
+args = sys.argv[1:]
+with (work / "events").open("a") as log:
+    print(json.dumps(dict(member="helper", args=args, time=time.monotonic())), file=log)
+state = work / "choice"
+if not args:
+    # Bounded, so a test that never releases it can't hang the suite.
+    deadline = time.monotonic() + 30
+    while (work / "helper-hold").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+settings = json.loads((work / "helper.json").read_text())
+if not args:
+    print(state.read_text())
+    sys.exit(settings.get("readCode", 0))
+if args not in (["baloo"], ["vesper"]):
+    sys.exit(2)
+code = settings.get("switchCode", 0)
+if code in (0, 3):
+    state.write_text(args[0])
+print("/private/helper-output")
+print("/private/helper-stderr", file=sys.stderr)
+sys.exit(code)

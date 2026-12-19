@@ -1,6 +1,7 @@
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
-// System Settings, unchanged. Nothing in KDE is hidden or patched.
+// System Settings, unchanged; File Search opens Vesper's own page (FileSearch.qml) in
+// this window. Nothing in KDE is hidden or patched.
 //
 // Run by Qt's qml runtime (/usr/local/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
@@ -21,8 +22,11 @@ Kirigami.ApplicationWindow {
     minimumWidth: Kirigami.Units.gridUnit * 22
     minimumHeight: Kirigami.Units.gridUnit * 18
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
+    // One page at a time, also in a wide window: File Search replaces the tiles.
+    pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
 
-    // id: a KDE settings page (kcm_*) opened with kcmshell6, or a special command.
+    // id: a KDE settings page (kcm_*) opened with kcmshell6, a special command, or
+    // "filesearch" (Vesper's page, in this window).
     // keywords: other words people search for. One tile per line (the build hook reads it).
     readonly property var tiles: [
         { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network", keywords: "wifi wireless internet ethernet vpn hotspot" },
@@ -40,7 +44,7 @@ Kirigami.ApplicationWindow {
         { id: "kcm_regionandlang", name: "Region & Language", icon: "preferences-desktop-locale", keywords: "language locale formats units" },
         { id: "kcm_componentchooser", name: "Default Apps", icon: "preferences-desktop-default-applications", keywords: "browser email applications open with" },
         { id: "kcm_notifications", name: "Notifications", icon: "preferences-desktop-notification", keywords: "alerts do not disturb" },
-        { id: "kcm_baloofile", name: "File Search", icon: "preferences-desktop-baloo", keywords: "search indexing index files launcher baloo privacy" },
+        { id: "filesearch", name: "File Search", icon: "preferences-desktop-baloo", keywords: "search indexing index files launcher baloo vesper privacy" },
         { id: "updates", name: "Updates", icon: "system-software-update", keywords: "upgrade software packages" },
         { id: "kcm_about-distro", name: "About", icon: "help-about", keywords: "system version information hardware" },
         { id: "all", name: "All settings", icon: "preferences-system", keywords: "more advanced kde system settings" }
@@ -55,8 +59,63 @@ Kirigami.ApplicationWindow {
     }
 
     function open(id) {
+        if (id === "filesearch")
+            return showFileSearch();
         // Detached, so the same tile can be opened again and the engine never waits.
         launcher.connectSource(command(id) + " >/dev/null 2>&1 &");
+    }
+
+    function showFileSearch() {
+        if (pageStack.currentItem === fileSearch)
+            return;
+        // Never twice in the row (Kirigami's Back moves back without removing the page).
+        if (pageStack.depth > 1)
+            pageStack.pop(page);
+        pageStack.push(fileSearch);
+    }
+
+    // Back from File Search (its Back button, Escape, or Kirigami's Back: Alt+Left).
+    function closeFileSearch() {
+        if (pageStack.currentItem === fileSearch)
+            pageStack.pop(page);
+    }
+
+    // Once the page is shown, Back has focus; on leaving it, focus returns to its tile.
+    function fileSearchMoved(shown) {
+        if (shown)
+            Qt.callLater(fileSearch.focusBack);
+        else
+            Qt.callLater(page.focusTile, "filesearch");
+    }
+
+    // Made once and kept: replies still on their way after Back reach a live page, which
+    // drops them.
+    FileSearch {
+        id: fileSearch
+        visible: false
+        // From the page row itself, so every way of leaving or reaching the page runs the
+        // page's start and stop the same way.
+        current: root.pageStack.currentItem === fileSearch
+        onCurrentChanged: root.fileSearchMoved(current)
+        onBack: root.closeFileSearch()
+        onOpenSettingsPage: id => root.open(id)
+    }
+
+    // The search field has focus when the window opens. It asks for it (focus: true), but
+    // Kirigami 6.13's ScrollablePage then hands focus to its grid if the page already had
+    // it (seen in a real Plasma session: the grid focused, typing lost), so the window
+    // gives it back once, when it is first active: after that page's own deferred call,
+    // and after anything else deferred in the same turn (a callLater inside a callLater
+    // runs on the next one).
+    property bool searchFocused: false
+    onActiveChanged: {
+        if (active && !searchFocused) {
+            searchFocused = true;
+            Qt.callLater(() => Qt.callLater(() => {
+                if (pageStack.currentItem === page)
+                    page.focusSearch();
+            }));
+        }
     }
 
     P5Support.DataSource {
@@ -100,6 +159,21 @@ Kirigami.ApplicationWindow {
                 if (q === "" || squash(t.name).includes(q) || squash(t.keywords).includes(q))
                     visibleTiles.append({ tileId: t.id, tileName: t.name, tileIcon: t.icon });
             }
+        }
+
+        function focusTile(id) {
+            for (let i = 0; i < visibleTiles.count; i++) {
+                if (visibleTiles.get(i).tileId === id) {
+                    grid.currentIndex = i;
+                    grid.forceActiveFocus();
+                    return;
+                }
+            }
+            search.forceActiveFocus();
+        }
+
+        function focusSearch() {
+            search.forceActiveFocus();
         }
 
         function openFirst() {

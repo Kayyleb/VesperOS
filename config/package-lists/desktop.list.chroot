@@ -21,9 +21,12 @@ okular
 ark
 kde-spectacle
 # Vesper Settings (/usr/share/vesper/settings/Main.qml): Qt's qml runtime and the QML
-# modules it imports; plasma5support runs the commands its tiles open.
+# modules it imports; plasma5support runs the commands its tiles open. Its File Search
+# page also uses the folder dialog and QtCore (listed below); its D-Bus module
+# (org.kde.plasma.workspace.dbus) comes with plasma-workspace, and flock with util-linux.
 qml-qt6
 qml6-module-qtquick-controls
+qml6-module-qtquick-dialogs
 qml6-module-qtquick-layouts
 qml6-module-org-kde-kirigami
 qml6-module-org-kde-plasma-plasma5support

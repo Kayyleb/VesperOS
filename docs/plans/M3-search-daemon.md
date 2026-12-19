@@ -379,12 +379,21 @@ default. The File Search tile in Vesper Settings opens Vesper's page instead of 
      the launcher still uses Baloo by default.
    - **2d-2, acronyms:** built. Initials are a tier between word starts and substrings,
      and the runner takes queries from 2 characters.
-3. **Switch and settings:**
-   - the settings page;
-   - the launcher uses vesper-search and the plugin is enabled by default; the 0430 hook
-     and the launcher tests change with it;
-   - Baloo indexing goes off, after the Dolphin report (decision 3);
-   - README.
+3. **Settings and switch**, in two PRs (split 2026-12-18, so the page can help the trial
+   while the switch waits for the benchmark):
+   - **3a, the File Search page** (see "Step 3a design"): Vesper Settings' File Search
+     tile opens Vesper's own page. It shows which search the launcher uses, lets the user
+     try Vesper's (the trial switch, without a terminal) or go back, and, while Vesper's
+     is in use, its status and settings over `org.vesper.Search1`. Baloo stays the
+     default. Built; where it differs from the design, see "As built" at the end of the
+     design.
+   - **3b, the switch** (after the benchmark on the owner's laptop): the launcher uses
+     vesper-search and the plugin is enabled by default; the 0430 hook and the launcher
+     tests change with it; Baloo indexing goes off, after the Dolphin report (decision 3);
+     README. The helper's defaults for a missing key flip with it, "Use Baloo" must also
+     turn Baloo's indexer back on, and `systemctl --user disable` can't override a unit
+     enabled for all users: tests for a fresh profile, an upgraded one, and switching
+     back across a new login.
 
 ### Step 2a design
 
@@ -844,6 +853,179 @@ initials) and longer text (trigrams) could disagree: `in:ασ` missed a folder n
   9 ms; the slowest is a name start shared by about 20,000 names (`im` for `IMG_…`).
   Acronym lookups take under 0.4 ms. Three letters and more are unchanged. The owner's
   laptop benchmark still confirms both before the switch (step 3).
+
+### Step 3a design: the File Search page
+
+v2, after Codex's critique (11 findings, all taken; facts on the QML D-Bus module checked
+in a trixie VM).
+
+**Where.** Vesper Settings (`/usr/share/vesper/settings/Main.qml`) is one Kirigami
+window of tiles. The File Search tile stops opening `kcm_baloofile` and pushes our own
+page, `FileSearch.qml` in the same folder, onto the window's page stack. The page has a
+visible Back button (the window hides Kirigami's toolbar), reachable by keyboard, and
+focus returns to the tile. Baloo's own page stays one button away.
+
+**Which search the launcher uses.**
+- Read with `vesper-file-search` (no argument), run in the foreground through Plasma's
+  `executable` engine, whose result handler gets the exit code and output. States:
+  loading, `baloo`, `vesper`, `both`, `none`, and unreadable (a failure or any other
+  output). Vesper's controls only appear for a confirmed `vesper`.
+- "Use Vesper's search" and "Use Baloo" run `vesper-file-search vesper` or `baloo`.
+  Before the first, the page says what the trial does: it indexes the home folder by
+  name, Baloo's index is kept, and going back keeps Vesper's index until search is
+  turned off here. "both" and "none" offer both buttons.
+- The helper's result is shown as plain messages chosen by the page, not its raw
+  output (which can include `systemctl` text with paths). The helper gains distinct
+  exit codes: the runner switch failed (nothing changed), or the switch worked but
+  starting or stopping the service didn't (shown as a warning with Retry).
+- The helper takes a lock (`flock` on a file in `$XDG_RUNTIME_DIR`) around its two
+  writes, so two switches at once (two windows, or the CLI) can't leave both runners on.
+- While Baloo is in use: one line (Vesper's image indexes file names only, which users
+  can change), and "Baloo settings…" (`kcmshell6 kcm_baloofile`). No `Search1` call.
+
+**Talking to the daemon without starting it.**
+- Calls go to service `org.vesper.Search`, path `/org/vesper/Search`, interface
+  `org.vesper.Search1`, through `org.kde.plasma.workspace.dbus` (from
+  `plasma-workspace`; it works in a standalone `qml6` app, checked in the VM).
+- Reads never start the daemon. The page first asks the bus for the name's owner
+  (`GetNameOwner`) and sends `Status` and `Policy` to that unique name, so a read that
+  races the daemon stopping gets an error instead of starting a new one. No owner shows
+  "not running" with a Start button (an explicit activation, one `Status` call to the
+  well-known name). Only user actions use the well-known name.
+- Arguments: the module encodes the whole argument list against the signature, so one
+  argument is `arguments: [path], signature: "(s)"` (or `"(b)"`); no-argument calls
+  pass neither. (Bare `"s"` sends no arguments; checked in the VM.)
+- Replies: `a{sv}` arrives as an object, `as` as a list, but unsigned numbers inside a
+  map arrive wrapped as `{value: N}`. One function turns each reply into plain values
+  (numbers, booleans, strings, lists of strings) before anything uses it; anything else
+  counts as a bad reply.
+- Writes only come from user actions (a toggle's `toggled`, not its value being set
+  from a reply), so loading a setting never writes it back.
+
+**Polling and races.**
+- No signals exist, so the page polls `Status`: every 2 s while indexing, deleting or
+  starting, every 10 s otherwise, only while the page is current and the window active,
+  and not at all in `off` or `error` (one read on return or activation). Polling stops
+  before any switch runs and while the page isn't current.
+- One read at a time. Each read and each action carries a generation number; a reply
+  from an older generation (before a switch, Back, a new owner, or a newer read) is
+  dropped. On return or window activation the page reads the helper first, then the
+  owner, then `Policy` and `Status`.
+- Controls are disabled while an action is in flight; Back and the search choice stay
+  usable, also after a policy error.
+
+**What it shows while Vesper's search is in use.**
+- **Status:** starting, indexing, waiting (with why, from `on_ac` and `idle`: "on
+  battery" or "while you're using the computer"), up to date, paused, off, deleting,
+  busy, or error with `reason` (`reason` can come with `off` too, e.g. home on a
+  network filesystem). Counts as "N items, including M folders" (`entries` counts
+  both).
+- **File search on/off** (`SetEnabled`). Turning it off says first that the index is
+  deleted, and asks. If the call fails or times out, the page keeps saying the index
+  may not be deleted and offers "Retry deleting the index" (a second `SetEnabled(false)`
+  is a retry), even though the switch now reads off.
+- **Folders** (`Policy().roots`) and **Skipped folders** (`excludes`), each with Remove
+  and "Add…". Each row keeps two strings: the token exactly as `Policy` returned it
+  (passed back to `RemoveRoot` / `RemoveExclude`; it can stand for non-UTF-8 bytes) and
+  a display label (`~` only for the home folder itself or a path under it, at a `/`).
+- **Hidden files** (`SetHidden`).
+- **Rank by files you open** (`SetRememberOpens`), and "Forget opened files"
+  (`ForgetOpens`, asks first; it replies once the rows are gone). Turning ranking off
+  says the list is cleared, without claiming it already is.
+- **Pause / Resume** and **Rescan now** (`Reindex`): these queue a command, so the page
+  says "requested" and lets the status show the result.
+- **Changes may be picked up late** when `unwatched` is above 0: a note that some
+  folders couldn't be watched (often the system's watch limit), and the list from
+  `UnwatchedFolders()` only when the user expands it.
+- **Reset to defaults** (`ResetPolicy`, asks first). With a policy error, the reason and
+  only this button.
+- **Errors** shown by name: `NotRunning`, `PolicyError`, the path refusals
+  (`NotAbsolute`, `SystemFolder`, `NotAFolder`), `NoReply` (timeout: the outcome is
+  unknown, the page reads again), `ServiceUnknown` (not running), `Failed`, anything
+  else ("couldn't change the setting"). The daemon's messages never include paths, and
+  the page adds none.
+
+**Folder dialog.** `FolderDialog` (`QtQuick.Dialogs`, `qml6-module-qtquick-dialogs`,
+added to the package list). On accept the page reads `selectedFolder` and takes it only
+if it is a `file:` URL with an empty host, no query or fragment, and an absolute path;
+the path is percent-decoded once (literal `%`, `#`, spaces, backslashes and Unicode
+survive; invalid UTF-8 is refused with a message). The path goes to D-Bus as an
+argument, never through a shell.
+
+**Kept as is.** The daemon, `ctl`, the policy file, the D-Bus interface and the
+launcher's default (Baloo). No Rust changes.
+
+**Image and hook.** The 0420 hook learns the special tile id `filesearch`, keeps an
+explicit check for `kcm_baloofile.so` (the page's button still opens it), and checks
+`FileSearch.qml`, `vesper-file-search`, `flock`, and the D-Bus and dialog QML modules.
+
+**Tests.**
+- `tests/settings_test.sh`: the tile list and `open()` changes, the hook's new checks
+  (with `kcm_baloofile` still required), the offscreen loads staging every sibling QML
+  file, and the helper's exit codes and lock.
+- A QML test in CI, in a trixie container: `qmltestrunner` (`qt6-declarative-dev-tools`,
+  `qml6-module-qttest`) under `dbus-run-session`, offscreen, with a temporary home, the
+  real `plasma-workspace` plugin, a fake `vesper-file-search` and a fake
+  `org.vesper.Search` (Python, `python3-dbus`) that records the arguments it receives.
+  Cases: every control's call and arguments; reads go to the unique name and never
+  activate; the Baloo state and a switch make no `Search1` call afterwards; `false`,
+  `0`, empty lists and void replies; each error name's message; a delayed reply
+  arriving after Back or a switch is dropped; delete failure keeps Retry; the folder URL
+  rules (`file://server/share`, `%20`, `#`, Unicode, a query).
+- Boot test: drive the page by keyboard (open Vesper Settings, File Search, "Use
+  Vesper's search"), then keep the existing proof (an indexed file found and opened),
+  switch back the same way, and check the helper's state and the stopped unit through
+  the serial marker. Screenshots are supporting evidence.
+
+**As built** (differences from the above):
+- The helper's lock covers the service step too, not only the two writes, so two
+  switches can't leave the runner and the service disagreeing. It waits up to 30 s,
+  and needs `$XDG_RUNTIME_DIR` (no fallback; without it nothing is switched). Exit codes:
+  0 done; 1 the switch failed and the launcher keeps its search; 2 usage; 3 switched, but
+  the service step failed (the same command again retries it); 4 another switch held
+  the lock for 30 s; 5 the switch failed and putting the runners back couldn't be
+  confirmed (run it again; the page shows a warning with Retry). A failed switch puts
+  the new runner back first and reads it back; the old one goes back on only once the
+  new one reads off, so both are never on. Exit 1 always leaves the search the
+  launcher had.
+- A read (no argument) takes the same lock, shared, so its two reads can't straddle a
+  switch and report "both". It waits up to 5 s (exit 4 after that); without a runtime
+  folder (a terminal outside a session) it reads without the lock.
+- Actions have their own reply bookkeeping, apart from the read generation: a window
+  activation during an action queues the re-read until the action replies, and the
+  search choice stays usable meanwhile. Vesper's controls work only once a helper read
+  on this visit confirmed `vesper`; any re-read disables them at once. A confirmation
+  dialog acts only on the visit it opened in, and the folder dialog (a window of its
+  own) has the helper read again before the folder is added.
+- A turn-off counts as unconfirmed from the moment it is sent, and that outlives Back:
+  on return the warning and "Retry deleting the index" stay until a `SetEnabled(false)`
+  succeeds. Turning search back on successfully retires them.
+- The page is current exactly when it is the page row's current page, and it handles
+  Kirigami's own Back (Alt+Left), so every way in or out runs the same start and stop.
+  The window gives the search field focus when it is first active (Kirigami 6.13's
+  ScrollablePage otherwise hands it to the grid). Tab from Back goes to the choice
+  button shown; after a switch, focus moves to it once the helper read says which.
+- The unwatched-folders list is cleared on any policy change and when the count is 0.
+  Folder names, and the daemon's reasons, are shown as plain text (the policy error's
+  reason in a label of its own: InlineMessage has no plain-text option).
+- The D-Bus module wraps more than numbers: any value inside a map can arrive as
+  `{value: x}`, and so can a top-level string (`GetNameOwner`'s reply); lists arrive as
+  list-like objects, not JS arrays. One `unwrap` handles all of them.
+- The page is made once and kept (Back pops it without destroying it), so a late reply
+  reaches a live page that drops it. The window shows one page at a time
+  (`SingleColumn`), also when wide.
+- The home folder for `~` labels comes from `QtCore`'s `StandardPaths`; the hook checks
+  `QtCore` too.
+- The fake daemon in the QML test needs `python3-gi` besides `python3-dbus` (its main
+  loop).
+- Boot test: Vesper Settings is opened from KRunner (Alt+F2) by one command that first
+  removes the helper's lock file and arms guest-side observers, then by keyboard: "file
+  search", Enter, and, once the guest reports the lock file back (the page read the
+  helper), Tab, Space. Back has focus when the page opens, and Tab goes from it to the
+  switch button. For the switch to Vesper's search, an observer armed while Baloo is in
+  use waits for the switch to release its lock and reports only if the unit is then
+  enabled and active, before any search could start it; the switch back checks it
+  disabled and inactive.
 
 ## Targets and benchmark (owner's laptop, real home folder)
 

@@ -2,7 +2,7 @@ name: Build ISO
 
 on:
   push:
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["**.md", "docs/**", "site/**"]
   workflow_dispatch:
 
 # A newer push to the same branch cancels the build in progress.
@@ -94,8 +94,35 @@ jobs:
           manifest-path: src/vesper-search/Cargo.toml
           command: check
 
+  # Vesper Settings' File Search page (FileSearch.qml) in trixie: qmltestrunner under a
+  # private session bus, offscreen, with Plasma's real D-Bus QML module and executable
+  # engine (plasma-workspace), a fake vesper-search daemon (python3-dbus, with python3-gi
+  # for its main loop) and a fake switch helper.
+  settings-qml:
+    runs-on: ubuntu-latest
+    # The suite takes about two minutes; a hang (a dialog left open) must not run for hours.
+    timeout-minutes: 15
+    container: debian:trixie
+    # Here the suite must run: a missing qmltestrunner, D-Bus launcher or Python module
+    # fails the job instead of skipping (locally the script skips without them).
+    env:
+      VESPER_REQUIRE_QML_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Qt, Plasma's QML modules and the test tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            qml-qt6 qt6-declarative-dev-tools qml6-module-qttest qml6-module-qtcore \
+            qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
+            qml6-module-qtquick-window qml6-module-org-kde-kirigami \
+            qml6-module-org-kde-plasma-plasma5support plasma-workspace \
+            dbus-daemon python3 python3-dbus python3-gi
+      - name: Test the File Search page
+        run: sh tests/settings_qml_test.sh
+
   build:
-    needs: [check, rust, rust-deny, deb]
+    needs: [check, rust, rust-deny, deb, settings-qml]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
