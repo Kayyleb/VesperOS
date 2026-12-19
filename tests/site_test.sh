@@ -190,4 +190,18 @@ plant 'og:url' index.html 's#</head>#<meta property="og:url" content="index.html
 plant 'domain in meta' index.html 's#</head>#<meta property="og:image" content="https://vesper.example/x.png"></head>#'
 plant 'absolute path' index.html 's#</body>#<a href="/index.html">x</a></body>#'
 
+# Assets are copies of the repo's own images: each must match its source, and every
+# asset must have one (no unused or stray files).
+for asset in site/assets/*; do
+    name=${asset##*/}
+    case $name in
+    *.png) source=docs/screenshots/$name ;;
+    *.svg) source=design/logo/$name ;;
+    *) fail "unexpected asset $asset" ;;
+    esac
+    [ -f "$source" ] || fail "$asset has no source at $source"
+    cmp -s "$asset" "$source" || fail "$asset differs from $source; copy it again"
+    grep -Fq "assets/$name" site/index.html || fail "$asset is not used by site/index.html"
+done
+
 echo "site: ok"
