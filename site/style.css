@@ -9,10 +9,9 @@
   --ridge-3: #c1c4ca;
   --moon: #ffffff;
   --stars: 0;
-  --panel: rgba(255, 255, 255, 0.72);
+  --panel: rgba(255, 255, 255, 0.88);
   --panel-solid: rgba(250, 250, 251, 0.95);
   --surface: #fafafb;
-  --surface-alt: #f3f4f6;
   --text: #17181b;
   --sub: #55575f;
   --border: rgba(23, 24, 27, 0.13);
@@ -23,7 +22,7 @@
   --link: #2f5fd0;
   --positive: #2b7040;
   --pending: #955507;
-  --code-bg: #eceef1;
+  --code-bg: #dfe1e5;
 
   --r-row: 13px;
   --r-button: 14px;
@@ -45,10 +44,9 @@
     --ridge-3: #141518;
     --moon: #ececef;
     --stars: 0.5;
-    --panel: rgba(30, 31, 35, 0.72);
+    --panel: rgba(30, 31, 35, 0.88);
     --panel-solid: rgba(28, 29, 33, 0.95);
     --surface: #1c1d21;
-    --surface-alt: #1c1d21;
     --text: #f2f3f5;
     --sub: #a9abb3;
     --border: rgba(255, 255, 255, 0.12);
@@ -94,12 +92,11 @@ a:hover { text-decoration-thickness: 2px; }
 :focus-visible {
   outline: 2px solid var(--link);
   outline-offset: 3px;
-  border-radius: 6px;
 }
 
-h1, h2, h3 { line-height: 1.2; letter-spacing: -0.015em; margin: 0; }
+h1, h2, h3, h4 { line-height: 1.2; letter-spacing: -0.015em; margin: 0; }
 h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.4rem); font-weight: 650; max-width: 22ch; }
-h3 { font-size: 1.1rem; font-weight: 620; }
+h3, h4 { font-size: 1.1rem; font-weight: 620; }
 p { margin: 0 0 0.9em; }
 
 code, kbd, pre { font-family: var(--mono); font-size: 0.86em; }
@@ -189,13 +186,14 @@ pre code { background: none; padding: 0; font-size: 1em; overflow-wrap: normal; 
   display: block;
   padding: 6px 12px;
   border-radius: var(--r-row);
-  color: var(--sub);
+  color: var(--text);
   text-decoration: none;
   font-size: 0.94rem;
+  white-space: nowrap;
 }
 .topbar nav a:hover { background: var(--hover); color: var(--text); }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .nav-optional { display: none; }
 }
 
@@ -379,7 +377,7 @@ pre code { background: none; padding: 0; font-size: 1em; overflow-wrap: normal; 
   margin-top: 40px;
 }
 .panel h3 { margin-bottom: 10px; }
-.panel h3.sub { margin-top: 22px; }
+.panel h4.sub { margin-top: 22px; }
 .notes { padding-left: 1.1em; margin: 0 0 14px; }
 .notes li { margin-bottom: 0.5em; }
 

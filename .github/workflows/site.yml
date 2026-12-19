@@ -3,15 +3,21 @@ name: Site
 # Checks the project website (site/): local files only, nothing loaded from other sites.
 on:
   push:
-    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml"]
+    branches: [main]
+    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml", "docs/screenshots/**", "design/logo/**"]
   pull_request:
-    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml"]
+    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml", "docs/screenshots/**", "design/logo/**"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
