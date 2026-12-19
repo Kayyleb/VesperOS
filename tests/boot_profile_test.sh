@@ -106,6 +106,19 @@ cat >"$bin/free" <<'SH'
 #!/bin/sh
 echo 'Mem: 3900'
 SH
+cat >"$bin/lsinitramfs" <<'SH'
+#!/bin/sh
+[ "$1" = -l ] || exit 1
+cat <<'LIST'
+drwxr-xr-x   1 root root        0 Jan  1  2026 usr/lib/firmware
+-rw-r--r--   1 root root  2097152 Jan  1  2026 usr/lib/firmware/amdgpu/a.bin
+-rw-r--r--   1 root root  1048576 Jan  1  2026 usr/lib/firmware/amdgpu/b.bin
+-rw-r--r--   1 root root  4194304 Jan  1  2026 usr/lib/firmware/nvidia/x/gsp.bin
+-rw-r--r--   1 root root  1048576 Jan  1  2026 usr/lib/modules/6.12/kernel/drivers/gpu/drm/amd.ko
+-rw-r--r--   1 root root   524288 Jan  1  2026 usr/bin/busybox
+-rw-r--r--   1 root root   524288 Jan  1  2026 init
+LIST
+SH
 cat >"$bin/journalctl" <<'SH'
 #!/bin/sh
 echo "journal $*"
@@ -123,6 +136,9 @@ make_root() {
     echo 'some avg10=1.00 avg60=0.50 avg300=0.10 total=1' >"$root/proc/pressure/cpu"
     printf '\050\265\057\375rest' >"$root/run/live/medium/live/initrd.img-6.12"
     : >"$root/etc/xdg/autostart/baloo_file.desktop"
+    mkdir -p "$root/etc/initramfs-tools/conf.d"
+    printf 'MODULES=most\nBUSYBOX=auto\nCOMPRESS=zstd\n' >"$root/etc/initramfs-tools/initramfs.conf"
+    printf 'COMPRESSLEVEL=19\n' >"$root/etc/initramfs-tools/conf.d/level"
     mkdir -p "$root/var/log/live" "$root/etc/default"
     echo 'live-config: debconf hostname' >"$root/var/log/live/config.log"
     echo 'LANG=C.UTF-8' >"$root/etc/default/locale"
@@ -157,7 +173,7 @@ sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
 expected='== vesper-boot-profile part 1|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
 expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== live-config-log|== default-locale|== medium|"
 expected="$expected== initrd-magic|== memory|== pressure|== cpu-times|== plot.gz.b64|"
-expected="$expected== vesper-boot-profile part 2|== cpu-times|== user-blame|== journal.gz.b64|== vesper-boot-profile done|"
+expected="$expected== vesper-boot-profile part 2|== cpu-times|== user-blame|== initramfs-conf|== initrd-contents|== journal.gz.b64|== vesper-boot-profile done|"
 [ "$sections" = "$expected" ] || fail "fw_cfg: sections were $sections"
 # Milestones: ksplashqml shows up in three checks, so it is gone after two half-second polls.
 marks=$(awk '/^== marks$/ { on = 1; next } /^== / { on = 0 } on' "$report")
@@ -186,6 +202,19 @@ grep -Fxq 'baloo_file.desktop' "$report" || fail 'fw_cfg: no autostart list'
 grep -Fxq 'live-config: debconf hostname' "$report" || fail "fw_cfg: no live-config log"
 grep -Fxq 'LANG=C.UTF-8' "$report" || fail 'fw_cfg: no default locale'
 grep -Fxq 'initrd.img-6.12 28b52ffd' "$report" || fail 'fw_cfg: no initrd magic'
+conf=$(awk '/^== initramfs-conf$/ { on = 1; next } /^== / { on = 0 } on' "$report")
+[ "$conf" = 'MODULES=most
+COMPRESS=zstd
+COMPRESSLEVEL=19' ] || fail "fw_cfg: initramfs settings were:
+$conf"
+contents=$(awk '/^== initrd-contents$/ { on = 1; next } /^== / { on = 0 } on' "$report")
+[ "$contents" = '     9.0 total (uncompressed)
+     4.0 usr/lib/firmware/nvidia
+     3.0 usr/lib/firmware/amdgpu
+     1.0 usr/lib/modules/6.12/kernel/drivers/gpu
+     0.5 usr/bin
+     0.5 .' ] || fail "fw_cfg: initrd contents were:
+$contents"
 grep -Fxq 'cpu some avg10=1.00 avg60=0.50 avg300=0.10 total=1' "$report" || fail 'fw_cfg: no pressure'
 [ "$(blob "$report" plot)" = '<svg>plot</svg>' ] || fail 'fw_cfg: plot blob does not decode'
 [ "$(blob "$report" journal)" = 'journal -b -o short-monotonic --no-pager' ] ||
