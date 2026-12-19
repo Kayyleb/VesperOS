@@ -191,8 +191,10 @@ jobs:
 
       - name: Check the initrd left out data-centre network cards
         run: |
-          r=boot-shots/boot-profile.txt
-          grep -qx '== initrd-contents' "$r" || { echo "no initrd listing in $r"; exit 1; }
+          # The report came over a UART: drop the carriage returns first.
+          r=$(mktemp)
+          tr -d '\r' <boot-shots/boot-profile.txt >"$r"
+          grep -qx '== initrd-contents' "$r" || { echo 'no initrd listing in the boot report'; exit 1; }
           if grep -E '/firmware/(netronome|liquidio|cxgb4|bnx2x|qed)$' "$r"; then
             echo 'the initrd still has firmware that vesper-trim removes'; exit 1
           fi
