@@ -112,7 +112,7 @@ computer's boot menu next to the other system.
 | `tools/` | Generators and helper scripts |
 | `tests/` | Tests (`make test`) and the QEMU boot check |
 | `docs/` | Design, roadmap and plans |
-| `site/` | The project website: one static page with no trackers, not published yet (preview: `python3 -m http.server -d site`) |
+| `site/` | The project website, https://kayyleb.github.io/VesperOS/: one static page with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
 
 ## License
 

@@ -18,5 +18,7 @@ when those change. Colors come from `design/tokens.json` (see `docs/DESIGN.md`).
 is loaded from another host, that images have alt text and sizes, and that no domain is set.
 The `Site` workflow runs it on changes to this folder.
 
-Deployment waits on the hosting decision: there is no domain and no deploy workflow yet, so
-all URLs are relative.
+It is published with GitHub Pages from this repository: on a push to `main` that changes it,
+the `Site` workflow checks it and then deploys this folder (without this README) to
+https://kayyleb.github.io/VesperOS/. There is no custom domain yet, so all URLs stay
+relative and the page works under any path.
