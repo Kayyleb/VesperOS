@@ -18,7 +18,7 @@ called **Vesper**.
 </p>
 
 > **Status: early development.** The live ISO is built and booted to the desktop in CI on
-> every push that changes more than docs. Installing has been tested in a VM (UEFI,
+> every push that changes more than docs or the website. Installing has been tested in a VM (UEFI,
 > Secure Boot, encrypted, offline), not yet on real hardware. Dual-booting beside Debian
 > needs its own EFI partition (see below).
 
@@ -68,8 +68,8 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Try it
 
-Every push to GitHub that changes more than docs runs the **Build ISO** workflow; download the ISO from the run's
-artifacts. Or build it yourself (Docker, `curl` and about 15 GB of free disk; `make iso`
+Every push to GitHub that changes more than docs or the website runs the **Build ISO** workflow; download the ISO
+from the run's artifacts (this needs a GitHub sign-in; ISOs are kept for 3 days). Or build it yourself (Docker, `curl` and about 15 GB of free disk; `make iso`
 first downloads the pinned Fluent icon theme with `tools/fetch-fluent.sh`, which a direct
 `lb build` also needs run first):
 
@@ -115,6 +115,7 @@ computer's boot menu next to the other system.
 | `tools/` | Generators and helper scripts |
 | `tests/` | Tests (`make test`) and the QEMU boot check |
 | `docs/` | Design, roadmap and plans |
+| `site/` | The project website, https://kayyleb.github.io/VesperOS/: one static page with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
 
 ## License
 

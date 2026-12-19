@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VesperOS: a fast, private, good-looking desktop built on Debian</title>
+<meta name="description" content="VesperOS is a desktop operating system built on Debian 13 and KDE Plasma 6, with its own look, launcher and settings. It is in early development; there is no release yet.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eceef1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17181b" media="(prefers-color-scheme: dark)">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="assets/vesper-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top" aria-label="VesperOS, back to top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/vesper-dark.svg">
+        <img src="assets/vesper-light.svg" alt="" width="27" height="24">
+      </picture>
+      <span>VesperOS</span>
+    </a>
+    <nav aria-label="Sections">
+      <ul role="list">
+        <li class="nav-optional"><a href="#features">Features</a></li>
+        <li class="nav-optional"><a href="#screenshots">Screenshots</a></li>
+        <li class="nav-optional"><a href="#roadmap">Roadmap</a></li>
+        <li><a href="#get">Get it</a></li>
+        <li><a href="https://github.com/Kayyleb/VesperOS">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top" aria-labelledby="hero-title">
+  <svg class="scene" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
+    <g class="stars">
+      <circle cx="260" cy="150" r="2"/><circle cx="420" cy="300" r="1.6"/><circle cx="1180" cy="120" r="2.2"/><circle cx="1300" cy="260" r="1.8"/><circle cx="150" cy="330" r="1.6"/>
+    </g>
+    <path class="ridge r1" d="M0 640 C200 560 340 600 520 540 S860 470 1060 540 S1300 590 1440 520 L1440 900 L0 900Z"/>
+    <path class="ridge r2" d="M0 720 C240 650 420 700 640 650 S1000 610 1200 660 S1380 700 1440 670 L1440 900 L0 900Z"/>
+    <path class="ridge r3" d="M0 790 C300 740 500 790 760 750 S1150 720 1440 780 L1440 900 L0 900Z"/>
+  </svg>
+
+  <div class="wrap hero-inner">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/vesper-dark.svg">
+      <img class="hero-logo" src="assets/vesper-light.svg" alt="The Vesper logo: a square-root sign with a star at the end of its bar" width="122" height="108">
+    </picture>
+    <h1 id="hero-title">VesperOS</h1>
+    <p class="pitch">A fast, private, good-looking desktop built on Debian.</p>
+    <p class="status"><span class="dot" aria-hidden="true"></span><strong>Early development.</strong> No release yet. Try it in a virtual machine.</p>
+    <div class="actions">
+      <a class="button primary" href="#get">Build it yourself</a>
+      <a class="button" href="https://github.com/Kayyleb/VesperOS">View on GitHub</a>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <figure class="hero-shot">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/desktop-dark.png" width="1280" height="800">
+        <img src="assets/desktop-light.png" alt="The Vesper desktop: a moon over soft ridges, a top bar with tray and clock, and a floating dock" width="1280" height="800" fetchpriority="high">
+      </picture>
+    </figure>
+  </div>
+</section>
+
+<section class="section" id="features" aria-labelledby="features-title">
+  <div class="wrap">
+    <p class="eyebrow">What it is</p>
+    <h2 id="features-title">Debian underneath. A calm, careful desktop on top.</h2>
+    <p class="lede">Vesper is Debian 13 &ldquo;trixie&rdquo; with KDE Plasma 6 on Wayland, given its own look,
+      launcher and settings. Inside the system it is simply called <strong>Vesper</strong>.</p>
+
+    <div class="cards">
+      <article class="card">
+        <div class="card-head"><h3>Desktop and launcher</h3><span class="tag done">Works now</span></div>
+        <p>Light mode by default and a mirrored dark mode, five accent colors (Neutral is the default),
+          a moon-and-ridges wallpaper, a translucent top bar with tray and clock, and a floating dock
+          that marks the active app with a bar in the accent color. Icons are
+          <a href="https://github.com/vinceliuice/Fluent-icon-theme">Fluent</a>.</p>
+        <p>Press <kbd>Meta</kbd> to search apps, settings pages and files, with a calculator and power
+          actions. With no query the launcher shows an app grid with category chips. It keeps no search history.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><h3>Settings</h3><span class="tag done">Works now</span></div>
+        <p>Vesper Settings sits in the dock: a search field and tiles for everyday settings such as
+          Wi-Fi, display, sound, colors and accent, power, users and updates. Each tile opens KDE&rsquo;s
+          page for it, and &ldquo;All settings&rdquo; opens KDE System Settings.</p>
+        <p>Switch light or dark mode, colors and icons together, from a terminal or KRunner:
+          <code>vesper-appearance --mode dark</code>.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><h3>File search</h3><span class="tag done">Works now</span></div>
+        <p>The launcher finds files by name using KDE&rsquo;s indexer, file names only. You can turn
+          that off in Settings, File Search.</p>
+        <p class="aside"><span class="tag progress">In progress</span> Vesper&rsquo;s own file-name index,
+          written in Rust, ships in the image as a sandboxed user service for a trial. KDE&rsquo;s indexer
+          stays the default.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><h3>Privacy</h3><span class="tag done">Works now</span></div>
+        <p>No telemetry. A firewall that blocks incoming connections, AppArmor, and disk encryption
+          offered in the installer. The launcher keeps no search history.</p>
+        <p>This page follows the same rule: no analytics, no trackers, and nothing loaded from
+          other sites.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><h3>On-device AI, optional</h3><span class="tag planned">Planned</span></div>
+        <p>Optional on-device AI is planned next. It isn&rsquo;t in the system yet, and everything
+          is meant to keep working with it turned off.</p>
+        <p>To help choose its hardware tiers, a benchmark tool measures local models on a Linux machine
+          and writes a report that stays on that machine unless you share it.</p>
+      </article>
+
+      <article class="card">
+        <div class="card-head"><h3>Installer</h3><span class="tag done">Works now</span></div>
+        <p>&ldquo;Install Vesper&rdquo; on the live desktop (Calamares), with disk encryption offered.
+          It doesn&rsquo;t overwrite other systems&rsquo; boot loaders unless you choose to format their EFI
+          partition, and it warns before it starts if Vesper can&rsquo;t share an EFI partition with a
+          system already there.</p>
+        <p class="aside">Installing has been tested in a virtual machine (UEFI, Secure Boot, encrypted,
+          offline), not yet on real hardware.</p>
+      </article>
+    </div>
+
+    <p class="apps"><strong>Apps included:</strong> Brave Origin as the only browser, Marknote for notes,
+      Dolphin, Konsole, and Discover with Flathub.</p>
+  </div>
+</section>
+
+<section class="section alt" id="screenshots" aria-labelledby="shots-title">
+  <div class="wrap">
+    <p class="eyebrow">Screenshots</p>
+    <h2 id="shots-title">From development builds</h2>
+    <div class="gallery">
+      <figure>
+        <img src="assets/launcher.png" alt="The Vesper launcher: a search field, category chips and an app grid" width="1280" height="800" loading="lazy" decoding="async">
+        <figcaption>The launcher, with category chips and the app grid.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/launcher-search.png" alt="The Vesper launcher showing search results for konsole" width="1280" height="800" loading="lazy" decoding="async">
+        <figcaption>Searching from the launcher.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/desktop-light.png" alt="The Vesper desktop in light mode" width="1280" height="800" loading="lazy" decoding="async">
+        <figcaption>Light mode, the default.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/desktop-dark.png" alt="The Vesper desktop in dark mode, with stars over the ridges" width="1280" height="800" loading="lazy" decoding="async">
+        <figcaption>Dark mode.</figcaption>
+      </figure>
+    </div>
+    <div class="gallery uneven">
+      <figure>
+        <img src="assets/vesper-settings.png" alt="Vesper Settings: a search field and tiles for everyday settings, with the accent bar under its dock icon" width="740" height="700" loading="lazy" decoding="async">
+        <figcaption>Vesper Settings.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/install-dualboot-warning.png" alt="Install Vesper warns that an EFI partition has a Debian boot loader and explains how to install beside it" width="548" height="300" loading="lazy" decoding="async">
+        <figcaption>The installer warns before it would break another system&rsquo;s boot.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="get" aria-labelledby="get-title">
+  <div class="wrap">
+    <p class="eyebrow">Get it</p>
+    <h2 id="get-title">No release yet</h2>
+    <p class="lede">VesperOS is in early development. There is no released ISO and no release date.
+      If you want to try it today, use a virtual machine or a spare computer.</p>
+
+    <div class="get">
+      <div class="panel">
+        <h3>Build the ISO yourself</h3>
+        <p>You need Docker, <code>curl</code> and about 15 GB of free disk.</p>
+<pre><code>git clone https://github.com/Kayyleb/VesperOS
+cd VesperOS
+make iso   # 10-40 minutes the first time
+make run   # boot it in QEMU</code></pre>
+        <p><a href="https://github.com/Kayyleb/VesperOS#try-it">Build instructions in the README</a></p>
+      </div>
+      <div class="panel">
+        <h3>Downloads</h3>
+        <p>Coming soon. A downloadable ISO will be here once there is a first release.</p>
+        <h4 class="sub">Before you install</h4>
+        <ul class="notes">
+          <li>Vesper&rsquo;s own parts don&rsquo;t update on an installed system yet; Debian&rsquo;s,
+            Brave&rsquo;s and Flathub&rsquo;s do. For now, reinstall from a new ISO.</li>
+          <li>Dual-booting beside Debian needs its own EFI partition.
+            <a href="https://github.com/Kayyleb/VesperOS#installing-beside-another-system">How to install beside another system</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="roadmap" aria-labelledby="roadmap-title">
+  <div class="wrap">
+    <p class="eyebrow">Roadmap</p>
+    <h2 id="roadmap-title">Where it stands</h2>
+    <ol class="milestones" role="list">
+      <li>
+        <span class="tag done">Done</span>
+        <h3>First boot</h3>
+        <p>The ISO builds in CI, boots with UEFI, reaches the desktop, and installs with encryption in a virtual machine.</p>
+      </li>
+      <li>
+        <span class="tag done">Done</span>
+        <h3>Look and feel</h3>
+        <p>Light and dark themes, the wallpaper, the floating dock, accent colors and Fluent icons.</p>
+      </li>
+      <li>
+        <span class="tag progress">Nearly done</span>
+        <h3>Launcher and search</h3>
+        <p>The launcher works with KDE&rsquo;s search. Still to do: measure search speed on a real home folder.</p>
+      </li>
+      <li>
+        <span class="tag progress">In progress</span>
+        <h3>Vesper&rsquo;s own index</h3>
+        <p>A Rust file-name index that stays current and runs full rescans only on AC power while you are away. A KRunner runner exists, and Settings, File Search can switch to it for a trial. Next: make it the default after benchmarks.</p>
+      </li>
+      <li>
+        <span class="tag planned">Planned</span>
+        <h3>Optional AI</h3>
+        <p>Measure hardware tiers on real machines, then local models for semantic search and tagging. Cloud models only by opt-in, with a visible indicator.</p>
+      </li>
+      <li>
+        <span class="tag planned">Planned</span>
+        <h3>Public release</h3>
+        <p>A license, a welcome app, signed updates for Vesper&rsquo;s own packages, linked notes, and dual-boot with Debian on the same disk.</p>
+      </li>
+    </ol>
+    <p><a href="https://github.com/Kayyleb/VesperOS/blob/main/docs/ROADMAP.md">The full roadmap on GitHub</a></p>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <img src="assets/vesper-icon.svg" alt="" width="32" height="32">
+      <span>VesperOS</span>
+    </div>
+    <p>Source on <a href="https://github.com/Kayyleb/VesperOS">GitHub</a>.
+      License not chosen yet; it will be decided before the first public release.</p>
+    <p>Built on Debian and KDE Plasma; not affiliated with either project.
+      This page uses no cookies, analytics or trackers. It is hosted on GitHub Pages.</p>
+  </div>
+</footer>
+</body>
+</html>

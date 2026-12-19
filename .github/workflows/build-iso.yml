@@ -2,7 +2,7 @@ name: Build ISO
 
 on:
   push:
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["**.md", "docs/**", "site/**"]
   workflow_dispatch:
 
 # A newer push to the same branch cancels the build in progress.
