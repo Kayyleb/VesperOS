@@ -842,7 +842,7 @@ expected_launchers = [
     'preferred://browser',
     'applications:org.kde.konsole.desktop',
     'applications:org.kde.marknote.desktop',
-    'applications:vesper-settings.desktop',
+    'applications:org.vesper.settings.qml.desktop',
 ]
 paths = [out / package / 'contents/layouts/org.kde.plasma.desktop-layout.js'
          for package in ('org.vesper.desktop.light', 'org.vesper.desktop')]
@@ -948,7 +948,7 @@ if mode == 'static':
     }
     for launcher in launchers:
         scheme, _, desktop_id = launcher.partition(':')
-        if desktop_id == 'vesper-settings.desktop':
+        if desktop_id == 'org.vesper.settings.qml.desktop':
             assert (Path('config/includes.chroot/usr/share/applications') / desktop_id).is_file(), (
                 f'{launcher}: missing desktop file in image'
             )

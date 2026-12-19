@@ -27,7 +27,7 @@ qml = Path('usr/share/vesper/settings/Main.qml')
 launcher = Path('usr/local/bin/vesper-settings')
 file_search = qml.with_name('FileSearch.qml')
 switch = launcher.with_name('vesper-file-search')
-desktop = Path('usr/share/applications/vesper-settings.desktop')
+desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
 qt = Path('usr/lib/x86_64-linux-gnu/qt6')
 kcms = qt / 'plugins/plasma/kcms'
 engine = qt / 'plugins/plasma5support/dataengine/plasma_engine_executable.so'
@@ -142,6 +142,25 @@ class Settings(unittest.TestCase):
             self.assertEqual(entry['Desktop Entry'][key], value)
         self.assertEqual(shlex.split((includes / launcher).read_text(), comments=True)[:3],
                          ['exec', 'qml6', '/' + str(qml)])
+
+    def test_app_id(self):
+        # qml6 builds the Wayland app id from the organization domain, reversed, plus its own
+        # name ("qml"); the desktop file must carry that name for KWin's icon and the dock.
+        text = (includes / qml).read_text()
+        root = text[text.index('Kirigami.ApplicationWindow {'):]
+        domains = re.findall(r'Qt\.application\.domain = "([a-z0-9.-]+)";', text)
+        self.assertEqual(len(domains), 1, 'Main.qml must set Qt.application.domain once')
+        app_id = '.'.join(reversed(domains[0].split('.'))) + '.qml'
+        self.assertEqual(desktop.name, app_id + '.desktop')
+        self.assertTrue((includes / desktop).is_file())
+        # The window stays hidden until the domain is set (Qt reads it on first show).
+        self.assertRegex(root, r'\n    visible: false\n')
+        completed = root[root.index('    Component.onCompleted: {'):]
+        self.assertLess(completed.index('Qt.application.domain'), completed.index('root.visible = true'))
+        entry = configparser.ConfigParser(interpolation=None)
+        entry.optionxform = str
+        entry.read(includes / desktop)
+        self.assertNotIn('StartupWMClass', entry['Desktop Entry'])
 
     def test_build_hook(self):
         root = work / 'image root'

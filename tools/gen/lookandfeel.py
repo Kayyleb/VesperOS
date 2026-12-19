@@ -33,7 +33,7 @@ DOCK_LAUNCHERS = [
     "preferred://browser",
     "applications:org.kde.konsole.desktop",
     "applications:org.kde.marknote.desktop",
-    "applications:vesper-settings.desktop",
+    "applications:org.vesper.settings.qml.desktop",
 ]
 
 
