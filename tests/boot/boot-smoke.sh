@@ -191,7 +191,7 @@ try:
     if command.startswith("type "):
         keys = {" ": "spc", "-": "minus", "'": "apostrophe", ".": "dot",
                 "/": "slash", "~": "shift-grave_accent", ">": "shift-dot",
-                "&": "shift-7", "|": "shift-backslash", ";": "semicolon",
+                "&": "shift-7", "|": "shift-backslash", ";": "semicolon", "=": "equal",
                 "*": "shift-8", "(": "shift-9", ")": "shift-0", '"': "shift-apostrophe"}
         for char in command[5:]:
             if char.isupper():
