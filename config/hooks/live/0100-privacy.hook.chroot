@@ -1,17 +1,40 @@
 #!/bin/sh
-# Privacy defaults: no telemetry, firewall on, no incoming connections.
+# Privacy defaults: no telemetry, firewall on, no incoming connections, AppArmor on.
+# Each one is checked afterwards: a default that didn't take fails the build instead of
+# shipping an image without it.
 set -e
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
 
-# No usage-statistics package, ever.
-apt-get purge -y popularity-contest 2>/dev/null || true
+fail() {
+	echo "0100-privacy: $*" >&2
+	exit 1
+}
 
-# Firewall: enabled at boot, default deny incoming.
-# (Written to config files because iptables is not usable inside the chroot.)
-if [ -f /etc/ufw/ufw.conf ]; then
-	sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
-fi
-if [ -f /etc/default/ufw ]; then
-	sed -i 's/^DEFAULT_INPUT_POLICY=.*/DEFAULT_INPUT_POLICY="DROP"/' /etc/default/ufw
-fi
-systemctl enable ufw 2>/dev/null || true
-systemctl enable apparmor 2>/dev/null || true
+# set_line FILE KEY VALUE: replace the KEY= line (it must exist) with KEY=VALUE.
+set_line() {
+	[ -f "$root$1" ] || fail "missing $1 (is its package in config/package-lists/privacy.list.chroot?)"
+	grep -q "^$2=" "$root$1" || fail "no $2= line in $1"
+	sed "s|^$2=.*|$2=$3|" "$root$1" >"$root$1.vesper-new"
+	cat "$root$1.vesper-new" >"$root$1"
+	rm -f "$root$1.vesper-new"
+	grep -qx "$2=$3" "$root$1" || fail "$1: $2 is not $3"
+}
+
+# No usage-statistics package, ever. (Purging one that isn't installed is fine.)
+apt-get purge -y popularity-contest >/dev/null 2>&1 || true
+status=$(dpkg-query ${root:+--root="$root"} -W -f='${db:Status-Status}' popularity-contest 2>/dev/null) || true
+[ "$status" != installed ] || fail 'popularity-contest is still installed'
+
+# Firewall: enabled at boot, default deny incoming. Written to its config files because
+# iptables is not usable inside the chroot.
+set_line /etc/ufw/ufw.conf ENABLED yes
+set_line /etc/default/ufw DEFAULT_INPUT_POLICY '"DROP"'
+
+# Both start at boot. systemctl enables units offline in the chroot (it only links them).
+for unit in ufw apparmor; do
+	systemctl ${root:+--root="$root"} enable "$unit.service" >/dev/null 2>&1 ||
+		fail "cannot enable $unit.service"
+	state=$(systemctl ${root:+--root="$root"} is-enabled "$unit.service" 2>/dev/null) || true
+	[ "$state" = enabled ] || fail "$unit.service is ${state:-unknown}, not enabled"
+done
