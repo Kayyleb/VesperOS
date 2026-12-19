@@ -175,9 +175,8 @@ The rows are one list, `claims` in `Privacy.qml`. They are kept true three ways:
 - **Build hook** (`0450`): the files behind each row exist (the timers, the notifier's
   autostart file, timesyncd), the connectivity package is absent, no
   `popularity-contest`, KDE's usage-data feedback is left at its default (off),
-  `plasma-welcomerc` is still off. `0100-privacy` stops hiding failures: `systemctl
-  enable ufw` and `apparmor` only write symlinks and work in the chroot, so their
-  `|| true` goes, and the hook checks the symlinks and `ENABLED=yes` in `ufw.conf`.
+  `plasma-welcomerc` is still off. `0100-privacy` no longer hides failures (PR #35, done
+  ahead of this plan: it checks ufw's settings and that ufw and AppArmor are enabled).
 - **Runtime, in the boot test:** the guest reports `sudo -n ufw status` ("Status: active")
   and `aa-enabled` ("Yes") on the UART.
 - **Network capture:** a second QEMU boot of the same ISO, with user-mode networking and
