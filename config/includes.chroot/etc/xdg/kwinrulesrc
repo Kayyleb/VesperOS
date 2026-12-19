@@ -1,0 +1,16 @@
+# Vesper's default KWin window rules (System Settings, Window Management, Window Rules).
+# Your own rules are saved in ~/.config/kwinrulesrc together with these.
+[General]
+count=1
+rules=vesper-settings
+
+# Vesper Settings runs in qml6, whose Wayland app id (org.qt-project.qml) names no desktop
+# file, so KWin showed a generic icon in its title bar. This links the window to
+# vesper-settings.desktop: its icon, and the dock's Settings launcher.
+[vesper-settings]
+Description=Vesper Settings: icon and dock launcher
+wmclass=org.qt-project.qml
+wmclassmatch=1
+wmclasscomplete=false
+desktopfile=vesper-settings
+desktopfilerule=2

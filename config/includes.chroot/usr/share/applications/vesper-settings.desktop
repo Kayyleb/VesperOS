@@ -7,7 +7,8 @@ Exec=vesper-settings
 Icon=preferences-system
 Terminal=false
 # The window comes from qml6, whose Wayland app id is org.qt-project.qml; this lets the
-# dock group the open window with this launcher.
+# dock group the open window with this launcher, and a KWin rule (/etc/xdg/kwinrulesrc)
+# gives the window this file's icon.
 StartupWMClass=org.qt-project.qml
 Categories=Settings;
 Keywords=settings;preferences;configuration;wifi;display;sound;
