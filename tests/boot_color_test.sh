@@ -338,26 +338,65 @@ Path("probe.log").touch()
 # Run the actual guest shell commands, substituting the trial switch and UART.
 guest_bin = Path.cwd() / "guest-bin"
 guest_bin.mkdir()
-for program, body in {"vesper-file-search": '[ "$#" = 0 ] && echo "$CHOICE"',
-                      "systemctl": """
-case "$*" in
-    '--user is-active --quiet vesper-search.service') [ "$SERVICE_STATE" = active ] ;;
-    '--user is-active vesper-search.service')
-        echo "$SERVICE_STATE"
-        [ "$SERVICE_STATE" = active ] || exit 3 ;;
-    *) exit 1 ;;
-esac""",
-                      "sudo": '[ "$*" = "-n tee /dev/ttyS1" ] && cat >>probe.log'}.items():
+runtime = Path("guest-run/1000")
+runtime.mkdir(parents=True)
+config = home / ".config/krunnerrc"
+config.parent.mkdir()
+
+
+def set_choice(value):
+    config.write_text("vesper-searchEnabled=" + ("true" if value == "vesper" else "false") + "\n")
+
+
+set_choice(choice)
+for program, body in {
+    "vesper-settings": """
+        [ "$BOOT_TEST_LAUNCHER_FAILURE" != no-page ] || exit 0
+        until [ -e page-opened ]; do sleep 1; done
+        touch guest-run/1000/vesper-file-search.lock""",
+    "sleep": 'exec /bin/sleep 0.02',
+    "timeout": """[ "$BOOT_TEST_LAUNCHER_FAILURE" != no-page ] || exit 1
+        shift
+        exec "$BOOT_TEST_PYTHON" -I -c 'import subprocess, sys
+sys.exit(subprocess.run(sys.argv[1:], timeout=15).returncode)' "$@" """,
+    "flock": '[ "$*" = "-s guest-run/1000/vesper-file-search.lock true" ] && [ -f "$2" ]',
+    "vesper-file-search": '[ "$#" = 0 ] && echo "$CHOICE"',
+    "systemctl": """
+        case "$*" in
+            '--user -q is-enabled vesper-search') [ "$BOOT_TEST_LAUNCHER_FAILURE" != not-enabled ] ;;
+            '--user -q is-active vesper-search') [ "$BOOT_TEST_LAUNCHER_FAILURE" != not-active ] ;;
+            '--user is-enabled vesper-search.service')
+                if [ "$SERVICE_STATE" = active ]; then echo enabled; else echo disabled; exit 1; fi ;;
+            '--user is-active vesper-search.service')
+                echo "$SERVICE_STATE"
+                [ "$SERVICE_STATE" = active ] || exit 3 ;;
+            *) exit 1 ;;
+        esac""",
+    "sudo": '[ "$*" = "-n tee /dev/ttyS1" ] && cat >>probe.log'
+}.items():
     executable = guest_bin / program
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
-guest_env = dict(os.environ, HOME=str(home), PATH=str(guest_bin) + ":" + os.environ["PATH"])
-def run_guest(text, service_ready=True):
+guest_env = dict(os.environ, HOME=str(home), PATH=str(guest_bin) + ":/usr/bin:/bin")
+
+
+def guest_command(text):
     shell, opt, script = shlex.split(text)
     assert (shell, opt) == ("sh", "-c")
-    active = (choice == "vesper") == service_ready
-    env = dict(guest_env, CHOICE=choice, SERVICE_STATE="active" if active else "inactive")
-    return subprocess.run(["sh", "-c", script], env=env).returncode
+    return ["sh", "-c", script.replace("/run/user/", "guest-run/")]
+
+
+def run_guest(text, ready=True):
+    active = (choice == "vesper") == ready
+    # A retry sees the runner/service still in their previous state the first time.
+    observed = choice if ready else ("baloo" if choice == "vesper" else "vesper")
+    env = dict(guest_env, CHOICE=observed, SERVICE_STATE="active" if active else "inactive")
+    return subprocess.run(guest_command(text), env=env).returncode
+
+
+def markers():
+    return Path("probe.log").read_text().splitlines()
+
 
 prompt = b"\r\n(qemu) "
 with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn.makefile("rb") as stream:
@@ -381,7 +420,8 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert command.split()[2] == b"20"
                     chars = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
                              "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
-                             "shift-7": "&", "shift-backslash": "|"}
+                             "shift-7": "&", "shift-backslash": "|", "semicolon": ";", "equal": "=",
+                             "shift-8": "*", "shift-9": "(", "shift-0": ")", "shift-apostrophe": '"'}
                     char = chars.get(key, key.removeprefix("shift-").upper() if key.startswith("shift-") else key)
                     assert len(char) == 1
                     probe_text += char
@@ -391,26 +431,38 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert now - probe_time >= (5 if probe_phase == "editor" else 2)
                     probe_text = ""
                 elif key == "ret" and probe_phase == "open-settings":
-                    assert shlex.split(probe_text) == ["sh", "-c", "vesper-settings"]
+                    nonce, = re.search(r"page-(?:vesper|baloo)-([0-9a-f]{12})\b", probe_text).groups()
+                    Path("page-opened").unlink(missing_ok=True)
+                    # The observer remains live until Space changes krunnerrc.
+                    opener = subprocess.Popen(guest_command(probe_text), env=guest_env)
                     probe_phase, probe_text = "settings", ""
                 elif probe_phase == "settings":
                     if key == "ret":
                         assert probe_text == "file search"
+                        Path("page-opened").touch()
                         probe_phase = "file-page"
                     else:
                         probe_text += " " if key == "spc" else key
                 elif probe_phase == "file-page":
                     assert key == "tab"
+                    prefix = [] if choice == "baloo" else [f"{m}-{nonce}" for m in
+                                                            ("page-vesper", "service", "ready", "saved")]
+                    target = "vesper" if choice == "baloo" else "baloo"
+                    assert markers() == prefix + [f"page-{target}-{nonce}"], markers()
+                    assert opener.wait(timeout=5) == 0
                     probe_phase = "switch-focused"
                 elif probe_phase == "switch-focused":
                     assert key == "spc"
                     choice = "vesper" if choice == "baloo" else "baloo"
+                    set_choice(choice)
                     probe_phase = "switched"
                 elif probe_phase == "switched":
                     assert key == "alt-f4"
                     probe_phase, pressed = "settings-closed", now
                 elif probe_phase == "settings-closed":
                     assert key == "alt-f2"
+                    if choice == "vesper":
+                        assert markers() == [f"page-vesper-{nonce}", f"service-{nonce}"], markers()
                     probe_phase, probe_time = "confirm", now
                 elif key == "ret" and probe_phase == "confirm":
                     assert now - last_typed >= 1
@@ -418,21 +470,20 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     if launcher_failure == "retry" and confirm_attempt == 1:
                         # The service hasn't caught up yet. The first guest check
                         # must actually fail, leaving the UART without its marker.
-                        assert run_guest(probe_text, service_ready=False) != 0
+                        assert run_guest(probe_text, ready=False) != 0
                         probe_phase = "settings-closed"
                     elif choice == "vesper":
                         assert run_guest(probe_text) == 0
-                        path, = home.iterdir()
-                        nonce, = re.fullmatch(r"vesperprobe-([0-9a-f]{12})\.txt", path.name).groups()
+                        path = home / f"vesperprobe-{nonce}.txt"
                         assert path.read_text() == "original\n"
-                        assert Path("probe.log").read_text().splitlines() == [f"ready-{nonce}"]
+                        assert markers() == [f"{m}-{nonce}" for m in ("page-vesper", "service", "ready")]
                         probe_phase, probe_time, probe_text = "index", now, ""
                         if launcher_failure == "late-setup":
                             (fixtures / "clock").write_text("418")
                     else:
                         assert run_guest(probe_text) == 0
-                        assert Path("probe.log").read_text().splitlines() == [
-                            f"ready-{nonce}", f"saved-{nonce}", f"baloo-{nonce}"]
+                        assert markers() == [f"{m}-{nonce}" for m in
+                                             ("page-vesper", "service", "ready", "saved", "page-baloo", "baloo")]
                         (fixtures / "switch-back-confirmed").touch()
                         probe_phase = "done"
                 elif key == "meta_l":
@@ -459,7 +510,8 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert shlex.split(probe_text) == ["sh", "-c", "vesper-appearance --mode light"]
                     probe_phase = "restored"
                 elif key == "alt-f4":
-                    assert probe_phase == "verified" and Path("probe.log").read_text().splitlines() == [f"ready-{nonce}", f"saved-{nonce}"]
+                    assert probe_phase == "verified" and markers() == [
+                        f"{m}-{nonce}" for m in ("page-vesper", "service", "ready", "saved")]
                     probe_phase, pressed = "editor-closed", now
                 else:
                     assert key == "alt-f2" and probe_phase in ("open-settings", "restore"), (key, probe_phase)
@@ -582,7 +634,7 @@ boot_case() {
     esac
     : >"$work/keys.expected"
     case $reason in
-        'UI checks exceeded the boot duration'|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded the boot duration'|'the File Search page did not open'*|'switch failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -706,6 +758,12 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 (launcher_failure=after boot_case 'desktop only partly recovers after exit' desktop desktop 1 \
     '^desktop did not recover within 20s after Konsole exited: launcher-after\.png fraction 0\.6275')
 
+(launcher_failure=no-page boot_case 'no File Search page marker' desktop desktop 1 \
+    '^the File Search page did not open or did not read')
+for failure in not-enabled not-active; do
+    (launcher_failure=$failure boot_case "$failure before search" desktop desktop 1 \
+        '^switch failed: .*not enabled and running .*before any search')
+done
 (launcher_failure=no-window boot_case 'no editor window' desktop desktop 1 '^file probe failed: editor frame')
 for failure in missing-result wrong-file; do
     (launcher_failure=$failure boot_case "$failure" desktop desktop 1 '^file probe failed:'
