@@ -33,7 +33,7 @@ kernel/drivers/scsi/cxgbi/cxgb4i/cxgb4i.ko.xz: kernel/drivers/scsi/cxgbi/libcxgb
 kernel/drivers/scsi/cxgbi/libcxgbi.ko.xz:
 $e/qlogic/qed/qed.ko.xz:
 $e/qlogic/qede/qede.ko.xz: $e/qlogic/qed/qed.ko.xz
-kernel/drivers/test/uses-qedf.ko.xz: kernel/drivers/scsi/qedf/qedf.ko.xz
+kernel/drivers/test/uses_qedf.ko.xz: kernel/drivers/scsi/qedf/qedf.ko.xz
 kernel/drivers/scsi/qedf/qedf.ko.xz: $e/qlogic/qed/qed.ko.xz
 $e/qlogic/qla3xxx.ko.xz:
 $e/qlogic/qedx/qedx.ko.xz:
@@ -51,12 +51,23 @@ for f in netronome liquidio cxgb4 bnx2x qed i915 amdgpu rtl_nic; do
 	: >"$dest/usr/lib/firmware/$f/blob.bin"
 done
 
-DESTDIR=$dest version=$v MODULESDIR=$host sh "$hook" || fail 'hook failed'
+# mkinitramfs's queue of modules still to copy, as hooks before this one left it.
+queue=$work/queue
+printf '%s\n' =drivers/net/ethernet =drivers/scsi/ qed uses-qedf ext4 =drivers/nvme e1000e >"$queue"
+
+DESTDIR=$dest version=$v MODULESDIR=$host __MODULES_TO_ADD=$queue sh "$hook" || fail 'hook failed'
+
+# The ethernet folder becomes its kept modules; scsi keeps libcxgbi only; removed names
+# go ("uses-qedf" is uses_qedf); entries covering nothing removed stay as they were.
+got=$(sort "$queue" | tr '\n' ' ')
+want=$(printf '%s\n' qla3xxx qedx e1000e tg3 libcxgbi ext4 =drivers/nvme e1000e | sort | tr '\n' ' ')
+[ "$got" = "$want" ] || fail "queue was: $got; expected: $want"
+[ ! -e "$queue.vesper" ] || fail 'the temporary queue file was left behind'
 
 for m in $e/netronome/nfp/nfp.ko.xz $e/chelsio/cxgb4/cxgb4.ko.xz \
 	kernel/drivers/scsi/cxgbi/cxgb4i/cxgb4i.ko.xz $e/qlogic/qed/qed.ko.xz \
 	$e/qlogic/qede/qede.ko.xz kernel/drivers/scsi/qedf/qedf.ko.xz \
-	kernel/drivers/test/uses-qedf.ko.xz $e/broadcom/bnx2x/bnx2x.ko.xz; do
+	kernel/drivers/test/uses_qedf.ko.xz $e/broadcom/bnx2x/bnx2x.ko.xz; do
 	[ ! -e "$mods/$m" ] || fail "$m should be gone"
 done
 for m in kernel/drivers/scsi/cxgbi/libcxgbi.ko.xz $e/qlogic/qla3xxx.ko.xz \

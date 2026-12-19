@@ -6,7 +6,8 @@
 # from needs them before the root filesystem is mounted; the drivers and firmware stay in
 # the root filesystem and load from there as usual. Modules that depend on a removed one
 # (their storage and RDMA offload drivers) go too, so nothing in the initrd is left with a
-# missing dependency. Runs inside mkinitramfs, after modules are copied and before depmod.
+# missing dependency. Runs inside mkinitramfs after the first module copy; it also edits
+# mkinitramfs's queue of modules still to copy (see below).
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case $1 in
@@ -50,6 +51,36 @@ gone=$(awk -v dirs="$drivers" '
 for m in $gone; do
 	rm -f "$mods/$m"
 done
+
+# mkinitramfs copies the modules that hooks queued (manual_add_modules) once more after
+# every hook has run, firmware included, and earlier hooks queue whole folders: on
+# trixie, auto_add_modules net queues "=drivers/net/ethernet". That would bring all of the
+# above back, so rewrite the queue too: a "=folder" entry that covers a removed module
+# becomes that folder's other modules, and removed modules queued by name are dropped.
+queue=${__MODULES_TO_ADD:-}
+if [ -n "$queue" ] && [ -f "$queue" ]; then
+	# One line per path in $gone; awk -v takes it on one line.
+	awk -v gone_list="$(printf '%s\n' "$gone" | tr '\n' ' ')" '
+		# Module name from a path: no folder, no .ko suffix, "-" read as "_".
+		function name(p) { sub(/.*\//, "", p); sub(/\.ko(\.[a-z]+)?$/, "", p); gsub(/-/, "_", p); return p }
+		BEGIN { k = split(gone_list, g, " "); for (i = 1; i <= k; i++) { gone[g[i]] = 1; gname[name(g[i])] = 1 } }
+		# modules.dep first: every module path.
+		NR == FNR { sub(/:$/, "", $1); all[++n] = $1; next }
+		/^=/ {
+			dir = "kernel/" substr($0, 2); sub(/\/$/, "", dir); dir = dir "/"
+			covers = 0
+			for (m in gone) if (index(m, dir) == 1) { covers = 1; break }
+			if (!covers) { print; next }
+			for (i = 1; i <= n; i++)
+				if (index(all[i], dir) == 1 && !(all[i] in gone)) print name(all[i])
+			next
+		}
+		NF { m = $0; gsub(/-/, "_", m); if (!(m in gname)) print }
+	' "$dep" "$queue" >"$queue.vesper"
+	cat "$queue.vesper" >"$queue"
+	rm -f "$queue.vesper"
+fi
+
 for f in $firmware; do
 	for base in "$DESTDIR/usr/lib/firmware" "$DESTDIR/lib/firmware"; do
 		[ -L "$base" ] || rm -rf "${base:?}/$f"
