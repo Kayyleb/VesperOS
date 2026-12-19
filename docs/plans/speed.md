@@ -1,0 +1,114 @@
+# Boot and login speed
+
+Where the time goes between power-on and a usable Vesper desktop, what has been trimmed,
+and what is left. Status: first pass done in CI; nothing measured on real hardware yet.
+
+## How it is measured
+
+CI's boot test (`tests/boot/boot-smoke.sh`) boots the fresh ISO in QEMU under KVM (2
+vCPUs, 4 GB, UEFI, virtio-vga, no network). It asks the guest for a timing report two
+ways, a fw_cfg entry and an SMBIOS credential (`vesper.boot-profile`);
+`vesper-boot-profile.service` runs only then (or with `vesper.boot-profile` on the kernel
+command line), so a normal boot runs nothing. Once the Plasma splash closes,
+`/usr/lib/vesper/boot-profile` writes `systemd-analyze` (time, blame, critical-chain) for
+the system and the user session, unit start times, live-config's log, CPU time per
+process and the plot; 100 s later the journal (`journalctl -o short-monotonic`) and what
+the initrd holds. QEMU writes it from a third UART to `boot-profile.txt` in the run's
+`boot-shots` artifact, next to `boot-timing.txt` (QEMU's start time).
+
+Times below are seconds since the kernel started unless marked "wall" (since QEMU
+started; the guest clock comes from QEMU's RTC, so wall times are ±1 s). "Desktop" is
+when the splash closed, which Plasma does once plasmashell has drawn the desktop. The
+harness's own "desktop reached at 60s" is a screenshot every 30 s, too coarse to use.
+
+Caveat: the CI guest has no GPU, so KWin and every Qt Quick window render with llvmpipe
+on 2 shared vCPUs. The session part is CPU-bound in CI in a way it is not on real
+hardware. Runners differ run to run; compare a change with runs of the same setup.
+
+## Baseline
+
+Run 50467363739 (commit 79ad7a8, before any change):
+
+| Stage | Time |
+|---|---|
+| QEMU start to kernel (OVMF, GRUB menu 5 s, loading kernel + 111 MB initrd) | 8.6 s wall |
+| Kernel + initramfs (live-boot finds and mounts the squashfs) | 2.7 s |
+| Userspace to graphical.target | 8.1 s (10.8 s) |
+| SDDM autologin to user manager | 10.7 → 11.1 s |
+| KWin running, plasmashell started | 12.8 s, 17.1 s |
+| Splash closed (desktop) | 28.5 s, 37.1 s wall |
+
+Top costs:
+
+1. `ldconfig.service`, 5.1 s on the critical path: no `/etc/.updated` in the image, so
+   systemd's ConditionNeedsUpdate= units rebuilt the linker cache on every live boot.
+2. `live-config.service`, 4.3 s, in parallel with it (sysinit/basic waits for both):
+   debconf+hostname ~1 s, user-setup ~0.8 s, locales+tzdata ~1.7 s (locale-gen compiled
+   en_US.UTF-8 each boot), the rest ~0.6 s.
+3. The session, 11 s from plasmashell start to desktop. Competing for the 2 vCPUs while
+   plasmashell loads: DiscoverNotifier (5 s CPU in its first 30 s, plus packagekitd 2 s),
+   ksplashqml (2.7 s CPU, the animated splash under llvmpipe), KWin itself, kdeconnectd,
+   xdg-desktop-portal-gtk.
+4. GRUB's 5 s menu timeout, about half of the time before the kernel.
+
+Not costs: AppArmor (Debian skips loading profiles on a live system:
+`ConditionPathExists=!/run/live/overlay/work`), NetworkManager-wait-online (90 ms, only
+pulled in later by PackageKit), apt-daily timers (not triggered at boot), Baloo (0.4 s,
+the live home is almost empty).
+
+## Changes
+
+One run each, so treat small differences as noise; the desktop time (llvmpipe on shared
+vCPUs) moves by several seconds between identical runs.
+
+| Change | Run | Userspace to graphical.target | live-config | Splash closed |
+|---|---|---|---|---|
+| Baseline (79ad7a8) | 50467363739 | 8.13 s | 4.34 s | 28.5 s |
+| Ship `/etc/.updated` and `/var/.updated` (hook 0990): ldconfig no longer runs | 50470199640 | 7.97 s | 4.28 s | 33.6 s |
+| Live session: Discover's update notifier hidden (live only) | 50472799117 | 6.26 s | 3.15 s | 22.5 s |
+| en_US.UTF-8 built into the image (hook 0110): locale-gen no longer runs | 50475186806 | 6.66 s | 2.83 s | 29.3 s |
+
+So far: ldconfig's 5.1 s is gone from the critical path, and live-config is about 1.5 s
+shorter (the locale step); userspace reaches graphical.target about 1.5 s sooner. The
+live-config drop in the notifier run isn't explained by that change (it doesn't touch
+live-config's steps) and is likely runner noise. The notifier change frees CPU in the
+session, which these single runs can't show against the desktop time's noise; it needs
+repeated runs (or real hardware) to measure.
+
+## Proposals (not done)
+
+1. **Smaller initrd** (largest gain before the kernel). It is 111 MB compressed (zstd,
+   `MODULES=most`), 201 MB uncompressed, of which about 90 MB is firmware not needed to
+   find and mount the live root: data-centre network cards (netronome 24.9 MB, liquidio
+   4.8, cxgb4 1.9, bnx2x 1.3, qed 0.9) and NVIDIA's GSP firmware (61.6 MB). An
+   initramfs-tools hook can drop the NIC firmware from the initrd (it stays in the root
+   filesystem, so the drivers still load it later). NVIDIA's is riskier: nouveau in the
+   initrd needs it for early modesetting on newer cards, so leaving it out means keeping
+   nouveau out of the initrd too; test on NVIDIA hardware first. Expected: GRUB reads
+   roughly half as much from the USB stick (about 1-2 s on a USB 2 stick), and the
+   kernel unpacks less.
+2. **GRUB's 5 s menu** is half the time before the kernel. Shorter (2 s) or hidden behind
+   Esc/Shift; the menu also offers safe graphics, so this is the owner's call.
+3. **xdg-desktop-portal-gtk** starts at login (1.8 s): Plasma uses the KDE portal, and the
+   GTK one is pulled in by a dependency. Check which package wants it and whether Brave's
+   and Flatpak's file dialogs keep working without it before masking or removing it.
+4. **Discover's notifier on installed systems** competes with plasmashell at login (5 s
+   CPU in its first 30 s, plus packagekitd 2 s in CI). Start it a few minutes after
+   login rather than at once; the Welcome plan asks the owner about the same notifier.
+5. **live-config's remaining 2.8 s**: debconf and hostname about 1 s, user-setup about
+   0.8 s. Some could be done at build time; each step needs checking against what
+   live-config must still do per boot (the live user, the hostname).
+6. **kdeconnectd** starts at login and listens for phones; deferring it, or off until
+   KDE Connect is first opened, is the owner's call (it's a shipped feature).
+7. **The splash** (ksplashqml, 2.7 s CPU in CI) is costly only under llvmpipe; measure on
+   real GPUs before changing it.
+
+## On real hardware
+
+Boot the ISO with `vesper.boot-profile` on the kernel command line (GRUB: `e`, add it to
+the `linux` line) and the same report is written to `/run/vesper-boot-profile.txt`
+(copy it off before shutting down: `/run` is cleared). Measure: time to the GRUB menu and from it
+to the desktop with a stopwatch from power-on, the report's `systemd-analyze` and splash
+times, and the same after install (no live-boot, no live-config, an encrypted disk's
+passphrase prompt excluded). Real GPUs change the session part most, so the proposals
+above should be ranked again from those numbers.
