@@ -706,6 +706,9 @@ Item {
                 verify(!!enabledSwitch && !enabledSwitch.enabled, "the switch is disabled during the read")
                 verify(!buttonAt(page, "Reset to Defaults…").enabled)
                 verify(!buttonAt(page, "Rescan Now").enabled)
+                // Qt ignores a click and trigger() on a disabled control, so these two
+                // only show nothing slips through; the page's own guard is tested by the
+                // direct handler calls below.
                 mouseClick(enabledSwitch)
                 const retryAction = inlineAction(retry)
                 verify(!!retryAction && !retryAction.enabled)
@@ -713,6 +716,9 @@ Item {
                 // Even a handler reached some other way sends nothing.
                 verify(!page.setEnabled(false))
                 verify(!page.simple("Reindex", ""))
+                // A call sent by mistake reaches the fake on another connection: give it
+                // time to be logged before checking that none was.
+                wait(200)
                 traffic(start, [helper()])
                 verify(page.deleteUnconfirmed)
                 fixture({release: true})
@@ -745,6 +751,7 @@ Item {
                 tryCompare(page, "choice", row.choice)
                 if (row.choice === "baloo") {
                     tryVerify(() => !page.checking && !page.reading)
+                    wait(200)  // As above: let a mistaken call arrive before checking.
                     traffic(start, [helper()])
                     verify(!page.note)
                 } else {

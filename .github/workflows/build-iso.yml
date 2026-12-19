@@ -100,6 +100,8 @@ jobs:
   # for its main loop) and a fake switch helper.
   settings-qml:
     runs-on: ubuntu-latest
+    # The suite takes about two minutes; a hang (a dialog left open) must not run for hours.
+    timeout-minutes: 15
     container: debian:trixie
     # Here the suite must run: a missing qmltestrunner, D-Bus launcher or Python module
     # fails the job instead of skipping (locally the script skips without them).

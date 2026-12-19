@@ -331,6 +331,8 @@ submitted = 0
 probe_phase = None
 probe_text = ""
 choice = "baloo"
+seen_pages = set()
+import time  # real time, for the wait on the page marker
 confirm_attempt = 0
 home = Path.cwd() / "guest-home"
 home.mkdir()
@@ -356,9 +358,10 @@ for program, body in {
         touch guest-run/1000/vesper-file-search.lock""",
     "sleep": 'exec /bin/sleep 0.02',
     "timeout": """[ "$BOOT_TEST_LAUNCHER_FAILURE" != no-page ] || exit 1
-        shift
+        # The real limit, capped at 60 s: opening Settings and typing in it can take more
+        # than 15 s on a slow runner, and the page marker's wait must outlast that.
         exec "$BOOT_TEST_PYTHON" -I -c 'import subprocess, sys
-sys.exit(subprocess.run(sys.argv[1:], timeout=15).returncode)' "$@" """,
+sys.exit(subprocess.run(sys.argv[2:], timeout=min(float(sys.argv[1]), 60)).returncode)' "$@" """,
     "flock": '[ "$*" = "-s guest-run/1000/vesper-file-search.lock true" ] && [ -f "$2" ]',
     "vesper-file-search": '[ "$#" = 0 ] && echo "$CHOICE"',
     "systemctl": """
@@ -440,6 +443,16 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     if key == "ret":
                         assert probe_text == "file search"
                         Path("page-opened").touch()
+                        # The harness's 30 s wait runs on the fake clock and is over in
+                        # moments, while the guest command is real processes (slower to
+                        # start on Linux): wait here, in real time, for the page's marker,
+                        # as the real page reads the helper before the harness looks.
+                        if launcher_failure != "no-page":
+                            deadline = time.monotonic() + 20
+                            while (not any(m.startswith("page-") and m.endswith(nonce) and m not in seen_pages
+                                           for m in markers()) and time.monotonic() < deadline):
+                                time.sleep(0.05)
+                            seen_pages.update(m for m in markers() if m.startswith("page-"))
                         probe_phase = "file-page"
                     else:
                         probe_text += " " if key == "spc" else key
