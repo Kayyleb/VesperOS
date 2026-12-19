@@ -101,6 +101,10 @@ jobs:
   settings-qml:
     runs-on: ubuntu-latest
     container: debian:trixie
+    # Here the suite must run: a missing qmltestrunner, D-Bus launcher or Python module
+    # fails the job instead of skipping (locally the script skips without them).
+    env:
+      VESPER_REQUIRE_QML_TESTS: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install Qt, Plasma's QML modules and the test tools
@@ -113,12 +117,7 @@ jobs:
             qml6-module-org-kde-plasma-plasma5support plasma-workspace \
             dbus-daemon python3 python3-dbus python3-gi
       - name: Test the File Search page
-        run: |
-          if [ ! -f tests/settings_qml_test.sh ]; then
-            echo "tests/settings_qml_test.sh not written yet; skipped"
-            exit 0
-          fi
-          sh tests/settings_qml_test.sh
+        run: sh tests/settings_qml_test.sh
 
   build:
     needs: [check, rust, rust-deny, deb, settings-qml]

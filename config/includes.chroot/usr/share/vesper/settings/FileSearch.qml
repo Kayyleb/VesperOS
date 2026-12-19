@@ -25,8 +25,9 @@ Kirigami.ScrollablePage {
     signal back()
     signal openSettingsPage(string id)
 
-    // Set by Main.qml while the page is shown. The window's state is a property of its
-    // own so a test can set it.
+    // Bound by Main.qml to whether the page is the window's current page, however it got
+    // there or left (Back, Escape, Alt+Left). The window's state is a property of its own
+    // so a test can set it.
     property bool current: false
     property bool windowActive: Window.active
 
@@ -42,12 +43,27 @@ Kirigami.ScrollablePage {
     // The last switch's result: { type, text, retry } (retry: the search to switch to again).
     property var switchNote: null
 
-    // Every read and action carries the generation it started in; a reply from an older
-    // one (before a switch, Back, a new owner of the name, or a newer read) is dropped.
+    // Every read carries the generation it started in; a reply from an older one (before
+    // a switch, Back, a new owner of the name, an action or a newer read) is dropped.
     property int generation: 0
     // Bumped when the page is left: a switch's result is shown only on the same visit.
     property int visit: 0
     property bool reading: false
+
+    // Which search the launcher uses is being read again (from the moment it is asked
+    // for, also while that waits for an action to finish), and whether the last read, on
+    // this visit, confirmed Vesper's. Vesper's controls work only when it did: after a
+    // switch, or a switch elsewhere while the window was away, a stale control must not
+    // call the daemon at the well-known name, which would start it again.
+    property bool checking: false
+    property bool confirmed: false
+    // A read asked for while an action was in flight: it runs once the action replies.
+    property bool refreshQueued: false
+    // An action from a dialog that waits for the read in progress to confirm Vesper's
+    // search: { visit, run }.
+    property var pending: null
+    // After a switch: focus the choice button once the read shows which one is there.
+    property bool focusAfterRead: false
 
     // Vesper's daemon while its search is in use. owner: its unique bus name, "" when it
     // isn't running (ownerKnown says whether that has been read yet).
@@ -57,16 +73,29 @@ Kirigami.ScrollablePage {
     property var policy: null
     property string policyError: ""
     property string readError: ""
-    // The method of the action in flight, "" when none.
+    // The method of the action in flight, "" when none. An action's reply is matched by
+    // its own token, not the read generation: a read or a window activation meanwhile
+    // doesn't lose it. Leaving the page drops it.
     property string action: ""
+    property int actionToken: 0
     // The last action's result: { type, text }.
     property var note: null
-    // Turning search off failed or timed out: the index may still be there.
+    // A turn-off was sent and its success hasn't been seen: the index may still be
+    // there. Set when SetEnabled(false) is sent and kept across Back (the page lives as
+    // long as the window), cleared only by a SetEnabled reply that succeeded: the latest
+    // turn-off, or turning search back on (which retires the retry).
     property bool deleteUnconfirmed: false
-    // UnwatchedFolders(), read only when the user asks for it.
+    property int deleteToken: 0
+    // UnwatchedFolders(), read only when the user asks for it; cleared when the policy
+    // changes or no folder is unwatched. A reply counts only for the same token.
     property var unwatched: null
+    property int unwatchedToken: 0
 
     readonly property bool idle: action === "" && switchingTo === ""
+    // The note on unwatched folders, and so the list it expands.
+    readonly property bool unwatchedShown: status !== null && status.unwatched > 0
+    // Vesper's controls: nothing in flight, and Vesper's search confirmed on this visit.
+    readonly property bool canAct: idle && confirmed && choice === "vesper"
     readonly property string home: {
         const folder = folderFromUrl(StandardPaths.writableLocation(StandardPaths.HomeLocation));
         return folder.path || "";
@@ -82,25 +111,37 @@ Kirigami.ScrollablePage {
 
     onCurrentChanged: {
         if (current) {
-            refresh();
+            revalidate();
         } else {
             // Left: drop every reply still on its way, and the controls come back
-            // enabled on return (an action's outcome is read again then).
+            // enabled on return (an action's outcome is read again then). A turn-off's
+            // outcome is kept (deleteUnconfirmed).
             generation++;
             visit++;
+            actionToken++;
             reading = false;
             action = "";
+            checking = false;
+            confirmed = false;
+            refreshQueued = false;
+            pending = null;
+            focusAfterRead = false;
             switchNote = null;
             note = null;
-            unwatched = null;
+            clearUnwatched();
         }
     }
     onWindowActiveChanged: {
         if (windowActive && current && switchingTo === "")
-            refresh();
+            revalidate();
     }
 
     Keys.onEscapePressed: page.back()
+    // Kirigami's own Back (Alt+Left, a mouse's back button) goes the same way as ours.
+    onBackRequested: event => {
+        event.accepted = true;
+        page.back();
+    }
 
     // --- Reading replies ------------------------------------------------------------
 
@@ -318,7 +359,7 @@ Kirigami.ScrollablePage {
     // Replies still on their way, kept so they aren't collected before they finish.
     property var inFlight: []
 
-    // Sends msg; done(reply) runs only if the generation is still gen.
+    // Sends msg; done(reply) runs only if the generation is still gen (always for null).
     function send(msg, gen, done) {
         const reply = DBus.SessionBus.asyncCall(msg);
         inFlight.push(reply);
@@ -328,7 +369,7 @@ Kirigami.ScrollablePage {
                 return;
             handled = true;
             inFlight.splice(inFlight.indexOf(reply), 1);
-            if (gen === generation)
+            if (gen === null || gen === generation)
                 done(reply);
         };
         reply.finished.connect(finish);
@@ -360,26 +401,70 @@ Kirigami.ScrollablePage {
         policy = null;
         policyError = "";
         readError = "";
+        clearUnwatched();
+    }
+
+    function clearUnwatched() {
         unwatched = null;
+        unwatchedToken++;
+    }
+
+    // Reads which search the launcher uses again. Vesper's controls stop working at once
+    // (before the read even starts) until it confirms Vesper's search; during an action
+    // the read waits for its reply, so it sees what the action did.
+    function revalidate() {
+        confirmed = false;
+        checking = true;
+        if (action !== "") {
+            refreshQueued = true;
+            return;
+        }
+        refresh();
     }
 
     // From the start: the helper, then (for Vesper's search) the owner, Policy and Status.
     function refresh() {
         generation++;
         reading = true;
+        confirmed = false;
+        checking = true;
+        refreshQueued = false;
         runHelper(helper);
     }
 
     function helperRead(code, out) {
         const said = String(out || "").trim();
         choice = code === 0 && ["baloo", "vesper", "both", "none"].includes(said) ? said : "unreadable";
+        checking = false;
+        confirmed = choice === "vesper";
+        const waiting = pending;
+        pending = null;
         if (choice === "vesper") {
-            readOwner(false);
+            // An action that waited for this read runs now (and reads everything after
+            // it replies); otherwise the daemon is read.
+            if (!(waiting && waiting.visit === visit && waiting.run()))
+                readOwner(false);
         } else {
             // No Search1 call unless Vesper's search is confirmed in use.
             reading = false;
             clearDaemon();
         }
+        if (focusAfterRead) {
+            // After a switch: the button pressed is gone; focus the one now in its place.
+            focusAfterRead = false;
+            Qt.callLater(focusChoice);
+        }
+    }
+
+    // Runs run() now if Vesper's controls work, or once the read in progress confirms
+    // Vesper's search (on the same visit). Otherwise it is dropped: its control was
+    // stale. run() returns whether it sent anything.
+    function whenConfirmed(run) {
+        if (canAct)
+            return run();
+        if (current && checking && switchingTo === "")
+            pending = { visit: visit, run: run };
+        return false;
     }
 
     // Reads never start the daemon: they go to the name's current owner, so a read that
@@ -417,7 +502,7 @@ Kirigami.ScrollablePage {
                 status = null;
                 policy = null;
                 policyError = "";
-                unwatched = null;
+                clearUnwatched();
             }
             owner = name;
             ownerKnown = true;
@@ -453,6 +538,9 @@ Kirigami.ScrollablePage {
                 const p = normalisePolicy(reply.value);
                 policyError = "";
                 if (p) {
+                    // The unwatched folders were for the old settings.
+                    if (JSON.stringify(p) !== JSON.stringify(policy))
+                        clearUnwatched();
                     policy = p;
                     readError = "";
                 } else {
@@ -476,6 +564,8 @@ Kirigami.ScrollablePage {
                 const s = normaliseStatus(reply.value);
                 if (s) {
                     status = s;
+                    if (s.unwatched === 0)
+                        clearUnwatched();
                     if (policy || policyError)
                         readError = "";
                 } else {
@@ -497,66 +587,95 @@ Kirigami.ScrollablePage {
         readOwner(false);
     }
 
-    // A user action, at the well-known name (it may start the daemon). Controls are
-    // disabled until it replies; then the result is shown and everything read again.
-    function act(member, args, signature, done) {
-        if (!idle)
-            return;
-        generation++;
+    // A user action, at the well-known name (it may start the daemon). Only while
+    // Vesper's search is confirmed on this visit. Controls are disabled until it replies;
+    // then the result is shown and everything read again (from the helper, if a read
+    // was asked for meanwhile). settle(reply), if given, runs even after Back.
+    // Returns whether the call was sent.
+    readonly property var policyMembers: ["SetEnabled", "SetHidden", "SetRememberOpens", "AddRoot",
+        "AddExclude", "RemoveRoot", "RemoveExclude", "ResetPolicy"]
+
+    function act(member, args, signature, done, settle) {
+        if (!canAct)
+            return false;
+        generation++;  // Drops reads in flight; polling stops until it replies.
         reading = false;
         action = member;
         note = null;
-        call(service, member, args, signature, generation, reply => {
+        if (policyMembers.includes(member))
+            clearUnwatched();
+        const token = ++actionToken;
+        call(service, member, args, signature, null, reply => {
+            if (settle)
+                settle(reply);
+            if (token !== actionToken)
+                return;  // The page was left.
             action = "";
             done(reply);
-            reread();
+            if (switchingTo !== "")
+                return;  // The switch reads everything when it ends.
+            if (refreshQueued)
+                refresh();
+            else
+                reread();
         });
+        return true;
     }
 
     function simple(member, ok) {
-        act(member, undefined, "", reply => {
+        return act(member, undefined, "", reply => {
             note = reply.isError ? { type: Kirigami.MessageType.Error, text: errorText(reply, member) }
                                  : ok ? { type: Kirigami.MessageType.Positive, text: ok } : null;
         });
     }
 
     function setEnabled(on) {
-        act("SetEnabled", [on], "(b)", reply => {
-            if (reply.isError) {
-                note = { type: Kirigami.MessageType.Error, text: errorText(reply, "SetEnabled", on) };
-                // A failed or unanswered turn-off may have left the index: a second
-                // SetEnabled(false) deletes it.
-                if (!on)
-                    deleteUnconfirmed = true;
-            } else {
-                note = on ? null : { type: Kirigami.MessageType.Positive, text: "File search is off, and its index is deleted." };
-                if (!on)
-                    deleteUnconfirmed = false;
-            }
+        if (!canAct)
+            return false;
+        const token = ++deleteToken;
+        // From the moment it is sent: the daemon saves "off" before the index is gone, so
+        // a reply never seen (Back, a timeout) leaves the warning and its Retry.
+        if (!on)
+            deleteUnconfirmed = true;
+        return act("SetEnabled", [on], "(b)", reply => {
+            note = reply.isError ? { type: Kirigami.MessageType.Error, text: errorText(reply, "SetEnabled", on) }
+                 : on ? null : { type: Kirigami.MessageType.Positive, text: "File search is off, and its index is deleted." };
+        }, reply => {
+            // Only the latest SetEnabled counts. A failed one changes nothing: a second
+            // SetEnabled(false) deletes the index, and a failed turn-on keeps the warning.
+            if (token === deleteToken && !reply.isError)
+                deleteUnconfirmed = false;
         });
     }
 
     function setFlag(member, on, offText) {
-        act(member, [on], "(b)", reply => {
+        return act(member, [on], "(b)", reply => {
             note = reply.isError ? { type: Kirigami.MessageType.Error, text: errorText(reply, member) }
                                  : !on && offText ? { type: Kirigami.MessageType.Information, text: offText } : null;
         });
     }
 
     function editFolder(member, path) {
-        act(member, [path], "(s)", reply => {
+        return act(member, [path], "(s)", reply => {
             note = reply.isError ? { type: Kirigami.MessageType.Error, text: errorText(reply, member) } : null;
         });
     }
 
-    // From the folder dialog: AddRoot or AddExclude.
+    // From the folder dialog: AddRoot or AddExclude. The dialog is a window of its own,
+    // and the launcher's search may have been switched while it was open: which search
+    // is in use is read again first, and the folder is added only if that is Vesper's.
     function addFolder(member, url) {
+        if (!current)
+            return;
         const folder = folderFromUrl(url);
         if (folder.error) {
             note = { type: Kirigami.MessageType.Error, text: folder.error };
             return;
         }
-        editFolder(member, folder.path);
+        if (switchingTo !== "" || action !== "" || choice !== "vesper")
+            return;
+        revalidate();
+        whenConfirmed(() => editFolder(member, folder.path));
     }
 
     // Starts the daemon: one Status call at the well-known name.
@@ -565,10 +684,13 @@ Kirigami.ScrollablePage {
     }
 
     function showUnwatched() {
-        if (!idle || owner === "")
+        if (!canAct || owner === "")
             return;
-        const gen = generation;
-        call(owner, "UnwatchedFolders", undefined, "", gen, reply => {
+        // Not the read generation: a poll meanwhile doesn't lose it; a policy change does.
+        const token = unwatchedToken;
+        call(owner, "UnwatchedFolders", undefined, "", null, reply => {
+            if (token !== unwatchedToken)
+                return;
             if (reply.isError) {
                 note = { type: Kirigami.MessageType.Error, text: readErrorText(reply) };
                 return;
@@ -611,17 +733,20 @@ Kirigami.ScrollablePage {
         helperRead(code, out);
     }
 
+    // Also while an action is in flight: the choice stays usable. That action's reply
+    // still settles it, but nothing is read until the switch ends.
     function useSearch(which) {
-        if (!idle)
+        if (switchingTo !== "")
             return;
-        // Stops polling and drops every read in flight.
+        // Stops polling and drops every read in flight; Vesper's controls stop working.
         generation++;
         reading = false;
+        confirmed = false;
+        pending = null;
         switchNote = null;
         note = null;
         switchingTo = which;
-        const v = visit;
-        helperVisit = v;
+        helperVisit = visit;
         runHelper(helper + " " + which);
     }
     property int helperVisit: 0
@@ -641,13 +766,19 @@ Kirigami.ScrollablePage {
                 };
             else if (code === 4)
                 switchNote = { type: Kirigami.MessageType.Error, text: "Another switch is in progress. Try again in a moment." };
+            else if (code === 5)
+                switchNote = {
+                    type: Kirigami.MessageType.Warning,
+                    text: "The switch didn't finish, and the launcher's file search may not be as it was. Try it again.",
+                    retry: which
+                };
             else
                 switchNote = { type: Kirigami.MessageType.Error, text: "Couldn't switch the launcher's file search." };
         }
         if (current) {
-            refresh();
-            // The button pressed is gone; focus the one in its place.
-            Qt.callLater(focusChoice);
+            // Focus moves once the read shows which button is there now.
+            focusAfterRead = true;
+            revalidate();
         }
     }
 
@@ -681,13 +812,22 @@ Kirigami.ScrollablePage {
         confirmDialog.subtitle = text;
         confirmDialog.okText = okText;
         confirmDialog.run = run;
+        confirmDialog.visit = visit;
         confirmDialog.open();
+    }
+
+    // The dialog's OK: only on the visit it was opened in, and only with Vesper's search
+    // confirmed (now, or by the read in progress).
+    function acceptConfirm(run, v) {
+        if (run && v === visit)
+            whenConfirmed(run);
     }
 
     Kirigami.PromptDialog {
         id: confirmDialog
         property string okText: "OK"
         property var run: null
+        property int visit: -1
         standardButtons: QQC2.Dialog.NoButton
         // Set here: Kirigami 6.13's defaults for these name its own enum before it exists
         // and log a TypeError each time the dialog is made.
@@ -699,8 +839,7 @@ Kirigami.ScrollablePage {
                 onTriggered: {
                     const run = confirmDialog.run;
                     confirmDialog.close();
-                    if (run)
-                        run();
+                    page.acceptConfirm(run, confirmDialog.visit);
                 }
             },
             Kirigami.Action {
@@ -735,6 +874,10 @@ Kirigami.ScrollablePage {
                 onClicked: page.back()
                 Keys.onReturnPressed: page.back()
                 Keys.onEnterPressed: page.back()
+                // Tab goes to the choice button shown (none while the page reads which
+                // search is in use: then Qt's own order).
+                KeyNavigation.tab: useVesper.visible ? useVesper : useBaloo.visible ? useBaloo
+                    : tryAgain.visible ? tryAgain : null
             }
             Kirigami.Heading {
                 text: page.title
@@ -798,7 +941,7 @@ Kirigami.ScrollablePage {
             QQC2.Button {
                 id: useVesper
                 visible: ["baloo", "both", "none"].includes(page.choice)
-                enabled: page.idle
+                enabled: page.switchingTo === ""
                 text: "Use Vesper's Search"
                 onClicked: page.useSearch("vesper")
                 Keys.onReturnPressed: clicked()
@@ -807,7 +950,7 @@ Kirigami.ScrollablePage {
             QQC2.Button {
                 id: useBaloo
                 visible: ["vesper", "both", "none"].includes(page.choice)
-                enabled: page.idle
+                enabled: page.switchingTo === ""
                 text: "Use Baloo"
                 onClicked: page.useSearch("baloo")
                 Keys.onReturnPressed: clicked()
@@ -816,9 +959,9 @@ Kirigami.ScrollablePage {
             QQC2.Button {
                 id: tryAgain
                 visible: page.choice === "unreadable"
-                enabled: page.idle
+                enabled: page.switchingTo === "" && !page.checking
                 text: "Try Again"
-                onClicked: page.refresh()
+                onClicked: page.revalidate()
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
             }
@@ -832,7 +975,7 @@ Kirigami.ScrollablePage {
                 Kirigami.Action {
                     text: "Retry"
                     visible: !!(page.switchNote && page.switchNote.retry)
-                    enabled: page.idle
+                    enabled: page.switchingTo === ""
                     onTriggered: page.useSearch(page.switchNote.retry)
                 }
             ]
@@ -879,7 +1022,7 @@ Kirigami.ScrollablePage {
             }
             QQC2.Button {
                 visible: page.ownerKnown && page.owner === ""
-                enabled: page.idle
+                enabled: page.canAct
                 text: "Start"
                 onClicked: page.start()
                 Keys.onReturnPressed: clicked()
@@ -899,24 +1042,33 @@ Kirigami.ScrollablePage {
             }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
-                visible: page.deleteUnconfirmed
+                visible: page.deleteUnconfirmed && page.action !== "SetEnabled"
                 type: Kirigami.MessageType.Warning
                 text: "The index may not have been deleted."
                 actions: [
                     Kirigami.Action {
                         text: "Retry Deleting the Index"
-                        enabled: page.idle
+                        enabled: page.canAct
                         onTriggered: page.setEnabled(false)
                     }
                 ]
             }
 
             // The search settings file has an error: its reason, and only Reset.
+            // (InlineMessage shows its text as rich text if it looks like markup, and has
+            // no plain-text option: the reason goes in a plain label below it.)
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 visible: page.policyError !== ""
                 type: Kirigami.MessageType.Error
-                text: "Vesper's search settings have an error (" + page.policyError + "). Resetting them to defaults fixes it."
+                text: "Vesper's search settings have an error. Resetting them to defaults fixes it."
+            }
+            QQC2.Label {
+                visible: page.policyError !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: "The error: " + page.policyError
             }
 
             // Status.
@@ -924,6 +1076,8 @@ Kirigami.ScrollablePage {
                 visible: page.status !== null && page.policyError === ""
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
+                // The reason is the daemon's text.
+                textFormat: Text.PlainText
                 text: {
                     const s = page.status;
                     if (!s)
@@ -951,7 +1105,7 @@ Kirigami.ScrollablePage {
                 QQC2.Switch {
                     id: enabledSwitch
                     text: "File search"
-                    enabled: page.idle
+                    enabled: page.canAct
                     checked: page.policy ? page.policy.enabled : false
                     onToggled: {
                         const on = checked;
@@ -980,7 +1134,7 @@ Kirigami.ScrollablePage {
                 QQC2.Button {
                     text: "Add…"
                     icon.name: "list-add"
-                    enabled: page.idle
+                    enabled: page.canAct
                     Accessible.name: "Add a folder to search"
                     onClicked: page.chooseFolder("AddRoot", "Add a Folder to Search")
                     Keys.onReturnPressed: clicked()
@@ -1002,7 +1156,7 @@ Kirigami.ScrollablePage {
                 QQC2.Button {
                     text: "Add…"
                     icon.name: "list-add"
-                    enabled: page.idle
+                    enabled: page.canAct
                     Accessible.name: "Add a folder to skip"
                     onClicked: page.chooseFolder("AddExclude", "Add a Folder to Skip")
                     Keys.onReturnPressed: clicked()
@@ -1015,7 +1169,7 @@ Kirigami.ScrollablePage {
                 }
                 QQC2.Switch {
                     text: "Include hidden files and folders"
-                    enabled: page.idle
+                    enabled: page.canAct
                     checked: page.policy ? page.policy.hidden : false
                     onToggled: {
                         const on = checked;
@@ -1025,7 +1179,7 @@ Kirigami.ScrollablePage {
                 }
                 QQC2.Switch {
                     text: "Rank files you open higher"
-                    enabled: page.idle
+                    enabled: page.canAct
                     checked: page.policy ? page.policy.rememberOpens : false
                     onToggled: {
                         const on = checked;
@@ -1036,7 +1190,7 @@ Kirigami.ScrollablePage {
                 }
                 QQC2.Button {
                     visible: page.policy !== null && page.policy.rememberOpens
-                    enabled: page.idle
+                    enabled: page.canAct
                     text: "Forget Opened Files…"
                     onClicked: page.confirm("Forget opened files?",
                                             "Search no longer ranks the files you opened higher, until you open them again.",
@@ -1052,14 +1206,14 @@ Kirigami.ScrollablePage {
                     spacing: Kirigami.Units.smallSpacing
                     QQC2.Button {
                         readonly property bool paused: page.status !== null && page.status.state === "paused"
-                        enabled: page.idle
+                        enabled: page.canAct
                         text: paused ? "Resume" : "Pause"
                         onClicked: paused ? page.simple("Resume", "Resume requested.") : page.simple("Pause", "Pause requested.")
                         Keys.onReturnPressed: clicked()
                         Keys.onEnterPressed: clicked()
                     }
                     QQC2.Button {
-                        enabled: page.idle
+                        enabled: page.canAct
                         text: "Rescan Now"
                         onClicked: page.simple("Reindex", "Rescan requested.")
                         Keys.onReturnPressed: clicked()
@@ -1070,24 +1224,27 @@ Kirigami.ScrollablePage {
                 // Some folders couldn't be watched (often the system's watch limit).
                 Kirigami.InlineMessage {
                     Layout.fillWidth: true
-                    visible: page.status !== null && page.status.unwatched > 0
+                    visible: page.unwatchedShown
                     type: Kirigami.MessageType.Information
                     text: "Changes may be picked up late: " + (page.status ? page.plural(page.status.unwatched, "folder", "folders") : "")
                         + " couldn't be watched, often because of the system's limit on watched folders."
                     actions: [
                         Kirigami.Action {
                             text: page.unwatched === null ? "Show Folders" : "Hide Folders"
-                            enabled: page.idle
-                            onTriggered: page.unwatched === null ? page.showUnwatched() : page.unwatched = null
+                            enabled: page.canAct
+                            onTriggered: page.unwatched === null ? page.showUnwatched() : page.clearUnwatched()
                         }
                     ]
                 }
+                // Only with its note: the list never outlives the count that offered it.
                 Repeater {
-                    model: page.unwatched || []
+                    model: page.unwatchedShown && page.unwatched !== null ? page.unwatched : []
                     delegate: QQC2.Label {
                         required property string modelData
                         Layout.fillWidth: true
                         elide: Text.ElideMiddle
+                        // A folder name is anyone's text: never markup.
+                        textFormat: Text.PlainText
                         text: page.label(modelData)
                     }
                 }
@@ -1095,7 +1252,7 @@ Kirigami.ScrollablePage {
 
             QQC2.Button {
                 visible: page.policy !== null || page.policyError !== ""
-                enabled: page.idle
+                enabled: page.canAct
                 text: "Reset to Defaults…"
                 onClicked: page.confirm("Reset file search settings?",
                                         "The folders, skipped folders and options go back to Vesper's defaults.",
@@ -1115,12 +1272,14 @@ Kirigami.ScrollablePage {
             QQC2.Label {
                 Layout.fillWidth: true
                 elide: Text.ElideMiddle
+                // A folder name is anyone's text: never markup.
+                textFormat: Text.PlainText
                 text: modelData.label
             }
             QQC2.Button {
                 text: "Remove"
                 icon.name: "list-remove"
-                enabled: page.idle
+                enabled: page.canAct
                 Accessible.name: "Remove " + modelData.label
                 onClicked: page.editFolder(modelData.member, modelData.token)
                 Keys.onReturnPressed: clicked()

@@ -983,8 +983,31 @@ explicit check for `kcm_baloofile.so` (the page's button still opens it), and ch
   and needs `$XDG_RUNTIME_DIR` (no fallback; without it nothing is switched). Exit codes:
   0 done; 1 the switch failed and the launcher keeps its search; 2 usage; 3 switched, but
   the service step failed (the same command again retries it); 4 another switch held
-  the lock for 30 s. A switch whose new runner doesn't take (locked down) now turns the
-  old one back on, so exit 1 always leaves the search the launcher had.
+  the lock for 30 s; 5 the switch failed and putting the runners back couldn't be
+  confirmed (run it again; the page shows a warning with Retry). A failed switch puts
+  the new runner back first and reads it back; the old one goes back on only once the
+  new one reads off, so both are never on. Exit 1 always leaves the search the
+  launcher had.
+- A read (no argument) takes the same lock, shared, so its two reads can't straddle a
+  switch and report "both". It waits up to 5 s (exit 4 after that); without a runtime
+  folder (a terminal outside a session) it reads without the lock.
+- Actions have their own reply bookkeeping, apart from the read generation: a window
+  activation during an action queues the re-read until the action replies, and the
+  search choice stays usable meanwhile. Vesper's controls work only once a helper read
+  on this visit confirmed `vesper`; any re-read disables them at once. A confirmation
+  dialog acts only on the visit it opened in, and the folder dialog (a window of its
+  own) has the helper read again before the folder is added.
+- A turn-off counts as unconfirmed from the moment it is sent, and that outlives Back:
+  on return the warning and "Retry deleting the index" stay until a `SetEnabled(false)`
+  succeeds. Turning search back on successfully retires them.
+- The page is current exactly when it is the page row's current page, and it handles
+  Kirigami's own Back (Alt+Left), so every way in or out runs the same start and stop.
+  The window gives the search field focus when it is first active (Kirigami 6.13's
+  ScrollablePage otherwise hands it to the grid). Tab from Back goes to the choice
+  button shown; after a switch, focus moves to it once the helper read says which.
+- The unwatched-folders list is cleared on any policy change and when the count is 0.
+  Folder names, and the daemon's reasons, are shown as plain text (the policy error's
+  reason in a label of its own: InlineMessage has no plain-text option).
 - The D-Bus module wraps more than numbers: any value inside a map can arrive as
   `{value: x}`, and so can a top-level string (`GetNameOwner`'s reply); lists arrive as
   list-like objects, not JS arrays. One `unwrap` handles all of them.
@@ -995,9 +1018,14 @@ explicit check for `kcm_baloofile.so` (the page's button still opens it), and ch
   `QtCore` too.
 - The fake daemon in the QML test needs `python3-gi` besides `python3-dbus` (its main
   loop).
-- Boot test: Vesper Settings is opened by running `vesper-settings` from KRunner (Alt+F2),
-  then by keyboard: "file search", Enter, Tab, Space. Back has focus when the page opens,
-  and the switch button is the next Tab stop in every state.
+- Boot test: Vesper Settings is opened from KRunner (Alt+F2) by one command that first
+  removes the helper's lock file and arms guest-side observers, then by keyboard: "file
+  search", Enter, and, once the guest reports the lock file back (the page read the
+  helper), Tab, Space. Back has focus when the page opens, and Tab goes from it to the
+  switch button. For the switch to Vesper's search, an observer armed while Baloo is in
+  use waits for the switch to release its lock and reports only if the unit is then
+  enabled and active, before any search could start it; the switch back checks it
+  disabled and inactive.
 
 ## Targets and benchmark (owner's laptop, real home folder)
 

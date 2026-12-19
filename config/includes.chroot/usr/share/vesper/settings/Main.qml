@@ -68,17 +68,24 @@ Kirigami.ApplicationWindow {
     function showFileSearch() {
         if (pageStack.currentItem === fileSearch)
             return;
+        // Never twice in the row (Kirigami's Back moves back without removing the page).
+        if (pageStack.depth > 1)
+            pageStack.pop(page);
         pageStack.push(fileSearch);
-        fileSearch.current = true;
-        // Once the page is shown.
-        Qt.callLater(fileSearch.focusBack);
     }
 
-    // Back from File Search: focus returns to its tile.
+    // Back from File Search (its Back button, Escape, or Kirigami's Back: Alt+Left).
     function closeFileSearch() {
-        fileSearch.current = false;
-        pageStack.pop();
-        Qt.callLater(page.focusTile, "filesearch");
+        if (pageStack.currentItem === fileSearch)
+            pageStack.pop(page);
+    }
+
+    // Once the page is shown, Back has focus; on leaving it, focus returns to its tile.
+    function fileSearchMoved(shown) {
+        if (shown)
+            Qt.callLater(fileSearch.focusBack);
+        else
+            Qt.callLater(page.focusTile, "filesearch");
     }
 
     // Made once and kept: replies still on their way after Back reach a live page, which
@@ -86,8 +93,29 @@ Kirigami.ApplicationWindow {
     FileSearch {
         id: fileSearch
         visible: false
+        // From the page row itself, so every way of leaving or reaching the page runs the
+        // page's start and stop the same way.
+        current: root.pageStack.currentItem === fileSearch
+        onCurrentChanged: root.fileSearchMoved(current)
         onBack: root.closeFileSearch()
         onOpenSettingsPage: id => root.open(id)
+    }
+
+    // The search field has focus when the window opens. It asks for it (focus: true), but
+    // Kirigami 6.13's ScrollablePage then hands focus to its grid if the page already had
+    // it (seen in a real Plasma session: the grid focused, typing lost), so the window
+    // gives it back once, when it is first active: after that page's own deferred call,
+    // and after anything else deferred in the same turn (a callLater inside a callLater
+    // runs on the next one).
+    property bool searchFocused: false
+    onActiveChanged: {
+        if (active && !searchFocused) {
+            searchFocused = true;
+            Qt.callLater(() => Qt.callLater(() => {
+                if (pageStack.currentItem === page)
+                    page.focusSearch();
+            }));
+        }
     }
 
     P5Support.DataSource {
@@ -141,6 +169,10 @@ Kirigami.ApplicationWindow {
                     return;
                 }
             }
+            search.forceActiveFocus();
+        }
+
+        function focusSearch() {
             search.forceActiveFocus();
         }
 
