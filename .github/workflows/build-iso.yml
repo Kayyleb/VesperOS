@@ -188,3 +188,6 @@ jobs:
           path: boot-shots/
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Check the firewall and AppArmor in the booted image
+        run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt

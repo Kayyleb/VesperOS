@@ -84,6 +84,7 @@ cat >"$bin/systemctl" <<'SH'
 #!/bin/sh
 case $* in
     'is-system-running --wait') echo running ;;
+    'is-active apparmor.service') echo inactive ;;
     'show --all -p Id -p InactiveExitTimestampMonotonic -p ActiveEnterTimestampMonotonic *')
         printf 'Id=sddm.service\nInactiveExitTimestampMonotonic=9000000\nActiveEnterTimestampMonotonic=9250000\n\n'
         printf 'Id=dead.service\nInactiveExitTimestampMonotonic=0\nActiveEnterTimestampMonotonic=0\n\n'
@@ -118,6 +119,23 @@ drwxr-xr-x   1 root root        0 Jan  1  2026 usr/lib/firmware
 -rw-r--r--   1 root root   524288 Jan  1  2026 usr/bin/busybox
 -rw-r--r--   1 root root   524288 Jan  1  2026 init
 LIST
+SH
+cat >"$bin/ufw" <<'SH'
+#!/bin/sh
+[ "$*" = 'status verbose' ] || { echo "ufw $*" >>"$FAKE_STATE/unexpected"; exit 1; }
+printf 'Status: active\nDefault: deny (incoming), allow (outgoing), deny (routed)\n'
+SH
+cat >"$bin/aa-enabled" <<'SH'
+#!/bin/sh
+echo Yes
+SH
+cat >"$bin/aa-status" <<'SH'
+#!/bin/sh
+[ "$*" = --profiled ] && echo 0
+SH
+cat >"$bin/ss" <<'SH'
+#!/bin/sh
+echo "ss $*"
 SH
 cat >"$bin/journalctl" <<'SH'
 #!/bin/sh
@@ -172,7 +190,7 @@ cmp -s "$report" "$root/dev/ttyS2" || fail 'fw_cfg: the serial port did not get 
 sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
 expected='== vesper-boot-profile part 1|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
 expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== live-config-log|== default-locale|== medium|"
-expected="$expected== initrd-magic|== memory|== pressure|== cpu-times|== plot.gz.b64|"
+expected="$expected== initrd-magic|== memory|== pressure|== firewall|== apparmor|== listening|== cpu-times|== plot.gz.b64|"
 expected="$expected== vesper-boot-profile part 2|== cpu-times|== user-blame|== initramfs-conf|== initrd-contents|== journal.gz.b64|== vesper-boot-profile done|"
 [ "$sections" = "$expected" ] || fail "fw_cfg: sections were $sections"
 # Milestones: ksplashqml shows up in three checks, so it is gone after two half-second polls.
@@ -216,6 +234,11 @@ contents=$(awk '/^== initrd-contents$/ { on = 1; next } /^== / { on = 0 } on' "$
      0.5 .' ] || fail "fw_cfg: initrd contents were:
 $contents"
 grep -Fxq 'cpu some avg10=1.00 avg60=0.50 avg300=0.10 total=1' "$report" || fail 'fw_cfg: no pressure'
+grep -Fxq 'Default: deny (incoming), allow (outgoing), deny (routed)' "$report" || fail 'fw_cfg: no firewall status'
+[ "$(awk '/^== apparmor$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'lsm: Yes
+apparmor.service: inactive
+profiles: 0' ] || fail 'fw_cfg: AppArmor state missing or wrong'
+grep -Fxq 'ss -Htuln' "$report" || fail 'fw_cfg: no listening sockets'
 [ "$(blob "$report" plot)" = '<svg>plot</svg>' ] || fail 'fw_cfg: plot blob does not decode'
 [ "$(blob "$report" journal)" = 'journal -b -o short-monotonic --no-pager' ] ||
     fail 'fw_cfg: journal blob does not decode'

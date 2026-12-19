@@ -10,7 +10,7 @@
 # It waits for the first user session's Plasma splash to close, then writes part 1:
 # milestones (seconds since the kernel started), systemd-analyze for the system and the
 # user, unit start times, live-config's log, the CPU time each process has used, and
-# systemd-analyze plot.
+# systemd-analyze plot, the firewall's status, AppArmor's state and the listening sockets.
 # 100 s later part 2: the CPU times again, the user's blame and the journal. Blobs are
 # gzip + base64 between "== NAME.gz.b64" and "== end". The report goes to
 # /run/vesper-boot-profile.txt and, when QEMU asked, to the third serial port (ttyS2).
@@ -106,6 +106,14 @@ blob() {
 	shift
 	"$@" 2>/dev/null | gzip -9 | base64
 	printf '== end\n'
+}
+
+# AppArmor: the kernel's LSM, the profile service (Debian skips it on a live system) and
+# the profiles loaded. tests/boot/check-privacy.sh reads the "lsm:" line.
+apparmor_state() {
+	printf 'lsm: %s\n' "$(aa-enabled 2>&1)"
+	printf 'apparmor.service: %s\n' "$(systemctl is-active apparmor.service 2>&1)"
+	printf 'profiles: %s\n' "$(aa-status --profiled 2>&1)"
 }
 
 cpu_times() {
@@ -211,6 +219,10 @@ trap 'rm -f "$marks" "$part"' 0
 	section initrd-magic initrd_magic
 	section memory free -m
 	section pressure pressure
+	# The privacy defaults, checked by tests/boot/check-privacy.sh in CI.
+	section firewall ufw status verbose
+	section apparmor apparmor_state
+	section listening ss -Htuln
 	section cpu-times cpu_times
 	blob plot systemd-analyze plot
 } >"$part"
