@@ -123,6 +123,9 @@ make_root() {
     echo 'some avg10=1.00 avg60=0.50 avg300=0.10 total=1' >"$root/proc/pressure/cpu"
     printf '\050\265\057\375rest' >"$root/run/live/medium/live/initrd.img-6.12"
     : >"$root/etc/xdg/autostart/baloo_file.desktop"
+    mkdir -p "$root/var/log/live" "$root/etc/default"
+    echo 'live-config: debconf hostname' >"$root/var/log/live/config.log"
+    echo 'LANG=C.UTF-8' >"$root/etc/default/locale"
     touch "$state/kwin_wayland" "$state/plasmashell"
     echo 3 >"$state/splash"
 }
@@ -152,7 +155,7 @@ cmp -s "$report" "$root/dev/ttyS2" || fail 'fw_cfg: the serial port did not get 
 # Sections in order, each once.
 sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
 expected='== vesper-boot-profile part 1|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
-expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== medium|"
+expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== live-config-log|== default-locale|== medium|"
 expected="$expected== initrd-magic|== memory|== pressure|== cpu-times|== plot.gz.b64|"
 expected="$expected== vesper-boot-profile part 2|== cpu-times|== user-blame|== journal.gz.b64|== vesper-boot-profile done|"
 [ "$sections" = "$expected" ] || fail "fw_cfg: sections were $sections"
@@ -180,6 +183,8 @@ units=$(awk '/^== units$/ { on = 1; next } /^== / { on = 0 } on' "$report")
 $units"
 grep -Fxq '  14.000   15.500 plasma-plasmashell.service' "$report" || fail 'fw_cfg: no user unit times'
 grep -Fxq 'baloo_file.desktop' "$report" || fail 'fw_cfg: no autostart list'
+grep -Fxq 'live-config: debconf hostname' "$report" || fail "fw_cfg: no live-config log"
+grep -Fxq 'LANG=C.UTF-8' "$report" || fail 'fw_cfg: no default locale'
 grep -Fxq 'initrd.img-6.12 28b52ffd' "$report" || fail 'fw_cfg: no initrd magic'
 grep -Fxq 'cpu some avg10=1.00 avg60=0.50 avg300=0.10 total=1' "$report" || fail 'fw_cfg: no pressure'
 [ "$(blob "$report" plot)" = '<svg>plot</svg>' ] || fail 'fw_cfg: plot blob does not decode'
