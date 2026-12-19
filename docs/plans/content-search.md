@@ -566,13 +566,25 @@ Checked on 2026-12-19:
   runs a bare `wal_checkpoint`; `existing`/`delete_index` accept only `VSR1`;
   `vesper-file-search baloo` disables and stops the service and deletes nothing.
 
+Checked on the trixie dev VM (arm64, same packages as the amd64 image), 2026-12-19:
+- `pdftotext - -` (Poppler 25.03.0) reads a PDF on stdin and prints its text. For a
+  simple PDF it opened `/etc/ld.so.cache`, `/etc/localtime`, libraries under `/lib/<arch>`
+  (merged /usr, so `/usr`), and `/usr/share`; it probed `/etc/gnutls` (absent). The
+  Landlock grant is `/usr`, `/etc/ld.so.cache`, `/etc/localtime`, `/etc/fonts`; step 6
+  traces a PDF with embedded and missing fonts before fixing it.
+- systemd 257.13 user manager: a user service with `RestrictAddressFamilies=none` is
+  refused even `AF_UNIX` sockets; `PrivatePIDs=yes` works (the process is pid 1), with a
+  journal line "Supervising process … which is not our child" per run (count it with the
+  journal-noise measurement in 2a).
+- dbus-daemon 1.16.6: `GetConnectionCredentials` returns `ProcessFD`, so the caller check
+  uses the pidfd and the pid-reuse race doesn't apply.
+- shared-mime-info 2.4 lists 197 subclasses of `text/plain`, including `text/html`,
+  `application/rtf`, `application/xml`, `text/csv` and `text/markdown`: the plain-text
+  group must exclude HTML, RTF and XML (their own steps, or skipped) rather than take every
+  subclass.
+- `miniz_oxide` 0.9.1 builds and round-trips with Rust 1.85.1.
+
 Not checked (each is a step's first task):
-- `pdftotext - -` reading a seekable descriptor on stdin with Poppler 25.03 (the man page
-  says `-` reads stdin; not run), and which paths it opens (for the Landlock grant).
-- `RestrictAddressFamilies=none`, `MemoryMax=`, `PrivatePIDs=` and `Accept=yes` socket
-  units in trixie's user manager, and the start cost and journal lines per instance.
-- That trixie's dbus-daemon returns a process fd in `GetConnectionCredentials`;
-  without it the pid is used, with its reuse race noted.
-- Which types `/usr/share/mime/subclasses` makes subclasses of `text/plain` on trixie.
+- `MemoryMax=` and `Accept=yes` socket units in the user manager, and the start cost and
+  journal lines per instance.
 - Our index size factor and `snippet()` cost; SQLite's figure is for email.
-- `miniz_oxide` 0.9 builds with Rust 1.85 (no `rust-version` declared; edition 2021).
