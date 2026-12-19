@@ -1,0 +1,68 @@
+#!/bin/sh
+# Boot speed: leave data-centre network cards out of the initrd. Debian's MODULES=most
+# copies every network driver into the initrd (for booting over the network), and with
+# them their firmware: about 34 MB uncompressed for these five families
+# (docs/plans/speed.md), read from the boot medium on every boot. Nothing Vesper boots
+# from needs them before the root filesystem is mounted; the drivers and firmware stay in
+# the root filesystem and load from there as usual. Modules that depend on a removed one
+# (their storage and RDMA offload drivers) go too, so nothing in the initrd is left with a
+# missing dependency. Runs inside mkinitramfs, after modules are copied and before depmod.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in
+prereqs) prereqs; exit 0 ;;
+esac
+set -e
+
+# Driver folders under kernel/, and firmware folders.
+e=drivers/net/ethernet
+drivers="$e/netronome $e/cavium/liquidio $e/chelsio $e/broadcom/bnx2x $e/qlogic/qed $e/qlogic/qede"
+firmware='netronome liquidio cxgb4 bnx2x qed'
+
+: "${DESTDIR:?}" "${version:?}"
+dep=${MODULESDIR:-/lib/modules/$version}/modules.dep
+mods=$DESTDIR/lib/modules/$version
+[ -d "$DESTDIR/usr/lib/modules/$version" ] && mods=$DESTDIR/usr/lib/modules/$version
+
+# The removed modules: those in the folders above, then, until nothing changes, every
+# module that depends on one already removed. Paths as modules.dep gives them.
+gone=$(awk -v dirs="$drivers" '
+	BEGIN { n = split(dirs, d, " ") }
+	{
+		sub(/:$/, "", $1)
+		mod[NR] = $1; deps[NR] = " " substr($0, index($0, ":") + 1) " "
+		for (i = 1; i <= n; i++)
+			if (index($1, "kernel/" d[i] "/") == 1) out[$1] = 1
+	}
+	END {
+		do {
+			more = 0
+			for (r = 1; r <= NR; r++) {
+				if (mod[r] in out) continue
+				for (m in out)
+					if (index(deps[r], " " m " ")) { out[mod[r]] = 1; more = 1; break }
+			}
+		} while (more)
+		for (m in out) print m
+	}
+' "$dep")
+
+for m in $gone; do
+	rm -f "$mods/$m"
+done
+for f in $firmware; do
+	for base in "$DESTDIR/usr/lib/firmware" "$DESTDIR/lib/firmware"; do
+		[ -L "$base" ] || rm -rf "${base:?}/$f"
+	done
+done
+
+# Fail the initrd build if any of it is still there.
+for m in $gone; do
+	[ ! -e "$mods/$m" ] || { echo "vesper-trim: $m is still in the initrd" >&2; exit 1; }
+done
+for f in $firmware; do
+	for base in "$DESTDIR/usr/lib/firmware" "$DESTDIR/lib/firmware"; do
+		[ ! -e "$base/$f" ] || { echo "vesper-trim: firmware $f is still in the initrd" >&2; exit 1; }
+	done
+done
+exit 0
