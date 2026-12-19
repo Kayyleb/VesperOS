@@ -108,7 +108,7 @@ def write(key, value):
 class FileSearch(unittest.TestCase):
     def invoke(self, args, keys, calls, *, rc=0, stdout=None, stderr=(),
                fail_read=0, fail_write="", lock="", service_rc=0, default_dir=False,
-               runtime=work / "run", unprivileged=False):
+               runtime=work / "run", unprivileged=False, both_after=None):
         if keys is not None:
             (work / "krunnerrc").write_text(json.dumps(keys))
         (work / "calls").write_text("")
@@ -147,7 +147,13 @@ class FileSearch(unittest.TestCase):
             self.assertEqual(result.stdout, stdout)
         for message in stderr:
             self.assertIn(message.encode(), result.stderr)
-        self.assertFalse(unsafe, unsafe)
+        if both_after is None:
+            self.assertFalse(unsafe, unsafe)
+        else:
+            self.assertEqual(unsafe.splitlines(), [both_after])
+        if args in (["vesper"], ["baloo"]) and rc in (1, 4):
+            self.assertEqual(json.loads((work / "krunnerrc").read_text()), keys,
+                             f"args={args}, stderr={result.stderr!r}")
 
     def test_status(self):
         for keys, status in [
@@ -203,7 +209,8 @@ class FileSearch(unittest.TestCase):
             ("baloo", bk, vk, "plasma-runner-baloosearch.desktop", "disable"),
         ):
             service = [["systemctl", "--user", action, "--now", "vesper-search.service"]]
-            off, on, undo = write(old, "false"), write(new, "true"), write(old, "true")
+            off, on = write(old, "false"), write(new, "true")
+            undo = [write(new, "false"), write(old, "true")]
             # The outgoing key is read back before the incoming one is turned on.
             check = reads[1] if old == bk else reads[0]
             initial = {old: "true", new: "false"}
@@ -230,11 +237,11 @@ class FileSearch(unittest.TestCase):
                 with self.subTest(target=target, start=start):
                     self.invoke(args, start, change + service)
             with self.subTest(target=target, case="first write fails"):
-                self.invoke(args, initial, reads + [off], rc=1, fail_write=old)
+                self.invoke(args, initial, reads + [off] + undo, rc=1, fail_write=old)
             with self.subTest(target=target, case="second write fails"):
-                self.invoke(args, initial, reads + [off, check, on, undo], rc=1, fail_write=new)
+                self.invoke(args, initial, reads + [off, check, on] + undo, rc=1, fail_write=new)
             with self.subTest(target=target, immutable=new):
-                self.invoke(args, initial, change + [undo], rc=1, stderr=("still says",), lock=new)
+                self.invoke(args, initial, change + undo, rc=1, stderr=("still says",), lock=new)
             with self.subTest(target=target, immutable=old):
                 self.invoke(args, initial, reads + [off, check], rc=1, stderr=("keeps",), lock=old)
             with self.subTest(target=target, case="service unavailable"):
@@ -242,10 +249,15 @@ class FileSearch(unittest.TestCase):
                 self.assertEqual(json.loads((work / "krunnerrc").read_text()), {old: "false", new: "true"})
                 self.invoke(args, None, reads + service)
             for n in (1, 2, 3, 4, 5):
-                expected = (reads[:n] if n <= 2 else reads + [off, check] if n == 3
-                            else reads + [off, check, on] + reads[:n - 3])
+                expected = (reads[:n] if n <= 2 else reads + [off, check] + undo if n == 3
+                            else reads + [off, check, on] + reads[:n - 3] + undo)
                 with self.subTest(target=target, failed_read=n):
                     self.invoke(args, initial, expected, rc=1, stderr=("can't read krunnerrc",), fail_read=n)
+            for value, both_after in (("false", None), ("true", f"both enabled after writing {old} true")):
+                start = {old: value, new: value}
+                with self.subTest(target=target, start=start, failed_read=5):
+                    self.invoke(args, start, change + [write(new, value), write(old, value)],
+                                rc=1, stderr=("can't read krunnerrc",), fail_read=5, both_after=both_after)
 
     def test_launcher_runners(self):
         ui = Path("config/includes.chroot/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui")
