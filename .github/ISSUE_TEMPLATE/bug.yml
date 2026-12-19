@@ -1,0 +1,61 @@
+name: Bug report
+description: Something in Vesper doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Vesper. Issues are public: leave out anything personal
+        (names, email addresses, file names from your home folder, serial numbers).
+        Security problems go to a [private report](https://github.com/Kayyleb/VesperOS/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the launcher
+        2. Type …
+    validations:
+      required: false
+  - type: input
+    id: build
+    attributes:
+      label: Which build
+      description: The commit you built with `make iso`, or the link to the Build ISO run you downloaded it from.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it runs
+      options:
+        - Live session (from the ISO)
+        - Installed system
+        - Virtual machine (QEMU, VirtualBox, …)
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Appearance
+      options:
+        - Light mode
+        - Dark mode
+        - Doesn't matter
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: For example `journalctl -b --user -n 200` or `journalctl -b -p warning`. Check them for personal details first.
+      render: text
+    validations:
+      required: false

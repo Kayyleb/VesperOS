@@ -1,0 +1,61 @@
+name: Hardware report
+description: How Vesper runs on your computer, working or not.
+labels: [hardware]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reports from real machines help most: so far Vesper has been tested on one laptop.
+        Leave out serial numbers and anything personal.
+  - type: input
+    id: model
+    attributes:
+      label: Computer
+      placeholder: "Framework Laptop 13 (AMD)"
+    validations:
+      required: true
+  - type: input
+    id: hw
+    attributes:
+      label: CPU, graphics and memory
+      description: "`inxi -Gc0` or `lspci -nn | grep -iE 'vga|3d'` and `free -h` show them."
+      placeholder: Ryzen 5 7640U, Radeon 760M, 16 GB
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Which build
+      description: The commit you built, or the Build ISO run link.
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How you ran it
+      options:
+        - Live session from USB
+        - Installed, alone on the disk
+        - Installed beside another system
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      options:
+        - label: Boots to the desktop
+        - label: Wi-Fi
+        - label: Bluetooth
+        - label: Sound (speakers and headphones)
+        - label: Display brightness
+        - label: External display
+        - label: Suspend and resume
+        - label: Webcam
+        - label: Touchpad gestures
+  - type: textarea
+    id: notes
+    attributes:
+      label: What doesn't, and anything else
+    validations:
+      required: false
