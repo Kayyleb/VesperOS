@@ -41,7 +41,8 @@ called **Vesper**.
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
 
 <p align="center">
-  <img src="docs/screenshots/vesper-settings.png" alt="Vesper Settings, with the accent bar under its dock icon" width="60%">
+  <img src="docs/screenshots/vesper-settings.png" alt="Vesper Settings, with the accent bar under its dock icon" width="49%">
+  <img src="docs/screenshots/file-search.png" alt="Settings, File Search: Vesper's search in use, its status, folders and options" width="49%">
 </p>
 
 - **Launcher:** press Meta, the dock's first button (the Vesper logo) or the search icon
