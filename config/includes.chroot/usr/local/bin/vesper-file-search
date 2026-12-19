@@ -13,6 +13,14 @@
 # stops halfway leaves none on (run it again), never both. Trying Vesper's search leaves
 # Baloo's index as it is. Vesper's search (its user service) starts now and with each
 # session, and indexes the home folder the first time; switching back stops it.
+#
+# Exit codes, for Vesper Settings' File Search page (which shows its own messages, not
+# this output): 0 done; 1 the switch failed, and the launcher keeps the search it had;
+# 2 usage; 3 the launcher was switched, but starting or stopping vesper-search.service
+# failed (run the same command again to retry); 4 another switch is running, so nothing
+# was switched (or, with no argument, nothing could be read); 5 the switch failed and
+# putting the runners back couldn't be confirmed, so the switch may be incomplete (run it
+# again). Never both runners on, whatever the exit code.
 set -eu
 
 # Where the runners' plugin files are (an override for the tests).
@@ -44,6 +52,39 @@ turn() {
 	kwriteconfig6 --notify --file krunnerrc --group Plugins --key "$1Enabled" --type bool "$2"
 }
 
+# The lock file, if the user's runtime folder can hold it: sets $file.
+runtime() {
+	dir=${XDG_RUNTIME_DIR:-}
+	[ -n "$dir" ] && [ -d "$dir" ] && [ -w "$dir" ] || return 1
+	file=$dir/vesper-file-search.lock
+}
+
+# A read shares the switch's lock, so its two reads can't fall on either side of a
+# switch and report a pair of runners that never existed (Settings would show "both").
+# Without a runtime folder (a terminal outside a session) it reads without the lock.
+# Only the no-argument read takes it: a switch already holds it (fd 9, exclusively),
+# and its own reads must not wait for it.
+read_lock() {
+	runtime || return 0
+	# Checked first: a failed redirection on exec would end the script without a message.
+	if [ -e "$file" ]; then
+		[ -r "$file" ] || die "can't open $file"
+		exec 9<"$file"
+	else
+		exec 9>>"$file"
+	fi
+	if flock -s -w 5 9; then
+		return 0
+	else
+		rc=$?
+	fi
+	if [ "$rc" -eq 1 ]; then
+		echo "vesper-file-search: a switch is running; try again" >&2
+		exit 4
+	fi
+	die "can't lock $file (flock failed: $rc)"
+}
+
 status() {
 	if enabled vesper-search false; then vesper=on; else vesper=off; fi
 	if enabled baloosearch true; then baloo=on; else baloo=off; fi
@@ -56,45 +97,132 @@ status() {
 }
 
 # The user service with the session: Vesper's search keeps its index current only while
-# it runs. Not fatal: D-Bus activation still starts it at the first search.
+# it runs. The switch stands if this fails (D-Bus activation still starts the service at
+# the first search), but the exit code tells Settings so it can offer to retry.
 service() {
-	systemctl --user "$@" vesper-search.service ||
-		echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
+	systemctl --user "$@" vesper-search.service && return
+	echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
+	exit 3
 }
 
-# use <name> <runner> <plugin file> <other runner> <other's default>
+# One switch at a time, from Settings (each window) or a terminal: two at once could
+# each turn their runner on after the other turned it off, and leave both on. The lock
+# is on a file in the user's runtime folder and is held until this script ends, so the
+# service step is covered too. It is released however the script ends.
+lock() {
+	runtime || die "no runtime folder (XDG_RUNTIME_DIR) to lock in; nothing was switched"
+	# Checked first: a failed redirection on exec would end the script without a message.
+	[ ! -e "$file" ] || [ -w "$file" ] || die "can't open $file; nothing was switched"
+	exec 9>>"$file"
+	if flock -w 30 9; then
+		return 0
+	else
+		rc=$?
+	fi
+	# flock exits 1 when the wait times out.
+	if [ "$rc" -eq 1 ]; then
+		echo "vesper-file-search: another switch is running; nothing was switched" >&2
+		exit 4
+	fi
+	die "can't lock $file (flock failed: $rc); nothing was switched"
+}
+
+# use <name> <runner> <plugin file> <other runner> <other's default> <runner's default>
 use() {
 	[ -f "$runners/$3" ] || die "the $2 runner is not installed ($runners/$3)"
 	now=$(status) || exit 1
 	[ "$now" != "$1" ] || return 0
-	turn "$4" false || die "can't change krunnerrc; nothing was switched"
+	# Both runners as they were, so a switch that fails part way can put them back:
+	# exit 1 always means the launcher keeps the search it had.
+	# (Read from the status just taken: it is "both", "none" or the name of the one on.)
+	new_runner=$2 old_runner=$4 new_default=$6 old_default=$5 new_was=false old_was=false
+	case $now in
+	both) new_was=true old_was=true ;;
+	none) ;;
+	*) old_was=true ;;
+	esac
+	turn "$4" false || undo "can't change krunnerrc"
 	# A key locked down ([$i]) is not written, though the write succeeds: never turn the
 	# new one on while the old one is still on.
-	if enabled "$4" "$5"; then
+	if still_on "$4" "$5"; then
 		die "krunnerrc keeps $4 on (is it locked down?); nothing was switched"
 	fi
-	if ! turn "$2" true; then
-		# Put the old one back rather than leave no file search.
-		turn "$4" true || true
-		die "can't change krunnerrc; nothing was switched"
+	turn "$2" true || undo "can't change krunnerrc"
+	now=$(status) || undo "can't read krunnerrc"
+	# The new one didn't take (locked down).
+	[ "$now" = "$1" ] || undo "krunnerrc still says $now (is it locked down?)"
+}
+
+# enabled, during a switch: a failed read puts things back before failing.
+still_on() {
+	if kreadconfig6 --file krunnerrc --group Plugins --key "$1Enabled" --type bool --default "$2"; then
+		return 0
+	else
+		rc=$?
 	fi
-	now=$(status) || exit 1
-	[ "$now" = "$1" ] || die "krunnerrc still says $now (is it locked down?)"
+	[ "$rc" -eq 1 ] || undo "can't read krunnerrc (kreadconfig6 failed: $rc)"
+	return 1
+}
+
+# A runner's state, without failing: on, off, or unknown when krunnerrc can't be read.
+state() {
+	if kreadconfig6 --file krunnerrc --group Plugins --key "$1Enabled" --type bool --default "$2" >/dev/null; then
+		echo on
+	elif [ $? -eq 1 ]; then
+		echo off
+	else
+		echo unknown
+	fi
+}
+
+# Put both runners back as they were, then fail. The new one goes back first and is read
+# back: the old one is turned on again only once the new one reads off, so a failed
+# write here can't leave both on. If the runners can't be read back as they were, the
+# switch may be half done: exit 5, not 1 (which promises the launcher kept its search).
+undo() {
+	turn "$new_runner" "$new_was" || true
+	if [ "$old_was" = true ] && [ "$new_was" = false ]; then
+		if [ "$(state "$new_runner" "$new_default")" = off ]; then
+			turn "$old_runner" true || true
+			[ "$(state "$old_runner" "$old_default")" = on ] || incomplete "$1"
+		else
+			incomplete "$1"
+		fi
+	else
+		# Both were on (as they will be again) or both off: no order can turn both on
+		# that wasn't so before.
+		turn "$old_runner" "$old_was" || true
+		new_now=$(state "$new_runner" "$new_default")
+		old_now=$(state "$old_runner" "$old_default")
+		want=off
+		[ "$new_was" = false ] || want=on
+		[ "$new_now" = "$want" ] && [ "$old_now" = "$want" ] || incomplete "$1"
+	fi
+	die "$1; nothing was switched"
+}
+
+incomplete() {
+	echo "vesper-file-search: $1, and the runners couldn't be put back as they were; the switch may be incomplete: run it again" >&2
+	exit 5
 }
 
 [ $# -le 1 ] || usage
 [ $# -eq 1 ] || {
+	read_lock
 	status
 	exit
 }
 case $1 in
+vesper | baloo) lock ;;
+*) usage ;;
+esac
+case $1 in
 vesper)
-	use vesper vesper-search vesper-search.desktop baloosearch true
+	use vesper vesper-search vesper-search.desktop baloosearch true false
 	service enable --now
 	;;
 baloo)
-	use baloo baloosearch plasma-runner-baloosearch.desktop vesper-search false
+	use baloo baloosearch plasma-runner-baloosearch.desktop vesper-search false true
 	service disable --now
 	;;
-*) usage ;;
 esac

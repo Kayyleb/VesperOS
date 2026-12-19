@@ -9,12 +9,23 @@
 # least 2% of the screen (the grid gives way to results), and Escape must restore the
 # desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
 # Breeze background), then exit the shell and check desktop recovery again.
-# Still on the light desktop (so recovery uses the same baseline), enable the
-# Vesper file-search trial in KRunner and create a fresh text file. After 5 s
+# Still on the light desktop (so recovery uses the same baseline), turn on the
+# Vesper file-search trial the way a user can: one KRunner command removes the
+# switch helper's lock file, arms guest-side observers and opens Vesper Settings;
+# then type "file search" and Enter (its File Search page, Back focused). Every read
+# of the helper creates its lock file again, so the guest reports on the second UART
+# once the page has read which search is in use; only then Tab and Space ("Use
+# Vesper's Search"), and Alt+F4. A second observer, armed before the switch, waits
+# for the switch to finish (it holds that lock) and reports only if
+# vesper-search.service is then enabled and running: checked before any search,
+# since a search with Vesper's runner on could start the service by itself. The
+# guest then confirms the helper's state and creates a fresh text file. After 5 s
 # for indexing, search its name with Meta and press Enter. Replace the opened
 # document's contents, save, and verify the exact path in the guest. Only the
 # successful comparison emits the per-run acknowledgement on a second UART.
-# Close the editor and check desktop recovery before changing appearance. The
+# Close the editor and check desktop recovery, then switch back the same way
+# ("Use Baloo") and have the guest confirm Baloo and the disabled, stopped unit
+# before changing appearance. The
 # CI runs (420 s or longer) start these interactions when two light frames
 # 3 s apart show a settled desktop. All interactions share the boot deadline.
 # Restore light after the dark check and verify final.png at the requested end.
@@ -180,7 +191,8 @@ try:
     if command.startswith("type "):
         keys = {" ": "spc", "-": "minus", "'": "apostrophe", ".": "dot",
                 "/": "slash", "~": "shift-grave_accent", ">": "shift-dot",
-                "&": "shift-7", "|": "shift-backslash"}
+                "&": "shift-7", "|": "shift-backslash", ";": "semicolon", "=": "equal",
+                "*": "shift-8", "(": "shift-9", ")": "shift-0", '"': "shift-apostrophe"}
         for char in command[5:]:
             if char.isupper():
                 key = "shift-" + char.lower()
@@ -424,21 +436,88 @@ run_in_guest() {
     monitor 'sendkey ret' || fail 'sendkey failed'
 }
 
+# Wait up to $2 s (15 by default) for line $1 on the probe UART.
 wait_probe_marker() {
     waited=0
     until tr -d '\r' <probe.log | grep -Fxq "$1"; do
         check_alive
-        [ "$waited" -lt 15 ] || return 1
+        [ "$waited" -lt "${2:-15}" ] || return 1
         ui_sleep 1
         waited=$((waited + 1))
     done
 }
 
+# Wait up to $2 s for a window over the desktop: $1 differs from the light baseline in
+# at least 5% of pixels.
+wait_window() {
+    waited=0
+    while :; do
+        capture "$1" 0
+        window_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
+            "artifacts/$1") || fail "cannot compare $1 and the desktop"
+        LC_ALL=C awk -v f="$window_change" 'BEGIN { exit !(f >= 0.05) }' && return 0
+        [ "$waited" -lt "$2" ] || return 1
+        ui_sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+# The switch helper's lock file. Any run of the helper, a read included, creates it.
+lockfile='/run/user/*/vesper-file-search.lock'
+
+# Press the File Search page's switch button by keyboard, then close Settings: $1 names
+# the screenshots and the marker, $2 is a guest command started (in the background)
+# before Settings opens. One KRunner command removes the lock file, starts $2, opens
+# Settings and waits for the lock file to come back: the File Search page read the
+# helper (nothing else runs it meanwhile). Settings opens with its search field
+# focused; "file search" and Enter open the page with Back focused. Once the guest
+# reports that read, Tab moves from Back to the switch button ("Use Vesper's Search"
+# with Baloo in use, "Use Baloo" with Vesper's), and Space presses it.
+switch_file_search() {
+    run_in_guest "rm -f $lockfile; ${2:+$2 & }vesper-settings & timeout 120 sh -c \"until test -e $lockfile; do sleep 1; done\" && echo page-$1-$nonce | sudo -n tee /dev/ttyS1"
+    ui_sleep 2  # KRunner closes.
+    wait_window "settings-$1.png" 60 || fail "Vesper Settings did not open within 60s (settings-$1.png)"
+    ui_sleep 3
+    type_text 'file search'
+    ui_sleep 1
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    wait_probe_marker "page-$1-$nonce" 30 || {
+        capture "filesearch-$1.png" 0
+        fail "the File Search page did not open or did not read which search is in use within 30s (filesearch-$1.png)"
+    }
+    ui_sleep 2  # The page shows what it read.
+    capture "filesearch-$1.png" 0
+    monitor 'sendkey tab' || fail 'sendkey failed'
+    monitor 'sendkey spc' || fail 'sendkey failed'
+    ui_sleep 10  # The switch, and the service starting or stopping.
+    capture "filesearch-$1-done.png" 0
+    monitor 'sendkey alt-f4' || fail 'sendkey failed'
+    launcher_start=$(date +%s)
+    wait_launcher closed 20 "settings-$1-closed.png" ||
+        fail "desktop did not recover within 20s after closing Vesper Settings (settings-$1-closed.png)"
+}
+
+# Runs $1 in the guest until it prints marker $2 on the probe UART: a second try for a
+# switch that was still finishing.
+guest_confirms() {
+    run_in_guest "$1"
+    wait_probe_marker "$2" && return 0
+    run_in_guest "$1"
+    wait_probe_marker "$2"
+}
+
 if [ -n "$expect_color" ]; then
     nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
     probe=vesperprobe-$nonce.txt
-    run_in_guest "vesper-file-search vesper && systemctl --user is-active --quiet vesper-search.service && vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1"
-    wait_probe_marker "ready-$nonce" || fail 'file probe setup failed: guest did not confirm file creation'
+    # Armed before the switch, while Baloo is in use (typing in KRunner can't start
+    # Vesper's search): once the switch has written Vesper's runner on (kwriteconfig6
+    # writes exactly this line), wait for it to release its lock, so the service step
+    # is done, then check the service before anything searches.
+    switch_file_search vesper "(timeout 240 sh -c \"until grep -qx vesper-searchEnabled=true ~/.config/krunnerrc; do sleep 1; done; flock -s $lockfile true\" && systemctl --user -q is-enabled vesper-search && systemctl --user -q is-active vesper-search && echo service-$nonce | sudo -n tee /dev/ttyS1)"
+    wait_probe_marker "service-$nonce" 30 ||
+        fail 'switch failed: after the File Search page switched, vesper-search.service was not enabled and running (checked before any search)'
+    guest_confirms "vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1" "ready-$nonce" ||
+        fail 'file probe setup failed: the File Search page did not switch to vesper, or the guest did not confirm file creation'
     ui_sleep 5
     launcher_start=$(date +%s)
     monitor 'sendkey meta_l' || fail 'sendkey failed'
@@ -465,6 +544,12 @@ if [ -n "$expect_color" ]; then
     launcher_start=$(date +%s)
     wait_launcher closed 20 file-after.png || fail 'file probe desktop did not recover after closing editor'
     reason="$reason, indexed file opened and saved"
+
+    switch_file_search baloo
+    # Vesper's runner is off now, so typing this in KRunner can't start the service.
+    guest_confirms "vesper-file-search | grep -Fxq baloo && systemctl --user is-enabled vesper-search.service | grep -Fxq disabled && systemctl --user is-active vesper-search.service | grep -Fxq inactive && echo baloo-$nonce | sudo -n tee /dev/ttyS1" "baloo-$nonce" ||
+        fail 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still enabled or running'
+    reason="$reason, switched in Settings and back"
 fi
 
 if [ -n "$dark_color" ]; then
