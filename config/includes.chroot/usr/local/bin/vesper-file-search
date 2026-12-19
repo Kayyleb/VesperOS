@@ -112,13 +112,24 @@ use() {
 	turn "$4" false || undo "can't change krunnerrc"
 	# A key locked down ([$i]) is not written, though the write succeeds: never turn the
 	# new one on while the old one is still on.
-	if enabled "$4" "$5"; then
+	if still_on "$4" "$5"; then
 		die "krunnerrc keeps $4 on (is it locked down?); nothing was switched"
 	fi
 	turn "$2" true || undo "can't change krunnerrc"
 	now=$(status) || undo "can't read krunnerrc"
 	# The new one didn't take (locked down).
 	[ "$now" = "$1" ] || undo "krunnerrc still says $now (is it locked down?)"
+}
+
+# enabled, during a switch: a failed read puts things back before failing.
+still_on() {
+	if kreadconfig6 --file krunnerrc --group Plugins --key "$1Enabled" --type bool --default "$2"; then
+		return 0
+	else
+		rc=$?
+	fi
+	[ "$rc" -eq 1 ] || undo "can't read krunnerrc (kreadconfig6 failed: $rc)"
+	return 1
 }
 
 # Put both runners back as they were (the new one first, so both are never on), then
