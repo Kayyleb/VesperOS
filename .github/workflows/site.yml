@@ -1,0 +1,19 @@
+name: Site
+
+# Checks the project website (site/): local files only, nothing loaded from other sites.
+on:
+  push:
+    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml"]
+  pull_request:
+    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check site/
+        run: sh tests/site_test.sh
