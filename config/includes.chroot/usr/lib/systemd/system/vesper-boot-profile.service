@@ -1,0 +1,19 @@
+# Boot timing report (/usr/lib/vesper/boot-profile), only when asked: the CI boot test
+# passes a QEMU fw_cfg entry and an SMBIOS credential (systemd imports those only in a
+# VM); on real hardware add vesper.boot-profile to the kernel command line and read
+# /run/vesper-boot-profile.txt after about two minutes. Any one condition is enough; with
+# none the unit is skipped and nothing runs.
+[Unit]
+Description=Vesper boot timing report
+ConditionPathExists=|/sys/firmware/qemu_fw_cfg/by_name/opt/org.vesper.boot-profile/raw
+ConditionCredential=|vesper.boot-profile
+ConditionKernelCommandLine=|vesper.boot-profile
+After=multi-user.target
+
+[Service]
+# Simple, not oneshot: boot counts as finished without waiting for the report.
+Type=simple
+ExecStart=/usr/lib/vesper/boot-profile
+
+[Install]
+WantedBy=multi-user.target

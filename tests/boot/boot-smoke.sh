@@ -38,6 +38,10 @@
 # from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
 # runs the 30 s and final frames are taken moments apart).
 # Compare only frames captured by this run, even when reusing OUTDIR.
+# The guest writes a boot timing report (vesper-boot-profile.service, asked for by a
+# fw_cfg entry and an SMBIOS credential) to its third UART, OUTDIR/boot-profile.txt;
+# OUTDIR/boot-timing.txt records when QEMU started (epoch seconds), the first frame
+# showing the desktop (seconds after that, 30 s cadence) and the result.
 accel=none
 firmware=none
 duration=${3-420}
@@ -55,6 +59,7 @@ reason='unexpected error'
 tmp=
 pid=
 start=
+qemu_start=
 ui_deadline=
 light_baseline=final.png
 
@@ -77,6 +82,10 @@ finish() {
         wait "$pid" 2>/dev/null || :
     fi
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+    if [ -n "$qemu_start" ]; then
+        printf 'qemu_start_epoch=%s\ndesktop_at=%s\nresult=%s\n' "$qemu_start" "$desktop_at" "$reason" \
+            >"$out/boot-timing.txt" || :
+    fi
     printf 'boot-smoke: accel=%s firmware=%s duration=%ss shots=%s result=%s\n' \
         "$accel" "$firmware" "$elapsed" "$shots" "$reason" >&2
     exit "$status"
@@ -137,9 +146,12 @@ qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
     -drive if=pflash,format=raw,file=vars.fd -cdrom live.iso -boot order=d \
     -vga none -device virtio-vga,xres=1280,yres=800 -nic none -display none -no-reboot \
     -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log -serial file:probe.log \
+    -serial file:artifacts/boot-profile.txt -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
+    -smbios type=11,value=io.systemd.credential:vesper.boot-profile=1 \
     </dev/null > /dev/null 2>artifacts/qemu.log &
 pid=$!
 start=$(date +%s)
+qemu_start=$start
 
 # Each HMP connection consumes the greeting before sending its command. The
 # next prompt marks completion of screendump, even for a slow software guest.

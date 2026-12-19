@@ -316,9 +316,11 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 fixtures = Path(os.environ["BOOT_TEST_WORK"])
+(fixtures / "qemu-args").write_text("\n".join(sys.argv[1:]) + "\n")
 frames = iter(("dark", os.environ["BOOT_TEST_AT_30"], os.environ["BOOT_TEST_FINAL"]))
 dark_on = int(os.environ["BOOT_TEST_DARK_ON"])
 launcher_failure = os.environ["BOOT_TEST_LAUNCHER_FAILURE"]
@@ -627,6 +629,23 @@ boot_case() {
         sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" "${boot_seconds:-31}" '#eceef1' "$@" \
         >"$work/out" 2>"$work/boot.log" || status=$?
     reason=$(sed -n 's/^boot-smoke: .* result=//p' "$work/boot.log")
+    # The guest's boot timing report: a third UART into OUTDIR, asked for both ways.
+    for arg in file:artifacts/boot-profile.txt name=opt/org.vesper.boot-profile,string=1 \
+        type=11,value=io.systemd.credential:vesper.boot-profile=1; do
+        grep -Fxq -- "$arg" "$work/qemu-args" ||
+            { echo "FAIL: $name: QEMU was not given $arg" >&2; exit 1; }
+    done
+    # The harness's own timings: QEMU's start on its clock (0 here), the first desktop
+    # frame and the result.
+    expected_desktop=
+    if [ "$desktop_at_30" = desktop ] || [ "$desktop_at_30" = at-threshold ]; then expected_desktop=30; fi
+    printf 'qemu_start_epoch=0\ndesktop_at=%s\nresult=%s\n' "$expected_desktop" "$reason" |
+        cmp -s - "$output/boot-timing.txt" || {
+            echo "FAIL: $name: boot-timing.txt does not record start, desktop and result:" >&2
+            cat "$output/boot-timing.txt" >&2
+            exit 1
+        }
+    rm -f "$work/qemu-args"
     if [ "$expected_reason" = '^UI checks exceeded the boot duration$' ]; then
         [ ! -e "$output/final.png" ]
     else
