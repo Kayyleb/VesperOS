@@ -21,7 +21,10 @@ set -eu
 qml=${VESPER_QML:-/usr/share/vesper/welcome/Main.qml}
 apps=${VESPER_APPS:-/usr/share/applications}
 rc=${XDG_CONFIG_HOME:-$HOME/.config}/vesper-welcomerc
-lock=${XDG_RUNTIME_DIR:-/tmp}/vesper-welcome.lock
+# The lock and the KWin script live in the user's own runtime dir; a shared /tmp would let
+# another user hold the lock or swap the script.
+[ -n "${XDG_RUNTIME_DIR:-}" ] || { echo 'vesper-welcome: XDG_RUNTIME_DIR is not set' >&2; exit 1; }
+lock=$XDG_RUNTIME_DIR/vesper-welcome.lock
 
 usage() {
 	sed -n 's/^#   //p' "$0" >&2
@@ -69,7 +72,7 @@ mark_seen() {
 
 # Ask KWin to activate the open window (its Wayland app id is org.vesper.welcome.qml).
 raise_window() {
-	script=${XDG_RUNTIME_DIR:-/tmp}/vesper-welcome-raise.js
+	script=$XDG_RUNTIME_DIR/vesper-welcome-raise.js
 	cat >"$script" <<'JS'
 for (const w of workspace.windowList()) {
     if (w.resourceClass === "org.vesper.welcome.qml") {
@@ -77,13 +80,17 @@ for (const w of workspace.windowList()) {
     }
 }
 JS
+	# A script of this name left loaded by an earlier failure would make loadScript refuse.
+	dbus-send --session --print-reply --dest=org.kde.KWin /Scripting \
+		org.kde.kwin.Scripting.unloadScript string:vesper-welcome-raise >/dev/null 2>&1 || :
 	id=$(dbus-send --session --print-reply --dest=org.kde.KWin /Scripting \
 		org.kde.kwin.Scripting.loadScript "string:$script" string:vesper-welcome-raise 2>/dev/null |
 		sed -n 's/.*int32 \([0-9][0-9]*\).*/\1/p') || id=
 	if [ -n "$id" ]; then
-		dbus-send --session --dest=org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run \
+		# --print-reply waits until KWin has run it, before it is unloaded and deleted.
+		dbus-send --session --print-reply --dest=org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run \
 			>/dev/null 2>&1 || :
-		dbus-send --session --dest=org.kde.KWin /Scripting \
+		dbus-send --session --print-reply --dest=org.kde.KWin /Scripting \
 			org.kde.kwin.Scripting.unloadScript string:vesper-welcome-raise >/dev/null 2>&1 || :
 	fi
 	rm -f "$script"
@@ -93,7 +100,7 @@ if $autostart && seen; then
 	exit 0
 fi
 
-# One window at a time. The lock is held by the window's process (it keeps this descriptor).
+# One window at a time: this shell holds the lock on descriptor 9 until the window closes.
 exec 9>>"$lock"
 if ! flock -n 9; then
 	raise_window
@@ -112,5 +119,9 @@ if $autostart; then
 	mark_seen
 fi
 
+# Not exec: the window runs without descriptor 9 (9>&-), so the apps its buttons start
+# can't inherit the lock and keep it after Welcome closes; this shell keeps it instead.
+status=0
 # shellcheck disable=SC2086  # the words in $args are fixed flags
-exec qml6 "$qml" -- $args
+qml6 "$qml" -- $args 9>&- || status=$?
+exit "$status"

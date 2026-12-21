@@ -33,7 +33,7 @@ qml6-module-org-kde-plasma-plasma5support
 
 # Welcome to Vesper (/usr/share/vesper/welcome/Main.qml): the window's own QML modules (its
 # plasma-nm module, org.kde.plasma.networkmanagement, comes with plasma-nm above), and
-# kioclient6 and kcmshell6 for its buttons (kde-cli-tools).
+# kioclient and kcmshell6 for its buttons (kde-cli-tools; trixie's kioclient has no 6).
 qml-qt6
 qml6-module-qtquick
 qml6-module-qtquick-window

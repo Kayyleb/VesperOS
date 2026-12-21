@@ -272,7 +272,7 @@ Item {
                 compare(button("pageButton1").text, "Keep trying")
                 mouseClick(button("pageButton0"))
                 compare(ran.count, 1)
-                compare(ran.signalArguments[0][0], "kioclient6 exec /usr/share/applications/calamares-install-debian.desktop")
+                compare(ran.signalArguments[0][0], "kioclient exec /usr/share/applications/calamares-install-debian.desktop")
                 compare(app.currentId, "live", "Install doesn't leave the page")
                 mouseClick(button("pageButton1"))
                 compare(app.currentId, "network")
@@ -313,7 +313,7 @@ Item {
             }
 
             function test_commands_are_fixed_strings() {
-                const allowed = /^(kioclient6 exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|vesper-settings)$/
+                const allowed = /^(kioclient exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|vesper-settings)$/
                 for (const setup of [[modes.live, 1], [modes.reopened, 1]]) {
                     reset(setup[0], setup[1])
                     for (const id of ["live", "network", "welcome", "tour"]) {

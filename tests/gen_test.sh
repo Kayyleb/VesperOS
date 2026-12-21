@@ -1707,20 +1707,33 @@ assert properties['cardRadius'] == str(data['radius']['launcher'])
 assert properties['buttonRadius'] == str(data['radius']['button'])
 PY
     # Text under 4.5:1 or a swatch under 3:1 on the window is refused, and nothing is written.
-    python3 - "$tokens" "$work/low-text.json" "$work/low-swatch.json" <<'PY'
+    # Values just under the limits pin them (4.46:1 text, 2.64:1 swatch); values just over
+    # (4.73:1, 3.09:1) must still be accepted.
+    python3 - "$tokens" "$work" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-source, low_text, low_swatch = map(Path, sys.argv[1:])
-data = json.loads(source.read_text())
-data['modes']['light']['sub'] = '#9a9ca3'
-low_text.write_text(json.dumps(data))
-data = json.loads(source.read_text())
-data['modes']['dark']['accent']['sage'] = '#2a3a2e'
-low_swatch.write_text(json.dumps(data))
+source, out = Path(sys.argv[1]), Path(sys.argv[2])
+def variant(name, mode, key, value, accent=False):
+    data = json.loads(source.read_text())
+    if accent:
+        data['modes'][mode]['accent'][key] = value
+    else:
+        data['modes'][mode][key] = value
+    (out / f'{name}.json').write_text(json.dumps(data))
+variant('low-text', 'light', 'sub', '#9a9ca3')
+variant('low-main-text', 'light', 'text', '#747478')
+variant('low-swatch', 'dark', 'sage', '#2a3a2e', accent=True)
+variant('near-swatch', 'dark', 'sage', '#506454', accent=True)
+variant('ok-text', 'light', 'sub', '#707074')
+variant('ok-swatch', 'dark', 'sage', '#5c6e60', accent=True)
 PY
-    for bad in low-text low-swatch; do
+    for good in ok-text ok-swatch; do
+        python3 -B tools/gen/launcher.py --tokens "$work/$good.json" --out "$work/launcher-Tokens.qml" \
+            --welcome-out "$work/accepted.qml" >"$work/accepted.out" 2>&1 || { echo "$good: refused"; return 1; }
+    done
+    for bad in low-text low-main-text low-swatch near-swatch; do
         rm -f "$work/refused.qml"
         if python3 -B tools/gen/launcher.py --tokens "$work/$bad.json" --out "$work/launcher-Tokens.qml" \
             --welcome-out "$work/refused.qml" >"$work/refused.out" 2>&1; then

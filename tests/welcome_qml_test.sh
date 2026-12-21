@@ -38,7 +38,7 @@ cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
 
 # The buttons really run their commands (Plasma's executable engine); these stand-ins record
 # them instead of opening anything.
-for prog in kcmshell6 kioclient6 vesper-settings; do
+for prog in kcmshell6 kioclient vesper-settings; do
     printf '#!/bin/sh\necho "%s $*" >>"$WELCOME_TEST_DIR/ran.log"\n' "$prog" >"$work/bin/$prog"
     chmod +x "$work/bin/$prog"
 done
@@ -58,7 +58,7 @@ while [ "$tries" -lt 50 ]; do
     sleep 0.1
 done
 for want in "kcmshell6 kcm_networkmanagement" \
-    "kioclient6 exec /usr/share/applications/calamares-install-debian.desktop" \
+    "kioclient exec /usr/share/applications/calamares-install-debian.desktop" \
     "vesper-settings "; do
     if ! grep -qxF "$want" "$work/ran.log" 2>/dev/null; then
         echo "FAIL: the button's command did not run: $want" >&2

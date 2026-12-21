@@ -34,9 +34,12 @@ for tool in sh cat grep sed mkdir dirname rm cp; do
 done
 log=$work/calls.log
 
+# The window must not get the lock's descriptor (9): apps it starts would keep the lock.
 cat >"$bin/qml6" <<'FAKE'
 #!/bin/sh
 echo "qml6 $*" >>"$FAKE_LOG"
+if { true >&9; } 2>/dev/null; then echo "qml6-has-fd9" >>"$FAKE_LOG"; fi
+exit "${FAKE_QML_STATUS:-0}"
 FAKE
 cat >"$bin/kwriteconfig6" <<'FAKE'
 #!/bin/sh
@@ -47,6 +50,7 @@ FAKE
 cat >"$bin/flock" <<'FAKE'
 #!/bin/sh
 echo "flock $*" >>"$FAKE_LOG"
+if ! { true >&9; } 2>/dev/null; then echo "flock-without-fd9" >>"$FAKE_LOG"; fi
 [ -z "${FAKE_LOCKED:-}" ]
 FAKE
 cat >"$bin/dbus-send" <<'FAKE'
@@ -77,7 +81,7 @@ run() {
 		set -- "VESPER_UNSET=1" "$@"
 	fi
 	env -i PATH="$bin" HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run" \
-		FAKE_LOG="$log" FAKE_SCRIPT="$work/raise.js" FAKE_LOCKED="$locked" \
+		FAKE_LOG="$log" FAKE_SCRIPT="$work/raise.js" FAKE_LOCKED="$locked" FAKE_QML_STATUS="${qml_status:-0}" \
 		VESPER_QML=/fake/Main.qml VESPER_APPS="$work/apps" \
 		sh -c 'export "$1"; shift; exec sh "$0" "$@"' "$cmd" "$@" >"$work/out" 2>&1 || status=$?
 }
@@ -189,7 +193,10 @@ same "$(grep '^flock ' "$log")" "flock -n 9" "second start: lock attempt"
 loads=$(grep '^dbus-send .*org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript' "$log" | grep -c 'string:vesper-welcome-raise' || :)
 same "$loads" 1 "second start loads one KWin script"
 same "$(grep -c 'dbus-send .*/Scripting/Script7 org.kde.kwin.Script.run' "$log" || :)" 1 "second start runs the loaded script (id 7)"
-same "$(grep -c 'org.kde.kwin.Scripting.unloadScript string:vesper-welcome-raise' "$log" || :)" 1 "second start unloads the script"
+same "$(grep -c 'org.kde.kwin.Scripting.unloadScript string:vesper-welcome-raise' "$log" || :)" 2 "second start unloads a stale script, then its own"
+same "$(grep '^dbus-send' "$log" | sed 's/.*org\.kde\.kwin\.//; s/ .*//' | tr '\n' ' ')" \
+	"Scripting.unloadScript Scripting.loadScript Script.run Scripting.unloadScript " "raise: order of KWin calls"
+same "$(grep '^dbus-send' "$log" | grep -vc -- '--print-reply' || :)" 0 "raise: every KWin call waits for its reply"
 grep -q 'resourceClass === "org.vesper.welcome.qml"' "$work/raise.js" || fail "the script doesn't look for the app id org.vesper.welcome.qml"
 grep -q 'workspace.activeWindow = w' "$work/raise.js" || fail "the script doesn't activate the window"
 same "$(ls "$work/run" | tr '\n' ' ')" "vesper-welcome.lock " "only the lock stays in the runtime dir"
@@ -204,6 +211,20 @@ same "$(calls qml6)" 0 "locked autostart opens nothing"
 run
 same "$(calls dbus-send)" 0 "first start raises nothing"
 same "$(grep '^flock ' "$log")" "flock -n 9" "first start: lock attempt"
+same "$(grep -c -e '^qml6-has-fd9' -e '^flock-without-fd9' "$log" || :)" 0 "the lock is on descriptor 9 and the window doesn't inherit it"
+# The window's exit status is the command's.
+qml_status=3
+run
+qml_status=
+same "$status" 3 "the window's exit status is passed on"
+# Without XDG_RUNTIME_DIR nothing is written to a shared directory.
+: >"$log"
+status=0
+env -i PATH="$bin" HOME="$work/home" XDG_CONFIG_HOME="$work/config" FAKE_LOG="$log" VESPER_CMDLINE=quiet \
+	sh "$cmd" >"$work/out" 2>&1 || status=$?
+same "$status" 1 "no XDG_RUNTIME_DIR: status"
+same "$(calls flock)$(calls qml6)" 00 "no XDG_RUNTIME_DIR: no lock and no window"
+grep -q 'XDG_RUNTIME_DIR is not set' "$work/out" || fail "no XDG_RUNTIME_DIR: no message"
 [ -e "$work/run/vesper-welcome.lock" ] || fail "no lock file in the runtime dir"
 
 # ---- bad arguments ----
@@ -268,7 +289,7 @@ cp "$entry" "$image/usr/share/applications/"
 cp "$cmd" "$image/usr/local/bin/vesper-welcome"
 printf '#!/bin/sh\n' >"$image/usr/local/bin/vesper-settings"
 chmod +x "$image/usr/local/bin/vesper-welcome" "$image/usr/local/bin/vesper-settings"
-for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient6; do
+for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	printf '#!/bin/sh\n: >"$HOOK_QML_CALLED"\nexit 1\n' >"$image/usr/bin/$prog"
 	chmod +x "$image/usr/bin/$prog"
 done
@@ -300,7 +321,7 @@ hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
 	usr/share/vesper/welcome/NetworkProbe.qml usr/share/applications/org.vesper.welcome.qml.desktop \
 	usr/local/bin/vesper-welcome usr/local/bin/vesper-settings usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
-	usr/bin/kwriteconfig6 usr/bin/kcmshell6 usr/bin/kioclient6 \
+	usr/bin/kwriteconfig6 usr/bin/kcmshell6 usr/bin/kioclient \
 	"$qt/qml/QtQuick/Controls" "$qt/qml/QtQuick/Layouts" "$qt/qml/QtQuick/Window" "$qt/qml/org/kde/kirigami" \
 	"$qt/qml/org/kde/plasma/plasma5support" "$qt/qml/org/kde/plasma/networkmanagement" \
 	"$qt/plugins/plasma5support/dataengine/plasma_engine_executable.so"; do

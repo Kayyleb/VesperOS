@@ -31,8 +31,8 @@ app_id=$(printf '%s\n' "$domain" | awk -F. '{ s = $NF; for (i = NF - 1; i >= 1; 
 	fail "the desktop file is $(basename "$entry"), but the window's app id is $app_id"
 
 # Programs: the window (qml6), the command (flock, dbus-send, kwriteconfig6) and what the
-# buttons run (kcmshell6, kioclient6, vesper-settings).
-for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient6; do
+# buttons run (kcmshell6, kioclient, vesper-settings).
+for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
 done
 [ -x "$root/usr/local/bin/vesper-settings" ] || fail "missing /usr/local/bin/vesper-settings"

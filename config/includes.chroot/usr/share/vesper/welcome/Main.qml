@@ -106,7 +106,7 @@ QQC2.ApplicationWindow {
             const pitch = "You're running Vesper from the USB stick. Try it as long as you like, or install it on this computer.";
             if (installerAvailable)
                 return { title: "Welcome to Vesper", paragraphs: [pitch],
-                         buttons: [{ text: "Install Vesper", command: "kioclient6 exec /usr/share/applications/calamares-install-debian.desktop" },
+                         buttons: [{ text: "Install Vesper", command: "kioclient exec /usr/share/applications/calamares-install-debian.desktop" },
                                    { text: "Keep trying", command: "next" }] };
             return { title: "Welcome to Vesper", paragraphs: [pitch, "To install it, use the Install icon on the desktop."],
                      buttons: [{ text: "Keep trying", command: "next" }] };
