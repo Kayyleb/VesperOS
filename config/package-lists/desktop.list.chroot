@@ -31,6 +31,14 @@ qml6-module-qtquick-layouts
 qml6-module-org-kde-kirigami
 qml6-module-org-kde-plasma-plasma5support
 
+# Welcome to Vesper (/usr/share/vesper/welcome/Main.qml): the window's own QML modules (its
+# plasma-nm module, org.kde.plasma.networkmanagement, comes with plasma-nm above), and
+# kioclient6 and kcmshell6 for its buttons (kde-cli-tools).
+qml-qt6
+qml6-module-qtquick
+qml6-module-qtquick-window
+kde-cli-tools
+
 # Vesper launcher (org.vesper.launcher): QML modules beyond Plasma's own; Plasma's
 # app and KRunner models (org.kde.plasma.private.kicker) come with plasma-workspace.
 # qml-qt6 (qml6) is only for the build hook's compile check.

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome to Vesper
+GenericName=Getting started
+Comment=A short tour, and the installer in the live session
+Exec=vesper-welcome
+Icon=vesper
+Terminal=false
+# The file is named after the window's Wayland app id, org.vesper.welcome.qml (Main.qml sets
+# the domain that qml6 builds it from), so KWin shows this icon and the dock groups the
+# window with this launcher.
+Categories=System;
+Keywords=welcome;tour;install;getting started;

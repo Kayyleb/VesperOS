@@ -1,0 +1,116 @@
+#!/bin/sh
+# vesper-welcome: open "Welcome to Vesper" (/usr/share/vesper/welcome/Main.qml).
+#
+# Usage:
+#   vesper-welcome                 show the pages for this session's mode, every page included;
+#                                  never reads or writes "seen"
+#   vesper-welcome --autostart     exit at once if this user has seen it; otherwise record that
+#                                  and show the pages
+#   vesper-welcome --live          force the live session's pages
+#   vesper-welcome --first-login   force the first login's pages
+#
+# Live means boot=live on the kernel command line. "Seen" is Shown=1 in the General group of
+# ~/.config/vesper-welcomerc; deleting the file shows the pages again. Only one window is
+# open at a time: a second start raises the first one and exits.
+#
+# Tests set VESPER_CMDLINE (the command line's text, instead of /proc/cmdline),
+# VESPER_QML (the window's QML file), VESPER_APPS (where desktop files are looked up) and
+# XDG_CONFIG_HOME.
+set -eu
+
+qml=${VESPER_QML:-/usr/share/vesper/welcome/Main.qml}
+apps=${VESPER_APPS:-/usr/share/applications}
+rc=${XDG_CONFIG_HOME:-$HOME/.config}/vesper-welcomerc
+lock=${XDG_RUNTIME_DIR:-/tmp}/vesper-welcome.lock
+
+usage() {
+	sed -n 's/^#   //p' "$0" >&2
+	exit 2
+}
+
+autostart=false
+mode=
+for arg in "$@"; do
+	case $arg in
+		--autostart) autostart=true ;;
+		--live) mode=live ;;
+		--first-login) mode=first-login ;;
+		*) usage ;;
+	esac
+done
+
+if [ -z "$mode" ]; then
+	if [ "${VESPER_CMDLINE+set}" = set ]; then
+		cmdline=$VESPER_CMDLINE
+	else
+		cmdline=$(cat /proc/cmdline 2>/dev/null || :)
+	fi
+	case " $cmdline " in
+		*[[:space:]]boot=live[[:space:]]*) mode=live ;;
+		*) mode=first-login ;;
+	esac
+fi
+
+# Shown=1 in the [General] group.
+seen() {
+	[ -f "$rc" ] && sed -n '/^\[General\]$/,/^\[/{/^Shown=1$/p;}' "$rc" | grep -q .
+}
+
+# Mark it seen before the window opens, as KDE's does, so a page that fails can't trap
+# anyone in it at every login.
+mark_seen() {
+	if command -v kwriteconfig6 >/dev/null 2>&1; then
+		kwriteconfig6 --file "$rc" --group General --key Shown 1
+	else
+		mkdir -p "$(dirname "$rc")"
+		printf '[General]\nShown=1\n' >"$rc"
+	fi
+}
+
+# Ask KWin to activate the open window (its Wayland app id is org.vesper.welcome.qml).
+raise_window() {
+	script=${XDG_RUNTIME_DIR:-/tmp}/vesper-welcome-raise.js
+	cat >"$script" <<'JS'
+for (const w of workspace.windowList()) {
+    if (w.resourceClass === "org.vesper.welcome.qml") {
+        workspace.activeWindow = w;
+    }
+}
+JS
+	id=$(dbus-send --session --print-reply --dest=org.kde.KWin /Scripting \
+		org.kde.kwin.Scripting.loadScript "string:$script" string:vesper-welcome-raise 2>/dev/null |
+		sed -n 's/.*int32 \([0-9][0-9]*\).*/\1/p') || id=
+	if [ -n "$id" ]; then
+		dbus-send --session --dest=org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run \
+			>/dev/null 2>&1 || :
+		dbus-send --session --dest=org.kde.KWin /Scripting \
+			org.kde.kwin.Scripting.unloadScript string:vesper-welcome-raise >/dev/null 2>&1 || :
+	fi
+	rm -f "$script"
+}
+
+if $autostart && seen; then
+	exit 0
+fi
+
+# One window at a time. The lock is held by the window's process (it keeps this descriptor).
+exec 9>>"$lock"
+if ! flock -n 9; then
+	raise_window
+	exit 0
+fi
+
+# Everything is shown when it is reopened by hand, so the Network page is there when connected.
+args=--$mode
+if ! $autostart; then
+	args="$args --reopened"
+fi
+if [ -f "$apps/calamares-install-debian.desktop" ]; then
+	args="$args --installer"
+fi
+if $autostart; then
+	mark_seen
+fi
+
+# shellcheck disable=SC2086  # the words in $args are fixed flags
+exec qml6 "$qml" -- $args

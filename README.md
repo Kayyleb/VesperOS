@@ -53,6 +53,9 @@ called **Vesper**.
 - **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
   Discover with Flathub. Links between notes, backlinks and tags are planned
   ([plan](docs/plans/marknote.md)).
+- **Welcome (in progress):** "Welcome to Vesper" in the launcher opens a short set of pages
+  (the live session's, with the installer; a first login's, with the network and a tour of
+  the desktop). Nothing opens it by itself yet.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
   disk encryption offered in the installer.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite
