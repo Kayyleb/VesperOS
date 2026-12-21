@@ -35,6 +35,12 @@ if firewall=$(section firewall); then
 	printf '%s\n' "$firewall" | grep -qx 'Status: active' || bad 'the firewall is not active'
 	printf '%s\n' "$firewall" | grep -q '^Default: deny (incoming)' ||
 		bad 'the firewall does not deny incoming connections by default'
+	# The image ships no rules that let connections in (KDE Connect's are added only when
+	# its user allows them).
+	if allowed=$(printf '%s\n' "$firewall" | grep -E ' ALLOW (IN|FWD)( |$)'); then
+		bad "the firewall has rules that allow incoming connections:
+$allowed"
+	fi
 else
 	bad 'the report has no firewall section'
 fi

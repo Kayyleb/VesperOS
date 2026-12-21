@@ -57,7 +57,7 @@ grep -Fq 'firewall active' "$work/out" || fail 'good: no summary line'
 grep -Fq '127.0.0.1:631' "$work/out" || fail 'good: listening sockets not printed'
 
 # Over a UART every line ends in CR LF.
-sed 's/$/\r/' "$work/good" >"$work/crlf"
+awk '{ printf "%s\r\n", $0 }' "$work/good" >"$work/crlf"
 passes crlf
 
 report inactive 'Status: inactive' "$good_aa"
@@ -79,6 +79,14 @@ fails error 'the firewall is not active'
 	printf '== listening\nStatus: active\nDefault: deny (incoming)\n'
 } >"$work/elsewhere"
 fails elsewhere 'the firewall is not active'
+
+# A rule that lets connections in.
+report allow-rule "$(printf '%s\n\nTo                         Action      From\n--                         ------      ----\n1714:1764/tcp (KDE Connect) ALLOW IN    192.168.0.0/16' "$good_fw")" "$good_aa"
+fails allow-rule 'rules that allow incoming connections'
+grep -Fq '1714:1764/tcp (KDE Connect) ALLOW IN' "$work/err" || fail 'allow-rule: the rule is not named'
+# An outgoing rule is fine.
+report allow-out "$(printf '%s\n\nTo                         Action      From\n--                         ------      ----\n53                         ALLOW OUT   Anywhere' "$good_fw")" "$good_aa"
+passes allow-out
 
 # KDE Connect listening on every address, as before it was turned off.
 report kdeconnect "$good_fw" "$good_aa" "$(printf '%s\nudp UNCONN 0 0 *:1716 *:*\ntcp LISTEN 0 50 *:1716 *:*' "$good_ls")"
