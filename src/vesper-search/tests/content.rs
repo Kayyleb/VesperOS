@@ -682,11 +682,10 @@ fn a_names_rebuild_rekeys_the_text_to_new_ids() {
 
 fn snippet_of(x: &Index, query: &str) -> String {
     let found = x.find_with(query, Budget::unlimited());
-    let expr = found.expr.clone().unwrap();
     let mut shown = content::merge(Vec::new(), &found.hits, content::RESULTS);
     content::snippets(
         &x.s,
-        &expr,
+        &parse(query).text,
         &mut shown,
         std::time::Instant::now() + Duration::from_secs(60),
     )
@@ -732,6 +731,19 @@ fn snippets_are_short_and_centred_on_the_first_match() {
     assert!(s.chars().count() <= content::SNIPPET_CHARS + 2, "{s}");
     let at = s.chars().position(|c| c == 'c').unwrap();
     assert!((10..60).contains(&at), "near the middle: {s}");
+    // The first match of any word, found with the index's folding; a prefix too.
+    x.doc(
+        "fr.txt",
+        &format!(
+            "{} Le RÉSUMÉ de la réunion, puis la documentation.",
+            "mot ".repeat(300)
+        ),
+    );
+    let s = snippet_of(&x, "resume documen");
+    assert_clean(&s);
+    assert!(s.contains("Le RÉSUMÉ de la réunion"), "{s}");
+    let s = snippet_of(&x, "mot documen");
+    assert!(s.contains("mot mot"), "the first match, of either word: {s}");
     // CJK: the zero-width spaces put in for the index never show.
     x.doc("zh.txt", "北京是中华人民共和国的首都，也是政治中心。");
     let s = snippet_of(&x, "首都");
@@ -746,14 +758,12 @@ fn snippets_stop_at_the_deadline() {
     x.doc("b.txt", "lemur two");
     let found = x.find_with("lemur", Budget::unlimited());
     let mut shown: Vec<Shown> = content::merge(Vec::new(), &found.hits, content::RESULTS);
-    content::snippets(
-        &x.s,
-        found.expr.as_deref().unwrap(),
-        &mut shown,
-        std::time::Instant::now(),
-    )
-    .unwrap();
+    content::snippets(&x.s, "lemur", &mut shown, std::time::Instant::now()).unwrap();
+    assert_eq!(shown.len(), 2);
     assert!(shown.iter().all(|s| s.snippet.is_none()));
+    let later = std::time::Instant::now() + Duration::from_secs(60);
+    content::snippets(&x.s, "lemur", &mut shown, later).unwrap();
+    assert!(shown.iter().all(|s| s.snippet.is_some()));
 }
 
 // ---- Not searched ----

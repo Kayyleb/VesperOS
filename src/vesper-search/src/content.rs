@@ -20,7 +20,7 @@
 //! rowid order; [`snippets`] cuts a short text around the first match; [`merge`] puts
 //! content results after name results.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -29,13 +29,13 @@ use std::time::{Duration, Instant};
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_iter};
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 use crate::query::{Filters, Query};
 use crate::search::{Hit, Within, under};
 use crate::store::{
     self, Error, Existing, Result, Store, check_folder, check_owner, conditions, create_file, existing,
-    follow_link, phrase, remove_stale_staging,
+    fold_char, follow_link, phrase, remove_stale_staging,
 };
 
 /// SQLite's `application_id` for a content index ("VSC1").
@@ -85,12 +85,12 @@ pub const CONTENT_MIN: usize = 5;
 /// `in:` or `keep` rejects many, bounded like the name lookups' pages.
 pub const CONTENT_ROWS: i64 = 500;
 
-/// A snippet's length in characters, about; and the tokens FTS5 is asked for.
+/// A snippet's length in characters, about.
 pub const SNIPPET_CHARS: usize = 80;
-const SNIPPET_TOKENS: i64 = 24;
 
-/// Markers given to `snippet()`: control characters, which stored text never holds
-/// ([`normalize`] drops them), so a document can't fake a match or an edge.
+/// Markers for the match and the cut edges in a snippet before [`clean_snippet`]:
+/// control characters, which stored text never holds ([`normalize`] drops them), so a
+/// document can't fake a match or an edge.
 const MARK_START: char = '\u{2}';
 const MARK_END: char = '\u{3}';
 const MARK_CUT: char = '\u{1}';
@@ -255,24 +255,7 @@ fn cut(text: &str, max: usize) -> &str {
 /// part has [`PREFIX_MIN`] characters or more (and isn't from a script without spaces,
 /// whose letters are found inside words anyway).
 pub fn match_expr(text: &str) -> Option<String> {
-    let text = text.trim();
-    let len = text.chars().count();
-    if len < 3 && !(len == 2 && text.chars().any(spaceless)) {
-        return None;
-    }
-    let normal = normalize(text);
-    let words: Vec<&str> = normal
-        .split_whitespace()
-        .filter(|w| w.chars().any(token_char))
-        .take(MAX_WORDS)
-        .collect();
-    let (last, _) = words.split_last()?;
-    let last_part = last
-        .rsplit(|c: char| !token_char(c))
-        .find(|p| !p.is_empty())
-        .unwrap_or("");
-    let prefix =
-        last_part.chars().count() >= PREFIX_MIN && !last_part.chars().next_back().is_some_and(spaceless);
+    let (words, prefix) = query_words(text)?;
     let mut expr: Vec<String> = words.iter().map(|w| phrase(w)).collect();
     if prefix {
         if let Some(e) = expr.last_mut() {
@@ -280,6 +263,31 @@ pub fn match_expr(text: &str) -> Option<String> {
         }
     }
     Some(expr.join(" AND "))
+}
+
+/// A query's words after [`normalize`] (at most [`MAX_WORDS`], each with a token), and
+/// whether the last is a prefix; None when the text is too short or has no words.
+fn query_words(text: &str) -> Option<(Vec<String>, bool)> {
+    let text = text.trim();
+    let len = text.chars().count();
+    if len < 3 && !(len == 2 && text.chars().any(spaceless)) {
+        return None;
+    }
+    let normal = normalize(text);
+    let words: Vec<String> = normal
+        .split_whitespace()
+        .filter(|w| w.chars().any(token_char))
+        .take(MAX_WORDS)
+        .map(str::to_string)
+        .collect();
+    let last = words.last()?;
+    let last_part = last
+        .rsplit(|c: char| !token_char(c))
+        .find(|p| !p.is_empty())
+        .unwrap_or("");
+    let prefix =
+        last_part.chars().count() >= PREFIX_MIN && !last_part.chars().next_back().is_some_and(spaceless);
+    Some((words, prefix))
 }
 
 // ---- The file ----
@@ -730,7 +738,7 @@ pub struct Found {
     /// Files, best first (or newest ids first when the ranked read ran out of time),
     /// with tier [`CONTENT_TIER`].
     pub hits: Vec<Hit>,
-    /// The FTS5 expression, for [`snippets`]; None when the query isn't searched.
+    /// The FTS5 expression; None when the query isn't searched.
     pub expr: Option<String>,
     /// Whether the hits are ranked (bm25) rather than in rowid order.
     pub ranked: bool,
@@ -933,40 +941,152 @@ pub fn merge(names: Vec<Hit>, content: &[Hit], total: usize) -> Vec<Shown> {
 }
 
 /// Fills in the snippets of text matches, in order, until `until`; results past it
-/// keep none (the launcher shows their folder). `expr` is [`Found::expr`].
-pub fn snippets(store: &Store, expr: &str, shown: &mut [Shown], until: Instant) -> Result<()> {
+/// keep none (the launcher shows their folder). `text` is the query's name text.
+///
+/// The snippet is cut here, not by FTS5's `snippet()`: that scores every match against
+/// every other, which takes over a second on a 1 MiB document full of a common word
+/// and can't be interrupted (step 1a's measurement). This reads the stored text and
+/// stops at the first match of any query word, found with FTS5's folding (case, Latin
+/// diacritics); a document whose match it can't place keeps no snippet.
+pub fn snippets(store: &Store, text: &str, shown: &mut [Shown], until: Instant) -> Result<()> {
+    let Some(words) = snippet_words(text) else {
+        return Ok(());
+    };
     for s in shown.iter_mut().filter(|s| s.text) {
         if Instant::now() >= until {
             break;
         }
-        store
+        let doc: Option<String> = store
             .conn
-            .progress_handler(1000, Some(move || Instant::now() >= until))?;
-        let raw = raw_snippet(store, expr, s.hit.id);
-        store.conn.progress_handler(1000, None::<fn() -> bool>)?;
-        match raw {
-            Ok(raw) => s.snippet = raw.map(|r| clean_snippet(&r)),
-            Err(Error::Sql(rusqlite::Error::SqliteFailure(e, _)))
-                if e.code == ErrorCode::OperationInterrupted =>
-            {
-                break;
-            }
-            Err(e) => return Err(e),
-        }
+            .prepare_cached("SELECT text FROM content.texts WHERE rowid = ?1")?
+            .query_row([s.hit.id], |r| r.get(0))
+            .optional()?;
+        s.snippet = doc.and_then(|doc| first_match(&doc, &words).map(|at| snippet_at(&doc, at)));
     }
     Ok(())
 }
 
-/// FTS5's snippet of document `id` for `expr`, with the control-character markers.
-pub fn raw_snippet(store: &Store, expr: &str, id: i64) -> Result<Option<String>> {
-    Ok(store
-        .conn
-        .prepare_cached(
-            "SELECT snippet(texts, 0, char(2), char(3), char(1), ?3) FROM content.texts
-             WHERE texts MATCH ?1 AND rowid = ?2",
-        )?
-        .query_row(params![expr, id, SNIPPET_TOKENS], |r| r.get(0))
-        .optional()?)
+/// A query word as the snippet scan matches it: its parts (tokens), folded; the last
+/// part a prefix when the query searches it as one.
+#[derive(Debug)]
+struct Word {
+    parts: Vec<String>,
+    prefix: bool,
+}
+
+fn snippet_words(text: &str) -> Option<Vec<Word>> {
+    let (words, prefix) = query_words(text)?;
+    let n = words.len();
+    Some(
+        words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| Word {
+                parts: tokens(w).map(|(a, b)| fold_token(&w[a..b])).collect(),
+                prefix: prefix && i + 1 == n,
+            })
+            .filter(|w| !w.parts.is_empty())
+            .collect(),
+    )
+}
+
+/// The byte ranges of the tokens of `text`, as the tokenizer splits it.
+fn tokens(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        while chars.peek().is_some_and(|&(_, c)| !token_char(c)) {
+            chars.next();
+        }
+        let (start, _) = *chars.peek()?;
+        let mut end = start;
+        while let Some(&(i, c)) = chars.peek() {
+            if !token_char(c) {
+                break;
+            }
+            end = i + c.len_utf8();
+            chars.next();
+        }
+        Some((start, end))
+    })
+}
+
+/// A token folded as FTS5's tokenizer folds it ([`TOKENIZE`]): case as SQLite folds it
+/// (`store::fold_char`), Latin letters without their diacritics, combining diacritics
+/// (U+0300 to U+036F) dropped.
+fn fold_token(token: &str) -> String {
+    token
+        .chars()
+        .flat_map(fold_char)
+        .filter(|c| !matches!(*c as u32, 0x300..=0x36F))
+        .map(|c| {
+            if c.is_ascii() {
+                return c;
+            }
+            let mut base = None;
+            decompose_canonical(c, |d| {
+                base.get_or_insert(d);
+            });
+            match base {
+                Some(b) if b.is_ascii_alphabetic() => b,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// Where the first match of any of `words` starts in `doc` (stored text), in bytes.
+fn first_match(doc: &str, words: &[Word]) -> Option<usize> {
+    let longest = words.iter().map(|w| w.parts.len()).max()?;
+    let mut recent: VecDeque<(usize, String)> = VecDeque::with_capacity(longest);
+    for (a, b) in tokens(doc) {
+        if recent.len() == longest {
+            recent.pop_front();
+        }
+        recent.push_back((a, fold_token(&doc[a..b])));
+        for w in words {
+            let k = w.parts.len();
+            let Some(base) = recent.len().checked_sub(k) else {
+                continue;
+            };
+            let found = w.parts.iter().enumerate().all(|(j, part)| {
+                let t = &recent[base + j].1;
+                if w.prefix && j + 1 == k {
+                    t.starts_with(part.as_str())
+                } else {
+                    t == part
+                }
+            });
+            if found {
+                return Some(recent[base].0);
+            }
+        }
+    }
+    None
+}
+
+/// The snippet around byte `at` of `doc`: enough text on both sides, with the markers
+/// [`clean_snippet`] reads (the stored text holds no control characters).
+fn snippet_at(doc: &str, at: usize) -> String {
+    let from = doc[..at]
+        .char_indices()
+        .rev()
+        .nth(2 * SNIPPET_CHARS)
+        .map_or(0, |(i, _)| i);
+    let to = doc[at..]
+        .char_indices()
+        .nth(4 * SNIPPET_CHARS)
+        .map_or(doc.len(), |(i, _)| at + i);
+    let mut raw = String::with_capacity(to - from + 8);
+    if from > 0 {
+        raw.push(MARK_CUT);
+    }
+    raw.push_str(&doc[from..at]);
+    raw.push(MARK_START);
+    raw.push_str(&doc[at..to]);
+    if to < doc.len() {
+        raw.push(MARK_CUT);
+    }
+    clean_snippet(&raw)
 }
 
 /// Bidirectional formatting controls, removed from snippets so a document can't
@@ -1097,6 +1217,31 @@ mod tests {
         assert!(s.starts_with('…'), "{s}");
         assert!(s.contains("needle tail"), "{s}");
         assert!(s.chars().count() <= SNIPPET_CHARS + 2, "{s}");
+    }
+
+    #[test]
+    fn the_snippet_scan_folds_as_fts5_does() {
+        assert_eq!(fold_token("RÉSUMÉ"), "resume");
+        assert_eq!(fold_token("Straße"), "straße");
+        assert_eq!(fold_token("Łódź"), "łodz", "no decomposition, kept (as SQLite)");
+        assert_eq!(
+            fold_token("Αθήνα"),
+            "αθήνα",
+            "Greek keeps its accents (as SQLite)"
+        );
+        assert_eq!(fold_token("e\u{301}te"), "ete");
+        let words = snippet_words("Resume docum").unwrap();
+        let doc = normalize("Nothing here. Mon résumé et la documentation.");
+        let at = first_match(&doc, &words).unwrap();
+        assert!(doc[at..].starts_with("résumé"));
+        let words = snippet_words("documentation").unwrap();
+        let at = first_match(&doc, &words).unwrap();
+        assert!(doc[at..].starts_with("documentation"));
+        // A phrase of CJK letters: the zero-width spaces between them are skipped.
+        let doc = normalize("北京是中华人民共和国的首都");
+        let at = first_match(&doc, &snippet_words("共和国").unwrap()).unwrap();
+        assert!(doc[at..].starts_with("共\u{200B}和"));
+        assert_eq!(first_match(&doc, &snippet_words("上海市").unwrap()), None);
     }
 
     fn hit(id: i64, tier: u8) -> Hit {
