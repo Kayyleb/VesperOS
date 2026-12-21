@@ -326,25 +326,20 @@ Welcome opens at the first login of an installed disk and not at the second.
 - **Boot-test time:** the extra steps add about 60 s to a test that already shares one
   deadline.
 
-## Open questions for the owner
+## Owner decisions (2026-12-21)
 
-1. **Own app instead of KDE's hooks.** The roadmap says "built from the core of KDE's
-   Welcome Center". This plan builds a Vesper app from its design, not KDE's binary with
-   distro pages. Confirm, or choose `plasma-welcome --pages` (KDE's name, icon and window;
-   Vesper's order).
-2. **KDE's Welcome Center afterwards:** remove the package (trixie's `plasma-desktop` lists
-   it, most likely as a Recommends: to confirm) or keep it in the launcher next to Vesper's.
-3. **"Seen":** at first show (suggested, as KDE does) or only on Finish.
-4. **AI left unchosen:** Settings only (suggested), or one reminder later.
-5. **Every new user** gets the first-login pages (suggested), or only the first account.
-6. **Orca** (screen reader) in the image, so the live session can be used without sight.
-7. **Privacy wording:** the statement is the project's promise; the owner approves the
-   text, and whether the website repeats it. Its table follows from it:
-   - keep Discover's notifier refreshing Flathub and the apt sources at login, or start
-     it only once the user has opened Discover;
-   - keep or turn off the installer's GeoIP time-zone guess (`geoip.kde.org`) in the
-     live session;
-   - keep `fwupd` if it is in the image, and whether it refreshes by itself.
-8. **Copying KDE's GPL files.** Reimplementing from the design (suggested) keeps
-   Vesper's license open; copying pages (`GPL-2.0-only OR GPL-3.0-only OR
-   LicenseRef-KDE-Accepted-GPL`) would make those files GPL whatever Vesper chooses.
+1. **Own app**, built from KDE's design, not `plasma-welcome --pages`.
+2. **KDE's Welcome Center is removed** from the image.
+3. **"Seen" at first show**, as KDE does.
+4. **AI left unchosen:** offered in Settings only, no reminder.
+5. **Every new user** gets the first-login pages.
+6. **Orca** ships in the image.
+7. **Privacy:** Discover refreshes Flathub and apt only after the user first opens
+   Discover; the installer's GeoIP time-zone lookup is off (the user picks the zone);
+   `fwupd` checks only when asked. The statement's wording comes to the owner for
+   approval with the PR that adds the page.
+8. **Reimplement** from the design; no KDE GPL files are copied.
+Also decided: Haruna (video) and Elisa (music) ship as Debian packages; LibreOffice is
+not preinstalled, and the Welcome app offers it as a one-click install from Flathub.
+Implementation may start before Codex critiques this plan; Codex reviews plan and code
+when it can.
