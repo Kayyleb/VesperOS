@@ -54,8 +54,9 @@ called **Vesper**.
   shown), Konsole, Haruna for video, Elisa for music, and Discover with Flathub. Links
   between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, and nothing
-  listening on the network by default (both checked in CI's boot). KDE Connect starts only
-  after you allow it through the firewall, for local networks. AppArmor on installed
+  listening on the network by default (both checked in CI's boot). KDE Connect
+  doesn't start at login until you allow it through the firewall, which opens its ports
+  to local networks only. AppArmor on installed
   systems (Debian doesn't load its profiles in a live session), and disk encryption
   offered in the installer.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite

@@ -52,8 +52,8 @@ else
 fi
 
 # Nothing may listen on a non-loopback address: the firewall would block it, but a
-# default install shouldn't offer anything to the network at all (KDE Connect starts only
-# once its user allows it). DHCP clients (UDP 68 and 546) are expected. `ss -Htuln`
+# default install shouldn't offer anything to the network at all (KDE Connect starts at
+# login only once its user allows it). DHCP clients (UDP 68 and 546) are expected. `ss -Htuln`
 # columns: netid, state, queues, local address:port, peer.
 if listening=$(section listening); then
 	exposed=$(printf '%s\n' "$listening" | awk '
