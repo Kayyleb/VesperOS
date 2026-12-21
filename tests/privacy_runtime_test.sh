@@ -16,19 +16,26 @@ fail() {
 
 [ -x "$check" ] || fail "$check is not executable"
 
-# report NAME FIREWALL APPARMOR: a report with those section bodies around other sections.
+# report NAME FIREWALL APPARMOR [LISTENING]: a report with those section bodies around
+# other sections.
 report() {
 	{
 		printf '== vesper-boot-profile part 1\n== pressure\ncpu some avg10=0.00\n'
 		printf '== firewall\n%s\n' "$2"
 		printf '== apparmor\n%s\n' "$3"
-		printf '== listening\ntcp LISTEN 0 50 *:1716 *:*\n== cpu-times\nps\n'
+		printf '== listening\n%s\n== cpu-times\nps\n' "${4-$good_ls}"
 	} >"$work/$1"
 }
 good_fw='Status: active
 Logging: on (low)
 Default: deny (incoming), allow (outgoing), deny (routed)
 New profiles: skip'
+# Loopback only, plus a DHCP client: allowed.
+good_ls='udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*
+tcp LISTEN 0 4096 127.0.0.1:631 0.0.0.0:*
+tcp LISTEN 0 4096 [::1]:631 [::]:*
+udp UNCONN 0 0 0.0.0.0%enp1s0:68 0.0.0.0:*
+udp UNCONN 0 0 [fe80::1%enp1s0]:546 [::]:*'
 good_aa='lsm: Yes
 apparmor.service: inactive
 profiles: 0'
@@ -46,7 +53,7 @@ fails() {
 report good "$good_fw" "$good_aa"
 passes good
 grep -Fq 'firewall active' "$work/out" || fail 'good: no summary line'
-grep -Fq '*:1716' "$work/out" || fail 'good: listening sockets not printed'
+grep -Fq '127.0.0.1:631' "$work/out" || fail 'good: listening sockets not printed'
 
 # Over a UART every line ends in CR LF.
 sed 's/$/\r/' "$work/good" >"$work/crlf"
@@ -71,6 +78,24 @@ fails error 'the firewall is not active'
 	printf '== listening\nStatus: active\nDefault: deny (incoming)\n'
 } >"$work/elsewhere"
 fails elsewhere 'the firewall is not active'
+
+# KDE Connect listening on every address, as before it was turned off.
+report kdeconnect "$good_fw" "$good_aa" "$(printf '%s\nudp UNCONN 0 0 *:1716 *:*\ntcp LISTEN 0 50 *:1716 *:*' "$good_ls")"
+fails kdeconnect 'listening on the network'
+grep -Fq 'tcp LISTEN 0 50 *:1716' "$work/err" || fail 'kdeconnect: the listener is not named'
+if grep -Fq '127.0.0.1:631' "$work/err"; then fail 'kdeconnect: a loopback listener was reported as exposed'; fi
+report ipv6 "$good_fw" "$good_aa" 'tcp LISTEN 0 128 [::]:22 [::]:*'
+fails ipv6 'listening on the network'
+report lan "$good_fw" "$good_aa" 'tcp LISTEN 0 128 192.168.1.5:8080 0.0.0.0:*'
+fails lan 'listening on the network'
+report dhcp-tcp "$good_fw" "$good_aa" 'tcp LISTEN 0 128 0.0.0.0:68 0.0.0.0:*'
+fails dhcp-tcp 'listening on the network'
+report quiet "$good_fw" "$good_aa" ''
+passes quiet
+{
+	printf '== firewall\n%s\n== apparmor\n%s\n' "$good_fw" "$good_aa"
+} >"$work/no-listening"
+fails no-listening 'no listening section'
 
 printf '== vesper-boot-profile part 1\n== apparmor\n%s\n' "$good_aa" >"$work/no-firewall"
 fails no-firewall 'no firewall section'
