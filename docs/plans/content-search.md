@@ -516,32 +516,16 @@ Each group starts at extractor version 1; a version bump re-reads only that grou
   documents are committed.
 - The boot test proves the path end to end (a sentence found in the launcher, step 3).
 
-## Open questions for the owner
+## Owner decisions (2026-12-21)
 
-1. **Budget:** 1 GiB by default, oldest documents' text dropped first when full. Or stop
-   adding when full, or a share of free disk?
-2. **PDF in v1** (step 6): adds `pdftotext`, a C parser of untrusted files, inside the
-   confined worker. Recommended yes; PDF is the most common document type.
-3. **Hidden files:** content never reads hidden files, even when names include them.
-   Confirm there should be no way to turn that on.
-4. **Changed files wait for idle:** a file edited now is findable by its new text only
-   after the next idle period on AC (its old text disappears at once). Alternatively,
-   small text files could update on AC while the user is active.
-5. **Default skipped folders for text:** `CACHEDIR.TAG` folders, `node_modules`,
-   `__pycache__`, `site-packages`. Add or remove any?
-6. **Result share:** content results after name results, up to 8 of 20 and at least 5 when
-   there are any. Or a separate "In documents" category the launcher shows apart?
-7. **Legacy encodings** (Windows-1252, Shift_JIS, GBK): leave out of v1, or add
-   `encoding_rs` (adds BSD-3-Clause to the allowed licenses)?
-8. **Secret-looking files:** skip files by the name and content patterns in decision 5
-   (password exports, recovery codes, tokens), accepting that a document named "password
-   policy" isn't read either? Or keep only key files and folders, with the warning?
-9. **The Baloo switch:** switching to Baloo turns content search off and deletes its index
-   (recommended: nothing would show or clean it otherwise). Or keep it, with a Delete
-   button that shows whenever the file exists?
-10. **Sandboxed apps:** Flatpak and Snap apps get name results but no document text, and
-   can't turn content search on. Should they also lose name results? Today any app with
-   bus access gets those, as with Baloo.
+All ten suggestions accepted: a 1 GiB budget, oldest documents' text dropped first; PDF
+in v1; hidden files never read, no override; changed files re-read only when idle on AC;
+default skipped folders `CACHEDIR.TAG` folders, `node_modules`, `__pycache__`,
+`site-packages`; content results after name results, up to 8 of 20 and at least 5; no
+legacy encodings in v1; secret-looking files skipped by the name and content patterns;
+the Baloo switch deletes the text index; sandboxed apps keep name results but get no
+document text. Implementation may start before Codex critiques this plan; Codex reviews
+plan and code when it can.
 
 ## Checked, and not checked
 
