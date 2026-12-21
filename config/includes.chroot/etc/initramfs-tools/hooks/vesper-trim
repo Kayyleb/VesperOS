@@ -57,8 +57,11 @@ done
 # trixie, auto_add_modules net queues "=drivers/net/ethernet". That would bring all of the
 # above back, so rewrite the queue too: a "=folder" entry that covers a removed module
 # becomes that folder's other modules, and removed modules queued by name are dropped.
+# trixie's mkinitramfs always sets it; without it the removed modules would come back after
+# the checks below, so stop rather than pass.
 queue=${__MODULES_TO_ADD:-}
-if [ -n "$queue" ] && [ -f "$queue" ]; then
+[ -n "$queue" ] && [ -f "$queue" ] || { echo 'vesper-trim: no module queue ($__MODULES_TO_ADD)' >&2; exit 1; }
+{
 	# One line per path in $gone; awk -v takes it on one line.
 	awk -v gone_list="$(printf '%s\n' "$gone" | tr '\n' ' ')" '
 		# Module name from a path: no folder, no .ko suffix, "-" read as "_".
@@ -79,7 +82,7 @@ if [ -n "$queue" ] && [ -f "$queue" ]; then
 	' "$dep" "$queue" >"$queue.vesper"
 	cat "$queue.vesper" >"$queue"
 	rm -f "$queue.vesper"
-fi
+}
 
 for f in $firmware; do
 	for base in "$DESTDIR/usr/lib/firmware" "$DESTDIR/lib/firmware"; do

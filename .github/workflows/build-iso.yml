@@ -195,6 +195,11 @@ jobs:
           r=$(mktemp)
           tr -d '\r' <boot-shots/boot-profile.txt >"$r"
           grep -qx '== initrd-contents' "$r" || { echo 'no initrd listing in the boot report'; exit 1; }
+          # A listing that failed is empty or near it; a real one is over 50 MB and has i915's
+          # firmware. Without this, a broken listing would pass the check below.
+          awk '/ total \(uncompressed\)$/ { if ($1 + 0 > 50) ok = 1 } END { exit !ok }' "$r" ||
+            { echo 'the initrd listing has no total over 50 MB'; exit 1; }
+          grep -Eq ' usr/lib/firmware/i915$' "$r" || { echo 'the initrd listing has no i915 firmware'; exit 1; }
           if grep -E '/firmware/(netronome|liquidio|cxgb4|bnx2x|qed)$' "$r"; then
             echo 'the initrd still has firmware that vesper-trim removes'; exit 1
           fi
