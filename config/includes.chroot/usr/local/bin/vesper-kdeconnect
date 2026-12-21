@@ -16,10 +16,14 @@ override=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/org.kde.kdeconnect.daemon.d
 app=${VESPER_KDECONNECT_APP:-kdeconnect-app}
 
 if [ ! -e "$asked" ]; then
-	if kdialog --title 'KDE Connect' --yes-label 'Allow' --no-label 'Not Now' --yesno \
+	kdialog --title 'KDE Connect' --yes-label 'Allow' --no-label 'Not Now' --yesno \
 		"KDE Connect links this computer with your phone over your local network.
 
-Vesper's firewall blocks the connections it needs. Allow KDE Connect through the firewall on local networks (ports 1714 to 1764)? KDE Connect will also start when you log in."; then
+Vesper's firewall blocks the connections it needs. Allow KDE Connect through the firewall on local networks (ports 1714 to 1764)? KDE Connect will also start when you log in."
+	answer=$?
+	# 0 is Allow and 1 is Not Now (also what closing the dialog gives). Anything else means
+	# the dialog didn't run, so nothing is recorded and it asks again next time.
+	if [ "$answer" -eq 0 ]; then
 		if pkexec /usr/lib/vesper/kdeconnect-allow; then
 			# Start at login from now on: drop Vesper's "don't autostart" override, but
 			# only if it is still ours (a user's own autostart file is left alone).
@@ -31,7 +35,7 @@ Vesper's firewall blocks the connections it needs. Allow KDE Connect through the
 			kdialog --title 'KDE Connect' --sorry \
 				'The firewall was not changed. KDE Connect will ask again next time.'
 		fi
-	else
+	elif [ "$answer" -eq 1 ]; then
 		mkdir -p "$state" && : >"$asked"
 	fi
 fi

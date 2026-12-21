@@ -37,6 +37,10 @@ grep -Eq '^Exec=.*DiscoverNotifier.* --check-delay 300( |$)' "$notifier" ||
 entry=$root/usr/share/applications/org.kde.kdeconnect.app.desktop
 copy=$root/usr/local/share/applications/org.kde.kdeconnect.app.desktop
 [ -f "$entry" ] || fail "missing $entry"
+# vesper-kdeconnect needs these on installed systems too (both are in the package lists).
+for prog in kdialog pkexec; do
+	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog, which vesper-kdeconnect runs"
+done
 mkdir -p "$(dirname "$copy")"
 sed -E 's#^Exec=(/usr/bin/)?kdeconnect-app( |$)#Exec=vesper-kdeconnect\2#; s#^TryExec=.*$#TryExec=vesper-kdeconnect#' "$entry" >"$copy"
 # The entry's own Exec (in [Desktop Entry], not an action's) must be the wrapper.

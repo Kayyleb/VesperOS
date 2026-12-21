@@ -32,6 +32,7 @@ Default: deny (incoming), allow (outgoing), deny (routed)
 New profiles: skip'
 # Loopback only, plus a DHCP client: allowed.
 good_ls='udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*
+udp UNCONN 0 0 0.0.0.0%lo:5353 0.0.0.0:*
 tcp LISTEN 0 4096 127.0.0.1:631 0.0.0.0:*
 tcp LISTEN 0 4096 [::1]:631 [::]:*
 udp UNCONN 0 0 0.0.0.0%enp1s0:68 0.0.0.0:*

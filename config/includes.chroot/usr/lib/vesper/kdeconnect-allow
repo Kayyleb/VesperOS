@@ -1,12 +1,12 @@
 #!/bin/sh
 # Allows KDE Connect (ufw application profile "KDE Connect", ports 1714-1764 TCP and UDP)
-# from private and link-local networks only: home and office networks, not the
-# internet. Run as root; vesper-kdeconnect runs it through pkexec when the user agrees.
+# from private and link-local networks only (IPv4 and IPv6): home and office networks,
+# not the internet. Exits non-zero if ufw fails, so vesper-kdeconnect asks again. Run as root; vesper-kdeconnect runs it through pkexec when the user agrees.
 # Idempotent: ufw skips a rule that already exists.
 set -e
 
 [ "$(id -u)" -eq 0 ] || { echo 'kdeconnect-allow: run as root' >&2; exit 1; }
 
-for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10 fd00::/8; do
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fe80::/10 fd00::/8; do
 	ufw allow from "$net" to any app 'KDE Connect' >/dev/null
 done

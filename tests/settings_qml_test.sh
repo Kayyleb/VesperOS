@@ -33,7 +33,8 @@ export XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" PYTHONDONTWRITE
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
 mkdir -p "$HOME/chosen folder" "$TMPDIR" "$work/bin" "$work/qml" "$XDG_DATA_HOME/dbus-1/services"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-cp config/includes.chroot/usr/share/vesper/settings/*.qml tests/settings_qml/tst_FileSearch.qml "$work/qml/"
+cp config/includes.chroot/usr/share/vesper/settings/*.qml tests/settings_qml/tst_FileSearch.qml \
+    tests/settings_qml/tst_VesperSwitch.qml "$work/qml/"
 cp tests/settings_qml/vesper-file-search "$work/bin/"
 chmod +x "$work/bin/vesper-file-search"
 export PATH="$work/bin:$PATH"

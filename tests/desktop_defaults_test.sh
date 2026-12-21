@@ -32,8 +32,10 @@ cat >"$bin/apt-get" <<'SH'
 echo "$*" >>"$FAKE_LOG"
 [ "$*" = 'purge -y plasma-welcome' ] && echo deinstall >"$FAKE_STATUS"
 SH
+# Answers only the exact question the hook must ask about plasma-welcome.
 cat >"$bin/dpkg-query" <<'SH'
 #!/bin/sh
+[ "$*" = '-W -f=${db:Status-Status} plasma-welcome' ] || { echo "dpkg-query: unexpected $*" >&2; exit 1; }
 cat "$FAKE_STATUS"
 SH
 chmod +x "$bin"/*
@@ -42,7 +44,8 @@ chmod +x "$bin"/*
 # them (with a translation and a desktop action).
 make_root() {
 	r=$work/$1
-	mkdir -p "$r/etc/xdg/autostart" "$r/usr/share/applications"
+	mkdir -p "$r/etc/xdg/autostart" "$r/usr/share/applications" "$r/usr/bin"
+	for prog in kdialog pkexec; do printf '#!/bin/sh\n' >"$r/usr/bin/$prog"; chmod +x "$r/usr/bin/$prog"; done
 	cat >"$r/etc/xdg/autostart/org.kde.discover.notifier.desktop" <<'EOF'
 [Desktop Entry]
 Name=Discover
@@ -56,6 +59,7 @@ EOF
 Name=KDE Connect
 Name[fr]=KDE Connect
 Exec=kdeconnect-app
+TryExec=kdeconnect-app
 Icon=kdeconnect
 Type=Application
 Actions=Settings;
@@ -75,6 +79,7 @@ run_hook() {
 }
 
 root=$(make_root good)
+cp "$root/usr/share/applications/org.kde.kdeconnect.app.desktop" "$work/entry.orig"
 run_hook good || { cat "$work/good.err" >&2; fail 'hook failed'; }
 grep -qx 'purge -y plasma-welcome' "$work/good.log" || fail 'plasma-welcome was not purged'
 notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
@@ -86,6 +91,9 @@ copy=$root/usr/local/share/applications/org.kde.kdeconnect.app.desktop
 [ "$(grep -m1 '^Exec=' "$copy")" = 'Exec=vesper-kdeconnect' ] || fail "main Exec is: $(grep -m1 '^Exec=' "$copy")"
 grep -qx 'Exec=vesper-kdeconnect --settings' "$copy" || fail 'the Settings action should go through vesper-kdeconnect too'
 grep -qx 'Name\[fr\]=KDE Connect' "$copy" || fail 'the copy lost its translations'
+grep -qx 'TryExec=vesper-kdeconnect' "$copy" || fail "the copy's TryExec still names kdeconnect-app"
+cmp -s "$root/usr/share/applications/org.kde.kdeconnect.app.desktop" "$work/entry.orig" ||
+	fail "the hook changed Debian's own KDE Connect entry"
 cmp -s "$copy" /dev/null && fail 'empty copy'
 # Twice: the same result.
 cp "$notifier" "$work/notifier.1"
@@ -114,6 +122,13 @@ grep -q 'no --check-delay 300' "$work/no-delay.err" || fail 'no message for the 
 root=$(make_root no-notifier)
 rm "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"
 if run_hook no-notifier; then fail 'hook passed without the notifier entry'; fi
+
+for prog in kdialog pkexec; do
+	root=$(make_root "no-$prog")
+	rm "$root/usr/bin/$prog"
+	if run_hook "no-$prog"; then fail "hook passed without /usr/bin/$prog"; fi
+	grep -q "missing /usr/bin/$prog" "$work/no-$prog.err" || fail "no message for a missing $prog"
+done
 
 root=$(make_root dbus)
 printf 'DBusActivatable=true\n' >>"$root/usr/share/applications/org.kde.kdeconnect.app.desktop"
@@ -192,6 +207,13 @@ asked no || fail 'no: not marked as asked'
 [ -e "$(override no)" ] || fail 'no: autostart override removed'
 [ "$(tail -n 1 "$work/home-no/log")" = 'app --device x' ] || fail 'no: app not opened'
 
+# The dialog didn't run (kdialog failed): nothing recorded, no admin prompt, app opened.
+mkdir -p "$work/home-broken/.config/autostart"
+wrap broken 254 0 || fail 'broken: wrapper failed'
+asked broken && fail 'broken: marked as asked though the dialog never ran'
+grep -q pkexec "$work/home-broken/log" && fail 'broken: pkexec run'
+[ "$(tail -n 1 "$work/home-broken/log")" = 'app --device x' ] || fail 'broken: app not opened'
+
 # A user's own autostart file of that name is left alone.
 mkdir -p "$work/home-own/.config/autostart"
 printf '[Desktop Entry]\nHidden=true\n' >"$(override own)"
@@ -213,11 +235,14 @@ PATH="$abin:$PATH" FAKE_UID=0 FAKE_LOG=$work/ufw.log sh "$allow" || fail 'kdecon
 expected="allow from 10.0.0.0/8 to any app KDE Connect
 allow from 172.16.0.0/12 to any app KDE Connect
 allow from 192.168.0.0/16 to any app KDE Connect
+allow from 169.254.0.0/16 to any app KDE Connect
 allow from fe80::/10 to any app KDE Connect
 allow from fd00::/8 to any app KDE Connect"
 [ "$(cat "$work/ufw.log")" = "$expected" ] || fail "ufw rules were:
 $(cat "$work/ufw.log")"
 grep -q 'from any\|0\.0\.0\.0/0\|::/0' "$work/ufw.log" && fail 'kdeconnect-allow opened the ports to every address'
+printf '#!/bin/sh\nexit 1\n' >"$abin/ufw"
+if PATH="$abin:$PATH" FAKE_UID=0 sh "$allow" 2>/dev/null; then fail 'kdeconnect-allow passed though ufw failed'; fi
 echo 'PASS: kdeconnect-allow is root only and allows private and link-local networks only'
 
 # --- The files behind the rest. ---
