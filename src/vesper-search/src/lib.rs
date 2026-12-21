@@ -72,7 +72,7 @@ pub fn delete_index_now(db: &Path) -> store::Result<()> {
     }
     let target = store::follow_link(db)?;
     let _lock = store::lock_writer(&target)?;
-    store::delete_index(&target)?;
+    store::delete_index(&target, store::APPLICATION_ID)?;
     store::remove_orphan_side_files(&target)
 }
 

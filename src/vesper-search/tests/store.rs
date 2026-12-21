@@ -11,7 +11,7 @@ use common::TempDir;
 use rusqlite::Connection;
 use vesper_search::crawl::crawl;
 use vesper_search::rules::Rules;
-use vesper_search::store::{SCHEMA_VERSION, Store, delete_index};
+use vesper_search::store::{APPLICATION_ID, SCHEMA_VERSION, Store, delete_index};
 
 #[test]
 fn a_fresh_index_commits_schema_and_nonzero_incarnation() {
@@ -230,7 +230,7 @@ fn incarnation_survives_reopen_and_changes_on_rebuild() {
     assert_eq!(reopened.roots().unwrap(), [home]);
     drop(reopened);
 
-    delete_index(&db).unwrap();
+    delete_index(&db, APPLICATION_ID).unwrap();
     let rebuilt = Store::open(&db).unwrap();
     let new = rebuilt.incarnation().unwrap();
     assert_ne!(new, 0);

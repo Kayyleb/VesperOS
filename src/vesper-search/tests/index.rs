@@ -635,7 +635,7 @@ fn delete_index_removes_the_database_and_its_side_files() {
     fs::write(t.path("index.sqlite-wal"), b"x").unwrap();
     fs::write(t.path("index.sqlite-shm"), b"x").unwrap();
     fs::write(t.path("index.sqlite-journal"), b"x").unwrap();
-    vesper_search::store::delete_index(&db).unwrap();
+    vesper_search::store::delete_index(&db, vesper_search::store::APPLICATION_ID).unwrap();
     for f in [
         "index.sqlite",
         "index.sqlite-wal",
@@ -645,7 +645,7 @@ fn delete_index_removes_the_database_and_its_side_files() {
         assert!(!t.path(f).exists(), "{f} left behind");
     }
     // Deleting a missing index is fine.
-    vesper_search::store::delete_index(&db).unwrap();
+    vesper_search::store::delete_index(&db, vesper_search::store::APPLICATION_ID).unwrap();
 }
 
 #[test]

@@ -31,8 +31,8 @@ pub const SCHEMA_VERSION: i64 = 7;
 /// The files SQLite keeps beside a database, by suffix.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-/// SQLite's `application_id` for a vesper-search index ("VSR1"), so a file that isn't
-/// one is never replaced.
+/// SQLite's `application_id` for a vesper-search names index ("VSR1"), so a file that
+/// isn't one is never replaced. The content index has its own (`content::APPLICATION_ID`).
 pub const APPLICATION_ID: i32 = 0x5653_5231;
 
 const SCHEMA: &str = "
@@ -229,11 +229,13 @@ pub struct Candidate {
 const CANDIDATE: &str = "e.id, e.lname, e.is_dir, e.mtime, e.size, e.ext, e.kinds";
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
     /// Rows were deleted since `take_deleted` was last called.
     deleted: Cell<bool>,
     /// Gives each file its kinds (`kinds` column); empty for a read-only store.
     mime: Arc<MimeTable>,
+    /// The content index is attached as schema `content` (`content.rs`).
+    pub(crate) content: Cell<bool>,
 }
 
 /// The columns derived from a name, written by every row writer so walks, crawls and
@@ -372,7 +374,7 @@ pub fn phrase(text: &str) -> String {
 }
 
 /// The schema version stored in an index, if it has one yet.
-fn stored_schema(conn: &Connection) -> Result<Option<i64>> {
+pub(crate) fn stored_schema(conn: &Connection) -> Result<Option<i64>> {
     let has_meta: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
         [],
@@ -387,7 +389,7 @@ fn stored_schema(conn: &Connection) -> Result<Option<i64>> {
 }
 
 /// A random number that is never 0 (0 means "no incarnation").
-fn random_nonzero() -> i64 {
+pub(crate) fn random_nonzero() -> i64 {
     match random_i64() {
         0 => 1,
         n => n,
@@ -411,12 +413,13 @@ fn random_i64() -> i64 {
 }
 
 /// Deletes the index and the files SQLite keeps beside it. Close every connection to
-/// it first. Only a vesper-search index is deleted (anything else: `NotAnIndex`), and
-/// its side files go first, so an interrupted delete can be finished by calling this
-/// again. With no index there, nothing is touched.
-pub fn delete_index(path: &Path) -> Result<()> {
+/// it first. Only an index with the application id `id` is deleted ([`APPLICATION_ID`]
+/// for the names index, `content::APPLICATION_ID` for the content index; anything else:
+/// `NotAnIndex`), and its side files go first, so an interrupted delete can be finished
+/// by calling this again. With no index there, nothing is touched.
+pub fn delete_index(path: &Path, id: i32) -> Result<()> {
     let path = follow_link(path)?;
-    match existing(&path)? {
+    match existing(&path, id)? {
         Existing::Nothing => return Ok(()),
         Existing::Empty | Existing::Other => return Err(Error::NotAnIndex),
         Existing::Ours => {}
@@ -434,14 +437,15 @@ pub fn delete_index(path: &Path) -> Result<()> {
 
 /// With no index at `path`, removes side files left beside it (from an index deleted
 /// by hand while in use): a stale WAL must never join a new index. Call with the
-/// writer lock held. Nothing is touched if the index is there.
+/// writer lock held. Nothing is touched if any file is there. (It needs no application
+/// id: it acts only when there is no file at all.)
 pub fn remove_orphan_side_files(path: &Path) -> Result<()> {
     let path = follow_link(path)?;
     let Some(dir) = path.parent() else {
         return Err(Error::NotAnIndex);
     };
     check_folder(dir)?;
-    if !matches!(existing(&path)?, Existing::Nothing) {
+    if !matches!(existing(&path, APPLICATION_ID)?, Existing::Nothing) {
         return Ok(());
     }
     for suffix in SIDE_FILES {
@@ -517,7 +521,7 @@ pub fn lock_writer(path: &Path) -> Result<File> {
     Ok(folder)
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
@@ -525,7 +529,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// SQLite opens exactly this file: no URI parsing (a name starting with "file:" is a
 /// name), and never creating one.
-fn open_flags(read_only: bool) -> OpenFlags {
+pub(crate) fn open_flags(read_only: bool) -> OpenFlags {
     let mode = if read_only {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     } else {
@@ -534,10 +538,55 @@ fn open_flags(read_only: bool) -> OpenFlags {
     mode | OpenFlags::SQLITE_OPEN_NO_MUTEX
 }
 
+/// Creates a database at `path` without ever replacing a file: it is built by `init`
+/// under a random name in the same folder, then given its real name with a hard link,
+/// which fails if anything appeared there meanwhile. A crash leaves at most a stray
+/// `.NAME.new-*` file, never an empty or half-made index at `path`. Leftover side files
+/// at `path` (someone else's, or ours from an interrupted delete) are refused. Returns
+/// once `path` holds a database with the application id `id` (this one, or one another
+/// process created first); anything else there is `NotAnIndex`.
+pub(crate) fn create_file(path: &Path, id: i32, init: impl FnOnce(Connection) -> Result<()>) -> Result<()> {
+    if SIDE_FILES
+        .iter()
+        .any(|s| fs::symlink_metadata(with_suffix(path, s)).is_ok())
+    {
+        return Err(Error::NotAnIndex);
+    }
+    let dir = path.parent().ok_or(Error::NotAnIndex)?;
+    let name = path.file_name().ok_or(Error::NotAnIndex)?;
+    let mut tmp_name = OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".new-{:016x}", random_i64() as u64));
+    let tmp = dir.join(tmp_name);
+    // 0600 before SQLite opens it; its WAL and shared-memory files copy the mode.
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let built = Connection::open_with_flags(&tmp, open_flags(false))
+        .map_err(Error::from)
+        // Closing the only connection (init takes it) empties the WAL into the file.
+        .and_then(init)
+        .and_then(|()| fs::hard_link(&tmp, path).map_err(Error::from));
+    for suffix in [""].iter().chain(&SIDE_FILES) {
+        let _ = fs::remove_file(with_suffix(&tmp, suffix));
+    }
+    match built {
+        Ok(()) => Ok(()),
+        // Another process created it first: use it only if it is one of ours.
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => match existing(path, id)? {
+            Existing::Ours => Ok(()),
+            _ => Err(Error::NotAnIndex),
+        },
+        Err(e) => Err(e),
+    }
+}
+
 /// Removes `.NAME.new-<16 hex digits>` files (and their side files) that a create
 /// killed midway left beside the index. The name has a random part only this code
 /// makes; such a file is a database nothing else can know the name of.
-fn remove_stale_staging(path: &Path) {
+pub(crate) fn remove_stale_staging(path: &Path) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return;
     };
@@ -574,7 +623,7 @@ fn euid() -> u32 {
 /// rename or delete the user's files). Otherwise someone else could swap the index or
 /// its side files between our checks. Only the folder holding the index is checked,
 /// not the ones above it (as ssh does for its own folder).
-fn check_folder(dir: &Path) -> Result<()> {
+pub(crate) fn check_folder(dir: &Path) -> Result<()> {
     let m = fs::metadata(dir)?;
     let owner_ok = m.uid() == euid() || m.uid() == 0;
     let mode = m.mode();
@@ -586,7 +635,7 @@ fn check_folder(dir: &Path) -> Result<()> {
 }
 
 /// The index file must be the user's own.
-fn check_owner(path: &Path) -> Result<()> {
+pub(crate) fn check_owner(path: &Path) -> Result<()> {
     if fs::metadata(path)?.uid() != euid() {
         return Err(Error::UnsafeFolder);
     }
@@ -605,18 +654,19 @@ pub fn follow_link(path: &Path) -> Result<PathBuf> {
 }
 
 /// What a path holds, from the first bytes of its SQLite header.
-enum Existing {
+pub(crate) enum Existing {
     /// No file.
     Nothing,
     /// An empty file: not ours to take over (it may be someone's empty document).
     Empty,
-    /// A vesper-search index (our application id).
+    /// A vesper-search index with the application id asked for.
     Ours,
-    /// Anything else: another program's database, a document.
+    /// Anything else: another program's database, a document, the other index.
     Other,
 }
 
-fn existing(path: &Path) -> io::Result<Existing> {
+/// What `path` holds, `Ours` only for a SQLite database with the application id `id`.
+pub(crate) fn existing(path: &Path, id: i32) -> io::Result<Existing> {
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Existing::Nothing),
@@ -632,9 +682,7 @@ fn existing(path: &Path) -> io::Result<Existing> {
     }
     Ok(if n == 0 {
         Existing::Empty
-    } else if n == header.len()
-        && &header[..16] == b"SQLite format 3\0"
-        && header[68..72] == APPLICATION_ID.to_be_bytes()
+    } else if n == header.len() && &header[..16] == b"SQLite format 3\0" && header[68..72] == id.to_be_bytes()
     {
         Existing::Ours
     } else {
@@ -755,7 +803,7 @@ fn newest_sql(filters: &Filters) -> Option<(String, Vec<Value>)> {
 /// SQL conditions for `filters` (all but `in:`) on the candidate lookups' `entries e`,
 /// with their values, numbered from `?first`. A unary `+` keeps each from being used as
 /// an index, so the name lookup stays the one that drives the query.
-fn conditions(filters: &Filters, first: usize) -> (String, Vec<Value>) {
+pub(crate) fn conditions(filters: &Filters, first: usize) -> (String, Vec<Value>) {
     let mut sql = String::new();
     let mut values: Vec<Value> = Vec::new();
     if !filters.ext.is_empty() {
@@ -798,12 +846,12 @@ impl Store {
         let dir = path.parent().ok_or(Error::NotAnIndex)?;
         check_folder(dir)?;
         remove_stale_staging(&path);
-        let store = match existing(&path)? {
+        let store = match existing(&path, APPLICATION_ID)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Nothing => Self::create(&path, &mime)?,
             Existing::Ours => match Self::open_ours(&path, &mime) {
                 Err(e) if e.needs_rebuild() => {
-                    delete_index(&path)?;
+                    delete_index(&path, APPLICATION_ID)?;
                     Self::create(&path, &mime)?
                 }
                 other => other?,
@@ -823,7 +871,7 @@ impl Store {
         // in a folder no one else can change. The folder first, so an unsafe one is
         // reported as that whatever the file holds (a missing folder is NotFound).
         check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
-        match existing(&path)? {
+        match existing(&path, APPLICATION_ID)? {
             Existing::Nothing => return Err(io::Error::from(io::ErrorKind::NotFound).into()),
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Ours => {}
@@ -842,6 +890,7 @@ impl Store {
             conn,
             deleted: Cell::new(false),
             mime: Arc::default(),
+            content: Cell::new(false),
         })
     }
 
@@ -864,6 +913,7 @@ impl Store {
             conn,
             deleted: Cell::new(false),
             mime: Arc::default(),
+            content: Cell::new(false),
         })
     }
 
@@ -875,48 +925,10 @@ impl Store {
         Self::init(Connection::open_in_memory()?, &mime)
     }
 
-    /// Creates a new index at `path` without ever replacing a file: it is built under a
-    /// random name in the same folder, then given its real name with a hard link, which
-    /// fails if anything appeared there meanwhile. A crash leaves at most a stray
-    /// `.NAME.new-*` file, never an empty or half-made index at `path`. Leftover side
-    /// files at `path` (someone else's, or ours from an interrupted delete) are refused.
+    /// Creates a new index at `path` without ever replacing a file ([`create_file`]).
     fn create(path: &Path, mime: &Arc<MimeTable>) -> Result<Store> {
-        if SIDE_FILES
-            .iter()
-            .any(|s| fs::symlink_metadata(with_suffix(path, s)).is_ok())
-        {
-            return Err(Error::NotAnIndex);
-        }
-        let dir = path.parent().ok_or(Error::NotAnIndex)?;
-        let name = path.file_name().ok_or(Error::NotAnIndex)?;
-        let mut tmp_name = OsString::from(".");
-        tmp_name.push(name);
-        tmp_name.push(format!(".new-{:016x}", random_i64() as u64));
-        let tmp = dir.join(tmp_name);
-        // 0600 before SQLite opens it; its WAL and shared-memory files copy the mode.
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let built = Connection::open_with_flags(&tmp, open_flags(false))
-            .map_err(Error::from)
-            .and_then(|conn| Self::init(conn, mime))
-            // Closing the only connection empties the WAL into the file.
-            .map(drop)
-            .and_then(|()| fs::hard_link(&tmp, path).map_err(Error::from));
-        for suffix in [""].iter().chain(&SIDE_FILES) {
-            let _ = fs::remove_file(with_suffix(&tmp, suffix));
-        }
-        match built {
-            Ok(()) => Self::open_ours(path, mime),
-            // Another process created it first: use it only if it is an index.
-            Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => match existing(path)? {
-                Existing::Ours => Self::open_ours(path, mime),
-                _ => Err(Error::NotAnIndex),
-            },
-            Err(e) => Err(e),
-        }
+        create_file(path, APPLICATION_ID, |conn| Self::init(conn, mime).map(drop))?;
+        Self::open_ours(path, mime)
     }
 
     fn open_ours(path: &Path, mime: &Arc<MimeTable>) -> Result<Store> {
@@ -959,6 +971,7 @@ impl Store {
             conn,
             deleted: Cell::new(false),
             mime: Arc::clone(mime),
+            content: Cell::new(false),
         };
         match schema {
             None => {
@@ -1063,7 +1076,7 @@ impl Store {
         result
     }
 
-    fn meta(&self, key: &str) -> Result<Option<i64>> {
+    pub(crate) fn meta(&self, key: &str) -> Result<Option<i64>> {
         Ok(self
             .conn
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
@@ -1163,7 +1176,7 @@ impl Store {
         Ok(n)
     }
 
-    fn note_deleted(&self, rows: usize) {
+    pub(crate) fn note_deleted(&self, rows: usize) {
         if rows > 0 {
             self.deleted.set(true);
         }
@@ -1177,22 +1190,34 @@ impl Store {
 
     /// Moves everything from the WAL into the database and empties the WAL, so deleted
     /// rows leave no copy there (secure_delete has zeroed them in the database, and
-    /// FTS5's secure-delete removed their terms). Returns false if a reader kept it
-    /// from finishing after a few tries; `open` tries again next time.
+    /// FTS5's secure-delete removed their terms). Both indexes, each by name, when the
+    /// content index is attached. Returns false if a reader kept either from finishing
+    /// after a few tries; `open` tries again next time.
     pub fn checkpoint(&self) -> Result<bool> {
         // No busy waiting inside each try (it would wait the whole 5-second timeout for
         // a reader); a few short tries instead, about 0.6 s in all.
         self.conn.busy_timeout(Duration::ZERO)?;
-        let mut done = false;
-        for attempt in 0..5 {
-            let busy: i64 = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            if busy == 0 {
-                done = true;
-                break;
+        let schemas: &[&str] = if self.content.get() {
+            &["main", "content"]
+        } else {
+            &["main"]
+        };
+        let mut done = true;
+        for schema in schemas {
+            let mut ok = false;
+            for attempt in 0..5 {
+                let busy: i64 =
+                    self.conn
+                        .query_row(&format!("PRAGMA {schema}.wal_checkpoint(TRUNCATE)"), [], |r| {
+                            r.get(0)
+                        })?;
+                if busy == 0 {
+                    ok = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20 << attempt));
             }
-            std::thread::sleep(Duration::from_millis(20 << attempt));
+            done &= ok;
         }
         self.conn.busy_timeout(Duration::from_secs(5))?;
         Ok(done)
