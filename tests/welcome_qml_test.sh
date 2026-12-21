@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+# CI's settings-qml job sets VESPER_REQUIRE_QML_TESTS=1: there a missing part fails the
+# job instead of skipping the suite.
+skip() {
+    if [ "${VESPER_REQUIRE_QML_TESTS:-}" = 1 ]; then
+        echo "FAIL: $1" >&2
+        exit 1
+    fi
+    echo "SKIP: $1"
+    exit 0
+}
+
+if [ ! -f tests/welcome_qml/tst_Welcome.qml ]; then
+    skip "welcome QML tests (tests/welcome_qml/tst_Welcome.qml missing)"
+fi
+runner=/usr/lib/qt6/bin/qmltestrunner
+if [ ! -x "$runner" ]; then
+    skip "welcome QML tests ($runner unavailable)"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+export HOME="$work/home" TMPDIR="$work/tmp" XDG_RUNTIME_DIR="$work/run" XDG_DATA_HOME="$work/data"
+export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state"
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+mkdir -p "$HOME" "$TMPDIR" "$work/with" "$work/without" "$work/bin"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+app=config/includes.chroot/usr/share/vesper/welcome
+# Welcome's own files beside each suite, as in the image.
+cp "$app"/*.qml "$work/with/"
+cp "$app"/*.qml "$work/without/"
+cp tests/welcome_qml/tst_Welcome.qml "$work/with/"
+cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
+
+# The buttons really run their commands (Plasma's executable engine); these stand-ins record
+# them instead of opening anything.
+for prog in kcmshell6 kioclient6 vesper-settings; do
+    printf '#!/bin/sh\necho "%s $*" >>"$WELCOME_TEST_DIR/ran.log"\n' "$prog" >"$work/bin/$prog"
+    chmod +x "$work/bin/$prog"
+done
+export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
+
+# With a fake plasma-nm module (the real one needs NetworkManager on the bus).
+"$runner" -input "$work/with" -import tests/welcome_qml/fake -platform offscreen
+# With a plasma-nm module that doesn't load (tests/welcome_qml/broken, ahead of any real one
+# on the import path): the Loader fails and Welcome must carry on.
+"$runner" -input "$work/without" -import tests/welcome_qml/broken -platform offscreen
+
+# Each of the three commands ran, as written (the engine starts them in the background).
+tries=0
+while [ "$tries" -lt 50 ]; do
+    [ -f "$work/ran.log" ] && [ "$(sort -u "$work/ran.log" | wc -l | tr -d ' ')" -ge 3 ] && break
+    tries=$((tries + 1))
+    sleep 0.1
+done
+for want in "kcmshell6 kcm_networkmanagement" \
+    "kioclient6 exec /usr/share/applications/calamares-install-debian.desktop" \
+    "vesper-settings "; do
+    if ! grep -qxF "$want" "$work/ran.log" 2>/dev/null; then
+        echo "FAIL: the button's command did not run: $want" >&2
+        cat "$work/ran.log" >&2 2>/dev/null || :
+        exit 1
+    fi
+done
