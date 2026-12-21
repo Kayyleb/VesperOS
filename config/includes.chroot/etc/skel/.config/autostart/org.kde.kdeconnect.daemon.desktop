@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Vesper: KDE Connect doesn't start at login until its user allows it through the
+# firewall (vesper-kdeconnect removes this file then). Hidden=true is the XDG autostart
+# way to turn off the system's entry of the same name.
+Type=Application
+Name=KDE Connect
+Hidden=true
+X-Vesper-Default=true

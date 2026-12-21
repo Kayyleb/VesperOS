@@ -1,0 +1,39 @@
+#!/bin/sh
+# Opens KDE Connect (the launcher's entry runs this). Vesper doesn't start KDE Connect at
+# login, and its firewall blocks incoming connections, which KDE Connect needs to find
+# and pair with phones (owner, 2026-12-21). The first time, this asks whether to allow
+# KDE Connect through the firewall on local networks. Yes: one admin prompt opens its
+# ports (1714-1764) to private and link-local addresses only, and KDE Connect starts at
+# login from then on. No: it opens anyway and isn't asked again; the rule can be added
+# later with `sudo /usr/lib/vesper/kdeconnect-allow`.
+#
+# Arguments are passed to kdeconnect-app. VESPER_KDECONNECT_APP (default kdeconnect-app)
+# is for tests.
+
+state=${XDG_STATE_HOME:-$HOME/.local/state}/vesper
+asked=$state/kdeconnect-firewall-asked
+override=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/org.kde.kdeconnect.daemon.desktop
+app=${VESPER_KDECONNECT_APP:-kdeconnect-app}
+
+if [ ! -e "$asked" ]; then
+	if kdialog --title 'KDE Connect' --yes-label 'Allow' --no-label 'Not Now' --yesno \
+		"KDE Connect links this computer with your phone over your local network.
+
+Vesper's firewall blocks the connections it needs. Allow KDE Connect through the firewall on local networks (ports 1714 to 1764)? KDE Connect will also start when you log in."; then
+		if pkexec /usr/lib/vesper/kdeconnect-allow; then
+			# Start at login from now on: drop Vesper's "don't autostart" override, but
+			# only if it is still ours (a user's own autostart file is left alone).
+			if [ -f "$override" ] && grep -qx 'X-Vesper-Default=true' "$override"; then
+				rm -f "$override"
+			fi
+			mkdir -p "$state" && : >"$asked"
+		else
+			kdialog --title 'KDE Connect' --sorry \
+				'The firewall was not changed. KDE Connect will ask again next time.'
+		fi
+	else
+		mkdir -p "$state" && : >"$asked"
+	fi
+fi
+
+exec "$app" "$@"

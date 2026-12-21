@@ -1,0 +1,48 @@
+#!/bin/sh
+# Desktop defaults the owner chose on 2026-12-21. Each step checks its result and fails
+# the build if it didn't take. Idempotent.
+#
+# 1. KDE's Welcome Center is removed: Vesper has its own Welcome app. plasma-desktop only
+#    recommends plasma-welcome, so nothing else goes with it.
+# 2. Discover's update notifier makes its first check 5 minutes after login, not 20 s:
+#    at login it competed with plasmashell for the CPU (docs/plans/speed.md). The live
+#    session hides the notifier entirely (/usr/lib/live/config/2000-vesper-session).
+# 3. KDE Connect: the launcher's entry runs vesper-kdeconnect, which asks once whether to
+#    allow KDE Connect through the firewall. A copy of the entry in /usr/local/share
+#    (earlier in XDG_DATA_DIRS) keeps its translations; only Exec changes. Its autostart
+#    is off for new users (/etc/skel/.config/autostart).
+#
+# VESPER_ROOT (default empty) prefixes every file path; tests use it, with fake apt-get
+# and dpkg-query.
+set -e
+
+root=${VESPER_ROOT:-}
+fail() { echo "0170-desktop-defaults: $*" >&2; exit 1; }
+
+# 1. KDE's Welcome Center.
+apt-get purge -y plasma-welcome >/dev/null
+status=$(dpkg-query -W -f='${db:Status-Status}' plasma-welcome 2>/dev/null) || true
+[ "$status" != installed ] || fail 'plasma-welcome is still installed'
+
+# 2. Discover's first update check.
+notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
+[ -f "$notifier" ] || fail "missing $notifier"
+sed -E 's/^(Exec=.*DiscoverNotifier.*)--check-delay [0-9]+/\1--check-delay 300/' "$notifier" >"$notifier.vesper"
+cat "$notifier.vesper" >"$notifier"
+rm -f "$notifier.vesper"
+grep -Eq '^Exec=.*DiscoverNotifier.* --check-delay 300( |$)' "$notifier" ||
+	fail "$notifier: no --check-delay 300 on its Exec line"
+
+# 3. KDE Connect's launcher entry.
+entry=$root/usr/share/applications/org.kde.kdeconnect.app.desktop
+copy=$root/usr/local/share/applications/org.kde.kdeconnect.app.desktop
+[ -f "$entry" ] || fail "missing $entry"
+mkdir -p "$(dirname "$copy")"
+sed -E 's#^Exec=(/usr/bin/)?kdeconnect-app( |$)#Exec=vesper-kdeconnect\2#; s#^TryExec=.*$#TryExec=vesper-kdeconnect#' "$entry" >"$copy"
+# The entry's own Exec (in [Desktop Entry], not an action's) must be the wrapper.
+main=$(awk '/^\[/ { g = ($0 == "[Desktop Entry]") } g && /^Exec=/ { print; exit }' "$copy")
+case $main in
+Exec=vesper-kdeconnect | 'Exec=vesper-kdeconnect '*) ;;
+*) fail "$copy: Exec is \"$main\", not vesper-kdeconnect" ;;
+esac
+! grep -q '^DBusActivatable=true' "$copy" || fail "$copy is D-Bus activatable, so Exec would be bypassed"
