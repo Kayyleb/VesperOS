@@ -260,14 +260,18 @@ fn a_word_with_inner_punctuation_is_a_phrase() {
 }
 
 #[test]
-fn the_last_word_is_a_prefix_from_four_characters() {
+fn the_last_word_is_a_prefix_from_three_characters() {
     let mut x = Index::new();
     x.doc("long.txt", "documentation for the project");
     x.doc("short.txt", "doc notes");
     assert_eq!(x.find("docu"), ["long.txt"]);
     assert_eq!(x.find("project docum"), ["long.txt"]);
-    // Three characters: the whole word only (no prefix index).
-    assert_eq!(x.find("doc"), ["short.txt"]);
+    // Three characters: a prefix (the prefix index serves it).
+    assert_eq!(sorted(x.find("doc")), ["long.txt", "short.txt"]);
+    // Two: the whole word only.
+    assert!(x.find("project do").is_empty());
+    assert_eq!(x.find("doc no"), Vec::<String>::new());
+    assert_eq!(x.find("notes doc"), ["short.txt"], "doc* matches doc");
     // Only the last word is a prefix.
     assert!(x.find("docum project").is_empty());
     // A prefix inside a phrase applies to its last part.
@@ -558,6 +562,16 @@ fn attach_refuses_other_files_and_rebuilds_an_old_schema() {
     s.attach_content(&db).unwrap();
     assert!(s.content_current().unwrap());
     assert_eq!(s.content_totals().unwrap(), (0, 0));
+    // The prefix index the measurement chose is made.
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        let sql: String = c
+            .query_row("SELECT sql FROM sqlite_master WHERE name = 'texts'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(sql.contains("prefix='3'"), "{sql}");
+    }
     // The file is 0600 and the content index is VSC1 in its header.
     let head = fs::read(&db).unwrap();
     assert_eq!(&head[68..72], b"VSC1");
@@ -724,7 +738,8 @@ fn snippets_are_short_and_centred_on_the_first_match() {
     let before = (0..400).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
     let after = (0..400).map(|i| format!("tail{i}")).collect::<Vec<_>>().join(" ");
     x.doc("long.txt", &format!("{before} chinchilla {after}"));
-    let s = snippet_of(&x, "chinchilla");
+    // Found by a prefix only: the scan matches prefixes as the query does.
+    let s = snippet_of(&x, "chinchil");
     assert_clean(&s);
     assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
     assert!(s.contains("chinchilla"), "{s}");

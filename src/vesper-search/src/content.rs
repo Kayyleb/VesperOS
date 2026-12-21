@@ -53,13 +53,14 @@ pub const FILE_NAME: &str = "content.sqlite";
 /// vowels are marks stay whole words.
 pub const TOKENIZE: &str = "unicode61 remove_diacritics 2 categories 'L* N* Co M*'";
 
-/// The prefix index FTS5 keeps for `texts` (`prefix=` option), or None. Decided by
-/// step 1a's measurement (`docs/plans/content-search-1a-results.md`).
-pub const PREFIX_INDEX: Option<u32> = None;
+/// The prefix index FTS5 keeps for `texts` (`prefix=` option), or None. Step 1a's
+/// measurement (`docs/plans/content-search-1a-results.md`) chose `prefix='3'`: 3-letter
+/// prefixes take 8 ms instead of 90 ms on 10,000 documents, for 8% more file.
+pub const PREFIX_INDEX: Option<u32> = Some(3);
 
 /// A query's last word is searched as a prefix when it has at least this many
-/// characters (fewer would scan too many terms without a prefix index).
-pub const PREFIX_MIN: usize = 4;
+/// characters: from 3, which the prefix index serves.
+pub const PREFIX_MIN: usize = 3;
 
 /// At most this much text per document, in bytes, before [`normalize`]; longer text is
 /// cut and the document marked `partial`.
@@ -1192,7 +1193,8 @@ mod tests {
     #[test]
     fn match_expr_quotes_words_and_ands_them() {
         assert_eq!(match_expr("ab"), None);
-        assert_eq!(match_expr("abc").as_deref(), Some("\"abc\""));
+        assert_eq!(match_expr("abc").as_deref(), Some("\"abc\" *"));
+        assert_eq!(match_expr("abc de").as_deref(), Some("\"abc\" AND \"de\""));
         assert_eq!(
             match_expr("tax return").as_deref(),
             Some("\"tax\" AND \"return\" *")
