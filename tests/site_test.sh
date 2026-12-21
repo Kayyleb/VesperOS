@@ -242,4 +242,32 @@ for asset in site/assets/*; do
     grep -Fq "assets/$name" site/index.html || fail "$asset is not used by site/index.html"
 done
 
+# Vercel's settings: valid JSON, and a content security policy that allows exactly what
+# the page loads (its own images and stylesheet, no scripts) and nothing from elsewhere.
+python3 -I - site/vercel.json <<'PY' || fail 'site/vercel.json: see above'
+import json, sys
+path = sys.argv[1]
+try:
+    config = json.load(open(path))
+except ValueError as error:
+    sys.exit(f"{path} is not valid JSON: {error}")
+headers = {h["key"].lower(): h["value"] for rule in config.get("headers", [])
+           if rule.get("source") == "/(.*)" for h in rule["headers"]}
+csp = headers.get("content-security-policy")
+if not csp:
+    sys.exit(f"{path}: no Content-Security-Policy for every path")
+directives = {d.split()[0]: d.split()[1:] for d in csp.split(";") if d.strip()}
+expected = {"default-src": ["'none'"], "img-src": ["'self'"], "style-src": ["'self'"]}
+for name, value in expected.items():
+    if directives.get(name) != value:
+        sys.exit(f"{path}: {name} is {directives.get(name)}, expected {value}")
+if "script-src" in directives:
+    sys.exit(f"{path}: the page has no scripts, so the policy must not allow any")
+if headers.get("referrer-policy") != "no-referrer":
+    sys.exit(f"{path}: Referrer-Policy must be no-referrer, as the page's meta tag says")
+PY
+grep -qx 'README.md' site/.vercelignore || fail 'site/.vercelignore must keep README.md off the site'
+grep -Fq 'rm _site/README.md _site/vercel.json _site/.vercelignore' .github/workflows/site.yml ||
+    fail "site.yml must keep the Vercel settings out of the GitHub Pages copy"
+
 echo "site: ok"

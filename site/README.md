@@ -22,3 +22,21 @@ It is published with GitHub Pages from this repository: on a push to `main` that
 the `Site` workflow checks it and then deploys this folder (without this README) to
 https://kayyleb.github.io/VesperOS/. There is no custom domain yet, so all URLs stay
 relative and the page works under any path.
+
+## Moving to Vercel and a domain
+
+The owner plans to serve the page from Vercel under the project's own domain; the ISOs and
+the update repository are too large for Vercel and will be served from storage under the
+same domain (for example `download.<domain>`; see `docs/plans/updates.md`). Ready here:
+
+- `vercel.json`: security headers (a content security policy that allows only this
+  folder's images and stylesheet, no referrer, no third-party features), a day's caching
+  for `assets/`, clean URLs, and no rebuild when a commit doesn't touch this folder.
+- `.vercelignore`: keeps this README off the site.
+
+To switch, in Vercel: import the GitHub repository, set **Root Directory** to `site`,
+**Framework Preset** to Other, and leave the build command empty. Add the domain under the
+project's Domains. Then turn off the GitHub Pages deployment (`.github/workflows/site.yml`'s
+`deploy` job) so there is one copy of the site. Vercel's free Hobby plan is for
+non-commercial use only.
+
