@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod bus;
+pub mod content;
 pub mod crawl;
 pub mod ctl;
 #[cfg(target_os = "linux")]

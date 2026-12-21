@@ -1,0 +1,1145 @@
+//! The content index: the text of documents, for search inside them (step 1a of
+//! `docs/plans/content-search.md`).
+//!
+//! A second database, `content.sqlite`, beside the names index and attached to its
+//! connection as schema `content`, so one query can join a document's text to its row
+//! in `main.entries` (filters, paths). Its own application id (`VSC1`), schema version
+//! and side files: turning content search off deletes one file and leaves names alone.
+//!
+//! - `docs`: one row per file tried, keyed by `entries.id`, with the file's identity.
+//! - `texts`: FTS5, one row per document (rowid = `entries.id`), holding its text after
+//!   [`normalize`]. Secure delete is on in SQLite and in FTS5, so a deleted document's
+//!   words leave the file (and, after a checkpoint, the WAL).
+//! - `pending`: files waiting for extraction (used from step 2a).
+//! - `meta`: the schema version and the names index's incarnation this index's ids
+//!   belong to. While they differ (the names index was rebuilt), content search finds
+//!   nothing until [`Store::rekey_content`] maps the rows to the new ids.
+//!
+//! Queries ([`match_expr`]) treat the user's text as plain words, never FTS5 syntax.
+//! [`search_content`] reads matches best first (bm25) within a time budget, then in
+//! rowid order; [`snippets`] cuts a short text around the first match; [`merge`] puts
+//! content results after name results.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_iter};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+use crate::query::{Filters, Query};
+use crate::search::{Hit, Within, under};
+use crate::store::{
+    self, Error, Existing, Result, Store, check_folder, check_owner, conditions, create_file, existing,
+    follow_link, phrase, remove_stale_staging,
+};
+
+/// SQLite's `application_id` for a content index ("VSC1").
+pub const APPLICATION_ID: i32 = 0x5653_4331;
+
+/// Bumped when the content schema changes; an index with another version is rebuilt
+/// (its text is lost and read again).
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// The content index's file name, beside `index.sqlite`.
+pub const FILE_NAME: &str = "content.sqlite";
+
+/// FTS5's tokenizer for document text: case folded, Latin diacritics removed, and
+/// combining marks (`M*`) kept inside words, so Devanagari and other scripts whose
+/// vowels are marks stay whole words.
+pub const TOKENIZE: &str = "unicode61 remove_diacritics 2 categories 'L* N* Co M*'";
+
+/// The prefix index FTS5 keeps for `texts` (`prefix=` option), or None. Decided by
+/// step 1a's measurement (`docs/plans/content-search-1a-results.md`).
+pub const PREFIX_INDEX: Option<u32> = None;
+
+/// A query's last word is searched as a prefix when it has at least this many
+/// characters (fewer would scan too many terms without a prefix index).
+pub const PREFIX_MIN: usize = 4;
+
+/// At most this much text per document, in bytes, before [`normalize`]; longer text is
+/// cut and the document marked `partial`.
+pub const MAX_TEXT: usize = 1 << 20;
+
+/// A run of combining marks longer than this is cut (Unicode's stream-safe limit), so
+/// hostile text can't make normalization quadratic.
+pub const MAX_MARKS: usize = 30;
+
+/// At most this many words of a query are searched.
+pub const MAX_WORDS: usize = 8;
+
+/// The tier given to content-only results: below every name tier (0 to 4, `search`).
+pub const CONTENT_TIER: u8 = 5;
+
+/// Results shown in all, content-only results at most and (when there are any) at
+/// least, after the owner's decision of 2026-12-21.
+pub const RESULTS: usize = 20;
+pub const CONTENT_MAX: usize = 8;
+pub const CONTENT_MIN: usize = 5;
+
+/// At most this many matches are read per content search: more than one page when
+/// `in:` or `keep` rejects many, bounded like the name lookups' pages.
+pub const CONTENT_ROWS: i64 = 500;
+
+/// A snippet's length in characters, about; and the tokens FTS5 is asked for.
+pub const SNIPPET_CHARS: usize = 80;
+const SNIPPET_TOKENS: i64 = 24;
+
+/// Markers given to `snippet()`: control characters, which stored text never holds
+/// ([`normalize`] drops them), so a document can't fake a match or an edge.
+const MARK_START: char = '\u{2}';
+const MARK_END: char = '\u{3}';
+const MARK_CUT: char = '\u{1}';
+
+const SCHEMA: &str = "
+CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE docs(
+    id INTEGER PRIMARY KEY,
+    dev INTEGER NOT NULL,
+    ino INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    ctime_ns INTEGER NOT NULL,
+    grp TEXT NOT NULL,
+    ver INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    bytes INTEGER NOT NULL);
+CREATE TABLE pending(id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL);
+CREATE INDEX pending_mtime ON pending(mtime);
+";
+
+/// The SQL that makes `texts`, with a prefix index of `prefix` characters or none.
+fn texts_sql(prefix: Option<u32>) -> String {
+    let prefix = prefix.map_or(String::new(), |n| format!(", prefix='{n}'"));
+    format!("CREATE VIRTUAL TABLE texts USING fts5(text, tokenize=\"{TOKENIZE}\", detail=full{prefix})")
+}
+
+/// A file's identity when its text was read: `lstat`'s device, inode, size and times
+/// in nanoseconds. Text whose file no longer has it is stale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Identity {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: i64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
+}
+
+/// What `put_text` stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocState {
+    /// All the text.
+    Ok,
+    /// The first [`MAX_TEXT`] bytes.
+    Partial,
+    /// No words: nothing is stored in `texts`.
+    Empty,
+}
+
+impl DocState {
+    fn as_str(self) -> &'static str {
+        match self {
+            DocState::Ok => "ok",
+            DocState::Partial => "partial",
+            DocState::Empty => "empty",
+        }
+    }
+}
+
+/// What a re-key did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rekeyed {
+    /// Documents now under their file's new id.
+    pub kept: usize,
+    /// Documents that matched no file and were deleted.
+    pub dropped: usize,
+}
+
+// ---- Text ----
+
+/// Scripts written without spaces between words, whose letters become one token each.
+fn spaceless(c: char) -> bool {
+    matches!(c as u32,
+        0x0E00..=0x0EFF          // Thai, Lao
+        | 0x1000..=0x109F        // Myanmar
+        | 0x1780..=0x17FF        // Khmer
+        | 0x19E0..=0x19FF        // Khmer symbols
+        | 0x3005 | 0x3007        // ideographic iteration mark, number zero
+        | 0x3021..=0x3029        // Hangzhou numerals
+        | 0x3038..=0x303B
+        | 0x3041..=0x30FF        // Hiragana, Katakana
+        | 0x31F0..=0x31FF        // Katakana extension
+        | 0x3400..=0x4DBF        // Han extension A
+        | 0x4E00..=0x9FFF        // Han
+        | 0xA9E0..=0xA9FF        // Myanmar extended-B
+        | 0xAA60..=0xAA7F        // Myanmar extended-A
+        | 0xF900..=0xFAFF        // Han compatibility
+        | 0xFF66..=0xFF9F        // halfwidth Katakana
+        | 0x20000..=0x323AF // Han extensions B and later
+    )
+}
+
+/// Whether FTS5's tokenizer (as [`TOKENIZE`] sets it) keeps `c` in a word: letters,
+/// numbers, private use and marks. Rust's `Alphabetic` is a little wider than `L*`
+/// (circled letters), so a query word of only those finds nothing; never an error.
+fn token_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || is_combining_mark(c)
+        || matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
+/// Text as the content index stores and searches it, the same for documents and
+/// queries so they always agree:
+///
+/// 1. control characters dropped (tab, newline and the other spacing ones become a
+///    space), so the snippet markers can't come from a document;
+/// 2. runs of combining marks cut at [`MAX_MARKS`], then NFC;
+/// 3. a zero-width space before each letter of a script written without spaces (Han,
+///    Hiragana, Katakana, Thai, Lao, Khmer, Myanmar), so each is a token and any run of
+///    them is found as a phrase.
+///
+/// FTS5's tokenizer then folds case and removes Latin diacritics.
+pub fn normalize(text: &str) -> String {
+    let mut capped = String::with_capacity(text.len());
+    let mut marks = 0;
+    for c in text.chars() {
+        if c.is_control() {
+            if c.is_whitespace() {
+                capped.push(' ');
+                marks = 0;
+            }
+            // Dropped without ending the run: marks on both sides of it are one run.
+            continue;
+        }
+        if is_combining_mark(c) {
+            marks += 1;
+            if marks > MAX_MARKS {
+                continue;
+            }
+        } else {
+            marks = 0;
+        }
+        capped.push(c);
+    }
+    let mut out = String::with_capacity(capped.len() + capped.len() / 2);
+    for c in capped.nfc() {
+        if spaceless(c) && !is_combining_mark(c) {
+            out.push('\u{200B}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The longest prefix of `text` of at most `max` bytes that ends on a character.
+fn cut(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The FTS5 expression for a query's name text, or None when it is too short for
+/// content search (fewer than 3 characters, or 2 with one from a script written
+/// without spaces) or has no words. Each word (at most [`MAX_WORDS`]) is a quoted
+/// phrase, so `"`, `*`, `AND`, `NEAR` and the like are searched as text; the words are
+/// joined with AND, anywhere in the document. The last word is a prefix when its last
+/// part has [`PREFIX_MIN`] characters or more (and isn't from a script without spaces,
+/// whose letters are found inside words anyway).
+pub fn match_expr(text: &str) -> Option<String> {
+    let text = text.trim();
+    let len = text.chars().count();
+    if len < 3 && !(len == 2 && text.chars().any(spaceless)) {
+        return None;
+    }
+    let normal = normalize(text);
+    let words: Vec<&str> = normal
+        .split_whitespace()
+        .filter(|w| w.chars().any(token_char))
+        .take(MAX_WORDS)
+        .collect();
+    let (last, _) = words.split_last()?;
+    let last_part = last
+        .rsplit(|c: char| !token_char(c))
+        .find(|p| !p.is_empty())
+        .unwrap_or("");
+    let prefix =
+        last_part.chars().count() >= PREFIX_MIN && !last_part.chars().next_back().is_some_and(spaceless);
+    let mut expr: Vec<String> = words.iter().map(|w| phrase(w)).collect();
+    if prefix {
+        if let Some(e) = expr.last_mut() {
+            e.push_str(" *");
+        }
+    }
+    Some(expr.join(" AND "))
+}
+
+// ---- The file ----
+
+impl Store {
+    /// Attaches the content index at `path` to this (writer) connection as schema
+    /// `content`, creating it if there is no file there. One of another schema version,
+    /// or a damaged one, is deleted and created again empty. Any other file is never
+    /// touched: `NotAnIndex`. The same folder and owner checks as the names index; take
+    /// the writer lock (`store::lock_writer`) first. A new index belongs to this names
+    /// index's incarnation.
+    ///
+    /// Call it before any other connection in this process opens `path` (as
+    /// [`Store::open`]): it reads the file's header itself.
+    pub fn attach_content(&self, path: &Path) -> Result<()> {
+        self.attach_content_with(path, PREFIX_INDEX)
+    }
+
+    /// [`Store::attach_content`], making a new index with a prefix index of `prefix`
+    /// characters (for the benchmark that chose [`PREFIX_INDEX`]).
+    #[doc(hidden)]
+    pub fn attach_content_with(&self, path: &Path, prefix: Option<u32>) -> Result<()> {
+        self.detach_content()?;
+        let path = follow_link(path)?;
+        check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
+        remove_stale_staging(&path);
+        let incarnation = self.incarnation()?;
+        match existing(&path, APPLICATION_ID)? {
+            Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
+            Existing::Nothing => create_content(&path, incarnation, prefix)?,
+            Existing::Ours => {}
+        }
+        match self.attach_ours(&path) {
+            Err(e) if e.needs_rebuild() => {
+                self.detach_content()?;
+                store::delete_index(&path, APPLICATION_ID)?;
+                create_content(&path, incarnation, prefix)?;
+                self.attach_ours(&path)
+            }
+            other => other,
+        }
+    }
+
+    fn attach_ours(&self, path: &Path) -> Result<()> {
+        check_owner(path)?;
+        fs::set_permissions(path, Permissions::from_mode(0o600))?;
+        // The path's bytes, so any path works; SQLite reads them as its text.
+        self.conn.execute(
+            "ATTACH DATABASE ?1 AS content",
+            [path.as_os_str().as_encoded_bytes()],
+        )?;
+        self.content.set(true);
+        let checked = (|| -> Result<()> {
+            let id: i32 = self
+                .conn
+                .query_row("PRAGMA content.application_id", [], |r| r.get(0))?;
+            if id != APPLICATION_ID {
+                return Err(Error::NotAnIndex);
+            }
+            let _mode: String = self
+                .conn
+                .query_row("PRAGMA content.journal_mode=WAL", [], |r| r.get(0))?;
+            if content_schema(&self.conn)? != Some(SCHEMA_VERSION) {
+                return Err(Error::OldSchema);
+            }
+            self.conn
+                .execute_batch("PRAGMA content.synchronous=NORMAL; PRAGMA content.secure_delete=ON;")?;
+            Ok(())
+        })();
+        if checked.is_err() {
+            let _ = self.detach_content();
+        }
+        checked
+    }
+
+    /// Attaches the content index read-only, beside a writer in this process that
+    /// attached it with [`Store::attach_content`] (the search thread's connection, opened
+    /// with [`Store::open_beside_writer`]). SQLite opens the file itself; no other
+    /// descriptor on it is opened or closed here. Nothing is created: a missing file is
+    /// an error.
+    pub fn attach_content_beside_writer(&self, path: &Path) -> Result<()> {
+        self.detach_content()?;
+        // The path's bytes, so any path works; SQLite reads them as its text.
+        self.conn.execute(
+            "ATTACH DATABASE ?1 AS content",
+            [path.as_os_str().as_encoded_bytes()],
+        )?;
+        self.content.set(true);
+        let checked = (|| -> Result<()> {
+            let id: i32 = self
+                .conn
+                .query_row("PRAGMA content.application_id", [], |r| r.get(0))?;
+            if id != APPLICATION_ID {
+                return Err(Error::NotAnIndex);
+            }
+            if content_schema(&self.conn)? != Some(SCHEMA_VERSION) {
+                return Err(Error::OldSchema);
+            }
+            Ok(())
+        })();
+        if checked.is_err() {
+            let _ = self.detach_content();
+        }
+        checked
+    }
+
+    /// Detaches the content index, if it is attached.
+    pub fn detach_content(&self) -> Result<()> {
+        if self.content.get() {
+            self.conn.execute_batch("DETACH DATABASE content")?;
+            self.content.set(false);
+        }
+        Ok(())
+    }
+
+    /// Whether the content index is attached.
+    pub fn has_content(&self) -> bool {
+        self.content.get()
+    }
+
+    /// Turns content search off: detaches the index and deletes it and its side files.
+    /// Only a content index is deleted (a names index there is `NotAnIndex`). Hold the
+    /// writer lock, and close other connections to it first.
+    pub fn delete_content(&self, path: &Path) -> Result<()> {
+        self.detach_content()?;
+        store::delete_index(path, APPLICATION_ID)?;
+        store::remove_orphan_side_files(path)
+    }
+
+    /// Whether the content index's ids are this names index's: false after a names
+    /// rebuild until [`Store::rekey_content`] has run. Searches find nothing meanwhile.
+    pub fn content_current(&self) -> Result<bool> {
+        Ok(self.content.get() && content_meta(&self.conn, "incarnation")? == Some(self.incarnation()?))
+    }
+
+    // ---- Writing ----
+
+    /// Stores the text of entry `id` (a file read with `identity`, extractor group
+    /// `group` at version `version`), replacing any it had: its first [`MAX_TEXT`]
+    /// bytes, after [`normalize`]. Text without a word stores no text, only the row.
+    pub fn put_text(
+        &self,
+        id: i64,
+        identity: &Identity,
+        group: &str,
+        version: i64,
+        text: &str,
+    ) -> Result<DocState> {
+        let kept = cut(text, MAX_TEXT);
+        let normal = normalize(kept);
+        let state = if !normal.chars().any(token_char) {
+            DocState::Empty
+        } else if kept.len() < text.len() {
+            DocState::Partial
+        } else {
+            DocState::Ok
+        };
+        self.delete_text_row(id)?;
+        let bytes = if state == DocState::Empty {
+            0
+        } else {
+            self.conn
+                .prepare_cached("INSERT INTO content.texts(rowid, text) VALUES (?1, ?2)")?
+                .execute(params![id, normal])?;
+            normal.len() as i64
+        };
+        self.conn
+            .prepare_cached(
+                "INSERT INTO content.docs(id, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET dev = excluded.dev, ino = excluded.ino,
+                     size = excluded.size, mtime_ns = excluded.mtime_ns, ctime_ns = excluded.ctime_ns,
+                     grp = excluded.grp, ver = excluded.ver, state = excluded.state, bytes = excluded.bytes",
+            )?
+            .execute(params![
+                id,
+                identity.dev as i64,
+                identity.ino as i64,
+                identity.size,
+                identity.mtime_ns,
+                identity.ctime_ns,
+                group,
+                version,
+                state.as_str(),
+                bytes
+            ])?;
+        Ok(state)
+    }
+
+    fn delete_text_row(&self, id: i64) -> Result<bool> {
+        let n = self
+            .conn
+            .prepare_cached("DELETE FROM content.texts WHERE rowid = ?1")?
+            .execute([id])?;
+        self.note_deleted(n);
+        Ok(n > 0)
+    }
+
+    /// Deletes entry `id`'s text and its row. True if it had either. Its words leave
+    /// the file at once (secure delete) and the WAL at the next checkpoint
+    /// (`take_deleted` reports it).
+    pub fn delete_text(&self, id: i64) -> Result<bool> {
+        let had_text = self.delete_text_row(id)?;
+        let n = self
+            .conn
+            .prepare_cached("DELETE FROM content.docs WHERE id = ?1")?
+            .execute([id])?;
+        self.note_deleted(n);
+        self.conn
+            .prepare_cached("DELETE FROM content.pending WHERE id = ?1")?
+            .execute([id])?;
+        Ok(had_text || n > 0)
+    }
+
+    /// The identity entry `id`'s text was read with, if it has a row.
+    pub fn text_identity(&self, id: i64) -> Result<Option<Identity>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT dev, ino, size, mtime_ns, ctime_ns FROM content.docs WHERE id = ?1")?
+            .query_row([id], |r| {
+                Ok(Identity {
+                    dev: r.get::<_, i64>(0)? as u64,
+                    ino: r.get::<_, i64>(1)? as u64,
+                    size: r.get(2)?,
+                    mtime_ns: r.get(3)?,
+                    ctime_ns: r.get(4)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// Documents with text, and the bytes of their text.
+    pub fn content_totals(&self) -> Result<(i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT count(*), coalesce(sum(bytes), 0) FROM content.docs WHERE bytes > 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// After a names rebuild (a new incarnation), moves each document's row and text to
+    /// the id its file has now, matched by device, inode, size and modification time
+    /// (whole seconds, as `entries` keeps it). Documents that match no file are deleted,
+    /// and the queue is emptied (its ids are the old ones). The text is reinserted, not
+    /// read again. One transaction, ending with the incarnation link set; run it once
+    /// the new names index has been crawled. Nothing to do when the link holds.
+    pub fn rekey_content(&self) -> Result<Rekeyed> {
+        if self.content_current()? {
+            return Ok(Rekeyed::default());
+        }
+        let incarnation = self.incarnation()?;
+        self.begin()?;
+        let r = self.rekey(incarnation);
+        match r {
+            Ok(n) => {
+                self.commit()?;
+                Ok(n)
+            }
+            Err(e) => {
+                let _ = self.rollback();
+                Err(e)
+            }
+        }
+    }
+
+    fn rekey(&self, incarnation: i64) -> Result<Rekeyed> {
+        // Each document's identity, by the key `entries` can match.
+        let mut by_identity: HashMap<(i64, i64, i64, i64), Vec<i64>> = HashMap::new();
+        {
+            let mut st = self
+                .conn
+                .prepare("SELECT id, dev, ino, size, mtime_ns FROM content.docs")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, dev, ino, size, mtime_ns) = row?;
+                let key = (dev, ino, size, mtime_ns.div_euclid(1_000_000_000));
+                by_identity.entry(key).or_default().push(id);
+            }
+        }
+        // The new id of each document: the first file row (lowest id) with its identity.
+        // Hard links share one; each new id takes one document.
+        let mut moves: Vec<(i64, i64)> = Vec::new();
+        {
+            let mut st = self.conn.prepare(
+                "SELECT id, dev, ino, size, mtime FROM main.entries
+                 WHERE parent != 0 AND NOT is_dir AND ino != 0 ORDER BY id",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            for row in rows {
+                let (id, dev, ino, size, mtime) = row?;
+                if let Some(old) = by_identity.get_mut(&(dev, ino, size, mtime)) {
+                    if let Some(from) = old.pop() {
+                        moves.push((from, id));
+                    }
+                }
+            }
+        }
+        let kept: HashSet<i64> = moves.iter().map(|&(from, _)| from).collect();
+        let mut dropped = 0;
+        for ids in by_identity.values() {
+            for &id in ids {
+                if !kept.contains(&id) {
+                    self.delete_text(id)?;
+                    dropped += 1;
+                }
+            }
+        }
+        // Old and new ids overlap (both indexes number from 1): first every row to a
+        // negative id, then to its new one.
+        for &(from, to) in &moves {
+            self.move_text(from, -to)?;
+        }
+        for &(_, to) in &moves {
+            self.move_text(-to, to)?;
+        }
+        self.conn.execute("DELETE FROM content.pending", [])?;
+        self.conn.execute(
+            "INSERT INTO content.meta(key, value) VALUES ('incarnation', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [incarnation],
+        )?;
+        Ok(Rekeyed {
+            kept: moves.len(),
+            dropped,
+        })
+    }
+
+    /// Moves document `from`'s row and text to id `to` (free).
+    fn move_text(&self, from: i64, to: i64) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE content.docs SET id = ?2 WHERE id = ?1")?
+            .execute([from, to])?;
+        let text: Option<String> = self
+            .conn
+            .prepare_cached("SELECT text FROM content.texts WHERE rowid = ?1")?
+            .query_row([from], |r| r.get(0))
+            .optional()?;
+        if let Some(text) = text {
+            self.delete_text_row(from)?;
+            self.conn
+                .prepare_cached("INSERT INTO content.texts(rowid, text) VALUES (?1, ?2)")?
+                .execute(params![to, text])?;
+        }
+        Ok(())
+    }
+}
+
+/// Makes a new content index at `path` (no file there), for names incarnation
+/// `incarnation`.
+fn create_content(path: &Path, incarnation: i64, prefix: Option<u32>) -> Result<()> {
+    create_file(path, APPLICATION_ID, |conn: Connection| {
+        conn.busy_timeout(Duration::from_secs(5))?;
+        // The id first, so it goes straight into the header (see `Store::init`).
+        conn.execute_batch(&format!("PRAGMA application_id = {APPLICATION_ID}"))?;
+        let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        conn.execute_batch("PRAGMA secure_delete=ON; BEGIN")?;
+        let made = (|| -> Result<()> {
+            conn.execute_batch(SCHEMA)?;
+            if let Err(e) = conn.execute_batch(&texts_sql(prefix)) {
+                let text = e.to_string();
+                if text.contains("no such module") || text.contains("tokenize") {
+                    return Err(Error::Unsupported);
+                }
+                return Err(e.into());
+            }
+            // FTS5 keeps a deleted document's terms in its segments until they are
+            // merged, unless secure-delete is on (SQLite 3.42 and later).
+            conn.execute("INSERT INTO texts(texts, rank) VALUES ('secure-delete', 1)", [])
+                .map_err(|_| Error::Unsupported)?;
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES ('schema', ?1), ('incarnation', ?2)",
+                [SCHEMA_VERSION, incarnation],
+            )?;
+            Ok(())
+        })();
+        match made {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
+        Ok(())
+    })
+}
+
+fn content_meta(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT value FROM content.meta WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+/// The attached content index's schema version, if it has one.
+fn content_schema(conn: &Connection) -> Result<Option<i64>> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM content.sqlite_master WHERE type = 'table' AND name = 'meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(None);
+    }
+    content_meta(conn, "schema")
+}
+
+// ---- Searching ----
+
+/// When a content search must stop: the ranked read (bm25, best first) until `ranked`,
+/// then matches in rowid order (newest ids first) until `until`. The plan's budgets are
+/// 15 ms and 30 ms after the query arrived.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    pub ranked: Instant,
+    pub until: Instant,
+}
+
+impl Budget {
+    /// Budgets measured from now.
+    pub fn from_now(ranked: Duration, until: Duration) -> Budget {
+        let now = Instant::now();
+        Budget {
+            ranked: now + ranked,
+            until: now + until,
+        }
+    }
+
+    /// No time limit (tests, the command line).
+    pub fn unlimited() -> Budget {
+        Budget::from_now(Duration::from_secs(3600), Duration::from_secs(3600))
+    }
+}
+
+/// What a content search found.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    /// Files, best first (or newest ids first when the ranked read ran out of time),
+    /// with tier [`CONTENT_TIER`].
+    pub hits: Vec<Hit>,
+    /// The FTS5 expression, for [`snippets`]; None when the query isn't searched.
+    pub expr: Option<String>,
+    /// Whether the hits are ranked (bm25) rather than in rowid order.
+    pub ranked: bool,
+}
+
+/// Up to `limit` files whose text matches the query's name text, with its filters:
+/// `ext:` and `type:` in the SQL (so the matches read are only ones that pass),
+/// `in:` and `keep` checked here, reading on while results are short, at most
+/// [`CONTENT_ROWS`] matches. `folder:` gives no content results. Nothing is found while
+/// the content index isn't attached or belongs to another names incarnation.
+pub fn search_content(
+    store: &Store,
+    query: &Query,
+    limit: usize,
+    keep: &dyn Fn(&Path) -> bool,
+    budget: Budget,
+) -> Result<Found> {
+    let f = &query.filters;
+    let Some(expr) = match_expr(&query.text) else {
+        return Ok(Found::default());
+    };
+    if limit == 0 || f.impossible() || f.folder || !store.content_current()? {
+        return Ok(Found::default());
+    }
+    store.snapshot(|| {
+        let within: Within = if f.within.is_empty() {
+            None
+        } else {
+            let mut set = HashSet::new();
+            for text in &f.within {
+                set.extend(store.folders_named(text)?);
+            }
+            if set.is_empty() {
+                return Ok(Found::default());
+            }
+            Some(set)
+        };
+        let mut read = Reader {
+            store,
+            expr: &expr,
+            filters: f,
+            within: &within,
+            keep,
+            limit,
+            parts: HashMap::new(),
+            seen: HashSet::new(),
+            hits: Vec::new(),
+        };
+        let ranked = read.run(Order::Ranked, budget.ranked)?;
+        if !ranked {
+            read.run(Order::Rowid, budget.until)?;
+        }
+        Ok(Found {
+            hits: read.hits,
+            expr: Some(expr.clone()),
+            ranked,
+        })
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Ranked,
+    Rowid,
+}
+
+struct Reader<'a> {
+    store: &'a Store,
+    expr: &'a str,
+    filters: &'a Filters,
+    within: &'a Within,
+    keep: &'a dyn Fn(&Path) -> bool,
+    limit: usize,
+    parts: HashMap<i64, (i64, Vec<u8>)>,
+    seen: HashSet<i64>,
+    hits: Vec<Hit>,
+}
+
+impl Reader<'_> {
+    /// Reads matches in `order` until `deadline`. True if it finished (results full or
+    /// matches read), false if time ran out.
+    fn run(&mut self, order: Order, deadline: Instant) -> Result<bool> {
+        let (sql, values) = content_sql(order, self.filters);
+        let conn = &self.store.conn;
+        conn.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+        let r = self.read(&sql, values);
+        conn.progress_handler(1000, None::<fn() -> bool>)?;
+        match r {
+            Ok(()) => Ok(true),
+            Err(Error::Sql(rusqlite::Error::SqliteFailure(e, _)))
+                if e.code == ErrorCode::OperationInterrupted =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn read(&mut self, sql: &str, values: Vec<Value>) -> Result<()> {
+        if self.hits.len() >= self.limit {
+            return Ok(());
+        }
+        let mut st = self.store.conn.prepare_cached(sql)?;
+        let mut all = vec![Value::from(self.expr.to_string()), Value::from(CONTENT_ROWS)];
+        all.extend(values);
+        let mut rows = st.query(params_from_iter(all))?;
+        while let Some(row) = rows.next()? {
+            let (id, mtime, size): (i64, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            if !self.seen.insert(id) {
+                continue;
+            }
+            let Some(path) = self.store.path_of(id, &mut self.parts)? else {
+                continue;
+            };
+            if under(id, &self.parts, self.within) && (self.keep)(&path) {
+                self.hits.push(Hit {
+                    id,
+                    path,
+                    is_dir: false,
+                    mtime,
+                    size,
+                    tier: CONTENT_TIER,
+                });
+                if self.hits.len() >= self.limit {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The content query: `?1` the FTS5 expression, `?2` the limit, then the filters'
+/// values. `texts` drives it (CROSS JOIN), so `LIMIT` stops FTS5 early in rowid order,
+/// and rows the filters reject are never counted.
+fn content_sql(order: Order, filters: &Filters) -> (String, Vec<Value>) {
+    let (cond, values) = conditions(filters, 3);
+    let order = match order {
+        Order::Ranked => "t.rank",
+        Order::Rowid => "t.rowid DESC",
+    };
+    (
+        format!(
+            "SELECT e.id, e.mtime, e.size FROM content.texts t CROSS JOIN main.entries e ON e.id = t.rowid
+             WHERE t.texts MATCH ?1 AND e.parent != 0 AND NOT e.is_dir{cond}
+             ORDER BY {order} LIMIT ?2"
+        ),
+        values,
+    )
+}
+
+/// SQLite's plan for the content query (the `detail` column of `EXPLAIN QUERY PLAN`),
+/// ranked or in rowid order.
+pub fn content_plan(store: &Store, ranked: bool, filters: &Filters) -> Result<Vec<String>> {
+    let (sql, _) = content_sql(if ranked { Order::Ranked } else { Order::Rowid }, filters);
+    let mut st = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+    let nulls = vec![Value::Null; st.parameter_count()];
+    let rows = st.query_map(params_from_iter(nulls), |r| r.get::<_, String>(3))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+// ---- Results ----
+
+/// A result to show: a name result (its tier 0 to 4), or a content-only one
+/// ([`CONTENT_TIER`]). `text` is true when its text matched too, so it can get a
+/// snippet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub hit: Hit,
+    pub text: bool,
+    pub snippet: Option<String>,
+}
+
+/// Name results first, in their order, then content-only results, in theirs, `total`
+/// in all (the owner's decision of 2026-12-21): content gets up to [`CONTENT_MAX`]
+/// places, and at least [`CONTENT_MIN`] whenever it found that many, even when names
+/// could fill every place. A file found both ways is shown once, at its name's place,
+/// marked as a text match.
+pub fn merge(names: Vec<Hit>, content: &[Hit], total: usize) -> Vec<Shown> {
+    let by_text: HashSet<i64> = content.iter().map(|h| h.id).collect();
+    let named: HashSet<i64> = names.iter().map(|h| h.id).collect();
+    let only: Vec<&Hit> = content.iter().filter(|h| !named.contains(&h.id)).collect();
+    let room = total.saturating_sub(names.len()).max(CONTENT_MIN);
+    let k = only.len().min(CONTENT_MAX).min(room).min(total);
+    let mut out: Vec<Shown> = names
+        .into_iter()
+        .take(total - k)
+        .map(|hit| Shown {
+            text: by_text.contains(&hit.id),
+            hit,
+            snippet: None,
+        })
+        .collect();
+    out.extend(only.into_iter().take(k).map(|h| Shown {
+        hit: h.clone(),
+        text: true,
+        snippet: None,
+    }));
+    out
+}
+
+/// Fills in the snippets of text matches, in order, until `until`; results past it
+/// keep none (the launcher shows their folder). `expr` is [`Found::expr`].
+pub fn snippets(store: &Store, expr: &str, shown: &mut [Shown], until: Instant) -> Result<()> {
+    for s in shown.iter_mut().filter(|s| s.text) {
+        if Instant::now() >= until {
+            break;
+        }
+        store
+            .conn
+            .progress_handler(1000, Some(move || Instant::now() >= until))?;
+        let raw = raw_snippet(store, expr, s.hit.id);
+        store.conn.progress_handler(1000, None::<fn() -> bool>)?;
+        match raw {
+            Ok(raw) => s.snippet = raw.map(|r| clean_snippet(&r)),
+            Err(Error::Sql(rusqlite::Error::SqliteFailure(e, _)))
+                if e.code == ErrorCode::OperationInterrupted =>
+            {
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// FTS5's snippet of document `id` for `expr`, with the control-character markers.
+pub fn raw_snippet(store: &Store, expr: &str, id: i64) -> Result<Option<String>> {
+    Ok(store
+        .conn
+        .prepare_cached(
+            "SELECT snippet(texts, 0, char(2), char(3), char(1), ?3) FROM content.texts
+             WHERE texts MATCH ?1 AND rowid = ?2",
+        )?
+        .query_row(params![expr, id, SNIPPET_TOKENS], |r| r.get(0))
+        .optional()?)
+}
+
+/// Bidirectional formatting controls, removed from snippets so a document can't
+/// reorder the text around it on screen.
+fn bidi_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}')
+}
+
+/// A snippet as shown: about [`SNIPPET_CHARS`] characters centred on the first match,
+/// whitespace collapsed, and the markers, zero-width spaces, control characters and
+/// bidi controls removed. `…` marks text cut at either end.
+pub fn clean_snippet(raw: &str) -> String {
+    let mut chars: Vec<char> = Vec::with_capacity(raw.len());
+    let mut first: Option<usize> = None;
+    let mut cut_start = false;
+    let mut cut_end = false;
+    let mut space = false;
+    for c in raw.chars() {
+        match c {
+            MARK_START => {
+                first.get_or_insert(chars.len());
+                continue;
+            }
+            MARK_END => continue,
+            MARK_CUT => {
+                if chars.is_empty() {
+                    cut_start = true;
+                } else {
+                    cut_end = true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if c.is_control() || c == '\u{200B}' || c == '\u{FEFF}' || bidi_control(c) {
+            continue;
+        }
+        if c.is_whitespace() {
+            space = !chars.is_empty();
+            continue;
+        }
+        if space {
+            chars.push(' ');
+            space = false;
+        }
+        chars.push(c);
+    }
+    // A match given before a collapsed space points at that space: move past it.
+    let first = first.unwrap_or(0).min(chars.len());
+    let first = if chars.get(first) == Some(&' ') {
+        first + 1
+    } else {
+        first
+    };
+    let (start, end) = if chars.len() <= SNIPPET_CHARS {
+        (0, chars.len())
+    } else {
+        let start = first
+            .saturating_sub(SNIPPET_CHARS / 3)
+            .min(chars.len() - SNIPPET_CHARS);
+        (start, start + SNIPPET_CHARS)
+    };
+    let mut out = String::new();
+    if start > 0 || cut_start {
+        out.push('…');
+    }
+    out.extend(chars[start..end].iter().copied().skip_while(|c| *c == ' '));
+    let trimmed = out.trim_end().len();
+    out.truncate(trimmed);
+    if end < chars.len() || cut_end {
+        out.push('…');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_characters_never_survive_normalize() {
+        let n = normalize("a\u{2}b\u{3}c\u{1}d\te\nf\u{7f}g\u{85}h");
+        assert_eq!(n, "abcd e fg h");
+    }
+
+    #[test]
+    fn long_mark_runs_are_cut() {
+        let text = format!("a{}", "\u{301}".repeat(100));
+        let n = normalize(&text);
+        assert_eq!(n.chars().count(), 1 + MAX_MARKS - 1, "á plus 29 marks after NFC");
+        // A dropped control character doesn't restart the count.
+        let split = format!("a{}\u{7}{}", "\u{301}".repeat(20), "\u{301}".repeat(20));
+        assert_eq!(normalize(&split).chars().count(), 1 + MAX_MARKS - 1);
+    }
+
+    #[test]
+    fn spaceless_letters_get_a_separator_each() {
+        assert_eq!(normalize("東京"), "\u{200B}東\u{200B}京");
+        // Thai vowel marks stay on their letter.
+        assert_eq!(normalize("กิ"), "\u{200B}กิ");
+    }
+
+    #[test]
+    fn match_expr_quotes_words_and_ands_them() {
+        assert_eq!(match_expr("ab"), None);
+        assert_eq!(match_expr("abc").as_deref(), Some("\"abc\""));
+        assert_eq!(
+            match_expr("tax return").as_deref(),
+            Some("\"tax\" AND \"return\" *")
+        );
+        assert_eq!(
+            match_expr("a \"b\" c*").as_deref(),
+            Some("\"a\" AND \"\"\"b\"\"\" AND \"c*\"")
+        );
+        assert_eq!(match_expr("*** \"\"").as_deref(), None);
+        assert_eq!(match_expr("東京").as_deref(), Some("\"\u{200B}東\u{200B}京\""));
+        let many = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10";
+        assert_eq!(match_expr(many).unwrap().matches(" AND ").count(), MAX_WORDS - 1);
+    }
+
+    #[test]
+    fn snippets_centre_on_the_first_match() {
+        let raw = format!(
+            "{MARK_CUT}{} {MARK_START}needle{MARK_END} tail",
+            "word ".repeat(40)
+        );
+        let s = clean_snippet(&raw);
+        assert!(s.starts_with('…'), "{s}");
+        assert!(s.contains("needle tail"), "{s}");
+        assert!(s.chars().count() <= SNIPPET_CHARS + 2, "{s}");
+    }
+
+    fn hit(id: i64, tier: u8) -> Hit {
+        Hit {
+            id,
+            path: format!("/r/{id}").into(),
+            is_dir: false,
+            mtime: 0,
+            size: 0,
+            tier,
+        }
+    }
+
+    fn ids(shown: &[Shown]) -> Vec<i64> {
+        shown.iter().map(|s| s.hit.id).collect()
+    }
+
+    #[test]
+    fn merge_gives_content_five_to_eight_of_twenty_after_names() {
+        let names: Vec<Hit> = (1..=20).map(|i| hit(i, 0)).collect();
+        let content: Vec<Hit> = (101..=120).map(|i| hit(i, CONTENT_TIER)).collect();
+        // Names fill every place: content still gets 5, at the end.
+        let m = merge(names.clone(), &content, RESULTS);
+        assert_eq!(ids(&m), (1..=15).chain(101..=105).collect::<Vec<_>>());
+        // 10 names: content gets 8 (not 10).
+        let m = merge(names[..10].to_vec(), &content, RESULTS);
+        assert_eq!(ids(&m), (1..=10).chain(101..=108).collect::<Vec<_>>());
+        // 3 content results and 20 names: 17 names, 3 content.
+        let m = merge(names.clone(), &content[..3], RESULTS);
+        assert_eq!(ids(&m), (1..=17).chain(101..=103).collect::<Vec<_>>());
+        // No content: all names.
+        assert_eq!(
+            ids(&merge(names.clone(), &[], RESULTS)),
+            (1..=20).collect::<Vec<_>>()
+        );
+        // Found both ways: once, at its name's place, marked; not a content place.
+        let mut both = content[..6].to_vec();
+        both.insert(0, hit(2, CONTENT_TIER));
+        let m = merge(names[..3].to_vec(), &both, RESULTS);
+        assert_eq!(ids(&m), vec![1, 2, 3, 101, 102, 103, 104, 105, 106]);
+        assert_eq!(
+            m.iter().map(|s| s.text).collect::<Vec<_>>(),
+            [false, true, false, true, true, true, true, true, true]
+        );
+    }
+}
