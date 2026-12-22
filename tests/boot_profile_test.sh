@@ -32,7 +32,8 @@ grep -Fxq 'Type=simple' "$unit" || fail 'unit is not Type=simple'
 grep -Fxq 'ExecStart=/usr/lib/vesper/boot-profile' "$unit" || fail 'unit does not run /usr/lib/vesper/boot-profile'
 grep -Fxq 'WantedBy=multi-user.target' "$unit" || fail 'unit is not wanted by multi-user.target'
 [ -x "$script" ] || fail "$script is not executable"
-grep -Fq 'systemctl enable vesper-boot-profile.service' "$repo/config/hooks/live/0460-boot-profile.hook.chroot" ||
+grep -Fxq 'After=multi-user.target' "$unit" || fail 'unit does not wait for multi-user.target'
+grep -Fxq 'systemctl enable vesper-boot-profile.service' "$repo/config/hooks/live/0460-boot-profile.hook.chroot" ||
     fail 'no hook enables the unit'
 # The boot test asks the way the unit listens.
 grep -Fq -- '-fw_cfg name=opt/org.vesper.boot-profile,string=1' "$repo/tests/boot/boot-smoke.sh" ||
@@ -167,6 +168,11 @@ echo 1 >"$root/sys/firmware/qemu_fw_cfg/by_name/opt/org.vesper.boot-profile/raw"
 run_profile fw_cfg
 report=$root/run/vesper-boot-profile.txt
 [ -s "$report" ] || fail 'fw_cfg: no report in /run/vesper-boot-profile.txt'
+# It holds the journal, which other accounts can't read.
+case $(ls -l "$report") in
+    -rw-------*) ;;
+    *) fail "fw_cfg: others can read the report: $(ls -l "$report")" ;;
+esac
 cmp -s "$report" "$root/dev/ttyS2" || fail 'fw_cfg: the serial port did not get the same report'
 # Sections in order, each once.
 sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
@@ -250,6 +256,8 @@ if grep -Eq 'kwin_wayland running|plasmashell running|splash' "$report"; then
     fail 'noplasma: reported Plasma milestones that never happened'
 fi
 grep -Fxq '== vesper-boot-profile done' "$report" || fail 'noplasma: report incomplete'
+# From 290 s: the wait ends at 300 s, then the 20 s before part 1.
+grep -Fxq '320.00 system running' "$report" || fail "noplasma: did not stop waiting at 300 s: $(grep 'system running' "$report")"
 echo 'PASS: when Plasma never starts, the report stops waiting at 300 s and is still written'
 
 # No user session at all: the system part only.
