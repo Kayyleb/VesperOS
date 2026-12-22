@@ -128,3 +128,5 @@ version 3 or (at your option) any later version (`GPL-3.0-or-later`); the full t
   templates, also GPL-3.0-or-later.
 - The license covers the code and artwork, not the right to use the Vesper name or logo as
   the brand of another product.
+- Contributions are donations to the project and give no ownership of Vesper; see the
+  [contribution terms](CONTRIBUTING.md#contribution-terms).
