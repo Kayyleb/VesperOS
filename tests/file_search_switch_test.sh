@@ -59,6 +59,12 @@ def enabled(key, default):
     return keys.get(key, default).lower() in ("yes", "on", "1", "true")
 
 
+if tool == "busctl":
+    # What KRunner would read now: the signal must come after the last write.
+    with Path("told").open("a") as stream:
+        print(json.dumps([enabled("vesper-searchEnabled", "false"), enabled("baloosearchEnabled", "true")]),
+              file=stream)
+    sys.exit(int(os.environ["SIGNAL_RC"]))
 if tool == "systemctl":
     sys.exit(int(os.environ["SERVICE_RC"]))
 
@@ -87,6 +93,7 @@ FAKE
 chmod +x "$work/bin/kreadconfig6"
 ln -s kreadconfig6 "$work/bin/kwriteconfig6"
 ln -s kreadconfig6 "$work/bin/systemctl"
+ln -s kreadconfig6 "$work/bin/busctl"
 
 python3 -I - "$work" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
@@ -112,21 +119,28 @@ reads = [["kreadconfig6", *flags, key, "--type", "bool", "--default", default]
 
 
 def write(key, value):
-    return ["kwriteconfig6", "--notify", *flags, key, "--type", "bool", value]
+    return ["kwriteconfig6", *flags, key, "--type", "bool", value]
+
+
+# The signal that makes KRunner reload its runners, exactly as KConfig's own.
+tell = [["busctl", "--user", "emit", "/krunnerrc", "org.kde.kconfig.notify", "ConfigChanged",
+         "a{saay}", "1", "Plugins", "0"]]
 
 
 class FileSearch(unittest.TestCase):
     def invoke(self, args, keys, calls, *, rc=0, stdout=None, stderr=(),
                fail_read=0, fail_write="", lock="", service_rc=0, default_dir=False,
-               runtime=work / "run", unprivileged=False, both_after=None, waiting=None):
+               runtime=work / "run", unprivileged=False, both_after=None, waiting=None,
+               signal_rc=0):
         if keys is not None:
             (work / "krunnerrc").write_text(json.dumps(keys))
         (work / "calls").write_text("")
         (work / "both").write_text("")
+        (work / "told").write_text("")
         env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work),
                    PATH=str(work / "bin") + os.pathsep + os.environ["PATH"],
                    VESPER_RUNNER_DIR=str(runners), FAIL_READ=str(fail_read), FAIL_WRITE=fail_write,
-                   LOCK_KEY=lock, SERVICE_RC=str(service_rc))
+                   LOCK_KEY=lock, SERVICE_RC=str(service_rc), SIGNAL_RC=str(signal_rc))
         if waiting:
             env["TEST_FLOCK_WAITING"] = str(waiting)
         if default_dir:
@@ -155,6 +169,12 @@ class FileSearch(unittest.TestCase):
         unsafe = (work / "both").read_text()
         self.assertEqual(result.returncode, rc, f"stderr={result.stderr!r}, calls={actual}")
         self.assertEqual(actual, calls, f"args={args}, stderr={result.stderr!r}")
+        # Told once at most, and of the state the switch left behind.
+        final = json.loads((work / "krunnerrc").read_text()) if (work / "krunnerrc").is_file() else {}
+        on = [final.get(k, d).lower() in ("yes", "on", "1", "true") for k, d in ((vk, "false"), (bk, "true"))]
+        told = [json.loads(line) for line in (work / "told").read_text().splitlines()]
+        self.assertEqual(told, [on] * actual.count(tell[0]))
+        self.assertLessEqual(len(told), 1)
         if stdout is not None:
             self.assertEqual(result.stdout, stdout)
         for message in stderr:
@@ -246,15 +266,16 @@ class FileSearch(unittest.TestCase):
             # The outgoing key is read back before the incoming one is turned on.
             check = reads[1] if old == bk else reads[0]
             check_new = reads[0] if new == vk else reads[1]
-            undo = [write(new, "false"), check_new, write(old, "true"), check]
+            undo = [write(new, "false"), check_new, write(old, "true"), check] + tell
             initial = {old: "true", new: "false"}
             change = reads + [off, check, on] + reads
+            changed = change + tell + service
             args = [target]
             path = runners / plugin
             with self.subTest(target=target, case="default plugin directory"):
                 installed = Path("/usr/share/krunner/dbusplugins") / plugin
                 if installed.is_file():
-                    self.invoke(args, initial, change + service, default_dir=True)
+                    self.invoke(args, initial, changed, default_dir=True)
                 else:
                     self.invoke(args, initial, [], rc=1, stderr=("is not installed", str(installed)),
                                 default_dir=True)
@@ -266,10 +287,10 @@ class FileSearch(unittest.TestCase):
                 self.invoke(args, initial, [], rc=1, stderr=("is not installed",))
             path.touch()
             with self.subTest(target=target, case="already selected"):
-                self.invoke(args, {old: "false", new: "true"}, reads + service)
+                self.invoke(args, {old: "false", new: "true"}, reads + tell + service)
             for start in (initial, {old: "false", new: "false"}, {old: "true", new: "true"}):
                 with self.subTest(target=target, start=start):
-                    self.invoke(args, start, change + service)
+                    self.invoke(args, start, changed)
             with self.subTest(target=target, case="first write fails"):
                 self.invoke(args, initial, reads + [off] + undo, rc=1, fail_write=old + "=false")
             with self.subTest(target=target, case="second write fails"):
@@ -279,9 +300,11 @@ class FileSearch(unittest.TestCase):
             with self.subTest(target=target, immutable=old):
                 self.invoke(args, initial, reads + [off, check], rc=1, stderr=("keeps",), lock=old)
             with self.subTest(target=target, case="service unavailable"):
-                self.invoke(args, initial, change + service, rc=3, service_rc=1, stderr=("vesper-search.service",))
+                self.invoke(args, initial, changed, rc=3, service_rc=1, stderr=("vesper-search.service",))
                 self.assertEqual(json.loads((work / "krunnerrc").read_text()), {old: "false", new: "true"})
-                self.invoke(args, None, reads + service)
+                self.invoke(args, None, reads + tell + service)
+            with self.subTest(target=target, case="the launcher can't be told"):
+                self.invoke(args, initial, changed, signal_rc=1, stderr=("couldn't tell the launcher",))
             for n in (1, 2, 3, 4, 5):
                 expected = (reads[:n] if n <= 2 else reads + [off, check] + undo if n == 3
                             else reads + [off, check, on] + reads[:n - 3] + undo)
@@ -290,14 +313,14 @@ class FileSearch(unittest.TestCase):
             for value, both_after in (("false", None), ("true", f"both enabled after writing {old} true")):
                 start = {old: value, new: value}
                 with self.subTest(target=target, start=start, failed_read=5):
-                    self.invoke(args, start, change + [write(new, value), write(old, value), check_new, check],
+                    self.invoke(args, start, change + [write(new, value), write(old, value), check_new, check] + tell,
                                 rc=1, stderr=("can't read krunnerrc",), fail_read=5, both_after=both_after)
 
             # A failed fourth read starts undo with the new key on. Never
             # re-enable the old key until the read-back confirms the new one off.
             until_failure = reads + [off, check, on, reads[0]]
             for failed_write, rollback, final in (
-                (new + "=false", undo[:2], {old: "false", new: "true"}),
+                (new + "=false", undo[:2] + tell, {old: "false", new: "true"}),
                 (old + "=true", undo, {old: "false", new: "false"}),
             ):
                 with self.subTest(target=target, undo_write=failed_write):
@@ -305,7 +328,7 @@ class FileSearch(unittest.TestCase):
                                 fail_write=failed_write, stderr=("may be incomplete",))
                     self.assertEqual(json.loads((work / "krunnerrc").read_text()), final)
             with self.subTest(target=target, case="unreadable undo"):
-                self.invoke(args, initial, reads + [off, check, on] + undo[:2], rc=5, fail_read=4,
+                self.invoke(args, initial, reads + [off, check, on] + undo[:2] + tell, rc=5, fail_read=4,
                             fail_write=new + "=true", stderr=("may be incomplete",))
 
     def test_launcher_runners(self):
