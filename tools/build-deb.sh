@@ -82,9 +82,12 @@ printf 'vesper-search %s, part of Vesper.\n' "$version" >"$stage/usr/share/doc/v
 target=$(rustc -vV | sed -n 's/^host: //p')
 copyright=$stage/usr/share/doc/vesper-search/copyright
 {
-	echo "vesper-search is part of Vesper, Copyright (C) 2026 Kayyleb."
+	echo "vesper-search is part of Vesper, Copyright (C) 2026 Kayyleb and Vesper contributors."
 	echo "License: GPL-3.0-or-later, with no warranty. Debian systems carry the full text in"
 	echo "/usr/share/common-licenses/GPL-3. Source: https://github.com/Kayyleb/VesperOS"
+	echo
+	echo "It includes the Rust standard library, Copyright (c) The Rust Project Contributors,"
+	echo "used here under the Apache License 2.0 (/usr/share/common-licenses/Apache-2.0)."
 	echo
 	echo "It includes these Rust crates, under their own licenses:"
 	echo

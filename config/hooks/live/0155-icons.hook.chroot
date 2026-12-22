@@ -25,6 +25,10 @@ if [ -f "$archive" ] || [ ! -f /usr/share/icons/Fluent-light/index.theme ]; then
 	tar -xzf "$archive" -C /tmp/fluent-icon-theme --strip-components=1
 	# As root, the installer writes to /usr/share/icons; no color arguments: standard only.
 	bash /tmp/fluent-icon-theme/install.sh -d /usr/share/icons
+	# The installer leaves its license and credits behind (Numix, Papirus and Paper are in
+	# AUTHORS); the GPL wants them with the icons.
+	install -D -m 0644 -t /usr/share/doc/fluent-icon-theme \
+		/tmp/fluent-icon-theme/COPYING /tmp/fluent-icon-theme/AUTHORS
 	rm -rf /tmp/fluent-icon-theme
 	# Upstream links a few icons (some search apps, muted microphones) to files it
 	# doesn't have. Drop those links so the lookup goes on to the inherited Breeze icon.
@@ -52,6 +56,10 @@ grep -qx 'Inherits=breeze-dark,hicolor' /usr/share/icons/Fluent-dark/index.theme
 	die "Breeze icons are missing (Fluent inherits them)"
 [ -e /usr/share/icons/Fluent-light/scalable/apps/org.kde.dolphin.svg ] ||
 	die "Fluent-light has no Dolphin icon (did the installer's links break?)"
+
+for doc in COPYING AUTHORS; do
+	[ -s "/usr/share/doc/fluent-icon-theme/$doc" ] || die "Fluent's $doc is missing"
+done
 
 # No icon may point at a missing file (the cleanup above), in a first run or a rerun.
 broken=$(find /usr/share/icons/.Fluent-base /usr/share/icons/.Fluent-dark-base \

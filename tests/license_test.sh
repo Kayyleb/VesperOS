@@ -30,7 +30,18 @@ grep -qx 'license = "GPL-3.0-or-later"' src/vesper-search/Cargo.toml ||
     fail "Cargo.toml doesn't state the license"
 grep -q '^	echo "License: GPL-3.0-or-later' tools/build-deb.sh ||
     fail "the vesper-search package doesn't state its license"
-grep -qx 'License: GPL-3.0-or-later' config/includes.chroot/usr/share/doc/vesper/copyright ||
-    fail "the image doesn't state Vesper's license"
+# The first paragraph is Vesper's own; a later one gives live-build's license.
+sed -n '1,/^$/p' config/includes.chroot/usr/share/doc/vesper/copyright |
+    grep -qx 'License: GPL-3.0-or-later' || fail "the image doesn't state Vesper's license"
+for f in README.md CONTRIBUTING.md; do
+    # shellcheck disable=SC2016 # literal backquotes
+    grep -q '`GPL-3.0-or-later`' "$f" || fail "$f doesn't state the license"
+done
+grep -q 'blob/main/LICENSE">GPL, version 3 or later<' site/index.html ||
+    fail "the website doesn't state the license"
+# The icons' license and credits go into the image with them.
+# shellcheck disable=SC2016
+grep -q '^	\[ -s "/usr/share/doc/fluent-icon-theme/$doc" \]' config/hooks/live/0155-icons.hook.chroot ||
+    fail "the icons hook doesn't check for Fluent's license and credits"
 
 echo "license_test: ok"
