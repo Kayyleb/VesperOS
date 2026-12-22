@@ -255,7 +255,7 @@ fn folder_ownership_is_checked_independently_of_mode() {
     let dir = t.dir("folder");
     let db = dir.join("index.sqlite");
     drop(Store::open(&db).unwrap());
-    delete_index(&db).unwrap();
+    delete_index(&db, APPLICATION_ID).unwrap();
     assert!(fs::read_dir(&dir).unwrap().next().is_none());
     if !is_root() {
         eprintln!("foreign folder ownership needs root");
@@ -286,7 +286,10 @@ fn only_an_owned_index_is_made_private_on_reopen() {
     symlink(&db, &link).unwrap();
     let journal = t.file("index.sqlite-journal");
     assert!(matches!(Store::open_read(&link), Err(Error::UnsafeFolder)));
-    assert!(matches!(delete_index(&link), Err(Error::UnsafeFolder)));
+    assert!(matches!(
+        delete_index(&link, APPLICATION_ID),
+        Err(Error::UnsafeFolder)
+    ));
     assert_eq!(fs::read_link(&link).unwrap(), db);
     assert_eq!(fs::read(journal).unwrap(), b"x");
     assert!(matches!(Store::open(&db), Err(Error::UnsafeFolder)));
@@ -353,14 +356,17 @@ fn deleting_through_a_link_checks_the_real_folder_and_only_removes_target_files(
     }
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
     assert!(matches!(Store::open_read(&link), Err(Error::UnsafeFolder)));
-    assert!(matches!(delete_index(&link), Err(Error::UnsafeFolder)));
+    assert!(matches!(
+        delete_index(&link, APPLICATION_ID),
+        Err(Error::UnsafeFolder)
+    ));
     assert_eq!(fs::read(&db).unwrap(), before);
     for side in &real_sides {
         assert_eq!(fs::read(side).unwrap(), b"x");
     }
 
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    delete_index(&link).unwrap();
+    delete_index(&link, APPLICATION_ID).unwrap();
     assert!(fs::read_dir(&dir).unwrap().next().is_none());
     assert_eq!(fs::read_link(&link).unwrap(), target);
     for side in &link_sides {
@@ -372,7 +378,10 @@ fn deleting_through_a_link_checks_the_real_folder_and_only_removes_target_files(
         fs::write(side, b"orphan").unwrap();
         fs::set_permissions(side, fs::Permissions::from_mode(0o600)).unwrap();
     }
-    assert!(matches!(delete_index(&link), Err(Error::NotAnIndex)));
+    assert!(matches!(
+        delete_index(&link, APPLICATION_ID),
+        Err(Error::NotAnIndex)
+    ));
     assert!(!db.exists());
     assert_eq!(fs::read_link(&link).unwrap(), target);
     for side in real_sides {
@@ -389,20 +398,26 @@ fn delete_index_only_deletes_an_index() {
     let doc = t.path("notes.sqlite");
     let before = foreign_db(&doc);
     let sides = ["-wal", "-shm", "-journal"].map(|s| t.file(&format!("notes.sqlite{s}")));
-    assert!(matches!(delete_index(&doc), Err(Error::NotAnIndex)));
+    assert!(matches!(
+        delete_index(&doc, APPLICATION_ID),
+        Err(Error::NotAnIndex)
+    ));
     assert_eq!(fs::read(&doc).unwrap(), before);
     for side in sides {
         assert_eq!(fs::read(side).unwrap(), b"x");
     }
     let empty = t.file("empty.sqlite");
     fs::write(&empty, b"").unwrap();
-    assert!(matches!(delete_index(&empty), Err(Error::NotAnIndex)));
+    assert!(matches!(
+        delete_index(&empty, APPLICATION_ID),
+        Err(Error::NotAnIndex)
+    ));
     assert!(empty.exists());
 
     // No index: nothing is touched, not even files named like its side files.
     let missing = t.path("gone.sqlite");
     let sides = ["-wal", "-shm", "-journal"].map(|s| t.file(&format!("gone.sqlite{s}")));
-    delete_index(&missing).unwrap();
+    delete_index(&missing, APPLICATION_ID).unwrap();
     for side in sides {
         assert_eq!(fs::read(side).unwrap(), b"x");
     }
@@ -421,10 +436,13 @@ fn a_failed_side_file_unlink_keeps_the_index_for_a_retry() {
             fs::remove_file(&side).unwrap();
         }
         fs::create_dir(&side).unwrap();
-        assert!(matches!(delete_index(&db), Err(Error::Io(_))), "{suffix}");
+        assert!(
+            matches!(delete_index(&db, APPLICATION_ID), Err(Error::Io(_))),
+            "{suffix}"
+        );
         assert_eq!(fs::read(&db).unwrap(), before);
         fs::remove_dir(side).unwrap();
-        delete_index(&db).unwrap();
+        delete_index(&db, APPLICATION_ID).unwrap();
         assert!(t.listing().is_empty());
     }
 }

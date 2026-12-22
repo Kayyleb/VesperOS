@@ -78,7 +78,7 @@ fn add(found: &mut HashMap<i64, Ranked>, c: Candidate, tier: u8) {
 }
 
 /// The folders an `in:` filter accepts, by id; `None` without one.
-type Within = Option<HashSet<i64>>;
+pub(crate) type Within = Option<HashSet<i64>>;
 
 /// True if a word in `name` (not only the whole name) starts with `query`: the match is
 /// at the start or right after a character that isn't a letter or digit.
@@ -302,7 +302,7 @@ struct Seen {
 
 /// Whether entry `id`, whose path `cache` now holds, has a folder from `within` above
 /// it (its root included, itself not).
-fn under(id: i64, cache: &HashMap<i64, (i64, Vec<u8>)>, within: &Within) -> bool {
+pub(crate) fn under(id: i64, cache: &HashMap<i64, (i64, Vec<u8>)>, within: &Within) -> bool {
     let Some(set) = within else {
         return true;
     };

@@ -321,7 +321,7 @@ impl WriterThread {
                 Ended::Off => {
                     // Side files too, even without a main file: a WAL left alone holds
                     // names and opens.
-                    let r = store::delete_index(&db)
+                    let r = store::delete_index(&db, store::APPLICATION_ID)
                         .and_then(|()| store::remove_orphan_side_files(&db))
                         .map_err(|e| e.private());
                     drop(lock);
@@ -333,7 +333,7 @@ impl WriterThread {
                     // A file renamed over the index is discarded too: SQLite leaves the
                     // old index's WAL when its file has moved, and that WAL would join
                     // whatever is at the name now. The index is rebuilt from the disk.
-                    if let Err(e) = store::delete_index(&db) {
+                    if let Err(e) = store::delete_index(&db, store::APPLICATION_ID) {
                         eprintln!("vesper-search: can't clear the index: {}", e.private());
                     }
                     drop(lock);

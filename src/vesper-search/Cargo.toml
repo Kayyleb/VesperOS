@@ -12,8 +12,11 @@ publish = false
 # geteuid, to check that the index folder belongs to the user.
 libc = "0.2"
 # Debian's libsqlite3 (3.46 in trixie, with FTS5), not a bundled copy, so it gets
-# Debian's security updates.
-rusqlite = "0.40"
+# Debian's security updates. `hooks` for the progress handler that ends a content
+# query at its time budget.
+rusqlite = { version = "0.40", features = ["hooks"] }
+# NFC for document text and queries alike (content search).
+unicode-normalization = "0.1.26"
 
 [profile.release]
 lto = true
