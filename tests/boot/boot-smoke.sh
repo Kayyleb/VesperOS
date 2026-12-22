@@ -135,11 +135,15 @@ fi
 qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
     -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
     -drive if=pflash,format=raw,file=vars.fd -cdrom live.iso -boot order=d \
-    -vga none -device virtio-vga,xres=1280,yres=800 -nic none -display none -no-reboot \
+    -vga none -device virtio-vga,xres=1280,yres=800 -device virtio-keyboard-pci -nic none -display none -no-reboot \
     -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log -serial file:probe.log \
     </dev/null > /dev/null 2>artifacts/qemu.log &
 pid=$!
 start=$(date +%s)
+
+# Keys go to the virtio keyboard once the guest has loaded its driver, and to the PS/2 one
+# before. PS/2 holds 16 bytes, about 6 keys, and drops the rest when a busy machine stalls
+# for a moment (it lost 9 in a row in CI); virtio holds 64 events.
 
 # Each HMP connection consumes the greeting before sending its command. The
 # next prompt marks completion of screendump, even for a slow software guest.
@@ -506,6 +510,51 @@ guest_confirms() {
     wait_probe_marker "$2"
 }
 
+# The probe file wasn't opened and saved: keep what the index, the service and the disk say
+# about it in file-probe.log. The file listed under another name: a key was lost while its
+# name was typed. In the index, with krunnerrc naming Vesper's search: the launcher didn't
+# load it (it once missed the switch's signal). Not in the index: the daemon missed it.
+# Neither: the editor didn't save. Tried twice, as keys can be lost here too. In a subshell:
+# a failure here must not replace the real one.
+report_file_probe() (
+    monitor 'sendkey esc' || exit  # Alt+F2 toggles KRunner: close one left open.
+    ui_sleep 1
+    guest_confirms "(ls -l ~/vesperprobe*; cat ~/$probe; cat ~/.config/krunnerrc; echo index; vesper-search query $probe; vesper-search ctl status; journalctl --user -u vesper-search -n 20 --no-pager; echo report-$nonce) 2>&1 | sudo -n tee /dev/ttyS1" "report-$nonce"
+    tr -d '\r' <probe.log >artifacts/file-probe.log
+)
+
+# Open the probe file from the launcher by its name. Fails, with $probe_miss saying why, if
+# no window shows up.
+open_probe_file() {
+    launcher_start=$(date +%s)
+    monitor 'sendkey meta_l' || fail 'sendkey failed'
+    wait_launcher open 20 file-launcher.png || fail 'file probe launcher did not open'
+    # An editor left open by a first try looks like the launcher to that check.
+    if [ "$attempt" = 2 ]; then ui_sleep 3; fi
+    monitor "type $probe" || fail 'could not type probe filename'
+    ui_sleep 5
+    capture file-results.png 0
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    ui_sleep 5
+    capture file-opened.png 0
+    editor_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
+        artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
+    probe_miss="editor frame differs from desktop in only $editor_change of pixels"
+    LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }'
+}
+
+# Even a plausible application screenshot cannot identify its document: replace its text,
+# save, and have the guest look for that text in the file.
+edit_probe_file() {
+    probe_miss='the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it (file-probe.log has what the index knew)'
+    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+    monitor "type edited-$nonce" || fail 'could not type probe challenge'
+    monitor 'sendkey ctrl-s' || fail 'sendkey failed'
+    ui_sleep 1
+    run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
+    wait_probe_marker "saved-$nonce"
+}
+
 if [ -n "$expect_color" ]; then
     nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
     probe=vesperprobe-$nonce.txt
@@ -516,30 +565,31 @@ if [ -n "$expect_color" ]; then
     switch_file_search vesper "(timeout 240 sh -c \"until grep -qx vesper-searchEnabled=true ~/.config/krunnerrc; do sleep 1; done; flock -s $lockfile true\" && systemctl --user -q is-enabled vesper-search && systemctl --user -q is-active vesper-search && echo service-$nonce | sudo -n tee /dev/ttyS1)"
     wait_probe_marker "service-$nonce" 30 ||
         fail 'switch failed: after the File Search page switched, vesper-search.service was not enabled and running (checked before any search)'
-    guest_confirms "vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1" "ready-$nonce" ||
+    # The name is typed twice, so a key lost in one of them fails the test -f and it is
+    # typed again: a file under another name would look like a search that missed it.
+    guest_confirms "vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && test -f ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1" "ready-$nonce" ||
         fail 'file probe setup failed: the File Search page did not switch to vesper, or the guest did not confirm file creation'
     ui_sleep 5
-    launcher_start=$(date +%s)
-    monitor 'sendkey meta_l' || fail 'sendkey failed'
-    wait_launcher open 20 file-launcher.png || fail 'file probe launcher did not open'
-    monitor "type $probe" || fail 'could not type probe filename'
-    ui_sleep 5
-    capture file-results.png 0
-    monitor 'sendkey ret' || fail 'sendkey failed'
-    ui_sleep 5
-    capture file-opened.png 0
-    editor_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
-        artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
-    LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }' ||
-        fail "file probe failed: editor frame differs from desktop in only $editor_change of pixels"
-    # Even a plausible application screenshot cannot identify its document.
-    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
-    monitor "type edited-$nonce" || fail 'could not type probe challenge'
-    monitor 'sendkey ctrl-s' || fail 'sendkey failed'
-    ui_sleep 1
-    run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
-    wait_probe_marker "saved-$nonce" ||
-        fail 'file probe failed: the opened editor did not save the challenge to the indexed path'
+    # Twice: a shared build machine can freeze for a second, longer than any keyboard buffer
+    # lasts, and the name or the text comes out garbled. A launcher that really can't find
+    # the file fails both times. A first miss is shown as a warning.
+    saved=
+    for attempt in 1 2; do
+        if [ "$attempt" = 2 ]; then
+            echo '::warning::the file check needed a second try (file-results-1.png shows what was typed)'
+            cp artifacts/file-results.png artifacts/file-results-1.png
+            monitor 'sendkey esc' || fail 'sendkey failed'  # A launcher or KRunner left open.
+            ui_sleep 1
+        fi
+        if open_probe_file && edit_probe_file; then
+            saved=yes
+            break
+        fi
+    done
+    [ -n "$saved" ] || {
+        report_file_probe || :
+        fail "file probe failed: $probe_miss"
+    }
     monitor 'sendkey alt-f4' || fail 'sendkey failed'
     launcher_start=$(date +%s)
     wait_launcher closed 20 file-after.png || fail 'file probe desktop did not recover after closing editor'
