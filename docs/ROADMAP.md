@@ -49,9 +49,9 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 - [ ] Permission to ship Brave Origin inside the ISO, or install it on first use instead
 - [ ] Docs site, issue templates, contribution guide (project page, issue forms and
       `CONTRIBUTING.md` done; user docs to come)
-- [ ] "Welcome to Vesper" app for first login and the live session, built from the core of KDE's
-      Welcome Center (install button in the live session, network, app store, settings tour).
-      KDE's Welcome Center stays off until then.
+- [ ] "Welcome to Vesper" app for first login and the live session: Vesper's own, after the
+      design of KDE's Welcome Center (install button in the live session, network, privacy,
+      look, apps, settings tour); plan in `docs/plans/welcome.md`
 - [ ] Signed APT repo for project packages, update path tested (plan, draft:
       `docs/plans/updates.md`; meant to land before v1, for the testers)
 - [ ] Notes that link: a current Marknote, then backlinks, tags and a graph

@@ -56,6 +56,13 @@ Models change every few months: pick again when M4 starts.
   (amdgpu `mem_info_vram_total`, NVIDIA through the driver); whether llama.cpp's Vulkan
   (or CUDA) backend lists the device. Output: one line per tier with pass or the reason it
   fails, then the recommended tier. No model and no benchmark.
+- **Before the choice, files only.** The first-login page (`docs/plans/welcome.md`) runs
+  `vesper-ai-tier --files-only`: `/proc` and `/sys` alone (NVIDIA VRAM from sysfs where
+  the driver exposes it; otherwise unknown, and a tier that needs it is never recommended,
+  only offered as "checked after you choose"). It starts
+  no llama.cpp, Vulkan or CUDA code and loads no GPU driver library. The backend check
+  runs once the user has picked a tier, before the download; if the device isn't listed,
+  Vesper offers the next lower tier and says why.
 - **Fixtures** (tested with fake `/proc` and `/sys` trees): boundaries of each row; 16 GB with
   a 780M and an 8 GB dGPU (Performance); 32 GB without GPU (Standard if 8 cores, else
   Basic); Strix Halo 32 GB (Standard) and 64 GB (Plus); a 20 GB GPU; no AVX2 (Off only);
