@@ -334,6 +334,7 @@ choice = "baloo"
 seen_pages = set()
 import time  # real time, for the wait on the page marker
 confirm_attempt = 0
+edits = 0
 home = Path.cwd() / "guest-home"
 home.mkdir()
 Path("probe.log").touch()
@@ -431,6 +432,11 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert len(char) == 1
                     probe_text += char
                     last_typed = now
+                elif key == "ctrl-a" and probe_phase == "verified":
+                    # The edit wasn't confirmed: once more, in the same editor.
+                    edits += 1
+                    assert edits == 1 and launcher_failure in ("missing-result", "wrong-file", "lost-keys")
+                    probe_phase, probe_text = "editor", ""
                 elif key == "ctrl-a":
                     assert probe_phase in ("open-settings", "confirm", "verify", "editor", "report-typing", "restore")
                     assert now - probe_time >= (5 if probe_phase == "editor" else 2)
@@ -511,7 +517,8 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert probe_phase == "editor" and probe_text == "edited-" + nonce
                     if launcher_failure != "missing-result":
                         target = home / "other.txt" if launcher_failure == "wrong-file" else path
-                        target.write_text(probe_text + "\n")
+                        lost = launcher_failure == "lost-keys" and edits == 0
+                        target.write_text((probe_text[:9] if lost else probe_text) + "\n")
                     probe_phase, probe_text = "saved", ""
                 elif key == "alt-f2" and probe_phase == "saved":
                     probe_phase, probe_time = "verify", now
@@ -757,6 +764,7 @@ light_pass='^pass, desktop reached at 30s and still showing at the end, launcher
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
 (launcher_failure=retry boot_case 'guest checks succeed on retry' desktop desktop 0 "${light_pass}$")
+(launcher_failure=lost-keys boot_case 'keys lost in the edit, typed again' desktop desktop 0 "${light_pass}$")
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
 boot_case 'idle lock screen at the end' desktop lock-screen 1 \
     '^desktop lost: final\.png top bar rows are 1\.0 bare sky'

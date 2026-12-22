@@ -135,11 +135,15 @@ fi
 qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
     -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
     -drive if=pflash,format=raw,file=vars.fd -cdrom live.iso -boot order=d \
-    -vga none -device virtio-vga,xres=1280,yres=800 -nic none -display none -no-reboot \
+    -vga none -device virtio-vga,xres=1280,yres=800 -device virtio-keyboard-pci -nic none -display none -no-reboot \
     -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log -serial file:probe.log \
     </dev/null > /dev/null 2>artifacts/qemu.log &
 pid=$!
 start=$(date +%s)
+
+# Keys go to the virtio keyboard once the guest has loaded its driver, and to the PS/2 one
+# before. PS/2 holds 16 bytes, about 6 keys, and drops the rest when a busy machine stalls
+# for a moment (it lost 9 in a row in CI); virtio holds 64 events.
 
 # Each HMP connection consumes the greeting before sending its command. The
 # next prompt marks completion of screendump, even for a slow software guest.
@@ -547,13 +551,21 @@ if [ -n "$expect_color" ]; then
         artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
     LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }' ||
         fail "file probe failed: editor frame differs from desktop in only $editor_change of pixels"
-    # Even a plausible application screenshot cannot identify its document.
-    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
-    monitor "type edited-$nonce" || fail 'could not type probe challenge'
-    monitor 'sendkey ctrl-s' || fail 'sendkey failed'
-    ui_sleep 1
-    run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
-    wait_probe_marker "saved-$nonce" || {
+    # Even a plausible application screenshot cannot identify its document. Twice, in case
+    # keys were lost in the text or in the command that checks it.
+    saved=
+    for attempt in 1 2; do
+        monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+        monitor "type edited-$nonce" || fail 'could not type probe challenge'
+        monitor 'sendkey ctrl-s' || fail 'sendkey failed'
+        ui_sleep 1
+        run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
+        if wait_probe_marker "saved-$nonce"; then
+            saved=yes
+            break
+        fi
+    done
+    [ -n "$saved" ] || {
         report_file_probe || :
         fail 'file probe failed: the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it (file-probe.log has what the index knew)'
     }
