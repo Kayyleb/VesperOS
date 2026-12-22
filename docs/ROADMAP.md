@@ -39,6 +39,7 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 - [ ] Model manager (signed manifest; download, verify, swap, remove)
 - [ ] Semantic search and file tagging, from the Basic tier up
 - [ ] Search inside documents (their text), optional and off by default; works with AI off
+      (plan, draft: `docs/plans/content-search.md`)
 - [ ] Opt-in cloud mode with a visible indicator
 
 ## Milestone 5: public release
