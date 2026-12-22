@@ -414,8 +414,14 @@ impl Store {
     /// writer lock, and close other connections to it first.
     pub fn delete_content(&self, path: &Path) -> Result<()> {
         self.detach_content()?;
-        store::delete_index(path, APPLICATION_ID)?;
-        store::remove_orphan_side_files(path)
+        // A link at `path` is followed once, here, and one to nothing is left alone, as
+        // in `delete_index_now`.
+        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && !path.exists() {
+            return Ok(());
+        }
+        let target = follow_link(path)?;
+        store::delete_index(&target, APPLICATION_ID)?;
+        store::remove_orphan_side_files(&target)
     }
 
     /// Whether the content index's ids are this names index's: false after a names
@@ -848,10 +854,13 @@ impl Reader<'_> {
         let mut rows = st.query(params_from_iter(all))?;
         while let Some(row) = rows.next()? {
             let (id, mtime, size): (i64, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
-            if !self.seen.insert(id) {
+            if self.seen.contains(&id) {
                 continue;
             }
-            let Some(path) = self.store.path_of(id, &mut self.parts)? else {
+            let path = self.store.path_of(id, &mut self.parts)?;
+            // Only now: time may run out in `path_of`, and then the next pass reads it.
+            self.seen.insert(id);
+            let Some(path) = path else {
                 continue;
             };
             if under(id, &self.parts, self.within) && (self.keep)(&path) {
@@ -948,7 +957,8 @@ pub fn merge(names: Vec<Hit>, content: &[Hit], total: usize) -> Vec<Shown> {
 /// every other, which takes over a second on a 1 MiB document full of a common word
 /// and can't be interrupted (step 1a's measurement). This reads the stored text and
 /// stops at the first match of any query word, found with FTS5's folding (case, Latin
-/// diacritics); a document whose match it can't place keeps no snippet.
+/// diacritics); a document whose match it can't place, or not before `until`, keeps no
+/// snippet.
 pub fn snippets(store: &Store, text: &str, shown: &mut [Shown], until: Instant) -> Result<()> {
     let Some(words) = snippet_words(text) else {
         return Ok(());
@@ -962,7 +972,7 @@ pub fn snippets(store: &Store, text: &str, shown: &mut [Shown], until: Instant) 
             .prepare_cached("SELECT text FROM content.texts WHERE rowid = ?1")?
             .query_row([s.hit.id], |r| r.get(0))
             .optional()?;
-        s.snippet = doc.and_then(|doc| first_match(&doc, &words).map(|at| snippet_at(&doc, at)));
+        s.snippet = doc.and_then(|doc| first_match(&doc, &words, until).map(|at| snippet_at(&doc, at)));
     }
     Ok(())
 }
@@ -1035,11 +1045,18 @@ fn fold_token(token: &str) -> String {
         .collect()
 }
 
-/// Where the first match of any of `words` starts in `doc` (stored text), in bytes.
-fn first_match(doc: &str, words: &[Word]) -> Option<usize> {
+/// Tokens the snippet scan reads between looks at the clock (well under a millisecond).
+const SCAN_STEP: usize = 1000;
+
+/// Where the first match of any of `words` starts in `doc` (stored text), in bytes. None
+/// if there is none, or none was reached before `until`.
+fn first_match(doc: &str, words: &[Word], until: Instant) -> Option<usize> {
     let longest = words.iter().map(|w| w.parts.len()).max()?;
     let mut recent: VecDeque<(usize, String)> = VecDeque::with_capacity(longest);
-    for (a, b) in tokens(doc) {
+    for (n, (a, b)) in tokens(doc).enumerate() {
+        if n % SCAN_STEP == 0 && Instant::now() >= until {
+            return None;
+        }
         if recent.len() == longest {
             recent.pop_front();
         }
@@ -1167,6 +1184,10 @@ pub fn clean_snippet(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(600)
+    }
+
     #[test]
     fn control_characters_never_survive_normalize() {
         let n = normalize("a\u{2}b\u{3}c\u{1}d\te\nf\u{7f}g\u{85}h");
@@ -1232,6 +1253,7 @@ mod tests {
             "Greek keeps its accents (as SQLite)"
         );
         assert_eq!(fold_token("e\u{301}te"), "ete");
+        let first_match = |doc: &str, words: &[Word]| super::first_match(doc, words, far());
         let words = snippet_words("Resume docum").unwrap();
         let doc = normalize("Nothing here. Mon résumé et la documentation.");
         let at = first_match(&doc, &words).unwrap();
@@ -1244,6 +1266,20 @@ mod tests {
         let at = first_match(&doc, &snippet_words("共和国").unwrap()).unwrap();
         assert!(doc[at..].starts_with("共\u{200B}和"));
         assert_eq!(first_match(&doc, &snippet_words("上海市").unwrap()), None);
+    }
+
+    /// The scan looks at the clock on the way through a long document, not only before it.
+    #[test]
+    fn the_snippet_scan_stops_at_its_deadline() {
+        let doc = format!("{}needle", "a b c d ".repeat(MAX_TEXT / 8));
+        let words = snippet_words("needle").unwrap();
+        let start = Instant::now();
+        assert!(first_match(&doc, &words, far()).is_some());
+        let whole = start.elapsed();
+        let start = Instant::now();
+        assert_eq!(first_match(&doc, &words, start + whole / 20), None);
+        let cut = start.elapsed();
+        assert!(cut < whole / 2, "{cut:?} of {whole:?}");
     }
 
     fn hit(id: i64, tier: u8) -> Hit {

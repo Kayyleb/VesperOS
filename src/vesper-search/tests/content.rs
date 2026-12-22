@@ -5,10 +5,12 @@
 mod common;
 
 use common::TempDir;
+use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use vesper_search::content::{self, Budget, CONTENT_ROWS, Identity, Shown};
 use vesper_search::mime::MimeTable;
 use vesper_search::query::parse;
@@ -395,6 +397,50 @@ fn ranked_results_put_the_better_match_first() {
     assert_eq!(names(&found.hits), ["strong.txt", "middle.txt", "weak.txt"]);
 }
 
+// ---- Reading: limits, order, plans ----
+
+/// `first.txt` ranks first; `deep.txt` lies so deep that finding its path takes SQLite
+/// long enough to look at the clock.
+fn first_and_deep() -> (Index, i64) {
+    let mut x = Index::new();
+    x.doc("first.txt", "gibbon gibbon gibbon");
+    x.s.begin().unwrap();
+    let mut parent = x.root;
+    for _ in 0..400 {
+        parent = x.dir(parent, "d");
+    }
+    let deep = x.doc_in(parent, "deep.txt", "one gibbon among other words here");
+    x.s.commit().unwrap();
+    (x, deep)
+}
+
+/// Searches with a ranked read whose time runs out just after its first match, when
+/// `then` runs.
+fn cut_short(s: &Store, query: &str, then: &dyn Fn()) -> content::Found {
+    let start = Instant::now();
+    let budget = Budget {
+        ranked: start + Duration::from_millis(300),
+        until: start + Duration::from_secs(60),
+    };
+    let first = Cell::new(true);
+    let keep = |_: &Path| {
+        if first.replace(false) {
+            then();
+            std::thread::sleep(budget.ranked.saturating_duration_since(Instant::now()));
+        }
+        true
+    };
+    content::search_content(s, &parse(query), 20, &keep, budget).unwrap()
+}
+
+#[test]
+fn a_match_whose_path_ran_out_of_time_is_read_by_the_next_pass() {
+    let (x, _) = first_and_deep();
+    let found = cut_short(&x.s, "gibbon", &|| ());
+    assert!(!found.ranked);
+    assert_eq!(names(&found.hits), ["first.txt", "deep.txt"]);
+}
+
 // ---- Secure delete ----
 
 #[test]
@@ -579,6 +625,24 @@ fn attach_refuses_other_files_and_rebuilds_an_old_schema() {
     assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+#[test]
+fn deleting_through_a_link_deletes_the_index_it_points_to() {
+    let t = TempDir::new();
+    let s = Store::open(&t.path("index.sqlite")).unwrap();
+    let dir = t.path("real");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let db = dir.join("content.sqlite");
+    let link = t.path("content.sqlite");
+    symlink(&db, &link).unwrap();
+    s.attach_content(&db).unwrap();
+    s.delete_content(&link).unwrap();
+    assert!(fs::read_dir(&dir).unwrap().next().is_none(), "side files too");
+    assert_eq!(fs::read_link(&link).unwrap(), db, "the link stays");
+    // Again, now that it points to nothing.
+    s.delete_content(&link).unwrap();
+}
+
 // ---- Readers ----
 
 #[test]
@@ -701,7 +765,7 @@ fn snippet_of(x: &Index, query: &str) -> String {
         &x.s,
         &parse(query).text,
         &mut shown,
-        std::time::Instant::now() + Duration::from_secs(60),
+        Instant::now() + Duration::from_secs(60),
     )
     .unwrap();
     shown[0].snippet.clone().unwrap()
@@ -773,10 +837,10 @@ fn snippets_stop_at_the_deadline() {
     x.doc("b.txt", "lemur two");
     let found = x.find_with("lemur", Budget::unlimited());
     let mut shown: Vec<Shown> = content::merge(Vec::new(), &found.hits, content::RESULTS);
-    content::snippets(&x.s, "lemur", &mut shown, std::time::Instant::now()).unwrap();
+    content::snippets(&x.s, "lemur", &mut shown, Instant::now()).unwrap();
     assert_eq!(shown.len(), 2);
     assert!(shown.iter().all(|s| s.snippet.is_none()));
-    let later = std::time::Instant::now() + Duration::from_secs(60);
+    let later = Instant::now() + Duration::from_secs(60);
     content::snippets(&x.s, "lemur", &mut shown, later).unwrap();
     assert!(shown.iter().all(|s| s.snippet.is_some()));
 }
