@@ -1,6 +1,7 @@
 #!/bin/sh
 # Vesper live session: no automatic screen lock, dimming, display off or sleep, so
-# someone trying the system or running the installer is not locked out or put to sleep.
+# someone trying the system or running the installer is not locked out or put to sleep,
+# and no update notifier.
 #
 # live-config runs every file in /usr/lib/live/config at boot, only when the kernel
 # command line has boot=live, before the display manager starts. The settings go into
@@ -48,5 +49,17 @@ TurnOffDisplayWhenIdle=false
 AutoSuspendAction=0
 CONF
 done
+
+# Discover's update notifier: no update checks in the live session, where the image is
+# not upgraded in place. In CI it used 5 s of CPU in its first 30 s, and its check, 20 s
+# after login, 2 s more in PackageKit (docs/plans/speed.md). Discover itself still opens
+# and installs apps, and installed systems keep the notifier. Hidden=true in the
+# [Desktop Entry] group is the XDG autostart way to turn an entry off.
+notifier="$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"
+if [ -f "$notifier" ]
+then
+	awk '{ print } $0 == "[Desktop Entry]" && !done { print "Hidden=true"; done = 1 }' \
+		"$notifier" >"$notifier.vesper" && mv "$notifier.vesper" "$notifier"
+fi
 
 touch "$state"

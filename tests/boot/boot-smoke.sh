@@ -38,6 +38,10 @@
 # from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
 # runs the 30 s and final frames are taken moments apart).
 # Compare only frames captured by this run, even when reusing OUTDIR.
+# The guest writes a boot timing report (vesper-boot-profile.service, asked for by a
+# fw_cfg entry and an SMBIOS credential) to its third UART, OUTDIR/boot-profile.txt;
+# OUTDIR/boot-timing.txt records when QEMU started (epoch seconds), the first frame
+# showing the desktop (seconds after that, 30 s cadence) and the result.
 accel=none
 firmware=none
 duration=${3-420}
@@ -55,6 +59,7 @@ reason='unexpected error'
 tmp=
 pid=
 start=
+qemu_start=
 ui_deadline=
 light_baseline=final.png
 
@@ -67,6 +72,19 @@ alive() {
     kill -0 "$pid" 2>/dev/null
 }
 
+# The guest's terminal layer sends the boot report with CRLF line endings: save it as it was
+# written. An incomplete one after a passing boot is a warning, not a failure: the desktop
+# works, but the measurement (and the checks that read it) went missing.
+finish_profile() {
+    profile=artifacts/boot-profile.txt
+    if [ -f "$profile" ]; then
+        tr -d '\r' <"$profile" >boot-profile.lf && cat boot-profile.lf >"$profile"
+    fi
+    [ "$status" -eq 0 ] || return 0
+    grep -qx '== vesper-boot-profile done' "$profile" 2>/dev/null ||
+        echo '::warning::the guest did not finish its boot report (boot-profile.txt)'
+}
+
 finish() {
     status=$?
     trap - 0
@@ -76,7 +94,12 @@ finish() {
         kill -KILL "$pid" 2>/dev/null || :
         wait "$pid" 2>/dev/null || :
     fi
+    finish_profile
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+    if [ -n "$qemu_start" ]; then
+        printf 'qemu_start_epoch=%s\ndesktop_at=%s\nresult=%s\n' "$qemu_start" "$desktop_at" "$reason" \
+            >"$out/boot-timing.txt" || :
+    fi
     printf 'boot-smoke: accel=%s firmware=%s duration=%ss shots=%s result=%s\n' \
         "$accel" "$firmware" "$elapsed" "$shots" "$reason" >&2
     exit "$status"
@@ -137,9 +160,12 @@ qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
     -drive if=pflash,format=raw,file=vars.fd -cdrom live.iso -boot order=d \
     -vga none -device virtio-vga,xres=1280,yres=800 -device virtio-keyboard-pci -nic none -display none -no-reboot \
     -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log -serial file:probe.log \
+    -serial file:artifacts/boot-profile.txt -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
+    -smbios type=11,value=io.systemd.credential:vesper.boot-profile=1 \
     </dev/null > /dev/null 2>artifacts/qemu.log &
 pid=$!
 start=$(date +%s)
+qemu_start=$start
 
 # Keys go to the virtio keyboard once the guest has loaded its driver, and to the PS/2 one
 # before. PS/2 holds 16 bytes, about 6 keys, and drops the rest when a busy machine stalls

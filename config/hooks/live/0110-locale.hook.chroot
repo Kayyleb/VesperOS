@@ -1,0 +1,28 @@
+#!/bin/sh
+# Boot speed: build the live session's locale, en_US.UTF-8, into the image. On every live
+# boot live-config's locales component enables it in /etc/locale.gen and runs
+# `locale-gen --keep-existing`, which compiled it from scratch while the boot waited
+# (docs/plans/speed.md); --keep-existing skips a locale already in the archive. A
+# locales= boot option still works: locales not in the image are compiled at boot as
+# before. Installed systems get the locale chosen in the installer; this one stays
+# available. Idempotent.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+gen=$root/etc/locale.gen
+line='en_US.UTF-8 UTF-8'
+
+[ -f "$gen" ] || { echo "locale: $gen missing (package locales)" >&2; exit 1; }
+# Uncomment Debian's "# en_US.UTF-8 UTF-8" line, or add it if there is none.
+awk -v line="$line" '
+	$0 == line { found = 1 }
+	$0 == "# " line && !found { $0 = line; found = 1 }
+	{ print }
+	END { if (!found) print line }
+' "$gen" >"$gen.vesper"
+mv "$gen.vesper" "$gen"
+locale-gen --keep-existing
+
+# Fail the build if the archive does not have it (locale -a lists it as en_US.utf8).
+locale -a | grep -qx 'en_US.utf8' || { echo "locale: en_US.UTF-8 was not generated" >&2; exit 1; }
