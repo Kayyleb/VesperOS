@@ -7,7 +7,7 @@
 #   vesper-file-search baloo       use Baloo (the default for now)
 #
 # Both are KRunner runners, and the launcher allows both: this turns one on and the other
-# off in the user's krunnerrc ([Plugins]). KRunner reloads its runners on the change, so
+# off in the user's krunnerrc ([Plugins]), then tells KRunner to reload its runners, so
 # the next search in the launcher, KRunner or Kickoff uses the new one, without a restart,
 # and file results never show twice. The old one is turned off first: a switch that
 # stops halfway leaves none on (run it again), never both. Trying Vesper's search leaves
@@ -49,7 +49,18 @@ enabled() {
 }
 
 turn() {
-	kwriteconfig6 --notify --file krunnerrc --group Plugins --key "$1Enabled" --type bool "$2"
+	kwriteconfig6 --file krunnerrc --group Plugins --key "$1Enabled" --type bool "$2"
+}
+
+# Tells every KRunner (plasmashell's launcher, krunner) that krunnerrc's [Plugins] changed:
+# the signal KConfig sends, which KRunner answers by reading the file and loading its
+# runners again. Not kwriteconfig6 --notify: it can exit before its signal is on the bus
+# (about half were lost on a busy trixie machine), and then the launcher has no file search
+# until the next login. busctl waits until its signal is sent. Sent for a runner that is
+# already selected too, so choosing it again repairs a launcher that missed a change.
+tell() {
+	busctl --user emit /krunnerrc org.kde.kconfig.notify ConfigChanged 'a{saay}' 1 Plugins 0 ||
+		echo "vesper-file-search: couldn't tell the launcher; it uses the change from the next login" >&2
 }
 
 # The lock file, if the user's runtime folder can hold it: sets $file.
@@ -131,7 +142,10 @@ lock() {
 use() {
 	[ -f "$runners/$3" ] || die "the $2 runner is not installed ($runners/$3)"
 	now=$(status) || exit 1
-	[ "$now" != "$1" ] || return 0
+	[ "$now" != "$1" ] || {
+		tell
+		return 0
+	}
 	# Both runners as they were, so a switch that fails part way can put them back:
 	# exit 1 always means the launcher keeps the search it had.
 	# (Read from the status just taken: it is "both", "none" or the name of the one on.)
@@ -151,6 +165,7 @@ use() {
 	now=$(status) || undo "can't read krunnerrc"
 	# The new one didn't take (locked down).
 	[ "$now" = "$1" ] || undo "krunnerrc still says $now (is it locked down?)"
+	tell
 }
 
 # enabled, during a switch: a failed read puts things back before failing.
@@ -198,10 +213,12 @@ undo() {
 		[ "$new_was" = false ] || want=on
 		[ "$new_now" = "$want" ] && [ "$old_now" = "$want" ] || incomplete "$1"
 	fi
+	tell
 	die "$1; nothing was switched"
 }
 
 incomplete() {
+	tell
 	echo "vesper-file-search: $1, and the runners couldn't be put back as they were; the switch may be incomplete: run it again" >&2
 	exit 5
 }

@@ -797,6 +797,7 @@ for failure in missing-result wrong-file; do
      report=$output/file-probe.log
      grep -Eq 'vesperprobe-[0-9a-f]{12}\.txt$' "$report"
      grep -Fxq original "$report"
+     grep -Fxq 'vesper-searchEnabled=true' "$report"
      grep -Fxq 'stub-journal --user -u vesper-search -n 20 --no-pager' "$report"
      if [ "$failure" = missing-result ]; then
          if grep -q stub-index "$report"; then exit 1; fi
