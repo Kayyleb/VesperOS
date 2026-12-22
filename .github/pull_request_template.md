@@ -6,4 +6,4 @@
 
 **README:** updated for what ships, or not needed because:
 
-- [ ] I agree to the contribution terms in [CONTRIBUTING.md](https://github.com/Kayyleb/VesperOS/blob/main/CONTRIBUTING.md#contribution-terms): this is a donation to the project and gives me no ownership of Vesper.
+- [ ] I agree to the [contribution terms](https://github.com/Kayyleb/VesperOS/blob/main/CONTRIBUTING.md#contribution-terms) (version 1): I keep my copyright, my contribution is GPL-3.0-or-later, and the project may also use it under other licenses, including in paid or closed-source versions. I get no payment for it and no ownership of Vesper.
