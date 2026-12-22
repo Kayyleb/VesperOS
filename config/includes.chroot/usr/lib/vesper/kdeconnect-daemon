@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts KDE Connect's daemon, but only for a user who has allowed it (vesper-kdeconnect
+# writes the file below). The daemon announces the computer's name and listens on every
+# network it joins, so nothing may start it before that. Both ways it is started come
+# through here: D-Bus (/usr/local/share/dbus-1/services/org.kde.kdeconnect.service) and
+# login (hook 0170 points the autostart entry here, with --autostart).
+#
+# Not allowed: exit 1, which D-Bus reports to the caller at once (after exit 0 it would
+# wait 25 s for the name); at login exit 0, so no unit counts as failed.
+# VESPER_KDECONNECTD (default /usr/bin/kdeconnectd) is for tests.
+
+if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/vesper/kdeconnect-allowed" ]; then
+	exec "${VESPER_KDECONNECTD:-/usr/bin/kdeconnectd}"
+fi
+[ "${1:-}" = --autostart ] && exit 0
+exit 1

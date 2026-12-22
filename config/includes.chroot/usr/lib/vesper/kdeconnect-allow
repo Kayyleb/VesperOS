@@ -1,12 +1,43 @@
 #!/bin/sh
-# Allows KDE Connect (ufw application profile "KDE Connect", ports 1714-1764 TCP and UDP)
-# from private and link-local networks only (IPv4 and IPv6): home and office networks,
-# not the internet. Exits non-zero if ufw fails, so vesper-kdeconnect asks again. Run as root; vesper-kdeconnect runs it through pkexec when the user agrees.
-# Idempotent: ufw skips a rule that already exists.
+# Lets KDE Connect (ufw application profile "KDE Connect", ports 1714-1764 TCP and UDP)
+# through the firewall from private and link-local networks only (IPv4 and IPv6): home and
+# office networks, not the internet. With --remove, takes those rules out again.
+#
+# Run as root; vesper-kdeconnect runs it through pkexec. All or nothing: if a rule can't be
+# added, the ones added before it are removed and it exits non-zero. Repeating either is
+# harmless: ufw skips a rule that is there already, and one that isn't when removing.
+# VESPER_ROOT (default empty) prefixes ufw's settings file; for tests.
 set -e
 
 [ "$(id -u)" -eq 0 ] || { echo 'kdeconnect-allow: run as root' >&2; exit 1; }
 
-for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fe80::/10 fd00::/8; do
-	ufw allow from "$net" to any app 'KDE Connect' >/dev/null
-done
+nets='10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16'
+# ufw refuses IPv6 rules when its IPv6 support is off (it then blocks all IPv6).
+if ! grep -qi '^IPV6=no' "${VESPER_ROOT:-}/etc/default/ufw" 2>/dev/null; then
+	nets="$nets fe80::/10 fd00::/8"
+fi
+
+remove() {
+	failed=
+	for net in $nets; do
+		ufw delete allow from "$net" to any app 'KDE Connect' >/dev/null || failed=1
+	done
+	[ -z "$failed" ]
+}
+
+case ${1:-} in
+--remove) remove ;;
+'')
+	for net in $nets; do
+		ufw allow from "$net" to any app 'KDE Connect' >/dev/null || {
+			echo "kdeconnect-allow: ufw refused the rule for $net" >&2
+			remove || :
+			exit 1
+		}
+	done
+	;;
+*)
+	echo 'usage: kdeconnect-allow [--remove]' >&2
+	exit 2
+	;;
+esac

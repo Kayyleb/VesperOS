@@ -15,7 +15,7 @@ Item {
     // Selection background and text.
     readonly property var schemes: ({
         light: {background: "#fafafb", text: "#17181b", highlight: "#3f3f46", highlightedText: "#ffffff",
-                offAlpha: 0.2, dark: false},
+                offAlpha: 0.18, dark: false},
         dark: {background: "#1c1d21", text: "#f2f3f5", highlight: "#e4e4e7", highlightedText: "#111113",
                offAlpha: 0.16, dark: true}
     })
@@ -67,12 +67,22 @@ Item {
             return item
         }
 
+        // design/tokens.json: every accent, with the on-accent colour of its mode.
+        readonly property var accents: ({
+            light: {neutral: "#3f3f46", sage: "#2f7a47", amber: "#a8620a", rose: "#b8325b", blue: "#2f5fd0"},
+            dark: {neutral: "#e4e4e7", sage: "#8fc79a", amber: "#f0b45a", rose: "#ef7f9f", blue: "#7aa2f7"}
+        })
         function test_colours_data() {
-            return [{tag: "light", mode: "light"}, {tag: "dark", mode: "dark"}]
+            const rows = []
+            for (const mode of ["light", "dark"])
+                for (const accent in accents[mode])
+                    rows.push({tag: mode + " " + accent, mode: mode, highlight: accents[mode][accent]})
+            return rows
         }
         function test_colours(data) {
-            const scheme = root.schemes[data.mode]
-            const item = make(data.mode)
+            const scheme = Object.assign({}, root.schemes[data.mode], {highlight: data.highlight})
+            const item = createTemporaryObject(themed, root, {scheme: scheme})
+            verify(item, "could not create the switches")
             const on = item.on, off = item.off
             compare(on.darkMode, scheme.dark, "dark mode detected from the background")
 

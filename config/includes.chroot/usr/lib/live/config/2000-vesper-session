@@ -51,8 +51,8 @@ CONF
 done
 
 # Discover's update notifier: no update checks in the live session, where the image is
-# not upgraded in place. Started at login, it used 5 s of CPU (and PackageKit 2 s more)
-# while the desktop was still loading (docs/plans/speed.md). Discover itself still opens
+# not upgraded in place. In CI it used 5 s of CPU in its first 30 s, and its check, 20 s
+# after login, 2 s more in PackageKit (docs/plans/speed.md). Discover itself still opens
 # and installs apps, and installed systems keep the notifier. Hidden=true in the
 # [Desktop Entry] group is the XDG autostart way to turn an entry off.
 notifier="$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"

@@ -12,11 +12,11 @@ QQC2.Switch {
 
     // Exposed for tests and for the indicator below.
     readonly property color trackOnColor: Kirigami.Theme.highlightColor
-    // design/tokens.json switch_off: the text colour at 0.2 in light mode, 0.16 in dark.
+    // design/tokens.json switch_off: the text colour at 0.18 in light mode, 0.16 in dark.
     readonly property bool darkMode: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor)
                                      === Kirigami.ColorUtils.Dark
     readonly property color trackOffColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g,
-                                                   Kirigami.Theme.textColor.b, darkMode ? 0.16 : 0.2)
+                                                   Kirigami.Theme.textColor.b, darkMode ? 0.16 : 0.18)
     readonly property color knobOnColor: Kirigami.Theme.highlightedTextColor
     readonly property color knobOffColor: "#ffffff"
 

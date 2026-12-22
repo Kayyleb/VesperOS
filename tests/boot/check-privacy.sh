@@ -4,11 +4,14 @@
 # Usage: check-privacy.sh REPORT
 #
 # Fails unless the report's first "== firewall" section (`ufw status verbose`, run as root
-# in the guest) says the firewall is active and denies incoming connections, and its
+# in the guest) says the firewall is active and denies incoming connections, the kernel's
+# rules ("== firewall-rules", IPv4 and IPv6) drop what ufw's chains don't accept, and its
 # "== apparmor" section says the kernel has AppArmor on. The live session doesn't load
 # AppArmor profiles (Debian skips them on a live system's overlay), so profiles are
-# reported, not checked. Nothing may listen on a non-loopback address (the "== listening"
-# section, `ss -Htuln`), apart from DHCP clients.
+# reported, not checked. Nothing may listen on a non-loopback address, apart from DHCP
+# clients, at either of two samples (`ss -Htulnp`: "== listening" about 20 s after the
+# desktop appears, "== listening-late" 100 s later, for services that start slowly), and
+# KDE Connect's daemon must not run ("== kdeconnectd"): nobody has allowed it.
 set -eu
 
 [ "$#" -eq 1 ] || { echo 'usage: check-privacy.sh REPORT' >&2; exit 2; }
@@ -37,12 +40,29 @@ if firewall=$(section firewall); then
 		bad 'the firewall does not deny incoming connections by default'
 	# The image ships no rules that let connections in (KDE Connect's are added only when
 	# its user allows them).
-	if allowed=$(printf '%s\n' "$firewall" | grep -E ' ALLOW (IN|FWD)( |$)'); then
+	if allowed=$(printf '%s\n' "$firewall" | grep -E ' (ALLOW|LIMIT) (IN|FWD)( |$)'); then
 		bad "the firewall has rules that allow incoming connections:
 $allowed"
 	fi
 else
 	bad 'the report has no firewall section'
+fi
+
+if rules=$(section firewall-rules); then
+	for v in 4 6; do
+		printf '%s\n' "$rules" | grep -qx "ipv$v -P INPUT DROP" ||
+			bad "the kernel does not drop incoming IPv$v traffic by default"
+		chain=ufw-before-input
+		[ "$v" = 4 ] || chain=ufw6-before-input
+		printf '%s\n' "$rules" | grep -qx "ipv$v -A INPUT -j $chain" ||
+			bad "incoming IPv$v traffic does not go through ufw's rules"
+		# INPUT holds only ufw's own jumps: anything else could let traffic in before them.
+		extra=$(printf '%s\n' "$rules" | grep "^ipv$v -A INPUT " | grep -Ev '^ipv[46] -A INPUT -j ufw6?-[a-z-]+$' || :)
+		[ -z "$extra" ] || bad "rules besides ufw's own in INPUT:
+$extra"
+	done
+else
+	bad 'the report has no firewall-rules section'
 fi
 
 if apparmor=$(section apparmor); then
@@ -52,28 +72,46 @@ else
 fi
 
 # Nothing may listen on a non-loopback address: the firewall would block it, but a
-# default install shouldn't offer anything to the network at all (KDE Connect starts at
-# login only once its user allows it). DHCP clients (UDP 68 and 546) are expected. `ss -Htuln`
-# columns: netid, state, queues, local address:port, peer.
-if listening=$(section listening); then
+# default install shouldn't offer anything to the network at all. DHCP clients (UDP 68 and
+# 546, of NetworkManager or a DHCP program) are expected. `ss -Htulnp` columns: netid,
+# state, queues, local address:port, peer, process. The section after the list must be there
+# too: without it, the list may have been cut short.
+for s in listening listening-late; do
+	if ! listening=$(section "$s"); then
+		bad "the report has no $s section"
+		continue
+	fi
+	tr -d '\r' <"$report" | awk -v name="== $s" '
+		inside && /^== / { ended = 1; exit }
+		$0 == name { inside = 1 }
+		END { exit !ended }' || bad "the $s section is cut short"
 	exposed=$(printf '%s\n' "$listening" | awk '
 		NF < 5 { next }
 		{
 			local = $5; port = local; sub(/.*:/, "", port); addr = substr(local, 1, length(local) - length(port) - 1)
 			if (addr ~ /^127\./ || addr == "[::1]" || addr ~ /%lo$/) next
-			if ($1 == "udp" && (port == "68" || port == "546")) next
+			if ($1 == "udp" && (port == "68" || port == "546") && $7 ~ /^users:\(\("(NetworkManager|dhclient|dhcpcd)"/) next
 			print
 		}')
-	[ -z "$exposed" ] || bad "listening on the network:
+	[ -z "$exposed" ] || bad "listening on the network ($s):
 $exposed"
+	sockets="${sockets-}$s:
+${listening:-(none)}
+"
+done
+
+# It would be up by the second sample however it was started: by autostart, or over D-Bus
+# by Plasma's system tray.
+if kdeconnectd=$(section kdeconnectd); then
+	[ "$kdeconnectd" = 'not running' ] || bad "KDE Connect's daemon runs though nobody allowed it: $kdeconnectd"
 else
-	bad 'the report has no listening section'
+	bad 'the report has no kdeconnectd section'
 fi
 
 if [ -n "$failed" ]; then
-	printf '%s\n' '--- firewall' "${firewall-}" '--- apparmor' "${apparmor-}" >&2
+	printf '%s\n' '--- firewall' "${firewall-}" '--- firewall-rules' "${rules-}" '--- apparmor' "${apparmor-}" >&2
 	exit 1
 fi
-echo 'check-privacy: firewall active, denies incoming; AppArmor on in the kernel; nothing listening on the network'
+echo 'check-privacy: firewall active, incoming IPv4 and IPv6 dropped by the kernel; AppArmor on in the kernel; nothing listening on the network'
 printf '%s\n' "$apparmor"
-printf 'Listening sockets:\n%s\n' "${listening:-(none)}"
+printf 'Sockets, %s' "$sockets"
