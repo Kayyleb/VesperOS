@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in Vesper doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Vesper. Issues are public: leave out anything personal (names,
+        email addresses, user and computer names, file names, Wi-Fi names, MAC addresses,
+        serial numbers).
+        Security problems go to a [private report](https://github.com/Kayyleb/VesperOS/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the launcher
+        2. Type …
+    validations:
+      required: false
+  - type: input
+    id: build
+    attributes:
+      label: Which build
+      description: The link to the Build ISO run you downloaded it from, or the commit you built (`git rev-parse --short HEAD`). Not sure? Write the day you downloaded or built it.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it runs
+      options:
+        - Live session, on a real computer
+        - Live session, in a virtual machine
+        - Installed, on a real computer
+        - Installed, in a virtual machine
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Appearance
+      options:
+        - Light mode
+        - Dark mode
+        - Doesn't matter
+    validations:
+      required: false
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Drag images in here. Check that they show nothing personal.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        If you can, the lines from around the time it happened, not the whole journal:
+        `journalctl -b --user -n 200` (apps and desktop) or `sudo journalctl -b -p warning` (system).
+        Logs can contain your user name, computer name, file names, Wi-Fi names and
+        hardware (MAC) addresses: remove those first.
+      render: text
+    validations:
+      required: false

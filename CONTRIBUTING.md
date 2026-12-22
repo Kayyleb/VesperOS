@@ -2,7 +2,8 @@
 
 Thanks for your interest in VesperOS. It is in early development.
 
-- **Issues are welcome:** bugs, hardware reports and ideas.
+- **Issues are welcome:** bugs, hardware reports and ideas. Pick the matching form when you
+  open one; issues are public, so leave out anything personal.
 - **Pull requests:** please open an issue first, so we can agree on the change before you
   write it. Contributions are donations to the project; read the
   [contribution terms](#contribution-terms) first.
