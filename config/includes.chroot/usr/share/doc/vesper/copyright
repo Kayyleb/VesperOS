@@ -1,0 +1,30 @@
+Vesper's own code and artwork
+Copyright (C) 2026 Kayyleb and Vesper contributors
+License: GPL-3.0-or-later
+Source: https://github.com/Kayyleb/VesperOS
+
+This program is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU General Public License for more details.
+
+The full text of the license is in /usr/share/common-licenses/GPL-3.
+
+The boot menu files on the installation image start from live-build's templates:
+Copyright (C) 2016-2020 The Debian Live team
+Copyright (C) 2016-2017 Raphael Hertzog
+Copyright (C) 2006-2015 Daniel Baumann
+License: GPL-3.0-or-later
+
+The Fluent icon theme (/usr/share/icons/Fluent, Fluent-light and Fluent-dark) is by
+vinceliuice, https://github.com/vinceliuice/Fluent-icon-theme
+License: GPL-3.0
+Vesper changed it: broken links were removed, and it falls back to the Breeze icons.
+Its license and authors are in /usr/share/doc/fluent-icon-theme; Vesper's source names the
+exact version (tools/fetch-fluent.sh).
+
+Every other package on this system keeps its own license: see
+/usr/share/doc/<package>/copyright. Apps from Flathub show theirs in Discover.
