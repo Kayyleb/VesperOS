@@ -1,0 +1,77 @@
+#!/bin/sh
+# Check "Welcome to Vesper" (/usr/share/vesper/welcome/Main.qml) against the built image: its
+# files, the programs its buttons and the command run, the QML modules it imports and, in
+# the real image, that the window loads. A module renamed or dropped by a Plasma update
+# fails the build here instead of shipping a window that doesn't open. Changes nothing;
+# idempotent.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+pages=$root/usr/share/vesper/welcome
+qml=$pages/Main.qml
+entry=$root/usr/share/applications/org.vesper.welcome.qml.desktop
+
+fail() {
+	echo "vesper-welcome: $*" >&2
+	exit 1
+}
+
+for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$entry"; do
+	[ -f "$f" ] || fail "missing $f"
+done
+[ -x "$root/usr/local/bin/vesper-welcome" ] || fail "missing $root/usr/local/bin/vesper-welcome"
+
+# The desktop file is named after the window's Wayland app id: the domain Main.qml sets,
+# reversed, plus "qml" (qml6's own name). KWin finds the icon and the dock the launcher by it.
+domain=$(sed -n 's/.*Qt\.application\.domain = "\([a-z0-9.-]*\)";.*/\1/p' "$qml")
+[ -n "$domain" ] || fail "no Qt.application.domain in $qml"
+app_id=$(printf '%s\n' "$domain" | awk -F. '{ s = $NF; for (i = NF - 1; i >= 1; i--) s = s "." $i; print s }').qml
+[ "$(basename "$entry")" = "$app_id.desktop" ] ||
+	fail "the desktop file is $(basename "$entry"), but the window's app id is $app_id"
+
+# Programs: the window (qml6), the command (flock, dbus-send, kwriteconfig6) and what the
+# buttons run (kcmshell6, kioclient, vesper-settings).
+for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
+	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
+done
+[ -x "$root/usr/local/bin/vesper-settings" ] || fail "missing /usr/local/bin/vesper-settings"
+# QML modules it imports; plasma-nm's own module gives the connection state (behind a
+# Loader, so Welcome would still open without it, but the Network page would lose it).
+for module in QtQuick/Controls QtQuick/Layouts QtQuick/Window org/kde/kirigami \
+	org/kde/plasma/plasma5support org/kde/plasma/networkmanagement; do
+	found=$(find "$root"/usr/lib/*/qt6/qml/$module -maxdepth 0 -type d 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "missing QML module $module"
+done
+found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plasma_engine_executable.so' 2>/dev/null | head -n 1)
+[ -n "$found" ] || fail "missing Plasma's executable engine (plasma_engine_executable.so)"
+
+# In the real image (not in tests), load the window offscreen: a missing or renamed QML
+# import fails the build instead of shipping a window that doesn't open. The chroot has no
+# system bus, so plasma-nm reports 0 (Unknown) here; -1 means its module didn't load, and
+# the Network page would never know the connection's state.
+if [ -z "$root" ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	cp "$pages"/*.qml "$tmp/"
+	cat >"$tmp/Load.qml" <<'QML'
+import QtQuick
+Main {
+    Component.onCompleted: Qt.callLater(function() { console.log("VESPER_WELCOME_LOADED network=" + connectivity + "."); Qt.quit() })
+}
+QML
+	mkdir -m 700 "$tmp/run"
+	if ! out=$(cd "$tmp" && HOME=$tmp XDG_RUNTIME_DIR=$tmp/run XDG_CACHE_HOME=$tmp/cache \
+		XDG_CONFIG_HOME=$tmp/config XDG_DATA_HOME=$tmp/data QML_DISABLE_DISK_CACHE=1 \
+		QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+		timeout 120 qml6 "$tmp/Load.qml" 2>&1) ||
+		! printf '%s\n' "$out" | grep -q VESPER_WELCOME_LOADED; then
+		printf '%s\n' "$out" >&2
+		fail "Main.qml did not load (output above)"
+	fi
+	if printf '%s\n' "$out" | grep -q 'network=-1\.'; then
+		printf '%s\n' "$out" >&2
+		fail "plasma-nm's NetworkStatus did not load (output above)"
+	fi
+fi
+echo "vesper-welcome: window and programs found"

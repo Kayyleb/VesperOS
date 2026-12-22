@@ -18,6 +18,7 @@ fail() {
 
 [ -f "$qml" ] || fail "missing $qml"
 [ -f "$pages/FileSearch.qml" ] || fail "missing $pages/FileSearch.qml"
+[ -f "$pages/VesperSwitch.qml" ] || fail "missing $pages/VesperSwitch.qml"
 [ -x "$root/usr/local/bin/vesper-settings" ] || fail "missing $root/usr/local/bin/vesper-settings"
 [ -f "$root/usr/share/applications/org.vesper.settings.qml.desktop" ] ||
 	fail "missing $root/usr/share/applications/org.vesper.settings.qml.desktop"

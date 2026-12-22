@@ -1,0 +1,6 @@
+# Comes before Debian's file of this name in /usr/share: whatever asks for KDE Connect over
+# D-Bus (Plasma's system tray does at every login, Dolphin's menus, the settings page)
+# gets the daemon only once the user has allowed it.
+[D-BUS Service]
+Name=org.kde.kdeconnect
+Exec=/usr/lib/vesper/kdeconnect-daemon

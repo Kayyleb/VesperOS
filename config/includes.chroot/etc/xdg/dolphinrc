@@ -1,0 +1,11 @@
+# Dolphin, system-wide defaults (users' own ~/.config/dolphinrc wins).
+#
+# Hidden files are shown by default (owner, 2026-12-21). The default view lives in each
+# user's ~/.local/share/dolphin/view_properties/global/.directory (from /etc/skel).
+# Dolphin 25.04 (trixie) deletes that file the first time it saves the shared view
+# ("same view for all folders", GlobalViewProps=true, its default), so the setting was
+# gone from the second launch on (KDE bug 507607 and related). With per-folder views each
+# folder without settings of its own reads the default view and never writes it back;
+# a view changed in a folder is remembered for that folder.
+[General]
+GlobalViewProps=false

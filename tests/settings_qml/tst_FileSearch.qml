@@ -333,6 +333,31 @@ Item {
                 verify(page.note && page.note.text === "Settings reset to defaults.")
             }
 
+            // Vesper's switch (VesperSwitch.qml): on and off differ in fill, not just outline.
+            function test_switchesDrawTheirState() {
+                vesper({status: {unwatched: 1}})
+                const on = buttonAt(page, "Include hidden files and folders")
+                const off = buttonAt(page, "Rank files you open higher")
+                for (const control of [on, off, buttonAt(page, "File search")]) {
+                    verify(!!control, "missing switch")
+                    verify(control.trackOnColor !== undefined, "not a VesperSwitch: " + control.text)
+                }
+                compare(on.checked, true)
+                compare(off.checked, false)
+                const track = s => s.indicator
+                const knob = s => s.indicator.children[0]
+                verify(Qt.colorEqual(track(on).color, on.trackOnColor), "on: track is not the accent")
+                verify(Qt.colorEqual(track(off).color, off.trackOffColor), "off: track is not the off colour")
+                verify(!Qt.colorEqual(on.trackOnColor, on.trackOffColor), "on and off tracks are the same colour")
+                verify(Qt.colorEqual(knob(on).color, on.knobOnColor), "on: knob is not the on-accent colour")
+                verify(Qt.colorEqual(knob(off).color, off.knobOffColor), "off: knob is not white")
+                verify(knob(on).x + knob(on).width / 2 > track(on).width / 2, "on: knob is not on the right")
+                verify(knob(off).x + knob(off).width / 2 < track(off).width / 2, "off: knob is not on the left")
+                // The text still sits beside the track, not under it.
+                verify(on.contentItem.x + on.contentItem.leftPadding >= track(on).x + track(on).width,
+                       "the label overlaps the track")
+            }
+
             function test_unwatchedOnlyWhenExpanded() {
                 vesper({status: {unwatched: 1}})
                 const start = events().length

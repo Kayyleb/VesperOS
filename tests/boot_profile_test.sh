@@ -53,6 +53,7 @@ awk -v n="$now" -v d="$1" 'BEGIN { printf "%.2f 0.00\n", n + d }' >"$VESPER_ROOT
 SH
 cat >"$bin/pgrep" <<'SH'
 #!/bin/sh
+[ "$*" != '-x kdeconnectd' ] || exit 1
 [ "$1 $2 $3" = "-u 1000 -x" ] || { echo "pgrep $*" >>"$FAKE_STATE/unexpected"; exit 2; }
 if [ "$4" = ksplashqml ]; then
     read -r left <"$FAKE_STATE/splash"
@@ -202,7 +203,7 @@ sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
 expected='== vesper-boot-profile part 1|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
 expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== live-config-log|== default-locale|== medium|"
 expected="$expected== initrd-magic|== memory|== pressure|== firewall|== firewall-rules|== apparmor|== listening|== cpu-times|== plot.gz.b64|"
-expected="$expected== vesper-boot-profile part 2|== cpu-times|== user-blame|== initramfs-conf|== initrd-contents|== initrd-modules|== journal.gz.b64|== vesper-boot-profile done|"
+expected="$expected== vesper-boot-profile part 2|== listening-late|== kdeconnectd|== cpu-times|== user-blame|== initramfs-conf|== initrd-contents|== initrd-modules|== journal.gz.b64|== vesper-boot-profile done|"
 [ "$sections" = "$expected" ] || fail "fw_cfg: sections were $sections"
 # Milestones: ksplashqml shows up in three checks, so it is gone after two half-second polls.
 marks=$(awk '/^== marks$/ { on = 1; next } /^== / { on = 0 } on' "$report")
@@ -254,7 +255,8 @@ apparmor.service: inactive
 profiles: 2' ] || fail 'fw_cfg: AppArmor state missing or wrong'
 [ "$(awk '/^== firewall-rules$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'ipv4 -S INPUT (iptables)
 ipv6 -S INPUT (ip6tables)' ] || fail 'fw_cfg: the kernel rules are missing or wrong'
-grep -Fxq 'ss -Htuln' "$report" || fail 'fw_cfg: no listening sockets'
+[ "$(grep -Fxc 'ss -Htulnp' "$report")" -eq 2 ] || fail 'fw_cfg: listening sockets not sampled twice'
+grep -Fxq 'not running' "$report" || fail "fw_cfg: KDE Connect's state is missing"
 [ "$(blob "$report" plot)" = '<svg>plot</svg>' ] || fail 'fw_cfg: plot blob does not decode'
 [ "$(blob "$report" journal)" = 'journal -b -o short-monotonic --no-pager' ] ||
     fail 'fw_cfg: journal blob does not decode'

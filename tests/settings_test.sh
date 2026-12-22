@@ -26,6 +26,7 @@ hook = Path('config/hooks/live/0420-vesper-settings.hook.chroot').resolve()
 qml = Path('usr/share/vesper/settings/Main.qml')
 launcher = Path('usr/local/bin/vesper-settings')
 file_search = qml.with_name('FileSearch.qml')
+vesper_switch = qml.with_name('VesperSwitch.qml')
 switch = launcher.with_name('vesper-file-search')
 desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
 qt = Path('usr/lib/x86_64-linux-gnu/qt6')
@@ -169,7 +170,7 @@ class Settings(unittest.TestCase):
 
     def test_build_hook(self):
         root = work / 'image root'
-        for path in (qml, file_search, launcher, switch, desktop):
+        for path in (qml, file_search, vesper_switch, launcher, switch, desktop):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
             shutil.copy2(includes / path, root / path)
 
@@ -231,7 +232,8 @@ class Settings(unittest.TestCase):
         run_hook('keep each tile on one line')
         (root / qml).write_text(source)
 
-        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, launcher, switch, baloo, desktop]:
+        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, vesper_switch, launcher, switch, baloo,
+                     desktop]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')
                 try:

@@ -42,6 +42,8 @@
 # fw_cfg entry and an SMBIOS credential) to its third UART, OUTDIR/boot-profile.txt;
 # OUTDIR/boot-timing.txt records when QEMU started (epoch seconds), the first frame
 # showing the desktop (seconds after that, 30 s cadence) and the result.
+# The guest has a network card on a network that leads nowhere (restrict=on: DHCP only), so
+# programs that listen once a network is up do it here, where check-privacy.sh sees them.
 accel=none
 firmware=none
 duration=${3-420}
@@ -158,7 +160,8 @@ fi
 qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
     -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
     -drive if=pflash,format=raw,file=vars.fd -cdrom live.iso -boot order=d \
-    -vga none -device virtio-vga,xres=1280,yres=800 -device virtio-keyboard-pci -nic none -display none -no-reboot \
+    -vga none -device virtio-vga,xres=1280,yres=800 -device virtio-keyboard-pci -display none -no-reboot \
+    -netdev user,id=net0,restrict=on -device virtio-net-pci,netdev=net0,romfile= \
     -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log -serial file:probe.log \
     -serial file:artifacts/boot-profile.txt -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
     -smbios type=11,value=io.systemd.credential:vesper.boot-profile=1 \

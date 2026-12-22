@@ -9,7 +9,6 @@ export TMPDIR="$work"
 
 live_config=config/includes.chroot/usr/lib/live/config
 component=$live_config/2000-vesper-session
-welcome=config/includes.chroot/etc/xdg/plasma-welcomerc
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
@@ -138,12 +137,12 @@ state=$root/var/lib/live/config/vesper-session
     fail 'live-session component recorded completion after the kscreenlockerrc write failed'
 echo 'PASS: failed kscreenlockerrc write exits non-zero without recording completion'
 
-python3 -I - "$work" "$welcome" <<'PY'
+python3 -I - "$work" <<'PY'
 import re
 import sys
 from pathlib import Path
 
-work, welcome = map(Path, sys.argv[1:])
+work = Path(sys.argv[1])
 
 
 def require(condition, message):
@@ -211,11 +210,4 @@ for case_dir in sorted(work.glob("*/root")):
                 f"{notifier}: Hidden=true landed in another group")
     print(f"PASS: {case_dir.parent.name} first boot, idempotency and effective KDE settings")
 
-welcome_groups = kde_ini(welcome)
-require(welcome_groups.get(("General",), {}).get("LastSeenVersion"),
-        f"{welcome} [General] needs a non-empty LastSeenVersion")
-check_values(welcome, welcome_groups, ("General",), ShowUpdatePage="false")
-require(all(group.get("LiveEnvironment", "").lower() != "true" for group in welcome_groups.values()),
-        f"{welcome} enables LiveEnvironment")
-print("PASS: Plasma Welcome Center auto-launch settings")
 PY

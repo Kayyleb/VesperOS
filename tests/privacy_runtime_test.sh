@@ -16,14 +16,17 @@ fail() {
 
 [ -x "$check" ] || fail "$check is not executable"
 
-# report NAME FIREWALL APPARMOR: a report with those section bodies around other sections.
+# report NAME FIREWALL APPARMOR [LISTENING [RULES [LATE [KDECONNECTD]]]]: a report with
+# those section bodies around other sections.
 report() {
 	{
 		printf '== vesper-boot-profile part 1\n== pressure\ncpu some avg10=0.00\n'
 		printf '== firewall\n%s\n' "$2"
-		printf '== firewall-rules\n%s\n' "${4-$good_rules}"
+		printf '== firewall-rules\n%s\n' "${5-$good_rules}"
 		printf '== apparmor\n%s\n' "$3"
-		printf '== listening\ntcp LISTEN 0 50 *:1716 *:*\n== cpu-times\nps\n'
+		printf '== listening\n%s\n== cpu-times\nps\n' "${4-$good_ls}"
+		printf '== vesper-boot-profile part 2\n== listening-late\n%s\n' "${6-$good_ls}"
+		printf '== kdeconnectd\n%s\n== vesper-boot-profile done\n' "${7-not running}"
 	} >"$work/$1"
 }
 # As trixie's ufw 0.36.2 and iptables print them.
@@ -31,6 +34,13 @@ good_fw='Status: active
 Logging: on (low)
 Default: deny (incoming), allow (outgoing), disabled (routed)
 New profiles: skip'
+# Loopback only, plus a DHCP client: allowed.
+good_ls='udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*
+udp UNCONN 0 0 0.0.0.0%lo:5353 0.0.0.0:*
+tcp LISTEN 0 4096 127.0.0.1:631 0.0.0.0:*
+tcp LISTEN 0 4096 [::1]:631 [::]:*
+udp UNCONN 0 0 0.0.0.0%enp1s0:68 0.0.0.0:* users:(("NetworkManager",pid=700,fd=26))
+udp UNCONN 0 0 [fe80::1%enp1s0]:546 [::]:* users:(("NetworkManager",pid=700,fd=27))'
 good_rules='ipv4 -P INPUT DROP
 ipv4 -A INPUT -j ufw-before-logging-input
 ipv4 -A INPUT -j ufw-before-input
@@ -62,10 +72,10 @@ fails() {
 report good "$good_fw" "$good_aa"
 passes good
 grep -Fq 'firewall active' "$work/out" || fail 'good: no summary line'
-grep -Fq '*:1716' "$work/out" || fail 'good: listening sockets not printed'
+grep -Fq '127.0.0.1:631' "$work/out" || fail 'good: listening sockets not printed'
 
 # Over a UART every line ends in CR LF.
-sed 's/$/\r/' "$work/good" >"$work/crlf"
+awk '{ printf "%s\r\n", $0 }' "$work/good" >"$work/crlf"
 passes crlf
 
 report inactive 'Status: inactive' "$good_aa"
@@ -79,7 +89,7 @@ fails allow 'does not deny incoming'
 rules() {
 	changed=$(printf '%s\n' "$good_rules" | sed "$2")
 	[ "$changed" != "$good_rules" ] || fail "$1: the change did nothing"
-	report "$1" "$good_fw" "$good_aa" "$changed"
+	report "$1" "$good_fw" "$good_aa" "$good_ls" "$changed"
 	fails "$1" "$3"
 }
 rules accept4 's/^ipv4 -P INPUT DROP/ipv4 -P INPUT ACCEPT/' 'does not drop incoming IPv4'
@@ -108,6 +118,48 @@ fails error 'the firewall is not active'
 	printf '== listening\nStatus: active\nDefault: deny (incoming)\n'
 } >"$work/elsewhere"
 fails elsewhere 'the firewall is not active'
+
+# A rule that lets connections in.
+report allow-rule "$(printf '%s\n\nTo                         Action      From\n--                         ------      ----\n1714:1764/tcp (KDE Connect) ALLOW IN    192.168.0.0/16' "$good_fw")" "$good_aa"
+fails allow-rule 'rules that allow incoming connections'
+grep -Fq '1714:1764/tcp (KDE Connect) ALLOW IN' "$work/err" || fail 'allow-rule: the rule is not named'
+report limit-rule "$(printf '%s\n\n22/tcp                     LIMIT IN    Anywhere' "$good_fw")" "$good_aa"
+fails limit-rule 'rules that allow incoming connections'
+# An outgoing rule is fine.
+report allow-out "$(printf '%s\n\nTo                         Action      From\n--                         ------      ----\n53                         ALLOW OUT   Anywhere' "$good_fw")" "$good_aa"
+passes allow-out
+
+# KDE Connect listening on every address, as before it was turned off.
+report kdeconnect "$good_fw" "$good_aa" "$(printf '%s\nudp UNCONN 0 0 *:1716 *:*\ntcp LISTEN 0 50 *:1716 *:*' "$good_ls")"
+fails kdeconnect 'listening on the network'
+grep -Fq 'tcp LISTEN 0 50 *:1716' "$work/err" || fail 'kdeconnect: the listener is not named'
+if grep -Fq '127.0.0.1:631' "$work/err"; then fail 'kdeconnect: a loopback listener was reported as exposed'; fi
+report ipv6 "$good_fw" "$good_aa" 'tcp LISTEN 0 128 [::]:22 [::]:*'
+fails ipv6 'listening on the network'
+report lan "$good_fw" "$good_aa" 'tcp LISTEN 0 128 192.168.1.5:8080 0.0.0.0:*'
+fails lan 'listening on the network'
+report dhcp-tcp "$good_fw" "$good_aa" 'tcp LISTEN 0 128 0.0.0.0:68 0.0.0.0:*'
+fails dhcp-tcp 'listening on the network'
+report dhcp-other "$good_fw" "$good_aa" 'udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:* users:(("backdoor",pid=9,fd=3))'
+fails dhcp-other 'listening on the network'
+report quiet "$good_fw" "$good_aa" ''
+passes quiet
+# KDE Connect as #45's first version had it: started by the system tray, not listening yet
+# at the first sample.
+report late "$good_fw" "$good_aa" "$good_ls" "$good_rules" 'udp UNCONN 0 0 *:1716 *:* users:(("kdeconnectd",pid=1200,fd=20))'
+fails late 'listening on the network (listening-late)'
+report daemon "$good_fw" "$good_aa" "$good_ls" "$good_rules" "$good_ls" running
+fails daemon "KDE Connect's daemon runs"
+sed '/^== kdeconnectd$/,$d' "$work/good" >"$work/cut"
+fails cut 'listening-late section is cut short'
+sed '/^== kdeconnectd$/,/^not running$/d' "$work/good" >"$work/no-kdeconnectd"
+fails no-kdeconnectd 'no kdeconnectd section'
+sed '/^== listening-late$/,/^== kdeconnectd$/d' "$work/good" >"$work/no-late"
+fails no-late 'no listening-late section'
+{
+	printf '== firewall\n%s\n== apparmor\n%s\n' "$good_fw" "$good_aa"
+} >"$work/no-listening"
+fails no-listening 'no listening section'
 
 printf '== vesper-boot-profile part 1\n== apparmor\n%s\n' "$good_aa" >"$work/no-firewall"
 fails no-firewall 'no firewall section'

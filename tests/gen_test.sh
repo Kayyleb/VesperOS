@@ -1611,7 +1611,7 @@ PY
 
 launcher_tokens() {
     output="$work/Tokens.qml"
-    python3 -B tools/gen/launcher.py --tokens "$tokens" --out "$output"
+    python3 -B tools/gen/launcher.py --tokens "$tokens" --out "$output" --skip-welcome
     cmp "$output" "$share/plasma/plasmoids/org.vesper.launcher/contents/ui/Tokens.qml"
     check_launcher_tokens "$tokens" "$output"
 
@@ -1632,7 +1632,7 @@ data['selection_alpha'] = 0.39
 data['radius'].update(launcher=31, button=23, row=19, keycap=8)
 dest.write_text(json.dumps(data))
 PY
-    python3 -B tools/gen/launcher.py --tokens "$work/launcher.json" --out "$output"
+    python3 -B tools/gen/launcher.py --tokens "$work/launcher.json" --out "$output" --skip-welcome
     check_launcher_tokens "$work/launcher.json" "$output"
 }
 
@@ -1669,6 +1669,80 @@ for name, radius in [('panel', 'launcher'), ('tile', 'button'), ('row', 'row'), 
 for name, value in expected.items():
     assert properties[name] == str(value), (source, name, properties[name], value)
 PY
+}
+
+welcome_tokens() {
+    # The Welcome app's Tokens.qml comes out of the same generator as the launcher's.
+    output="$work/welcome-Tokens.qml"
+    python3 -B tools/gen/launcher.py --tokens "$tokens" --out "$work/launcher-Tokens.qml" --welcome-out "$output" >/dev/null
+    cmp "$output" "$share/vesper/welcome/Tokens.qml"
+    python3 - "$tokens" "$output" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+source, output = map(Path, sys.argv[1:])
+data = json.loads(source.read_text())
+text = output.read_text()
+properties = dict(re.findall(r'^\s*readonly property \w+ (\w+):\s*(.+)$', text, re.M))
+
+
+def rgba(color):
+    channels = [f'{channel / 255:.4f}' for channel in bytes.fromhex(color[1:])]
+    return 'Qt.rgba(' + ', '.join([*channels, '1']) + ')'
+
+
+dark, light = data['modes']['dark'], data['modes']['light']
+assert properties['text'] == f"dark ? {rgba(dark['text'])} : {rgba(light['text'])}", properties['text']
+assert properties['sub'] == f"dark ? {rgba(dark['sub'])} : {rgba(light['sub'])}", properties['sub']
+assert properties['window'] == (
+    f"dark ? {rgba(dark['surface']['window'])} : {rgba(light['surface']['window'])}"), properties['window']
+# One swatch per accent, in order, dark and light from the tokens.
+swatches = re.findall(r'^\s*"(\w+)": dark \? (Qt\.rgba\([^)]*\)) : (Qt\.rgba\([^)]*\))', text, re.M)
+assert [name for name, _, _ in swatches] == data['accents'], swatches
+for name, d, l in swatches:
+    assert d == rgba(dark['accent'][name]) and l == rgba(light['accent'][name]), name
+assert properties['cardRadius'] == str(data['radius']['launcher'])
+assert properties['buttonRadius'] == str(data['radius']['button'])
+PY
+    # Text under 4.5:1 or a swatch under 3:1 on the window is refused, and nothing is written.
+    # Values just under the limits pin them (4.46:1 text, 2.64:1 swatch); values just over
+    # (4.73:1, 3.09:1) must still be accepted.
+    python3 - "$tokens" "$work" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source, out = Path(sys.argv[1]), Path(sys.argv[2])
+def variant(name, mode, key, value, accent=False):
+    data = json.loads(source.read_text())
+    if accent:
+        data['modes'][mode]['accent'][key] = value
+    else:
+        data['modes'][mode][key] = value
+    (out / f'{name}.json').write_text(json.dumps(data))
+variant('low-text', 'light', 'sub', '#9a9ca3')
+variant('low-main-text', 'light', 'text', '#747478')
+variant('low-swatch', 'dark', 'sage', '#2a3a2e', accent=True)
+variant('near-swatch', 'dark', 'sage', '#506454', accent=True)
+variant('ok-text', 'light', 'sub', '#707074')
+variant('ok-swatch', 'dark', 'sage', '#5c6e60', accent=True)
+PY
+    for good in ok-text ok-swatch; do
+        python3 -B tools/gen/launcher.py --tokens "$work/$good.json" --out "$work/launcher-Tokens.qml" \
+            --welcome-out "$work/accepted.qml" >"$work/accepted.out" 2>&1 || { echo "$good: refused"; return 1; }
+    done
+    for bad in low-text low-main-text low-swatch near-swatch; do
+        rm -f "$work/refused.qml"
+        if python3 -B tools/gen/launcher.py --tokens "$work/$bad.json" --out "$work/launcher-Tokens.qml" \
+            --welcome-out "$work/refused.qml" >"$work/refused.out" 2>&1; then
+            echo "$bad: accepted"
+            return 1
+        fi
+        grep -q 'welcome tokens refused' "$work/refused.out"
+        [ ! -e "$work/refused.qml" ]
+    done
 }
 
 make_gen_outputs() {
@@ -1914,6 +1988,7 @@ run_case 'Plasma theme: dialog frame, margins, masks and shadow tiles' check_pla
 run_case 'Plasma theme: a 30 px dock radius resizes the frame and shadow corners' plasmatheme_resize
 
 run_case 'launcher: committed Tokens.qml, palette, radii and geometry' launcher_tokens
+run_case 'welcome: committed Tokens.qml, accents and radii; low contrast is refused' welcome_tokens
 
 run_case 'installer: exact output files, shared app icons, branding fields and slideshow' installer_generate
 run_case 'installer: branding and icon match the committed files' installer_committed "$installer/branding" "$installer/icons"

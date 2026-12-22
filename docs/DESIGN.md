@@ -47,6 +47,14 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 
 CI fails if `make gen` would change a committed file.
 
+## Switch
+
+On: the track is filled with the accent and the knob sits at the end of it in the on-accent
+color. Off: a faint track (the text color at 0.18 in light mode, 0.16 in dark:
+`switch_off` in the tokens) with a white knob at the start. Every accent keeps on and off
+at least 3:1 apart; Amber in light mode is the closest (3.13:1). Drawn by
+`config/includes.chroot/usr/share/vesper/settings/VesperSwitch.qml`.
+
 ## Logo
 
 A square-root sign, which is the V of Vesper, with the evening star at the end of its

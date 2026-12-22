@@ -3,3 +3,6 @@ ufw
 apparmor
 apparmor-utils
 cryptsetup
+# The admin prompt vesper-kdeconnect uses to open KDE Connect's ports. Listed because it
+# otherwise comes only with the installer's settings, which installed systems remove.
+pkexec

@@ -18,6 +18,9 @@ kate
 marknote
 gwenview
 okular
+# Video and music (owner, 2026-12-21): KDE's players, from Debian.
+haruna
+elisa
 ark
 kde-spectacle
 # Vesper Settings (/usr/share/vesper/settings/Main.qml): Qt's qml runtime and the QML
@@ -30,6 +33,14 @@ qml6-module-qtquick-dialogs
 qml6-module-qtquick-layouts
 qml6-module-org-kde-kirigami
 qml6-module-org-kde-plasma-plasma5support
+
+# Welcome to Vesper (/usr/share/vesper/welcome/Main.qml): the window's own QML modules (its
+# plasma-nm module, org.kde.plasma.networkmanagement, comes with plasma-nm above), and
+# kioclient and kcmshell6 for its buttons (kde-cli-tools; trixie's kioclient has no 6).
+qml-qt6
+qml6-module-qtquick
+qml6-module-qtquick-window
+kde-cli-tools
 
 # Vesper launcher (org.vesper.launcher): QML modules beyond Plasma's own; Plasma's
 # app and KRunner models (org.kde.plasma.private.kicker) come with plasma-workspace.

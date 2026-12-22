@@ -119,6 +119,11 @@ apparmor_state() {
 	printf 'profiles: %s\n' "$(awk 'END { print NR }' "$root/sys/kernel/security/apparmor/profiles" 2>&1)"
 }
 
+# KDE Connect starts only once its user allows it (/usr/lib/vesper/kdeconnect-daemon).
+kdeconnect_state() {
+	if pgrep -x kdeconnectd >/dev/null; then echo running; else echo 'not running'; fi
+}
+
 # The kernel's own rules for incoming traffic, IPv4 then IPv6. `ufw status` reads its
 # "deny (incoming)" from ufw's settings, so it says that even if the kernel accepts all.
 firewall_rules() {
@@ -247,7 +252,7 @@ trap 'rm -f "$marks" "$part"' 0
 	section firewall env LC_ALL=C ufw status verbose
 	section firewall-rules firewall_rules
 	section apparmor apparmor_state
-	section listening ss -Htuln
+	section listening ss -Htulnp
 	section cpu-times cpu_times
 	blob plot systemd-analyze plot
 } >"$part"
@@ -261,6 +266,8 @@ ionice -c 3 -p "$$" >/dev/null 2>&1 || :
 {
 	printf '== vesper-boot-profile part 2\n'
 	awk -v u="$(up)" 'BEGIN { printf "uptime=%.3f\n", u }'
+	section listening-late ss -Htulnp
+	section kdeconnectd kdeconnect_state
 	section cpu-times cpu_times
 	if [ -n "$uid" ]; then
 		section user-blame as_user systemd-analyze --user blame --no-pager

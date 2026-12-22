@@ -98,7 +98,8 @@ jobs:
   # Vesper Settings' File Search page (FileSearch.qml) in trixie: qmltestrunner under a
   # private session bus, offscreen, with Plasma's real D-Bus QML module and executable
   # engine (plasma-workspace), a fake vesper-search daemon (python3-dbus, with python3-gi
-  # for its main loop) and a fake switch helper.
+  # for its main loop) and a fake switch helper. Welcome to Vesper's window is tested here
+  # too (tests/welcome_qml_test.sh): a fake plasma-nm module, no bus needed.
   settings-qml:
     runs-on: ubuntu-latest
     # The suite takes about two minutes; a hang (a dialog left open) must not run for hours.
@@ -116,7 +117,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             qml-qt6 qt6-declarative-dev-tools qml6-module-qttest qml6-module-qtcore \
             qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
-            qml6-module-qtquick-window qml6-module-org-kde-kirigami \
+            qml6-module-qtquick qml6-module-qtquick-window qml6-module-org-kde-kirigami \
             qml6-module-org-kde-plasma-plasma5support plasma-workspace \
             dbus-daemon python3 python3-dbus python3-gi
       # The check job runs this without Qt; here its window really opens (offscreen).
@@ -124,6 +125,9 @@ jobs:
         run: sh tests/settings_test.sh
       - name: Test the File Search page
         run: sh tests/settings_qml_test.sh
+      # Welcome to Vesper, with a fake plasma-nm module (and without one).
+      - name: Test the Welcome window
+        run: sh tests/welcome_qml_test.sh
 
   build:
     needs: [check, rust, rust-deny, deb, settings-qml]
