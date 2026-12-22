@@ -334,7 +334,7 @@ choice = "baloo"
 seen_pages = set()
 import time  # real time, for the wait on the page marker
 confirm_attempt = 0
-edits = 0
+tries = 1
 home = Path.cwd() / "guest-home"
 home.mkdir()
 Path("probe.log").touch()
@@ -432,11 +432,11 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert len(char) == 1
                     probe_text += char
                     last_typed = now
-                elif key == "ctrl-a" and probe_phase == "verified":
-                    # The edit wasn't confirmed: once more, in the same editor.
-                    edits += 1
-                    assert edits == 1 and launcher_failure in ("missing-result", "wrong-file", "lost-keys")
-                    probe_phase, probe_text = "editor", ""
+                # Not opened, or the edit wasn't confirmed: all of it once more.
+                elif key == "esc" and probe_phase in ("search", "editor", "verified") and tries == 1:
+                    assert launcher_failure in ("missing-result", "wrong-file", "lost-keys", "no-window")
+                    tries = 2
+                    probe_phase, probe_time, probe_text = "index", now - 5, ""
                 elif key == "ctrl-a":
                     assert probe_phase in ("open-settings", "confirm", "verify", "editor", "report-typing", "restore")
                     assert now - probe_time >= (5 if probe_phase == "editor" else 2)
@@ -517,7 +517,7 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert probe_phase == "editor" and probe_text == "edited-" + nonce
                     if launcher_failure != "missing-result":
                         target = home / "other.txt" if launcher_failure == "wrong-file" else path
-                        lost = launcher_failure == "lost-keys" and edits == 0
+                        lost = launcher_failure == "lost-keys" and tries == 1
                         target.write_text((probe_text[:9] if lost else probe_text) + "\n")
                     probe_phase, probe_text = "saved", ""
                 elif key == "alt-f2" and probe_phase == "saved":
@@ -528,8 +528,8 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     probe_phase = "verified"
                     (fixtures / "verified-at").write_text(str(now))
                 # A missed or unsaved file: the harness asks the guest what it knows.
-                elif key == "esc" and probe_phase == "verified":
-                    assert launcher_failure in ("missing-result", "wrong-file"), launcher_failure
+                elif key == "esc" and probe_phase in ("editor", "verified"):
+                    assert launcher_failure in ("missing-result", "wrong-file", "no-window"), launcher_failure
                     probe_phase = "report"
                 elif key == "alt-f2" and probe_phase == "report":
                     probe_phase, probe_time = "report-typing", now
@@ -763,8 +763,11 @@ check_switch() {
 light_pass='^pass, desktop reached at 30s and still showing at the end, launcher opened after 2s and closed after 3s, Konsole launched after 4s, indexed file opened and saved, switched in Settings and back'
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
+if grep -q 'second try' "$work/out"; then echo 'FAIL: a clean run warns about a second try' >&2; exit 1; fi
 (launcher_failure=retry boot_case 'guest checks succeed on retry' desktop desktop 0 "${light_pass}$")
-(launcher_failure=lost-keys boot_case 'keys lost in the edit, typed again' desktop desktop 0 "${light_pass}$")
+(launcher_failure=lost-keys boot_case 'keys lost in the edit, all of it again' desktop desktop 0 "${light_pass}$"
+ grep -q '^::warning::the file check needed a second try' "$work/out"
+ [ -f "$output/file-results-1.png" ])
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
 boot_case 'idle lock screen at the end' desktop lock-screen 1 \
     '^desktop lost: final\.png top bar rows are 1\.0 bare sky'

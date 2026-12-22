@@ -523,6 +523,38 @@ report_file_probe() (
     tr -d '\r' <probe.log >artifacts/file-probe.log
 )
 
+# Open the probe file from the launcher by its name. Fails, with $probe_miss saying why, if
+# no window shows up.
+open_probe_file() {
+    launcher_start=$(date +%s)
+    monitor 'sendkey meta_l' || fail 'sendkey failed'
+    wait_launcher open 20 file-launcher.png || fail 'file probe launcher did not open'
+    # An editor left open by a first try looks like the launcher to that check.
+    if [ "$attempt" = 2 ]; then ui_sleep 3; fi
+    monitor "type $probe" || fail 'could not type probe filename'
+    ui_sleep 5
+    capture file-results.png 0
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    ui_sleep 5
+    capture file-opened.png 0
+    editor_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
+        artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
+    probe_miss="editor frame differs from desktop in only $editor_change of pixels"
+    LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }'
+}
+
+# Even a plausible application screenshot cannot identify its document: replace its text,
+# save, and have the guest look for that text in the file.
+edit_probe_file() {
+    probe_miss='the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it (file-probe.log has what the index knew)'
+    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+    monitor "type edited-$nonce" || fail 'could not type probe challenge'
+    monitor 'sendkey ctrl-s' || fail 'sendkey failed'
+    ui_sleep 1
+    run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
+    wait_probe_marker "saved-$nonce"
+}
+
 if [ -n "$expect_color" ]; then
     nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
     probe=vesperprobe-$nonce.txt
@@ -538,36 +570,25 @@ if [ -n "$expect_color" ]; then
     guest_confirms "vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && test -f ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1" "ready-$nonce" ||
         fail 'file probe setup failed: the File Search page did not switch to vesper, or the guest did not confirm file creation'
     ui_sleep 5
-    launcher_start=$(date +%s)
-    monitor 'sendkey meta_l' || fail 'sendkey failed'
-    wait_launcher open 20 file-launcher.png || fail 'file probe launcher did not open'
-    monitor "type $probe" || fail 'could not type probe filename'
-    ui_sleep 5
-    capture file-results.png 0
-    monitor 'sendkey ret' || fail 'sendkey failed'
-    ui_sleep 5
-    capture file-opened.png 0
-    editor_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
-        artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
-    LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }' ||
-        fail "file probe failed: editor frame differs from desktop in only $editor_change of pixels"
-    # Even a plausible application screenshot cannot identify its document. Twice, in case
-    # keys were lost in the text or in the command that checks it.
+    # Twice: a shared build machine can freeze for a second, longer than any keyboard buffer
+    # lasts, and the name or the text comes out garbled. A launcher that really can't find
+    # the file fails both times. A first miss is shown as a warning.
     saved=
     for attempt in 1 2; do
-        monitor 'sendkey ctrl-a' || fail 'sendkey failed'
-        monitor "type edited-$nonce" || fail 'could not type probe challenge'
-        monitor 'sendkey ctrl-s' || fail 'sendkey failed'
-        ui_sleep 1
-        run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
-        if wait_probe_marker "saved-$nonce"; then
+        if [ "$attempt" = 2 ]; then
+            echo '::warning::the file check needed a second try (file-results-1.png shows what was typed)'
+            cp artifacts/file-results.png artifacts/file-results-1.png
+            monitor 'sendkey esc' || fail 'sendkey failed'  # A launcher or KRunner left open.
+            ui_sleep 1
+        fi
+        if open_probe_file && edit_probe_file; then
             saved=yes
             break
         fi
     done
     [ -n "$saved" ] || {
         report_file_probe || :
-        fail 'file probe failed: the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it (file-probe.log has what the index knew)'
+        fail "file probe failed: $probe_miss"
     }
     monitor 'sendkey alt-f4' || fail 'sendkey failed'
     launcher_start=$(date +%s)
