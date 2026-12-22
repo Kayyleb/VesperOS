@@ -124,16 +124,15 @@ SH
 cat >"$bin/ufw" <<'SH'
 #!/bin/sh
 [ "$*" = 'status verbose' ] || { echo "ufw $*" >>"$FAKE_STATE/unexpected"; exit 1; }
-printf 'Status: active\nDefault: deny (incoming), allow (outgoing), deny (routed)\n'
+printf 'Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n'
 SH
 cat >"$bin/aa-enabled" <<'SH'
 #!/bin/sh
 echo Yes
 SH
-cat >"$bin/aa-status" <<'SH'
-#!/bin/sh
-[ "$*" = --profiled ] && echo 0
-SH
+for ipt in iptables ip6tables; do
+    printf '#!/bin/sh\necho "$* (%s)"\n' "$ipt" >"$bin/$ipt"
+done
 cat >"$bin/ss" <<'SH'
 #!/bin/sh
 echo "ss $*"
@@ -161,6 +160,8 @@ make_root() {
     mkdir -p "$root/var/log/live" "$root/etc/default"
     echo 'live-config: debconf hostname' >"$root/var/log/live/config.log"
     echo 'LANG=C.UTF-8' >"$root/etc/default/locale"
+    mkdir -p "$root/sys/kernel/security/apparmor"
+    printf 'one (enforce)\ntwo (complain)\n' >"$root/sys/kernel/security/apparmor/profiles"
     touch "$state/kwin_wayland" "$state/plasmashell"
     echo 3 >"$state/splash"
 }
@@ -196,7 +197,7 @@ cmp -s "$report" "$root/dev/ttyS2" || fail 'fw_cfg: the serial port did not get 
 sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
 expected='== vesper-boot-profile part 1|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
 expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== live-config-log|== default-locale|== medium|"
-expected="$expected== initrd-magic|== memory|== pressure|== firewall|== apparmor|== listening|== cpu-times|== plot.gz.b64|"
+expected="$expected== initrd-magic|== memory|== pressure|== firewall|== firewall-rules|== apparmor|== listening|== cpu-times|== plot.gz.b64|"
 expected="$expected== vesper-boot-profile part 2|== cpu-times|== user-blame|== initramfs-conf|== initrd-contents|== journal.gz.b64|== vesper-boot-profile done|"
 [ "$sections" = "$expected" ] || fail "fw_cfg: sections were $sections"
 # Milestones: ksplashqml shows up in three checks, so it is gone after two half-second polls.
@@ -240,10 +241,12 @@ contents=$(awk '/^== initrd-contents$/ { on = 1; next } /^== / { on = 0 } on' "$
      0.5 .' ] || fail "fw_cfg: initrd contents were:
 $contents"
 grep -Fxq 'cpu some avg10=1.00 avg60=0.50 avg300=0.10 total=1' "$report" || fail 'fw_cfg: no pressure'
-grep -Fxq 'Default: deny (incoming), allow (outgoing), deny (routed)' "$report" || fail 'fw_cfg: no firewall status'
+grep -Fxq 'Default: deny (incoming), allow (outgoing), disabled (routed)' "$report" || fail 'fw_cfg: no firewall status'
 [ "$(awk '/^== apparmor$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'lsm: Yes
 apparmor.service: inactive
-profiles: 0' ] || fail 'fw_cfg: AppArmor state missing or wrong'
+profiles: 2' ] || fail 'fw_cfg: AppArmor state missing or wrong'
+[ "$(awk '/^== firewall-rules$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'ipv4 -S INPUT (iptables)
+ipv6 -S INPUT (ip6tables)' ] || fail 'fw_cfg: the kernel rules are missing or wrong'
 grep -Fxq 'ss -Htuln' "$report" || fail 'fw_cfg: no listening sockets'
 [ "$(blob "$report" plot)" = '<svg>plot</svg>' ] || fail 'fw_cfg: plot blob does not decode'
 [ "$(blob "$report" journal)" = 'journal -b -o short-monotonic --no-pager' ] ||

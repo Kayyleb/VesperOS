@@ -4,7 +4,8 @@
 # Usage: check-privacy.sh REPORT
 #
 # Fails unless the report's first "== firewall" section (`ufw status verbose`, run as root
-# in the guest) says the firewall is active and denies incoming connections, and its
+# in the guest) says the firewall is active and denies incoming connections, the kernel's
+# rules ("== firewall-rules", IPv4 and IPv6) drop what ufw's chains don't accept, and its
 # "== apparmor" section says the kernel has AppArmor on. The live session doesn't load
 # AppArmor profiles (Debian skips them on a live system's overlay), so profiles are
 # reported, not checked. Listening sockets are printed for the log.
@@ -38,6 +39,23 @@ else
 	bad 'the report has no firewall section'
 fi
 
+if rules=$(section firewall-rules); then
+	for v in 4 6; do
+		printf '%s\n' "$rules" | grep -qx "ipv$v -P INPUT DROP" ||
+			bad "the kernel does not drop incoming IPv$v traffic by default"
+		chain=ufw-before-input
+		[ "$v" = 4 ] || chain=ufw6-before-input
+		printf '%s\n' "$rules" | grep -qx "ipv$v -A INPUT -j $chain" ||
+			bad "incoming IPv$v traffic does not go through ufw's rules"
+		# INPUT holds only ufw's own jumps: anything else could let traffic in before them.
+		extra=$(printf '%s\n' "$rules" | grep "^ipv$v -A INPUT " | grep -Ev '^ipv[46] -A INPUT -j ufw6?-[a-z-]+$' || :)
+		[ -z "$extra" ] || bad "rules besides ufw's own in INPUT:
+$extra"
+	done
+else
+	bad 'the report has no firewall-rules section'
+fi
+
 if apparmor=$(section apparmor); then
 	printf '%s\n' "$apparmor" | grep -qx 'lsm: Yes' || bad 'AppArmor is not enabled in the kernel'
 else
@@ -45,10 +63,10 @@ else
 fi
 
 if [ -n "$failed" ]; then
-	printf '%s\n' '--- firewall' "${firewall-}" '--- apparmor' "${apparmor-}" >&2
+	printf '%s\n' '--- firewall' "${firewall-}" '--- firewall-rules' "${rules-}" '--- apparmor' "${apparmor-}" >&2
 	exit 1
 fi
-echo 'check-privacy: firewall active, denies incoming; AppArmor on in the kernel'
+echo 'check-privacy: firewall active, incoming IPv4 and IPv6 dropped by the kernel; AppArmor on in the kernel'
 printf '%s\n' "$apparmor"
 if listening=$(section listening); then
 	printf 'Listening sockets:\n%s\n' "$listening"

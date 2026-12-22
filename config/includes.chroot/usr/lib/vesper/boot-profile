@@ -9,8 +9,9 @@
 #
 # It waits for the first user session's Plasma splash to close, then writes part 1:
 # milestones (seconds since the kernel started), systemd-analyze for the system and the
-# user, unit start times, live-config's log, the CPU time each process has used, and
-# systemd-analyze plot, the firewall's status, AppArmor's state and the listening sockets.
+# user, unit start times, live-config's log, the CPU time each process has used, the
+# firewall's status and live rules, AppArmor's state, the listening sockets, and
+# systemd-analyze plot.
 # 100 s later part 2: the CPU times again, the user's blame and the journal. Blobs are
 # gzip + base64 between "== NAME.gz.b64" and "== end". The report goes to
 # /run/vesper-boot-profile.txt (root only: it holds the journal, which other accounts
@@ -113,9 +114,16 @@ blob() {
 # AppArmor: the kernel's LSM, the profile service (Debian skips it on a live system) and
 # the profiles loaded. tests/boot/check-privacy.sh reads the "lsm:" line.
 apparmor_state() {
-	printf 'lsm: %s\n' "$(aa-enabled 2>&1)"
+	printf 'lsm: %s\n' "$(LC_ALL=C aa-enabled 2>&1)"
 	printf 'apparmor.service: %s\n' "$(systemctl is-active apparmor.service 2>&1)"
-	printf 'profiles: %s\n' "$(aa-status --profiled 2>&1)"
+	printf 'profiles: %s\n' "$(awk 'END { print NR }' "$root/sys/kernel/security/apparmor/profiles" 2>&1)"
+}
+
+# The kernel's own rules for incoming traffic, IPv4 then IPv6. `ufw status` reads its
+# "deny (incoming)" from ufw's settings, so it says that even if the kernel accepts all.
+firewall_rules() {
+	iptables -S INPUT 2>&1 | sed 's/^/ipv4 /'
+	ip6tables -S INPUT 2>&1 | sed 's/^/ipv6 /'
 }
 
 cpu_times() {
@@ -222,7 +230,8 @@ trap 'rm -f "$marks" "$part"' 0
 	section memory free -m
 	section pressure pressure
 	# The privacy defaults, checked by tests/boot/check-privacy.sh in CI.
-	section firewall ufw status verbose
+	section firewall env LC_ALL=C ufw status verbose
+	section firewall-rules firewall_rules
 	section apparmor apparmor_state
 	section listening ss -Htuln
 	section cpu-times cpu_times
