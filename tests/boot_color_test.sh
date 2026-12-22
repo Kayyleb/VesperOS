@@ -375,6 +375,8 @@ sys.exit(subprocess.run(sys.argv[2:], timeout=min(float(sys.argv[1]), 60)).retur
                 [ "$SERVICE_STATE" = active ] || exit 3 ;;
             *) exit 1 ;;
         esac""",
+    "vesper-search": '[ "$BOOT_TEST_LAUNCHER_FAILURE" = missing-result ] || echo "stub-index $*"',
+    "journalctl": 'echo "stub-journal $*"',
     "sudo": '[ "$*" = "-n tee /dev/ttyS1" ] && cat >>probe.log'
 }.items():
     executable = guest_bin / program
@@ -430,7 +432,7 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     probe_text += char
                     last_typed = now
                 elif key == "ctrl-a":
-                    assert probe_phase in ("open-settings", "confirm", "verify", "editor", "restore")
+                    assert probe_phase in ("open-settings", "confirm", "verify", "editor", "report-typing", "restore")
                     assert now - probe_time >= (5 if probe_phase == "editor" else 2)
                     probe_text = ""
                 elif key == "ret" and probe_phase == "open-settings":
@@ -518,6 +520,16 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     run_guest(probe_text)
                     probe_phase = "verified"
                     (fixtures / "verified-at").write_text(str(now))
+                # A missed or unsaved file: the harness asks the guest what it knows.
+                elif key == "esc" and probe_phase == "verified":
+                    assert launcher_failure in ("missing-result", "wrong-file"), launcher_failure
+                    probe_phase = "report"
+                elif key == "alt-f2" and probe_phase == "report":
+                    probe_phase, probe_time = "report-typing", now
+                elif key == "ret" and probe_phase == "report-typing":
+                    assert now - last_typed >= 1
+                    assert run_guest(probe_text) == 0
+                    probe_phase = "reported"
                 elif key == "ret" and probe_phase == "restore":
                     assert now - last_typed >= 1
                     assert shlex.split(probe_text) == ["sh", "-c", "vesper-appearance --mode light"]
@@ -780,7 +792,18 @@ done
 (launcher_failure=no-window boot_case 'no editor window' desktop desktop 1 '^file probe failed: editor frame')
 for failure in missing-result wrong-file; do
     (launcher_failure=$failure boot_case "$failure" desktop desktop 1 '^file probe failed:'
-     [ "$(cat "$work/clock")" -eq $(( $(cat "$work/verified-at") + 15 )) ])
+     # The 15 s wait, then Esc (1 s) and the report through KRunner (2 s and 2 s).
+     [ "$(cat "$work/clock")" -eq $(( $(cat "$work/verified-at") + 15 + 5 )) ]
+     report=$output/file-probe.log
+     grep -Eq 'vesperprobe-[0-9a-f]{12}\.txt$' "$report"
+     grep -Fxq original "$report"
+     grep -Fxq 'stub-journal --user -u vesper-search -n 20 --no-pager' "$report"
+     if [ "$failure" = missing-result ]; then
+         if grep -q stub-index "$report"; then exit 1; fi
+     else
+         grep -Eq '^stub-index query vesperprobe-[0-9a-f]{12}\.txt$' "$report"
+         grep -Fxq 'stub-index ctl status' "$report"
+     fi)
 done
 
 dark_pass="${light_pass}, dark mode after [0-9]+s$"

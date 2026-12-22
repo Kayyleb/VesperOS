@@ -506,6 +506,17 @@ guest_confirms() {
     wait_probe_marker "$2"
 }
 
+# The probe file wasn't opened and saved: keep what the index, the service and the disk say
+# about it in file-probe.log, to tell a search that missed the file from an editor that
+# didn't save. In a subshell: a failure here must not replace the real one.
+report_file_probe() (
+    monitor 'sendkey esc' || exit  # Alt+F2 toggles KRunner: close one left open.
+    ui_sleep 1
+    run_in_guest "(ls -l ~/$probe; cat ~/$probe; echo index; vesper-search query $probe; vesper-search ctl status; journalctl --user -u vesper-search -n 20 --no-pager; echo report-$nonce) 2>&1 | sudo -n tee /dev/ttyS1"
+    wait_probe_marker "report-$nonce"
+    tr -d '\r' <probe.log >artifacts/file-probe.log
+)
+
 if [ -n "$expect_color" ]; then
     nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
     probe=vesperprobe-$nonce.txt
@@ -538,8 +549,10 @@ if [ -n "$expect_color" ]; then
     monitor 'sendkey ctrl-s' || fail 'sendkey failed'
     ui_sleep 1
     run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
-    wait_probe_marker "saved-$nonce" ||
-        fail 'file probe failed: the opened editor did not save the challenge to the indexed path'
+    wait_probe_marker "saved-$nonce" || {
+        report_file_probe || :
+        fail 'file probe failed: the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it (file-probe.log has what the index knew)'
+    }
     monitor 'sendkey alt-f4' || fail 'sendkey failed'
     launcher_start=$(date +%s)
     wait_launcher closed 20 file-after.png || fail 'file probe desktop did not recover after closing editor'
