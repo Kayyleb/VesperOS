@@ -17,8 +17,9 @@ fail() {
 }
 
 # Fakes on PATH. systemctl records its calls and answers is-enabled from $work/state-UNIT;
-# FAKE_ENABLE_FAILS=UNIT makes enabling that unit fail. dpkg-query reports
-# $work/popcon-status ("installed" or nothing).
+# FAKE_ENABLE_FAILS=UNIT makes enabling that unit fail, and as the real one it refuses a
+# masked unit. dpkg-query reports $work/popcon-status, and exits 1 with no output when the
+# package isn't there (no such file), as the real one does.
 mkdir "$work/bin"
 cat >"$work/bin/systemctl" <<'EOF'
 #!/bin/sh
@@ -28,6 +29,7 @@ unit=${2%.service}
 case $1 in
     enable)
         [ "${FAKE_ENABLE_FAILS:-}" != "$unit" ] || exit 1
+        ! grep -qx masked "$FAKE_WORK/state-$unit" 2>/dev/null || exit 1
         [ -f "$FAKE_WORK/state-$unit" ] || echo enabled >"$FAKE_WORK/state-$unit" ;;
     is-enabled)
         cat "$FAKE_WORK/state-$unit" 2>/dev/null || exit 1
@@ -37,17 +39,21 @@ esac
 EOF
 cat >"$work/bin/dpkg-query" <<'EOF'
 #!/bin/sh
-[ "$1" = "--root=$VESPER_ROOT" ] || exit 9
-cat "$FAKE_WORK/popcon-status" 2>/dev/null
+[ "$*" = "--root=$VESPER_ROOT -W -f=\${db:Status-Status} popularity-contest" ] || {
+    echo "dpkg-query $*" >>"$FAKE_WORK/unexpected"; exit 9; }
+[ -f "$FAKE_WORK/popcon-status" ] || { echo 'dpkg-query: no packages found' >&2; exit 1; }
+cat "$FAKE_WORK/popcon-status"
 EOF
 cat >"$work/bin/apt-get" <<'EOF'
 #!/bin/sh
 [ "$*" = "purge -y popularity-contest" ] || exit 9
-[ "${FAKE_PURGE_KEEPS:-}" = 1 ] || : >"$FAKE_WORK/popcon-status"
+[ -z "${FAKE_APT_FAILS:-}" ] || exit 100
+[ "${FAKE_PURGE_KEEPS:-}" = 1 ] || rm -f "$FAKE_WORK/popcon-status"
 EOF
 chmod +x "$work/bin/systemctl" "$work/bin/dpkg-query" "$work/bin/apt-get"
 
-# A fresh image root with ufw's shipped defaults.
+# A fresh image root. ufw ships DEFAULT_INPUT_POLICY="DROP"; ACCEPT here shows the hook
+# sets it. popularity-contest is there, to see it go.
 fresh() {
     rm -rf "${work:?}/root" "${work:?}"/state-* "${work:?}/systemctl.log"
     mkdir -p "$work/root/etc/ufw" "$work/root/etc/default"
@@ -61,6 +67,7 @@ run() {
     status=0
     env PATH="$work/bin:$PATH" VESPER_ROOT="$work/root" FAKE_WORK="$work" sh "$hook" \
         >/dev/null 2>"$work/err" || status=$?
+    [ ! -e "$work/unexpected" ] || fail "unexpected call: $(cat "$work/unexpected")"
 }
 
 # expect_failure NAME MESSAGE: the hook must fail and say MESSAGE.
@@ -91,6 +98,15 @@ run
 cmp -s "$work/root/etc/ufw/ufw.conf" "$work/ufw.conf.once" || fail 'second run changed ufw.conf'
 echo 'PASS: running it twice changes nothing'
 
+# The usual build: the package was never there, so apt-get may fail and dpkg-query does.
+fresh
+rm "$work/popcon-status"
+export FAKE_APT_FAILS=1
+run
+[ "$status" -eq 0 ] || fail "failed without popularity-contest: $(cat "$work/err")"
+unset FAKE_APT_FAILS
+echo 'PASS: popularity-contest was never installed'
+
 fresh
 rm "$work/root/etc/ufw/ufw.conf"
 expect_failure 'ufw not installed' 'missing /etc/ufw/ufw.conf'
@@ -106,7 +122,12 @@ unset FAKE_ENABLE_FAILS
 
 fresh
 echo masked >"$work/state-ufw"
-expect_failure 'ufw masked' 'ufw.service is masked, not enabled'
+expect_failure 'ufw masked' 'cannot enable ufw.service'
+
+# enable succeeds but the unit won't start at boot (no [Install] section).
+fresh
+echo static >"$work/state-ufw"
+expect_failure 'ufw static' 'ufw.service is static, not enabled'
 
 fresh
 export FAKE_PURGE_KEEPS=1
