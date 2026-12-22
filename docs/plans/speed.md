@@ -68,6 +68,13 @@ vCPUs) moves by several seconds between identical runs.
 | Ship `/etc/.updated` and `/var/.updated` (hook 0990): ldconfig no longer runs | 50470199640 | 7.97 s | 4.28 s | 33.6 s |
 | Live session: Discover's update notifier hidden (live only) | 50472799117 | 6.26 s | 3.15 s | 22.5 s |
 | en_US.UTF-8 built into the image (hook 0110): locale-gen no longer runs | 50475186806 | 6.66 s | 2.83 s | 29.3 s |
+| Initrd without data-centre NICs (initramfs hook vesper-trim) | 50525682426 | 5.73 s | | 26.1 s |
+
+The initrd trim takes it from 201.1 MB (run 50475186806) to 165.2 MB uncompressed and from
+111.2 to 104.7 MB compressed (the five NIC families' drivers, their offload drivers and 34 MB of firmware).
+In CI the initrd is read from a virtual CD at memory speed, so its effect there is small;
+on a USB 2 stick (about 30 MB/s) 6 MB less to read is about 0.2 s. The larger share left is
+NVIDIA's firmware (proposal 1).
 
 What these runs prove: `ldconfig.service`, `systemd-sysusers`, the journal catalog update
 and `systemd-update-done` no longer run on a live boot, locales are no longer compiled, and
@@ -85,21 +92,17 @@ Repeated runs of the same image, or real hardware, are needed to put a number on
 
 ## Proposals (not done)
 
-1. **Smaller initrd** (largest gain before the kernel). It is 111 MB compressed (zstd,
-   `MODULES=most`), 201 MB uncompressed, of which about 90 MB is firmware not needed to
-   find and mount the live root: data-centre network cards (netronome 24.9 MB, liquidio
-   4.8, cxgb4 1.9, bnx2x 1.3, qed 0.9) and NVIDIA's GSP firmware (61.6 MB). An
-   initramfs-tools hook can drop the NIC firmware from the initrd (it stays in the root
-   filesystem, so the drivers still load it later). NVIDIA's is riskier: nouveau in the
-   initrd needs it for early modesetting on newer cards, so leaving it out means keeping
-   nouveau out of the initrd too; test on NVIDIA hardware first. Expected: GRUB reads
-   roughly half as much from the USB stick (about 1-2 s on a USB 2 stick), and the
-   kernel unpacks less.
+1. **Smaller initrd, NVIDIA's part.** The NICs are done (above). Of the 165 MB left, 61.6
+   MB is NVIDIA's GSP firmware: nouveau in the initrd needs it for early modesetting on
+   newer cards, so leaving it out means keeping nouveau out of the initrd too, and the
+   console stays on the firmware framebuffer until the root filesystem is up. Test on
+   NVIDIA hardware first; the owner's call.
 2. **GRUB's 5 s menu** is half the time before the kernel. Shorter (2 s) or hidden behind
    Esc/Shift; the menu also offers safe graphics, so this is the owner's call.
-3. **xdg-desktop-portal-gtk** starts at login (1.8 s): Plasma uses the KDE portal, and the
-   GTK one is pulled in by a dependency. Check which package wants it and whether Brave's
-   and Flatpak's file dialogs keep working without it before masking or removing it.
+3. **xdg-desktop-portal-gtk** starts at login (1.8 s in CI). Not a trim: Plasma's own
+   `kde-portals.conf` (plasma-workspace-data) sends the Settings portal to `kde;gtk`, and
+   plasma-desktop recommends the GTK portal; it gives GTK and Flatpak apps their font,
+   cursor and theme settings. Keep it.
 4. **Discover's notifier on installed systems** uses 5 s of CPU in its first 30 s in CI. It
    already waits 20 s before its first check (`--check-delay 20`), which can still land
    while the desktop settles; a longer delay moves the check and packagekitd's 2 s, not the
