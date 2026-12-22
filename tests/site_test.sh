@@ -242,32 +242,90 @@ for asset in site/assets/*; do
     grep -Fq "assets/$name" site/index.html || fail "$asset is not used by site/index.html"
 done
 
-# Vercel's settings: valid JSON, and a content security policy that allows exactly what
-# the page loads (its own images and stylesheet, no scripts) and nothing from elsewhere.
-python3 -I - site/vercel.json <<'PY' || fail 'site/vercel.json: see above'
-import json, sys
-path = sys.argv[1]
+# Vercel's settings: valid JSON with known keys only, and exactly this content security
+# policy. The page must fit it too: what the policy blocks would work on GitHub Pages and
+# break on Vercel, so scripts, inline styles and data: addresses are refused in the page.
+vercel_check() {
+    python3 -I - "$1" "$2" <<'PY'
+import json, re, sys
+path, page = sys.argv[1:]
 try:
     config = json.load(open(path))
 except ValueError as error:
     sys.exit(f"{path} is not valid JSON: {error}")
-headers = {h["key"].lower(): h["value"] for rule in config.get("headers", [])
+known = {"$schema", "cleanUrls", "trailingSlash", "ignoreCommand", "headers"}
+if set(config) != known:
+    sys.exit(f"{path}: keys are {sorted(config)}, expected {sorted(known)}")
+headers = {h["key"].lower(): h["value"] for rule in config["headers"]
            if rule.get("source") == "/(.*)" for h in rule["headers"]}
-csp = headers.get("content-security-policy")
-if not csp:
-    sys.exit(f"{path}: no Content-Security-Policy for every path")
+csp = headers.get("content-security-policy", "")
 directives = {d.split()[0]: d.split()[1:] for d in csp.split(";") if d.strip()}
-expected = {"default-src": ["'none'"], "img-src": ["'self'"], "style-src": ["'self'"]}
-for name, value in expected.items():
-    if directives.get(name) != value:
-        sys.exit(f"{path}: {name} is {directives.get(name)}, expected {value}")
-if "script-src" in directives:
-    sys.exit(f"{path}: the page has no scripts, so the policy must not allow any")
-if headers.get("referrer-policy") != "no-referrer":
-    sys.exit(f"{path}: Referrer-Policy must be no-referrer, as the page's meta tag says")
+none, own = ["'none'"], ["'self'"]
+expected = {"default-src": none, "img-src": own, "style-src": own, "base-uri": none,
+            "form-action": none, "frame-ancestors": none}
+if directives != expected:
+    sys.exit(f"{path}: the content security policy is {directives}, expected {expected}")
+for name, value in {"referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
+                    "cross-origin-opener-policy": "same-origin"}.items():
+    if headers.get(name) != value:
+        sys.exit(f"{path}: {name} is {headers.get(name)}, expected {value}")
+if not re.fullmatch(r"max-age=\d{7,}", headers.get("strict-transport-security", "")):
+    sys.exit(f"{path}: Strict-Transport-Security must be a max-age only (no includeSubDomains or preload)")
+html = re.sub(r"<!--.*?-->", "", open(page).read(), flags=re.S)
+for what, pattern in {"a script": r"<script\b", "an inline style sheet": r"<style\b",
+                      "a style attribute": r"<[^>]*\sstyle\s*=", "an event handler": r"<[^>]*\son[a-z]+\s*=",
+                      "a data: address": r"""(?:src|href|srcset)\s*=\s*["']?\s*data:"""}.items():
+    if re.search(pattern, html, re.I):
+        sys.exit(f"{page}: {what}, which the policy in {path} blocks")
 PY
+}
+vercel_check site/vercel.json site/index.html || fail 'site/vercel.json: see above'
+# vercel_rejects NAME SED [index.html]: the check must refuse the settings (or the page)
+# changed by SED.
+vercel_rejects() {
+    cp site/vercel.json site/index.html "$work/"
+    sed "$2" "site/${3:-vercel.json}" >"$work/${3:-vercel.json}"
+    ! cmp -s "site/${3:-vercel.json}" "$work/${3:-vercel.json}" || fail "Vercel check, $1: the change did nothing"
+    if vercel_check "$work/vercel.json" "$work/index.html" 2>/dev/null; then fail "Vercel check accepts: $1"; fi
+}
+vercel_rejects 'a looser image source' "s/img-src 'self'/img-src */"
+vercel_rejects 'connections anywhere' "s/form-action 'none'/&; connect-src */"
+vercel_rejects 'framing allowed' "s/; frame-ancestors 'none'//"
+vercel_rejects 'no nosniff' '/nosniff/d'
+vercel_rejects 'HSTS on every subdomain' 's/max-age=63072000/&; includeSubDomains; preload/'
+vercel_rejects 'a misspelled key' 's/"cleanUrls"/"cleanUrl"/'
+vercel_rejects 'an inline script' 's#</body>#<script>1</script>&#' index.html
+vercel_rejects 'an inline style sheet' 's#</head>#<style>p{}</style>&#' index.html
+vercel_rejects 'a style attribute' 's#<body>#<body style="color:red">#' index.html
+vercel_rejects 'an event handler' 's#<body>#<body onload="x()">#' index.html
+vercel_rejects 'a data: image' 's#src="assets/vesper-icon.svg"#src="data:image/png,x"#' index.html
+
+# ignoreCommand, run as Vercel does (in site/; exit 0 skips the build): it must build when
+# site/ changed anywhere since the last deployment, and whenever it can't tell.
+ignore=$(python3 -I -c 'import json; print(json.load(open("site/vercel.json"))["ignoreCommand"])')
+ignore_repo=$work/ignore-repo
+mkdir -p "$ignore_repo/site"
+(
+    cd "$ignore_repo" || exit 1
+    git init -q
+    commit() { git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm "$1"; }
+    echo 1 >site/index.html; echo 1 >other; commit one
+    first=$(git rev-parse HEAD)
+    echo 2 >site/index.html; commit site
+    echo 2 >other; commit other
+    second=$(git rev-parse HEAD^)
+    builds() { ! (cd site && VERCEL_GIT_PREVIOUS_SHA=$1 sh -c "$ignore"); }
+    builds "$first" || { echo 'site/ changed two commits ago: not built' >&2; exit 1; }
+    ! builds "$second" || { echo 'nothing in site/ changed: built' >&2; exit 1; }
+    builds '' || { echo 'first deployment: not built' >&2; exit 1; }
+    builds 0123456789012345678901234567890123456789 || { echo 'unknown last deployment: not built' >&2; exit 1; }
+) || fail "site/vercel.json's ignoreCommand: see above"
+
 grep -qx 'README.md' site/.vercelignore || fail 'site/.vercelignore must keep README.md off the site'
-grep -Fq 'rm _site/README.md _site/vercel.json _site/.vercelignore' .github/workflows/site.yml ||
-    fail "site.yml must keep the Vercel settings out of the GitHub Pages copy"
+# As long as GitHub Pages serves this folder (see site/README.md for the switch).
+if grep -Fq 'cp -R site/. _site/' .github/workflows/site.yml; then
+    grep -Fq 'rm _site/README.md _site/vercel.json _site/.vercelignore' .github/workflows/site.yml ||
+        fail "site.yml must keep the Vercel settings out of the GitHub Pages copy"
+fi
 
 echo "site: ok"
