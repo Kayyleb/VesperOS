@@ -76,7 +76,8 @@ def svg(tokens, mode_name, size):
 
 
 def metadata():
-    data = {"KPlugin": {"Authors": [{"Name": "Vesper project"}], "Id": "Vesper", "Name": "Vesper"}}
+    data = {"KPlugin": {"Authors": [{"Name": "Vesper project"}], "Id": "Vesper", "License": "GPL-3.0-or-later",
+                        "Name": "Vesper"}}
     return json.dumps(data, indent=4, sort_keys=True) + "\n"
 
 

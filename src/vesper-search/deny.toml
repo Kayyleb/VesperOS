@@ -22,7 +22,8 @@ ignore = [
 
 [licenses]
 version = 2
-# Permissive licenses only. vesper-search itself is unpublished (license undecided).
+# Permissive licenses only, all compatible with vesper-search's own GPL-3.0-or-later (it is
+# unpublished, so "private" below skips it).
 allow = ["MIT", "Apache-2.0", "Zlib", "Unicode-3.0"]
 private = { ignore = true }
 

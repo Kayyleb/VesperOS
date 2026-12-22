@@ -11,6 +11,7 @@
         "EnabledByDefault": true,
         "Icon": "vesper",
         "Id": "org.vesper.launcher",
+        "License": "GPL-3.0-or-later",
         "Name": "Vesper Launcher"
     },
     "X-Plasma-API-Minimum-Version": "6.0",

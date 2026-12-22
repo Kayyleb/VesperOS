@@ -42,7 +42,7 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 - [ ] Opt-in cloud mode with a visible indicator
 
 ## Milestone 5: public release
-- [ ] License chosen
+- [x] License chosen: GPL-3.0-or-later
 - [ ] Docs site, issue templates, contribution guide
 - [ ] "Welcome to Vesper" app for first login and the live session, built from the core of KDE's
       Welcome Center (install button in the live session, network, app store, settings tour).
