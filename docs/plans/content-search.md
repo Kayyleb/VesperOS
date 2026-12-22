@@ -1,7 +1,8 @@
 # Plan: search inside documents
 
-Status: draft v2, 2026-12-19, after a critique of v1 (an Opus review standing in for
-Codex: 18 findings, all taken, three as owner questions). Library facts were checked on
+Status: draft v3, 2026-12-22. v2 took up a critique of v1 (18 findings); v3 takes up an
+independent review of v2 and what step 1a measured (PR #43,
+`docs/plans/content-search-1a-results.md`). Codex was at its usage limit for all three. Library facts were checked on
 crates.io, RustSec, sqlite.org, packages.debian.org, Debian's kernel config and KRunner
 6.13's source on that date (see "Checked, and not checked" at the end).
 
@@ -44,10 +45,10 @@ users ask for legacy `.doc`, MOBI or FB2.
 
 | Group (policy name) | Types | How | Step |
 |---|---|---|---|
-| `text` | `text/plain` and its subclasses in shared-mime-info (Markdown, source code, shell, JSON, YAML, TOML, CSV, ...), minus HTML and SVG | UTF-8 (BOM stripped), UTF-16 with a BOM; anything else is skipped | 1b |
-| `office` | ODF text, spreadsheet, presentation (`.odt .ods .odp .fodt`); OOXML (`.docx .xlsx .pptx`) | own ZIP reader + `quick-xml` | 5 |
-| `ebook` | EPUB 2 and 3 | own ZIP reader, `container.xml` to the OPF spine, XHTML through `quick-xml` | 5 |
-| `html` | `.html .htm` | own small stripper (below), not an XML parser | 5 |
+| `text` | `text/plain` and its subclasses in shared-mime-info (Markdown, source code, shell, JSON, YAML, TOML, CSV, ...), minus HTML, SVG, XML and RTF, and minus mail, calendars and contacts (`.eml .mbox .ics .vcf`, which shared-mime-info also counts as plain text; to confirm, below) | UTF-8 (BOM stripped), UTF-16 with a BOM; anything else is skipped | 1b |
+| `office` | ODF text, spreadsheet, presentation (`.odt .ods .odp .fodt`); OOXML (`.docx .xlsx .pptx`) | own ZIP reader + `quick-xml` | 4 |
+| `ebook` | EPUB 2 and 3 | own ZIP reader, `container.xml` to the OPF spine, XHTML through `quick-xml` | 4 or later |
+| `html` | `.html .htm` | own small stripper (below), not an XML parser | 4 or later |
 | `pdf` | PDF | `pdftotext` from `poppler-utils`, with `poppler-data` for CJK fonts' encodings | 6 |
 
 - The type comes from the name (the daemon's `globs2` table, as for categories).
@@ -60,7 +61,7 @@ users ask for legacy `.doc`, MOBI or FB2.
   `script`, `style` and comments dropped with their contents; unclosed tags end at the
   next `>` or the file's end; numeric references and the HTML 4 named entities decoded,
   others left as text.
-- Out of scope: legacy encodings (owner question 7), legacy Office, RTF, OCR of scanned
+- Out of scope: legacy encodings (decided), legacy Office, RTF, OCR of scanned
   PDFs or images, encrypted PDFs or ODF (skipped, counted).
 
 **Libraries** (Rust 1.85, trixie's; licenses within `deny.toml`'s list):
@@ -80,9 +81,12 @@ reader of the central directory (stored and deflate only, no encryption, ZIP64 o
 within the caps) is about 300 lines. Move to `zip` 9.x when Vesper's Rust is 1.89 or newer.
 
 **Not `pdf-extract`/`lopdf`** (MIT, pure Rust): weaker text from CID fonts and many more
-crates. `pdftotext` is the standard, gets Debian security updates (trixie:
-25.03.0-5+deb13u4), and runs as a separate program, so its GPL doesn't touch
-vesper-search's still-open license.
+crates. `pdftotext` is the standard and runs as a separate program. Debian fixes its serious
+bugs, but not all of them: its tracker lists 22 open CVEs for trixie's 25.03.0-5+deb13u4,
+one a heap overflow left for later (in the renderer, which text extraction shouldn't
+reach). **So the sandbox below is the defence, not the updates.** The same goes for our own
+ZIP, XML and HTML parsers: their fixes reach people only through Vesper's package
+repository, so steps 4 and 6 don't ship before that works (`docs/plans/updates.md`).
 
 ### 3. Extraction in a separate worker, confined three ways
 
@@ -98,14 +102,17 @@ as an extra layer.
   `O_NOATIME`, falling back without it), checks with `fstat` that it is a regular file
   under the size cap and the same file as its row (decision 4, "Kept current"), and
   passes **only the descriptor** to a worker.
-- **The worker** is `vesper-search extract-worker`. `vesper-search-extract.socket`
-  (`ListenStream=%t/vesper/extract.sock`, `Accept=yes`, `MaxConnections=2`) starts one
-  `vesper-search-extract@.service` per connection, each in its own cgroup.
+- **The worker** is `vesper-search extract-worker`. Two socket units (`Accept=yes`,
+  `MaxConnections=2`) start one service per connection, each in its own cgroup:
+  `vesper-search-extract@.service` for our own parsers and
+  `vesper-search-extract-pdf@.service` for `pdftotext`. Two, because each worker confines
+  itself before it reads any request, so what it may do has to follow from which one it
+  is, not from the request.
 - **Landlock** (Linux 6.12, ABI 6; Debian trixie's kernel has `landlock` first in
   `CONFIG_LSM`, so it is on by default). Before reading any request the worker sets
-  `no_new_privs` and a ruleset that handles every filesystem right ABI 6 knows. It
-  grants none for our own parsers. For `pdftotext` it grants reading and executing under
-  `/usr` and reading `/etc/ld.so.cache` and `/etc/fonts`, nothing else. With ABI 6
+  `no_new_privs` and a ruleset that handles every filesystem right ABI 6 knows. The
+  parsers' worker grants none. The PDF worker grants reading and executing under `/usr`
+  and reading `/etc/ld.so.cache`, `/etc/localtime` and `/etc/fonts`, nothing else. With ABI 6
   scoping it also blocks abstract Unix sockets and signals to processes outside the
   sandbox. Landlock also stops ptrace of outside processes. The ruleset survives `exec`,
   so it holds for `pdftotext`. If Landlock isn't available (another kernel, `lsm=` set by
@@ -124,14 +131,19 @@ as an extra layer.
     aarch64 is built, not run).
   - Before exec'ing `pdftotext`: a deny-list (`ptrace`, `process_vm_readv`/`writev`,
     `socket`, `socketpair`, `connect`, `bind`, `memfd_create`, `userfaultfd`, `bpf`,
-    `perf_event_open`, `keyctl`, `add_key`, `personality`, `mount` family), on top of
-    Landlock and the unit's `@system-service`.
+    `perf_event_open`, `keyctl`, `add_key`, `personality`, `mount` family, `unshare`,
+    `setns`, `io_uring_setup`, `io_uring_enter`, `io_uring_register`; `clone3` answered
+    with `ENOSYS`, so libc falls back to `clone`, whose namespace flags are refused), on
+    top of Landlock and the unit's filter. io_uring matters most: `@system-service` allows
+    it, and it can open and connect sockets without calling `socket()` or `connect()`.
 - **The unit** adds `RestrictAddressFamilies=none` (the worker's one connection comes from
   systemd, so it needs no `socket()`), `InaccessiblePaths=-/run/dbus`, `ProtectHome=yes`,
   `ProtectSystem=strict`, `PrivateTmp=yes`, `PrivateNetwork=yes`, `NoNewPrivileges=yes`,
   `MemoryDenyWriteExecute=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`,
   `RestrictSUIDSGID=yes`, `SystemCallArchitectures=native`,
-  `SystemCallFilter=@system-service`, `MemoryMax=768M` with `LimitAS=1G` in case the
+  `SystemCallFilter=@system-service @sandbox` (in systemd 257 Landlock's and seccomp's own
+  calls are only in `@sandbox`; without it the worker would find no Landlock),
+  `SystemCallFilter=~@aio` for io_uring, `RestrictNamespaces=yes`, `MemoryMax=768M` with `LimitAS=1G` in case the
   memory controller isn't delegated, `TasksMax=4`, `LimitFSIZE=0`, `LimitCORE=0`,
   `LimitNOFILE=32`, `LimitCPU=60`, `RuntimeMaxSec=120`, idle CPU and I/O scheduling,
   `Nice=19`, `OOMScoreAdjust=1000`, output to `null`. `PrivatePIDs=yes` (systemd 257) is
@@ -148,9 +160,13 @@ as an extra layer.
     limit of `min(declared size, 64 MiB)`, 256 MiB inflated in total, nested archives and
     embedded objects ignored; XML depth at most 256;
   - output: 1 MiB of text per file; longer text is cut and marked "partly indexed";
-  - time: 30 s wall clock per file, measured by the daemon, which then kills the worker
-    (its pid from `SO_PEERCRED`, `pidfd_open` and `pidfd_send_signal`, so a reused pid
-    can't be hit); `RuntimeMaxSec` is the backstop. A kill because of a pause or
+  - time: 30 s wall clock per file, measured by the daemon, which then kills the worker.
+    **Not by the pid from `SO_PEERCRED`:** on a socket systemd listens on, that is the user
+    manager itself, and killing it ends the session. The worker's first message is a hello,
+    sent before it gets any file, and the daemon (with `SO_PASSPIDFD` set) takes the pidfd
+    the kernel attaches to it, checks that its cgroup is one of the two units, and signals
+    only that. No hello within 5 s: the connection is closed, and `RuntimeMaxSec` ends
+    the worker, as it does whenever the signal can't be sent. A kill because of a pause or
     unplugging isn't a failure: the file goes back in the queue.
 - **The daemon trusts nothing that comes back:** it checks the frames, validates UTF-8,
   drops control characters, applies the cap, runs the secret check (decision 5), and
@@ -161,7 +177,8 @@ as an extra layer.
   one of those changes. A crash loop is impossible by construction.
 - **Tests and the CLI** run the same worker as a direct child over a `socketpair`, with
   Landlock and seccomp applied by the worker itself; only the daemon in the image uses the
-  socket unit.
+  socket units. A `socketpair` can't show the `SO_PEERCRED` trap or a filter that blocks
+  Landlock, so step 2a also tests a stuck file and "Landlock is on" through the real units.
 
 ### 4. The index
 
@@ -174,8 +191,11 @@ the writer's connection and to a separate read-only connection (decision 6):
 - its own `application_id` (`VSC1`), and the same owner, mode and lock checks as M3's
   index. `store::existing`, `delete_index` and `remove_orphan_side_files` take the
   expected id instead of assuming `VSR1`.
-- The state folder gets a `CACHEDIR.TAG`, so backup tools that honour it skip both
-  indexes.
+- The state folder gets a `CACHEDIR.TAG`. Backup tools skip it only when told to (borg,
+  restic and tar each need an option), so a backup may keep a copy of the text after "Off
+  deletes"; the dialog says so.
+- Created with `auto_vacuum=INCREMENTAL` (it can't be added later without rewriting the
+  file), so that deleting text can shrink the file, in small steps.
 
 **One writer.** The writer thread's one connection writes both files. The extraction
 thread only reads the queue through its own read-only connection and sends results to the
@@ -188,10 +208,12 @@ off: the extraction thread stops and kills any worker, the readers and the write
 **Schema:**
 
 - `meta`: schema version, the names index's incarnation, one extractor version per group.
-- `docs(id, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)`: one row per file
-  tried, keyed by `entries.id` (so a rename or a moved folder costs nothing). `state` is
+- `docs(id, text_id, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)`: one row
+  per file tried, keyed by `entries.id`, pointing to its text by an id of the text's own,
+  which never changes. So a rename or a moved folder costs nothing, and a names rebuild
+  changes only these small rows. `state` is
   `ok`, `partial`, `empty`, `evicted`, or a skip or failure reason.
-- `texts`: an ordinary FTS5 table, one row per document (rowid = `entries.id`), holding
+- `texts`: an ordinary FTS5 table, one row per document (rowid = `docs.text_id`), holding
   its text: `fts5(text, tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co
   M*'")`, `detail=full` (phrases are needed, below), FTS5 `secure-delete` and SQLite
   `secure_delete` on. One row per document means every word of a query can be anywhere in
@@ -214,9 +236,11 @@ agree, the lesson of M3's "one case folding"):
    `M*` in its categories keeps Devanagari and other combining marks inside words. No
    stemming (Porter is English only).
 
-**Size:** 1 MiB of text per file. The total budget (default 1 GiB, owner question 1) and
-eviction are step 2b. Until then step 2a stops adding text at the default and reports
-`full`.
+**Size:** 1 MiB of text per file. 1a measured about 1.8 bytes of file per byte of text, so
+the default budget of 1 GiB of file holds about 570 MiB of text. The budget counts the
+file. Eviction is step 2b: evicted text is given back to the disk with
+`incremental_vacuum`, a bounded number of pages per batch. Until then step 2a stops adding
+text at the default and reports `full`.
 
 **Kept current** (each change below removes the text in the same writer batch as the
 event or the policy change, and a test checks the file's bytes and its WAL after the
@@ -225,7 +249,12 @@ checkpoint):
 - A file's identity is `dev`, `ino`, `size`, `mtime_ns` and `ctime_ns`, from `lstat`
   (M3's `entries.mtime` is whole seconds, too coarse: an edit within a second at the same
   size would keep old text). A row whose identity no longer matches has its text deleted
-  at once and is queued.
+  at once and is queued, with two exceptions. **Only `ctime_ns` differs:** a rename, `chmod`,
+  or a tag or rating set in Dolphin changes it without changing the text; the text stays
+  and the stored `ctime_ns` is updated. (A program can write a file and put its old mtime
+  back, which looks the same; the next full re-read by extractor version catches it, and
+  that is accepted.) **`dev` differs:** device numbers can change at boot (btrfs, LVM, disk
+  order), so `dev` only breaks ties between files that agree on everything else.
 - Deleted files, files moved into an excluded or skipped folder, and renames: the content
   rules are checked on every upsert and move of a row with text, not only the names rules.
   `mv Taxes .Taxes` keeps the names row when `hidden=true` (`live.rs`'s `moved()` keeps
@@ -233,26 +262,33 @@ checkpoint):
   text goes.
 - Narrowing a setting: unticking a group, `AddContentExclude`, a lower budget (2b), or
   content off.
+- **Between reading a file and storing its text**, the rules can change: its parent folder
+  is renamed (`mv Taxes .Taxes`, which doesn't touch the file) or excluded. So the writer
+  checks again, in the same transaction as the insert: the file's current path from
+  `entries`, the content rules for it, and a policy generation number taken when the file
+  was queued. If any differs, the text is dropped.
 - At every start, on any power: each `docs` row is `lstat`ed through its path from
-  `entries` (a few thousand calls per second at idle priority), and rows whose file is
-  gone or changed lose their text. Files deleted while the daemon was down don't wait for
+  `entries` (a few thousand calls per second at idle priority), and the content rules are
+  applied to that path again (offline `ctl content skip` edits them while the daemon is
+  down). Rows whose file is gone, changed or no longer allowed lose their text. Files deleted while the daemon was down don't wait for
   M3's reconcile walk, which waits for AC and idle. Rows whose id is no longer in
   `entries` (a crash between the two files' commits) are deleted too.
 - At query time, each content result's `docs` identity is compared with the `lstat` that
   `showable` already does, not with `entries`.
 - An extractor version raised for a group queues that group's files again; their old text
   stays until the new text replaces it (the file hasn't changed).
-- A names rebuild (a new incarnation, at each M3 schema bump) re-keys `docs` and `texts`
-  rows to the new ids by matching `dev`, `ino`, `size` and `mtime`. Rows that match
-  nothing are deleted. Text is reinserted, not re-extracted.
+- A names rebuild (a new incarnation, at each M3 schema bump) gives `docs` rows
+  their new ids by matching `ino`, `size` and `mtime` (`dev` breaks ties). Rows that match
+  nothing, or more than one file, are deleted with their text. The text itself isn't
+  touched: 1a's first version reinserted it, which took about 70 times as long as building
+  the index.
 
 **Queries and ranking:**
 
 - Content is searched when the name text (after filters) has 3 or more characters, or 2
   if it holds a character from the scripts in step 2 above. At most 8 words. Each word is
-  a quoted phrase, joined with AND. The last word is a prefix only when it has 4 or more
-  characters, or a smaller prefix index, `prefix='3'`, is added if step 1a's measurement
-  shows it is affordable.
+  a quoted phrase, joined with AND. The last word is a prefix from 3
+  characters, with `prefix='3'` in the FTS5 table (1a: 8% more disk space).
 - Filters go into the SQL, joined to `main.entries` (`ext:` on `e.ext`, `type:` on
   `e.kinds`), so `LIMIT` counts only rows that pass them. `in:` is checked in Rust with
   more pages read while results are short, as M3 does, within the time budget. `folder:`
@@ -263,16 +299,27 @@ checkpoint):
 - **Latency:** content runs on its own reader thread with its own read-only connection,
   started when `Match` arrives, in parallel with the names search on the bus thread
   (which answers `Match` alone today). The reply waits for it until 30 ms after `Match`
-  arrived. Content that isn't ready by then is left out of that reply. Targets with
-  content on: `Match` median under 25 ms and p95 under 50 ms (M3's p95). The names search
-  alone keeps M3's median of 20 ms.
+  arrived. Content that isn't ready by then is left out of that reply, and KRunner takes one
+  reply per query, so it doesn't appear later either. Targets with content on: `Match`
+  median under 25 ms and p95 under 50 ms (M3's p95). The names search alone keeps M3's
+  median of 20 ms. **A time target alone can be met by finding nothing**, so step 3's gate
+  also needs a hit rate: at least 95% of queries that have a matching document show one,
+  for common words, rare words and phrases, on amd64 with two slow cores and a cold cache.
+  If that fails, content becomes a second KRunner runner with its own, longer deadline
+  (KRunner merges results with equal ids from both), so names never wait for it.
+- **Scripts without spaces (Chinese, Japanese, Thai):** the weak spot 1a found. A phrase is
+  one token per character, so a rare phrase takes 38 to 70 ms and often runs out of time:
+  documents that contain it are **not found**, not just found late. Pairs of characters
+  as tokens would fix most of it, at the cost of more disk space, and changing later means
+  reading every document again. To confirm with the owner before 2a.
 - Results: name matches keep their tiers and come first. Content-only results follow,
   by bm25 then newest, at `categoryRelevance` Low and below every name result's
   relevance. Of 20 results, content gets up to 8, and at least 5 whenever it has matches.
   A file found by both shows once, at its name tier, with the snippet.
-- **Snippets:** FTS5 `snippet()` per result, in order, while the 30 ms lasts; a result
-  past it shows its folder only. The markers are control characters (stored text has none
-  left, so a document can't fake them). In Rust the snippet is centred on the first
+- **Snippets:** cut in Rust, per result, in order, while the 30 ms lasts (the deadline is
+  also checked inside a long document); a result past it shows its folder only. Not FTS5's
+  `snippet()`, which 1a measured at hundreds of milliseconds and more on a 1 MiB document.
+  The snippet is centred on the first
   match, about 80 characters, whitespace collapsed, and U+200B, control characters and
   bidi controls (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) removed.
 
@@ -280,7 +327,7 @@ checkpoint):
 
 - **Off by default.** Policy key `content=false`. Nothing is opened, queued or created
   until the user turns it on (Settings or `ctl`). Turning on asks first, with a statement
-  of what is stored and where (step 4's text).
+  of what is stored and where (step 5's text).
 - **Off deletes.** `SetContent(false)` replies once `content.sqlite` and its side files are
   gone, as `SetEnabled(false)` does. The page confirms first and offers Retry when it
   can't confirm. Turning file search off deletes both indexes. A daemon starting with
@@ -290,8 +337,7 @@ checkpoint):
   has stopped it runs the offline `vesper-search ctl content off`. Otherwise the text
   would stay with nothing on screen to delete it, and files deleted later would keep
   their text there. The Settings page says so before the switch. Tests cover the helper
-  doing it and a daemon start cleaning up. Owner question 9 asks whether that is the
-  right behaviour.
+  doing it and a daemon start cleaning up. (Decided by the owner.)
 - **The user chooses** groups (`content_types`, default all that are built) and folders
   whose names are indexed but whose text isn't (`content_exclude`), on top of the names
   exclusions.
@@ -306,7 +352,10 @@ checkpoint):
     variables set in shell start-up files. So folders are also recognised by what they
     hold: a folder with `.gpg-id` (pass), `pubring.kbx`, `trustdb.gpg` or
     `private-keys-v1.d` is never read, nor anything below it;
-  - every mount M3 skips (Plasma Vaults, network shares);
+  - every mount M3 skips (Plasma Vaults, network shares), and, until the owner decides
+    otherwise (below), anything on a filesystem other than home's own. An unlocked LUKS or
+    VeraCrypt drive looks like any ext4 disk, and its text would land in
+    `~/.local/state`, perhaps on a disk that isn't encrypted;
   - by name (case-insensitive, `-`, `_` and spaces counted alike): `id_rsa`, `id_dsa`,
     `id_ecdsa`, `id_ed25519` and other `id_*` without `.pub`; `*.pem *.key *.p12 *.pfx
     *.kdbx *.kdb *.gpg *.pgp *.asc *.age *.ovpn`; `credentials`, `known_hosts`,
@@ -319,24 +368,28 @@ checkpoint):
       column (the exports of Brave and Chrome, Firefox, Bitwarden and KeePassXC);
     - a token with a known prefix: `ghp_`, `gho_`, `github_pat_`, `glpat-`, `AKIA` with 16
       upper-case letters or digits, `xoxb-`/`xoxp-`/`xoxa-`, `sk-` or `sk_live_` with 20
-      or more letters and digits after it;
-  - folders holding a `CACHEDIR.TAG` (Cargo's `target`, many caches), and folders named
-    `node_modules`, `__pycache__` or `site-packages` (owner question 5).
+      or more letters, digits, `-` or `_` after it (today's keys look like `sk-proj-...`
+      and `sk-ant-...`), at least one of them a digit;
+  - folders holding a `CACHEDIR.TAG` whose first line is the standard's signature (Cargo's
+    `target`, many caches; an empty file of that name doesn't count), and folders named
+    `node_modules`, `__pycache__` or `site-packages`.
 
-  The patterns are best effort, and the Settings text says so (owner question 8).
+  The patterns are best effort (the names are English), and the Settings text says so.
 - **Sandboxed callers get no text.** Any process with session-bus access can call
   `org.kde.krunner1.Match`, Flatpak apps given the whole bus too. Their sandbox would
   otherwise be bypassed: a document's text would reach them past the app's file
   permissions. The bus thread asks the bus for each caller's credentials
   (`GetConnectionCredentials`: pid, and the process fd where dbus-daemon gives one),
   cached per unique name and dropped when the name goes. A caller counts as sandboxed if
-  its cgroup is an `app-flatpak-*` or `snap.*` unit, or `/proc/<pid>/root/.flatpak-info`
-  exists. A caller that can't be identified counts as sandboxed. A sandboxed or
+  its cgroup (`/proc/<pid>/cgroup`) is an `app-flatpak-*` or `snap.*` unit. Only that: the
+  daemon's own sandbox puts it in a user namespace, from which `/proc/<pid>/root` of any
+  other program can't be read, so looking for `.flatpak-info` would fail for Plasma and
+  Flatpak apps alike. If the cgroup can't be read, the caller counts as sandboxed; step 2a
+  checks from inside the real unit that the launcher's can. A sandboxed or
   not-yet-identified caller gets name results only, and `SetContent`,
   `SetContentTypes`, `RemoveContentExclude` and `SetContentMaxMb` are refused to it
   (`AccessDenied`). Narrowing calls stay allowed. The first `Match` from a new caller
-  is answered with names while its credentials are fetched. Owner question 10 asks
-  whether to go further.
+  is answered with names while its credentials are fetched.
 - **Logs:** counts and timings only; no text, snippet, query or path (M3's logging test
   extended to content). The user manager logs each worker instance's start and stop;
   step 2a measures that on a first pass and tries `LogLevelMax=` on the template.
@@ -345,8 +398,11 @@ checkpoint):
   of input or unplugging. `ctl content now` reads the queue at once, still only on AC,
   as M3's `Reindex` walks at once because the user asked. The boot test and the latency
   gate use it, so the image needs no test-only idle switch. Deletes of stale text happen
-  at once, on any power. One worker at a time, idle CPU and I/O class, plus a pause
+  at once, on any power. **What that means for people:** an edited document can't be found
+  by its text until the computer has next been idle on AC; the Settings text says so. One worker at a time, idle CPU and I/O class, plus a pause
   between files so NVMe's `none` scheduler doesn't hide the load.
+- **Memory:** the daemon with content on stays under 80 MB idle (M3's is 50 MB); measured in
+  2a, as 1a didn't.
 - **Disk encryption:** on an unencrypted install the content index is a readable copy of
   the text, and the statement says so (as M4's choice screen does for AI data).
 
@@ -382,7 +438,8 @@ checkpoint):
 Every step's PR updates the README for what it ships, and only that.
 
 1. **Offline: store, worker, rules.** No daemon, D-Bus or image change.
-   - **1a, store and query.** `content.sqlite` (schema, `VSC1`, `existing` and the delete
+   - **1a, store and query** (done: PR #43; results in
+     `docs/plans/content-search-1a-results.md`). `content.sqlite` (schema, `VSC1`, `existing` and the delete
      functions taking the id, the incarnation link, secure delete, both checkpoints),
      the text function, `texts`, the query builder, filters in SQL, the ranked and rowid
      fallback reads, snippets, the merge with name results (library only; text comes
@@ -401,9 +458,6 @@ Every step's PR updates the README for what it ships, and only that.
      - `delete_index` refusing a `VSR1` file at the content path and the reverse;
      - re-keying after a names rebuild;
      - snippet markers and bidi controls in a document not leaking into snippets.
-
-     Risks: the size factor may be worse than SQLite's email test. If it is, the budget
-     default is revised before 2b, and the measurement may decide the prefix rule.
    - **1b, worker.** `extract-worker` for the `text` group: protocol (one descriptor per
      frame, acknowledged per file), caps, Landlock, the seccomp allowlist and the
      pre-exec deny-list, the daemon-side reply checks and second `fstat`, the failure
@@ -433,7 +487,7 @@ Every step's PR updates the README for what it ships, and only that.
 2. **In the daemon and the image, off.**
    - **2a.** The extraction thread and queue, results through the writer, AC and idle,
      `ctl content now`, deletes on change, narrowing and rename, the start-up `lstat`
-     check, re-extraction on a version change, a fixed cap at the default; the socket
+     check, re-extraction on a version change, a fixed cap at the default; the two socket
      and template units; `org.vesper.Search1` additions; the sandboxed-caller check;
      `ctl content`; `vesper-file-search baloo` turning content off; `CACHEDIR.TAG`.
      Content is off in the ISO.
@@ -441,11 +495,16 @@ Every step's PR updates the README for what it ships, and only that.
        old text gone at once; `mv` to a hidden name; a group unticked; off deleting the
        file; a daemon started with `content=false` and a leftover file; Status states; a
        worker killed mid-file; a fake sandboxed caller (a cgroup path injected) getting
-       names only and `SetContent(true)` refused.
+       names only and `SetContent(true)` refused; a parent folder hidden or excluded while
+       a file is being read (its text never stored); a rename and a `chmod` keeping the
+       text.
      - `sh` tests: both units' sandbox options (as `tests/vesper_search_unit_test.sh`), the
        helper's Baloo switch running `content off`.
      - Boot test: `ctl content on`, a file with a unique sentence, `ctl content now`, the
        sentence found by `query`.
+     - Through the real socket units (VM): a file that never finishes is killed and the
+       session lives on; the worker reports Landlock active; io_uring refused in the PDF
+       worker.
      - VM checks: from inside a real worker unit, a canary in home unreadable through
        `/proc/<daemon pid>/root`, no session or system bus reachable; `MemoryMax` and
        `RestrictAddressFamilies=none` in trixie's user manager; `PrivatePIDs=yes`;
@@ -455,30 +514,18 @@ Every step's PR updates the README for what it ships, and only that.
      still one descriptor per frame); the start-up `lstat` pass on a large index.
    - **2b, budget and eviction:** `content_max_mb`, a newer file's text replacing the
      oldest's (`evicted`), a file older than everything indexed not added, a lower budget
-     evicting at once. Tests: the order, the file's size staying under the budget, an
-     evicted file's text gone from the bytes.
+     evicting at once, and the file on disk shrinking. Tests: the order, the file's size
+     staying under the budget and falling after it is lowered, an evicted file's text gone
+     from the bytes.
 3. **In the launcher.** `Match` merges content results with snippets; the content reader
    thread; the 15 ms and 30 ms budgets; relevance. Tests: the `a(sssida{sv})` reply with
    snippet subtext, the merge rules, a slow content query injected (names reply on time
    without content), no text in error replies. Gate, in the VM with 10,000 documents
    read through `ctl content now`: `Match` median under 25 ms and p95 under 50 ms with
-   content on, while a common word still shows documents. A screenshot of a content
+   content on, and the hit rate above, cold cache included. A screenshot of a content
    result for the README.
-4. **Settings.** A "Search inside documents" section on the File Search page, shown while
-   Vesper's search is in use and on: the switch (off), and before turning on, a dialog:
-   "Vesper will read the text of documents in the folders above (text and code for now)
-   and keep a copy in an index on this computer, in ~/.local/state/vesper/search. It
-   doesn't read hidden folders, and it skips key files and files that look like password
-   exports or tokens, but it can't recognise every secret: skip folders that hold them. It
-   reads only while the computer is plugged in and you're away. Nothing leaves this
-   computer. If your disk isn't encrypted, the copy is as readable as the files."
-   File-type checkboxes, "Folders whose text isn't read", status ("Reading documents, N
-   waiting", "Waiting until you're away", "N documents, X MB of Y", "Full: the oldest
-   documents' text makes room", the `content_reason`), a turn-off confirmation with
-   Retry, and the Baloo switch's note. Tests: the QML harness of M3 step 3a (each call and
-   its arguments, the dialog before `SetContent(true)`, the unconfirmed-delete warning
-   outliving Back).
-5. **Office, EPUB and HTML.** The ZIP reader, the XML walkers, the HTML stripper.
+4. **Office files** (before Settings, so the first version people see finds more than text
+   and code; EPUB and HTML can follow later). The ZIP reader, the XML walkers, the HTML stripper.
    - Fixtures: a few small real files made once by LibreOffice, Word Online and Calibre,
      committed with a script that regenerates the LibreOffice ones; hostile archives
      built by the tests with a small test-only ZIP writer (stored and deflate through
@@ -495,13 +542,27 @@ Every step's PR updates the README for what it ships, and only that.
      later, in a separate pinned job.
 
    Risk: XLSX and ODS cell text without layout reads poorly in snippets.
+5. **Settings.** A "Search inside documents" section on the File Search page, shown while
+   Vesper's search is in use and on: the switch (off), and before turning on, a dialog:
+   "Vesper will read the text of documents in the folders above (text, code and office files for now)
+   and keep a copy in an index on this computer, in ~/.local/state/vesper/search. It
+   doesn't read hidden folders, and it skips key files and files that look like password
+   exports or tokens, but it can't recognise every secret: skip folders that hold them. It
+   reads only while the computer is plugged in and you're away. Nothing leaves this
+   computer, but a backup of your home folder may include the copy. If your disk isn't encrypted, the copy is as readable as the files."
+   A "Show text in results" switch (on; to confirm with the owner), file-type checkboxes, "Folders whose text isn't read", status ("Reading documents, N
+   waiting", "Waiting until you're away", "N documents, X MB of Y", "Full: the oldest
+   documents' text makes room", the `content_reason`), a turn-off confirmation with
+   Retry, and the Baloo switch's note. Tests: the QML harness of M3 step 3a (each call and
+   its arguments, the dialog before `SetContent(true)`, the unconfirmed-delete warning
+   outliving Back).
 6. **PDF.** `poppler-utils` and `poppler-data` in the package list (the 0440 hook checks
-   `pdftotext`); the `pdf` group through the worker with its Landlock grant; refused when
+   `pdftotext`); the `pdf` group through its own worker with its Landlock grant; refused when
    Landlock is missing. Tests: text PDFs, a scanned PDF (empty, counted), an encrypted one,
    a truncated one, a page-tree loop, 5,000 pages (cut at 1,000), a CJK PDF. Timeouts use
    a fake `pdftotext` through the fault hook (a real PDF can't be relied on to take 30 s).
    The fake also tries the `/proc` and bus escapes after `exec`. Risk: Poppler bugs; they
-   stay inside the worker, and Debian's security updates fix them.
+   stay inside the worker (Debian fixes some of them, decision 2).
 
 Each group starts at extractor version 1; a version bump re-reads only that group.
 
@@ -512,7 +573,7 @@ Each group starts at extractor version 1; a version bump re-reads only that grou
   runs the worker unconfined, for the parsers only).
 - `tests/*.sh` (POSIX `sh`): the units' sandbox options, the package list and hook checks,
   the helper's Baloo switch, the Settings page staging.
-- Hostile files are generated by the tests in a `mktemp -d` folder; only step 5's few real
+- Hostile files are generated by the tests in a `mktemp -d` folder; only step 4's few real
   documents are committed.
 - The boot test proves the path end to end (a sentence found in the launcher, step 3).
 
@@ -526,6 +587,20 @@ legacy encodings in v1; secret-looking files skipped by the name and content pat
 the Baloo switch deletes the text index; sandboxed apps keep name results but get no
 document text. Implementation may start before Codex critiques this plan; Codex reviews
 plan and code when it can.
+
+## To confirm with the owner
+
+1. **Chinese, Japanese and Thai.** Accept in the first version that rare phrases in these
+   scripts often find nothing, or store pairs of characters from the start (more disk
+   space)? Changing later means reading every document again, so decide before step 2a.
+   Recommended: measure pairs first, and use them if the index grows by less than about
+   half.
+2. **Other drives.** Text only from home's own disk (recommended), or also from added
+   folders on other drives, which copies text from an encrypted drive to this one?
+3. **A "Show text in results" switch**, for people who share their screen: any three letters
+   typed can put private text on it. Recommended: yes, on by default.
+4. **Mail, calendars and contacts** saved as files: left out (recommended), or searched as
+   text?
 
 ## Checked, and not checked
 
@@ -571,4 +646,4 @@ Checked on the trixie dev VM (arm64, same packages as the amd64 image), 2026-12-
 Not checked (each is a step's first task):
 - `MemoryMax=` and `Accept=yes` socket units in the user manager, and the start cost and
   journal lines per instance.
-- Our index size factor and `snippet()` cost; SQLite's figure is for email.
+- The memory `pdftotext` uses for a large PDF on stdin (the cap is 768 MiB for the unit).
