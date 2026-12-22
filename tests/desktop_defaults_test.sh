@@ -39,6 +39,14 @@ cat >"$bin/dpkg-query" <<'SH'
 [ "$*" = '-W -f=${db:Status-Status} plasma-welcome' ] || { echo "dpkg-query: unexpected $*" >&2; exit 1; }
 cat "$FAKE_STATUS"
 SH
+# mask, as systemctl does it offline: a link to /dev/null.
+cat >"$bin/systemctl" <<'SH'
+#!/bin/sh
+[ "$*" = "--root=$VESPER_ROOT mask fwupd-refresh.timer" ] || { echo "systemctl: unexpected $*" >&2; exit 1; }
+[ -z "${FAKE_NO_MASK:-}" ] || exit 0
+mkdir -p "$VESPER_ROOT/etc/systemd/system"
+ln -sf /dev/null "$VESPER_ROOT/etc/systemd/system/fwupd-refresh.timer"
+SH
 chmod +x "$bin"/*
 
 # make_root NAME: a root with Discover's notifier and KDE Connect's files as trixie ships
@@ -150,6 +158,12 @@ cat >"$bin/apt-get" <<'SH'
 echo "$*" >>"$FAKE_LOG"
 [ "$*" = 'purge -y plasma-welcome' ] && echo deinstall >"$FAKE_STATUS"
 SH
+
+root=$(make_root no-mask)
+export FAKE_NO_MASK=1
+if run_hook no-mask; then fail 'hook passed though the firmware timer is not masked'; fi
+unset FAKE_NO_MASK
+grep -q 'fwupd-refresh.timer is not masked' "$work/no-mask.err" || fail 'no message for the firmware timer'
 
 root=$(make_root no-delay)
 sed -i.bak 's/ --check-delay 20//' "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"

@@ -13,8 +13,12 @@
 #    run vesper-kdeconnect, which asks; copies in /usr/local/share (earlier in
 #    XDG_DATA_DIRS) keep their translations, and the app's gets a "Turn Off" action.
 #
+# 4. Firmware updates are looked up only when asked (Discover, or fwupdmgr): fwupd's timer,
+#    which asks the LVFS every hour or two, is masked. Masked, not disabled, so a package
+#    update can't turn it on again; `sudo systemctl unmask fwupd-refresh.timer` undoes it.
+#
 # VESPER_ROOT (default empty) prefixes every file path; tests use it, with fake apt-get
-# and dpkg-query.
+# systemctl and dpkg-query.
 set -e
 
 root=${VESPER_ROOT:-}
@@ -90,3 +94,7 @@ awk '
 cat "$copy.vesper" >"$copy"
 rm -f "$copy.vesper"
 grep -q '^Actions=.*VesperOff;$' "$copy" || fail "$copy has no Turn Off action"
+
+# 4. fwupd's timer.
+systemctl ${root:+--root="$root"} mask fwupd-refresh.timer >/dev/null 2>&1 || fail 'cannot mask fwupd-refresh.timer'
+[ "$(readlink "$root/etc/systemd/system/fwupd-refresh.timer")" = /dev/null ] || fail 'fwupd-refresh.timer is not masked'
