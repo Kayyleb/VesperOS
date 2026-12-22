@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Reports from real machines help most: so far Vesper has been tested on one laptop.
-        Leave out serial numbers and anything personal.
+        Reports from real machines help most. Issues are public: leave out anything personal
+        (names, user and computer names, Wi-Fi names, MAC addresses, serial numbers).
   - type: input
     id: model
     attributes:
@@ -14,11 +14,11 @@ body:
       placeholder: "Framework Laptop 13 (AMD)"
     validations:
       required: true
-  - type: input
+  - type: textarea
     id: hw
     attributes:
       label: CPU, graphics and memory
-      description: "`inxi -Gc0` or `lspci -nn | grep -iE 'vga|3d'` and `free -h` show them."
+      description: Open Settings, About, choose Copy Details and paste it here. It leaves out the serial number.
       placeholder: Ryzen 5 7640U, Radeon 760M, 16 GB
     validations:
       required: true
@@ -26,7 +26,7 @@ body:
     id: build
     attributes:
       label: Which build
-      description: The commit you built, or the Build ISO run link.
+      description: The link to the Build ISO run you downloaded it from, or the commit you built (`git rev-parse --short HEAD`). Not sure? Write the day you downloaded or built it.
     validations:
       required: true
   - type: dropdown
@@ -43,6 +43,7 @@ body:
     id: works
     attributes:
       label: What works
+      description: Tick what you tried and works. Say below what didn't work and what you couldn't try.
       options:
         - label: Boots to the desktop
         - label: Wi-Fi

@@ -5,8 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing Vesper. Issues are public: leave out anything personal
-        (names, email addresses, file names from your home folder, serial numbers).
+        Thanks for testing Vesper. Issues are public: leave out anything personal (names,
+        email addresses, user and computer names, file names, Wi-Fi names, MAC addresses,
+        serial numbers).
         Security problems go to a [private report](https://github.com/Kayyleb/VesperOS/security/advisories/new) instead.
   - type: textarea
     id: what
@@ -28,7 +29,7 @@ body:
     id: build
     attributes:
       label: Which build
-      description: The commit you built with `make iso`, or the link to the Build ISO run you downloaded it from.
+      description: The link to the Build ISO run you downloaded it from, or the commit you built (`git rev-parse --short HEAD`). Not sure? Write the day you downloaded or built it.
     validations:
       required: true
   - type: dropdown
@@ -36,9 +37,10 @@ body:
     attributes:
       label: Where it runs
       options:
-        - Live session (from the ISO)
-        - Installed system
-        - Virtual machine (QEMU, VirtualBox, …)
+        - Live session, on a real computer
+        - Live session, in a virtual machine
+        - Installed, on a real computer
+        - Installed, in a virtual machine
     validations:
       required: true
   - type: dropdown
@@ -52,10 +54,21 @@ body:
     validations:
       required: false
   - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Drag images in here. Check that they show nothing personal.
+    validations:
+      required: false
+  - type: textarea
     id: logs
     attributes:
-      label: Logs or screenshots
-      description: For example `journalctl -b --user -n 200` or `journalctl -b -p warning`. Check them for personal details first.
+      label: Logs
+      description: |
+        If you can, the lines from around the time it happened, not the whole journal:
+        `journalctl -b --user -n 200` (apps and desktop) or `sudo journalctl -b -p warning` (system).
+        Logs can contain your user name, computer name, file names, Wi-Fi names and
+        hardware (MAC) addresses: remove those first.
       render: text
     validations:
       required: false
