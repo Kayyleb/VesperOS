@@ -30,7 +30,7 @@
   - [x] Search filters (`ext:`, `folder:`, `in:`, file type), acronym matching, ranking
         by files opened, opt-in (2d; ideas credited in `docs/INSPIRATION.md`)
 - [ ] D-Bus interface used by the launcher
-- [ ] Settings page for what gets indexed
+- [x] Settings page for what gets indexed (Settings, File Search: folders, options, status; step 3a)
 
 ## Milestone 4: optional AI
 Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
@@ -42,8 +42,13 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 - [ ] Opt-in cloud mode with a visible indicator
 
 ## Milestone 5: public release
-- [ ] License chosen
-- [ ] Docs site, issue templates, contribution guide
+- [x] License chosen: GPL-3.0-or-later
+- [ ] Matching source published with every ISO (the GPL asks for it): Debian's source packages
+      (live-build can collect them), Fluent, vesper-search's crates and the Vesper commit,
+      which the image should record
+- [ ] Permission to ship Brave Origin inside the ISO, or install it on first use instead
+- [ ] Docs site, issue templates, contribution guide (project page, issue forms and
+      `CONTRIBUTING.md` done; user docs to come)
 - [ ] "Welcome to Vesper" app for first login and the live session: Vesper's own, after the
       design of KDE's Welcome Center (install button in the live session, network, privacy,
       look, apps, settings tour); plan in `docs/plans/welcome.md`
