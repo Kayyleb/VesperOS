@@ -1435,6 +1435,40 @@ mod tests {
         }
     }
 
+    /// An attached database takes the setting from `main`, so it is off there here.
+    #[test]
+    fn attaching_turns_secure_delete_on_for_the_content_index() {
+        let a = Attached::new("secure");
+        let path = a.dir.join(FILE_NAME);
+        a.s.detach_content().unwrap();
+        a.s.conn.execute_batch("PRAGMA main.secure_delete=OFF").unwrap();
+        a.s.attach_content(&path).unwrap();
+        assert_eq!(a.number("PRAGMA main.secure_delete"), 0);
+        assert_eq!(a.number("PRAGMA content.secure_delete"), 1);
+        assert_eq!(
+            a.number("SELECT v FROM content.texts_config WHERE k = 'secure-delete'"),
+            1
+        );
+    }
+
+    /// `attach_ours` itself, since `attach_content`'s folder check comes before it.
+    #[test]
+    fn a_content_index_of_someone_else_is_refused() {
+        let a = Attached::new("owner");
+        a.s.detach_content().unwrap();
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let theirs = if unsafe { libc::geteuid() } == 0 {
+            let path = a.dir.join(FILE_NAME);
+            std::os::unix::fs::chown(&path, Some(65534), None).unwrap();
+            path
+        } else {
+            // Without root, any file of root's does: it is refused before it is opened.
+            "/etc/hosts".into()
+        };
+        assert!(matches!(a.s.attach_ours(&theirs), Err(Error::UnsafeFolder)));
+        assert!(!a.s.has_content());
+    }
+
     /// A disk that fills up while a document is replaced leaves its old text, and leaves
     /// the caller able to start the batch again.
     #[test]

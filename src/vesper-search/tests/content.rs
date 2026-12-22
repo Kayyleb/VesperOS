@@ -433,6 +433,32 @@ fn the_rowid_read_shows_the_texts_stored_last_first() {
     );
 }
 
+#[test]
+fn a_search_reads_at_most_its_row_limit_and_stops_at_its_deadline() {
+    let mut x = Index::new();
+    x.s.begin().unwrap();
+    for i in 0..(CONTENT_ROWS + 200) {
+        x.doc(&format!("n{i}.txt"), "puffin colony");
+    }
+    x.s.commit().unwrap();
+    // How many matches are read when every one is rejected.
+    let read = |budget: Budget| {
+        let calls = Cell::new(0);
+        let reject = |_: &Path| {
+            calls.set(calls.get() + 1);
+            false
+        };
+        let found = content::search_content(&x.s, &parse("puffin"), 20, &reject, budget).unwrap();
+        assert!(found.hits.is_empty());
+        calls.get()
+    };
+    assert_eq!(read(Budget::unlimited()), CONTENT_ROWS);
+    assert_eq!(read(rowid_only(Duration::from_secs(60))), CONTENT_ROWS);
+    // No time for the rowid read either: it stops at SQLite's first look at the clock.
+    let stopped = read(rowid_only(Duration::ZERO));
+    assert!(stopped < CONTENT_ROWS / 2, "{stopped} read past the deadline");
+}
+
 /// `first.txt` ranks first; `deep.txt` lies so deep that finding its path takes SQLite
 /// long enough to look at the clock.
 fn first_and_deep() -> (Index, i64) {
@@ -473,6 +499,25 @@ fn a_match_whose_path_ran_out_of_time_is_read_by_the_next_pass() {
     let found = cut_short(&x.s, "gibbon", &|| ());
     assert!(!found.ranked);
     assert_eq!(names(&found.hits), ["first.txt", "deep.txt"]);
+}
+
+#[test]
+fn a_writer_committing_during_a_search_doesnt_change_what_it_sees() {
+    let (mut x, deep) = first_and_deep();
+    let late = x.doc("late.txt", "nothing yet");
+    let identity = x.s.text_identity(late).unwrap().unwrap();
+    let reader = Store::open_beside_writer(&x.t.path("index.sqlite")).unwrap();
+    reader.attach_content_beside_writer(&x.content_path()).unwrap();
+    // Between the two reads of one search: one text goes and one comes.
+    let found = cut_short(&reader, "gibbon", &|| {
+        x.s.begin().unwrap();
+        x.s.delete_text(deep).unwrap();
+        x.s.put_text(late, &identity, "text", 1, "a late gibbon").unwrap();
+        x.s.commit().unwrap();
+    });
+    assert_eq!(names(&found.hits), ["first.txt", "deep.txt"]);
+    let next = content::search_content(&reader, &parse("gibbon"), 20, &|_| true, Budget::unlimited());
+    assert_eq!(names(&next.unwrap().hits), ["first.txt", "late.txt"]);
 }
 
 /// FTS5 gives the matches in order (nothing is sorted after it), and each costs two
@@ -588,6 +633,21 @@ fn a_text_is_stored_whole_or_not_at_all() {
     assert!(x.s.delete_text(other).is_err());
     assert_eq!(sorted(x.find("lynx")), ["a.txt", "b.txt"]);
     assert!(x.s.text_identity(other).unwrap().is_some());
+}
+
+#[test]
+fn deleting_a_text_takes_its_file_off_the_queue() {
+    let mut x = Index::new();
+    let id = x.doc("a.txt", "a lynx");
+    let c = raw(&x.content_path());
+    c.execute("INSERT INTO pending VALUES (?1, 5), (?1 + 1, 5)", [id])
+        .unwrap();
+    x.s.delete_text(id).unwrap();
+    assert_eq!(number(&c, "SELECT count(*) FROM pending"), 1);
+    assert_eq!(number(&c, "SELECT id FROM pending"), id + 1);
+    // Also a file that is only queued.
+    assert!(!x.s.delete_text(id + 1).unwrap());
+    assert_eq!(number(&c, "SELECT count(*) FROM pending"), 0);
 }
 
 /// Texts without a row and rows without a text (a crash, a bug) don't outlive the next
@@ -794,6 +854,29 @@ fn attach_refuses_other_files_and_rebuilds_an_old_schema() {
 }
 
 #[test]
+fn attaching_checks_the_folder_and_makes_the_file_private() {
+    let t = TempDir::new();
+    let s = Store::open(&t.path("index.sqlite")).unwrap();
+    let mode = |p: &Path, mode| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    let dir = t.path("shared");
+    fs::create_dir(&dir).unwrap();
+    let db = dir.join("content.sqlite");
+    for (bits, allowed) in [(0o777, false), (0o770, false), (0o755, true)] {
+        mode(&dir, bits);
+        match s.attach_content(&db) {
+            Ok(()) => assert!(allowed, "{bits:o}"),
+            Err(e) => assert!(!allowed && matches!(e, Error::UnsafeFolder), "{bits:o}: {e}"),
+        }
+        assert_eq!((s.has_content(), db.exists()), (allowed, allowed), "{bits:o}");
+    }
+    // One that others could read is made private again.
+    s.detach_content().unwrap();
+    mode(&db, 0o644);
+    s.attach_content(&db).unwrap();
+    assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
 fn deleting_through_a_link_deletes_the_index_it_points_to() {
     let t = TempDir::new();
     let s = Store::open(&t.path("index.sqlite")).unwrap();
@@ -809,6 +892,42 @@ fn deleting_through_a_link_deletes_the_index_it_points_to() {
     assert_eq!(fs::read_link(&link).unwrap(), db, "the link stays");
     // Again, now that it points to nothing.
     s.delete_content(&link).unwrap();
+}
+
+#[test]
+fn a_damaged_content_index_is_reported_or_made_again() {
+    let mut x = Index::new();
+    let db = x.content_path();
+    let id = x.doc("a.txt", "a wombat burrow");
+    let identity = x.s.text_identity(id).unwrap().unwrap();
+    x.s.detach_content().unwrap();
+    // Everything after the header: seen when attaching, which makes a new, empty index.
+    let mut bytes = fs::read(&db).unwrap();
+    bytes[100..].fill(0xA5);
+    fs::write(&db, &bytes).unwrap();
+    x.s.attach_content(&db).unwrap();
+    assert!(x.s.content_current().unwrap());
+    assert_eq!(x.s.content_totals().unwrap(), (0, 0));
+    x.s.put_text(id, &identity, "text", 1, "a wombat burrow").unwrap();
+    assert_eq!(x.find("wombat"), ["a.txt"]);
+
+    // Only FTS5's index: not seen when attaching, but a search says so (it doesn't pass
+    // for running out of time), and deleting and attaching mends it.
+    x.s.detach_content().unwrap();
+    {
+        let c = raw(&db);
+        // macOS's SQLite protects FTS5's own tables unless told otherwise.
+        c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+            .unwrap();
+        let n = c.execute("UPDATE texts_data SET block = x'00FFFFFF' WHERE id > 10", []);
+        assert!(n.unwrap() > 0);
+    }
+    x.s.attach_content(&db).unwrap();
+    let found = content::search_content(&x.s, &parse("wombat"), 20, &|_| true, Budget::unlimited());
+    assert!(found.is_err_and(|e| e.needs_rebuild()));
+    x.s.delete_content(&db).unwrap();
+    x.s.attach_content(&db).unwrap();
+    assert!(x.find("wombat").is_empty());
 }
 
 // ---- Readers ----
@@ -831,6 +950,34 @@ fn a_reader_beside_the_writer_searches_and_never_creates() {
     assert_eq!(names(&found.hits), ["a.txt"]);
     // Read-only: writes fail.
     assert!(reader.put_text(1, &Identity::default(), "text", 1, "x").is_err());
+}
+
+#[test]
+fn a_reader_refuses_another_database_and_another_schema() {
+    let t = TempDir::new();
+    let names_db = t.path("index.sqlite");
+    let db = t.path("content.sqlite");
+    let s = Store::open(&names_db).unwrap();
+    s.attach_content(&db).unwrap();
+    s.detach_content().unwrap();
+    let reader = Store::open_beside_writer(&names_db).unwrap();
+    raw(&db).execute_batch("PRAGMA application_id = 1").unwrap();
+    assert!(matches!(
+        reader.attach_content_beside_writer(&db),
+        Err(Error::NotAnIndex)
+    ));
+    assert!(!reader.has_content());
+    raw(&db)
+        .execute_batch(&format!(
+            "PRAGMA application_id = {}; UPDATE meta SET value = 999 WHERE key = 'schema'",
+            content::APPLICATION_ID
+        ))
+        .unwrap();
+    assert!(matches!(
+        reader.attach_content_beside_writer(&db),
+        Err(Error::OldSchema)
+    ));
+    assert!(!reader.has_content());
 }
 
 // ---- Re-keying after a names rebuild ----
