@@ -16,6 +16,16 @@ import org.kde.plasma.plasma5support as P5Support
 Kirigami.ApplicationWindow {
     id: root
 
+    // The Wayland app id comes from the organization domain and the binary (qml6):
+    // "settings.vesper.org" makes it org.vesper.settings.qml, which names this app's desktop
+    // file, so KWin shows its icon and the dock groups the window with its launcher. Qt
+    // reads it when the window is first shown, so the window waits for it.
+    visible: false
+    Component.onCompleted: {
+        Qt.application.domain = "settings.vesper.org";
+        root.visible = true;
+    }
+
     title: "Settings"
     width: Kirigami.Units.gridUnit * 40
     height: Kirigami.Units.gridUnit * 30

@@ -6,8 +6,8 @@ Comment=Everyday settings, with all of KDE's settings one click away
 Exec=vesper-settings
 Icon=preferences-system
 Terminal=false
-# The window comes from qml6, whose Wayland app id is org.qt-project.qml; this lets the
-# dock group the open window with this launcher.
-StartupWMClass=org.qt-project.qml
+# The file is named after the window's Wayland app id, org.vesper.settings.qml (Main.qml sets
+# the domain that qml6 builds it from), so KWin shows this icon and the dock groups the
+# window with this launcher.
 Categories=Settings;
 Keywords=settings;preferences;configuration;wifi;display;sound;
