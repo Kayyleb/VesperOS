@@ -46,7 +46,8 @@ Top costs:
    debconf+hostname ~1 s, user-setup ~0.8 s, locales+tzdata ~1.7 s (locale-gen compiled
    en_US.UTF-8 each boot), the rest ~0.6 s.
 3. The session, 11 s from plasmashell start to desktop. Competing for the 2 vCPUs while
-   plasmashell loads: DiscoverNotifier (5 s CPU in its first 30 s, plus packagekitd 2 s),
+   plasmashell loads: DiscoverNotifier (5 s CPU in its first 30 s; how much of it before
+   the desktop showed isn't known, and its check with packagekitd, 2 s, comes later),
    ksplashqml (2.7 s CPU, the animated splash under llvmpipe), KWin itself, kdeconnectd,
    xdg-desktop-portal-gtk.
 4. GRUB's 5 s menu timeout, about half of the time before the kernel.
@@ -69,18 +70,25 @@ vCPUs) moves by several seconds between identical runs.
 | en_US.UTF-8 built into the image (hook 0110): locale-gen no longer runs | 50475186806 | 6.66 s | 2.83 s | 29.3 s |
 | Initrd without data-centre NICs (initramfs hook vesper-trim) | 50525682426 | 5.73 s | | 26.1 s |
 
-The initrd trim takes it from 200.7 to 165.2 MB uncompressed and from 110.8 to 104.7 MB
-compressed (the five NIC families' drivers, their offload drivers and 34 MB of firmware).
+The initrd trim takes it from 201.1 MB (run 50475186806) to 165.2 MB uncompressed and from
+111.2 to 104.7 MB compressed (the five NIC families' drivers, their offload drivers and 34 MB of firmware).
 In CI the initrd is read from a virtual CD at memory speed, so its effect there is small;
 on a USB 2 stick (about 30 MB/s) 6 MB less to read is about 0.2 s. The larger share left is
 NVIDIA's firmware (proposal 1).
 
-So far: ldconfig's 5.1 s is gone from the critical path, and live-config is about 1.5 s
-shorter (the locale step); userspace reaches graphical.target about 1.5 s sooner. The
-live-config drop in the notifier run isn't explained by that change (it doesn't touch
-live-config's steps) and is likely runner noise. The notifier change frees CPU in the
-session, which these single runs can't show against the desktop time's noise; it needs
-repeated runs (or real hardware) to measure.
+What these runs prove: `ldconfig.service`, `systemd-sysusers`, the journal catalog update
+and `systemd-update-done` no longer run on a live boot, locales are no longer compiled, and
+the notifier no longer starts in the live session. What they don't prove is the total saved:
+
+- Removing ldconfig's 5.1 s saved only 0.16 s of the time to graphical.target, because
+  live-config, which runs beside it, became the critical path.
+- The locale run's live-config is 0.32 s shorter than the run before it. The larger drop,
+  4.28 to 3.15 s, came in the notifier run, which doesn't touch live-config; that runner
+  was probably just faster (its kernel stage was the shortest too, and that stage, which no
+  change here touches, varied from 2.4 to 3.4 s).
+- The notifier's effect on the desktop time is lost in that time's noise.
+
+Repeated runs of the same image, or real hardware, are needed to put a number on it.
 
 ## Proposals (not done)
 
@@ -95,9 +103,10 @@ repeated runs (or real hardware) to measure.
    `kde-portals.conf` (plasma-workspace-data) sends the Settings portal to `kde;gtk`, and
    plasma-desktop recommends the GTK portal; it gives GTK and Flatpak apps their font,
    cursor and theme settings. Keep it.
-4. **Discover's notifier on installed systems** competes with plasmashell at login (5 s
-   CPU in its first 30 s, plus packagekitd 2 s in CI). Start it a few minutes after
-   login rather than at once; the Welcome plan asks the owner about the same notifier.
+4. **Discover's notifier on installed systems** uses 5 s of CPU in its first 30 s in CI. It
+   already waits 20 s before its first check (`--check-delay 20`), which can still land
+   while the desktop settles; a longer delay moves the check and packagekitd's 2 s, not the
+   notifier's own start.
 5. **live-config's remaining 2.8 s**: debconf and hostname about 1 s, user-setup about
    0.8 s. Some could be done at build time; each step needs checking against what
    live-config must still do per boot (the live user, the hostname).
@@ -110,7 +119,9 @@ repeated runs (or real hardware) to measure.
 
 Boot the ISO with `vesper.boot-profile` on the kernel command line (GRUB: `e`, add it to
 the `linux` line) and the same report is written to `/run/vesper-boot-profile.txt`
-(copy it off before shutting down: `/run` is cleared). Measure: time to the GRUB menu and from it
+(read it with `sudo` and copy it off before shutting down: `/run` is cleared). It holds
+that boot's whole journal, so user, computer and network names: read it before sharing it.
+Measure: time to the GRUB menu and from it
 to the desktop with a stopwatch from power-on, the report's `systemd-analyze` and splash
 times, and the same after install (no live-boot, no live-config, an encrypted disk's
 passphrase prompt excluded). Real GPUs change the session part most, so the proposals
