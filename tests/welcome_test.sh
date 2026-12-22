@@ -173,6 +173,16 @@ rm -f "$rc"
 run
 run --autostart
 same "$(calls qml6)" 1 "autostart after a manual start still opens"
+# Recording it can fail (a full or read-only home): the window opens all the same.
+rm -f "$rc"
+mv "$bin/kwriteconfig6" "$work/kwriteconfig6"
+printf '#!/bin/sh\nexit 1\n' >"$bin/kwriteconfig6"
+chmod +x "$bin/kwriteconfig6"
+run --autostart
+same "$status" 0 "autostart that can't record: status"
+same "$(calls qml6)" 1 "autostart that can't record still opens"
+grep -q "can't record" "$work/out" || fail "autostart that can't record: no message"
+mv "$work/kwriteconfig6" "$bin/kwriteconfig6"
 # Without kwriteconfig6 the command writes the same file itself.
 rm -f "$rc" "$bin/kwriteconfig6"
 run --autostart
@@ -217,6 +227,27 @@ qml_status=3
 run
 qml_status=
 same "$status" 3 "the window's exit status is passed on"
+# Ending the command ends the window too, so none is left without the lock.
+mv "$bin/qml6" "$work/qml6"
+cat >"$bin/qml6" <<'FAKE'
+#!/bin/sh
+trap 'echo closed >>"$FAKE_LOG"; exit 0' TERM
+echo "$$" >"$FAKE_SCRIPT.pid"
+while :; do /bin/sleep 0.1; done
+FAKE
+chmod +x "$bin/qml6"
+: >"$log"
+env -i PATH="$bin" HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run" \
+	FAKE_LOG="$log" FAKE_SCRIPT="$work/raise.js" VESPER_CMDLINE=quiet sh "$cmd" >"$work/out" 2>&1 &
+command=$!
+tries=0
+until [ -s "$work/raise.js.pid" ] || [ "$tries" -ge 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+window=$(cat "$work/raise.js.pid")
+kill -TERM "$command"
+wait "$command" || : # its status is the window's, or the signal's
+grep -qx closed "$log" || fail "TERM to the command did not close the window"
+if kill -0 "$window" 2>/dev/null; then kill -KILL "$window"; fail "the window outlived its command"; fi
+mv "$work/qml6" "$bin/qml6"
 # Without XDG_RUNTIME_DIR nothing is written to a shared directory.
 : >"$log"
 status=0

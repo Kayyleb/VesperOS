@@ -116,12 +116,23 @@ if [ -f "$apps/calamares-install-debian.desktop" ]; then
 	args="$args --installer"
 fi
 if $autostart; then
-	mark_seen
+	# A full or read-only home must not keep Welcome from opening.
+	mark_seen || echo "vesper-welcome: can't record that it was shown; it will open again at the next login" >&2
 fi
 
 # Not exec: the window runs without descriptor 9 (9>&-), so the apps its buttons start
 # can't inherit the lock and keep it after Welcome closes; this shell keeps it instead.
+# It runs in the background so that ending this command (pkill, logout) also ends the
+# window: a window left without the lock would let a second one open.
 status=0
 # shellcheck disable=SC2086  # the words in $args are fixed flags
-qml6 "$qml" -- $args 9>&- || status=$?
+qml6 "$qml" -- $args 9>&- &
+window=$!
+trap 'kill "$window" 2>/dev/null || :' HUP INT TERM
+wait "$window" || status=$?
+# A signal ends the wait before the window has closed.
+while kill -0 "$window" 2>/dev/null; do
+	status=0
+	wait "$window" || status=$?
+done
 exit "$status"

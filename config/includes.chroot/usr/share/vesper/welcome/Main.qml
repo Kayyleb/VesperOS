@@ -41,7 +41,9 @@ QQC2.ApplicationWindow {
     function fit(wanted, minimum, available) {
         return Math.max(minimum, Math.min(wanted, available * 0.9));
     }
-    color: Kirigami.Theme.backgroundColor
+    // The window's background; the text colors follow whether it is light or dark.
+    property color base: Kirigami.Theme.backgroundColor
+    color: base
 
     // The command line's words after "--" (tests set it).
     property var argv: Qt.application.arguments
@@ -51,11 +53,24 @@ QQC2.ApplicationWindow {
     readonly property bool reopened: words.indexOf("--reopened") >= 0
     readonly property bool installerAvailable: words.indexOf("--installer") >= 0
 
-    // plasma-nm's NetworkStatus.connectivity: 4 is Full (NetworkManager's value; checked
-    // against plasma-nm 6.3.4 in trixie); None, Portal, Limited and Unknown are the others. -1 when plasma-nm's QML module can't be loaded.
+    // plasma-nm's NetworkStatus.connectivity, which is NetworkManager's value (checked
+    // against plasma-nm 6.3.4 in trixie): 0 Unknown, 1 None, 2 Portal, 3 Limited, 4 Full.
+    // -1 when plasma-nm's QML module can't be loaded.
+    readonly property int connectivityNone: 1
     readonly property int connectivityFull: 4
     readonly property int connectivity: networkProbe.status === Loader.Ready ? networkProbe.item.connectivity : -1
     readonly property bool connected: connectivity === connectivityFull
+    // Only what is known: no claim when the state is unknown, and Portal and Limited are a
+    // network that may not lead to the internet.
+    readonly property string networkState: {
+        if (connected)
+            return "This computer is connected to a network.";
+        if (connectivity === connectivityNone)
+            return "This computer isn't connected to a network yet.";
+        if (connectivity > connectivityNone)
+            return "This computer is on a network, but it may not reach the internet.";
+        return "Check or change this computer's connection here.";
+    }
 
     // Emitted with the command each button runs (tests listen).
     signal ran(string command)
@@ -108,13 +123,11 @@ QQC2.ApplicationWindow {
                 return { title: "Welcome to Vesper", paragraphs: [pitch],
                          buttons: [{ text: "Install Vesper", command: "kioclient exec /usr/share/applications/calamares-install-debian.desktop" },
                                    { text: "Keep trying", command: "next" }] };
-            return { title: "Welcome to Vesper", paragraphs: [pitch, "To install it, use the Install icon on the desktop."],
+            return { title: "Welcome to Vesper", paragraphs: [pitch, "The installer wasn't found in this session, so it can't be installed from here."],
                      buttons: [{ text: "Keep trying", command: "next" }] };
         }
         if (id === "network") {
-            const state = connected ? "This computer is connected to a network."
-                                    : "This computer isn't connected to a network yet.";
-            const paragraphs = [state];
+            const paragraphs = [networkState];
             if (mode === "live")
                 paragraphs.push("Without a network, installing Vesper, the preinstalled apps, the launcher and Settings all work. Discover and Flathub, updates and the web need the internet.",
                                 "Changes made in the live session are lost when you shut down.");
@@ -124,7 +137,7 @@ QQC2.ApplicationWindow {
         }
         if (id === "welcome")
             return { title: "Welcome to Vesper", buttons: [],
-                     paragraphs: ["A quick look around before you start. Everything you see here can be changed later in Settings."] };
+                     paragraphs: ["A quick look around before you start. You can open this again any time: search the launcher for Welcome."] };
         return { title: "Finding your way", buttons: [{ text: "Open Settings", command: "vesper-settings" }],
                  paragraphs: ["The launcher opens with the Meta key or the dock's first button; it searches apps, files and settings. The dock holds your apps, and the top bar has the tray and the clock.",
                               "Settings has the everyday options, and File Search for what the launcher can find."] };
@@ -134,7 +147,7 @@ QQC2.ApplicationWindow {
 
     Tokens {
         id: tokens
-        dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
+        dark: root.base.hslLightness < 0.5
     }
 
     P5Support.DataSource {
@@ -168,7 +181,7 @@ QQC2.ApplicationWindow {
         anchors.fill: parent
         objectName: "view"
         background: Rectangle {
-            color: Kirigami.Theme.backgroundColor
+            color: root.base
         }
         // The page fills the window; its size doesn't come from its content.
         implicitWidth: 0
@@ -177,10 +190,9 @@ QQC2.ApplicationWindow {
         footer: QQC2.ToolBar {
             objectName: "footer"
             contentItem: RowLayout {
-                QQC2.Button {
+                PageButton {
                     objectName: "backButton"
                     text: root.first ? "Skip" : "Back"
-                    Accessible.name: text
                     onClicked: root.first ? root.close() : root.back()
                 }
                 Item {
@@ -200,16 +212,15 @@ QQC2.ApplicationWindow {
                                 height: Kirigami.Units.gridUnit * 0.5
                                 radius: height / 2
                                 color: index === root.index ? Kirigami.Theme.highlightColor : tokens.sub
-                                opacity: index === root.index ? 1 : 0.5
+                                opacity: index === root.index ? 1 : 0.7
                             }
                         }
                     }
                 }
-                QQC2.Button {
+                PageButton {
                     objectName: "nextButton"
                     text: root.last ? "Finish" : "Next"
                     highlighted: true
-                    Accessible.name: text
                     onClicked: root.last ? root.close() : root.next()
                 }
             }
@@ -236,12 +247,16 @@ QQC2.ApplicationWindow {
                     Layout.fillWidth: true
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
+                    // Focus goes here on each page and never to the paragraphs, so a screen
+                    // reader gets them with the heading.
+                    Accessible.description: root.page.paragraphs.join(" ")
                     Component.onCompleted: root.heading = headingItem
                 }
 
                 Repeater {
                     model: root.page.paragraphs
                     QQC2.Label {
+                        objectName: "paragraph"
                         required property string modelData
                         text: modelData
                         color: tokens.text
@@ -256,17 +271,28 @@ QQC2.ApplicationWindow {
                     spacing: Kirigami.Units.smallSpacing
                     Repeater {
                         model: root.page.buttons
-                        QQC2.Button {
+                        PageButton {
                             required property var modelData
                             required property int index
                             objectName: "pageButton" + index
                             text: modelData.text
-                            Accessible.name: text
                             onClicked: modelData.command === "next" ? root.next() : root.run(modelData.command)
                         }
                     }
                 }
             }
+        }
+    }
+
+    // Enter presses the focused button, as Space does (Qt's buttons take only Space). Held
+    // down, it presses once.
+    component PageButton: QQC2.Button {
+        Accessible.name: text
+        Keys.onReturnPressed: event => press(event)
+        Keys.onEnterPressed: event => press(event)
+        function press(event) {
+            if (!event.isAutoRepeat)
+                click();
         }
     }
 

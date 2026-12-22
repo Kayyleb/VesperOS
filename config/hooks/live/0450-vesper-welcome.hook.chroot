@@ -48,7 +48,8 @@ found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plas
 
 # In the real image (not in tests), load the window offscreen: a missing or renamed QML
 # import fails the build instead of shipping a window that doesn't open. The chroot has no
-# system bus, so plasma-nm can't reach NetworkManager here; the window must carry on.
+# system bus, so plasma-nm reports 0 (Unknown) here; -1 means its module didn't load, and
+# the Network page would never know the connection's state.
 if [ -z "$root" ]; then
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
@@ -56,7 +57,7 @@ if [ -z "$root" ]; then
 	cat >"$tmp/Load.qml" <<'QML'
 import QtQuick
 Main {
-    Component.onCompleted: Qt.callLater(function() { console.log("VESPER_WELCOME_LOADED"); Qt.quit() })
+    Component.onCompleted: Qt.callLater(function() { console.log("VESPER_WELCOME_LOADED network=" + connectivity + "."); Qt.quit() })
 }
 QML
 	mkdir -m 700 "$tmp/run"
@@ -67,6 +68,10 @@ QML
 		! printf '%s\n' "$out" | grep -q VESPER_WELCOME_LOADED; then
 		printf '%s\n' "$out" >&2
 		fail "Main.qml did not load (output above)"
+	fi
+	if printf '%s\n' "$out" | grep -q 'network=-1\.'; then
+		printf '%s\n' "$out" >&2
+		fail "plasma-nm's NetworkStatus did not load (output above)"
 	fi
 fi
 echo "vesper-welcome: window and programs found"

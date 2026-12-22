@@ -220,6 +220,58 @@ Item {
                 verify(seen.indexOf("backButton") >= 0 && seen.indexOf("nextButton") >= 0, "and the footer: " + seen)
             }
 
+            function test_keys_press_the_focused_button() {
+                for (const key of [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter]) {
+                    reset(modes.live, 4)
+                    button("pageButton0").forceActiveFocus()
+                    keyClick(key)
+                    compare(ran.count, 1, "page button, key " + key)
+                    compare(app.currentId, "live")
+                    button("nextButton").forceActiveFocus()
+                    keyClick(key)
+                    compare(app.currentId, "network", "footer button, key " + key)
+                    button("backButton").forceActiveFocus()
+                    keyClick(key)
+                    compare(app.currentId, "live", "Back, key " + key)
+                }
+                // On the heading Enter does nothing.
+                reset(modes.live, 4)
+                tryVerify(() => app.heading.activeFocus)
+                keyClick(Qt.Key_Return)
+                compare(app.currentId, "live")
+                compare(ran.count, 0)
+            }
+
+            function luminance(c) {
+                const f = v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+                return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+            }
+
+            function contrast(a, b) {
+                const la = luminance(a), lb = luminance(b)
+                return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+            }
+
+            function test_text_is_readable_in_light_and_dark() {
+                reset(modes.live, 4)
+                const before = app.base
+                const texts = findAll(root(), item => item.objectName === "heading" || item.objectName === "paragraph", [])
+                verify(texts.length >= 2, "heading and paragraphs found")
+                for (const background of ["#fafafb", "#eceef1", "#1f2024", "#17181b"]) {
+                    app.base = background
+                    compare(app.color.toString(), background)
+                    for (const item of texts)
+                        verify(contrast(item.color, app.base) >= 7, item.objectName + " on " + background)
+                    const dots = findAll(button("dots"), item => item.hasOwnProperty("radius"), [])
+                    compare(dots.length, 2)
+                    const dot = dots[1], o = dot.opacity
+                    const seen = Qt.rgba(dot.color.r * o + app.base.r * (1 - o), dot.color.g * o + app.base.g * (1 - o),
+                                         dot.color.b * o + app.base.b * (1 - o), 1)
+                    verify(contrast(seen, app.base) >= 3, "inactive dot on " + background + ": " + contrast(seen, app.base))
+                }
+                app.base = before
+            }
+
             function test_every_page_is_named() {
                 for (const setup of [[modes.live, 1], [modes.liveNoInstaller, 1], [modes.first, 1], [modes.reopened, 4]]) {
                     reset(setup[0], setup[1])
@@ -229,6 +281,7 @@ Item {
                         verify(app.heading.text !== "", id + ": heading text")
                         compare(app.heading.Accessible.role, Accessible.Heading)
                         compare(app.heading.Accessible.name, app.heading.text)
+                        compare(app.heading.Accessible.description, app.page.paragraphs.join(" "))
                         const buttons = allButtons()
                         verify(buttons.length >= 2, id + ": buttons found")
                         for (const b of buttons) {
@@ -283,7 +336,7 @@ Item {
                 reset(modes.liveNoInstaller, 4)
                 compare(button("pageButton0").text, "Keep trying")
                 verify(button("pageButton1") === null || !button("pageButton1").visible)
-                verify(app.page.paragraphs.join(" ").indexOf("Install icon on the desktop") >= 0)
+                verify(app.page.paragraphs.join(" ").indexOf("installer wasn't found") >= 0)
                 for (const b of allButtons())
                     verify(b.text !== "Install Vesper")
             }
@@ -299,6 +352,12 @@ Item {
                 PlasmaNM.FakeState.connectivity = 1
                 verify(app.page.paragraphs[0].indexOf("isn't connected") >= 0)
                 verify(app.page.paragraphs[0].indexOf("online") < 0, "never says online")
+                for (const state of [2, 3]) {
+                    PlasmaNM.FakeState.connectivity = state
+                    verify(app.page.paragraphs[0].indexOf("is on a network, but it may not reach the internet") >= 0, "state " + state)
+                }
+                PlasmaNM.FakeState.connectivity = 0
+                verify(app.page.paragraphs[0].indexOf("Check or change") === 0, "unknown: no claim either way")
                 reset(modes.reopened, 4)
                 app.go("network")
                 verify(app.page.paragraphs.join(" ").indexOf("lost when you shut down") < 0, "no live-only line at a first login")

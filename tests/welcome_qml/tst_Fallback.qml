@@ -26,7 +26,9 @@ Item {
                 app.go("network")
                 compare(app.page.buttons.length, 1)
                 compare(app.page.buttons[0].text, "Wi-Fi & Network settings")
-                verify(app.page.paragraphs[0].indexOf("isn't connected") >= 0)
+                // Unknown, so no claim either way: this machine may well be online.
+                verify(app.page.paragraphs[0].indexOf("Check or change") === 0)
+                verify(app.page.paragraphs.join(" ").indexOf("isn't connected") < 0)
             }
 
             function test_live_pages_without_the_module() {
