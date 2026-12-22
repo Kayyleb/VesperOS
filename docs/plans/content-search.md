@@ -514,7 +514,8 @@ Every step's PR updates the README for what it ships, and only that.
      still one descriptor per frame); the start-up `lstat` pass on a large index.
    - **2b, budget and eviction:** `content_max_mb`, a newer file's text replacing the
      oldest's (`evicted`), a file older than everything indexed not added, a lower budget
-     evicting at once, and the file on disk shrinking. Tests: the order, the file's size
+     evicting at once, and the file on disk shrinking (1a: that takes FTS5's `merge` as
+     well as `incremental_vacuum`, or half the space stays). Tests: the order, the file's size
      staying under the budget and falling after it is lowered, an evicted file's text gone
      from the bytes.
 3. **In the launcher.** `Match` merges content results with snippets; the content reader
