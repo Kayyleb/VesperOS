@@ -118,6 +118,9 @@ jobs:
             qml6-module-qtquick-window qml6-module-org-kde-kirigami \
             qml6-module-org-kde-plasma-plasma5support plasma-workspace \
             dbus-daemon python3 python3-dbus python3-gi
+      # The check job runs this without Qt; here its window really opens (offscreen).
+      - name: Load the Settings window
+        run: sh tests/settings_test.sh
       - name: Test the File Search page
         run: sh tests/settings_qml_test.sh
 

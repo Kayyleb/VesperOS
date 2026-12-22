@@ -146,7 +146,8 @@ class Settings(unittest.TestCase):
     def test_app_id(self):
         # qml6 builds the Wayland app id from the organization domain, reversed, plus its own
         # name ("qml"); the desktop file must carry that name for KWin's icon and the dock.
-        text = (includes / qml).read_text()
+        # Comments don't count: a commented-out line must not pass for the real one.
+        text = re.sub(r'//[^\n]*', '', (includes / qml).read_text())
         root = text[text.index('Kirigami.ApplicationWindow {'):]
         domains = re.findall(r'Qt\.application\.domain = "([a-z0-9.-]+)";', text)
         self.assertEqual(len(domains), 1, 'Main.qml must set Qt.application.domain once')
@@ -161,6 +162,10 @@ class Settings(unittest.TestCase):
         entry.optionxform = str
         entry.read(includes / desktop)
         self.assertNotIn('StartupWMClass', entry['Desktop Entry'])
+        # KWin's title bar and the dock take the icon from this entry.
+        self.assertEqual(entry['Desktop Entry']['Icon'], 'preferences-system')
+        for key in ('NoDisplay', 'Hidden', 'OnlyShowIn', 'NotShowIn'):
+            self.assertNotIn(key, entry['Desktop Entry'])
 
     def test_build_hook(self):
         root = work / 'image root'
@@ -255,6 +260,8 @@ class Settings(unittest.TestCase):
     def test_offscreen_load(self):
         runtime = shutil.which('qml6') or shutil.which('qml')
         if not runtime:
+            # CI's settings-qml job has Qt and sets this; elsewhere the load is optional.
+            self.assertNotEqual(os.environ.get('VESPER_REQUIRE_QML_TESTS'), '1', 'qml6 and qml absent')
             self.skipTest('SKIP: offscreen Main.qml load (qml6 and qml absent)')
         # Quit only after Qt has instantiated the shipped window and run its completion handlers.
         wrapper = work / 'Offscreen.qml'
@@ -262,7 +269,7 @@ class Settings(unittest.TestCase):
             shutil.copy2(sibling, work / sibling.name)
         wrapper.write_text('''import QtQuick
 Main {
-    Component.onCompleted: Qt.callLater(function() { console.log("VESPER_WINDOW_READY"); Qt.quit() })
+    Component.onCompleted: Qt.callLater(function() { console.log("VESPER_WINDOW_READY visible=" + visible + " domain=" + Qt.application.domain + "."); Qt.quit() })
 }
 ''')
         runtime_dir = work / 'runtime'
@@ -274,7 +281,8 @@ Main {
         result = subprocess.run([runtime, str(wrapper)], cwd=work, env=env, timeout=10,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('VESPER_WINDOW_READY', result.stdout)
+        # Shown, and under its own app id (its icon and dock entry depend on it).
+        self.assertIn('VESPER_WINDOW_READY visible=true domain=settings.vesper.org.', result.stdout)
 
 
 unittest.main(verbosity=2)
