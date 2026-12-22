@@ -4,7 +4,8 @@
 # ConditionNeedsUpdate= units run each time: ldconfig.service alone took 5.1 s on the
 # boot's critical path in CI (docs/plans/speed.md), rebuilding /etc/ld.so.cache, which
 # the package installs already wrote. systemd-update-done.service writes the same files
-# after an update; a later change to /usr makes /usr newer again and they run once.
+# after an update. (systemd compares the time of the /usr folder itself, which package
+# upgrades rarely change; Debian's packages refresh these caches through their own triggers.)
 # Runs last (0990) so no hook changes /usr after it. Idempotent: it only touches files.
 set -e
 

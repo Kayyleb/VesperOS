@@ -321,6 +321,11 @@ from pathlib import Path
 
 fixtures = Path(os.environ["BOOT_TEST_WORK"])
 (fixtures / "qemu-args").write_text("\n".join(sys.argv[1:]) + "\n")
+# The boot report as a real UART delivers it: CRLF line endings.
+report = ["== vesper-boot-profile part 1", "== marks", "12.00 profile started"]
+if os.environ["BOOT_TEST_PROFILE"] != "partial":
+    report.append("== vesper-boot-profile done")
+Path("artifacts/boot-profile.txt").write_bytes("".join(line + "\r\n" for line in report).encode())
 frames = iter(("dark", os.environ["BOOT_TEST_AT_30"], os.environ["BOOT_TEST_FINAL"]))
 dark_on = int(os.environ["BOOT_TEST_DARK_ON"])
 launcher_failure = os.environ["BOOT_TEST_LAUNCHER_FAILURE"]
@@ -624,7 +629,7 @@ boot_case() {
     PATH="$work/bin:$PATH" OVMF_DIR="$ovmf" \
         BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
         BOOT_TEST_LAUNCHER_FAILURE="${launcher_failure:-}" \
-        BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" \
+        BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" BOOT_TEST_PROFILE="${profile:-full}" \
         "$BOOT_TEST_PYTHON" -I "$work/hmp.py" launch \
         sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" "${boot_seconds:-31}" '#eceef1' "$@" \
         >"$work/out" 2>"$work/boot.log" || status=$?
@@ -635,6 +640,16 @@ boot_case() {
         grep -Fxq -- "$arg" "$work/qemu-args" ||
             { echo "FAIL: $name: QEMU was not given $arg" >&2; exit 1; }
     done
+    # It is saved without the UART's carriage returns; cut short after a passing boot, it is
+    # a warning.
+    grep -Fxq '12.00 profile started' "$output/boot-profile.txt" ||
+        { echo "FAIL: $name: boot-profile.txt still has carriage returns, or is missing" >&2; exit 1; }
+    warned=no
+    if grep -q '^::warning::the guest did not finish its boot report' "$work/out"; then warned=yes; fi
+    expected_warning=no
+    if [ "$status" -eq 0 ] && [ "${profile:-full}" = partial ]; then expected_warning=yes; fi
+    [ "$warned" = "$expected_warning" ] ||
+        { echo "FAIL: $name: boot report warning: $warned, expected $expected_warning" >&2; exit 1; }
     # The harness's own timings: QEMU's start on its clock (0 here), the first desktop
     # frame and the result.
     expected_desktop=
@@ -801,6 +816,10 @@ for failure in missing-result wrong-file; do
     (launcher_failure=$failure boot_case "$failure" desktop desktop 1 '^file probe failed:'
      [ "$(cat "$work/clock")" -eq $(( $(cat "$work/verified-at") + 15 )) ])
 done
+
+(profile=partial boot_case 'boot report cut short' desktop desktop 0 "$light_pass")
+(profile=partial launcher_failure=no-window boot_case 'boot report cut short, failing boot' desktop desktop 1 \
+    '^file probe failed: editor frame')
 
 dark_pass="${light_pass}, dark mode after [0-9]+s$"
 dark_on_attempt=1 boot_case 'dark on first attempt' desktop desktop 0 "$dark_pass" '#27384A'

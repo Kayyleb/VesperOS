@@ -13,12 +13,14 @@
 # systemd-analyze plot, the firewall's status, AppArmor's state and the listening sockets.
 # 100 s later part 2: the CPU times again, the user's blame and the journal. Blobs are
 # gzip + base64 between "== NAME.gz.b64" and "== end". The report goes to
-# /run/vesper-boot-profile.txt and, when QEMU asked, to the third serial port (ttyS2).
+# /run/vesper-boot-profile.txt (root only: it holds the journal, which other accounts
+# can't normally read) and, when QEMU asked, to the third serial port (ttyS2).
 #
 # VESPER_ROOT (default empty) prefixes the /proc, /run and /sys paths it reads and the
 # serial port; VESPER_PROFILE_SETTLE (seconds after the splash before part 1, default
 # 20) and VESPER_PROFILE_GAP (seconds between the parts, default 100). Both for tests.
 set -u
+umask 077
 
 root=${VESPER_ROOT:-}
 out=$root/run/vesper-boot-profile.txt
@@ -229,6 +231,10 @@ trap 'rm -f "$marks" "$part"' 0
 emit "$part"
 
 sleep "$gap"
+# Part 2 is heavy (it unpacks the initrd and compresses the journal) and runs while someone,
+# or the boot test, uses the desktop: lowest priority from here.
+renice -n 19 -p "$$" >/dev/null 2>&1 || :
+ionice -c 3 -p "$$" >/dev/null 2>&1 || :
 {
 	printf '== vesper-boot-profile part 2\n'
 	awk -v u="$(up)" 'BEGIN { printf "uptime=%.3f\n", u }'
