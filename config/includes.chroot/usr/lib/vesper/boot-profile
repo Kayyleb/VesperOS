@@ -149,6 +149,20 @@ initrd_contents() {
 	done
 }
 
+# Whether the initrd has drivers ordinary computers boot with, and the data-centre ones
+# vesper-trim takes out. tests/boot/check-initrd.sh reads it.
+initrd_modules() {
+	for f in "$root"/run/live/medium/live/initrd.img-*; do
+		[ -f "$f" ] || continue
+		lsinitramfs "$f" 2>/dev/null | awk '
+			/\.ko(\.[a-z]+)?$/ { m = $0; sub(/.*\//, "", m); sub(/\.ko(\.[a-z]+)?$/, "", m); gsub(/-/, "_", m); has[m] = 1 }
+			END {
+				n = split("nvme ahci xhci_pci usb_storage e1000e r8169 nfp liquidio cxgb4 bnx2x qed csiostor", w, " ")
+				for (i = 1; i <= n; i++) print w[i], (w[i] in has) ? "yes" : "no"
+			}'
+	done
+}
+
 pressure() {
 	for f in "$root"/proc/pressure/*; do
 		[ -f "$f" ] || continue
@@ -232,6 +246,7 @@ ionice -c 3 -p "$$" >/dev/null 2>&1 || :
 	fi
 	section initramfs-conf initramfs_conf
 	section initrd-contents initrd_contents
+	section initrd-modules initrd_modules
 	blob journal journalctl -b -o short-monotonic --no-pager
 	printf '== vesper-boot-profile done\n'
 } >"$part"
