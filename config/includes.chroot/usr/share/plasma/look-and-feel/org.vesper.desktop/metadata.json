@@ -9,6 +9,7 @@
         "Category": "",
         "Description": "Vesper Dark: Vesper colors, wallpaper, top bar and dock",
         "Id": "org.vesper.desktop",
+        "License": "GPL-3.0-or-later",
         "Name": "Vesper Dark",
         "Version": "0.1"
     },

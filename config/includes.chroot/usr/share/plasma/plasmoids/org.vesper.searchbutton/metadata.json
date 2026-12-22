@@ -11,6 +11,7 @@
         "EnabledByDefault": true,
         "Icon": "search",
         "Id": "org.vesper.searchbutton",
+        "License": "GPL-3.0-or-later",
         "Name": "Vesper Search Button"
     },
     "X-Plasma-API-Minimum-Version": "6.0"

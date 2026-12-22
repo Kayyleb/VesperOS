@@ -71,6 +71,7 @@ jobs:
             grep -Fx X-KDE-PluginInfo-EnabledByDefault=false /usr/share/krunner/dbusplugins/vesper-search.desktop
             test -f /usr/lib/systemd/user/vesper-search.service
             grep -Fx SystemdService=vesper-search.service /usr/share/dbus-1/services/org.vesper.Search.service
+            grep -q "^License: GPL-3.0-or-later" /usr/share/doc/vesper-search/copyright
             grep -q "^== rusqlite " /usr/share/doc/vesper-search/copyright
             home=$(mktemp -d)
             mkdir "$home/Docs" && touch "$home/Docs/Smoke Test.txt"

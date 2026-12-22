@@ -37,7 +37,8 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
   Papirus: Fluent-light in light mode, Fluent-dark in dark mode. Not in Debian, so
   `make iso` fetches a pinned upstream release (`tools/fetch-fluent.sh`, commit and
   SHA-256) and the 0155-icons hook installs it, inheriting Breeze for icons it lacks.
-- Open: license (owner researching).
+- License (owner, 2026-12-21): `GPL-3.0-or-later` for our own code and artwork (`LICENSE`).
+  Code or files from elsewhere must be compatible with it and be credited.
 
 ## Status
 

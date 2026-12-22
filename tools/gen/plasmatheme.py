@@ -316,6 +316,7 @@ def metadata():
             "Description": "Vesper: translucent floating dock and top bar, colors from the active scheme",
             "EnabledByDefault": True,
             "Id": "Vesper",
+            "License": "GPL-3.0-or-later",
             "Name": "Vesper",
             "Version": "0.1",
         },

@@ -45,6 +45,7 @@ def metadata(pkg_id, info):
             "Category": "",
             "Description": f"{info['name']}: Vesper colors, wallpaper, top bar and dock",
             "Id": pkg_id,
+            "License": "GPL-3.0-or-later",
             "Name": info["name"],
             "Version": "0.1",
         },

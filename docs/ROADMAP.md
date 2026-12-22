@@ -42,7 +42,11 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 - [ ] Opt-in cloud mode with a visible indicator
 
 ## Milestone 5: public release
-- [ ] License chosen
+- [x] License chosen: GPL-3.0-or-later
+- [ ] Matching source published with every ISO (the GPL asks for it): Debian's source packages
+      (live-build can collect them), Fluent, vesper-search's crates and the Vesper commit,
+      which the image should record
+- [ ] Permission to ship Brave Origin inside the ISO, or install it on first use instead
 - [ ] Docs site, issue templates, contribution guide (project page, issue forms and
       `CONTRIBUTING.md` done; user docs to come)
 - [ ] "Welcome to Vesper" app for first login and the live session, built from the core of KDE's
