@@ -1,9 +1,9 @@
 # Plan: "Welcome to Vesper"
 
-Status: draft v2, 2026-12-19, revised after a critique standing in for Codex's (Codex was
-at its usage limit). Milestone 5: a welcome app for the live session and the first login
-after install. KDE's Welcome Center stays off (`/etc/xdg/plasma-welcomerc`) until this
-ships.
+Status: draft v3, 2026-12-22, revised after an independent review (Codex was at its usage
+limit), the owner's decisions (at the end) and step 1, which is built (PR #41). Milestone
+5: a welcome app for the live session and the first login after install. PR #45 removes
+KDE's Welcome Center.
 
 ## KDE's Welcome Center in trixie (checked 2026-12-19)
 
@@ -50,7 +50,7 @@ translations change, and Debian's one patch adds a build dependency.
   Back, page dots, Next or Finish), its page layout (heading, one paragraph, content), its
   use of plasma-nm's QML module (`org.kde.plasma.networkmanagement`, `NetworkStatus`,
   behind a Loader with a fallback) and the live installer button. No KDE file is copied
-  unless the owner agrees (open question 8).
+  (owner decision 8).
   - *Why not KDE's hooks:* extra pages come after KDE's tour, so the privacy statement and
     the AI choice would come last, in a window named Welcome Center. `--pages` fixes the
     order, but Vesper's pages would then depend on an internal QML module that can't be
@@ -62,7 +62,8 @@ translations change, and Debian's one patch adds a build dependency.
 - **The app id: Settings' mechanism.** `qml6` builds the Wayland app id from the
   organization domain, reversed, plus its own name (`qml`). As in Vesper Settings (PR #32,
   commit 30ad1a6, checked under a headless KWin with `WAYLAND_DEBUG` on Qt 6.8.2), the
-  root `Kirigami.ApplicationWindow` has `visible: false`, and `Component.onCompleted` sets
+  root window (a plain `QQC2.ApplicationWindow`: Kirigami's takes Alt+arrows for its page
+  row) has `visible: false`, and `Component.onCompleted` sets
   `Qt.application.domain = "welcome.vesper.org"` and then shows the window. The app id is
   `org.vesper.welcome.qml`, and the desktop file is
   `/usr/share/applications/org.vesper.welcome.qml.desktop`, so KWin shows its icon and the
@@ -79,13 +80,24 @@ translations change, and Debian's one patch adds a build dependency.
   second launch doesn't start a second window: it raises the first through KWin's
   scripting interface (`dbus-send` to `org.kde.KWin /Scripting`, a short script that
   activates the window whose class is `org.vesper.welcome.qml`), and exits.
-- **When it shows:** `/etc/xdg/autostart/vesper-welcome.desktop` runs
+- **When it shows:** `/etc/xdg/autostart/org.vesper.welcome.qml.desktop` runs
   `vesper-welcome --autostart` at every login (`OnlyShowIn=KDE`). It shows once per
   user: in the live session at each boot (the live home is in RAM), and at each user's
-  first login on an installed system, including users added later.
+  first login on an installed system, including users added later. The file has the window's app
+  id for a reason: Plasma restores the last session's windows at login by running their
+  desktop entries, and leaves out apps whose entry has the same name as an autostart one.
+  Under another name, logging out with Welcome open would bring it back, "seen" or not.
 - **How "seen" is stored:** `~/.config/vesper-welcomerc`, `[General] Shown=1`, written
-  with `kwriteconfig6` just before the window opens, as KDE's daemon does. A page that
-  fails can't then trap a user in it at every login. Deleting the file shows it again.
+  with `kwriteconfig6`. Step 1 writes it just before the window opens, as KDE's daemon
+  does, so a page that fails can't trap a user in it at every login. But then a window that
+  never opens counts as seen too, and that user never gets the privacy page. Step 2 changes
+  it: written once the window is visible (the window reports it), and also after a second
+  failed start, so a broken Welcome is tried twice and not forever. If it can't be written
+  (a full or read-only home), Welcome opens anyway. Deleting the file shows it again.
+- **Arriving as an update:** once Welcome is in the Vesper repository, people who installed
+  before it existed have no "seen" file and would get the first-login pages at their next
+  login. That is wanted once (the privacy page is news to them too); its package needs a
+  row in `docs/plans/updates.md`.
 - **How to reopen it:** "Welcome to Vesper" in the launcher (keywords: welcome, tour,
   install, getting started), in the live session too. Reopened, it shows every page,
   including the Network page when connected.
@@ -104,7 +116,8 @@ Settings is today.
    or install it on this computer." **Install Vesper** (the same launcher as the desktop
    icon, `calamares-install-debian.desktop`, which runs `vesper-install`) and **Keep
    trying** (next page). The installer opens above Welcome, which stays open. If the
-   launcher is missing, the button is hidden and the page points to the desktop icon.
+   launcher is missing, the button is hidden and the page says the installer wasn't found
+   (the desktop icon is a copy of the same launcher, so it would be missing too).
 2. **Network and offline.** Connection state from plasma-nm, updated live, and **Wi-Fi &
    Network settings** (`kcmshell6 kcm_networkmanagement`). Then what works offline:
    installing Vesper, every preinstalled app, the launcher and Settings; and what needs
@@ -116,8 +129,7 @@ runs there).
 
 ### First login after install
 
-1. **Welcome.** "Welcome to Vesper", one line on what it is, and that every step can be
-   changed later in Settings.
+1. **Welcome.** "Welcome to Vesper", one line on what it is, and how to open it again.
 2. **Privacy.** See "The privacy statement" below.
 3. **Network**, when the page list is built and the state isn't Full (below): the live
    session's page 2 without the live-only lines.
@@ -130,21 +142,23 @@ runs there).
    only"): `/proc` and `/sys`, no llama.cpp, Vulkan or CUDA code. It shows each tier this
    computer can run, with what it does, its download and its disk space, and **Off** as an
    equal card. Nothing is preselected. **Next** without a choice is allowed and keeps AI
-   unchosen (nothing runs, Settings asks later). Choosing a tier records it through M4's
+   unchosen (nothing runs; Settings offers it, without reminders). Choosing a tier records it through M4's
    command; M4 then checks the GPU backend and downloads when there is a network, and the
    page says so. On an unencrypted disk the page says the AI index is as readable as the
    files. If the choice was already made (another user, or Settings), the page shows it
    and points to Settings. Welcome only shows and records; tiers, downloads and state
    belong to M4.
-6. **Apps.** Discover is the app store, with Flathub; what's preinstalled; installing
-   needs the internet. **Open Discover**.
-7. **Updates.** Until the Vesper repository exists (`docs/plans/updates.md`): Debian's,
+6. **Apps and updates.** Discover is the app store, with Flathub; what's preinstalled;
+   installing needs the internet. **Open Discover** and **Install LibreOffice** (owner
+   decision; for this user or for everyone, its password prompt, progress, failure and
+   being offline are designed in step 3b; it contacts Flathub, and the button says so).
+   Updates: until the Vesper repository exists (`docs/plans/updates.md`): Debian's,
    Brave's and Flathub's updates come through Discover; Vesper's own parts update by
    reinstalling from a newer ISO (the README's wording). Once
    `/etc/apt/sources.list.d/vesper.sources` exists: everything updates in Discover,
    installed at the next restart; the security-updates sentence follows the owner's
    decision in the updates plan.
-8. **Tour.** The launcher (Meta, or the dock's first button; search apps, files and
+7. **Tour.** The launcher (Meta, or the dock's first button; search apps, files and
    settings), the dock, the top bar (tray and clock), Settings (**Open Settings** runs
    `vesper-settings`) and File Search. **Finish** closes it.
 
@@ -153,17 +167,24 @@ runs there).
 What Vesper does: no telemetry or usage data; the firewall blocks incoming connections;
 AppArmor is on; whether this computer's disk is encrypted (below); AI off until chosen.
 
-What goes to the network without the user asking, as the image ships today (checked in
-the Debian packages, 2026-12-19):
+What goes to the network without the user asking, as the image ships today (from the
+packages' source and CI's build log, corrected 2026-12-22; the first version had rows that
+were wrong in both directions):
 
 | What | When | Where |
 |---|---|---|
-| apt's daily update check (`apt-daily.timer`) | daily | Debian's mirrors and security server, Brave's apt repository |
-| Discover's update notifier (`/etc/xdg/autostart/org.kde.discover.notifier.desktop`, from `plasma-discover`, with its PackageKit and Flatpak plugins) | at login, then periodically | the same apt sources through PackageKit, and Flathub |
+| Discover's update notifier (`/etc/xdg/autostart/org.kde.discover.notifier.desktop`) through PackageKit | 5 minutes after login (PR #45), then every 24 h | Debian's mirrors and security server, Brave's apt repository |
+| The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
-| Firmware metadata (`fwupd`, if `plasma-discover`'s Recommends bring it in) | to confirm in step 3 | the LVFS |
-| Live session only: the installer's time-zone guess (Calamares' default `locale.conf`, which Debian doesn't override: `geoip.kde.org`) | when the installer opens | KDE's GeoIP server |
+| Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |
+| Live session only: the installer's time-zone guess (Calamares' default `locale.conf`: `geoip.kde.org`) | when the installer opens; **to be turned off** (owner decision 7) | KDE's GeoIP server |
 | After an AI choice (M4) | when the model downloads | the manifest's mirrors |
+
+Not in the list on purpose: `apt-daily.timer` runs but downloads nothing (apt's
+`APT::Periodic` settings are off and nothing in the image sets them). KDE Connect would
+announce the computer on every network at login; from PR #45 it is off until its user
+allows it, so step 3 needs that PR, and "the firewall blocks incoming connections" gets
+"except KDE Connect's, if you allowed it".
 
 And when the user asks: Brave (its own services, as Brave documents them), Discover when
 browsing, any link they open. There is no connectivity check: Debian's
@@ -172,26 +193,26 @@ install, and the build fails if it or any NetworkManager `[connectivity]` URI is
 
 The rows are one list, `claims` in `Privacy.qml`. They are kept true three ways:
 
-- **Build hook** (`0450`): the files behind each row exist (the timers, the notifier's
-  autostart file, timesyncd), the connectivity package is absent, no
-  `popularity-contest`, KDE's usage-data feedback is left at its default (off),
-  `plasma-welcomerc` is still off. `0100-privacy` no longer hides failures (PR #35, done
-  ahead of this plan: it checks ufw's settings and that ufw and AppArmor are enabled).
-- **Runtime, in the boot test:** the guest reports `sudo -n ufw status` ("Status: active")
-  and `aa-enabled` ("Yes") on the UART.
-- **Network capture:** a second QEMU boot of the same ISO, with user-mode networking and
-  `-object filter-dump`, logs in, sits idle for 10 minutes, and fails on any DNS name
-  queried that isn't covered by a row (patterns kept with `claims`). It runs as its own CI
-  job beside the boot test, which stays offline (`-nic none`, so it also shows the live
-  pages work offline). An omission from the list then fails CI instead of shipping.
+- **Build hook** (`0450`), the main one: every enabled system or user timer and every
+  `/etc/xdg/autostart` entry in the image must be on an allowlist, each marked "stays
+  local" or tied to a row of `claims`. A package that brings a new one fails the build
+  until someone looks at it. Also: the connectivity package and `popularity-contest` are
+  absent, and KDE's usage-data feedback is left at its default (off).
+- **Runtime, in the boot test:** the firewall's live rules, AppArmor and listening sockets
+  (`tests/boot/check-privacy.sh`, PRs #39 and #45, done).
+- **Network capture**, on an installed disk (the updates plan's gate), not the live ISO:
+  the live session hides the update notifier, so it would miss the largest row. A QEMU boot
+  with `-object filter-dump` sits idle and fails on any DNS name that no row covers. It
+  can't prove a list complete (a timer may fire hours later), which is why the allowlist
+  comes first.
 
 ### Disk encryption
 
 `vesper-welcome --disk-state` prints `encrypted`, `partly` or `unencrypted` (or
-`unknown`), and the page words itself from that. For `/`, `$HOME` and each active swap
-device that isn't zram: `findmnt -nvo SOURCE -T PATH` (`-v` drops the `[/@]` btrfs
-subvolume suffix; `btrfs-progs` and `snapper` are in the image), then
-`lsblk -nso TYPE SOURCE`, which lists the device and every device under it; `crypt`
+`unknown`), and the page words itself from that. For `/`, `$HOME` and swap files:
+`findmnt -nvo SOURCE -T PATH` (`-v` drops the `[/@]` btrfs subvolume suffix; `btrfs-progs`
+and `snapper` are in the image). A swap partition that isn't zram is a device already
+(`findmnt -T` on it would answer for `/dev` itself). Then `lsblk -nso TYPE SOURCE`, which lists the device and every device under it; `crypt`
 anywhere counts as encrypted, so LVM on LUKS counts. All encrypted: `encrypted`; some:
 `partly` (the page names which, for example a separate unencrypted `/home`); none:
 `unencrypted`; a command failing or an unexpected source: `unknown`, and the page claims
@@ -216,11 +237,12 @@ the page says "connected to a network", never "online".
   Before a choice, only `vesper-ai-tier --files-only` runs, and only on the AI page.
 - **Keyboard:** everything reachable with Tab and Shift+Tab, Space and Enter activate;
   Alt+Right and Alt+Left move between pages (not plain arrows as in KDE's footer: those
-  belong to the accent and tier choices); on a page change focus moves to its heading.
+  belong to the accent and tier choices); on a page change focus moves to its heading, whose description is the page's text.
   Escape does nothing, so a key press can't skip the first login.
 - **Screen reader:** every control has `Accessible.name`; swatches and tier cards are
   radio buttons with names ("Sage, selected"); headings use the heading role. Checked by
-  a QML test that walks every page. Orca isn't in the image today (an open question).
+  a QML test that walks every page. Orca ships from step 3a (owner
+  decision 6).
 - **Contrast and color:** colors come from the Vesper color schemes (Kirigami.Theme),
   which `make gen` already checks at 4.5:1. Preview cards and swatches come from a
   `Tokens.qml` written by the launcher's generator (`tools/gen/launcher.py`, extended
@@ -238,7 +260,8 @@ the page says "connected to a network", never "online".
 
 ## Steps (one PR each, each updating the README with what it ships)
 
-1. **The window, no autostart.** `vesper-welcome`, `Main.qml` (modes, page list, footer,
+1. **The window, no autostart** (done: PR #41; accent-name tests moved to step 3).
+   `vesper-welcome`, `Main.qml` (modes, page list, footer,
    keyboard, the app id), `Tokens.qml`, the launcher entry, package list additions, and
    `0450-vesper-welcome.hook.chroot` (files, programs and QML modules; Main.qml loaded
    offscreen with `timeout`, as `0420` does, since the chroot has no system bus for
@@ -258,23 +281,29 @@ the page says "connected to a network", never "online".
    `--autostart` shows Welcome only in the live session and exits at once otherwise, so an
    install made from this step's ISO shows nothing; tested in `welcome_test.sh`. The hook
    also checks the installer launcher, `vesper-install` and plasma-nm's QML module, and
-   loads Main.qml in live mode. Boot test: see below.
-3. **First-login pages, without AI.** Welcome, Privacy, Network, Look, Apps, Updates,
-   Tour; `--autostart` on installed systems; `--disk-state`. The privacy checks above:
-   the hook, `0100-privacy` without `|| true`, the UART checks and the network-capture
-   job. QML tests with fakes on `PATH`: Look sends `--accent sage` and shows the state the
-   fake reports, with as many swatches as the fake lists; the Network page is left out for
-   Full and kept for every other state; Updates picks its text from a fake sources file;
-   Privacy words itself from each `--disk-state` answer. Checked by hand once in QEMU on
-   an installed disk: shown at first login, not at the second, shown for a second user.
+   loads Main.qml in live mode. "Seen" is written when the window is visible (above). Tests
+   also cover logging out and in with Welcome open. Boot test: see below.
+3. **First-login pages, without AI**, in two PRs; needs PR #45.
+   - **3a, what the pages promise:** the timer and autostart allowlist; the installer's
+     GeoIP lookup off, with no time zone chosen in advance (Calamares' own default is New
+     York, so someone clicking Next would get it: the page must make the user pick); Orca
+     and a speech voice in the image, checked to speak, with how to turn it on in the live
+     session; Discover's first refresh as the owner decides below.
+   - **3b, the pages:** Welcome, Privacy, Network, Look, Apps and updates, Tour;
+     `--autostart` on installed systems; `--disk-state`; LibreOffice's button. QML tests
+     with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
+     with as many swatches as the fake lists; the Network page is left out for Full and
+     kept for every other state; Updates picks its text from a fake sources file; Privacy
+     words itself from each `--disk-state` answer. Checked by hand once in QEMU on an
+     installed disk: shown at first login, not at the second, shown for a second user.
 4. **AI page**, with M4's "tier detection and the AI choice at first login". M4 defines
    the detector's output and the command that records a choice; QML tests feed fake
    detector output: no preselection, Off always offered, unknown hardware (Off and Basic
    only), a failing detector (Off and "decide later" only), the detector not run before
    the page is reached and only with `--files-only`, no other AI command run before a
    pick.
-5. **KDE's Welcome Center:** removed or kept reachable (owner's decision); README
-   screenshots (live and first login), ROADMAP ticked.
+5. **Finish:** README screenshots (live and first login), ROADMAP ticked. (KDE's Welcome
+   Center is removed in PR #45.)
 
 The Updates page switches to its repository text in the updates plan's step 4, with a
 QML test for each text.
@@ -284,10 +313,12 @@ QML test for each text.
 From step 2 the live session opens Welcome at login, which covers the desktop the
 current checks measure. The test then:
 
-- waits for the window (a guest observer reports `vesper-welcome` running in live mode
-  on the UART, and a screenshot differs from the settled desktop) and keeps
-  `welcome-live.png`;
-- presses Enter on **Install Vesper** (it has focus) and waits for the guest to report a
+- waits until a guest observer reports `vesper-welcome` running in live mode on the UART,
+  and keeps `welcome-live.png`. The other checks need a picture of the empty desktop, which
+  no longer exists at login: Welcome is closed first (below), and only then is
+  `baseline.png` taken;
+- Tab, then Enter on **Install Vesper** (the page's heading has focus; the QML tests fix
+  the Tab order), and waits for the guest to report a
   `calamares` process. Calamares runs as root (Debian's `calamares-install-debian` starts
   it with `pkexec`), so the screenshot must show its window above Welcome
   (`welcome-installer.png` differs from `welcome-live.png` over at least the installer's
@@ -295,9 +326,8 @@ current checks measure. The test then:
   passwordless sudo, which `vesper-install` and Debian's wrapper already use), then
   waits until `vesper-install`'s lock in `$XDG_RUNTIME_DIR` is free again, so the
   wrapper has restored `/etc/fstab`;
-- Tab to **Keep trying**, Enter, then **Finish**, and checks that desktop recovery
-  passes as after the launcher;
-- reports `sudo -n ufw status` and `aa-enabled` on the UART (privacy, above);
+- Tab to **Keep trying**, Enter, then Tab to **Finish**, Enter, and takes the baseline of
+  the desktop;
 - later, starts `vesper-welcome --first-login` through KRunner, moves to the Look page
   with Alt+Right, picks an accent with the keyboard, has the guest confirm
   `vesper-appearance`'s state on the UART, and closes it with Alt+F4. Then
@@ -310,10 +340,10 @@ Welcome opens at the first login of an installed disk and not at the second.
 
 ## Risks
 
-- **Focus at login:** KWin may not focus a window opened during startup, and the boot
-  test needs focus for its keys. Checked in step 2; if so, the window asks for
-  activation once shown, and the test fails with a clear message when its keys don't
-  reach the window.
+- **Focus at login:** KWin gives a new window focus (unless focus-stealing prevention is
+  set to its strictest), but another window opening just after takes it. The test fails
+  with a clear message when its keys don't reach Welcome. Asking for focus again later
+  isn't a way out: KWin refuses that without a token from a user's action.
 - **Autostart order:** Plasma 6 starts autostart entries through systemd, so Welcome may
   appear before the panels; checked in step 2.
 - **plasma-nm's QML module isn't a public API.** Loaded behind a Loader with a fallback
@@ -343,3 +373,14 @@ Also decided: Haruna (video) and Elisa (music) ship as Debian packages; LibreOff
 not preinstalled, and the Welcome app offers it as a one-click install from Flathub.
 Implementation may start before Codex critiques this plan; Codex reviews plan and code
 when it can.
+
+## To confirm with the owner
+
+1. **Discover's first refresh (decision 7).** Refreshing only after the user first opens
+   Discover has a cost that wasn't spelled out: Discover's notifier is the only thing that
+   tells people about updates, so someone who never opens Discover would never hear of
+   Debian's or Brave's security fixes. PR #45 only delays the check to 5 minutes after
+   login. Recommended: keep it that way, and say so on the Privacy page.
+2. **English only** for the first release, the privacy statement included, although the
+   installer offers other languages. The texts are wrapped for translation from step 3b, so
+   adding languages later doesn't mean touching every page.
