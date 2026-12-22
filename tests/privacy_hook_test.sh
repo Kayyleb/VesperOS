@@ -49,7 +49,7 @@ chmod +x "$work/bin/systemctl" "$work/bin/dpkg-query" "$work/bin/apt-get"
 
 # A fresh image root with ufw's shipped defaults.
 fresh() {
-    rm -rf "$work/root" "$work"/state-* "$work/systemctl.log"
+    rm -rf "${work:?}/root" "${work:?}"/state-* "${work:?}/systemctl.log"
     mkdir -p "$work/root/etc/ufw" "$work/root/etc/default"
     printf '# /etc/ufw/ufw.conf\nENABLED=no\nLOGLEVEL=low\n' >"$work/root/etc/ufw/ufw.conf"
     printf 'IPV6=yes\nDEFAULT_INPUT_POLICY="ACCEPT"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\n' >"$work/root/etc/default/ufw"
