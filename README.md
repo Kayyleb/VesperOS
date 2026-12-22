@@ -50,14 +50,17 @@ called **Vesper**.
   actions. With no query it shows an app grid with category chips. It keeps no search history. Files are
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search,
   Baloo Settings.
-- **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
-  Discover with Flathub. Links between notes, backlinks and tags are planned
-  ([plan](docs/plans/marknote.md)).
+- **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin (hidden files
+  shown), Konsole, Haruna for video, Elisa for music, and Discover with Flathub. Links
+  between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
 - **Welcome (in progress):** "Welcome to Vesper" in the launcher opens a short set of pages
   (the live session's, with the installer; a first login's, with the network and a tour of
   the desktop). Nothing opens it by itself yet.
-- **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
-  disk encryption offered in the installer.
+- **Privacy:** no telemetry, a firewall that blocks incoming connections, and nothing
+  listening on the network by default (both checked in CI's boot). KDE Connect stays off
+  until you open it and allow it; that opens its ports to local networks only, and its
+  right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
+  its profiles in a live session), and disk encryption offered in the installer.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite
   other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
   partition with a system already there.

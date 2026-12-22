@@ -1,0 +1,100 @@
+#!/bin/sh
+# Desktop defaults the owner chose on 2026-12-21. Each step checks its result and fails
+# the build if it didn't take. Idempotent.
+#
+# 1. KDE's Welcome Center is removed: Vesper has its own Welcome app. plasma-desktop only
+#    recommends plasma-welcome, so nothing else goes with it.
+# 2. Discover's update notifier makes its first check 5 minutes after login, not 20 s:
+#    at login it competed with plasmashell for the CPU (docs/plans/speed.md). The live
+#    session hides the notifier entirely (/usr/lib/live/config/2000-vesper-session).
+# 3. KDE Connect stays off until its user allows it: its autostart entry starts the daemon
+#    through /usr/lib/vesper/kdeconnect-daemon, which checks that (so does D-Bus, through
+#    the service file in /usr/local/share). The launcher's entries for the app and for SMS
+#    run vesper-kdeconnect, which asks; copies in /usr/local/share (earlier in
+#    XDG_DATA_DIRS) keep their translations, and the app's gets a "Turn Off" action.
+#
+# 4. Firmware updates are looked up only when asked (Discover, or fwupdmgr): fwupd's timer,
+#    which asks the LVFS every hour or two, is masked. Masked, not disabled, so a package
+#    update can't turn it on again; `sudo systemctl unmask fwupd-refresh.timer` undoes it.
+#
+# VESPER_ROOT (default empty) prefixes every file path; tests use it, with fake apt-get
+# systemctl and dpkg-query.
+set -e
+
+root=${VESPER_ROOT:-}
+fail() { echo "0170-desktop-defaults: $*" >&2; exit 1; }
+
+# 1. KDE's Welcome Center.
+apt-get purge -y plasma-welcome >/dev/null
+status=$(dpkg-query -W -f='${db:Status-Status}' plasma-welcome 2>/dev/null) || true
+[ "$status" != installed ] || fail 'plasma-welcome is still installed'
+
+# 2. Discover's first update check.
+notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
+[ -f "$notifier" ] || fail "missing $notifier"
+sed -E 's/^(Exec=.*DiscoverNotifier.*)--check-delay [0-9]+/\1--check-delay 300/' "$notifier" >"$notifier.vesper"
+cat "$notifier.vesper" >"$notifier"
+rm -f "$notifier.vesper"
+grep -Eq '^Exec=.*DiscoverNotifier.* --check-delay 300( |$)' "$notifier" ||
+	fail "$notifier: no --check-delay 300 on its Exec line"
+
+# 3. KDE Connect: the daemon at login...
+auto=$root/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
+gate=/usr/lib/vesper/kdeconnect-daemon
+[ -f "$auto" ] || fail "missing $auto"
+[ -x "$root$gate" ] || fail "missing $gate"
+sed "s#^Exec=.*#Exec=$gate --autostart#" "$auto" >"$auto.vesper"
+cat "$auto.vesper" >"$auto"
+rm -f "$auto.vesper"
+grep -qx "Exec=$gate --autostart" "$auto" || fail "$auto does not run $gate"
+# ...and over D-Bus. Our file must name the service Debian's does, or it replaces nothing.
+theirs=$root/usr/share/dbus-1/services/org.kde.kdeconnect.service
+ours=$root/usr/local/share/dbus-1/services/org.kde.kdeconnect.service
+for f in "$theirs" "$ours"; do
+	[ -f "$f" ] || fail "missing $f"
+	grep -qx 'Name=org.kde.kdeconnect' "$f" || fail "$f is not for org.kde.kdeconnect"
+done
+grep -qx "Exec=$gate" "$ours" || fail "$ours does not run $gate"
+others=$(grep -l '^Exec=.*kdeconnectd' "$root"/usr/share/dbus-1/services/* "$root"/etc/xdg/autostart/* \
+	"$root"/usr/lib/systemd/user/* 2>/dev/null | grep -vxF "$theirs" || :)
+[ -z "$others" ] || fail "something else starts kdeconnectd: $others"
+
+# vesper-kdeconnect needs these on installed systems too (all are in the package lists).
+for prog in kdialog pkexec pkill kdeconnectd; do
+	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
+done
+
+# route NAME PROGRAM COMMAND: the launcher entry NAME runs COMMAND in place of PROGRAM.
+route() {
+	entry=$root/usr/share/applications/$1
+	copy=$root/usr/local/share/applications/$1
+	[ -f "$entry" ] || fail "missing $entry"
+	mkdir -p "$(dirname "$copy")"
+	sed -E "s#^Exec=(/usr/bin/)?$2( |\$)#Exec=$3\\2#; s#^TryExec=.*\$#TryExec=vesper-kdeconnect#" "$entry" >"$copy"
+	# The entry's own Exec (in [Desktop Entry], not an action's) must be the wrapper.
+	main=$(awk '/^\[/ { g = ($0 == "[Desktop Entry]") } g && /^Exec=/ { print; exit }' "$copy")
+	case $main in
+	"Exec=$3" | "Exec=$3 "*) ;;
+	*) fail "$copy: Exec is \"$main\", not $3" ;;
+	esac
+	! grep -q '^DBusActivatable=true' "$copy" || fail "$copy is D-Bus activatable, so Exec would be bypassed"
+}
+route org.kde.kdeconnect.sms.desktop kdeconnect-sms 'vesper-kdeconnect --sms'
+route org.kde.kdeconnect.app.desktop kdeconnect-app vesper-kdeconnect
+# "Turn Off KDE Connect" in the app entry's right-click menu, after any actions it has.
+awk '
+	/^\[/ { if (main && !done) { print "Actions=VesperOff;"; done = 1 } main = ($0 == "[Desktop Entry]") }
+	main && /^Actions=/ { sub(/;?$/, ";VesperOff;"); done = 1 }
+	{ print }
+	END {
+		if (main && !done) print "Actions=VesperOff;"
+		print "\n[Desktop Action VesperOff]\nName=Turn Off KDE Connect\nExec=vesper-kdeconnect --off"
+	}
+' "$copy" >"$copy.vesper"
+cat "$copy.vesper" >"$copy"
+rm -f "$copy.vesper"
+grep -q '^Actions=.*VesperOff;$' "$copy" || fail "$copy has no Turn Off action"
+
+# 4. fwupd's timer.
+systemctl ${root:+--root="$root"} mask fwupd-refresh.timer >/dev/null 2>&1 || fail 'cannot mask fwupd-refresh.timer'
+[ "$(readlink "$root/etc/systemd/system/fwupd-refresh.timer")" = /dev/null ] || fail 'fwupd-refresh.timer is not masked'

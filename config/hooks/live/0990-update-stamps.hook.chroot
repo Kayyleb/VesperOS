@@ -1,0 +1,27 @@
+#!/bin/sh
+# Boot speed: mark /etc and /var as up to date with /usr, so the live system does not
+# rebuild what the image already has on every boot. Without these stamps systemd's
+# ConditionNeedsUpdate= units run each time: ldconfig.service alone took 5.1 s on the
+# boot's critical path in CI (docs/plans/speed.md), rebuilding /etc/ld.so.cache, which
+# the package installs already wrote. systemd-update-done.service writes the same files
+# after an update. (systemd compares the time of the /usr folder itself, which package
+# upgrades rarely change; Debian's packages refresh these caches through their own triggers.)
+# Runs last (0990) so no hook changes /usr after it. Idempotent: it only touches files.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+
+for dir in etc var; do
+	stamp=$root/$dir/.updated
+	# systemd-update-done's format; the timestamp itself is the file's mtime.
+	printf '# This file was created by Vesper (0990-update-stamps hook).\n' >"$stamp"
+	touch "$stamp"
+done
+# Fail the build if the stamps would not count as newer than /usr.
+for dir in etc var; do
+	[ -z "$(find "$root/usr" -prune -newer "$root/$dir/.updated")" ] || {
+		echo "update-stamps: /usr is newer than /$dir/.updated" >&2
+		exit 1
+	}
+done

@@ -1,0 +1,58 @@
+#!/bin/sh
+# Opens KDE Connect; its launcher entries run this (owner, 2026-12-21). KDE Connect
+# announces this computer and listens on the network, so on Vesper it stays off until its
+# user turns it on here:
+#
+#   vesper-kdeconnect [ARGUMENTS]    open the app (arguments go to kdeconnect-app)
+#   vesper-kdeconnect --sms          open KDE Connect SMS
+#   vesper-kdeconnect --off          turn KDE Connect off again
+#
+# While it is off, opening it asks. Allow: one admin prompt opens its ports (1714-1764) to
+# private and link-local networks only, and from then on it starts at login. Not Now:
+# nothing starts and nothing changes, and it asks again the next time it is opened.
+# /usr/lib/vesper/kdeconnect-daemon keeps the daemon from starting any other way.
+
+allowed=${XDG_CONFIG_HOME:-$HOME/.config}/vesper/kdeconnect-allowed
+app=kdeconnect-app
+title='KDE Connect'
+
+case ${1:-} in
+--off)
+	[ -e "$allowed" ] || {
+		kdialog --title "$title" --msgbox 'KDE Connect is already off.'
+		exit 0
+	}
+	kdialog --title "$title" --yes-label 'Turn Off' --no-label 'Cancel' --yesno \
+		"Turn KDE Connect off? Your phone won't be able to reach this computer, and the firewall will block KDE Connect's connections again. Paired phones are remembered." || exit 0
+	rm -f "$allowed"
+	pkill -u "$(id -u)" -x kdeconnectd
+	pkexec /usr/lib/vesper/kdeconnect-allow --remove || {
+		kdialog --title "$title" --sorry \
+			"KDE Connect is off, but the firewall still allows its connections. To block them too, run in a terminal: sudo /usr/lib/vesper/kdeconnect-allow --remove"
+		exit 1
+	}
+	exit 0
+	;;
+--sms)
+	app=kdeconnect-sms
+	shift
+	;;
+esac
+
+if [ ! -e "$allowed" ]; then
+	# Anything but Allow (Not Now, a closed dialog, one that couldn't open) leaves it off.
+	kdialog --title "$title" --yes-label 'Allow' --no-label 'Not Now' --yesno \
+		"KDE Connect links this computer with your phone. While it is on, it tells other devices on every network you join this computer's name, and Vesper's firewall lets devices on local networks connect to it (ports 1714 to 1764).
+
+Allow KDE Connect? It will also start when you log in. To turn it off again, right-click it in the launcher." || exit 0
+	if ! pkexec /usr/lib/vesper/kdeconnect-allow; then
+		kdialog --title "$title" --sorry 'The firewall was not changed, so KDE Connect stays off.'
+		exit 1
+	fi
+	mkdir -p "$(dirname "$allowed")" && : >"$allowed" || {
+		kdialog --title "$title" --sorry "KDE Connect stays off: $allowed can't be written."
+		exit 1
+	}
+fi
+
+exec "$app" "$@"

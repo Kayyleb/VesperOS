@@ -1,0 +1,116 @@
+#!/bin/sh
+# Boot speed: leave data-centre network cards out of the initrd. Debian's MODULES=most
+# copies every network driver into the initrd (for booting over the network), and with
+# them their firmware: about 34 MB uncompressed for these five families
+# (docs/plans/speed.md), about 6 MB compressed to read on every boot. Nothing Vesper boots
+# from needs them before the root filesystem is mounted; the drivers and firmware stay in
+# the root filesystem and load from there as usual. Modules that depend on a removed one
+# (their storage and RDMA offload drivers) go too, so nothing in the initrd is left with a
+# missing dependency. Runs inside mkinitramfs after the first module copy; it also edits
+# mkinitramfs's queue of modules still to copy (see below).
+#
+# This only saves time, so it must never cost anyone an initrd: a failing hook stops
+# mkinitramfs, and on an installed system that leaves a kernel update half done. On any
+# surprise it warns, changes nothing and lets the build go on (CI checks that the image's
+# own initrd was trimmed: tests/boot/check-initrd.sh). It also stands aside when the
+# initrd isn't Debian's generic one (MODULES=dep or netboot) or when
+# /etc/initramfs-tools/modules asks for one of these drivers.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in
+prereqs) prereqs; exit 0 ;;
+esac
+
+skip() {
+	echo "W: vesper-trim: $*; the initrd keeps every driver" >&2
+	exit 0
+}
+[ "${MODULES:-most}" = most ] || exit 0
+
+# Driver folders under kernel/, and firmware folders. csiostor (Chelsio storage) uses
+# cxgb4's firmware without depending on its module.
+e=drivers/net/ethernet
+drivers="$e/netronome $e/cavium/liquidio $e/chelsio $e/broadcom/bnx2x $e/qlogic/qed $e/qlogic/qede drivers/scsi/csiostor"
+firmware='netronome liquidio cxgb4 bnx2x qed'
+
+[ -n "${DESTDIR:-}" ] && [ -n "${version:-}" ] || skip 'not run by mkinitramfs'
+dep=${MODULESDIR:-/lib/modules/$version}/modules.dep
+mods=$DESTDIR/lib/modules/$version
+[ -d "$DESTDIR/usr/lib/modules/$version" ] && mods=$DESTDIR/usr/lib/modules/$version
+
+[ -f "$dep" ] || skip "no $dep"
+# trixie's mkinitramfs always sets the queue; without it the removed modules would come back.
+queue=${__MODULES_TO_ADD:-}
+[ -n "$queue" ] && [ -f "$queue" ] || skip 'no module queue ($__MODULES_TO_ADD)'
+
+# The removed modules: those in the folders above, then, until nothing changes, every
+# module that depends on one already removed. Paths as modules.dep gives them.
+gone=$(awk -v dirs="$drivers" '
+	BEGIN { n = split(dirs, d, " ") }
+	{
+		sub(/:$/, "", $1)
+		mod[NR] = $1; deps[NR] = " " substr($0, index($0, ":") + 1) " "
+		for (i = 1; i <= n; i++)
+			if (index($1, "kernel/" d[i] "/") == 1) out[$1] = 1
+	}
+	END {
+		do {
+			more = 0
+			for (r = 1; r <= NR; r++) {
+				if (mod[r] in out) continue
+				for (m in out)
+					if (index(deps[r], " " m " ")) { out[mod[r]] = 1; more = 1; break }
+			}
+		} while (more)
+		for (m in out) print m
+	}
+' "$dep") || skip 'cannot read the module list'
+[ -n "$gone" ] || exit 0
+
+# Asked for by name (/etc/initramfs-tools/modules): someone boots through one of these.
+asked=$DESTDIR/conf/modules
+if [ -f "$asked" ]; then
+	wanted=$(printf '%s\n' "$gone" | awk '
+		function name(p) { sub(/.*\//, "", p); sub(/\.ko(\.[a-z]+)?$/, "", p); gsub(/-/, "_", p); return p }
+		NR == FNR { gone[name($0)] = 1; next }
+		{ m = $1; gsub(/-/, "_", m); if (m in gone) { print $1; exit } }
+	' - "$asked") || skip "cannot read $asked"
+	[ -z "$wanted" ] || skip "/etc/initramfs-tools/modules asks for $wanted"
+fi
+
+# mkinitramfs copies the modules that hooks queued (manual_add_modules) once more after
+# every hook has run, firmware included, and earlier hooks queue whole folders: on
+# trixie, auto_add_modules net queues "=drivers/net/ethernet". That would bring all of the
+# above back, so rewrite the queue first: a "=folder" entry that covers a removed module
+# becomes that folder's other modules, and removed modules queued by name are dropped.
+# One line per path in $gone; awk -v takes it on one line.
+if ! awk -v gone_list="$(printf '%s\n' "$gone" | tr '\n' ' ')" '
+	# Module name from a path: no folder, no .ko suffix, "-" read as "_".
+	function name(p) { sub(/.*\//, "", p); sub(/\.ko(\.[a-z]+)?$/, "", p); gsub(/-/, "_", p); return p }
+	BEGIN { k = split(gone_list, g, " "); for (i = 1; i <= k; i++) { gone[g[i]] = 1; gname[name(g[i])] = 1 } }
+	# modules.dep first: every module path.
+	NR == FNR { sub(/:$/, "", $1); all[++n] = $1; next }
+	/^=/ {
+		dir = "kernel/" substr($0, 2); sub(/\/$/, "", dir); dir = dir "/"
+		covers = 0
+		for (m in gone) if (index(m, dir) == 1) { covers = 1; break }
+		if (!covers) { print; next }
+		for (i = 1; i <= n; i++)
+			if (index(all[i], dir) == 1 && !(all[i] in gone)) print name(all[i])
+		next
+	}
+	NF { m = $0; gsub(/-/, "_", m); if (!(m in gname)) print }
+' "$dep" "$queue" >"$queue.vesper" || ! mv "$queue.vesper" "$queue"; then
+	rm -f "$queue.vesper"
+	skip 'cannot rewrite the module queue'
+fi
+
+for m in $gone; do
+	rm -f "$mods/$m"
+done
+for f in $firmware; do
+	for base in "$DESTDIR/usr/lib/firmware" "$DESTDIR/lib/firmware"; do
+		[ -L "$base" ] || rm -rf "${base:?}/$f"
+	done
+done
+exit 0

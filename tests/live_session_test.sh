@@ -9,7 +9,6 @@ export TMPDIR="$work"
 
 live_config=config/includes.chroot/usr/lib/live/config
 component=$live_config/2000-vesper-session
-welcome=config/includes.chroot/etc/xdg/plasma-welcomerc
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
@@ -65,6 +64,18 @@ KeepSuspend=battery
 KeepDisplay=other
 INI
 
+cat >"$work/org.kde.discover.notifier.desktop" <<'INI'
+[Desktop Entry]
+Type=Application
+Exec=/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier
+Name=Discover
+X-KDE-autostart-phase=2
+
+[Desktop Action Check]
+Name=Check
+Exec=DiscoverNotifier --check
+INI
+
 run_session() {
     interpreter=$1
     fixture=$2
@@ -74,8 +85,9 @@ run_session() {
     state=$root/var/lib/live/config/vesper-session
     mkdir -p "$root"
     if [ "$fixture" = seeded ]; then
-        mkdir -p "$xdg"
+        mkdir -p "$xdg/autostart"
         cp "$work/kscreenlockerrc" "$work/powerdevilrc" "$xdg"
+        cp "$work/org.kde.discover.notifier.desktop" "$xdg/autostart"
     fi
 
     VESPER_LIVE_ROOT="$root" "$interpreter" "$component" >"$case_dir/stdout" ||
@@ -85,7 +97,13 @@ run_session() {
     [ -d "$xdg" ] && [ -f "$state" ] ||
         fail "$interpreter/$fixture: missing config directory or vesper-session state file"
 
+    notifier=$xdg/autostart/org.kde.discover.notifier.desktop
+    if [ "$fixture" = clean ] && [ -e "$notifier" ]; then
+        fail "$interpreter/$fixture: created a Discover notifier entry that was not installed"
+    fi
+    [ ! -e "$notifier.vesper" ] || fail "$interpreter/$fixture: left a temporary notifier file"
     cp "$xdg/kscreenlockerrc" "$xdg/powerdevilrc" "$state" "$case_dir"
+    if [ -f "$notifier" ]; then cp "$notifier" "$case_dir"; fi
     VESPER_LIVE_ROOT="$root" "$interpreter" "$component" >"$case_dir/stdout" ||
         fail "$interpreter/$fixture: second invocation failed"
     cmp -s "$work/empty" "$case_dir/stdout" ||
@@ -94,6 +112,10 @@ run_session() {
         cmp -s "$case_dir/$config" "$xdg/$config" ||
             fail "$interpreter/$fixture: second invocation changed $config"
     done
+    if [ -f "$notifier" ]; then
+        cmp -s "$case_dir/org.kde.discover.notifier.desktop" "$notifier" ||
+            fail "$interpreter/$fixture: second invocation changed the Discover notifier entry"
+    fi
     cmp -s "$case_dir/vesper-session" "$state" ||
         fail "$interpreter/$fixture: second invocation changed the state file"
 }
@@ -115,12 +137,12 @@ state=$root/var/lib/live/config/vesper-session
     fail 'live-session component recorded completion after the kscreenlockerrc write failed'
 echo 'PASS: failed kscreenlockerrc write exits non-zero without recording completion'
 
-python3 -I - "$work" "$welcome" <<'PY'
+python3 -I - "$work" <<'PY'
 import re
 import sys
 from pathlib import Path
 
-work, welcome = map(Path, sys.argv[1:])
+work = Path(sys.argv[1])
 
 
 def require(condition, message):
@@ -175,13 +197,17 @@ for case_dir in sorted(work.glob("*/root")):
         check_values(power, power_groups, ("AC", "Display"), KeepDisplay="ac")
         check_values(power, power_groups, ("Battery", "SuspendAndShutdown"), KeepSuspend="battery")
         check_values(power, power_groups, ("OtherProfile", "Display"), KeepDisplay="other")
+        # The update notifier is off in the live session: Hidden=true in its entry's own
+        # group, everything else as installed.
+        notifier = xdg / "autostart/org.kde.discover.notifier.desktop"
+        original = (work / notifier.name).read_text().splitlines()
+        lines = notifier.read_text().splitlines()
+        require(lines == original[:1] + ["Hidden=true"] + original[1:],
+                f"{notifier}: expected Hidden=true right after [Desktop Entry], got {lines!r}")
+        notifier_groups = kde_ini(notifier)
+        check_values(notifier, notifier_groups, ("Desktop Entry",), Hidden="true")
+        require("Hidden" not in notifier_groups.get(("Desktop Action Check",), {}),
+                f"{notifier}: Hidden=true landed in another group")
     print(f"PASS: {case_dir.parent.name} first boot, idempotency and effective KDE settings")
 
-welcome_groups = kde_ini(welcome)
-require(welcome_groups.get(("General",), {}).get("LastSeenVersion"),
-        f"{welcome} [General] needs a non-empty LastSeenVersion")
-check_values(welcome, welcome_groups, ("General",), ShowUpdatePage="false")
-require(all(group.get("LiveEnvironment", "").lower() != "true" for group in welcome_groups.values()),
-        f"{welcome} enables LiveEnvironment")
-print("PASS: Plasma Welcome Center auto-launch settings")
 PY

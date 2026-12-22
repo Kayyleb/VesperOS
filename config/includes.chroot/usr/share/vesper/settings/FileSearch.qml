@@ -1102,7 +1102,7 @@ Kirigami.ScrollablePage {
 
                 // Writes only from the user's toggles, never from a value read: each
                 // switch shows the policy again after a toggle, until the reply says.
-                QQC2.Switch {
+                VesperSwitch {
                     id: enabledSwitch
                     text: "File search"
                     enabled: page.canAct
@@ -1167,7 +1167,7 @@ Kirigami.ScrollablePage {
                     text: "Options"
                     level: 4
                 }
-                QQC2.Switch {
+                VesperSwitch {
                     text: "Include hidden files and folders"
                     enabled: page.canAct
                     checked: page.policy ? page.policy.hidden : false
@@ -1177,7 +1177,7 @@ Kirigami.ScrollablePage {
                         page.setFlag("SetHidden", on, "");
                     }
                 }
-                QQC2.Switch {
+                VesperSwitch {
                     text: "Rank files you open higher"
                     enabled: page.canAct
                     checked: page.policy ? page.policy.rememberOpens : false
