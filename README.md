@@ -53,8 +53,9 @@ called **Vesper**.
 - **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin, Konsole, and
   Discover with Flathub. Links between notes, backlinks and tags are planned
   ([plan](docs/plans/marknote.md)).
-- **Privacy:** no telemetry, a firewall that blocks incoming connections, AppArmor, and
-  disk encryption offered in the installer.
+- **Privacy:** no telemetry, a firewall that blocks incoming connections (checked in CI's
+  boot), AppArmor on installed systems (Debian doesn't load its profiles in a live
+  session), and disk encryption offered in the installer.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite
   other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
   partition with a system already there.
