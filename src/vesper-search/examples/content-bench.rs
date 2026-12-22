@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use vesper_search::content::{self, Budget, Identity};
 use vesper_search::query::parse;
-use vesper_search::store::{Stat, Store};
+use vesper_search::store::{self, Stat, Store};
 
 // ---- A small deterministic PRNG (splitmix64) ----
 
@@ -357,6 +357,17 @@ struct Row {
     fallback: usize,
 }
 
+/// What `lstat` would say about document `i`, of `bytes` bytes.
+fn stat(i: usize, bytes: usize) -> Stat {
+    Stat {
+        dev: 1,
+        is_dir: false,
+        size: bytes as i64,
+        mtime: 1_700_000_000 + i as i64,
+        ino: 1000 + i as u64,
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dir = PathBuf::from(
@@ -404,13 +415,7 @@ fn main() {
         let (lang, text) = document(&langs, seed, i, &planted);
         text_bytes += text.len() as u64;
         sizes.push((i, lang, text.len()));
-        let st = Stat {
-            dev: 1,
-            is_dir: false,
-            size: text.len() as i64,
-            mtime: 1_700_000_000 + i as i64,
-            ino: 1000 + i as u64,
-        };
+        let st = stat(i, text.len());
         let id = s
             .put(root, format!("doc{i:05}.txt").as_bytes(), &st, g)
             .unwrap()
@@ -505,8 +510,8 @@ fn main() {
     let fr = &langs[1];
     let ru = &langs[4];
     let zh = &langs[7];
-    // The most frequent words of exactly 3 characters (searched whole, like "the"),
-    // and of 5 or more (searched as typed: the last word is a prefix).
+    // The most frequent words of exactly 3 characters and of 5 or more, searched as
+    // typed: both are prefixes (`PREFIX_MIN`).
     let top = |l: &Lang, len: &dyn Fn(usize) -> bool, n: usize| -> Vec<String> {
         l.vocab
             .iter()
@@ -554,7 +559,11 @@ fn main() {
     let cjk_common = vec![format!("{}{}", zh.vocab[0], zh.vocab[1]), zh.vocab[0].repeat(2)];
 
     let classes: Vec<(&str, Vec<String>, bool)> = vec![
-        ("common word, 3 characters (whole word)", common.clone(), false),
+        (
+            "common word, 3 characters (as typed: a prefix)",
+            common.clone(),
+            false,
+        ),
         (
             "common word, 5+ characters (as typed: a prefix)",
             common_long.clone(),
@@ -773,18 +782,60 @@ fn main() {
         ms(percentile(&whole, 0.95))
     )
     .unwrap();
+    drop(s);
+    RAW.with(|c| c.take());
+    writeln!(out).unwrap();
+    rekey(&mut out, &dir, prefix, &sizes);
     println!("{out}");
 }
+
+/// Times `rekey_content` after a names rebuild that gives every document another id:
+/// first with all of them there, then with one in ten gone (deleted with its text).
+fn rekey(out: &mut String, dir: &Path, prefix: Option<u32>, sizes: &[(usize, usize, usize)]) {
+    let names_db = dir.join("index.sqlite");
+    writeln!(out, "| Re-key | Kept | Dropped | ms | WAL after it, MiB |").unwrap();
+    writeln!(out, "|---|---|---|---|---|").unwrap();
+    for (label, gone) in [("every document there", 0), ("one in ten gone", 10)] {
+        store::delete_index(&names_db, store::APPLICATION_ID).unwrap();
+        let s = Store::open(&names_db).unwrap();
+        let g = s.begin_crawl().unwrap();
+        s.begin().unwrap();
+        let root = s.upsert_root(Path::new("/bench"), g).unwrap();
+        for &(i, _, bytes) in sizes.iter().rev() {
+            if gone == 0 || i % gone != 0 {
+                s.put(root, format!("doc{i:05}.txt").as_bytes(), &stat(i, bytes), g)
+                    .unwrap();
+            }
+        }
+        s.commit().unwrap();
+        s.attach_content_with(&dir.join("content.sqlite"), prefix)
+            .unwrap();
+        let t = Instant::now();
+        let r = s.rekey_content().unwrap();
+        let d = t.elapsed();
+        let wal = std::fs::metadata(dir.join("content.sqlite-wal")).map_or(0, |m| m.len());
+        writeln!(
+            out,
+            "| {label} | {} | {} | {:.1} | {:.1} |",
+            r.kept,
+            r.dropped,
+            d.as_secs_f64() * 1000.0,
+            wal as f64 / 1048576.0
+        )
+        .unwrap();
+        s.checkpoint().unwrap();
+    }
+}
+
+/// The id of entry `?2`'s text.
+const TEXT_ID: &str = "(SELECT id FROM content.docs WHERE entry = ?2)";
 
 /// Whether document `id` matches `expr` (1 or 0).
 fn count_in(expr: &str, id: i64) -> i64 {
     with_raw(|c| {
-        c.query_row(
-            "SELECT count(*) FROM content.texts WHERE texts MATCH ?1 AND rowid = ?2",
-            rusqlite::params![expr, id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0)
+        let sql = format!("SELECT count(*) FROM content.texts WHERE texts MATCH ?1 AND rowid = {TEXT_ID}");
+        c.query_row(&sql, rusqlite::params![expr, id], |r| r.get(0))
+            .unwrap_or(0)
     })
 }
 
@@ -792,7 +843,7 @@ fn count_in(expr: &str, id: i64) -> i64 {
 /// document, warm.
 fn time_aux(expr: &str, id: i64, call: &str) -> Duration {
     with_raw(|c| {
-        let sql = format!("SELECT {call} FROM content.texts WHERE texts MATCH ?1 AND rowid = ?2");
+        let sql = format!("SELECT {call} FROM content.texts WHERE texts MATCH ?1 AND rowid = {TEXT_ID}");
         let run = || {
             c.query_row(&sql, rusqlite::params![expr, id], |r| r.get::<_, String>(0))
                 .map(|s| s.len())
@@ -843,7 +894,7 @@ fn s_conn_dbstat(_s: &Store) -> rusqlite::Result<Vec<(String, i64)>> {
 
 thread_local! {
     /// A second, read-only connection with both indexes, for counts and sizes.
-    static RAW: std::cell::OnceCell<rusqlite::Connection> = const { std::cell::OnceCell::new() };
+    static RAW: std::cell::RefCell<Option<rusqlite::Connection>> = const { std::cell::RefCell::new(None) };
 }
 
 fn open_raw(dir: &Path) {
@@ -852,9 +903,9 @@ fn open_raw(dir: &Path) {
     let content = dir.join("content.sqlite");
     conn.execute("ATTACH DATABASE ?1 AS content", [content.to_str().unwrap()])
         .unwrap();
-    RAW.with(|c| c.set(conn).ok());
+    RAW.with(|c| c.replace(Some(conn)));
 }
 
 fn with_raw<T>(f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
-    RAW.with(|c| f(c.get().expect("open_raw first")))
+    RAW.with(|c| f(c.borrow().as_ref().expect("open_raw first")))
 }

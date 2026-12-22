@@ -6,8 +6,10 @@
 //! in `main.entries` (filters, paths). Its own application id (`VSC1`), schema version
 //! and side files: turning content search off deletes one file and leaves names alone.
 //!
-//! - `docs`: one row per file tried, keyed by `entries.id`, with the file's identity.
-//! - `texts`: FTS5, one row per document (rowid = `entries.id`), holding its text after
+//! - `docs`: one row per file tried: the text's own id, the file's `entries.id`
+//!   (`entry`) and its identity. Only `docs` knows about `entries`, so a names rebuild
+//!   changes these small rows and leaves the text where it is.
+//! - `texts`: FTS5, one row per document (rowid = `docs.id`), holding its text after
 //!   [`normalize`]. Secure delete is on in SQLite and in FTS5, so a deleted document's
 //!   words leave the file (and, after a checkpoint, the WAL).
 //! - `pending`: files waiting for extraction (used from step 2a).
@@ -96,10 +98,13 @@ const MARK_START: char = '\u{2}';
 const MARK_END: char = '\u{3}';
 const MARK_CUT: char = '\u{1}';
 
+/// `docs.id` is the text's id: new for each text stored and never used again. `entry` is
+/// NULL only inside a re-key, while ids change places.
 const SCHEMA: &str = "
 CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE docs(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry INTEGER UNIQUE,
     dev INTEGER NOT NULL,
     ino INTEGER NOT NULL,
     size INTEGER NOT NULL,
@@ -113,6 +118,9 @@ CREATE TABLE pending(id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL);
 CREATE INDEX pending_mtime ON pending(mtime);
 ";
 
+/// Texts deleted per transaction by [`Store::remove_unlinked`].
+const UNLINKED_BATCH: usize = 20;
+
 /// The SQL that makes `texts`, with a prefix index of `prefix` characters or none.
 fn texts_sql(prefix: Option<u32>) -> String {
     let prefix = prefix.map_or(String::new(), |n| format!(", prefix='{n}'"));
@@ -120,7 +128,9 @@ fn texts_sql(prefix: Option<u32>) -> String {
 }
 
 /// A file's identity when its text was read: `lstat`'s device, inode, size and times
-/// in nanoseconds. Text whose file no longer has it is stale.
+/// in nanoseconds. Text whose file no longer has it is stale; but the same filesystem can
+/// get another `dev` at the next boot (see `store::Row::dev`), so a `dev` that differs
+/// alone doesn't make it stale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Identity {
     pub dev: u64,
@@ -299,7 +309,12 @@ impl Store {
     /// or a damaged one, is deleted and created again empty. Any other file is never
     /// touched: `NotAnIndex`. The same folder and owner checks as the names index; take
     /// the writer lock (`store::lock_writer`) first. A new index belongs to this names
-    /// index's incarnation.
+    /// index's incarnation. Texts and rows left without each other are deleted
+    /// (`remove_unlinked`).
+    ///
+    /// Damage is noticed here only in what is read here. A later error for which
+    /// [`Error::needs_rebuild`] is true means the text is damaged: call
+    /// [`Store::delete_content`], then attach again.
     ///
     /// Call it before any other connection in this process opens `path` (as
     /// [`Store::open`]): it reads the file's header itself.
@@ -356,6 +371,7 @@ impl Store {
             }
             self.conn
                 .execute_batch("PRAGMA content.synchronous=NORMAL; PRAGMA content.secure_delete=ON;")?;
+            self.remove_unlinked()?;
             Ok(())
         })();
         if checked.is_err() {
@@ -432,12 +448,36 @@ impl Store {
 
     // ---- Writing ----
 
-    /// Stores the text of entry `id` (a file read with `identity`, extractor group
+    /// Runs `f` whole or not at all: in a savepoint, so inside the caller's transaction or
+    /// as its own.
+    fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("SAVEPOINT content_write")?;
+        let r = f().and_then(|v| {
+            self.conn.execute_batch("RELEASE content_write")?;
+            Ok(v)
+        });
+        if r.is_err() {
+            // Fails harmlessly when SQLite has rolled back the whole transaction itself.
+            let _ = self
+                .conn
+                .execute_batch("ROLLBACK TO content_write; RELEASE content_write");
+        }
+        r
+    }
+
+    /// Stores the text of entry `entry` (a file read with `identity`, extractor group
     /// `group` at version `version`), replacing any it had: its first [`MAX_TEXT`]
     /// bytes, after [`normalize`]. Text without a word stores no text, only the row.
+    ///
+    /// All of it is stored or, on an error, none, inside the caller's transaction or
+    /// without one. But on a full disk (and on some I/O errors) SQLite may roll back
+    /// **the caller's whole transaction**, with everything written before this call, names
+    /// included. So after an error don't go on with the batch, whose next writes would each
+    /// commit alone: call [`Store::rollback`], ignore its error (there may be no
+    /// transaction left), and do the batch again.
     pub fn put_text(
         &self,
-        id: i64,
+        entry: i64,
         identity: &Identity,
         group: &str,
         version: i64,
@@ -452,69 +492,134 @@ impl Store {
         } else {
             DocState::Ok
         };
-        self.delete_text_row(id)?;
         let bytes = if state == DocState::Empty {
             0
         } else {
-            self.conn
-                .prepare_cached("INSERT INTO content.texts(rowid, text) VALUES (?1, ?2)")?
-                .execute(params![id, normal])?;
             normal.len() as i64
         };
-        self.conn
-            .prepare_cached(
-                "INSERT INTO content.docs(id, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(id) DO UPDATE SET dev = excluded.dev, ino = excluded.ino,
-                     size = excluded.size, mtime_ns = excluded.mtime_ns, ctime_ns = excluded.ctime_ns,
-                     grp = excluded.grp, ver = excluded.ver, state = excluded.state, bytes = excluded.bytes",
-            )?
-            .execute(params![
-                id,
-                identity.dev as i64,
-                identity.ino as i64,
-                identity.size,
-                identity.mtime_ns,
-                identity.ctime_ns,
-                group,
-                version,
-                state.as_str(),
-                bytes
-            ])?;
-        Ok(state)
+        self.atomic(|| {
+            self.delete_doc(entry)?;
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO content.docs(entry, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )?
+                .execute(params![
+                    entry,
+                    identity.dev as i64,
+                    identity.ino as i64,
+                    identity.size,
+                    identity.mtime_ns,
+                    identity.ctime_ns,
+                    group,
+                    version,
+                    state.as_str(),
+                    bytes
+                ])?;
+            if bytes > 0 {
+                let id = self.conn.last_insert_rowid();
+                self.conn
+                    .prepare_cached("INSERT INTO content.texts(rowid, text) VALUES (?1, ?2)")?
+                    .execute(params![id, normal])?;
+            }
+            Ok(state)
+        })
     }
 
-    fn delete_text_row(&self, id: i64) -> Result<bool> {
+    /// Deletes entry `entry`'s row and text. True if it had a row.
+    fn delete_doc(&self, entry: i64) -> Result<bool> {
+        let id: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT id FROM content.docs WHERE entry = ?1")?
+            .query_row([entry], |r| r.get(0))
+            .optional()?;
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        self.delete_text_row(id)?;
+        self.conn
+            .prepare_cached("DELETE FROM content.docs WHERE id = ?1")?
+            .execute([id])?;
+        self.note_deleted(1);
+        Ok(true)
+    }
+
+    /// Deletes the text with id `id` (`docs.id`), not its row.
+    fn delete_text_row(&self, id: i64) -> Result<()> {
         let n = self
             .conn
             .prepare_cached("DELETE FROM content.texts WHERE rowid = ?1")?
             .execute([id])?;
         self.note_deleted(n);
-        Ok(n > 0)
+        Ok(())
     }
 
-    /// Deletes entry `id`'s text and its row. True if it had either. Its words leave
-    /// the file at once (secure delete) and the WAL at the next checkpoint
-    /// (`take_deleted` reports it).
-    pub fn delete_text(&self, id: i64) -> Result<bool> {
-        let had_text = self.delete_text_row(id)?;
-        let n = self
+    /// Deletes entry `entry`'s text and its row, and takes it off the queue. True if it
+    /// had a row. Its words leave the file at once (secure delete) and the WAL at the
+    /// next checkpoint (`take_deleted` reports it). Errors as for [`Store::put_text`].
+    pub fn delete_text(&self, entry: i64) -> Result<bool> {
+        self.atomic(|| {
+            let had = self.delete_doc(entry)?;
+            self.conn
+                .prepare_cached("DELETE FROM content.pending WHERE id = ?1")?
+                .execute([entry])?;
+            Ok(had)
+        })
+    }
+
+    /// Deletes texts no `docs` row points to (no search finds them, but their words are in
+    /// the file) and `docs` rows whose text is missing (so the file is read again).
+    /// Returns how many of both. A few texts per transaction, so the WAL stays small;
+    /// stopped halfway, the next call goes on. Finding none reads only small rows.
+    fn remove_unlinked(&self) -> Result<usize> {
+        // FTS5's `texts_docsize` has a small row per text; `texts` itself would be read
+        // with its text.
+        let texts: Vec<i64> = self
             .conn
-            .prepare_cached("DELETE FROM content.docs WHERE id = ?1")?
-            .execute([id])?;
-        self.note_deleted(n);
-        self.conn
-            .prepare_cached("DELETE FROM content.pending WHERE id = ?1")?
-            .execute([id])?;
-        Ok(had_text || n > 0)
+            .prepare(
+                "SELECT t.id FROM content.texts_docsize t
+                 WHERE NOT EXISTS (SELECT 1 FROM content.docs d WHERE d.id = t.id)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for batch in texts.chunks(UNLINKED_BATCH) {
+            self.atomic(|| batch.iter().try_for_each(|&id| self.delete_text_row(id)))?;
+        }
+        let rows = self.conn.execute(
+            "DELETE FROM content.docs WHERE bytes > 0
+             AND NOT EXISTS (SELECT 1 FROM content.texts_docsize t WHERE t.id = docs.id)",
+            [],
+        )?;
+        self.note_deleted(rows);
+        Ok(texts.len() + rows)
     }
 
-    /// The identity entry `id`'s text was read with, if it has a row.
-    pub fn text_identity(&self, id: i64) -> Result<Option<Identity>> {
+    /// Gives up to `max_pages` free pages (4 KiB each) back to the filesystem, and returns
+    /// how many are left: call it until 0, between other work, after deleting much text
+    /// (a lower size budget). SQLite otherwise keeps them for later text. The file gets
+    /// shorter at the next [`Store::checkpoint`]. Pages of FTS5's index that deletes left
+    /// half empty aren't free; only merging its segments empties them.
+    pub fn release_free_pages(&self, max_pages: u32) -> Result<i64> {
+        // 0 would mean all of them to SQLite.
+        if max_pages > 0 {
+            // It frees one page per step, so every row is read.
+            let mut st = self
+                .conn
+                .prepare(&format!("PRAGMA content.incremental_vacuum({max_pages})"))?;
+            let mut rows = st.query([])?;
+            while rows.next()?.is_some() {}
+        }
         Ok(self
             .conn
-            .prepare_cached("SELECT dev, ino, size, mtime_ns, ctime_ns FROM content.docs WHERE id = ?1")?
-            .query_row([id], |r| {
+            .query_row("PRAGMA content.freelist_count", [], |r| r.get(0))?)
+    }
+
+    /// The identity entry `entry`'s text was read with, if it has a row.
+    pub fn text_identity(&self, entry: i64) -> Result<Option<Identity>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT dev, ino, size, mtime_ns, ctime_ns FROM content.docs WHERE entry = ?1")?
+            .query_row([entry], |r| {
                 Ok(Identity {
                     dev: r.get::<_, i64>(0)? as u64,
                     ino: r.get::<_, i64>(1)? as u64,
@@ -535,120 +640,121 @@ impl Store {
         )?)
     }
 
-    /// After a names rebuild (a new incarnation), moves each document's row and text to
-    /// the id its file has now, matched by device, inode, size and modification time
-    /// (whole seconds, as `entries` keeps it). Documents that match no file are deleted,
-    /// and the queue is emptied (its ids are the old ones). The text is reinserted, not
-    /// read again. One transaction, ending with the incarnation link set; run it once
-    /// the new names index has been crawled. Nothing to do when the link holds.
+    /// After a names rebuild (a new incarnation), points each document's row at the id its
+    /// file has now, matched by inode, size and modification time (whole seconds, as
+    /// `entries` keeps it). The device number can change at a boot, so it only decides
+    /// between several matches; a document it can't decide for is dropped, never guessed.
+    /// Documents that match no file are deleted, and the queue is emptied (its ids are
+    /// the old ones). Run it once the new names index has been crawled. Nothing to do
+    /// when the link holds.
+    ///
+    /// The rows change in one transaction, ending with the incarnation link set; an error
+    /// in it leaves the index as it was. The dropped documents' texts, which nothing finds
+    /// from then on, are deleted after it in small transactions; an error there is
+    /// returned too, and calling this again (or attaching) deletes the rest. Not inside a
+    /// transaction of the caller's.
     pub fn rekey_content(&self) -> Result<Rekeyed> {
-        if self.content_current()? {
-            return Ok(Rekeyed::default());
-        }
-        let incarnation = self.incarnation()?;
-        self.begin()?;
-        let r = self.rekey(incarnation);
-        match r {
-            Ok(n) => {
+        let mut done = Rekeyed::default();
+        if !self.content_current()? {
+            let incarnation = self.incarnation()?;
+            self.begin()?;
+            let r = self.rekey(incarnation).and_then(|n| {
                 self.commit()?;
                 Ok(n)
-            }
-            Err(e) => {
+            });
+            if r.is_err() {
                 let _ = self.rollback();
-                Err(e)
             }
+            done = r?;
         }
+        self.remove_unlinked()?;
+        Ok(done)
     }
 
     fn rekey(&self, incarnation: i64) -> Result<Rekeyed> {
-        // Each document's identity, by the key `entries` can match.
-        let mut by_identity: HashMap<(i64, i64, i64, i64), Vec<i64>> = HashMap::new();
+        // Documents and files with the same inode, size and time (seconds).
+        let mut same: HashMap<(i64, i64, i64), Same> = HashMap::new();
         {
             let mut st = self
                 .conn
-                .prepare("SELECT id, dev, ino, size, mtime_ns FROM content.docs")?;
+                .prepare("SELECT id, dev, ino, size, mtime_ns FROM content.docs ORDER BY id")?;
             let rows = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)?))
             })?;
             for row in rows {
                 let (id, dev, ino, size, mtime_ns) = row?;
-                let key = (dev, ino, size, mtime_ns.div_euclid(1_000_000_000));
-                by_identity.entry(key).or_default().push(id);
+                let key = (ino, size, mtime_ns.div_euclid(1_000_000_000));
+                same.entry(key).or_default().docs.push((dev, id));
             }
         }
-        // The new id of each document: the first file row (lowest id) with its identity.
-        // Hard links share one; each new id takes one document.
-        let mut moves: Vec<(i64, i64)> = Vec::new();
         {
             let mut st = self.conn.prepare(
                 "SELECT id, dev, ino, size, mtime FROM main.entries
                  WHERE parent != 0 AND NOT is_dir AND ino != 0 ORDER BY id",
             )?;
             let rows = st.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?;
             for row in rows {
-                let (id, dev, ino, size, mtime) = row?;
-                if let Some(old) = by_identity.get_mut(&(dev, ino, size, mtime)) {
-                    if let Some(from) = old.pop() {
-                        moves.push((from, id));
-                    }
+                let (id, dev, ino, size, mtime): (i64, i64, i64, i64, i64) = row?;
+                if let Some(s) = same.get_mut(&(ino, size, mtime)) {
+                    s.files.push((dev, id));
                 }
             }
         }
-        let kept: HashSet<i64> = moves.iter().map(|&(from, _)| from).collect();
-        let mut dropped = 0;
-        for ids in by_identity.values() {
-            for &id in ids {
-                if !kept.contains(&id) {
-                    self.delete_text(id)?;
-                    dropped += 1;
-                }
+        // Old and new ids overlap (both indexes number from 1), so every row lets go of
+        // its old one first.
+        self.conn.execute("UPDATE content.docs SET entry = NULL", [])?;
+        let mut kept = 0;
+        for s in same.values() {
+            for (id, dev, entry) in s.pairs() {
+                kept += self
+                    .conn
+                    .prepare_cached("UPDATE content.docs SET entry = ?2, dev = ?3 WHERE id = ?1")?
+                    .execute([id, entry, dev])?;
             }
         }
-        // Old and new ids overlap (both indexes number from 1): first every row to a
-        // negative id, then to its new one.
-        for &(from, to) in &moves {
-            self.move_text(from, -to)?;
-        }
-        for &(_, to) in &moves {
-            self.move_text(-to, to)?;
-        }
+        let dropped = self
+            .conn
+            .execute("DELETE FROM content.docs WHERE entry IS NULL", [])?;
+        self.note_deleted(dropped);
         self.conn.execute("DELETE FROM content.pending", [])?;
         self.conn.execute(
             "INSERT INTO content.meta(key, value) VALUES ('incarnation', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [incarnation],
         )?;
-        Ok(Rekeyed {
-            kept: moves.len(),
-            dropped,
-        })
+        Ok(Rekeyed { kept, dropped })
     }
+}
 
-    /// Moves document `from`'s row and text to id `to` (free).
-    fn move_text(&self, from: i64, to: i64) -> Result<()> {
-        self.conn
-            .prepare_cached("UPDATE content.docs SET id = ?2 WHERE id = ?1")?
-            .execute([from, to])?;
-        let text: Option<String> = self
-            .conn
-            .prepare_cached("SELECT text FROM content.texts WHERE rowid = ?1")?
-            .query_row([from], |r| r.get(0))
-            .optional()?;
-        if let Some(text) = text {
-            self.delete_text_row(from)?;
-            self.conn
-                .prepare_cached("INSERT INTO content.texts(rowid, text) VALUES (?1, ?2)")?
-                .execute(params![to, text])?;
+/// The documents and files that share an inode number, size and modification time, each
+/// as (device, id).
+#[derive(Default)]
+struct Same {
+    docs: Vec<(i64, i64)>,
+    files: Vec<(i64, i64)>,
+}
+
+impl Same {
+    /// Which document is which file's: (document id, the file's device, its entry id).
+    /// Those of one device are one file (hard links), so any of them will do. When all
+    /// the documents are of one device and all the files of one, they are the same file
+    /// even if the numbers differ; with more devices on either side only equal numbers
+    /// pair, and the rest stay without one.
+    fn pairs(&self) -> Vec<(i64, i64, i64)> {
+        let one = |v: &[(i64, i64)]| v.iter().all(|&(dev, _)| dev == v[0].0);
+        let any = one(&self.docs) && one(&self.files);
+        let mut used = vec![false; self.files.len()];
+        let mut out = Vec::new();
+        for &(dev, id) in &self.docs {
+            let free = (0..used.len()).find(|&i| !used[i] && (any || self.files[i].0 == dev));
+            if let Some(i) = free {
+                used[i] = true;
+                out.push((id, self.files[i].0, self.files[i].1));
+            }
         }
-        Ok(())
+        out
     }
 }
 
@@ -657,7 +763,10 @@ impl Store {
 fn create_content(path: &Path, incarnation: i64, prefix: Option<u32>) -> Result<()> {
     create_file(path, APPLICATION_ID, |conn: Connection| {
         conn.busy_timeout(Duration::from_secs(5))?;
-        // The id first, so it goes straight into the header (see `Store::init`).
+        // Only an empty file can be given auto-vacuum, so before anything is written
+        // (`Store::release_free_pages`). Then the id, so it goes straight into the header
+        // (see `Store::init`).
+        conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
         conn.execute_batch(&format!("PRAGMA application_id = {APPLICATION_ID}"))?;
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA secure_delete=ON; BEGIN")?;
@@ -715,7 +824,7 @@ fn content_schema(conn: &Connection) -> Result<Option<i64>> {
 // ---- Searching ----
 
 /// When a content search must stop: the ranked read (bm25, best first) until `ranked`,
-/// then matches in rowid order (newest ids first) until `until`. The plan's budgets are
+/// then matches in rowid order (texts stored last first) until `until`. The plan's budgets are
 /// 15 ms and 30 ms after the query arrived.
 #[derive(Debug, Clone, Copy)]
 pub struct Budget {
@@ -742,7 +851,7 @@ impl Budget {
 /// What a content search found.
 #[derive(Debug, Clone, Default)]
 pub struct Found {
-    /// Files, best first (or newest ids first when the ranked read ran out of time),
+    /// Files, best first (or texts stored last first when the ranked read ran out of time),
     /// with tier [`CONTENT_TIER`].
     pub hits: Vec<Hit>,
     /// The FTS5 expression; None when the query isn't searched.
@@ -883,7 +992,8 @@ impl Reader<'_> {
 
 /// The content query: `?1` the FTS5 expression, `?2` the limit, then the filters'
 /// values. `texts` drives it (CROSS JOIN), so `LIMIT` stops FTS5 early in rowid order,
-/// and rows the filters reject are never counted.
+/// and rows the filters reject are never counted. Each match costs two lookups by row id:
+/// its `docs` row, then its entry.
 fn content_sql(order: Order, filters: &Filters) -> (String, Vec<Value>) {
     let (cond, values) = conditions(filters, 3);
     let order = match order {
@@ -892,7 +1002,8 @@ fn content_sql(order: Order, filters: &Filters) -> (String, Vec<Value>) {
     };
     (
         format!(
-            "SELECT e.id, e.mtime, e.size FROM content.texts t CROSS JOIN main.entries e ON e.id = t.rowid
+            "SELECT e.id, e.mtime, e.size FROM content.texts t
+             CROSS JOIN content.docs d ON d.id = t.rowid CROSS JOIN main.entries e ON e.id = d.entry
              WHERE t.texts MATCH ?1 AND e.parent != 0 AND NOT e.is_dir{cond}
              ORDER BY {order} LIMIT ?2"
         ),
@@ -901,7 +1012,7 @@ fn content_sql(order: Order, filters: &Filters) -> (String, Vec<Value>) {
 }
 
 /// SQLite's plan for the content query (the `detail` column of `EXPLAIN QUERY PLAN`),
-/// ranked or in rowid order.
+/// ranked or in rowid order, to check which index it reads (as `Store::query_plan`).
 pub fn content_plan(store: &Store, ranked: bool, filters: &Filters) -> Result<Vec<String>> {
     let (sql, _) = content_sql(if ranked { Order::Ranked } else { Order::Rowid }, filters);
     let mut st = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
@@ -954,8 +1065,8 @@ pub fn merge(names: Vec<Hit>, content: &[Hit], total: usize) -> Vec<Shown> {
 /// keep none (the launcher shows their folder). `text` is the query's name text.
 ///
 /// The snippet is cut here, not by FTS5's `snippet()`: that scores every match against
-/// every other, which takes over a second on a 1 MiB document full of a common word
-/// and can't be interrupted (step 1a's measurement). This reads the stored text and
+/// every other, which takes hundreds of milliseconds on a 1 MiB document full of a common
+/// word and can't be interrupted (step 1a's measurement). This reads the stored text and
 /// stops at the first match of any query word, found with FTS5's folding (case, Latin
 /// diacritics); a document whose match it can't place, or not before `until`, keeps no
 /// snippet.
@@ -969,7 +1080,10 @@ pub fn snippets(store: &Store, text: &str, shown: &mut [Shown], until: Instant) 
         }
         let doc: Option<String> = store
             .conn
-            .prepare_cached("SELECT text FROM content.texts WHERE rowid = ?1")?
+            .prepare_cached(
+                "SELECT text FROM content.texts
+                 WHERE rowid = (SELECT id FROM content.docs WHERE entry = ?1)",
+            )?
             .query_row([s.hit.id], |r| r.get(0))
             .optional()?;
         s.snippet = doc.and_then(|doc| first_match(&doc, &words, until).map(|at| snippet_at(&doc, at)));
@@ -1280,6 +1394,77 @@ mod tests {
         assert_eq!(first_match(&doc, &words, start + whole / 20), None);
         let cut = start.elapsed();
         assert!(cut < whole / 2, "{cut:?} of {whole:?}");
+    }
+
+    /// A names index with a content index attached, in its own temporary folder (removed
+    /// with it): for what only this connection can see or set.
+    struct Attached {
+        s: Store,
+        dir: std::path::PathBuf,
+    }
+
+    impl Attached {
+        fn new(test: &str) -> Attached {
+            let dir = std::env::temp_dir().join(format!("vesper-content-{test}-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+            let s = Store::open(&dir.join("index.sqlite")).unwrap();
+            s.attach_content(&dir.join(FILE_NAME)).unwrap();
+            Attached { s, dir }
+        }
+
+        fn put(&self, entry: i64, text: &str) -> Result<DocState> {
+            self.s.put_text(entry, &Identity::default(), "text", 1, text)
+        }
+
+        fn number(&self, sql: &str) -> i64 {
+            self.s.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+        }
+
+        /// Texts that hold `word`.
+        fn with_word(&self, word: &str) -> i64 {
+            self.number(&format!(
+                "SELECT count(*) FROM content.texts WHERE texts MATCH '{word}'"
+            ))
+        }
+    }
+
+    impl Drop for Attached {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A disk that fills up while a document is replaced leaves its old text, and leaves
+    /// the caller able to start the batch again.
+    #[test]
+    fn a_full_disk_keeps_the_old_text() {
+        let a = Attached::new("full");
+        a.put(1, "the first version").unwrap();
+        let pages = a.number("PRAGMA content.page_count");
+        a.number(&format!("PRAGMA content.max_page_count={}", pages + 4));
+        let long = "second version of it ".repeat(20_000);
+        let full = |r: Result<DocState>| {
+            matches!(r, Err(Error::Sql(rusqlite::Error::SqliteFailure(e, _)))
+                if e.code == ErrorCode::DiskFull)
+        };
+        assert!(full(a.put(1, &long)));
+        assert!(a.s.conn.is_autocommit(), "no transaction left open");
+        assert_eq!((a.with_word("first"), a.with_word("second")), (1, 0));
+        // In a batch: the error, `rollback` whether or not SQLite already did, and again.
+        a.s.begin().unwrap();
+        a.put(2, "another document").unwrap();
+        assert!(full(a.put(1, &long)));
+        let _ = a.s.rollback();
+        assert!(a.s.conn.is_autocommit());
+        assert_eq!((a.with_word("first"), a.with_word("another")), (1, 0));
+        a.number("PRAGMA content.max_page_count=1000000");
+        a.s.begin().unwrap();
+        a.put(2, "another document").unwrap();
+        a.put(1, &long).unwrap();
+        a.s.commit().unwrap();
+        assert_eq!((a.with_word("first"), a.with_word("second")), (0, 1));
+        assert_eq!(a.with_word("another"), 1);
     }
 
     fn hit(id: i64, tier: u8) -> Hit {

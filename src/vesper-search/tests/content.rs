@@ -7,7 +7,7 @@ mod common;
 use common::TempDir;
 use std::cell::Cell;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -115,6 +115,15 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Another connection to a database, to look at it or change it behind the store's back.
+fn raw(db: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(db).unwrap()
+}
+
+fn number(c: &rusqlite::Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
 fn side(db: &Path, suffix: &str) -> PathBuf {
@@ -399,6 +408,31 @@ fn ranked_results_put_the_better_match_first() {
 
 // ---- Reading: limits, order, plans ----
 
+/// The ranked read gets no time, so matches come in rowid order until `until`.
+fn rowid_only(until: Duration) -> Budget {
+    Budget::from_now(Duration::ZERO, until)
+}
+
+#[test]
+fn the_rowid_read_shows_the_texts_stored_last_first() {
+    let mut x = Index::new();
+    x.s.begin().unwrap();
+    for i in 0..700 {
+        x.doc(&format!("n{i}.txt"), "puffin colony");
+    }
+    // Stored again: now the last.
+    let first = x.s.find(Path::new("/r/n0.txt")).unwrap().unwrap();
+    let identity = x.s.text_identity(first).unwrap().unwrap();
+    x.s.put_text(first, &identity, "text", 1, "puffin again").unwrap();
+    x.s.commit().unwrap();
+    let found = x.find_with("puffin", rowid_only(Duration::from_secs(60)));
+    assert!(!found.ranked);
+    assert_eq!(
+        names(&found.hits)[..4],
+        ["n0.txt", "n699.txt", "n698.txt", "n697.txt"]
+    );
+}
+
 /// `first.txt` ranks first; `deep.txt` lies so deep that finding its path takes SQLite
 /// long enough to look at the clock.
 fn first_and_deep() -> (Index, i64) {
@@ -439,6 +473,22 @@ fn a_match_whose_path_ran_out_of_time_is_read_by_the_next_pass() {
     let found = cut_short(&x.s, "gibbon", &|| ());
     assert!(!found.ranked);
     assert_eq!(names(&found.hits), ["first.txt", "deep.txt"]);
+}
+
+/// FTS5 gives the matches in order (nothing is sorted after it), and each costs two
+/// lookups by row id, whatever the filters.
+#[test]
+fn matches_are_joined_to_their_entries_by_row_id() {
+    let x = Index::new();
+    for query in ["word", "word ext:pdf", "word type:image"] {
+        for ranked in [true, false] {
+            let plan = content::content_plan(&x.s, ranked, &parse(query).filters).unwrap();
+            assert_eq!(plan.len(), 3, "{plan:?}");
+            assert!(plan[0].starts_with("SCAN t VIRTUAL TABLE INDEX"), "{plan:?}");
+            assert_eq!(plan[1], "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)");
+            assert_eq!(plan[2], "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)");
+        }
+    }
 }
 
 // ---- Secure delete ----
@@ -507,6 +557,125 @@ fn long_text_is_cut_and_marked_partial() {
     assert_eq!(state, content::DocState::Empty);
     assert_eq!(x.s.content_totals().unwrap(), (0, 0));
     assert_eq!(x.s.text_identity(id).unwrap(), Some(identity));
+}
+
+/// A write that fails halfway changes nothing, alone or in a batch, which goes on.
+#[test]
+fn a_text_is_stored_whole_or_not_at_all() {
+    let mut x = Index::new();
+    let id = x.doc("a.txt", "the old lynx");
+    let identity = x.s.text_identity(id).unwrap().unwrap();
+    raw(&x.content_path())
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON docs WHEN new.grp = 'bad'
+             BEGIN SELECT RAISE(ABORT, 'fail'); END;
+             CREATE TRIGGER fail_pending BEFORE DELETE ON pending
+             BEGIN SELECT RAISE(ABORT, 'fail'); END;",
+        )
+        .unwrap();
+    assert!(x.s.put_text(id, &identity, "bad", 1, "the new lynx").is_err());
+    assert_eq!(x.find("old lynx"), ["a.txt"]);
+    x.s.begin().unwrap();
+    let other = x.doc("b.txt", "a lynx in the same batch");
+    assert!(x.s.put_text(id, &identity, "bad", 1, "the new lynx").is_err());
+    x.s.commit().unwrap();
+    assert_eq!(sorted(x.find("lynx")), ["a.txt", "b.txt"]);
+    assert_eq!(x.s.text_identity(id).unwrap(), Some(identity));
+    // Deleting: its place in the queue can't be, so neither are its row and text.
+    raw(&x.content_path())
+        .execute("INSERT INTO pending VALUES (?1, 5)", [other])
+        .unwrap();
+    assert!(x.s.delete_text(other).is_err());
+    assert_eq!(sorted(x.find("lynx")), ["a.txt", "b.txt"]);
+    assert!(x.s.text_identity(other).unwrap().is_some());
+}
+
+/// Texts without a row and rows without a text (a crash, a bug) don't outlive the next
+/// attach: the first would keep words nothing can find or delete, the second would keep
+/// the file from being read again.
+#[test]
+fn attaching_deletes_texts_and_rows_left_without_each_other() {
+    let mut x = Index::new();
+    let word = b"quokkaxylophone";
+    x.doc("kept.txt", "an okapi, kept");
+    let empty = x.doc("empty.txt", " ... ");
+    let no_row = x.doc("no-row.txt", "the quokkaxylophone text");
+    let no_text = x.doc("no-text.txt", "an okapi, lost");
+    x.s.detach_content().unwrap();
+    let db = x.content_path();
+    let text_id = |c: &rusqlite::Connection, entry: i64| {
+        number(c, &format!("SELECT id FROM docs WHERE entry = {entry}"))
+    };
+    {
+        let c = raw(&db);
+        c.execute("DELETE FROM texts WHERE rowid = ?1", [text_id(&c, no_text)])
+            .unwrap();
+        c.execute("DELETE FROM docs WHERE entry = ?1", [no_row]).unwrap();
+    }
+    assert!(contains(&fs::read(&db).unwrap(), word));
+    x.s.take_deleted();
+    x.s.attach_content(&db).unwrap();
+    assert!(x.s.take_deleted(), "a checkpoint is owed");
+    assert!(x.s.checkpoint().unwrap());
+    assert!(!contains(&fs::read(&db).unwrap(), word));
+    assert_eq!(x.s.text_identity(no_text).unwrap(), None);
+    // An empty document has a row and no text: that is how it should be.
+    assert!(x.s.text_identity(empty).unwrap().is_some());
+    assert_eq!(x.find("okapi"), ["kept.txt"]);
+    let c = raw(&db);
+    assert_eq!(number(&c, "SELECT count(*) FROM texts"), 1);
+    assert_eq!(number(&c, "SELECT count(*) FROM docs"), 2);
+    // A re-key does it too, even with nothing to re-key (an earlier one was stopped
+    // before it had deleted every text).
+    c.execute("DELETE FROM docs WHERE bytes > 0", []).unwrap();
+    assert_eq!(x.s.rekey_content().unwrap(), content::Rekeyed::default());
+    assert_eq!(number(&c, "SELECT count(*) FROM texts"), 0);
+}
+
+/// After deletes the file keeps its size; `release_free_pages` shortens it a bounded
+/// step at a time, with secure delete on and through the WAL.
+#[test]
+fn freed_pages_are_given_back_in_bounded_steps() {
+    let mut x = Index::new();
+    let word = b"quokkaxylophone";
+    x.s.begin().unwrap();
+    let ids: Vec<i64> = (0..100)
+        .map(|i| {
+            let text = format!("{} quokkaxylophone{i} ", "bittern reeds ".repeat(2000));
+            x.doc(&format!("f{i}.txt"), &text)
+        })
+        .collect();
+    // Last in the file, so its pages must move into the freed ones.
+    x.doc("last.txt", &format!("{} kestrel", "wing ".repeat(5000)));
+    for id in ids {
+        x.s.delete_text(id).unwrap();
+    }
+    x.s.commit().unwrap();
+    assert!(x.s.checkpoint().unwrap());
+    let db = x.content_path();
+    let before = fs::metadata(&db).unwrap().len();
+    let free = x.s.release_free_pages(0).unwrap();
+    assert!(free > 400, "{free}");
+    let mut left = x.s.release_free_pages(50).unwrap();
+    assert_eq!(left, free - 50, "one step frees what it was asked to");
+    let mut steps = 1;
+    while left > 0 {
+        left = x.s.release_free_pages(50).unwrap();
+        steps += 1;
+    }
+    assert!(steps >= free / 50, "{steps}");
+    assert!(x.s.checkpoint().unwrap());
+    let after = fs::metadata(&db).unwrap().len();
+    // What is left is mostly FTS5's own index, whose pages empty only partly.
+    assert!(after < before / 3, "{after} of {before}");
+    let bytes = fs::read(&db).unwrap();
+    assert!(!contains(&bytes, word) && !contains(&bytes, b"bittern"));
+    assert_eq!(x.find("kestrel"), ["last.txt"]);
+    let c = raw(&db);
+    let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(ok, "ok");
+    c.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
+        .unwrap();
 }
 
 // ---- Application ids ----
@@ -621,7 +790,6 @@ fn attach_refuses_other_files_and_rebuilds_an_old_schema() {
     // The file is 0600 and the content index is VSC1 in its header.
     let head = fs::read(&db).unwrap();
     assert_eq!(&head[68..72], b"VSC1");
-    use std::os::unix::fs::PermissionsExt;
     assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
@@ -631,7 +799,7 @@ fn deleting_through_a_link_deletes_the_index_it_points_to() {
     let s = Store::open(&t.path("index.sqlite")).unwrap();
     let dir = t.path("real");
     fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let db = dir.join("content.sqlite");
     let link = t.path("content.sqlite");
     symlink(&db, &link).unwrap();
@@ -666,6 +834,179 @@ fn a_reader_beside_the_writer_searches_and_never_creates() {
 }
 
 // ---- Re-keying after a names rebuild ----
+
+/// A file for the re-key tests: name, device, inode, modification time.
+type File<'a> = (&'a str, u64, u64, i64);
+
+/// Makes a new names index at `db` holding `files` (all 100 bytes), numbered in order.
+fn names_of(db: &Path, files: &[File]) -> (Store, Vec<i64>) {
+    store::delete_index(db, store::APPLICATION_ID).unwrap();
+    let s = Store::open(db).unwrap();
+    let g = s.begin_crawl().unwrap();
+    let root = s.upsert_root(Path::new("/r"), g).unwrap();
+    let ids = files
+        .iter()
+        .map(|&(name, dev, ino, mtime)| {
+            let st = Stat {
+                dev,
+                is_dir: false,
+                size: 100,
+                mtime,
+                ino,
+            };
+            s.put(root, name.as_bytes(), &st, g).unwrap().id
+        })
+        .collect();
+    (s, ids)
+}
+
+/// Stores each of `old`'s name as its text, rebuilds the names index with `new` and
+/// re-keys: what that did, and the text each new file is found by.
+fn rekeyed(old: &[File], new: &[File]) -> (content::Rekeyed, Vec<(String, String)>) {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let (s, ids) = names_of(&db, old);
+    s.attach_content(&t.path("content.sqlite")).unwrap();
+    for (&(name, dev, ino, mtime), id) in old.iter().zip(ids) {
+        let identity = Identity {
+            dev,
+            ino,
+            size: 100,
+            mtime_ns: mtime * 1_000_000_000 + 5,
+            ctime_ns: 0,
+        };
+        s.put_text(id, &identity, "text", 1, &format!("text {name}"))
+            .unwrap();
+    }
+    drop(s);
+    let (s, ids) = names_of(&db, new);
+    s.attach_content(&t.path("content.sqlite")).unwrap();
+    let done = s.rekey_content().unwrap();
+    let mut found = Vec::new();
+    for &(name, ..) in old {
+        let text = format!("text {name}");
+        let hits = content::search_content(&s, &parse(&text), 20, &|_| true, Budget::unlimited())
+            .unwrap()
+            .hits;
+        found.extend(names(&hits).into_iter().map(|file| (file, name.to_string())));
+    }
+    // The rows have the files' devices now, so the next look at them finds no change.
+    for (&(_, dev, ..), id) in new.iter().zip(ids) {
+        if let Some(identity) = s.text_identity(id).unwrap() {
+            assert_eq!(identity.dev, dev);
+        }
+    }
+    found.sort();
+    (done, found)
+}
+
+#[test]
+fn a_rekey_ignores_the_device_unless_several_files_match() {
+    let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+        v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    };
+    let done = |kept, dropped| content::Rekeyed { kept, dropped };
+    // The disk got another number at this boot.
+    assert_eq!(
+        rekeyed(
+            &[("one", 7, 11, 500), ("two", 7, 12, 500)],
+            &[("new2", 8, 12, 500), ("new1", 8, 11, 500)]
+        ),
+        (done(2, 0), pairs(&[("new1", "one"), ("new2", "two")]))
+    );
+    // Two disks with the same inode, size and time: the device decides.
+    assert_eq!(
+        rekeyed(
+            &[("one", 1, 11, 500), ("two", 2, 11, 500)],
+            &[("new2", 2, 11, 500), ("new1", 1, 11, 500)]
+        ),
+        (done(2, 0), pairs(&[("new1", "one"), ("new2", "two")]))
+    );
+    // It decides for one of them; the other isn't given what is left over.
+    assert_eq!(
+        rekeyed(
+            &[("one", 1, 11, 500), ("two", 2, 11, 500)],
+            &[("new3", 3, 11, 500), ("new1", 1, 11, 500)]
+        ),
+        (done(1, 1), pairs(&[("new1", "one")]))
+    );
+    // It can't: nothing is guessed, from either side.
+    assert_eq!(
+        rekeyed(
+            &[("one", 1, 11, 500)],
+            &[("new3", 3, 11, 500), ("new4", 4, 11, 500)]
+        ),
+        (done(0, 1), Vec::new())
+    );
+    assert_eq!(
+        rekeyed(
+            &[("one", 1, 11, 500), ("two", 2, 11, 500)],
+            &[("new3", 3, 11, 500)]
+        ),
+        (done(0, 2), Vec::new())
+    );
+    // Hard links are one file, so each takes a text, whatever the number.
+    let (links, found) = rekeyed(
+        &[("one", 1, 11, 500), ("two", 1, 11, 500)],
+        &[("new1", 3, 11, 500), ("new2", 3, 11, 500)],
+    );
+    assert_eq!((links, found.len()), (done(2, 0), 2));
+}
+
+/// The re-key changes rows, not texts: they keep their ids.
+#[test]
+fn a_rekey_leaves_the_texts_where_they_are_and_empties_the_queue() {
+    let t = TempDir::new();
+    let (db, content_db) = (t.path("index.sqlite"), t.path("content.sqlite"));
+    let files = [("one", 1, 11, 500), ("two", 1, 12, 500), ("three", 1, 13, 500)];
+    let (s, ids) = names_of(&db, &files);
+    s.attach_content(&content_db).unwrap();
+    for (&(name, dev, ino, mtime), id) in files.iter().zip(ids) {
+        let identity = Identity {
+            dev,
+            ino,
+            size: 100,
+            mtime_ns: mtime * 1_000_000_000,
+            ctime_ns: 0,
+        };
+        s.put_text(id, &identity, "text", 1, &format!("tern {name}"))
+            .unwrap();
+    }
+    drop(s);
+    let texts = |c: &rusqlite::Connection| -> Vec<(i64, String, i64)> {
+        c.prepare("SELECT t.rowid, t.text, d.ino FROM texts t JOIN docs d ON d.id = t.rowid ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    let before = texts(&raw(&content_db));
+    assert_eq!(before.len(), 3);
+    raw(&content_db)
+        .execute_batch("INSERT INTO pending VALUES (1, 5), (77, 5)")
+        .unwrap();
+    let (s, _) = names_of(&db, &[files[2], files[0], files[1]]);
+    s.attach_content(&content_db).unwrap();
+
+    // One that fails at its last step leaves everything as it was, and no transaction.
+    raw(&content_db)
+        .execute_batch("CREATE TRIGGER fail BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'fail'); END")
+        .unwrap();
+    let rows = |c: &rusqlite::Connection| number(c, "SELECT sum(entry * id) FROM docs");
+    let old_rows = rows(&raw(&content_db));
+    assert!(s.rekey_content().is_err());
+    assert!(!s.content_current().unwrap());
+    assert_eq!(rows(&raw(&content_db)), old_rows);
+    assert_eq!(number(&raw(&content_db), "SELECT count(*) FROM pending"), 2);
+    raw(&content_db).execute_batch("DROP TRIGGER fail").unwrap();
+
+    let done = s.rekey_content().unwrap();
+    assert_eq!(done, content::Rekeyed { kept: 3, dropped: 0 });
+    assert_eq!(texts(&raw(&content_db)), before);
+    assert_ne!(rows(&raw(&content_db)), old_rows);
+    assert_eq!(number(&raw(&content_db), "SELECT count(*) FROM pending"), 0);
+}
 
 #[test]
 fn a_names_rebuild_rekeys_the_text_to_new_ids() {
