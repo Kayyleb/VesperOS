@@ -96,7 +96,7 @@ Codex is the second reviewer, so work is checked from an angle other than Claude
 
 ### Models and effort
 
-The main session runs Opus 5.5, at high effort for design, debugging and reviewing tests and
+The main session runs Opus 5.6, at high effort for design, debugging and reviewing tests and
 at medium for routine edits (the owner sets this with `/model` or `/effort`). The owner has
 asked Claude to choose the model and effort of each subagent from this table, using only
 Opus, Sonnet and Haiku:
@@ -104,7 +104,7 @@ Opus, Sonnet and Haiku:
 | Work | Model, effort |
 |---|---|
 | File searches, reading build logs, package-name lookups | Haiku, low |
-| Well-specified implementation, triaging build failures, docs | Sonnet, medium |
+| Well-specified implementation, triaging build failures, docs | Sonnet 5.6, medium |
 | Design decisions, hard debugging, second-opinion reviews | Opus, medium or high |
 
 Use a subagent when work can run in parallel or would flood the main context; small tasks
@@ -115,7 +115,7 @@ are cheaper done inline.
 Commit early and often in small steps, on a branch off `main`. Every push runs the
 **Build ISO** workflow (pushes that only touch docs or Markdown skip it). Ask the owner when a decision is theirs to make.
 
-Commit messages end with exactly one trailer, `Co-Authored-By: Claude Opus 5.5
+Commit messages end with exactly one trailer, `Co-Authored-By: Claude Opus 5.6
 <noreply@anthropic.com>`; no session link or other trailers (the owner's rule). When Codex
 wrote the change (tests), say so in the body: "Written by Codex, reviewed by Claude."
 
