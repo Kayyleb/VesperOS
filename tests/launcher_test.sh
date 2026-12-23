@@ -503,3 +503,44 @@ metadata.write_text(json.dumps(data))
 check_hook('org.kde.plasma.launchermenu')
 print('PASS: image hook accepts complete image, diagnoses each omission, skips qml6 and preserves tree')
 PY
+
+# Readable text on the accent: the launcher takes the theme's color for it, and every shipped
+# color scheme has one that stands out.
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+shared = Path('config/includes.chroot/usr/share')
+qml = (shared / 'plasma/plasmoids/org.vesper.launcher/contents/ui/LauncherWindow.qml').read_text()
+assert 'property color accentText: scrim.Kirigami.Theme.highlightedTextColor\n' in qml
+assert 'color: chipButton.active ? win.accentText : tokens.text' in qml
+
+# "onAccent: value" beside a property named accent is a signal handler to QML: the value is
+# never assigned, and nothing warns. No property may be named like a handler.
+sources = sorted(shared.rglob('*.qml'))
+assert len(sources) >= 10, sources
+for source in sources:
+    found = re.findall(r'^\s*(?:(?:readonly|required|default)\s+)*property\s+\S+\s+(on[A-Z]\w*)', source.read_text(), re.M)
+    assert not found, f'{source}: QML takes {found} for signal handlers'
+
+
+def luminance(rgb):
+    parts = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+
+schemes = sorted((shared / 'color-schemes').glob('Vesper*.colors'))
+assert len(schemes) >= 10, schemes
+for scheme in schemes:
+    section = scheme.read_text().split('[Colors:Selection]')[1].split('\n[')[0]
+    accent, text = ([int(v) / 255 for v in re.search(rf'^{key}=(.*)$', section, re.M)[1].split(',')]
+                    for key in ('BackgroundNormal', 'ForegroundNormal'))
+    low, high = sorted((luminance(accent), luminance(text)))
+    contrast = (high + 0.05) / (low + 0.05)
+    assert contrast >= 4.5, f'{scheme.stem}: text on the accent has contrast {contrast:.1f}'
+
+# The names in the last column stay clear of the scroll bar.
+assert 'QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: gridBar }' in qml
+assert 'cellWidth: Math.floor((width - (gridBar.visible ? gridBar.width : 0)) / tokens.columns)' in qml
+print('PASS: launcher text on the accent is readable, and the grid leaves room for its scroll bar')
+PY
