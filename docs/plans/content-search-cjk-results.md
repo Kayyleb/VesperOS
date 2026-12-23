@@ -199,7 +199,9 @@ of them deleted), 11 of about 101,000 keys began no word that was still there, s
 
 Only writing a page again gives it a new key. `Store::clean_index` has FTS5's own `merge`
 do that, in small steps, until the index is one segment; `meta` keeps whether it is owed, so
-it survives a restart. No key of a deleted word is left then, in the tables or the raw file,
+it survives a restart. Only its first step asks for the whole index; the others go on with
+that merge, so texts stored between them don't make FTS5 begin again (as the first version
+did: with one stored every step it never ended). No key of a deleted word is left then, in the tables or the raw file,
 and FTS5's integrity check passes (a test with 400 documents).
 
 | Cleaning an index of 1 GiB | |
@@ -221,7 +223,9 @@ writing FTS5's private tables; it wasn't tried.
 
 **The file-name index has the same gap:** pieces of deleted names, at most three letters
 each (18 of 572 keys in a test with 4,000 of 40,000 generated names deleted). The same code
-cleans it, and there the daemon runs it (`docs/plans/M3-search-daemon.md`, "Privacy").
+cleans it, and there the daemon runs it. That index also keeps whole deleted names in unused
+space of its pages, which takes writing the file anew (`docs/plans/M3-search-daemon.md`,
+"Privacy"; for this index, `docs/plans/content-search.md`, "Kept current").
 
 ## Limits
 

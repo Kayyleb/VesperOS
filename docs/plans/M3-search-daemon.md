@@ -321,15 +321,33 @@ chip groups for the launcher, which the owner asked about in M2.
   test turns on debug logging and checks that no query or path appears. That covers
   Vesper's parts. KRunner's own window (Alt+Space) keeps its query history per its own
   settings, as it does with Baloo today; Vesper's launcher keeps none (M2).
-- Deleting data deletes it, in the files Vesper controls:
-  - SQLite's `secure_delete` and FTS5's `secure-delete` are on;
-  - what FTS5 leaves even so, pieces of deleted names of three characters at most that
-    serve as page keys, goes with a clean-up: the writer merges the search index with
-    FTS5's own `merge`, in small steps, when the session is idle on AC with no events or
-    walks waiting, only if a name was deleted or renamed, and at most once a week, counted
-    from its start (`Store::clean_names`). It isn't run at once when a folder is excluded;
-    until then such pieces, without their name or path, can be read out of the index file.
-    An index from before this is cleaned once;
+- Deleting data deletes it, in the files Vesper controls, but **not all of it at once**:
+  - SQLite's `secure_delete` and FTS5's `secure-delete` are on, which take a deleted row out
+    of its table and the search index;
+  - two kinds of traces stay in the index file until a clean-up, up to a week later or more
+    if the computer isn't left idle on AC (`Store::clean_names`, `Store::rewrite`):
+    - **whole names** of a few deleted files, without their path, in unused space of pages
+      that were split while the name was still there. Of 100,000 deleted names out of
+      500,000, 70 were still in the file;
+    - pieces of up to three characters that serve FTS5 as page keys;
+  - **the clean-up** has the writer merge the search index with FTS5's own `merge`, in small
+    steps, and then write the whole file anew (`VACUUM`). It runs when the session is idle on
+    AC with no events or walks waiting, once no name was added for a minute (but it waits ten
+    minutes at most), only if a name was deleted or renamed, and at most once a week, counted
+    from its start. An index from before this is cleaned once. Excluding a folder doesn't
+    start one;
+    - names added meanwhile don't disturb the merge, and a cap on the work of one clean-up
+      (about twice what it takes undisturbed) holds whatever happens;
+    - `VACUUM` stops as soon as the user is back, the power goes or a command arrives, except
+      while the finished copy is put in place. Stopped three times, it waits for the next
+      clean-up, as it does without twice the file's size and 256 MiB free. Stopped or after a
+      crash, the index is as it was;
+    - at 500,000 names (142 MiB, a fifth deleted; Apple M2 Pro): the merge takes 0.8 s in 92
+      steps (median 7 ms, longest 21) and writes 210 MiB; `VACUUM` takes 0.7 s, of which the
+      last 0.4 s can't be stopped, writes 320 MiB and needs 218 MiB more disk meanwhile; the
+      file shrinks to 106 MiB. The slowest search during it took 21 ms, against 8 before.
+      File events wait that long. A slow disk takes longer, not measured;
+  - what the disk itself keeps of overwritten or freed blocks is beyond this;
   - deleted rows stop being shown at once;
   - the WAL is checkpointed, and the result is checked: if a reader blocks it, it is
     retried, and finished on the next start if needed;
