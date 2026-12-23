@@ -36,6 +36,13 @@ if [ -f "$archive" ] || [ ! -f /usr/share/icons/Fluent-light/index.theme ]; then
 		/usr/share/icons/.Fluent-light-base -xtype l -delete
 fi
 
+# Fluent has Brave's icon but not Brave Origin's. Vesper's own drawing of it: the lion in
+# Fluent's style, black and white, one file for light and dark. The three themes share this
+# folder. A theme's icon wins over the one Brave's package adds to hicolor.
+brave=/usr/share/vesper/icons/brave-origin.svg
+[ -f "$brave" ] || die "no $brave"
+install -m 0644 "$brave" /usr/share/icons/Fluent/scalable/apps/brave-origin.svg
+
 # Fluent inherits only hicolor, so KDE icons it doesn't draw (actions, status, some
 # apps) would fall back to generic ones. Inherit Breeze first, in the matching
 # brightness; Breeze is part of Plasma.
@@ -56,6 +63,11 @@ grep -qx 'Inherits=breeze-dark,hicolor' /usr/share/icons/Fluent-dark/index.theme
 	die "Breeze icons are missing (Fluent inherits them)"
 [ -e /usr/share/icons/Fluent-light/scalable/apps/org.kde.dolphin.svg ] ||
 	die "Fluent-light has no Dolphin icon (did the installer's links break?)"
+
+for theme in Fluent Fluent-light Fluent-dark; do
+	cmp -s "$brave" "/usr/share/icons/$theme/scalable/apps/brave-origin.svg" ||
+		die "$theme doesn't have Vesper's Brave Origin icon"
+done
 
 for doc in COPYING AUTHORS; do
 	[ -s "/usr/share/doc/fluent-icon-theme/$doc" ] || die "Fluent's $doc is missing"

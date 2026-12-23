@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Brave Origin
+Comment=Installs Brave Origin the first time it is opened
+Exec=vesper-browser
+Icon=brave-origin
+Terminal=false
+# Named after the setup window's Wayland app id, so KWin and the dock show its icon.
+NoDisplay=true

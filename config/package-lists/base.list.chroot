@@ -30,4 +30,5 @@ kdialog
 
 # Apps
 flatpak
-# Browser: Brave Origin, from Brave's apt repo (0250-brave.hook.chroot), not Debian.
+# Browser: Brave Origin isn't in the image. vesper-browser installs it from Brave's apt repo
+# the first time it is opened; 0250-brave.hook.chroot adds what it needs from Debian.

@@ -1,21 +1,23 @@
 #!/bin/sh
-# Brave Origin, Vesper's only and default browser, from Brave's apt repo.
+# Brave Origin is Vesper's only and default browser, but it isn't in the image: Brave's
+# terms don't clearly allow giving out copies. The first time the browser is opened,
+# /usr/local/bin/vesper-browser installs it from Brave's own apt repo (owner, 2026-12-22).
 #
 # The repo's source and signing keyring come in through includes.chroot, exactly
 # as Brave documents them for Debian (brave.com/origin/linux):
 #   /etc/apt/sources.list.d/brave-browser-release.sources (Signed-By the keyring)
 #   /usr/share/keyrings/brave-browser-archive-keyring.gpg (Brave Linux Release keys
 #     DBF1A116..20038257, 47D32A74..6A73CD96, B2A3DCA3..E4B0DCA0)
-# Both stay in the image, so installed systems keep getting Brave updates; the
-# brave-keyring package (a dependency, 1.20 in Dec 2026) then owns and refreshes the
-# keyring. Its postinst deletes /etc/apt/trusted.gpg.d/brave-browser-release.gpg when the
-# source uses Signed-By, so Brave's key is never trusted for Debian's own sources.
-# Origin is free on Linux.
+# The brave-keyring package (a dependency, 1.20 in Dec 2026), installed with the browser,
+# then owns and refreshes the keyring. Origin is free on Linux.
+#
+# This hook removes the other browsers, installs what Brave needs from Debian, so the
+# first use downloads Brave alone, and checks that. Idempotent.
 set -e
 
+fail() { echo "brave: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends brave-origin
 
 # kde-plasma-desktop recommends webext-plasma-browser-integration, which recommends
 # "firefox-esr | firefox | chromium", so live-build installs Firefox. Remove it (an apt
@@ -26,17 +28,67 @@ apt-get install -y --no-install-recommends brave-origin
 apt-get purge -y firefox-esr konqueror
 apt-get autoremove --purge -y
 
-# brave-origin registers itself as x-www-browser; it is the only browser, but pin it.
-update-alternatives --set x-www-browser /usr/bin/brave-origin-stable
+# What installing Brave would bring in, by package name.
+would_install() {
+	plan=$(apt-get -s install --no-install-recommends brave-origin) || fail "apt can't install brave-origin"
+	printf '%s\n' "$plan" | awk '$1 == "Inst" { print $2 }' | sort
+}
+needs=$(would_install | grep -v '^brave-' || :)
+# shellcheck disable=SC2086  # package names, one word each
+[ -z "$needs" ] || apt-get install -y --no-install-recommends $needs
+left=$(would_install | tr '\n' ' ')
+[ "$left" = 'brave-keyring brave-origin ' ] ||
+	fail "the first use should download only brave-keyring and brave-origin, not: $left"
 
-# Fail the build here if the names the desktop defaults rely on changed.
-[ -f /usr/share/applications/brave-origin.desktop ] ||
-	{ echo "brave: no /usr/share/applications/brave-origin.desktop" >&2; exit 1; }
-[ "$(readlink -f /usr/bin/x-www-browser)" = "$(readlink -f /usr/bin/brave-origin-stable)" ] ||
-	{ echo "brave: x-www-browser is not Brave Origin" >&2; exit 1; }
-[ ! -e /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] && [ ! -L /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] ||
-	{ echo "brave: Brave's key is in trusted.gpg.d, trusted for every apt source" >&2; exit 1; }
-for other in firefox-esr konqueror; do
-	! dpkg-query -W -f '${Status}\n' "$other" 2>/dev/null | grep -q '^install ok installed$' ||
-		{ echo "brave: $other is installed; Brave Origin should be the only browser" >&2; exit 1; }
+# Removing Brave for good also deletes the signing key and leaves no launcher entry;
+# browser-install and browser-entry put these copies back.
+cp /usr/share/keyrings/brave-browser-archive-keyring.gpg \
+	/usr/local/share/applications/brave-origin.desktop /usr/share/vesper/browser/
+
+# Programs that open links without KDE use this name. Brave's own entry has priority 201,
+# so it takes over once it is installed.
+update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/vesper-browser 10
+
+[ "$(readlink /etc/alternatives/x-www-browser)" = /usr/local/bin/vesper-browser ] ||
+	fail "x-www-browser is not vesper-browser"
+
+# Fail the build here if anything the first use relies on is missing.
+for f in /usr/share/applications/org.vesper.browser.qml.desktop /usr/share/vesper/browser/Main.qml \
+	/usr/share/polkit-1/rules.d/50-vesper-browser.rules /etc/apt/apt.conf.d/90vesper-browser \
+	/usr/lib/systemd/system/vesper-browser-install.service /usr/share/keyrings/brave-browser-archive-keyring.gpg; do
+	[ -f "$f" ] || fail "missing $f"
 done
+for f in /usr/local/bin/vesper-browser /usr/lib/vesper/browser-install /usr/lib/vesper/browser-entry /usr/lib/vesper/raise-window \
+	/usr/bin/qml6 /usr/bin/flock /usr/bin/dbus-send /usr/bin/kcmshell6; do
+	[ -x "$f" ] || fail "missing $f"
+done
+# The entry that stands in for Brave's has the same name, which the dock and the default
+# browser settings (kdeglobals, mimeapps.list) use.
+entry=/usr/local/share/applications/brave-origin.desktop
+grep -qx 'Exec=vesper-browser %U' "$entry" || fail "$entry doesn't run vesper-browser"
+for theme in Fluent-light Fluent-dark; do
+	[ -f "/usr/share/icons/$theme/scalable/apps/brave-origin.svg" ] || fail "no Brave Origin icon in $theme"
+done
+[ ! -e /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] && [ ! -L /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] ||
+	fail "Brave's key is in trusted.gpg.d, trusted for every apt source"
+for other in firefox-esr konqueror brave-origin brave-browser; do
+	! dpkg-query -W -f '${Status}\n' "$other" 2>/dev/null | grep -q '^install ok installed$' ||
+		fail "$other is installed; the image should have no browser, only the way to get Brave Origin"
+done
+
+# Load the window offscreen: a renamed QML module fails the build instead of the first use.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -m 700 "$tmp/run"
+cat >"$tmp/Load.qml" <<'QML'
+import QtQuick
+import "file:///usr/share/vesper/browser"
+Main {
+    function start() { Qt.callLater(function() { console.log("VESPER_BROWSER_LOADED"); Qt.quit() }) }
+}
+QML
+out=$(cd "$tmp" && HOME=$tmp XDG_RUNTIME_DIR=$tmp/run XDG_CACHE_HOME=$tmp/cache QML_DISABLE_DISK_CACHE=1 \
+	QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 120 qml6 "$tmp/Load.qml" 2>&1) &&
+	printf '%s\n' "$out" | grep -q VESPER_BROWSER_LOADED ||
+	{ printf '%s\n' "$out" >&2; fail "Main.qml did not load (output above)"; }
+echo "brave: the first use will download only Brave Origin"

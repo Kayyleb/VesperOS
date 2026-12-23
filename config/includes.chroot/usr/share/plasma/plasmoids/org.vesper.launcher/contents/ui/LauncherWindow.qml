@@ -51,7 +51,9 @@ Kicker.DashboardWindow {
     keyEventProxy: search
 
     readonly property color accent: scrim.Kirigami.Theme.highlightColor
-    readonly property color onAccent: scrim.Kirigami.Theme.highlightedTextColor
+    // Not "onAccent": beside a property named accent, QML takes that for the handler of its
+    // change signal and never assigns it, so the text stayed black.
+    readonly property color accentText: scrim.Kirigami.Theme.highlightedTextColor
     readonly property color selectionColor: withAlpha(accent, tokens.selectionAlpha)
 
     function withAlpha(c, a) {
@@ -479,7 +481,7 @@ Kicker.DashboardWindow {
                             text: chipButton.label
                             font.pixelSize: 13
                             font.weight: Font.Medium
-                            color: chipButton.active ? win.onAccent : tokens.text
+                            color: chipButton.active ? win.accentText : tokens.text
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
@@ -509,9 +511,11 @@ Kicker.DashboardWindow {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     model: win.gridModel
-                    cellWidth: Math.floor(width / tokens.columns)
+                    // The scroll bar lies over the grid: leave it room, or it covers the names
+                    // in the last column.
+                    cellWidth: Math.floor((width - (gridBar.visible ? gridBar.width : 0)) / tokens.columns)
                     cellHeight: tokens.tileIconSize + 50
-                    QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                    QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: gridBar }
 
                     delegate: QQC2.AbstractButton {
                         id: tile
@@ -548,8 +552,8 @@ Kicker.DashboardWindow {
                                 elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignHCenter
                                 Layout.fillWidth: true
-                                Layout.leftMargin: 4
-                                Layout.rightMargin: 4
+                                Layout.leftMargin: 2
+                                Layout.rightMargin: 2
                                 Layout.bottomMargin: 10
                             }
                         }

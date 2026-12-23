@@ -1,0 +1,3 @@
+// Vesper's launcher entry for the browser makes way for Brave's own, and comes back if
+// Brave is removed (/usr/lib/vesper/browser-entry says when).
+DPkg::Post-Invoke { "[ ! -x /usr/lib/vesper/browser-entry ] || /usr/lib/vesper/browser-entry || true"; };
