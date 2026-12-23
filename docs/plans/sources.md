@@ -122,3 +122,174 @@ all there in the exact version (checked).
 - Tails: a frozen copy of the exact packages and sources for each release, on its own
   server, made from a manifest of the build, kept to "comply with various licenses such
   as the GPL" and "expired very cautiously, if ever".
+
+## 3. How to do it here
+
+### Why not live-build's `--source`
+
+Its manual page recommends it for anyone who distributes an image, and Debian's live images
+are built with live-build. Read in trixie's version (20250505+deb13u1, `source_debian`,
+`chroot_archives`, `build`), it:
+
+- **Never fails.** A source it can't get goes into `missing-source.txt` and the build passes.
+- **Asks the wrong system.** It first runs `upgrade` and `dist-upgrade` on the build folder,
+  after the ISO is finished, then lists what is installed. An update released in between
+  gives newer sources than the ISO holds.
+- **Misses parts.** It lists only installed packages: not the ISO's `pool/`, not
+  `Built-Using`, not Fluent, not `vesper-search`'s crates or the repository outside
+  `config/` and `auto/`. For today's image that is 82 Debian source packages, shim and the
+  signed GRUB among them. For the EFI boot loader it asks for a source package called
+  `grub-efi`, which doesn't exist (it is `grub2`).
+
+Fixing that from outside is more work than a script that reads the finished ISO.
+
+### The script: `tools/source-bundle.py`
+
+Python's standard library only, like the other tools; run in the trixie container. Two
+commands, because the first is cheap enough for every build and the second is not:
+
+**`list ISO`** (no source downloads, about a minute; assumed):
+
+1. Takes the package database (`/var/lib/dpkg`) out of the ISO's squashfs, the control data
+   of every `.deb` in `pool/`, and the packages live-build unpacked for the boot files
+   (from `build.log`; the ISO doesn't record them).
+2. Turns each into source name and version. They often differ from the package's own: 1,453
+   of 1,778 installed packages have another source name and 238 another version (checked).
+   The `Source` field gives both. Adds `Built-Using` and `Static-Built-Using`.
+3. Looks each one up in Debian's signed `Sources` indexes (trixie, updates, security,
+   backports) and writes `MANIFEST.json`: every binary package, its source, and each source
+   file's size and SHA-256.
+4. **Fails** on a package with no source, unless it is on a short exceptions list in the
+   repository, each entry with its reason. `vesper-search` maps to the repository.
+5. **Fails on files nobody accounts for:** files in the image that no package owns and that
+   neither `config/includes.chroot` nor a known hook step made, and boot files on the ISO
+   outside the known paths. This is what would have caught the Broadcom firmware.
+
+**`pack MANIFEST`** (releases only):
+
+1. Downloads with `apt-get source --download-only --only-source name=version`, so apt checks
+   Debian's signatures. A version already replaced comes from snapshot.debian.org at the
+   build's date.
+2. Checks every file against the manifest's SHA-256, and that nothing is missing or extra.
+3. Writes `vesper-<version>-amd64-source.tar`, not compressed again (its contents already
+   are), with a `.contents` list and a line in the signed `SHA256SUMS`:
+
+```
+debian/       Debian source packages, one folder each
+vesper/       git archive of the exact commit
+crates/       vesper-search's crates, as crates.io serves them
+fluent/       the pinned icon archive
+build/        build.log, live-build's version, the builder image's digest
+MANIFEST.json
+README        how to rebuild a package, vesper-search and the ISO
+```
+
+**When it runs.** `list` on every ISO build in CI, so a gap shows in the pull request that
+causes it. `pack` in the release workflow and by hand, never on ordinary pushes. It runs in
+its own job on the finished ISO and uploads straight to storage, not as a CI artifact.
+
+**Reproducible.** The same manifest and commit always give the same tar: sorted names, the
+commit's date on every file, fixed owner. The test packs twice and compares. The ISO
+itself isn't reproducible today and doesn't have to be.
+
+### Size
+
+Measured, without building anything: the package list came from the build log of a
+successful `main` build (2026-12-22, commit 6d77b65), the sizes from Debian's `Sources`
+indexes the same day. All 1,051 source packages were found in the exact version.
+
+| | Source packages | Size |
+|---|---|---|
+| Installed packages (1,775 without Brave and `vesper-search`) | 967 | 5.86 GB |
+| Added by `pool/` and the boot files | 9 | 0.01 GB |
+| Added by `Built-Using` and `Static-Built-Using` | 75 | 0.34 GB |
+| **Debian total** | **1,051** | **6.21 GB** |
+| Without NVIDIA's Tesla 535 package (question 4) | 1,050 | 5.60 GB |
+| Crates and Fluent | | 0.03 GB |
+
+The biggest are Noto fonts (0.90 GB), NVIDIA Tesla 535 (0.61), Qt WebEngine (0.55) and
+firmware (0.32). Debian's own KDE image has 7.7 GB of source, so the estimate is in the
+right range. The ISO is 2.6 GB.
+
+**Cost, as an example:** a release a month for three years is 36 bundles, about 225 GB. At
+Cloudflare R2's price from January 2027 ($0.0185 per GB a month, downloads free; checked)
+that is about $4 a month at the end. Sharing unchanged files between releases would save
+most of it, but one tar next to one ISO is easier to get right. Not worth it now.
+
+### How long to keep it
+
+As long as the ISO can be downloaded, then **three more years**. GPL-3 says "as long as
+needed to satisfy these requirements" and the FAQ "as long as you distribute the object
+code"; Debian's page for vendors says at least three years. The extra years cost little and
+cover copies people pass on.
+
+- The ISO is removed first, its source later; never the other way round.
+- A second copy of every bundle at another provider or on a disk the owner keeps. The
+  manifests also stay in the repository's releases, small enough to keep forever.
+
+### Checks
+
+| When | Check | If it fails |
+|---|---|---|
+| Every ISO build | `list` finds a source for every package; no unexplained files; `BUILD_ID` is the commit being built | The build fails |
+| Release, before upload | `pack` verified every hash; the commit in the tar, in `BUILD_ID` and at the tag are the same; no uncommitted changes | No release |
+| Release, upload order | Source and checksums first, downloaded again from the public address and compared; only then the ISO; the website link last | The ISO isn't uploaded |
+| Weekly | Every ISO on the download page still has its source: address, size | The owner gets an alert |
+| Each release | From the unpacked tar alone, network off: `vesper-search` builds, and one small Debian package | No release |
+
+What the checks can't see: code built into a Debian package that Debian didn't record in
+`Built-Using`. We rely on Debian there (its policy requires it where a license does).
+
+### Security updates and the Vesper repository
+
+- **Debian's updates** go from Debian to the user. Nothing for us to do, unless we ever
+  mirror them.
+- **A new ISO with newer packages** is a new release with its own bundle. An ISO is never
+  replaced under the same name.
+- **The Vesper repository** (`docs/plans/updates.md`) distributes `.deb` files, so each one
+  needs its source in the same repository: a source package (`deb-src`, so `apt source
+  vesper-search` works) with the crates or the Fluent archive inside. Publishing refuses a
+  `.deb` without it, and pruning keeps a source for three years after its `.deb` is gone.
+  Only Vesper's packages, so a few MB. This belongs in step 4 of that plan.
+- A package we rebuild from Debian with changes counts as ours: our changed source goes in.
+
+## 4. Knowing which commit an ISO came from
+
+- `BUILD_ID` in os-release, for example `BUILD_ID=0.4-20270115-g1a2b3c4d5e6f`: version, the
+  commit's date, the commit. The os-release manual describes the field as identifying the
+  image "originally used as the installation base", which is this.
+- `/usr/share/vesper/image.json` holds the same with the full commit and live-build's
+  version. Nothing about the user or the machine that built it.
+- The build container has no git, so `make iso` writes these before it starts. A checkout
+  with uncommitted changes gets `-dirty`; the release refuses it.
+- **Later:** once os-release belongs to the `vesper-branding` package (`updates.md`), an
+  update would overwrite `BUILD_ID`. `image.json` is therefore the reference, written by the
+  image and owned by no package; that package's step decides how os-release keeps its line.
+- Releases are built from `v*` tags that can't be moved (a tag ruleset; already planned
+  in `updates.md`).
+
+## 5. What people see
+
+- **Download page:** each ISO's row has the ISO, its checksum and **Source code** side by
+  side, with one line: "Everything this ISO is built from, 6 GB. You only need it to study
+  or change Vesper." GPL-3 asks for "clear directions next to the object code".
+- **On the ISO** (`SOURCE.txt` at its root, `config/includes.binary`) **and on installed
+  systems** (`/usr/share/doc/vesper/SOURCE`), filled in at build time:
+
+```
+Vesper <version> (<BUILD_ID>)
+
+Vesper is made of free software. The complete source code of this version, in the exact
+versions used, is free to download, without an account:
+
+  https://download.<domain>/vesper/<version>/vesper-<version>-amd64-source.tar
+
+Firmware for some devices has no source code; it comes under its makers' licenses.
+Each package's license is in /usr/share/doc/<package>/copyright.
+```
+
+- It says where the source is and **promises nothing for the future**: a sentence like "we
+  will send you the source on request" could count as the GPL's written offer, with its
+  three-year duty.
+- The existing `/usr/share/doc/vesper/copyright` points to it. A link in Settings can come
+  later; the license doesn't need it.
