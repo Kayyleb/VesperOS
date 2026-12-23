@@ -41,9 +41,9 @@ for f in README.md CONTRIBUTING.md; do
 done
 grep -q 'blob/main/LICENSE">GPL, version 3 or later<' site/index.html ||
     fail "the website doesn't state the license"
-# The icons' license and credits go into the image with them.
-# shellcheck disable=SC2016
-grep -q '^	\[ -s "/usr/share/doc/fluent-icon-theme/$doc" \]' config/hooks/live/0155-icons.hook.chroot ||
-    fail "the icons hook doesn't check for Fluent's license and credits"
+# The icons' license and credits are in their package.
+for doc in COPYING AUTHORS; do
+    grep -qx "$doc" src/vesper-icons-fluent/debian/docs || fail "the icon package leaves out Fluent's $doc"
+done
 
 echo "license_test: ok"

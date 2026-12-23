@@ -30,7 +30,7 @@ if [ ! -f "$dest" ] || [ "$(sha256 "$dest")" != "$SHA256" ]; then
 	got=$(sha256 "$part")
 	if [ "$got" != "$SHA256" ]; then
 		rm -f "$part"
-		echo "fetch-fluent: $URL has SHA-256 $got, expected $SHA256" >&2
+		echo "fetch-fluent: $URL (release $TAG) has SHA-256 $got, expected $SHA256" >&2
 		exit 1
 	fi
 	mv "$part" "$dest"

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Vesper's own packages (src/*/debian; make iso puts them in config/packages.chroot) must be
+# in the image exactly as they were built. config/includes.chroot is copied over them and the
+# other hooks run after them, so a file changed there would win without a word, until an
+# update put the package's back. Changes nothing.
+set -eu
+
+fail() {
+	echo "0970-vesper-packages: $*" >&2
+	exit 1
+}
+
+for package in vesper-icons-fluent vesper-search; do
+	status=$(dpkg-query -W -f '${db:Status-Status}' "$package" 2>/dev/null) || :
+	[ "$status" = installed ] || fail "$package is not installed (config/packages.chroot)"
+	changed=$(dpkg --verify "$package" 2>&1) || changed="${changed:-dpkg --verify failed}"
+	[ -z "$changed" ] || fail "$package's files were changed: $changed"
+done

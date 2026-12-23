@@ -23,8 +23,8 @@ The Fluent icon theme (/usr/share/icons/Fluent, Fluent-light and Fluent-dark) is
 vinceliuice, https://github.com/vinceliuice/Fluent-icon-theme
 License: GPL-3.0
 Vesper changed it: broken links were removed, and it falls back to the Breeze icons.
-Its license and authors are in /usr/share/doc/fluent-icon-theme; Vesper's source names the
-exact version (tools/fetch-fluent.sh).
+Its license and authors are in /usr/share/doc/vesper-icons-fluent; the package's version is
+the date of Fluent's release.
 
 Every other package on this system keeps its own license: see
 /usr/share/doc/<package>/copyright. Apps from Flathub show theirs in Discover.

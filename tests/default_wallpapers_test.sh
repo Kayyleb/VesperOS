@@ -198,9 +198,7 @@ grep -q 'make iso runs' "$work/log" || fail 'hook: must say what is missing'
 awk '/^iso:/ { on = 1; next } /^[^[:space:]#]/ { on = 0 }
 	on && /default-wallpapers\.py$/ { made = 1 }
 	on && /build-id\.sh$/ { exit !made }' Makefile || fail 'make iso must run default-wallpapers.py before build-id.sh'
-for later in 0160; do
-	[ -e "$(echo config/hooks/live/$later-*)" ] || fail "no $later hook: check the order again"
-done
+[ -e "$(echo config/hooks/live/0160-*)" ] || fail 'no 0160 hook: check the order again'
 grep -qx 'Image=Vesper' config/includes.chroot/usr/share/plasma/look-and-feel/org.vesper.desktop/contents/defaults ||
 	fail 'the default wallpaper is not the Vesper package'
 

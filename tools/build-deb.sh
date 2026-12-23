@@ -97,10 +97,10 @@ pack() {
 # published ARCHIVE: ARCHIVE in ORIG_DIR must have the hash that the .dsc there names. A
 # repository never takes other bytes under a published name.
 published() {
-	want=$(sed -n "/^Checksums-Sha256:/,/^[^ ]*:\$/s/^ \([0-9a-f]\{64\}\) [0-9]* $2\$/\1/p" \
+	want=$(sed -n "/^Checksums-Sha256:/,/^[^ ]*:\$/s/^ \([0-9a-f]\{64\}\) [0-9]* $1\$/\1/p" \
 		"$ORIG_DIR/$name"-*.dsc | sort -u)
-	got=$(sha256sum <"$ORIG_DIR/$2")
-	[ "$want" = "${got%% *}" ] || die "$2 in $ORIG_DIR is not the one its .dsc names"
+	got=$(sha256sum <"$ORIG_DIR/$1")
+	[ "$want" = "${got%% *}" ] || die "$1 in $ORIG_DIR is not the one its .dsc names"
 }
 
 # reuse FOLDER ARCHIVE: take ARCHIVE from ORIG_DIR. It must hold what $work/FOLDER does:

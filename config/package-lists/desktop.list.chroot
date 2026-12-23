@@ -54,7 +54,7 @@ qml6-module-org-kde-kirigamiaddons-components
 fonts-inter
 fonts-noto
 fonts-noto-color-emoji
-# Icons: Fluent, not in Debian; the 0155-icons hook installs a pinned upstream release.
+# Icons: Fluent, not in Debian; from our own package, vesper-icons-fluent (src/).
 
 # Renders the wallpaper SVGs to PNG during the build (0150-wallpaper hook)
 librsvg2-bin

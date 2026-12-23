@@ -21,7 +21,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 repo=$work/repo
 crate=$repo/src/vesper-search
 mkdir -p "$repo/tools" "$crate/src"
-cp tools/deb-version.sh "$repo/tools/"
+cp tools/deb-version.sh tools/build-deb.sh "$repo/tools/"
 echo license >"$repo/LICENSE"
 echo one >"$crate/src/main.rs"
 g() { git -C "$repo" "$@"; }

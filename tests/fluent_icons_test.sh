@@ -1,11 +1,13 @@
-# Written by Codex, reviewed by Claude.
-# shellcheck shell=sh
+#!/bin/sh
+# The Fluent icons: tools/fetch-fluent.sh with a fake curl, the pinned version, and what
+# src/vesper-icons-fluent/debian changes, tried on a small imitation of upstream's archive.
+# Written by Codex, reviewed by Claude; the package's part by Claude.
 set -eu
 
 cd "$(dirname "$0")/.."
 repo=$PWD
 fetch=$repo/tools/fetch-fluent.sh
-hook=$repo/config/hooks/live/0155-icons.hook.chroot
+debian=$repo/src/vesper-icons-fluent/debian
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -56,7 +58,6 @@ export CURL_BYTES="$work/archive"
 setup_fetch() {
     mkdir "$1"
     dest=$work/$1/output/requested.tar.gz
-    sidecar=$(dirname "$dest")/fluent-icon-theme.sha256
     CURL_ARGS=$work/$1/curl.args
     CURL_STATUS=0
     stderr=$work/$1/stderr
@@ -75,7 +76,6 @@ check_download() {
 
 check_install() {
     cmp -s archive "$dest" || fail "$1 did not install the downloaded bytes"
-    cmp -s fixture.sha256 "$sidecar" || fail "$1 did not write the correct SHA-256 sidecar"
     check_no_parts "$1"
 }
 
@@ -84,13 +84,11 @@ check_no_parts() {
     [ -z "$parts" ] || fail "$1 left a .part file behind"
 }
 
-printf '%s\n' "$fixture_sha" > fixture.sha256
-printf '%s\n' "$pinned_sha" > pinned.sha256
 setup_fetch success
 sh "$work/fetch-fixture.sh" "$dest" || fail 'matching download failed'
 check_download 'matching download'
 check_install 'matching download'
-echo 'PASS: matching download installs the pinned URL and writes its checksum'
+echo 'PASS: matching download installs the pinned URL'
 
 setup_fetch mismatch
 if sh "$fetch" "$dest" 2>"$stderr"; then
@@ -98,7 +96,6 @@ if sh "$fetch" "$dest" 2>"$stderr"; then
 fi
 check_download 'mismatched download'
 [ ! -e "$dest" ] || fail 'hash mismatch left a destination file'
-[ ! -e "$sidecar" ] || fail 'hash mismatch wrote a SHA-256 sidecar'
 check_no_parts 'hash mismatch'
 grep -Fq "expected $pinned_sha" "$stderr" || fail 'hash mismatch omitted the expected hash'
 echo 'PASS: real pin rejects and cleans up mismatched bytes and reports the expected hash'
@@ -116,7 +113,6 @@ check_cache() {
         sh "$fetch" "$dest" || fail "$1 was rejected"
     [ ! -e "$CURL_ARGS" ] || fail "$1 called curl"
     cmp -s archive "$dest" || fail "$1 was modified"
-    cmp -s pinned.sha256 "$sidecar" || fail "$1 did not write the pinned SHA-256 sidecar"
     check_no_parts "$1"
 }
 
@@ -124,14 +120,7 @@ setup_fetch cached
 mkdir "$(dirname "$dest")"
 cp archive "$dest"
 check_cache 'matching cache'
-echo 'PASS: a matching cache skips curl and writes the missing checksum'
-
-setup_fetch stale-sidecar
-mkdir "$(dirname "$dest")"
-cp archive "$dest"
-cp fixture.sha256 "$sidecar"
-check_cache 'matching cache with a stale sidecar'
-echo 'PASS: a matching cache skips curl and replaces a stale checksum'
+echo 'PASS: a matching archive skips curl'
 
 setup_fetch stale
 mkdir "$(dirname "$dest")"
@@ -149,68 +138,70 @@ if sh "$work/fetch-fixture.sh" "$dest" 2>"$stderr"; then
 fi
 check_download 'failed transfer'
 [ ! -e "$dest" ] || fail 'curl failure left a destination file'
-[ ! -e "$sidecar" ] || fail 'curl failure wrote a SHA-256 sidecar'
-[ ! -e "$sidecar.part" ] || fail 'curl failure left a partial SHA-256 sidecar'
-echo 'PASS: a failed transfer exits non-zero without publishing the archive or checksum'
+echo 'PASS: a failed transfer exits non-zero without publishing the archive'
 
-# Inspect the chroot hook as text since it writes to absolute paths in the image.
-sed 's/^[[:blank:]]*//' "$hook" > hook
-awk '
-    /^echo .*\| sha256sum -c( |$).*\|\|$/ &&
-        index($0, "fluent-icon-theme.sha256") && index($0, "$archive") {
-        if (getline > 0 && /^die /) verified = 1
-    }
-    /^tar -xzf / {
-        if (!verified) exit 1
-        if ($3 == "\"$archive\"" && $4 == "-C" && $5 == "/tmp/fluent-icon-theme") extracted = 1
-    }
-    /^bash \/tmp\/fluent-icon-theme\/install\.sh -d \/usr\/share\/icons$/ && extracted {
-        installed = 1
-    }
-    END { if (!installed) exit 1 }
-' hook || fail 'hook must verify the checksum before extracting and install to /usr/share/icons'
+if sh "$fetch" >/dev/null 2>&1; then fail 'no destination: must stop'; fi
 
-awk '
-    /^[[:blank:]]*(#|$)/ { next }
-    /\\$/ { sub(/\\$/, ""); continued = continued $0; next }
-    { $0 = continued $0; continued = ""; last = $0 }
-    /^if \[ -f "\$archive" \] \|\| / { in_install = 1 }
-    /^fi$/ && in_install { in_install = 0; install_closed = 1 }
-    /^broken=\$\(find \/usr\/share\/icons\/\.Fluent-base \/usr\/share\/icons\/\.Fluent-dark-base +\/usr\/share\/icons\/\.Fluent-light-base -xtype l( \| head -n [1-9][0-9]*)?\)$/ && install_closed {
-        found_broken_check = 1
-    }
-    /^\[ -z "\$broken" \] \|\| die / && found_broken_check { checks_links = 1 }
-    /^rm -rf / {
-        for (i = 3; i <= NF; i++) {
-            if ($i == "/usr/src/vesper") {
-                removals++
-                if (!install_closed || in_install || !checks_links) exit 1
-            }
-        }
-    }
-    END { if (removals != 1 || last != "rm -rf /usr/src/vesper" || continued != "") exit 1 }
-' hook || fail 'hook must die on broken links under the three Fluent base dirs and remove /usr/src/vesper once, as its final command outside the install block'
+# The package's version is the pinned release's.
+tag=$(sed -n 's/^TAG=//p' "$fetch")
+version=$(sed -n '1s/^vesper-icons-fluent (\(.*\)-[0-9]*+deb13) .*/\1/p' "$debian/changelog")
+[ -n "$version" ] && [ "$(printf %s "$tag" | tr - .)" = "$version" ] ||
+    fail "the package is version '$version', the pinned release '$tag'"
 
-sed -n '/^for theme in Fluent Fluent-light; do$/,/^done$/p' hook |
-    grep -Fxq "sed -i 's/^Inherits=hicolor\$/Inherits=breeze,hicolor/' \"/usr/share/icons/\$theme/index.theme\"" ||
-    fail 'Fluent and Fluent-light must inherit breeze,hicolor'
-grep -Fxq "sed -i 's/^Inherits=hicolor\$/Inherits=breeze-dark,hicolor/' /usr/share/icons/Fluent-dark/index.theme" hook ||
-    fail 'Fluent-dark must inherit breeze-dark,hicolor'
-grep -Eq '^die\(\).*exit 1;' hook || fail 'hook die must exit non-zero'
-sed -n '/^for theme in Fluent-light Fluent-dark; do$/,/^done$/p' hook |
-    grep -Fxq '[ -f "/usr/share/icons/$theme/index.theme" ] || die "no /usr/share/icons/$theme"' ||
-    fail 'hook must fail if Fluent-light or Fluent-dark is missing'
-echo 'PASS: chroot hook verifies, installs, cleans up, and checks theme inheritance and presence'
+# The patches: Breeze's icons as the fallback in the matching brightness, and no icon index
+# made during the build. Whether they still apply shows in the real build.
+grep -Eqx '\+ *local inherits="breeze"' "$debian/patches/inherit-breeze.patch" &&
+    grep -Eqx '\+ *\[ "\$\{bright\}" = "dark" \] && inherits="breeze-dark"' "$debian/patches/inherit-breeze.patch" ||
+    fail 'inherit-breeze.patch must set breeze, and breeze-dark for the dark theme'
+grep -q '^-  gtk-update-icon-cache ' "$debian/patches/no-icon-cache.patch" ||
+    fail 'no-icon-cache.patch must take the icon index out of the build'
 
-awk '
-    /^iso:/ { in_iso = 1; fetched = 0; next }
-    /^[^[:space:]#]/ { in_iso = 0 }
-    in_iso && /^\tsh tools\/fetch-fluent\.sh[[:blank:]]*$/ { fetched = 1 }
-    in_iso && /^\tdocker run / { found = fetched; exit }
-    END { exit !found }
-' "$repo/Makefile" || fail 'iso recipe must fetch Fluent before docker run'
-grep -Fxq '/config/includes.chroot/usr/src/vesper/' "$repo/.gitignore" ||
-    fail '.gitignore must ignore the Fluent archive directory'
+# debian/rules with stand-ins for dh and for upstream's installer, which leaves a broken link.
+if ln -s nowhere "$work/broken" && [ -n "$(find "$work" -name broken -xtype l 2>/dev/null)" ]; then
+    mkdir -p "$work/pkg/debian"
+    cp "$debian/rules" "$debian/brave-origin.svg" "$work/pkg/debian/"
+    cat > "$work/pkg/install.sh" <<'SH'
+set -eu
+[ $# = 2 ] && [ "$1" = -d ] || { echo "arguments: $*" >&2; exit 1; }
+base=$2/.Fluent-base/scalable
+mkdir -p "$base/apps" "$2/Fluent"
+ln -s ../.Fluent-base/scalable "$2/Fluent/scalable"
+echo dolphin > "$base/apps/org.kde.dolphin.svg"
+ln -s org.kde.dolphin.svg "$base/apps/files.svg"
+ln -s missing.svg "$base/apps/search.svg"
+SH
+    (cd "$work/pkg" && make -f debian/rules override_dh_auto_install) >"$work/rules.log" 2>&1 ||
+        { cat "$work/rules.log" >&2; fail 'debian/rules'; }
+    apps=$work/pkg/debian/vesper-icons-fluent/usr/share/icons/Fluent/scalable/apps
+    [ "$(ls "$apps" | tr '\n' ' ')" = 'brave-origin.svg files.svg org.kde.dolphin.svg ' ] ||
+        fail "debian/rules must drop broken links only and add Brave Origin's icon: $(ls "$apps")"
+    cmp -s "$debian/brave-origin.svg" "$apps/brave-origin.svg" || fail "not Vesper's Brave Origin icon"
+    echo 'PASS: debian/rules'
+else
+    echo 'SKIP: debian/rules (needs GNU find; CI has it)'
+fi
+
+# GTK's icon index: made at installation, removed with the package, no error without the tool.
+cat > "$work/bin/update-icon-caches" <<'SH'
+#!/bin/sh
+echo "$*" >> "$CACHES"
+SH
+chmod +x "$work/bin/update-icon-caches"
+export CACHES="$work/caches"
+themes='/usr/share/icons/Fluent /usr/share/icons/Fluent-dark /usr/share/icons/Fluent-light'
+for call in 'postinst configure yes' 'postinst abort-upgrade no' 'postrm remove yes' 'postrm upgrade no' 'postrm purge no'; do
+    # shellcheck disable=SC2086 # three words
+    set -- $call
+    : > "$CACHES"
+    sh "$debian/$1" "$2" || fail "$1 $2 failed"
+    if [ "$3" = yes ]; then want=$themes; else want=; fi
+    [ "$(cat "$CACHES")" = "$want" ] || fail "$1 $2: icon index of '$(cat "$CACHES")'"
+done
+for script in 'postinst configure' 'postrm remove'; do
+    # shellcheck disable=SC2086
+    PATH=/usr/bin:/bin sh "$debian/"$script || fail "$script fails without GTK's tool"
+done
+echo 'PASS: pinned version, patches and installation scripts'
 
 check_theme() {
     awk -v theme="$2" '
@@ -227,4 +218,4 @@ awk '
     $1 == "papirus-icon-theme" { found = 1 }
     END { exit found }
 ' "$repo"/config/package-lists/*.list.chroot || fail 'Papirus must be absent from the chroot package lists'
-echo 'PASS: ISO fetch order, archive ignore rule, desktop defaults, and package lists'
+echo 'PASS: desktop defaults and package lists'
