@@ -98,7 +98,7 @@ pub const MAX_WORDS: usize = 8;
 /// At most this many parts of a query (letters of scripts indexed in pairs, and words) are
 /// searched, over all its words; the rest is ignored, so a longer query finds what its
 /// beginning finds. Each part costs a list to read, all of them before the first look at
-/// the clock.
+/// the clock: with this many, about 50 ms at worst (1 MiB documents of one letter).
 pub const MAX_PARTS: usize = 24;
 
 /// The tier given to content-only results: below every name tier (0 to 4, `search`).
@@ -883,6 +883,9 @@ impl Store {
     /// when idle, after many deletes rather than each, and with no texts waiting: one stored
     /// or deleted halfway makes it start again. A crash halfway loses nothing; the next call
     /// begins again.
+    ///
+    /// A step always finishes the word it is at, so one with a huge list of places makes it
+    /// long: 387 ms and a WAL of 99 MiB with 150 documents of one repeated letter.
     pub fn clean_index(&self, pages: u32) -> Result<bool> {
         self.atomic(|| {
             let stale = content_meta(&self.conn, "stale")?.unwrap_or(0);

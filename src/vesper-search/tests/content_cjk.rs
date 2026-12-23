@@ -670,7 +670,8 @@ fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
         left.iter().filter(whole).count() > 3,
         "secure-delete alone leaves {left:?}"
     );
-    assert!(clean() > 5, "in steps");
+    let steps = clean();
+    assert!(steps > 5, "in steps");
     sound();
     let bytes = std::fs::read(&db).unwrap();
     for k in left.iter().filter(whole) {
@@ -678,14 +679,18 @@ fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
     }
     assert_eq!(clean(), 1, "done until the next delete");
 
-    // A delete halfway through is caught up with.
+    // A delete halfway through is caught up with. There is twice as much to merge now, so as
+    // many steps as before are about half: pages already merged, for good if it didn't begin
+    // again, have keys of the words deleted then.
     store(201, 401);
     assert!(!s.index_stale().unwrap());
     delete(201, 301);
-    assert!(s.clean_index(16).unwrap());
-    assert!(s.clean_index(16).unwrap());
+    for _ in 0..steps {
+        assert!(s.clean_index(16).unwrap());
+    }
     delete(301, 401);
-    clean();
+    assert!(!traces(&db).is_empty());
+    assert!(clean() > steps);
     sound();
 
     // An index of one segment, which FTS5's merge alone leaves as it is, and a crash
