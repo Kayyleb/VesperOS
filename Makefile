@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
-.PHONY: iso clean run lint test check-packages gen deb rust-check
+.PHONY: iso test-iso clean run lint test check-packages gen deb rust-check
 
 # The image installs vesper-search from config/packages.chroot/: the .deb named by
 # VESPER_DEB (CI passes the one its deb job built and tested), else one built now with
@@ -42,12 +42,16 @@ clean:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && apt-get install -y live-build && lb clean --purge'
 
+# Fetch the ISO of a GitHub build started by hand, encrypted to the maintainers' key.
+test-iso:
+	sh tools/test-iso.sh get $(RUN)
+
 # Boot the newest ISO in QEMU with UEFI, like CI (KVM if available, else emulation).
 run:
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
 	sh tools/run-iso.sh "$(ISO)"
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/installer/* config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/installer/* config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:

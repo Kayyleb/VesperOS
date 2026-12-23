@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Brave Origin
+GenericName=Web Browser
+Comment=Browse the web
+# Brave Origin isn't in the image: vesper-browser installs it the first time it is opened,
+# then opens it. This entry has the name of Brave's own, so the dock, the launcher and the
+# default browser settings are the same before and after. Once Brave is installed apt
+# removes this file (/etc/apt/apt.conf.d/90vesper-browser) and Brave's takes over.
+Exec=vesper-browser %U
+Icon=brave-origin
+Terminal=false
+StartupNotify=true
+Categories=Network;WebBrowser;
+Keywords=internet;web;browser;brave;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;

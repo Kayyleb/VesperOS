@@ -1,0 +1,136 @@
+#!/bin/sh
+# Installs Brave Origin from Brave's apt repository (vesper-browser-install.service, as root).
+# Takes no input, so starting it can be allowed without a password; apt checks the package
+# against Brave's signing key (Signed-By in brave-browser-release.sources).
+#
+# Progress goes to $RUNTIME_DIRECTORY/status, one line: RUN STATE [DETAIL]
+#   RUN       this run's id, so the window can tell it from an earlier run
+#   prepare   reading Brave's package list
+#   wait      another program is installing or updating software
+#   download  DETAIL is the percentage
+#   install   DETAIL is the percentage
+#   done
+#   failed    DETAIL is offline, server, space or install
+#
+# Tests set VESPER_ROOT (prefixes every path) and VESPER_LOCK_WAIT (seconds between tries).
+set -u
+
+root=${VESPER_ROOT:-}
+dir=${RUNTIME_DIRECTORY:-$root/run/vesper-browser}
+run=${INVOCATION_ID:-$$}
+brave=$root/usr/bin/brave-origin-stable
+source=$root/etc/apt/sources.list.d/brave-browser-release.sources
+key=$root/usr/share/keyrings/brave-browser-archive-keyring.gpg
+spare_key=$root/usr/share/vesper/browser/brave-browser-archive-keyring.gpg
+lock_wait=${VESPER_LOCK_WAIT:-5}
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+
+say() {
+	printf '%s %s\n' "$run" "$*" >"$dir/status.new" && mv "$dir/status.new" "$dir/status"
+}
+
+if [ "${1:-}" = --stopped ]; then
+	case $(cat "$dir/status" 2>/dev/null) in
+	"$run done" | "$run failed "*) ;;
+	*) say failed install ;;
+	esac
+	exit 0
+fi
+
+fail() {
+	say failed "$1"
+	echo "browser-install: failed ($1)" >&2
+	exit 1
+}
+
+installed() {
+	[ -x "$brave" ] &&
+		[ "$(dpkg-query -W -f='${db:Status-Status}' brave-origin 2>/dev/null)" = installed ]
+}
+
+tmp=$(mktemp -d) || fail install
+trap 'rm -rf "$tmp"' EXIT
+
+# aptget COMMAND...: run apt-get, turning its progress into status lines (not for update: it
+# reports reading the package list as a download, even offline). While another program holds
+# apt's locks, wait for it (up to about ten minutes).
+aptget() {
+	tries=0
+	while :; do
+		# apt's progress comes on descriptor 3; its messages go to the journal and to $tmp/log.
+		{
+			apt-get -q -o APT::Status-Fd=3 "$@" 3>&1 >"$tmp/out" 2>"$tmp/err"
+			echo "exit $?"
+		} | while IFS=: read -r kind _ percent _; do
+			percent=${percent%%.*}
+			case $kind:$percent in
+			*:*[!0-9]*) ;;
+			dlstatus:*) [ "$1" = update ] || say download "${percent:-0}" ;;
+			pmstatus:?*) say install "$percent" ;;
+			'exit '*) echo "${kind#exit }" >"$tmp/exit" ;;
+			esac
+		done
+		cat "$tmp/out" "$tmp/err" >"$tmp/log"
+		cat "$tmp/log"
+		code=$(cat "$tmp/exit" 2>/dev/null)
+		[ "$code" != 0 ] || return 0
+		grep -Eq 'Could not get lock|Unable to (acquire|lock)' "$tmp/log" || return 1
+		tries=$((tries + 1))
+		[ "$tries" -lt 120 ] || return 1
+		say wait
+		sleep "$lock_wait"
+	done
+}
+
+# Why the last apt run failed.
+reason() {
+	if grep -Eq 'enough free space|No space left' "$tmp/log"; then
+		echo space
+	elif grep -Eq 'Could not resolve|Temporary failure resolving|Network is unreachable|Could not connect|connection timed out|No route to host' "$tmp/log"; then
+		echo offline
+	else
+		echo "$1"
+	fi
+}
+
+say prepare
+# An install cut short (a power cut) can leave Brave's packages half installed, which apt
+# doesn't repair: clear them away. Then finish whatever else was left half set up.
+for package in brave-origin brave-keyring; do
+	case $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) in
+	'' | installed | not-installed | config-files) ;;
+	*) dpkg --remove --force-remove-reinstreq "$package" ;;
+	esac
+done
+[ -z "$(dpkg --audit 2>/dev/null)" ] || dpkg --configure -a
+VESPER_ROOT=$root sh "$root/usr/lib/vesper/browser-entry"
+
+if installed; then
+	say 'done'
+	exit 0
+fi
+
+# The key belongs to the brave-keyring package once that is installed, and goes when Brave is
+# removed for good. The image's own copy brings it back.
+[ -s "$key" ] || cp "$spare_key" "$key" || fail install
+
+# Only Brave's list: quick, and what Brave needs from Debian is already in the image. Any
+# error counts: by default apt-get update calls a server it can't reach a warning.
+aptget update -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=0 \
+	-o "Dir::Etc::SourceList=$source" -o Dir::Etc::SourceParts=/dev/null || fail "$(reason server)"
+
+get() { aptget install -y --no-install-recommends --download-only brave-origin; }
+if ! get; then
+	# A newer Brave may need a Debian package the image lacks; for that, read every list.
+	[ "$(reason server)" = server ] || fail "$(reason server)"
+	say prepare
+	aptget update || fail "$(reason server)"
+	get || fail "$(reason server)"
+fi
+
+say install 0
+aptget install -y --no-install-recommends --no-download brave-origin || fail "$(reason install)"
+installed || fail install
+# The download (over 100 MB) isn't needed again.
+rm -f "$root"/var/cache/apt/archives/brave-origin_*.deb "$root"/var/cache/apt/archives/brave-keyring_*.deb
+say 'done'

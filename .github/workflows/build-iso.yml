@@ -15,10 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # A build started by hand uploads its ISO encrypted: without a key, stop here.
+      - name: Check for the test ISO key (builds started by hand)
+        if: github.event_name == 'workflow_dispatch'
+        run: sh tools/test-iso.sh check-key
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
       - name: Install test tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age
       - name: Run tests
         run: make test
       - name: Generated files match design/tokens.json
@@ -129,6 +133,10 @@ jobs:
       - name: Test the Welcome window
         run: sh tests/welcome_qml_test.sh
 
+      # The window shown while Brave Origin installs itself, with a fake systemctl.
+      - name: Test the browser's first-use window
+        run: sh tests/browser_qml_test.sh
+
   build:
     needs: [check, rust, rust-deny, deb, settings-qml]
     runs-on: ubuntu-latest
@@ -161,13 +169,23 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
-      - name: Upload ISO
+      # Anyone with a GitHub account can download a public repository's artifacts, and an ISO
+      # needs its source beside it (docs/plans/sources.md). So ordinary builds upload none,
+      # and one started by hand uploads it encrypted to the owner (tools/test-iso.sh get).
+      - name: Encrypt the ISO (builds started by hand)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends age
+          sh tools/test-iso.sh encrypt "$(ls ./*.iso)"
+      - name: Upload the encrypted ISO (builds started by hand)
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
-          name: vesper-iso
-          path: "*.iso"
+          name: vesper-iso-encrypted
+          path: "*.iso.age"
           if-no-files-found: error
           retention-days: 3
+          compression-level: 0
 
       # Boot test: UEFI boot of the fresh ISO in QEMU, with screenshots every 30 s.
       # GitHub's Linux runners expose /dev/kvm but only to root until this udev rule.
