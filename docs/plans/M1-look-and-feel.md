@@ -17,7 +17,8 @@ floating dock, and light/dark plus five accents selectable in System Settings. T
 - **Standard window buttons**: minimize, maximize, close on the right (Breeze defaults).
 - **Notes app is Marknote** (in trixie main, `marknote`). Kate stays installed as the editor.
 - **Browser**: Brave Origin is the only browser and the default (free on Linux, from Brave's
-  apt repo, package `brave-origin`). No Firefox.
+  apt repo, package `brave-origin`). No Firefox. Since 2026-12-22 it isn't in the image: it
+  installs the first time it is opened (`vesper-browser`).
 - **Flatpak apps** that Vesper ships are preinstalled in the ISO, so a fresh install works
   offline. That makes the ISO bigger, by about 1 GB if a runtime is needed.
 
