@@ -2,7 +2,9 @@
 
 Status: draft v3, 2026-12-22. v2 took up a critique of v1 (18 findings); v3 takes up an
 independent review of v2 and what step 1a measured (PR #43,
-`docs/plans/content-search-1a-results.md`). Codex was at its usage limit for all three. Library facts were checked on
+`docs/plans/content-search-1a-results.md`), and since then the owner's decisions of
+2026-12-22 and the test of pairs of letters
+(`docs/plans/content-search-cjk-results.md`). Codex was at its usage limit for all of it. Library facts were checked on
 crates.io, RustSec, sqlite.org, packages.debian.org, Debian's kernel config and KRunner
 6.13's source on that date (see "Checked, and not checked" at the end).
 
@@ -45,7 +47,7 @@ users ask for legacy `.doc`, MOBI or FB2.
 
 | Group (policy name) | Types | How | Step |
 |---|---|---|---|
-| `text` | `text/plain` and its subclasses in shared-mime-info (Markdown, source code, shell, JSON, YAML, TOML, CSV, ...), minus HTML, SVG, XML and RTF, and minus mail, calendars and contacts (`.eml .mbox .ics .vcf`, which shared-mime-info also counts as plain text; to confirm, below) | UTF-8 (BOM stripped), UTF-16 with a BOM; anything else is skipped | 1b |
+| `text` | `text/plain` and its subclasses in shared-mime-info (Markdown, source code, shell, JSON, YAML, TOML, CSV, ...), minus HTML, SVG, XML and RTF, and minus mail, calendars and contacts (`.eml .mbox .ics .vcf` and the like, which shared-mime-info also counts as plain text; the owner's decision, below) | UTF-8 (BOM stripped), UTF-16 with a BOM; anything else is skipped | 1b |
 | `office` | ODF text, spreadsheet, presentation (`.odt .ods .odp .fodt`); OOXML (`.docx .xlsx .pptx`) | own ZIP reader + `quick-xml` | 4 |
 | `ebook` | EPUB 2 and 3 | own ZIP reader, `container.xml` to the OPF spine, XHTML through `quick-xml` | 4 or later |
 | `html` | `.html .htm` | own small stripper (below), not an XML parser | 4 or later |
@@ -208,43 +210,70 @@ off: the extraction thread stops and kills any worker, the readers and the write
 **Schema:**
 
 - `meta`: schema version, the names index's incarnation, one extractor version per group.
-- `docs(id, text_id, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)`: one row
-  per file tried, keyed by `entries.id`, pointing to its text by an id of the text's own,
-  which never changes. So a rename or a moved folder costs nothing, and a names rebuild
+- `docs(id, entry, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)`: one row
+  per file tried: its text's own id, which never changes, and the file's `entries.id`
+  (`entry`). So a rename or a moved folder costs nothing, and a names rebuild
   changes only these small rows. `state` is
   `ok`, `partial`, `empty`, `evicted`, or a skip or failure reason.
-- `texts`: an ordinary FTS5 table, one row per document (rowid = `docs.text_id`), holding
-  its text: `fts5(text, tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co
-  M*'")`, `detail=full` (phrases are needed, below), FTS5 `secure-delete` and SQLite
-  `secure_delete` on. One row per document means every word of a query can be anywhere in
-  it. (`contentless_delete` tables can't take `secure-delete`, per the FTS5 docs, and
-  snippets need the text, so the text is stored once, in FTS5's own content table.) M4
-  cuts its embedding chunks from this text; this index has none.
+- `bodies(id, text)`: the text itself, one row per document (id = `docs.id`), as it was
+  read apart from step 1 below. Snippets are cut from it, and M4 cuts its embedding chunks
+  from it; this index has none.
+- `texts`: the FTS5 index of the same documents, contentless: `fts5(text, content='',
+  tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'")`, `detail=full`
+  (phrases are needed, below), FTS5 `secure-delete` and SQLite `secure_delete` on. One row
+  per document means every word of a query can be anywhere in it. A text is taken out with
+  FTS5's `'delete'` command, which needs the same words that were put in, so what splits
+  them is fixed by the schema version and the Unicode versions kept in `meta`; an index
+  with others is made again. `secure-delete` leaves some deleted words as page keys, which
+  `Store::clean_index` removes (below, "Kept current"). (`contentless_delete` tables can't take `secure-delete`, per
+  the FTS5 docs.)
 - `pending(id, mtime)`: files waiting for extraction, newest first.
 
 **Text before it is stored** (the same function for documents and queries, so they always
 agree, the lesson of M3's "one case folding"):
 
-1. NFC, with combining runs capped at 30 marks (Unicode's stream-safe limit: no
-   quadratic reordering on hostile text).
-2. Scripts written without spaces (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar):
-   a zero-width space (U+200B, a separator for `unicode61`) is put before each base
-   character, so each is a token and a query becomes a phrase of them. That finds any
-   substring, like Lucene's CJK bigrams, without a custom tokenizer (rusqlite 0.40 has no
-   FTS5 tokenizer API, and an FFI one would be unsafe code in the query path).
+1. Control characters dropped (line ends stay), combining runs capped at 30 marks
+   (Unicode's stream-safe limit: no quadratic reordering on hostile text), then NFC. This
+   is what `bodies` keeps.
+2. For the index only: letters of scripts written without spaces (Han, Hiragana, Katakana,
+   Thai, Lao, Khmer, Myanmar) and Hangul become **overlapping pairs** (`東京都` is `東京 京都
+   都`), like Lucene's CJK bigrams, so any piece of two letters or more is a phrase of
+   pairs. A letter keeps its marks; a run goes on over one line end (not in Korean) and
+   over zero-width characters. Full-width Latin and half-width Katakana become ordinary
+   letters. The text is split before FTS5 gets it, not by a tokenizer of our own (rusqlite
+   0.40 has no FTS5 tokenizer API, and an FFI one would be unsafe code reading untrusted
+   text). Measured against single letters, triples and FTS5's trigram tokenizer in
+   `docs/plans/content-search-cjk-results.md`.
 3. `unicode61` then folds case and removes Latin diacritics (`résumé` finds `resume`);
    `M*` in its categories keeps Devanagari and other combining marks inside words. No
    stemming (Porter is English only).
 
-**Size:** 1 MiB of text per file. 1a measured about 1.8 bytes of file per byte of text, so
-the default budget of 1 GiB of file holds about 570 MiB of text. The budget counts the
+**Size:** 1 MiB of text per file. Measured at 1.74 bytes of file per byte of text (1.81
+before pairs), so the default budget of 1 GiB of file holds about 590 MiB of text. The budget counts the
 file. Eviction is step 2b: evicted text is given back to the disk with
 `incremental_vacuum`, a bounded number of pages per batch. Until then step 2a stops adding
 text at the default and reports `full`.
 
 **Kept current** (each change below removes the text in the same writer batch as the
 event or the policy change, and a test checks the file's bytes and its WAL after the
-checkpoint):
+checkpoint). One trace outlives that: a deleted word that began a page of the index stays
+as the page's key, whole or its first letters, until `Store::clean_index` has merged the
+index, in small steps (6.6 s and up to 3 GiB of writing for a file of 1 GiB, about 3 ms a
+step; longer if one word has a huge list of places). Step 2a runs it:
+
+- when the session is idle on AC and the queue is empty, only if a text was deleted since
+  the last time, and at most once a week, counted from when a clean-up starts (so one that
+  is interrupted over and over doesn't begin again every day). Editing a file counts as a
+  delete, so there is nearly always something to clean;
+- once, on any power, when the user narrows what is read (a group, a folder, a lower budget)
+  or clears the index: after all its deletes are done, with extraction paused meanwhile.
+
+**This is a trade-off for privacy that the owner can change:** up to a week in which a few
+deleted words, without their text or their file, can still be read out of the index file by
+someone who has it, against the writing an SSD wears with. The Settings text doesn't promise
+more than that.
+
+What removes a text:
 
 - A file's identity is `dev`, `ino`, `size`, `mtime_ns` and `ctime_ns`, from `lstat`
   (M3's `entries.mtime` is whole seconds, too coarse: an edit within a second at the same
@@ -286,7 +315,10 @@ checkpoint):
 **Queries and ranking:**
 
 - Content is searched when the name text (after filters) has 3 or more characters, or 2
-  if it holds a character from the scripts in step 2 above. At most 8 words. Each word is
+  if it holds a letter from the scripts in step 2 above. One such letter alone isn't
+  searched, and in a longer query is left out until the next is typed: every pair it
+  starts would have to be read, 11 to 72 ms at the median. At most 8 words, and
+  24 parts (such letters, or words) over all of them; the rest is ignored. Each word is
   a quoted phrase, joined with AND. The last word is a prefix from 3
   characters, with `prefix='3'` in the FTS5 table (1a: 8% more disk space).
 - Filters go into the SQL, joined to `main.entries` (`ext:` on `e.ext`, `type:` on
@@ -307,11 +339,10 @@ checkpoint):
   for common words, rare words and phrases, on amd64 with two slow cores and a cold cache.
   If that fails, content becomes a second KRunner runner with its own, longer deadline
   (KRunner merges results with equal ids from both), so names never wait for it.
-- **Scripts without spaces (Chinese, Japanese, Thai):** the weak spot 1a found. A phrase is
-  one token per character, so a rare phrase takes 38 to 70 ms and often runs out of time:
-  documents that contain it are **not found**, not just found late. Pairs of characters
-  as tokens would fix most of it, at the cost of more disk space, and changing later means
-  reading every document again. To confirm with the owner before 2a.
+- **Chinese, Japanese, Thai and Korean:** with pairs, phrases of 2 to 8 letters fit the
+  budget and all were found in the generated corpus
+  (`docs/plans/content-search-cjk-results.md`). Step 3's hit rate gate covers them too, on
+  the slow machine and with a cold cache.
 - Results: name matches keep their tiers and come first. Content-only results follow,
   by bm25 then newest, at `categoryRelevance` Low and below every name result's
   relevance. Of 20 results, content gets up to 8, and at least 5 whenever it has matches.
@@ -352,10 +383,10 @@ checkpoint):
     variables set in shell start-up files. So folders are also recognised by what they
     hold: a folder with `.gpg-id` (pass), `pubring.kbx`, `trustdb.gpg` or
     `private-keys-v1.d` is never read, nor anything below it;
-  - every mount M3 skips (Plasma Vaults, network shares), and, until the owner decides
-    otherwise (below), anything on a filesystem other than home's own. An unlocked LUKS or
-    VeraCrypt drive looks like any ext4 disk, and its text would land in
-    `~/.local/state`, perhaps on a disk that isn't encrypted;
+  - every mount M3 skips (Plasma Vaults, network shares), and anything on another drive:
+    USB sticks, external and second drives, so any filesystem other than home's own (the
+    owner's decision). An unlocked LUKS or VeraCrypt drive looks like any ext4 disk, and
+    its text would land in `~/.local/state`, perhaps on a disk that isn't encrypted;
   - by name (case-insensitive, `-`, `_` and spaces counted alike): `id_rsa`, `id_dsa`,
     `id_ecdsa`, `id_ed25519` and other `id_*` without `.pub`; `*.pem *.key *.p12 *.pfx
     *.kdbx *.kdb *.gpg *.pgp *.asc *.age *.ovpn`; `credentials`, `known_hosts`,
@@ -410,19 +441,21 @@ checkpoint):
 
 - **Policy file** (`search.conf`; older builds already ignore unknown keys):
   `content=true|false`, `content_types=text,office,ebook,html,pdf`, `content_exclude=PATH`
-  (repeatable, escaped as `exclude`), `content_max_mb=1024`.
+  (repeatable, escaped as `exclude`), `content_max_mb=1024`, `content_snippets=true|false`
+  (show the matching text in results, default true).
 - **`org.vesper.Search1`** (methods added, none changed):
   - `Policy()` gains `content`, `contentTypes` (`as`), `contentExcludes` (`as`),
-    `contentMaxMb` (`u`).
+    `contentMaxMb` (`u`), `contentSnippets` (`b`).
   - `Status()` gains `content` (`off`, `waiting`, `reading`, `current`, `full`, `paused`,
     `deleting`, `error`), `content_docs`, `content_pending`, `content_failed`,
     `content_bytes`, `content_max_bytes`, and `content_reason` (for example "PDF needs
     Landlock").
   - `SetContent(b)`, `SetContentTypes(as)`, `AddContentExclude(s)`,
-    `RemoveContentExclude(s)`, `SetContentMaxMb(u)`, `ReadContentNow()`. They follow the
+    `RemoveContentExclude(s)`, `SetContentMaxMb(u)`, `SetContentSnippets(b)`, `ReadContentNow()`. They follow the
     M3 path rules and error names, with no path or text in error messages, and refuse
     sandboxed callers as above.
-- **KRunner (`Match`):** content results as above; `subtext` is `“snippet” · ~/Folder`
+- **KRunner (`Match`):** content results as above; `subtext` is `“snippet” · ~/Folder`, or
+  the folder alone when the user hides the matching text (`content_snippets=false`)
   (KRunner 6.13 reads only `urls`, `category`, `subtext`, `multiline`, `actions` and
   `icon-data` from a D-Bus match). Ids, `Run` and "Open Containing Folder" are unchanged.
 - **Launcher:** no change planned. Its second line elides in the middle (right for paths).
@@ -487,7 +520,7 @@ Every step's PR updates the README for what it ships, and only that.
 2. **In the daemon and the image, off.**
    - **2a.** The extraction thread and queue, results through the writer, AC and idle,
      `ctl content now`, deletes on change, narrowing and rename, the start-up `lstat`
-     check, re-extraction on a version change, a fixed cap at the default; the two socket
+     check, the index clean-up after deletes (above), re-extraction on a version change, a fixed cap at the default; the two socket
      and template units; `org.vesper.Search1` additions; the sandboxed-caller check;
      `ctl content`; `vesper-file-search baloo` turning content off; `CACHEDIR.TAG`.
      Content is off in the ISO.
@@ -551,7 +584,8 @@ Every step's PR updates the README for what it ships, and only that.
    exports or tokens, but it can't recognise every secret: skip folders that hold them. It
    reads only while the computer is plugged in and you're away. Nothing leaves this
    computer, but a backup of your home folder may include the copy. If your disk isn't encrypted, the copy is as readable as the files."
-   A "Show text in results" switch (on; to confirm with the owner), file-type checkboxes, "Folders whose text isn't read", status ("Reading documents, N
+   A "Show matching text in results" switch, on by default: off, results show file names only
+   and no text is read for them. File-type checkboxes, "Folders whose text isn't read", status ("Reading documents, N
    waiting", "Waiting until you're away", "N documents, X MB of Y", "Full: the oldest
    documents' text makes room", the `content_reason`), a turn-off confirmation with
    Retry, and the Baloo switch's note. Tests: the QML harness of M3 step 3a (each call and
@@ -589,19 +623,21 @@ the Baloo switch deletes the text index; sandboxed apps keep name results but ge
 document text. Implementation may start before Codex critiques this plan; Codex reviews
 plan and code when it can.
 
+Decided on 2026-12-22:
+
+- **Other drives aren't read:** no text from files on USB sticks, external or second
+  drives. Their file names can still be found as M3 does.
+- **Mail and calendar files aren't read** (`.eml`, `.mbox`, `.ics` and the like, contacts
+  included).
+- **Results show the matching text by default,** and Settings gets a switch that hides it,
+  so that only file names show.
+- **Chinese, Japanese and Thai:** pairs of letters were to be tested before more of
+  document search is built. Done: they are what the index uses now
+  (`docs/plans/content-search-cjk-results.md`).
+
 ## To confirm with the owner
 
-1. **Chinese, Japanese and Thai.** Accept in the first version that rare phrases in these
-   scripts often find nothing, or store pairs of characters from the start (more disk
-   space)? Changing later means reading every document again, so decide before step 2a.
-   Recommended: measure pairs first, and use them if the index grows by less than about
-   half.
-2. **Other drives.** Text only from home's own disk (recommended), or also from added
-   folders on other drives, which copies text from an encrypted drive to this one?
-3. **A "Show text in results" switch**, for people who share their screen: any three letters
-   typed can put private text on it. Recommended: yes, on by default.
-4. **Mail, calendars and contacts** saved as files: left out (recommended), or searched as
-   text?
+Nothing open.
 
 ## Checked, and not checked
 
