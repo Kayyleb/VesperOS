@@ -1,0 +1,26 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/pkg-info.mk
+
+export CARGO_HOME := $(CURDIR)/debian/cargo-home
+export CARGO_TARGET_DIR := $(CURDIR)/debian/target
+# Panic messages name source files: without the build folder's path in them, the same
+# source gives the same binary in any folder.
+export RUSTFLAGS := --remap-path-prefix=$(CURDIR)/=
+
+%:
+	dh $@
+
+# Exactly the crates of Cargo.lock, read from vendor/; nothing is fetched. The tests need
+# a session bus and run in CI (make rust-check), with the same Rust.
+override_dh_auto_build:
+	cargo build --release --frozen --offline \
+		--config "source.crates-io.replace-with='vendored'" \
+		--config "source.vendored.directory='$(CURDIR)/vendor'"
+
+execute_after_dh_installdocs:
+	echo "vesper-search $(DEB_VERSION_UPSTREAM), part of Vesper." \
+		>debian/vesper-search/usr/share/doc/vesper-search/README
+
+# No maintainer scripts: debhelper's would turn the service on for every user. Each user
+# chooses (vesper-file-search), and D-Bus starts it when asked.
+override_dh_installsystemduser:

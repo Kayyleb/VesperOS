@@ -1,0 +1,6 @@
+vesper-search (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First version built from a Debian source package, which holds the crates it
+    uses.
+
+ -- Vesper <vesper@example.invalid>  Tue, 22 Dec 2026 00:00:00 +0000

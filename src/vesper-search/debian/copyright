@@ -1,0 +1,298 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: vesper-search
+Source: https://github.com/Kayyleb/VesperOS
+Comment:
+ Written by tools/deb-copyright.py from the crates in vendor/; run make deb-copyright
+ after changing Cargo.lock.
+ .
+ vendor/ holds every crate of Cargo.lock, also those for other systems (Windows, WebAssembly)
+ and code inside crates that isn't used: the program links Debian's own SQLite and D-Bus.
+ .
+ The program also holds the Rust standard library, Copyright (c) The Rust Project
+ Contributors, used here under the Apache License 2.0
+ (/usr/share/common-licenses/Apache-2.0).
+
+Files: *
+Copyright: 2026 Kayyleb and Vesper contributors
+License: GPL-3.0-or-later
+
+Files: vendor/bitflags-2.13.2/*
+Copyright: 2014 The Rust Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/bumpalo-3.20.4/*
+Copyright: 2019 Nick Fitzgerald
+License: MIT or Apache-2.0
+
+Files: vendor/cc-1.13.0/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/cfg-if-1.0.5/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/dbus-0.9.12/*
+Copyright: 2014-2018 David Henningsson and other contributors
+License: Apache-2.0 or MIT
+
+Files: vendor/fallible-iterator-0.3.0/*
+Copyright: 2015 The rust-openssl-verify Developers
+License: MIT or Apache-2.0
+
+Files: vendor/fallible-streaming-iterator-0.1.9/*
+Copyright: 2016 The fallible-streaming-iterator Developers
+License: MIT or Apache-2.0
+
+Files: vendor/find-msvc-tools-0.1.17/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/foldhash-0.2.0/*
+Copyright: 2024 Orson Peters
+License: Zlib
+
+Files: vendor/hashbrown-0.16.1/*
+Copyright: 2016 Amanieu d'Antras
+License: MIT or Apache-2.0
+
+Files: vendor/hashbrown-0.17.2/*
+Copyright: 2016 Amanieu d'Antras
+License: MIT or Apache-2.0
+
+Files: vendor/hashlink-0.12.3/*
+Copyright: This work is derived in part from the `linked-hash-map` crate, Copyright (c) 2015 The Rust Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/js-sys-0.3.107/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/libc-0.2.191/*
+Copyright: The Rust Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/libdbus-sys-0.2.7/*
+Copyright: 2014-2018 David Henningsson and other contributors
+License: Apache-2.0 or MIT
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/*
+Copyright: 2002-2024 Red Hat, Inc., CodeFactory AB and others (each file says)
+License: AFL-2.1 or GPL-2.0-or-later
+
+Files: vendor/libsqlite3-sys-0.38.2/*
+Copyright: 2014 The rusqlite developers
+License: MIT
+
+Files: vendor/libsqlite3-sys-0.38.2/sqlcipher/*
+Copyright: 2008-2024 Zetetic LLC, and SQLite's authors
+License: BSD-3-Clause and public-domain
+
+Files: vendor/libsqlite3-sys-0.38.2/sqlite3/*
+Copyright: SQLite's authors
+License: public-domain
+
+Files: vendor/pkg-config-0.3.34/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/proc-macro2-1.0.107/*
+Copyright: David Tolnay, Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/quote-1.0.47/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/rsqlite-vfs-0.1.1/*
+Copyright: the rsqlite-vfs authors (https://crates.io/crates/rsqlite-vfs)
+License: MIT
+
+Files: vendor/rusqlite-0.40.2/*
+Copyright: 2014 The rusqlite developers
+License: MIT
+
+Files: vendor/rustversion-1.0.23/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/shlex-2.0.1/*
+Copyright: 2015 Nicholas Allegra (comex).
+License: MIT or Apache-2.0
+
+Files: vendor/smallvec-1.16.6/*
+Copyright: 2018 The Servo Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/sqlite-wasm-rs-0.5.5/*
+Copyright: 2024 Spxg
+License: MIT
+
+Files: vendor/sqlite-wasm-rs-0.5.5/shim/*
+Copyright: 2011 Valentin Ochs and others (each file says)
+License: MIT
+
+Files: vendor/sqlite-wasm-rs-0.5.5/sqlite3/*
+Copyright: SQLite's authors
+License: public-domain
+
+Files: vendor/sqlite-wasm-rs-0.5.5/sqlite3mc/*
+Copyright: 2006-2026 Ulrich Telle and others (each part says)
+License: MIT and public-domain
+
+Files: vendor/syn-3.0.10/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/thiserror-2.0.21/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/thiserror-impl-2.0.21/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/tinyvec-1.13.3/*
+Copyright: 2019 Daniel "Lokathor" Gee.
+License: Zlib or Apache-2.0 or MIT
+
+Files: vendor/unicode-ident-1.0.27/*
+Copyright: David Tolnay
+ 1991-2023 Unicode, Inc.
+License: MIT or Apache-2.0, and Unicode-3.0
+
+Files: vendor/unicode-normalization-0.1.26/*
+Copyright: 2015 The Rust Project Developers
+ 1991-2023 Unicode, Inc.
+License: MIT or Apache-2.0, and Unicode-3.0
+
+Files: vendor/vcpkg-0.2.15/*
+Copyright: 2017 Jim McGrath
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-0.2.130/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-macro-0.2.130/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-macro-support-0.2.130/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-shared-0.2.130/*
+Copyright: 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/windows-link-0.2.1/*
+Copyright: the windows-link authors (https://crates.io/crates/windows-link)
+License: MIT or Apache-2.0
+
+Files: vendor/windows-sys-0.61.2/*
+Copyright: the windows-sys authors (https://crates.io/crates/windows-sys)
+License: MIT or Apache-2.0
+
+License: AFL-2.1
+ The full text is in vendor/dbus/COPYING inside the crate.
+
+License: Apache-2.0
+ Debian systems carry the full text of the Apache License, version 2.0, in
+ /usr/share/common-licenses/Apache-2.0.
+
+License: BSD-3-Clause
+ The full text is in sqlcipher/LICENSE inside the crate.
+
+License: GPL-2.0-or-later
+ Debian systems carry the full text of the GNU General Public License, version 2, in
+ /usr/share/common-licenses/GPL-2.
+
+License: GPL-3.0-or-later
+ This program is free software: you can redistribute it and/or modify it under the terms of
+ the GNU General Public License as published by the Free Software Foundation, either version
+ 3 of the License, or (at your option) any later version. It comes with no warranty.
+ .
+ Debian systems carry the full text in /usr/share/common-licenses/GPL-3.
+
+License: MIT
+ Permission is hereby granted, free of charge, to any
+ person obtaining a copy of this software and associated
+ documentation files (the "Software"), to deal in the
+ Software without restriction, including without
+ limitation the rights to use, copy, modify, merge,
+ publish, distribute, sublicense, and/or sell copies of
+ the Software, and to permit persons to whom the Software
+ is furnished to do so, subject to the following
+ conditions:
+ .
+ The above copyright notice and this permission notice
+ shall be included in all copies or substantial portions
+ of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+ TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+ PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+ SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ DEALINGS IN THE SOFTWARE.
+
+License: Unicode-3.0
+ NOTICE TO USER: Carefully read the following legal agreement. BY
+ DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+ SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+ TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+ DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+ .
+ Permission is hereby granted, free of charge, to any person obtaining a
+ copy of data files and any associated documentation (the "Data Files") or
+ software and any associated documentation (the "Software") to deal in the
+ Data Files or Software without restriction, including without limitation
+ the rights to use, copy, modify, merge, publish, distribute, and/or sell
+ copies of the Data Files or Software, and to permit persons to whom the
+ Data Files or Software are furnished to do so, provided that either (a)
+ this copyright and permission notice appear with all copies of the Data
+ Files or Software, or (b) this copyright and permission notice appear in
+ associated Documentation.
+ .
+ THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+ KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+ THIRD PARTY RIGHTS.
+ .
+ IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+ BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+ OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+ FILES OR SOFTWARE.
+ .
+ Except as contained in this notice, the name of a copyright holder shall
+ not be used in advertising or otherwise to promote the sale, use or other
+ dealings in these Data Files or Software without prior written
+ authorization of the copyright holder.
+
+License: Zlib
+ This software is provided 'as-is', without any express or implied warranty. In
+ no event will the authors be held liable for any damages arising from the use of
+ this software.
+ .
+ Permission is granted to anyone to use this software for any purpose, including
+ commercial applications, and to alter it and redistribute it freely, subject to
+ the following restrictions:
+ .
+ 1. The origin of this software must not be misrepresented; you must not claim
+     that you wrote the original software. If you use this software in a product,
+     an acknowledgment in the product documentation would be appreciated but is
+     not required.
+ .
+ 2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+ .
+ 3. This notice may not be removed or altered from any source distribution.
+
+License: public-domain
+ SQLite's authors gave it to the public domain: https://sqlite.org/copyright.html
