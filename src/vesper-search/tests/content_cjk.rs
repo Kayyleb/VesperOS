@@ -483,3 +483,230 @@ fn an_index_whose_words_cant_be_taken_out_is_made_again() {
         s.delete_content(&db).unwrap();
     }
 }
+
+/// A letter with a variation selector is the letter, in the text or in the query, in every
+/// script; the snippet shows the text as it was written.
+#[test]
+fn variation_selectors_make_no_difference() {
+    for (with, without) in [
+        ("葛\u{E0100}飾区", "葛飾区"),
+        ("葛飾\u{E0101}区", "葛飾区"),
+        ("か\u{FE00}ばん", "かばん"),
+        ("학\u{FE00}교에서", "학교에서"),
+        ("กิ\u{FE00}โล", "กิโล"),
+        ("file\u{FE0E}name", "filename"),
+        ("Моск\u{FE0F}ва", "Москва"),
+    ] {
+        let x = index(&[
+            ("with", &format!("a {with} b")),
+            ("without", &format!("a {without} b")),
+        ]);
+        for q in [with, without] {
+            let found = x.find(q);
+            assert_eq!(found.len(), 2, "{q:?}");
+            assert!(found[0].1.as_ref().unwrap().contains(with), "{q:?}");
+            assert!(found[1].1.as_ref().unwrap().contains(without), "{q:?}");
+        }
+    }
+}
+
+/// Characters newer than SQLite's Unicode tables (most emoji) end a word, with or without
+/// letters for pairs in the same text, and in a query.
+#[test]
+fn emoji_end_a_word_in_any_text() {
+    let x = index(&[
+        ("alone", "say hello🤖 world"),
+        ("mixed", "東京 hello🤖 world"),
+        ("inside", "say hello🤖world"),
+        ("letters", "東京🤖大阪"),
+    ]);
+    for q in ["hello", "hello🤖", "🤖hello", "hello world", "hello🤖world"] {
+        assert_eq!(x.names(q), ["alone", "inside", "mixed"], "{q:?}");
+    }
+    for q in ["東京🤖", "東京🤖大阪", "🤖大阪"] {
+        assert!(x.names(q).contains(&"letters".to_string()), "{q:?}");
+    }
+    assert!(x.names("京大").is_empty());
+}
+
+/// `5กิโล` while its marks and next letters are typed.
+#[test]
+fn a_letter_after_a_number_is_found_before_its_marks() {
+    let x = index(&[("kilo", "ข้าว 5กิโล"), ("other", "ข้าว 7กิโล")]);
+    for q in ["5ก", "5กิ", "5กิโ", "5กิโล"] {
+        assert_eq!(x.names(q), ["kilo"], "{q:?}");
+    }
+}
+
+/// A row of FTS5's own table that lists the texts, lost by damage: its text is deleted and
+/// its file read again.
+#[test]
+fn a_text_without_its_words_is_read_again() {
+    let t = TempDir::new();
+    let db = t.path("content.sqlite");
+    let s = Store::open(&t.path("index.sqlite")).unwrap();
+    s.attach_content(&db).unwrap();
+    for (entry, text) in [(1, "東京都"), (2, "大阪府")] {
+        s.put_text(entry, &Identity::default(), "text", 1, text).unwrap();
+    }
+    s.detach_content().unwrap();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch("INSERT INTO texts(texts, rowid, text) VALUES ('delete', 1, '東京 京都 都')")
+        .unwrap();
+    s.attach_content(&db).unwrap();
+    assert_eq!(s.text_identity(1).unwrap(), None);
+    assert!(s.text_identity(2).unwrap().is_some());
+    let bodies: i64 = c
+        .query_row("SELECT count(*) FROM bodies", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(bodies, 1);
+    // Its words weren't taken out a second time: FTS5's totals, which ranking uses, still say
+    // one text (大阪府) of three words. Its integrity check doesn't look at them.
+    let totals: Vec<u8> = c
+        .query_row("SELECT block FROM texts_data WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(totals, [1, 3]);
+    c.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
+        .unwrap();
+}
+
+/// Generated words, the same every time.
+struct Words(u64);
+
+impl Words {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+
+    /// About 500 Latin words that start with `start`, and 500 Han letters from `han` on.
+    fn text(&mut self, start: &str, han: u32) -> String {
+        let mut out = String::new();
+        for _ in 0..500 {
+            out.push_str(start);
+            out.extend((0..8).map(|_| char::from(b'a' + self.next(16) as u8)));
+            out.push(' ');
+            out.extend((0..2).filter_map(|_| char::from_u32(han + self.next(0x800) as u32)));
+            out.push(' ');
+        }
+        out
+    }
+}
+
+/// The page keys of the index that hold a word of the deleted texts, or its beginning.
+fn traces(db: &Path) -> Vec<Vec<u8>> {
+    let c = rusqlite::Connection::open(db).unwrap();
+    let mut st = c.prepare("SELECT term FROM texts_idx").unwrap();
+    let keys = st.query_map([], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    keys.map(|k| k.unwrap())
+        .filter(|k| {
+            let word = k.get(1..).unwrap_or_default();
+            // Deleted words start with `qz`, or with a letter from U+5000 to U+57FF.
+            word.starts_with(b"qz") || word.len() >= 2 && word[0] == 0xE5 && word[1] < 0xA0
+        })
+        .collect()
+}
+
+/// FTS5's secure-delete leaves a deleted word that began a page of the index as the page's
+/// key. `clean_index` takes those out too, in steps, and nothing of the words is left in the
+/// file; also in an index of one segment, after a delete or a crash halfway, and at once
+/// when there is nothing to do.
+#[test]
+fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
+    let t = TempDir::new();
+    let db = t.path("content.sqlite");
+    let s = Store::open(&t.path("index.sqlite")).unwrap();
+    s.attach_content(&db).unwrap();
+    let id = Identity::default();
+    let mut words = Words(1);
+    let mut store = |from: i64, to: i64| {
+        s.begin().unwrap();
+        for i in from..to {
+            let gone = i % 10 == 0;
+            let text = if gone {
+                words.text("qz", 0x5000)
+            } else {
+                words.text("a", 0x6000)
+            };
+            s.put_text(i, &id, "text", 1, &text).unwrap();
+        }
+        s.commit().unwrap();
+    };
+    let delete = |from: i64, to: i64| {
+        for i in (from..to).filter(|i| i % 10 == 0) {
+            assert!(s.delete_text(i).unwrap());
+        }
+    };
+    // Up to 10,000 steps of 16 pages; how many it took.
+    let clean = || (1..10_000).find(|_| !s.clean_index(16).unwrap()).unwrap();
+    let sound = || {
+        assert!(!s.index_stale().unwrap());
+        assert!(s.checkpoint().unwrap());
+        assert_eq!(traces(&db), Vec::<Vec<u8>>::new());
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
+            .unwrap();
+        let (bodies, texts): (i64, i64) = c
+            .query_row(
+                "SELECT (SELECT count(*) FROM bodies), (SELECT count(*) FROM texts_docsize)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((bodies, texts), (s.content_totals().unwrap().0, bodies));
+    };
+
+    store(1, 201);
+    assert_eq!(clean(), 1, "nothing was deleted");
+    delete(1, 201);
+    assert!(s.index_stale().unwrap());
+    assert!(s.checkpoint().unwrap());
+    let left = traces(&db);
+    let whole = |k: &&Vec<u8>| k.len() >= 6 && k[1..].starts_with(b"qz");
+    assert!(
+        left.iter().filter(whole).count() > 3,
+        "secure-delete alone leaves {left:?}"
+    );
+    assert!(clean() > 5, "in steps");
+    sound();
+    let bytes = std::fs::read(&db).unwrap();
+    for k in left.iter().filter(whole) {
+        assert!(!bytes.windows(k.len() - 1).any(|w| w == &k[1..]), "{k:?}");
+    }
+    assert_eq!(clean(), 1, "done until the next delete");
+
+    // A delete halfway through is caught up with.
+    store(201, 401);
+    assert!(!s.index_stale().unwrap());
+    delete(201, 301);
+    assert!(s.clean_index(16).unwrap());
+    assert!(s.clean_index(16).unwrap());
+    delete(301, 401);
+    clean();
+    sound();
+
+    // An index of one segment, which FTS5's merge alone leaves as it is, and a crash
+    // halfway.
+    s.put_text(500, &id, "text", 1, &Words(9).text("qz", 0x5000))
+        .unwrap();
+    s.put_text(501, &id, "text", 1, "short lived").unwrap();
+    s.delete_text(501).unwrap();
+    clean();
+    let c = rusqlite::Connection::open(&db).unwrap();
+    let segments: i64 = c
+        .query_row("SELECT count(DISTINCT segid) FROM texts_idx", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(segments, 1);
+    s.delete_text(500).unwrap();
+    assert!(!traces(&db).is_empty());
+    assert!(s.clean_index(1).unwrap());
+    s.detach_content().unwrap();
+    s.attach_content(&db).unwrap();
+    assert!(s.index_stale().unwrap());
+    clean();
+    sound();
+    assert_eq!(s.content_totals().unwrap().0, 360);
+}

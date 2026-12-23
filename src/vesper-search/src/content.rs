@@ -16,8 +16,10 @@
 //!   overlapping pairs. A text is taken out by giving FTS5 the same words again, so both
 //!   functions may change only with [`SCHEMA_VERSION`].
 //!
-//!   Secure delete is on in SQLite and in FTS5, so a deleted document's words leave the
-//!   file (and, after a checkpoint, the WAL).
+//!   Secure delete is on in SQLite and in FTS5, so a deleted document's text, and its
+//!   words' places in the index, leave the file (and, after a checkpoint, the WAL). One
+//!   trace stays: a word that began a page of the index, or its first letters, stays as the
+//!   page's key in `texts_idx`. [`Store::clean_index`] removes those.
 //! - `pending`: files waiting for extraction (used from step 2a).
 //! - `meta`: the schema version and the names index's incarnation this index's ids
 //!   belong to. While they differ (the names index was rebuilt), content search finds
@@ -51,7 +53,8 @@ use crate::store::{
 pub const APPLICATION_ID: i32 = 0x5653_4331;
 
 /// Bumped when the content schema changes; an index with another version is rebuilt
-/// (its text is lost and read again). 2: pairs of letters, and the text in `bodies`.
+/// (its text is lost and read again). 2: pairs of letters, and the text in `bodies`. It has
+/// changed since without a new number, as no release has made an index yet.
 pub const SCHEMA_VERSION: i64 = 2;
 
 /// The Unicode versions that decide where [`index_text`] splits (Rust's and the
@@ -91,6 +94,12 @@ pub const MAX_MARKS: usize = 30;
 
 /// At most this many words of a query are searched.
 pub const MAX_WORDS: usize = 8;
+
+/// At most this many parts of a query (letters of scripts indexed in pairs, and words) are
+/// searched, over all its words; the rest is ignored, so a longer query finds what its
+/// beginning finds. Each part costs a list to read, all of them before the first look at
+/// the clock.
+pub const MAX_PARTS: usize = 24;
 
 /// The tier given to content-only results: below every name tier (0 to 4, `search`).
 pub const CONTENT_TIER: u8 = 5;
@@ -138,6 +147,21 @@ CREATE INDEX bodies_id ON bodies(id);
 CREATE TABLE pending(id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL);
 CREATE INDEX pending_mtime ON pending(mtime);
 ";
+
+/// Whether deleted words may still be page keys in the index (`meta`'s `stale`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stale {
+    No = 0,
+    /// Texts were deleted since the last clean-up began.
+    Owed = 1,
+    /// A clean-up is under way, and none was deleted since it began.
+    Cleaning = 2,
+}
+
+/// The id of a one-letter text that [`Store::clean_index`] adds while it works. No `docs`
+/// row has it (they number from 1), so no search shows it, and one left by a crash is
+/// deleted as any text without a row.
+const FILLER: i64 = 0;
 
 /// Texts deleted per transaction by [`Store::remove_unlinked`].
 const UNLINKED_BATCH: usize = 20;
@@ -239,14 +263,20 @@ fn mark(c: char) -> bool {
     is_combining_mark(c) || matches!(c as u32, 0xFF9E | 0xFF9F)
 }
 
-/// `text` with [`other_width`] letters made ordinary.
-fn ordinary_width(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(other_width) {
+/// Variation selectors, which only pick a glyph (`葛󠄀` and `葛`, an emoji or its text form).
+/// Dropped from the index and queries.
+fn selector(c: char) -> bool {
+    matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+/// `text` as it is indexed: [`other_width`] letters made ordinary, [`selector`]s dropped.
+fn plain(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() || !text.chars().any(|c| other_width(c) || selector(c)) {
         return Cow::Borrowed(text);
     }
     // Only these characters: NFKC would change others too (ligatures, superscripts).
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    for c in text.chars().filter(|c| !selector(*c)) {
         if other_width(c) {
             out.extend(std::iter::once(c).nfkc());
         } else {
@@ -256,13 +286,26 @@ fn ordinary_width(text: &str) -> Cow<'_, str> {
     Cow::Owned(out.nfc().collect())
 }
 
-/// Whether FTS5's tokenizer (as [`TOKENIZE`] sets it) keeps `c` in a word: letters,
-/// numbers, private use and marks. Rust's `Alphabetic` is a little wider than `L*`
-/// (circled letters), so a query word of only those finds nothing; never an error.
+/// Whether `c` belongs to a word: letters, numbers, private use and marks, as
+/// [`TOKENIZE`] says. FTS5 goes by its own, older Unicode tables and also keeps every
+/// character it doesn't know (newer emoji, say) in words; [`index_text`] gives it none of
+/// those. Rust's `Alphabetic` is a little wider than `L*` (circled letters), so a query word
+/// of only those finds nothing; never an error.
 fn token_char(c: char) -> bool {
     c.is_alphanumeric()
         || is_combining_mark(c)
         || matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
+/// Whether FTS5 can have `c` as it is: not a letter for pairs, not a character
+/// [`plain`] changes, and in a word for FTS5 just when it is one for [`token_char`].
+fn as_is(c: char) -> bool {
+    // Where the two agree on every character (a test asks FTS5): Latin, Greek, Cyrillic,
+    // Devanagari, and most punctuation and symbols.
+    matches!(c as u32,
+        0..=0x377 | 0x3A3..=0x52F | 0x900..=0x983 | 0x1E00..=0x1EFF | 0x2000..=0x2064
+        | 0x20A0..=0x20B9 | 0x2100..=0x2189 | 0x2190..=0x23F3 | 0x2500..=0x26FF | 0x2701..=0x2B4C)
+        || token_char(c) && !(spaceless(c) || hangul(c) || other_width(c) || selector(c))
 }
 
 /// Text as the content index stores it, the same for documents and queries so they always
@@ -338,8 +381,9 @@ fn units(text: &str) -> impl Iterator<Item = Unit> + '_ {
     std::iter::from_fn(move || {
         while let Some(&(start, c)) = chars.peek() {
             chars.next();
-            if !token_char(c) {
+            if !token_char(c) || selector(c) {
                 gap = match (gap, c) {
+                    (g, c) if selector(c) => g,
                     // Between words in some Thai and Khmer text, and where a line may end.
                     (g, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{AD}') => g,
                     (Gap::None | Gap::Space, '\n') => Gap::Line,
@@ -395,20 +439,17 @@ fn units(text: &str) -> impl Iterator<Item = Unit> + '_ {
 /// (none in rusqlite), so it would be unsafe code reading untrusted text, and every program
 /// that opens the file would need it.
 ///
-/// Text without any such letter goes to the tokenizer as it is.
+/// Text the tokenizer splits just so by itself goes to it as it is ([`as_is`]).
 fn index_text(body: &str) -> Cow<'_, str> {
-    if !body
-        .chars()
-        .any(|c| !c.is_ascii() && (spaceless(c) || hangul(c) || other_width(c)))
-    {
+    if body.chars().all(as_is) {
         return Cow::Borrowed(body);
     }
     let mut out = String::with_capacity(body.len() + body.len() / 4);
     let mut last: Option<Unit> = None;
     for u in units(body) {
-        let text = ordinary_width(&body[u.start..u.end]);
+        let text = plain(&body[u.start..u.end]);
         if let Some(l) = last.filter(|l| l.letter) {
-            out.push_str(&ordinary_width(&body[l.start..l.end]));
+            out.push_str(&plain(&body[l.start..l.end]));
             if u.joined {
                 out.push_str(&text);
             }
@@ -421,7 +462,7 @@ fn index_text(body: &str) -> Cow<'_, str> {
         last = Some(u);
     }
     if let Some(l) = last.filter(|l| l.letter) {
-        out.push_str(&ordinary_width(&body[l.start..l.end]));
+        out.push_str(&plain(&body[l.start..l.end]));
     }
     Cow::Owned(out)
 }
@@ -448,7 +489,10 @@ fn cut(text: &str, max: usize) -> &str {
 ///
 /// One letter alone of a script indexed in pairs is left out: it would be the start of
 /// every such pair, in nearly every document of its script, which takes longer than the
-/// whole budget. The next one typed makes it a pair.
+/// whole budget. The next one typed makes it a pair. So is a last letter after a word that may
+/// still get its marks (`5ก` on the way to `5กิโล`).
+///
+/// Only the first [`MAX_PARTS`] parts are searched.
 pub fn match_expr(text: &str) -> Option<String> {
     let expr: Vec<String> = query_words(text)?
         .iter()
@@ -479,31 +523,36 @@ fn query_words(text: &str) -> Option<Vec<Word>> {
     // Whether the last word read is whole in the query, so the user may still be typing it.
     let mut typing = false;
     let mut words: Vec<Word> = Vec::new();
+    let mut parts = MAX_PARTS;
     for w in normal.split_whitespace() {
-        let mut found: Vec<Unit> = units(w).collect();
+        if words.len() == MAX_WORDS || parts == 0 {
+            break;
+        }
+        let mut found: Vec<Unit> = units(w).take(parts + 1).collect();
+        let whole = found.len() <= parts;
+        found.truncate(parts);
         let Some(&last) = found.last() else {
             continue;
         };
-        typing = true;
+        parts -= found.len();
+        typing = whole;
+        let w = if whole { w } else { &w[..last.end] };
         let mut typed = index_text(w).into_owned();
         if last.letter {
             // The document may go on after the query's last letter, which the pair before
             // it holds, so it isn't alone there.
-            let end = typed.trim_end().rfind(' ').unwrap_or(0);
-            typed.truncate(end);
+            drop_last_part(&mut typed);
             if !last.joined && found.iter().rev().nth(1).is_none_or(|b| b.letter) {
                 found.pop();
                 typing = false;
             }
         }
-        if words.len() == MAX_WORDS {
-            break;
-        }
         if found.is_empty() {
             continue;
         }
+        typed.truncate(typed.trim_end().len());
         words.push(Word {
-            typed: typed.trim_end().to_string(),
+            typed,
             units: found
                 .iter()
                 .map(|u| (fold_token(&w[u.start..u.end]), u.joined))
@@ -514,13 +563,25 @@ fn query_words(text: &str) -> Option<Vec<Word>> {
     let last = words.last_mut()?;
     let (text, joined) = last.units.last()?;
     let first = text.chars().next()?;
-    last.prefix = typing
-        && if spaceless(first) || hangul(first) {
-            *joined && marked(first)
+    if !(spaceless(first) || hangul(first)) {
+        last.prefix = typing && text.chars().count() >= PREFIX_MIN;
+    } else if typing && marked(first) {
+        if *joined {
+            last.prefix = true;
         } else {
-            text.chars().count() >= PREFIX_MIN
-        };
+            // A letter after a word, alone in the index with the marks it has there.
+            last.units.pop();
+            drop_last_part(&mut last.typed);
+        }
+    }
     Some(words)
+}
+
+/// Takes the last of the parts [`index_text`] put in `typed` off it.
+fn drop_last_part(typed: &mut String) {
+    let end = typed.trim_end().rfind(' ').unwrap_or(0);
+    typed.truncate(end);
+    typed.truncate(typed.trim_end().len());
 }
 
 // ---- The file ----
@@ -790,12 +851,74 @@ impl Store {
             .prepare_cached("DELETE FROM content.bodies WHERE id = ?1")?
             .execute([id])?;
         self.note_deleted(n);
+        self.set_stale(Stale::Owed)
+    }
+
+    fn set_stale(&self, stale: Stale) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO content.meta(key, value) VALUES ('stale', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute([stale as i64])?;
         Ok(())
     }
 
+    /// Whether deleted words may still be in the index as page keys, so that
+    /// [`Store::clean_index`] has work to do.
+    pub fn index_stale(&self) -> Result<bool> {
+        Ok(content_meta(&self.conn, "stale")?.unwrap_or(0) != Stale::No as i64)
+    }
+
+    /// Takes the last traces of deleted words out of the index, one step per call, and
+    /// returns whether more is left: call it until false, then [`Store::checkpoint`]. Nothing
+    /// to do unless a text was deleted since it last finished.
+    ///
+    /// FTS5's secure-delete takes a word out of its page but leaves the page's key (the
+    /// word that began it, or as many letters as tell it from the one before) in
+    /// `texts_idx`. Only writing the page again makes a new key, so this merges the whole
+    /// index into one segment with FTS5's own `merge`, about `pages` pages of 4 KiB per step.
+    /// For an index of 1 GiB that is about 10 s of work and as much writing as the index is
+    /// large, twice (`docs/plans/content-search-cjk-results.md`), so run it when idle, after
+    /// many deletes rather than each, and with no texts waiting: one stored or deleted
+    /// halfway makes it start again. A crash halfway loses nothing; the next call begins again.
+    pub fn clean_index(&self, pages: u32) -> Result<bool> {
+        self.atomic(|| {
+            let stale = content_meta(&self.conn, "stale")?.unwrap_or(0);
+            if stale == Stale::No as i64 {
+                return Ok(false);
+            }
+            if stale != Stale::Cleaning as i64 {
+                // FTS5 leaves an index of one segment as it is, so there must be another.
+                self.delete_text_row(FILLER)?;
+                self.conn
+                    .execute("INSERT INTO content.bodies(id, text) VALUES (?1, 'x')", [FILLER])?;
+                self.conn.execute(
+                    "INSERT INTO content.texts(rowid, text) VALUES (?1, 'x')",
+                    [FILLER],
+                )?;
+                self.set_stale(Stale::Cleaning)?;
+            }
+            let changes =
+                || -> Result<i64> { Ok(self.conn.query_row("SELECT total_changes()", [], |r| r.get(0))?) };
+            let before = changes()?;
+            self.conn
+                .prepare_cached("INSERT INTO content.texts(texts, rank) VALUES ('merge', ?1)")?
+                .execute([-i64::from(pages.max(1))])?;
+            // FTS5's documented sign that nothing was left to merge.
+            let more = changes()? - before >= 2;
+            if !more {
+                self.delete_text_row(FILLER)?;
+                self.set_stale(Stale::No)?;
+            }
+            Ok(more)
+        })
+    }
+
     /// Deletes entry `entry`'s text and its row, and takes it off the queue. True if it
-    /// had a row. Its words leave the file at once (secure delete) and the WAL at the
-    /// next checkpoint (`take_deleted` reports it). Errors as for [`Store::put_text`].
+    /// had a row. Its text leaves the file at once (secure delete) and the WAL at the
+    /// next checkpoint (`take_deleted` reports it); a few of its words may stay as page
+    /// keys until [`Store::clean_index`] has run. Errors as for [`Store::put_text`].
     pub fn delete_text(&self, entry: i64) -> Result<bool> {
         self.atomic(|| {
             let had = self.delete_doc(entry)?;
@@ -1032,7 +1155,8 @@ fn create_content(path: &Path, incarnation: i64, prefix: Option<u32>) -> Result<
                 return Err(e.into());
             }
             // FTS5 keeps a deleted document's terms in its segments until they are
-            // merged, unless secure-delete is on (SQLite 3.42 and later).
+            // merged, unless secure-delete is on (SQLite 3.42 and later); page keys stay
+            // even so (`Store::clean_index`).
             conn.execute("INSERT INTO texts(texts, rank) VALUES ('secure-delete', 1)", [])
                 .map_err(|_| Error::Unsupported)?;
             conn.execute(
@@ -1344,9 +1468,9 @@ pub fn snippets(store: &Store, text: &str, shown: &mut [Shown], until: Instant) 
 
 /// A token folded as FTS5's tokenizer folds it ([`TOKENIZE`]): case as SQLite folds it
 /// (`store::fold_char`), Latin letters without their diacritics, combining diacritics
-/// (U+0300 to U+036F) dropped; in ordinary width first, as [`index_text`] makes it.
+/// (U+0300 to U+036F) dropped; [`plain`] first, as [`index_text`] makes it.
 fn fold_token(token: &str) -> String {
-    ordinary_width(token)
+    plain(token)
         .chars()
         .flat_map(fold_char)
         .filter(|c| !matches!(*c as u32, 0x300..=0x36F))
@@ -1553,6 +1677,91 @@ mod tests {
         assert_eq!(indexed("\u{1112}\u{1161}\u{11A8}\u{1100}\u{116D}"), "학교 교");
     }
 
+    #[test]
+    fn variation_selectors_are_dropped() {
+        assert_eq!(indexed("葛\u{E0100}飾\u{FE00}区"), "葛飾 飾区 区");
+        assert_eq!(indexed("か\u{FE00}\u{3099}き"), "がき き");
+        assert_eq!(
+            indexed("ab\u{FE0F}c 2\u{FE0F}\u{20E3} \u{2764}\u{FE0F}x"),
+            "abc 2\u{20E3} x"
+        );
+        assert_eq!(fold_token("葛\u{E0100}"), "葛");
+        assert_eq!(fold_token("A\u{FE0F}é"), "ae");
+    }
+
+    /// Each script indexed in pairs, by the ends of its ranges.
+    #[test]
+    fn every_script_without_spaces_is_indexed_in_pairs() {
+        for pair in [
+            "ກຂ",
+            "ໜໝ", // Lao
+            "កខ",
+            "ឣឳ",
+            "០៩", // Khmer
+            "ကခ",
+            "ဿ၀",
+            "႐႙", // Myanmar
+            "ꧠꧧ",
+            "ꩠꩯ", // Myanmar extended
+            "\u{3400}\u{4DBF}",
+            "\u{4E00}\u{9FFF}",
+            "\u{20000}\u{2A6DF}", // Han, extensions A, B
+            "\u{2A700}\u{2EBE0}",
+            "\u{30000}\u{323AF}", // extensions C to H
+            "々〇",
+            "〡〩",
+            "〸〻",
+            "ㇰㇿ",
+            "ぁヿ",
+            "각힣",
+        ] {
+            assert_eq!(pair.chars().count(), 2, "{pair}");
+            let last = pair.chars().next_back().unwrap();
+            assert_eq!(indexed(pair), format!("{pair} {last}"), "{pair}");
+        }
+        // Marks stay on their letter: Khmer, Lao, Myanmar.
+        assert_eq!(indexed("ភាសា"), "ភាសា សា");
+        assert_eq!(indexed("ມື້ນີ້"), "ມື້ນີ້ ນີ້");
+        assert_eq!(indexed("မြန်မာ"), "မြန် န်မာ မာ");
+    }
+
+    /// Text goes to FTS5 as it is only where both split it the same way: every character of
+    /// the ranges `as_is` names, as FTS5 itself says.
+    #[test]
+    fn fts5_agrees_on_the_characters_it_gets_as_they_are() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE t USING fts5(x, tokenize=\"{TOKENIZE}\"); BEGIN"
+        ))
+        .unwrap();
+        let mut st = c.prepare("INSERT INTO t(rowid, x) VALUES (?1, ?2)").unwrap();
+        // Characters both know, past the ranges, are letters, numbers and marks.
+        let named = |c: char| (c as u32) < 0x3000 && as_is(c) && !c.is_control();
+        for ch in (0..0x3000).filter_map(char::from_u32).filter(|c| named(*c)) {
+            st.execute(params![ch as u32, format!("a{ch}zebra")]).unwrap();
+        }
+        let split: HashSet<u32> = c
+            .prepare("SELECT rowid FROM t('zebra')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        // Circled letters: words here and not there, wherever they are.
+        let circled = |c: char| matches!(c as u32, 0x24B6..=0x24E9);
+        for ch in (0..0x3000).filter_map(char::from_u32) {
+            if named(ch) && !circled(ch) {
+                assert_eq!(
+                    split.contains(&(ch as u32)),
+                    !token_char(ch),
+                    "U+{:04X}",
+                    ch as u32
+                );
+            }
+        }
+        assert!(split.len() > 1000);
+    }
+
     /// Exactly what the tokenizer got before there were pairs.
     #[test]
     fn text_without_such_letters_goes_to_the_tokenizer_as_it_is() {
@@ -1566,7 +1775,12 @@ mod tests {
         assert_eq!(indexed("洗衣 \r\n  机"), "洗衣 衣机 机");
         assert_eq!(indexed("洗衣\n\n机"), "洗衣 衣 机", "a paragraph's end");
         assert_eq!(indexed("洗衣\n\u{3000}机"), "洗衣 衣 机", "an indented paragraph");
-        assert_eq!(indexed("กา\u{200B}รบ"), "กา าร รบ บ");
+        for c in [
+            '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{AD}',
+        ] {
+            assert_eq!(indexed(&format!("กา{c}รบ")), "กา าร รบ บ", "{c:?}");
+            assert_eq!(indexed(&format!("洗{c}\n{c}衣")), "洗衣 衣", "{c:?}");
+        }
         // A Korean line ends between words.
         assert_eq!(indexed("학교\n에서"), "학교 교 에서 서");
         // Words of other scripts end there, as before.
@@ -1613,12 +1827,43 @@ mod tests {
         assert_eq!(match_expr("tax の").as_deref(), Some("\"tax\""));
         assert_eq!(match_expr("東京・大").as_deref(), Some("\"東京 京\""));
         assert_eq!(match_expr("茶 水"), None);
+        // After a word, a letter that may still get marks waits for the next one.
+        assert_eq!(match_expr("mp35ก").as_deref(), Some("\"mp35\""));
+        assert_eq!(match_expr("mp35กิโ").as_deref(), Some("\"mp35 กิ กิโ\" *"));
+        assert_eq!(match_expr("5ก บาท").as_deref(), Some("\"5 ก\" AND \"บา าท\" *"));
         // A pair may get more marks as it is typed.
         assert_eq!(match_expr("รถไฟ").as_deref(), Some("\"รถ ถไ ไฟ\" *"));
         assert_eq!(match_expr("茶"), None);
         assert_eq!(match_expr("김치").as_deref(), Some("\"김치\""));
         let many = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10";
         assert_eq!(match_expr(many).unwrap().matches(" AND ").count(), MAX_WORDS - 1);
+    }
+
+    /// All parts are read before the first look at the clock, so their number is bounded.
+    #[test]
+    fn a_long_query_is_cut_to_its_first_parts() {
+        let parts = |q: &str| {
+            match_expr(q)
+                .unwrap()
+                .split_whitespace()
+                .filter(|p| *p != "AND")
+                .count()
+        };
+        let han = |n: usize| -> String { (0..n as u32).filter_map(|i| char::from_u32(0x4E00 + i)).collect() };
+        // `MAX_PARTS` letters make one pair fewer.
+        assert_eq!(parts(&han(MAX_PARTS)), MAX_PARTS - 1);
+        assert_eq!(match_expr(&han(1000)), match_expr(&han(MAX_PARTS)));
+        assert_eq!(
+            match_expr(&format!("{} more", han(MAX_PARTS))),
+            match_expr(&han(MAX_PARTS))
+        );
+        assert_eq!(parts(&vec!["中文"; MAX_WORDS].join(" ")), MAX_WORDS);
+        // Words of other scripts joined by punctuation too; the cut one isn't a prefix.
+        let long = vec!["word"; 100].join("-");
+        assert_eq!(
+            match_expr(&long).unwrap(),
+            phrase(&vec!["word"; MAX_PARTS].join("-"))
+        );
     }
 
     #[test]
@@ -1657,6 +1902,13 @@ mod tests {
         let at = first_match(&doc, &query_words("共和国").unwrap()).unwrap();
         assert!(doc[at..].starts_with("共和国"));
         assert_eq!(first_match(&doc, &query_words("上海市").unwrap()), None);
+        // Letters kept apart by punctuation aren't the pair the index found.
+        let doc = normalize("東、京。それから東京都");
+        let at = first_match(&doc, &query_words("東京").unwrap()).unwrap();
+        assert!(doc[at..].starts_with("東京都"));
+        let doc = normalize("東京都、それから東、京都");
+        let at = first_match(&doc, &query_words("東、京都").unwrap()).unwrap();
+        assert!(doc[at..].starts_with("東、京都"));
     }
 
     /// The scan looks at the clock on the way through a long document, not only before it.
