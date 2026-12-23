@@ -100,6 +100,57 @@ grep -A 2 -Fx 'License: MIT' "$work/copyright" | grep -Fxq ' of charge.' || fail
 grep -A 1 -Fx 'License: BSD-3-Clause-Cat' "$work/copyright" |
     grep -Fxq ' Redistributions of source code must retain this. DAMAGE.' || fail "no text from inside a crate"
 
+# Crates under the Apache license alone: a notice of their own, else the named author. The blank
+# notice that the license has for others is nobody's.
+apache() {
+    crate "$one" one "license = \"Apache-2.0\"
+$1"
+    rm "$one/LICENSE-MIT"
+    printf '   Apache License\n\n   Copyright [yyyy] [name of copyright owner]\n   Copyright {yyyy} {name}\n%s' "$2" >"$one/$3"
+}
+holders() { sed -n '/^Files: vendor\/one-/,/^License: /p' "$work/copyright"; }
+expect() { # HOLDER LICENSE WHAT
+    copyright || { cat "$work/err" >&2; fail "refused $3"; }
+    printf 'Files: vendor/one-1.0.0/*\nCopyright: %s\nLicense: %s\n' "$1" "$2" >"$work/want"
+    holders | diff -u "$work/want" - || fail "$3"
+    reset
+}
+apache 'authors = ["Hal <hal@example.test>"]' '' LICENSE-APACHE
+expect Hal Apache-2.0 "an Apache-only crate with a named author"
+apache 'authors = ["Hal <hal@example.test>"]' '   Copyright The Ida Authors' LICENSE
+expect 'Copyright The Ida Authors' Apache-2.0 "an Apache-only crate with a notice"
+apache '' '' LICENSE-APACHE
+refuses "an Apache-only crate that names nobody" "one-1.0.0: no license file or author found"
+apache 'authors = ["Hal"]' '' other
+refuses "an Apache-only crate without a license file" "one-1.0.0: no license file or author found"
+apache 'authors = ["Hal"]' '' LICENSE
+echo 'Do what you want.' >"$one/LICENSE"
+refuses "another text called Apache's" "LICENSE is not the Apache-2.0 license"
+# Both licenses: MIT's exact notice, and what only Apache's file says.
+printf 'Apache License\nCopyright 2020 Ann <ann@example.test> and others\n' >"$one/LICENSE-APACHE"
+expect 'Copyright (c) 2020 Ann <ann@example.test> and others' 'MIT or Apache-2.0' "the same notice in both files"
+printf 'Apache License\nCopyright 2021 Jo\n' >"$one/LICENSE-APACHE"
+expect "$(printf 'Copyright (c) 2020 Ann <ann@example.test> and others\n Copyright 2021 Jo')" 'MIT or Apache-2.0' \
+    "another notice in Apache's file"
+mv "$one/LICENSE-MIT" "$one/LICENSE"
+expect 'Copyright (c) 2020 Ann <ann@example.test> and others' 'MIT or Apache-2.0' "one LICENSE file, MIT's"
+
+# SPDX lines in files must name what their paragraph names.
+spdx() { printf '// SPDX-License-Identifier: %s\n' "$1" >"$one/src/lib.rs"; }
+for good in MIT 'MIT OR Apache-2.0' '(apache-2.0 OR mit)' MIT/Apache-2.0; do
+    spdx "$good"
+    copyright || { cat "$work/err" >&2; fail "refused SPDX $good"; }
+done
+for bad in BSD-3-Clause:BSD-3-Clause 'MIT AND BSD-3-Clause:BSD-3-Clause' 'MIT OR GPL-2.0+:GPL-2.0-or-later' \
+    'Apache-2.0 WITH LLVM-exception:LLVM-exception' MIT-0:MIT-0 "?:SPDX '?'"; do
+    spdx "${bad%%:*}"
+    refuses "SPDX ${bad%%:*} in a crate under MIT or Apache-2.0" "src/lib.rs says ${bad#*:}, its paragraph"
+done
+printf '/* SPDX-License-Identifier: BSD-3-Clause */\n' >"$sys/lib/c.c"
+copyright || { cat "$work/err" >&2; fail "refused an SPDX line that a longer name covers"; }
+printf '/* SPDX-License-Identifier: MIT */\n' >"$sys/lib/c.c"
+refuses "an embedded file with another SPDX line" "lib/c.c says MIT"
+
 crate "$one" one 'license = "WTFPL"'
 refuses "an unknown license" "unknown license"
 crate "$one" one ''

@@ -46,7 +46,7 @@ NO_LICENSE_FILE = {
 }
 
 # Licenses a crate may have, printed in full: the license file's name, where the text
-# begins after the copyright notice.
+# begins after the copyright notice. Apache-2.0, the other one, is on every Debian system.
 FULL = {
     "MIT": ("license-mit", "Permission is hereby granted"),
     "Zlib": ("license-zlib", "This software is provided"),
@@ -147,6 +147,9 @@ SIGNS = [
     (r"placed in the public domain|author disclaims copyright|100% public domain", "public-domain"),
 ]
 SIGNS = [(re.compile(sign, re.I), license_) for sign, license_ in SIGNS]
+# The short form: "SPDX-License-Identifier: MIT OR Apache-2.0" (older files write "/").
+SPDX = re.compile(r"SPDX-License-Identifier:\s*(.*)", re.I)
+SPDX_TERMS = re.compile(r"\(*[\w.+/-]+\)*(?:\s+(?:AND|OR|WITH)\s+\(*[\w.+/-]+\)*)*", re.I)
 
 COMMENT = re.compile(r"^(?:[\s*#/;!]|<!--|dnl\b)+|\s*(?:\*/|-->)\s*$")
 TITLES = re.compile(r"(The )?MIT License( \(MIT\))?|UNICODE LICENSE V3|COPYRIGHT AND PERMISSION NOTICE", re.I)
@@ -184,7 +187,8 @@ def names(terms):
 def license_file(crate, name):
     """The crate's file with this license, whatever its name's case."""
     files = {path.name.lower(): path for path in sorted(crate.iterdir()) if path.is_file()}
-    found = [path for lower, path in files.items() if lower.startswith(FULL[name][0])]
+    start = FULL[name][0] if name in FULL else "license-apache"
+    found = [path for lower, path in files.items() if lower.startswith(start)]
     return found[0] if found else files.get("license")
 
 
@@ -192,6 +196,17 @@ def notice(text):
     """The copyright notice before a license text, as it is."""
     kept = [line.strip() for line in text.splitlines()]
     return [line for line in kept if line and not TITLES.fullmatch(line)]
+
+
+def apache_notice(text):
+    """The copyright lines of an Apache license file, not the blank one it has for others."""
+    kept = [line.strip() for line in text.splitlines()]
+    return [line for line in kept if line.startswith("Copyright ") and "yyyy" not in line]
+
+
+def same(line):
+    """The notice without its signs, to tell whether two say the same."""
+    return re.sub(r"\(c\)|©|copyright|\W", "", line.lower())
 
 
 def notices(paths):
@@ -244,11 +259,23 @@ def check_signs(crate, paths, terms):
     for path in paths:
         if LEGAL.fullmatch(path.name):
             continue
-        text = " ".join(" ".join(lines(read(path))).split())
-        for sign, license_ in SIGNS:
-            if sign.search(text) and not any(name.startswith(license_) for name in names(terms)):
+        text = lines(read(path))
+        flat = " ".join(" ".join(text).split())
+        says = [license_ for sign, license_ in SIGNS if sign.search(flat)]
+        for line in text:
+            if found := SPDX.search(line):
+                says += spdx_names(found.group(1)) or [f"SPDX {found.group(1)!r}"]
+        for license_ in says:
+            if not any(f"{name}-".lower().startswith(f"{license_.rstrip('-')}-".lower()) for name in names(terms)):
                 fail(f"{crate.name}: {path.relative_to(crate)} says {license_.rstrip('-')},"
                      f" its paragraph {terms!r}; read it and update EMBEDDED")
+
+
+def spdx_names(expression):
+    """The licenses (and exceptions) in an SPDX expression; none if it can't be read."""
+    match = SPDX_TERMS.match(expression)
+    found = re.split(r"[\s()/]+", match.group()) if match else []
+    return [re.sub(r"\+$", "-or-later", name) for name in found if name and name.upper() not in ("AND", "OR", "WITH")]
 
 
 def own_files(crate, name):
@@ -267,11 +294,21 @@ def own_files(crate, name):
 
 
 def crate_holders(crate, package, ids, texts):
-    """The crate's copyright notices, from its license files."""
+    """The crate's copyright notices, from its license files, else its named authors."""
     holders = []
-    for i in ids:
-        path = license_file(crate, i) if i in FULL else None
+    licensed = False
+    # Apache's last: the others ask for their notice word for word, so theirs is kept.
+    for i in sorted(ids, key=lambda i: i not in FULL):
+        path = license_file(crate, i)
         if path is None:
+            continue
+        if i not in FULL:
+            if "Apache License" in read(path):
+                licensed = True
+                known = [same(line) for line in holders]
+                holders += [line for line in apache_notice(read(path)) if same(line) not in known]
+            elif len(ids) == 1 or path.name.lower() != "license":
+                fail(f"{crate.name}: {path.name} is not the {i} license as we know it")
             continue
         before, start, after = read(path).partition(FULL[i][1])
         if not start:
@@ -281,9 +318,10 @@ def crate_holders(crate, package, ids, texts):
             fail(f"{crate.name}: {path.name} differs from the other {i} texts")
         holders += [line for line in notice(before) if line not in holders]
         # Unicode's notice is for its tables; the crate's own must come from elsewhere.
-        if i != "Unicode-3.0" and not notice(before) and not holders:
-            holders = [re.sub(r"\s*<.*>", "", person) for person in package.get("authors", [])]
-    if not any("Unicode, Inc" not in holder for holder in holders):
+        licensed = licensed or i != "Unicode-3.0"
+    if licensed and all("Unicode, Inc" in holder for holder in holders):
+        holders = [re.sub(r"\s*<.*>", "", person) for person in package.get("authors", [])] + holders
+    if all("Unicode, Inc" in holder for holder in holders):
         if crate.name not in NO_LICENSE_FILE:
             fail(f"{crate.name}: no license file or author found; read it and update NO_LICENSE_FILE")
         holders.append(NO_LICENSE_FILE[crate.name])
