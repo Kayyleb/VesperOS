@@ -9,6 +9,7 @@
 #   sh tools/test-iso.sh get [RUN]       download and decrypt the ISO of a build started by hand
 #                                        (default: the newest that worked)
 #   sh tools/test-iso.sh encrypt ISO     what the build runs: writes ISO.age
+#   sh tools/test-iso.sh check-key       what the build runs first: is there a public key?
 #
 # Needs age (brew install age, apt install age) and, for get, gh. Losing the private key only
 # means building the ISO again.
@@ -27,22 +28,38 @@ need() {
 	command -v "$1" >/dev/null 2>&1 || die "$1 is not installed (${2:-brew install $1, or apt install $1})"
 }
 
+have_key() {
+	grep -q '^age1' "$public" 2>/dev/null ||
+		die "no public key in $public, so no ISO can be uploaded. Run: sh tools/test-iso.sh key"
+}
+
 case ${1:-} in
 key)
 	need age-keygen 'brew install age, or apt install age'
-	[ ! -e "$private" ] || die "there is a key already: $private"
-	mkdir -p "$(dirname "$private")"
-	(umask 077 && age-keygen -o "$private" 2>/dev/null) || die 'age-keygen failed'
-	age-keygen -y "$private" >>"$public"
+	# A key that is there is kept: only its public half is added if the list lacks it.
+	if [ ! -e "$private" ]; then
+		mkdir -p "$(dirname "$private")"
+		# Under its real name only once it is complete. age-keygen prints the public key.
+		rm -f "$private.new"
+		(umask 077 && age-keygen -o "$private.new" >/dev/null) || {
+			rm -f "$private.new"
+			die 'age-keygen failed'
+		}
+		mv "$private.new" "$private"
+	fi
+	line=$(age-keygen -y "$private") || die "cannot read the key in $private"
+	grep -qxF "$line" "$public" 2>/dev/null || printf '%s\n' "$line" >>"$public"
 	echo "The private key is in $private. Never share or commit it."
 	echo "The public key is now in $public: commit that file."
+	;;
+check-key)
+	have_key
 	;;
 encrypt)
 	iso=${2:?usage: test-iso.sh encrypt ISO}
 	need age
 	[ -f "$iso" ] || die "no such file: $iso"
-	grep -q '^age1' "$public" 2>/dev/null ||
-		die "no public key in $public, so the ISO is not uploaded. Run: sh tools/test-iso.sh key"
+	have_key
 	rm -f "$iso.age"
 	age --encrypt --recipients-file "$public" --output "$iso.age" "$iso" || {
 		rm -f "$iso.age"
