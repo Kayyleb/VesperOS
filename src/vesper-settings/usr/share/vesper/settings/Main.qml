@@ -3,7 +3,7 @@
 // System Settings, unchanged; File Search opens Vesper's own page (FileSearch.qml) in
 // this window. Nothing in KDE is hidden or patched.
 //
-// Run by Qt's qml runtime (/usr/local/bin/vesper-settings). Commands are fixed strings
+// Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
 // The page ids are checked against the image at build time
 // (config/hooks/live/0420-vesper-settings.hook.chroot).

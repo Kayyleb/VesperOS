@@ -2,7 +2,8 @@
 # Vesper's own packages (src/*/debian; make iso puts them in config/packages.chroot) must be
 # in the image exactly as they were built. config/includes.chroot is copied over them and the
 # other hooks run after them, so a file changed there would win without a word, until an
-# update put the package's back. Changes nothing.
+# update put the package's back. So would a command of the same name in /usr/local/bin, which
+# comes first in PATH, and which no update would ever replace. Changes nothing.
 set -eu
 
 fail() {
@@ -10,9 +11,16 @@ fail() {
 	exit 1
 }
 
-for package in vesper-branding vesper-icons-fluent vesper-launcher vesper-search vesper-theme; do
+# VESPER_ROOT (default empty) prefixes /usr/local/bin; tests use it.
+local_bin=${VESPER_ROOT:-}/usr/local/bin
+
+for package in vesper-branding vesper-icons-fluent vesper-launcher vesper-search vesper-settings vesper-theme; do
 	status=$(dpkg-query -W -f '${db:Status-Status}' "$package" 2>/dev/null) || :
 	[ "$status" = installed ] || fail "$package is not installed (config/packages.chroot)"
 	changed=$(dpkg --verify "$package" 2>&1) || changed="${changed:-dpkg --verify failed}"
 	[ -z "$changed" ] || fail "$package's files were changed: $changed"
+	files=$(dpkg-query -L "$package") || fail "cannot list $package's files"
+	for command in $(printf '%s\n' "$files" | sed -n 's#^/usr/bin/##p'); do
+		[ ! -e "$local_bin/$command" ] || fail "$local_bin/$command hides $package's $command"
+	done
 done

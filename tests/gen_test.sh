@@ -951,8 +951,8 @@ if mode == 'static':
     for launcher in launchers:
         scheme, _, desktop_id = launcher.partition(':')
         if desktop_id == 'org.vesper.settings.qml.desktop':
-            assert (Path('config/includes.chroot/usr/share/applications') / desktop_id).is_file(), (
-                f'{launcher}: missing desktop file in image'
+            assert (Path('src/vesper-settings/usr/share/applications') / desktop_id).is_file(), (
+                f'{launcher}: missing desktop file in its package'
             )
         elif scheme == 'applications':
             assert providers[desktop_id] & packages, f'{launcher}: no provider in package lists'

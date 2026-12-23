@@ -30,7 +30,7 @@ PY
 grep -qx 'license = "GPL-3.0-or-later"' src/vesper-search/Cargo.toml ||
     fail "Cargo.toml doesn't state the license"
 # The first Files paragraph is Vesper's own; the crates' follow.
-for package in vesper-branding vesper-launcher vesper-search vesper-theme; do
+for package in vesper-branding vesper-launcher vesper-search vesper-settings vesper-theme; do
     grep -A 2 -Fx 'Files: *' src/$package/debian/copyright | grep -qx 'License: GPL-3.0-or-later' ||
         fail "the $package package doesn't state its license"
 done

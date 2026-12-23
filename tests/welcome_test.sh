@@ -318,8 +318,8 @@ mkdir -p "$image/usr/share/vesper/welcome" "$image/usr/share/applications" "$ima
 cp "$share"/vesper/welcome/*.qml "$image/usr/share/vesper/welcome/"
 cp "$entry" "$image/usr/share/applications/"
 cp "$cmd" "$image/usr/local/bin/vesper-welcome"
-printf '#!/bin/sh\n' >"$image/usr/local/bin/vesper-settings"
-chmod +x "$image/usr/local/bin/vesper-welcome" "$image/usr/local/bin/vesper-settings"
+printf '#!/bin/sh\n' >"$image/usr/bin/vesper-settings"
+chmod +x "$image/usr/local/bin/vesper-welcome" "$image/usr/bin/vesper-settings"
 for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	printf '#!/bin/sh\n: >"$HOOK_QML_CALLED"\nexit 1\n' >"$image/usr/bin/$prog"
 	chmod +x "$image/usr/bin/$prog"
@@ -351,7 +351,7 @@ hook() {
 hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
 	usr/share/vesper/welcome/NetworkProbe.qml usr/share/applications/org.vesper.welcome.qml.desktop \
-	usr/local/bin/vesper-welcome usr/local/bin/vesper-settings usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
+	usr/local/bin/vesper-welcome usr/bin/vesper-settings usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
 	usr/bin/kwriteconfig6 usr/bin/kcmshell6 usr/bin/kioclient \
 	"$qt/qml/QtQuick/Controls" "$qt/qml/QtQuick/Layouts" "$qt/qml/QtQuick/Window" "$qt/qml/org/kde/kirigami" \
 	"$qt/qml/org/kde/plasma/plasma5support" "$qt/qml/org/kde/plasma/networkmanagement" \

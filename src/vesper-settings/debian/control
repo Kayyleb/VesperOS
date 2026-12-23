@@ -1,0 +1,49 @@
+Source: vesper-settings
+Section: kde
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-settings
+Architecture: all
+# The KDE settings pages its tiles open (bluedevil to plasma-pa, plasma-workspace, powerdevil),
+# what opens them (libkf6kcmutils-bin, systemsettings) and the updates (plasma-discover), Qt's
+# qml runtime with the modules the window imports, and for vesper-appearance the color schemes
+# (vesper-theme) and KDE's commands that set them (libkf6config-bin, plasma-workspace).
+Depends:
+ bluedevil,
+ kinfocenter,
+ kscreen,
+ libkf6config-bin,
+ libkf6kcmutils-bin,
+ plasma-desktop,
+ plasma-discover,
+ plasma-nm,
+ plasma-pa,
+ plasma-workspace,
+ powerdevil,
+ qml-qt6,
+ qml6-module-org-kde-kirigami,
+ qml6-module-org-kde-plasma-plasma5support,
+ qml6-module-qtcore,
+ qml6-module-qtquick,
+ qml6-module-qtquick-controls,
+ qml6-module-qtquick-dialogs,
+ qml6-module-qtquick-layouts,
+ systemsettings,
+ vesper-theme,
+ ${misc:Depends},
+# The File Search page switches between Baloo and this.
+Recommends:
+ vesper-search,
+Description: Vesper Settings, everyday settings in one window
+ A short, searchable list of the settings people need most: network, sound,
+ displays, colors, power, updates. Each opens KDE's own page for it, and all of
+ KDE's System Settings is one click away.
+ .
+ Also vesper-appearance, a command that switches between light and dark mode
+ and sets the accent color.

@@ -249,6 +249,10 @@ mkdir "$work/bin"
 cat >"$work/bin/dpkg-query" <<'FAKE'
 #!/bin/sh
 for last; do :; done
+if [ "$1" = -L ]; then
+    printf '/.\n/usr/bin\n/usr/bin/%s\n/usr/bin/%s-two\n/usr/share/x\n' "$last" "$last"
+    exit
+fi
 [ "$last" != "$MISSING" ] || { echo "no packages found" >&2; exit 1; }
 printf installed
 FAKE
@@ -259,7 +263,8 @@ cat >"$work/bin/dpkg" <<'FAKE'
 [ "$2" != "$BROKEN" ] || exit 2
 FAKE
 chmod +x "$work/bin/"*
-hook() { env PATH="$work/bin:$PATH" MISSING= CHANGED= BROKEN= STATUS=0 "$@" \
+mkdir -p "$work/root/usr/local/bin"
+hook() { env PATH="$work/bin:$PATH" VESPER_ROOT="$work/root" MISSING= CHANGED= BROKEN= STATUS=0 "$@" \
     sh config/hooks/live/0970-vesper-packages.hook.chroot >"$work/log" 2>&1; }
 hook || { cat "$work/log" >&2; fail "the hook refuses a good image"; }
 for package in src/*/debian; do
@@ -271,5 +276,9 @@ for package in src/*/debian; do
         grep -Fq /usr/share/x "$work/log" || fail "the hook doesn't name the changed file"
     done
     if hook BROKEN="$package"; then fail "the hook accepts a failing dpkg"; fi
+    echo old >"$work/root/usr/local/bin/$package-two"
+    if hook; then fail "the hook accepts another $package-two in /usr/local/bin"; fi
+    grep -Fq "$work/root/usr/local/bin/$package-two hides" "$work/log" || fail "the hook doesn't name that command"
+    rm "$work/root/usr/local/bin/$package-two"
 done
 echo 'PASS: the image check'

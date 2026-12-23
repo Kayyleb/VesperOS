@@ -57,12 +57,13 @@ pattern for the rest ("How a package is made", below):
 
 | Package | Holds | Depends on (examples) |
 |---|---|---|
-| `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo | as now |
+| `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo (not moved yet: still copied to `/usr/local/bin`) | as now |
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `vesper-branding` (its icon) |
-| `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open |
+| `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open, `plasma-discover`, `vesper-theme` (the color schemes) |
+| `vesper-welcome` | Welcome to Vesper (once the open changes to it are merged) | `plasma-nm`, the QML modules it imports |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
@@ -134,7 +135,8 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
 - **lintian** runs on every build, and an error fails it. No overrides so far.
 - **Into the image:** `tools/stage-debs.sh` takes exactly the version each changelog names.
   The package build fails if `config/includes.chroot` has a file the package owns, and the
-  0970 hook fails the image if any of a package's files was changed after it was installed.
+  0970 hook fails the image if any of a package's files was changed after it was installed,
+  or if `/usr/local/bin` has a command of the same name, which would win.
 - **In CI** each package has a job that builds it, builds it again from its source, and tries
   it in a clean trixie (`tests/packages/PACKAGE.sh`); the ISO takes those files.
 
@@ -281,6 +283,7 @@ misses files that maintainer scripts create).
   - The launcher: one that was opened before stays the old one until the next login; one
     that wasn't is the new one at its first use, opened by the old button. So what those two
     files pass each other doesn't change (`tests/launcher_test.sh`).
+  - Settings: an open window stays the old one, the next one is new.
 - Security updates: see "Decisions".
 
 ### 5. Testing the update path
@@ -341,8 +344,9 @@ point release could change it on installed machines.
    `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
-   `vesper-branding` and `vesper-launcher` first (done), then Settings, then `vesper-defaults`. Each gets its
-   `Depends` and the ownership checks from the first.
+   `vesper-branding`, `vesper-launcher` and `vesper-settings` first (done), then
+   `vesper-welcome` and `vesper-defaults`. Each gets its `Depends` and the ownership checks
+   from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.
 5. The upgrade and failure tests (5). **No update goes to testers until they pass.** Then
