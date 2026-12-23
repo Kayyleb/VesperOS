@@ -28,7 +28,8 @@ bad() {
 #   asked    contacts a server only after the user has turned that on or asked for it
 #   claim:X  contacts a server by itself: row X of the privacy page
 # A name that isn't in the image does no harm here, except a claim's: its row would be wrong.
-list=$(cat <<'LIST'
+known() {
+	cat <<'LIST'
 claim:clock system systemd-timesyncd.service - sets the clock, from Debian's NTP pool
 claim:updates autostart org.kde.discover.notifier.desktop - looks for updates: Debian, Brave, Flathub
 asked autostart org.kde.kdeconnect.daemon.desktop - KDE Connect, through /usr/lib/vesper/kdeconnect-daemon
@@ -85,7 +86,8 @@ local autostart xdg-user-dirs.desktop - folder names
 local cron cron.daily/apt-compat - what the apt timers do, without systemd
 local cron cron.d/e2scrub_all cron.daily/dpkg cron.daily/logrotate cron.daily/man-db cron.weekly/man-db - housekeeping
 LIST
-)
+}
+list=$(known)
 
 # masked SCOPE NAME: the unit is linked to /dev/null, so nothing can start it.
 masked() {
@@ -129,7 +131,7 @@ found=$(
 	for job in "$root"/var/spool/cron/crontabs/*; do
 		[ ! -e "$job" ] || printf 'cron crontabs/%s\n' "${job##*/}"
 	done
-	# /etc/crontab: Debian's only runs the folders above.
+	# /etc/crontab: as Debian ships it, it only runs the folders above.
 	[ ! -f "$root/etc/crontab" ] || ! grep -E '^[[:space:]]*[0-9*@]' "$root/etc/crontab" |
 		grep -qvE 'run-parts --report /etc/cron\.(hourly|daily|weekly|monthly|yearly)' || echo 'cron crontab'
 	for script in "$root"/etc/rc[S2345].d/S??*; do

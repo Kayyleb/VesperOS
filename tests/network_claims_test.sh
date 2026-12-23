@@ -1,11 +1,12 @@
 #!/bin/sh
-# The 0470-network-claims hook: every enabled timer and autostart entry must be known, and
-# nothing in the image may add a request the privacy page doesn't mention. Runs against a
-# fake root with a fake dpkg-query.
+# The 0470-network-claims hook: everything that starts by itself in the image must be known,
+# and nothing may add a request the privacy page doesn't mention. Runs against fake roots
+# made from tests/network_claims/image.txt, with a fake dpkg-query and apt-config.
 set -eu
 
 cd "$(dirname "$0")/.."
 hook=$PWD/config/hooks/live/0470-network-claims.hook.chroot
+image=$PWD/tests/network_claims/image.txt
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -23,104 +24,188 @@ cat >"$work/bin/dpkg-query" <<'EOF'
 [ -n "${FAKE_CONNECTIVITY:-}" ] || exit 1
 printf '%s' "$FAKE_CONNECTIVITY"
 EOF
-chmod +x "$work/bin/dpkg-query"
+# What the real one prints, from $work/apt; without the file it fails.
+cat >"$work/bin/apt-config" <<EOF
+#!/bin/sh
+[ "\$*" = dump ] || exit 9
+exec cat "$work/apt"
+EOF
+chmod +x "$work/bin/dpkg-query" "$work/bin/apt-config"
 
-# A tree like the built image: the timers and autostart entries CI's boot reported.
+# One good tree, copied for each case.
+good=$work/good
+grep '^/' "$image" | while IFS= read -r path; do
+	mkdir -p "$good$(dirname "$path")"
+	case $path in
+		*/systemd/*) ln -s "/nowhere/${path##*/}" "$good$path" ;;
+		*) printf '[Desktop Entry]\nType=Application\n' >"$good$path" ;;
+	esac
+done
+mkdir -p "$good/etc/skel" "$good/etc/NetworkManager/conf.d" "$good/usr/lib/NetworkManager/conf.d" "$good/etc/rc5.d" \
+	"$good/usr/lib/systemd/system/systemd-logind.service.d"
+ln -s /dev/null "$good/etc/systemd/system/fwupd-refresh.timer"
+printf 'SHELL=/bin/sh\n# m h dom mon dow user command\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n25 6\t* * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }\n' >"$good/etc/crontab"
+# An init script with a unit isn't run as a script; a drop-in may name what is known, and targets.
+ln -s ../init.d/ufw "$good/etc/rc5.d/S01ufw"
+: >"$good/usr/lib/systemd/system/ufw.service"
+printf '[Unit]\nWants=dbus.socket network.target\nAfter=phone-home.service\n' >"$good/usr/lib/systemd/system/systemd-logind.service.d/dbus.conf"
+printf '[main]\nplugins=ifupdown,keyfile\n\n[connectivity]\n#uri=http://example.org\nuri=\n\n[device]\nuri=unrelated\n' \
+	>"$good/etc/NetworkManager/NetworkManager.conf"
+printf '[Global]\nFeedbackLevel=0\n' >"$good/etc/xdg/PlasmaUserFeedback"
+printf '[DrKonqi]\nSentry=false\n#Sentry=true\n' >"$good/etc/xdg/drkonqirc"
+printf '[Module-geotimezoned]\nautoload=no\n[Module-appmenu]\nautoload=true\n' >"$good/etc/xdg/kded5rc"
+cat >"$work/apt.good" <<'EOF'
+APT "";
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "";
+APT::Periodic::AutocleanInterval "7";
+EOF
+
 new_root() {
 	root=$work/$1
-	mkdir -p "$root/etc/systemd/system/timers.target.wants" "$root/etc/systemd/user/timers.target.wants" \
-		"$root/etc/systemd/user/plasma-core.target.wants" "$root/usr/lib/systemd/system/timers.target.wants" \
-		"$root/etc/xdg/autostart" "$root/etc/apt/apt.conf.d" "$root/etc/NetworkManager/conf.d" "$root/etc/skel"
-	for t in apt-daily apt-daily-upgrade dpkg-db-backup e2scrub_all fstrim logrotate man-db \
-		snapper-boot snapper-cleanup snapper-timeline fwupd-refresh; do
-		ln -s "/usr/lib/systemd/system/$t.timer" "$root/etc/systemd/system/timers.target.wants/$t.timer"
-	done
-	ln -s /dev/null "$root/etc/systemd/system/fwupd-refresh.timer"
-	ln -s ../systemd-tmpfiles-clean.timer "$root/usr/lib/systemd/system/timers.target.wants/systemd-tmpfiles-clean.timer"
-	for t in drkonqi-coredump-cleanup drkonqi-sentry-postman; do
-		ln -s "/usr/lib/systemd/user/$t.timer" "$root/etc/systemd/user/timers.target.wants/$t.timer"
-	done
-	ln -s /usr/lib/systemd/user/drkonqi-sentry-postman.timer \
-		"$root/etc/systemd/user/plasma-core.target.wants/drkonqi-sentry-postman.timer"
-	for e in at-spi-dbus-bus baloo_file calamares-desktop-icon gmenudbusmenuproxy kaccess kglobalacceld kup-daemon \
-		orca-autostart org.kde.discover.notifier org.kde.kdeconnect.daemon org.kde.plasma-fallback-session-restore \
-		org.kde.plasmashell org.kde.xwaylandvideobridge org.vesper.welcome.qml pam_kwallet_init \
-		polkit-kde-authentication-agent-1 powerdevil xdg-user-dirs xembedsniproxy; do
-		printf '[Desktop Entry]\nType=Application\n' >"$root/etc/xdg/autostart/$e.desktop"
-	done
-	printf 'APT::Periodic::Update-Package-Lists "0";\n// APT::Periodic::Unattended-Upgrade "1";\n' >"$root/etc/apt/apt.conf.d/20periodic"
-	printf '[main]\nplugins=ifupdown,keyfile\n\n[connectivity]\n#uri=http://example.org\nuri=\n\n[device]\nuri=unrelated\n' \
-		>"$root/etc/NetworkManager/NetworkManager.conf"
-	printf '[Global]\nFeedbackLevel=0\n' >"$root/etc/xdg/PlasmaUserFeedback"
-	printf '[DrKonqi]\nSentry=false\n' >"$root/etc/xdg/drkonqirc"
+	cp -R "$good" "$root"
+	cp "$work/apt.good" "$work/apt"
 }
 
 run_hook() {
 	PATH="$work/bin:$PATH" VESPER_ROOT="$root" FAKE_CONNECTIVITY="${connectivity:-}" sh "$hook" >"$work/out" 2>&1
 }
 
-new_root good
+new_root ours
 before=$(find "$root" | sort | cksum)
 run_hook || { cat "$work/out" >&2; fail 'rejected an image like ours'; }
-grep -q '32 timers and autostart entries, all known' "$work/out" || fail "unexpected output: $(cat "$work/out")"
+# Targets, and the masked firmware timer, don't count; a unit linked twice counts once.
+count=$(grep '^/' "$image" | sed 's|^/etc/cron\.|cron cron.|; s|.*/systemd/\([a-z]*\)/.*/|\1 |; s|.*/autostart/|autostart |' |
+	grep -Ev '\.target$|fwupd-refresh|^/etc/crontab$' | LC_ALL=C sort -u | wc -l | tr -d ' ')
+[ "$count" -gt 100 ] || fail "image.txt gave only $count names"
+grep -q ": $count things start by themselves, all known" "$work/out" || fail "expected $count: $(cat "$work/out")"
 [ "$before" = "$(find "$root" | sort | cksum)" ] || fail 'the hook changed the image'
-# Our own entry must be known under the name it ships with.
 for f in config/includes.chroot/etc/xdg/autostart/*.desktop; do
-	[ -e "$root/etc/xdg/autostart/${f##*/}" ] || fail "${f##*/} is not in this test's image"
+	grep -qx "/etc/xdg/autostart/${f##*/}" "$image" || fail "${f##*/} is not in image.txt"
 done
-echo 'PASS: the timers and autostart entries of our image are all known'
+echo "PASS: all $count things that start by themselves in our image are known"
 
-# reject NAME TEXT: the hook must fail on $root and say TEXT.
+# reject NAME TEXT...: the hook must fail on $root and say each TEXT.
 reject() {
-	if run_hook; then fail "$1: accepted"; fi
-	grep -qF -- "$2" "$work/out" || { cat "$work/out" >&2; fail "$1: did not say [$2]"; }
-	echo "PASS: rejects $1"
+	what=$1
+	shift
+	if run_hook; then fail "$what: accepted"; fi
+	for text in "$@"; do
+		grep -qF -- "$text" "$work/out" || { cat "$work/out" >&2; fail "$what: did not say [$text]"; }
+	done
+	echo "PASS: rejects $what"
 }
+# Every type of unit, in every folder systemd reads, however it is started.
 n=0
-for place in etc/systemd/system/timers.target.wants usr/lib/systemd/system/multi-user.target.wants \
-	etc/systemd/user/default.target.wants usr/lib/systemd/user/timers.target.requires \
-	usr/local/lib/systemd/system/timers.target.upholds; do
+while read -r place unit scope; do
 	n=$((n + 1))
-	new_root "timer$n"
+	new_root "unit$n"
 	mkdir -p "$root/$place"
-	ln -s /nowhere/phone-home.timer "$root/$place/phone-home.timer"
-	scope=${place#*systemd/}
-	reject "an unknown timer in $place" "${scope%%/*}/phone-home.timer starts by itself"
+	ln -s "/nowhere/$unit" "$root/$place/$unit"
+	reject "$unit in $place" "  $scope $unit"
+done <<'EOF'
+etc/systemd/system/timers.target.wants phone-home.timer system
+etc/systemd/system/multi-user.target.wants phone-home.service system
+usr/lib/systemd/system/sockets.target.wants phone-home.socket system
+usr/local/lib/systemd/system/any.service.upholds phone-home.service system
+etc/systemd/system/paths.target.requires phone-home.path system
+etc/systemd/user/default.target.wants phone-home.service user
+usr/lib/systemd/user/plasma-core.target.wants phone-home.path user
+usr/share/systemd/user/timers.target.requires phone-home.timer user
+etc/xdg/systemd/user/default.target.upholds phone-home.service user
+etc/skel/.config/systemd/user/timers.target.wants phone-home.timer user
+etc/skel/.local/share/systemd/user/default.target.wants phone-home.service user
+etc/systemd/user/timers.target.wants fstrim.timer user
+usr/lib/systemd/user/default.target.wants systemd-timesyncd.service user
+EOF
+n=0
+while read -r place line; do
+	n=$((n + 1))
+	new_root "dropin$n"
+	mkdir -p "$root/$place"
+	printf '[Unit]\n%s\n' "$line" >"$root/$place/x.conf"
+	reject "$line in $place" '  system phone-home.timer'
+done <<'EOF'
+etc/systemd/system/timers.target.d Wants=phone-home.timer
+usr/lib/systemd/system/ufw.service.d Upholds = dbus.socket phone-home.timer
+etc/systemd/system/basic.target.d Requires=phone-home.timer
+usr/local/lib/systemd/system/basic.target.d BindsTo=phone-home.timer
+EOF
+for job in cron.daily/sync cron.hourly/sync cron.d/sync cron.monthly/sync; do
+	new_root "cron-${job%%/*}"
+	mkdir -p "$root/etc/${job%%/*}"
+	: >"$root/etc/$job"
+	reject "a job in /etc/$job" "  cron $job"
 done
-# The scope counts: a user timer isn't known because a system one of that name is.
-new_root scope
-ln -s /nowhere "$root/etc/systemd/user/timers.target.wants/fstrim.timer"
-reject 'a known name in the other scope' 'user/fstrim.timer starts by itself'
+new_root crontabs
+mkdir -p "$root/var/spool/cron/crontabs"
+: >"$root/var/spool/cron/crontabs/root"
+reject "a user's crontab" '  cron crontabs/root'
+new_root crontab
+echo '@daily root curl https://example.org' >>"$root/etc/crontab"
+reject 'an extra line in /etc/crontab' '  cron crontab'
+new_root init
+ln -s ../init.d/phoned "$root/etc/rc5.d/S20phoned"
+reject 'an init script without a unit' '  init phoned'
 new_root unmasked
 rm "$root/etc/systemd/system/fwupd-refresh.timer"
-reject 'the firmware timer when it is not masked' 'system/fwupd-refresh.timer starts by itself'
+reject 'the firmware timer when it is not masked' '  system fwupd-refresh.timer'
 new_root entry
 : >"$root/etc/xdg/autostart/org.example.sync.desktop"
-reject 'an unknown autostart entry' 'autostart/org.example.sync.desktop starts by itself'
-new_root skel
-mkdir -p "$root/etc/skel/.config/autostart"
-: >"$root/etc/skel/.config/autostart/sync.desktop"
-reject 'an autostart entry for new users' 'autostart/sync.desktop starts by itself'
+mkdir -p "$root/etc/skel/.config/autostart" "$root/etc/systemd/system/multi-user.target.wants"
+: >"$root/etc/skel/.config/autostart/other.desktop"
+ln -s /nowhere "$root/etc/systemd/system/multi-user.target.wants/phone-home.service"
+: >"$root/etc/cron.daily/sync"
+reject 'several at once, naming them all' '  autostart org.example.sync.desktop' '  autostart other.desktop' \
+	'  system phone-home.service' '  cron cron.daily/sync'
 new_root norow
-rm "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"
-reject 'a row of the privacy page with nothing behind it' 'org.kde.discover.notifier.desktop is a row'
-new_root periodic
-printf 'APT::Periodic::Update-Package-Lists "1";\n' >"$root/etc/apt/apt.conf.d/20auto-upgrades"
-reject 'daily downloads by apt' 'apt downloads by itself'
-new_root nm
-printf '[connectivity]\nuri=http://network-test.debian.org/nm\n' >"$root/etc/NetworkManager/conf.d/20-connectivity.conf"
-reject "NetworkManager's connectivity check" 'connectivity check'
-new_root package
-connectivity=installed
-reject "the package that turns it on" 'network-manager-config-connectivity-debian is installed'
-connectivity=
-new_root feedback
-printf '[Global]\nFeedbackLevel=64\n' >"$root/etc/xdg/PlasmaUserFeedback"
-reject "KDE's usage data" 'usage data or automatic crash reports'
-new_root sentry
-mkdir -p "$root/etc/skel/.config"
-printf '[DrKonqi]\nSentry=true\n' >"$root/etc/skel/.config/drkonqirc"
-reject 'automatic crash reports' 'usage data or automatic crash reports'
+rm "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop" "$root/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"
+reject 'rows of the privacy page with nothing behind them' 'claim:updates autostart org.kde.discover.notifier.desktop' \
+	'claim:clock system systemd-timesyncd.service'
 root=$work/empty
 mkdir "$root"
 reject 'an empty tree' 'is this the image?'
+
+# Settings.
+new_root aptly
+for line in 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "always";' \
+	'apt::periodic::Download-Upgradeable-Packages "10";'; do
+	{ cat "$work/apt.good"; echo "$line"; } >"$work/apt"
+	reject "apt with $line" "apt downloads by itself: $line"
+done
+rm "$work/apt"
+reject 'an image whose apt settings cannot be read' 'apt-config dump failed'
+for dir in etc/NetworkManager/conf.d usr/lib/NetworkManager/conf.d; do
+	new_root "nm-${dir%%/*}"
+	printf '[connectivity]\nuri=http://network-test.debian.org/nm\n' >"$root/$dir/20-connectivity.conf"
+	reject "NetworkManager's connectivity check in $dir" "$dir/20-connectivity.conf turns on NetworkManager's connectivity check"
+done
+new_root nm-main
+printf '[connectivity]\nuri = http://network-test.debian.org/nm\n' >"$root/etc/NetworkManager/NetworkManager.conf"
+reject "NetworkManager's connectivity check in its main file" 'NetworkManager.conf turns on'
+new_root package
+connectivity=installed
+reject 'the package that turns it on' 'network-manager-config-connectivity-debian is installed'
+connectivity=
+# KDE takes everything but false, no, off and 0 as on.
+n=0
+while IFS='|' read -r file group line; do
+	n=$((n + 1))
+	new_root "kde$n"
+	mkdir -p "$root/$(dirname "$file")"
+	printf '[Other]\nx=1\n%s\n%s\n' "$group" "$line" >"$root/$file"
+	reject "$line in $file" "is turned on" "$file: $group $line"
+done <<'EOF'
+etc/xdg/PlasmaUserFeedback|[Global]|FeedbackLevel=16
+etc/skel/.config/PlasmaUserFeedback|[Global][$i]|FeedbackLevel[$i]=64
+etc/xdg/drkonqirc|[DrKonqi]|Sentry=true
+etc/xdg/drkonqirc|[DrKonqi]|Sentry[$i]=true
+etc/xdg/drkonqirc|[DrKonqi]|Sentry=1
+etc/xdg/drkonqirc|[DrKonqi]|Sentry=On
+etc/xdg/drkonqirc|[DrKonqi]|Sentry = yes
+etc/skel/.config/drkonqirc|[DrKonqi]|Sentry=TRUE
+etc/xdg/kded5rc|[Module-geotimezoned]|autoload=true
+etc/xdg/kded6rc|[Module-geotimezoned][$i]|autoload=1
+etc/skel/.config/kded5rc|[Module-geotimezoned]|autoload[$i]=true
+EOF

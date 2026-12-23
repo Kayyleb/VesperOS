@@ -201,12 +201,17 @@ install, and the build fails if it or any NetworkManager `[connectivity]` URI is
 
 The rows are one list, `claims` in `Privacy.qml`. They are kept true three ways:
 
-- **Build hook** (`0470-network-claims`, a hook of its own), the main one: every enabled system or user timer and every
-  `/etc/xdg/autostart` entry in the image must be on an allowlist, each marked "stays
-  local", "only after the user asked", or tied to a row of `claims` (`claim:updates` so far;
-  step 3b names its rows the same, and checks that). A package that brings a new one fails the build
-  until someone looks at it. Also: the connectivity package and `popularity-contest` are
-  absent, and KDE's usage-data feedback is left at its default (off).
+- **Build hook** (`0470-network-claims`, a hook of its own), the main one: everything the
+  image starts at boot, at login or on a schedule must be on an allowlist: units of every type
+  that a `.wants`, `.requires` or `.upholds` folder or a drop-in starts (system and user, new
+  users' home included), autostart entries, cron jobs, and init scripts without a unit. Each
+  is marked "contacts no server", "only after the user asked", or tied to a row of `claims`
+  (`claim:updates` and `claim:clock` so far; step 3b names its rows the same, and checks that).
+  A package that brings a new one fails the build until someone looks at it. It doesn't follow
+  what those start in turn (a unit's own `Wants=`, D-Bus services, kded's modules). Also: the
+  connectivity package and `popularity-contest` are absent, apt downloads nothing by itself,
+  and KDE's usage data, automatic crash reports and time zone lookup (kded's `geotimezoned`,
+  which asks `geoip.kde.org`) are left at their default (off).
 - **Runtime, in the boot test:** the firewall's live rules, AppArmor and listening sockets
   (`tests/boot/check-privacy.sh`, PRs #39 and #45, done).
 - **Network capture**, on an installed disk (the updates plan's gate), not the live ISO:
@@ -252,6 +257,10 @@ the page says "connected to a network", never "online".
   radio buttons with names ("Sage, selected"); headings use the heading role. Checked by
   a QML test that walks every page. Orca ships from step 3a (owner
   decision 6); in a VM it read Welcome's pages and buttons, and the installer's, which runs as root.
+  Limits, which the README states: Orca's own key commands may not work in every app (KWin
+  has the accessibility keyboard interface they need on Wayland only from Plasma 6.4; trixie
+  has 6.3), the login screen doesn't speak, and the live session's choice isn't carried over
+  to the installed system.
 - **Contrast and color:** colors come from the Vesper color schemes (Kirigami.Theme),
   which `make gen` already checks at 4.5:1. Preview cards and swatches come from a
   `Tokens.qml` written by the launcher's generator (`tools/gen/launcher.py`, extended
@@ -293,13 +302,14 @@ the page says "connected to a network", never "online".
    loads Main.qml in live mode. "Seen" is written when the window is visible (above). Tests
    also cover logging out and in with Welcome open. Boot test: see below.
 3. **First-login pages, without AI**, in two PRs; needs PR #45.
-   - **3a, what the pages promise** (done): the timer and autostart allowlist; no lookup by
+   - **3a, what the pages promise** (done): the allowlist of what starts by itself; no lookup by
      the installer (there was none, see above); Orca and espeak-ng's voices in the image,
      with Meta+Alt+S on the live session's first page (a build hook checks that the voice makes
      sound); Discover's first refresh stays 5 minutes after login until the owner decides
      below. The installer can't be made to insist on a time zone by its settings: its Location page
      always has a zone and its Next button is always on, and with none configured it takes New
-     York. So it starts on St Helena (`etc/calamares/modules/locale.conf` says why): nobody
+     York. So it starts on the zone set in the live session, if there is one (`vesper-install`
+     passes it on), and else on St Helena (`etc/calamares/modules/locale.conf` says why): nobody
      takes that for their own, and left alone the clock shows UTC. Step 3b's first page could
      point it out when `/etc/timezone` still says `Atlantic/St_Helena`.
    - **3b, the pages:** Welcome, Privacy, Network, Look, Apps and updates, Tour;
