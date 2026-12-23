@@ -208,30 +208,39 @@ off: the extraction thread stops and kills any worker, the readers and the write
 **Schema:**
 
 - `meta`: schema version, the names index's incarnation, one extractor version per group.
-- `docs(id, text_id, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)`: one row
-  per file tried, keyed by `entries.id`, pointing to its text by an id of the text's own,
-  which never changes. So a rename or a moved folder costs nothing, and a names rebuild
+- `docs(id, entry, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)`: one row
+  per file tried: its text's own id, which never changes, and the file's `entries.id`
+  (`entry`). So a rename or a moved folder costs nothing, and a names rebuild
   changes only these small rows. `state` is
   `ok`, `partial`, `empty`, `evicted`, or a skip or failure reason.
-- `texts`: an ordinary FTS5 table, one row per document (rowid = `docs.text_id`), holding
-  its text: `fts5(text, tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co
-  M*'")`, `detail=full` (phrases are needed, below), FTS5 `secure-delete` and SQLite
-  `secure_delete` on. One row per document means every word of a query can be anywhere in
-  it. (`contentless_delete` tables can't take `secure-delete`, per the FTS5 docs, and
-  snippets need the text, so the text is stored once, in FTS5's own content table.) M4
-  cuts its embedding chunks from this text; this index has none.
+- `bodies(id, text)`: the text itself, one row per document (id = `docs.id`), as it was
+  read apart from step 1 below. Snippets are cut from it, and M4 cuts its embedding chunks
+  from it; this index has none.
+- `texts`: the FTS5 index of the same documents, contentless: `fts5(text, content='',
+  tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'")`, `detail=full`
+  (phrases are needed, below), FTS5 `secure-delete` and SQLite `secure_delete` on. One row
+  per document means every word of a query can be anywhere in it. A text is taken out with
+  FTS5's `'delete'` command, which needs the same words that were put in, so what splits
+  them is fixed by the schema version and the Unicode versions kept in `meta`; an index
+  with others is made again. (`contentless_delete` tables can't take `secure-delete`, per
+  the FTS5 docs.)
 - `pending(id, mtime)`: files waiting for extraction, newest first.
 
 **Text before it is stored** (the same function for documents and queries, so they always
 agree, the lesson of M3's "one case folding"):
 
-1. NFC, with combining runs capped at 30 marks (Unicode's stream-safe limit: no
-   quadratic reordering on hostile text).
-2. Scripts written without spaces (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar):
-   a zero-width space (U+200B, a separator for `unicode61`) is put before each base
-   character, so each is a token and a query becomes a phrase of them. That finds any
-   substring, like Lucene's CJK bigrams, without a custom tokenizer (rusqlite 0.40 has no
-   FTS5 tokenizer API, and an FFI one would be unsafe code in the query path).
+1. Control characters dropped (line ends stay), combining runs capped at 30 marks
+   (Unicode's stream-safe limit: no quadratic reordering on hostile text), then NFC. This
+   is what `bodies` keeps.
+2. For the index only: letters of scripts written without spaces (Han, Hiragana, Katakana,
+   Thai, Lao, Khmer, Myanmar) and Hangul become **overlapping pairs** (`東京都` is `東京 京都
+   都`), like Lucene's CJK bigrams, so any piece of two letters or more is a phrase of
+   pairs. A letter keeps its marks; a run goes on over one line end (not in Korean) and
+   over zero-width characters. Full-width Latin and half-width Katakana become ordinary
+   letters. The text is split before FTS5 gets it, not by a tokenizer of our own (rusqlite
+   0.40 has no FTS5 tokenizer API, and an FFI one would be unsafe code reading untrusted
+   text). Measured against single letters, triples and FTS5's trigram tokenizer in
+   `docs/plans/content-search-cjk-results.md`.
 3. `unicode61` then folds case and removes Latin diacritics (`résumé` finds `resume`);
    `M*` in its categories keeps Devanagari and other combining marks inside words. No
    stemming (Porter is English only).
@@ -286,7 +295,9 @@ checkpoint):
 **Queries and ranking:**
 
 - Content is searched when the name text (after filters) has 3 or more characters, or 2
-  if it holds a character from the scripts in step 2 above. At most 8 words. Each word is
+  if it holds a letter from the scripts in step 2 above. One such letter alone isn't
+  searched, and in a longer query is left out until the next is typed: every pair it
+  starts would have to be read, 11 to 72 ms at the median. At most 8 words. Each word is
   a quoted phrase, joined with AND. The last word is a prefix from 3
   characters, with `prefix='3'` in the FTS5 table (1a: 8% more disk space).
 - Filters go into the SQL, joined to `main.entries` (`ext:` on `e.ext`, `type:` on
@@ -307,11 +318,10 @@ checkpoint):
   for common words, rare words and phrases, on amd64 with two slow cores and a cold cache.
   If that fails, content becomes a second KRunner runner with its own, longer deadline
   (KRunner merges results with equal ids from both), so names never wait for it.
-- **Scripts without spaces (Chinese, Japanese, Thai):** the weak spot 1a found. A phrase is
-  one token per character, so a rare phrase takes 38 to 70 ms and often runs out of time:
-  documents that contain it are **not found**, not just found late. Pairs of characters
-  as tokens would fix most of it, at the cost of more disk space, and changing later means
-  reading every document again. To confirm with the owner before 2a.
+- **Chinese, Japanese, Thai and Korean:** with pairs, phrases of 2 to 8 letters fit the
+  budget and all were found in the generated corpus
+  (`docs/plans/content-search-cjk-results.md`). Step 3's hit rate gate covers them too, on
+  the slow machine and with a cold cache.
 - Results: name matches keep their tiers and come first. Content-only results follow,
   by bm25 then newest, at `categoryRelevance` Low and below every name result's
   relevance. Of 20 results, content gets up to 8, and at least 5 whenever it has matches.
