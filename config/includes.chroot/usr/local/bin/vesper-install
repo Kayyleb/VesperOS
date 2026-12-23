@@ -19,7 +19,11 @@
 # unreadable. The lock is held by flock until the installer exits, so a click while the
 # checks or the installer are running does nothing.
 #
-# VESPER_LIVE_MEDIUM overrides the live medium's mount point (tests use it).
+# A time zone already set in the live session becomes the one the installer's Location page
+# starts on, in place of our placeholder (/etc/calamares/modules/locale.conf).
+#
+# Tests set VESPER_LIVE_MEDIUM (the live medium's mount point), VESPER_LOCALE_CONF and
+# VESPER_ZONE_TAB.
 set -u
 
 if [ -z "${VESPER_INSTALL_LOCKED:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] &&
@@ -138,6 +142,27 @@ if [ -n "$msg" ]; then
 	kdialog --title "Install Vesper" --warningcontinuecancel "$msg" \
 		--continue-label "Continue to the installer" || exit 0
 fi
+
+# use_live_zone: only a zone Calamares knows (it reads the same zone.tab, and takes New York
+# for any other), so the live session's own Etc/UTC changes nothing. The zone's name goes
+# into a file, never into a command. If anything fails, the page starts as it did.
+use_live_zone() {
+	conf=${VESPER_LOCALE_CONF:-/etc/calamares/modules/locale.conf}
+	zone=$(timedatectl show --property=Timezone --value 2>/dev/null) || return 0
+	[ -n "$zone" ] && [ -f "$conf" ] || return 0
+	new=$(printf '%s\n' "$zone" | awk '
+		FILENAME == "-" { zone = $0; slash = index(zone, "/"); next }
+		FILENAME == ARGV[2] { if (slash > 1 && !/^#/ && $3 == zone) known = 1; next }
+		!known { exit }
+		/^region:/ { $0 = "region: \"" substr(zone, 1, slash - 1) "\"" }
+		/^zone:/ { $0 = "zone: \"" substr(zone, slash + 1) "\"" }
+		{ print }' - "${VESPER_ZONE_TAB:-/usr/share/zoneinfo/zone.tab}" "$conf" 2>/dev/null) || return 0
+	[ -n "$new" ] && [ "$new" != "$(cat "$conf")" ] || return 0
+	# In two steps, so the installer never reads half a file.
+	printf '%s\n' "$new" | sudo -n tee "$conf.new" >/dev/null 2>&1 && sudo -n mv "$conf.new" "$conf" 2>/dev/null
+	return 0
+}
+use_live_zone
 
 trap - EXIT INT TERM HUP
 exec calamares-install-debian "$@"
