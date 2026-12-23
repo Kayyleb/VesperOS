@@ -184,12 +184,16 @@ commands, because the first is cheap enough for every build and the second is no
    package.
 5. **Checks the kernel on the ISO:** the kernel and initrd in `live/` must be byte for byte
    the files in the squashfs's `/boot`, and that kernel a package in the database.
-   live-build copies them from there. Other boot files must be in known paths.
-6. **Checks `vesper-search`** against the source package built with it (below): the version
-   must be the installed one, and the installed program must have the checksum recorded in
-   the `.deb` its `.changes` file names. A local build can pick up an older `.deb` through
-   `VESPER_DEB`; this catches it. The commit isn't written into the package: that would
-   change its bytes at every commit, which `updates.md` rules out.
+   live-build copies them from there. Other boot files must be in known paths, and byte for
+   byte a file of the packages they come from, where that can be compared: those in `pool/` or
+   in live-build's `cache/`, whose own checksums must be in Debian's signed lists. No program
+   may hide under the name of a text or picture.
+6. **Checks Vesper's own packages** (every `src/*/debian`, `vesper-search` first) against the
+   source package built with each: `dist/` must have a `.changes` file of the installed version,
+   every file it and its `.dsc` name must have the checksum they give, and what is installed must
+   be what that `.deb` holds, file by file. CI hands the build job both. A local build can pick
+   up an older `.deb` through `VESPER_DEB`; this catches it. The commit isn't written into the
+   package: that would change its bytes at every commit, which `updates.md` rules out.
 7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
    image of 621f101, 56,927 of 202,135 entries belong to no package, and eleven path rules
    explain all but 272. So `list` fails only on what could be a program or firmware, and
@@ -197,13 +201,17 @@ commands, because the first is cheap enough for every build and the second is no
    - any compiled program or library (ELF) no package owns, wherever it is;
    - anything under `/usr/lib/firmware` no package owns (the Broadcom files);
    - other regular files no package owns in program and library folders (`/usr/bin`,
-     `/usr/sbin`, `/usr/lib`, `/usr/libexec`, `/usr/local`), outside a short list: what
-     `config/includes.chroot` holds and what our hooks make.
+     `/usr/sbin`, `/usr/lib*`, `/usr/libexec`, `/usr/local`, `/usr/games`, `/opt`, `/srv`), and
+     scripts (`#!`) anywhere, outside a short list: what `config/includes.chroot` holds and
+     what our hooks make.
+
+   Every unowned file is in `unowned.txt`, beside the manifest, with the reason if we know it.
 8. **Checks files a package does own** against dpkg's own checksums
    (`/var/lib/dpkg/info/*.md5sums`), to catch one that was overwritten: `includes.chroot` is
    copied over the packages and wins silently. Files we change on purpose are on the same
-   list; diversions (os-release) are followed. dpkg lists no checksums for configuration
-   files in `/etc`; those are left out.
+   list, by exact name, and never programs or firmware; diversions (os-release) are followed.
+   A file without a checksum (a link that became a file, a deleted `.md5sums`) fails if it is
+   a program, firmware or in a program folder. Settings in `/etc` may be changed.
 
 **`pack MANIFEST`** (releases only):
 
@@ -272,14 +280,27 @@ cover copies people pass on.
 
 | When | Check | If it fails |
 |---|---|---|
-| Every ISO build | `list` passes: a source for every package, no unexplained program or firmware, the kernel and `vesper-search` match; `BUILD_ID` is the commit being built | The build fails |
+| Every ISO build | `list` passes: a source for every package, no unexplained program or firmware, the kernel and Vesper's own packages match; `BUILD_ID` is the commit being built | The build fails |
 | Release, before upload | `pack` verified every hash; the commit in the tar, in `BUILD_ID` and at the tag are the same; no uncommitted changes | No release |
 | Release, upload order | Source and checksums first, downloaded again from the public address and compared; only then the ISO; the website link last | The ISO isn't uploaded |
 | Weekly | Every ISO on the download page still has its source: address, size | The owner gets an alert |
 | Each release | In a prepared trixie container with the build dependencies installed, network off, from the unpacked tar alone: `vesper-search` builds, and one small Debian package | No release |
 
-What the checks can't see: code built into a Debian package that Debian didn't record in
-`Built-Using`. We rely on Debian there (its policy requires it where a license does).
+What the checks can't see:
+
+- Code built into a Debian package that Debian didn't record in `Built-Using`. We rely on
+  Debian there (its policy requires it where a license does).
+- **What is inside the initrd.** It must be the system's own, but `list` doesn't unpack it: a hook
+  that put something of its own into it would pass. `update-initramfs` makes it from
+  installed packages during the build.
+- **Boot files made during the build**, which no package has: the 32-bit EFI loader
+  (`grub-mkimage`), the start of the ISO (`isohdpfx.bin`), and the EFI partition
+  `boot/grub/efi.img`, where only the two signed loaders are looked for. Where live-build's
+  `cache/` is gone, other boot files can't be compared either; the report names them.
+- **A changed file whose checksum in dpkg's database was changed too.** The checks find
+  mistakes, not somebody hiding something. Vesper's own packages are compared with their `.deb`.
+- Programs inside archives, and code in unowned files that are neither compiled, nor scripts,
+  nor in a program folder. `unowned.txt` lists those for a person to read.
 
 ### Security updates and the Vesper repository
 
@@ -390,29 +411,29 @@ Debian without network.
 4. **`source-bundle.py list`**, run in CI on each ISO (built 2026-12-22; `make sources`). What
    it finds goes to `dist/MANIFEST.json`, which CI keeps, and all problems are printed at
    once. Files known to be harmless are in `tools/source-bundle.known`, each with its reason;
-   **the first run on a real ISO still has to finish that list.** Where building it differed
-   from the plan:
+   the first run on a real ISO (2026-12-23: 1,779 packages, 1,063 sources, 29 seconds) added
+   three. Where building it differed from the plan:
    - The system is read through a pipe (`unsquashfs -pf -`), every file once, without unpacking
-     it. A 4.9 GB test system (a Debian desktop on ARM, 1,474 packages) took 32 seconds.
-   - No checksum differed there, and the only unowned files in program folders were
-     the kernel's and libraries' indexes and Python's compiled copies. Those copies pass only beside a
-     package's own `.py` file.
+     it.
+   - Python's compiled copies pass only beside a package's own `.py` file.
    - Links in `/usr/lib/firmware` to a package's file are fine: `regulatory.db` is one.
    - Boot files: the packages come from `build.log`, their sources from the signed `Packages`
      lists. All 14 in a real log have one.
-   - dpkg does keep `Vesper-Commit` in its database.
+   - Questions to Debian's servers may take five minutes in all, and a server that times out
+     isn't asked again, so that the report always comes.
    - Crates have a checksum in the manifest but no size: `Cargo.lock` doesn't have it.
    - An unowned program can't be put on the list of known files at all.
 
    *Tests:* source name and version
    differing from the package's, versions with epochs and `+b1`, `Built-Using`, the same
    source in two versions, a package only in `pool/`, a removed package still in the
-   database (not counted), a missing source (fails), an exception. An unowned program, an
+   database (not counted), a missing source (fails), an exception, servers that hang or cut
+   their answers short. An unowned program, an
    unowned firmware file and an overwritten package file fail; an unowned cache file is only
    reported. Another kernel, or a `vesper-search` that isn't the one its source package
-   gives, fails. **The indexes are missing from the image:** fails with its own message, naming the size trim that may have removed them
-   (they are big and look like waste). The first run on a real ISO makes the short list of
-   known files, which needs a careful review.
+   gives, fails. **The indexes are missing from the image:** fails with its own message, naming the
+   size trim that may have removed them
+   (they are big and look like waste).
 5. **`source-bundle.py pack`**, started by hand at first. *Tests:* two runs give identical
    tars; a changed, missing or extra file fails; the snapshot fallback; the tar has the
    exact commit. One real run gives the true size and time.
@@ -483,7 +504,6 @@ crate sizes.
 
 **Assumed, to check in the step that needs it:**
 
-- `list` takes about a minute on a real ISO in CI (step 4; half a minute on a test system).
 - The boot files' packages can always be read from `build.log`. It worked for the one real log
   tried (step 4).
 - `apt-get source` can fetch about 1,070 in one run on a GitHub runner, within its disk and
