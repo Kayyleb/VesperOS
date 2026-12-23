@@ -1,0 +1,25 @@
+# What tools/source-bundle.py may find in an ISO without a source or a package of its own, and
+# why. Each line says KIND WHAT REASON. In WHAT, * stays within a folder and ** doesn't.
+#
+#   made       a file no package owns, in a program folder: a hook, or a package's installation
+#              script, makes it from things that do have a source
+#   changed    a package's file that one of our hooks changes on purpose
+#   no-source  a source package we owe no source for and can't list (none today)
+#
+# Files that are the same as in config/includes.chroot need no line. Compiled programs and
+# firmware can't be excused here. Add a line only once you know what makes the file, and say so.
+
+# Our hooks
+made     /usr/lib/os-release  0200-branding writes it; Debian's own is os-release.debian beside it
+made     /usr/local/share/applications/org.kde.kdeconnect.app.desktop  0170-desktop-defaults, from KDE Connect's own entry
+made     /usr/local/share/applications/org.kde.kdeconnect.sms.desktop  0170-desktop-defaults, from KDE Connect's own entry
+changed  /usr/share/applications/calamares-install-debian.desktop  0400-installer: "Install Vesper"
+changed  /usr/share/calamares/helpers/calamares-sources-final  0400-installer: keeps contrib for installed systems
+
+# Packages' installation scripts, and our hooks that run the same programs
+made     /usr/lib/locale/locale-archive  locale-gen (0110-locale), from the locales package's files
+made     /usr/lib/modules/*/modules.*  depmod's index of the kernel package's own modules
+made     /usr/lib/udev/hwdb.bin  systemd-hwdb, from the packages' files in /usr/lib/udev/hwdb.d
+made     /usr/lib/*/gdk-pixbuf-2.0/*/loaders.cache  gdk-pixbuf's index of installed image loaders
+made     /usr/lib/*/gio/modules/giomodule.cache  GLib's index of installed modules
+made     /usr/lib/*/gtk-3.0/*/immodules.cache  GTK's index of installed input methods

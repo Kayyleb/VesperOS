@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
-.PHONY: iso test-iso clean run lint test check-packages gen deb rust-check
+.PHONY: iso sources test-iso clean run lint test check-packages gen deb rust-check
 
 # The image installs vesper-search from config/packages.chroot/: the .deb named by
 # VESPER_DEB (CI passes the one its deb job built and tested), else one built now with
@@ -28,7 +28,18 @@ iso:
 		chmod +x auto/* config/hooks/live/* && \
 		lb clean && lb config && lb build'
 
-# Regenerate color schemes, wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
+# Find the exact source of everything in the newest ISO, right after make iso (it reads
+# build.log too), and write dist/MANIFEST.json. Fails if something has none, or if the ISO
+# isn't from the current commit (docs/plans/sources.md).
+sources:
+	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
+	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+		apt-get update -qq && \
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+			python3 xorriso squashfs-tools gpgv debian-archive-keyring ca-certificates >/dev/null && \
+		python3 -I tools/source-bundle.py list "$$1" --commit "$$2"' sh "$(ISO)" "$$(git rev-parse HEAD)"
+
+# Regenerate color schemes,wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
 # Outputs are committed; CI fails if running this changes any file.
 gen:
 	python3 tools/gen/logo.py
@@ -80,6 +91,7 @@ deb:
 		sh tools/build-deb.sh --vendor-only dist
 	docker run --rm --platform=linux/amd64 --network none -v "$(CURDIR)":/work -w /work \
 		-e CARGO_TARGET_DIR=/tmp/target -e SOURCE_DATE_EPOCH="$$(git log -1 --format=%ct)" \
+		-e VESPER_COMMIT="$$(git -c core.fileMode=false describe --always --dirty --abbrev=40 --exclude='*')" \
 		vesper-deb-build sh tools/build-deb.sh dist
 
 # vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie). On Linux
