@@ -129,6 +129,10 @@ jobs:
       - name: Test the Welcome window
         run: sh tests/welcome_qml_test.sh
 
+      # The window shown while Brave Origin installs itself, with a fake systemctl.
+      - name: Test the browser's first-use window
+        run: sh tests/browser_qml_test.sh
+
   build:
     needs: [check, rust, rust-deny, deb, settings-qml]
     runs-on: ubuntu-latest
