@@ -118,7 +118,8 @@ frame("dark-desktop", 0, 0, 400, (45, 50, 80))
 # pixels): the edges change completely in each of these. welcome-live has nothing in the
 # middle; the next page changes exactly 1% of it, a moved focus ring one pixel less. The strip
 # beside Welcome is rows 4-33, columns 11-23 (390 pixels): the installer changes exactly 20%
-# of it (78), and exactly 1% of the middle.
+# of it (78), and exactly 8% of the middle. Behind Welcome it changes less of the middle: one
+# pixel less, or only the main button, which KDE fades when the installer has the focus.
 def middle(name, count, edge, beside=None):
     rows = bytearray()
     for y in range(40):
@@ -134,9 +135,10 @@ def middle(name, count, edge, beside=None):
 middle("welcome-live", 0, False)
 middle("welcome-focus", 9, True)
 middle("welcome-next", 10, True)
-middle("installer-behind", 9, True, 390)
+middle("installer-behind", 79, True, 390)
+middle("installer-faded", 38, True, 390)
 middle("installer-thin", 1000, True, 77)
-middle("installer", 10, True, 78)
+middle("installer", 80, True, 78)
 PY
 
 fraction() {
@@ -247,7 +249,8 @@ for case in '2-0 6-4 0.0' 'desktop desktop 0.0' 'dark desktop 0.6975' 'desktop d
         exit 1
     fi
 done
-for case in '--middle welcome-focus 9 1000' '--middle welcome-next 10 1000' '--middle installer 10 1000' \
+for case in '--middle welcome-focus 9 1000' '--middle welcome-next 10 1000' '--middle installer 80 1000' \
+    '--middle installer-faded 38 1000' '--middle installer-behind 79 1000' \
     '--beside installer 78 390' '--beside installer-thin 77 390' '--beside welcome-live 0 390'; do
     set -- $case
     actual=$(python3 -I tests/boot/frame_color.py --diff "$work/welcome-live.png" "$work/$2.png" "$1")
@@ -575,7 +578,7 @@ class Welcome:
 
     def frame(self, now):
         if calamares.exists():
-            if launcher_failure in ("installer-behind", "installer-thin"):
+            if launcher_failure in ("installer-behind", "installer-faded", "installer-thin"):
                 return launcher_failure
             return "installer" if now - self.opened_at >= 3 else "welcome-focus"
         if self.page == 1:
@@ -1005,7 +1008,8 @@ welcome_case welcome-mode 1 '^Welcome did not open with the live pages and the i
 welcome_case welcome-no-focus 1 '^Welcome does not have the keyboard at login'
 welcome_case second-window 1 '^starting Welcome again did not leave exactly one window'
 welcome_case no-installer 1 '^Install Vesper in Welcome did not start the installer'
-welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.009 of the middle: it is behind Welcome$'
+welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.079 of the middle: it is behind Welcome$'
+welcome_case installer-faded 1 '^the installer did not show over Welcome within 40s: .* in 0\.038 of the middle: it is behind Welcome$'
 welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.1974[0-9]* beside Welcome, less than '
 welcome_case try-broken 1 '^Welcome did not close with Try it first and Start using Vesper'
 welcome_case installer-stays 1 '^the installer did not end'

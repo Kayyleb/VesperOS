@@ -372,22 +372,25 @@ guest_confirms() {
     wait_probe_marker "$2"
 }
 
-# Whether part of the screen in frame $1 differs from Welcome's first page (welcome-live.png)
-# in at least $3 of its pixels: --middle, where Welcome is, or --beside, left of it
-# (frame_color.py). Measured at 1280x800: the next page changes 9% of the middle and nothing
-# beside it, a focus ring 0.5% of the middle; the installer, which is wider, 14% of the middle
-# and 30% beside it (more where windows have shadows); the empty desktop at most 10% beside
-# it, where Welcome's shadow was.
+# Whether part of the screen in frame $1 differs from Welcome's first page
+# (welcome-live.png) in at least $3 of its pixels: --middle, where Welcome is, or
+# --beside, left of it (frame_color.py). From CI's frames at 1280x800, with the logo as it
+# is now: the next page changes 7% of the middle and nothing beside it, a focus ring 0.5%
+# of the middle; the main button 4%, when KDE fades it because another window has the
+# focus; the installer, which is wider, 15% of the middle (11% while it is still blank)
+# and 30% beside it (more where windows have shadows); the empty desktop at most 10%
+# beside it, where Welcome's shadow was.
 area_changed() {
     area_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/welcome-live.png \
         "artifacts/$1" "$2") || fail "cannot compare $1 and welcome-live.png"
     LC_ALL=C awk -v f="$area_change" -v min="$3" 'BEGIN { exit !(f >= min) }'
 }
 
-# The installer is there (beside Welcome) and above Welcome (in the middle).
+# The installer is there (beside Welcome) and above Welcome (in the middle, by more than
+# Welcome's faded button: an installer with the focus may still be behind it).
 installer_shown() {
     area_changed welcome-installer.png --beside 0.2 || { where='beside Welcome, less than the 20% its step list changes'; return 1; }
-    area_changed welcome-installer.png --middle 0.01 || { where='of the middle: it is behind Welcome'; return 1; }
+    area_changed welcome-installer.png --middle 0.08 || { where='of the middle: it is behind Welcome'; return 1; }
 }
 
 # Press $1 (Alt+Right or Alt+Left) until frame $2 shows Welcome's $3 page: next or first.
