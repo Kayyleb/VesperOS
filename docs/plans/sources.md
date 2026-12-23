@@ -178,8 +178,8 @@ commands, because the first is cheap enough for every build and the second is no
 4. Writes `MANIFEST.json`: every binary package, its source, and each source file's size and
    SHA-256. **Fails** on a package with no source, unless it is on a short exceptions list
    in the repository, each entry with its reason. `vesper-search` maps to the repository.
-5. **Checks the kernel on the ISO:** `live/vmlinuz` and `live/initrd.img` must be byte for
-   byte the files in the squashfs's `/boot`, and that kernel a package in the database.
+5. **Checks the kernel on the ISO:** the kernel and initrd in `live/` must be byte for byte
+   the files in the squashfs's `/boot`, and that kernel a package in the database.
    live-build copies them from there. Other boot files must be in known paths.
 6. **Checks `vesper-search`:** `tools/build-deb.sh` writes the commit into the `.deb`'s
    control data (`Vesper-Commit`), and it must be the image's. A local build can pick up an
@@ -346,56 +346,86 @@ Small PRs, each useful alone. Tests are `tests/*.sh` with small made-up inputs (
 package database, fake `Sources`, a local folder as the server), so they run on macOS and
 Debian without network.
 
-1. **No firmware we may not ship.** Remove the two Broadcom installers and what they
-   unpacked (question 3), and Tesla 535's firmware if the owner agrees (question 4).
-   *Tests:* the hook on a fake root removes the files and fails if any stay. The CI boot test
-   checks the real image.
-2. **CI's ISOs** (question 2): README wording, and when the workflow uploads an ISO.
-   *Tests:* the workflow uploads one only when asked.
+1. **Test ISOs stop being public** (question 2). Ordinary runs build and boot the ISO but
+   don't upload it. A run started by hand uploads it **encrypted** to the owner's public key
+   (`age`); the workflow holds no secret, and the private key stays with the owner. The README
+   no longer offers CI's ISOs. The owner deletes the ones already there.
+   *Tests:* no step in any workflow uploads an unencrypted `.iso`; the ISO is encrypted
+   before the upload step; a missing key fails the run.
+2. **Only firmware we chose.** `--firmware-chroot false` in `auto/config` and an explicit list
+   in `config/package-lists`. Today's `firmware-linux` and `firmware-misc-nonfree` already
+   bring graphics (AMD, Intel, NVIDIA), MediaTek and CPU microcode. To add, for Wi-Fi and
+   Bluetooth: `firmware-iwlwifi`, `-realtek`, `-atheros`, `-brcm80211`, `-libertas`,
+   `-zd1211` and `bluez-firmware`; for sound: `firmware-sof-signed`, `-intel-sound`, `-cirrus`;
+   for Ethernet: `firmware-bnx2` (Realtek's is in the list above).
+   - Gone with it: both Broadcom installers, `firmware-ipw2x00` and `firmware-ivtv`
+     (live-build accepts their licenses in the user's name; the devices are laptop Wi-Fi from
+     about 2004 and TV cards), and cards for servers and telephone systems.
+   - Also gone, **decided by checking: NVIDIA's Tesla 535 firmware**. The open driver doesn't
+     use it: `r535.c` in Linux 6.12 loads `nvidia/<chip>/gsp/<name>-535.113.01.bin`, which
+     `firmware-nvidia-graphics` has. The Tesla package holds only
+     `nvidia/535.274.02/gsp_*.bin`, for NVIDIA's own driver, which Vesper doesn't ship. Saves
+     39 MB in the image and 0.61 GB of source.
+   - No hook deletes anything. One only checks, and fails the build if a `b43` installer or
+     any file in `/usr/lib/firmware/b43*` is there.
+
+   *Tests:* that hook on a fake root, with and without the files; `auto/config` says `false`;
+   every listed package resolves (`make check-packages`). The boot test compares the
+   image's firmware packages with the list. Then a start on the owner's laptop: Wi-Fi,
+   Bluetooth, sound and graphics as before.
 3. **Build identity:** `BUILD_ID`, `image.json`, `-dirty`. *Tests:* clean, dirty and
    not-a-git-checkout; the values agree; no host name, user name or path in the file. The
    boot test reads it from the running system.
 4. **`source-bundle.py list`**, run in CI on each ISO. *Tests:* source name and version
    differing from the package's, versions with epochs and `+b1`, `Built-Using`, the same
    source in two versions, a package only in `pool/`, a removed package still in the
-   database (not counted), a missing source (fails), an exception, an unexplained file (fails).
-   Its first run on a real ISO makes the starting list of files that packages' own scripts
-   create; that list needs a careful review.
+   database (not counted), a missing source (fails), an exception. An unowned program, an
+   unowned firmware file and an overwritten package file fail; an unowned cache file is only
+   reported. Another kernel or another `Vesper-Commit` fails. **The indexes are missing from
+   the image:** fails with its own message, naming the size trim that may have removed them
+   (they are big and look like waste). The first run on a real ISO makes the short list of
+   known files, which needs a careful review.
 5. **`source-bundle.py pack`**, started by hand at first. *Tests:* two runs give identical
    tars; a changed, missing or extra file fails; the snapshot fallback; the tar has the
    exact commit. One real run gives the true size and time.
 6. **Notices:** `SOURCE.txt`, `/usr/share/doc/vesper/SOURCE`, the website's download row.
    *Tests:* version, `BUILD_ID` and address match the release; no unfilled `<...>` left; the
    website can't list an ISO without its source link.
-7. **Release workflow:** build, `list`, boot test, `pack`, rebuild test, upload in the order
-   above, compare from the public address, weekly check, second copy. Needs the storage, the
+7. **Release workflow:** build, `list`, boot test, `pack`, rebuild test (a prepared trixie
+   container with the build dependencies, network off), upload in the order above, compare
+   from the public address, weekly check, second copy. Needs the storage, the
    domain and the signing key (`updates.md`). *Tests:* against a local server: an upload cut
    short leaves no ISO without source; a missing source raises the alert.
-8. **Sources in the Vesper repository**, with step 4 of `updates.md`.
+8. **Source packages for Vesper's own packages**, starting with `vesper-search`: before step 3
+   of `updates.md`, so nothing is packaged twice. It doesn't wait for steps 3 to 7 here.
+   *Tests:* `apt-get source` and a rebuild with the network off give the same `.deb`;
+   Fluent's `.orig` is the pinned archive, by SHA-256; publishing a `.deb` without source is
+   refused (with the repository, step 4 there).
 
-Steps 1 to 6 don't depend on the storage or the domain, apart from the address in the
+Steps 1 to 6 and 8 don't depend on the storage or the domain, apart from the address in the
 notices. The first public ISO waits for step 7.
 
 ## 7. Questions for the owner
 
 1. **Source on the same storage and domain as the ISOs?** Recommended: yes, for GPL-2's
    "same place". Splitting them saves nothing.
-2. **CI's ISOs.** Recommended: stop offering them in the README, and upload the ISO only from
-   runs started by hand for the owner's own testing, deleted afterwards. Testers get release
-   candidates that go through the same steps as a release. Until step 7 works, no ISO for
-   anyone else.
+2. **How test ISOs reach the owner.** In a public repository every artifact is public, so
+   starting the run by hand doesn't help. Choices: an encrypted artifact, a private storage
+   bucket (needs the storage first), a private copy of the repository (its CI minutes are
+   limited), or building on the owner's machine (no upload, but slow on a Mac).
+   Recommended: the encrypted artifact now, the private bucket once there is storage. And
+   **delete the 41 ISOs that are there now**; they expire by themselves only after 3 days.
+   Other testers get release candidates that go through the same steps as a release. Until
+   step 7 works, no ISO for anyone else.
 3. **Old Broadcom Wi-Fi cards** (`b43`, `b43legacy`). Recommended: leave their firmware out.
    Those laptops need a cable or phone tethering once, then install
    `firmware-b43-installer`, which downloads it for that user. Welcome or the docs can say so.
-4. **NVIDIA Tesla 535 firmware.** It is for NVIDIA's own driver, which Vesper doesn't ship;
-   live-build adds every firmware package it finds. Recommended: leave the package out of the
-   image: 39 MB less to download and 0.61 GB less source. First check on an NVIDIA machine
-   that the open driver doesn't use it (assumed). If it stays, list it as an exception
-   instead of publishing NVIDIA's whole driver.
+4. **The other firmware left out** (step 2: server cards, TV cards, laptop Wi-Fi from about
+   2004). Recommended: yes; all of it stays installable from Debian.
 5. **How long to keep sources.** Recommended: as long as the ISO is offered plus three years,
    with a second copy elsewhere.
-6. **USB sticks or laptops, if sold.** Recommended: put the source on them, and make no
-   written offer.
+6. **USB sticks or laptops, if sold.** Recommended: put the source on them (on a stick, a
+   second partition behind the ISO), and make no written offer.
 7. **Preinstalled Marknote from Flathub.** It adds the runtime-source work in section 1.
    Recommended: don't preinstall it until that is solved; Debian's Marknote is covered.
 
@@ -403,20 +433,23 @@ notices. The first public ISO waits for step 7.
 
 - The terms of sale: they must not limit the buyer's GPL rights (copying, changing, passing
   on). How the name and logo stay protected next to that.
-- Whether non-free firmware may be sold with a product, above all `firmware-ipw2x00` and
-  `firmware-ivtv`, whose license live-build accepts automatically during the build.
+- Whether the closed firmware that stays may be sold with a product.
 - Hardware with Vesper installed: GPL-3 section 6 then also asks for "Installation
   Information" for consumer products, which touches Secure Boot.
-- Whether the ISOs CI has already made available need any follow-up. They expire after 3
-  days.
+- Whether the ISOs CI has already made available need any follow-up.
 - The notice's wording, the three years, and any extra rules where Vesper is sold.
 
 ## 8. What is confirmed and what isn't
 
-**Confirmed (read or measured 2026-12-22):** the GPL texts and FAQ quotes; Debian's vendor
-page; live-build's code as described; the package count and sizes; the Broadcom download in
-the build log; Debian's and Tails' practice; Flathub's missing runtime sources for the
-branches named; Fluent and crate sizes.
+**Confirmed (read or measured 2026-12-22):** every quote, compared word for word with its
+source (the FSF FAQ in the Internet Archive's copy of 2026-12-21, as gnu.org didn't answer
+at the time); live-build's code as described; the package count and sizes; the Broadcom
+download in the build log; which NVIDIA firmware the open driver loads; Debian's and
+Tails' practice; Flathub's missing runtime sources for the branches named; Fluent and
+crate sizes.
+
+**Measured by the reviewer, not repeated here:** the files no package owns, and that the
+`Sources` indexes really are in a finished ISO.
 
 **Assumed, to check in the step that needs it:**
 
@@ -428,5 +461,8 @@ branches named; Fluent and crate sizes.
   time (step 5).
 - The bundle is really enough to rebuild from: no package was rebuilt for this plan (step 7).
 - live-build's `--source` was read, not run.
-- The sizes come from an image that still had Brave; removing it may change a few
-  dependencies.
+- The sizes come from an image that still had Brave and today's firmware; both change, so
+  they will shrink a little.
+- dpkg keeps the extra `Vesper-Commit` field in its database (step 4).
+- The second partition behind the ISO works on a real stick, and the stick still starts
+  (before any are sold).
