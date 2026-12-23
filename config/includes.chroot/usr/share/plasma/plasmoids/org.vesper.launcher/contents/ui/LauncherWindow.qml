@@ -51,7 +51,9 @@ Kicker.DashboardWindow {
     keyEventProxy: search
 
     readonly property color accent: scrim.Kirigami.Theme.highlightColor
-    readonly property color onAccent: scrim.Kirigami.Theme.highlightedTextColor
+    // Text on the accent: white or near-black, whichever stands out. Inside Plasma the theme's
+    // highlightedTextColor is the ordinary text color, dark on the dark Neutral accent.
+    readonly property color onAccent: 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b > 0.5 ? "#111113" : "#ffffff"
     readonly property color selectionColor: withAlpha(accent, tokens.selectionAlpha)
 
     function withAlpha(c, a) {
@@ -509,9 +511,11 @@ Kicker.DashboardWindow {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     model: win.gridModel
-                    cellWidth: Math.floor(width / tokens.columns)
+                    // The scroll bar lies over the grid: leave it room, or it covers the names
+                    // in the last column.
+                    cellWidth: Math.floor((width - (gridBar.visible ? gridBar.width : 0)) / tokens.columns)
                     cellHeight: tokens.tileIconSize + 50
-                    QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                    QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: gridBar }
 
                     delegate: QQC2.AbstractButton {
                         id: tile
