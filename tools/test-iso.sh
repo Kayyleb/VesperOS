@@ -9,7 +9,7 @@
 #   sh tools/test-iso.sh get [RUN]       download and decrypt the ISO of a build started by hand
 #                                        (default: the newest that worked)
 #   sh tools/test-iso.sh encrypt ISO     what the build runs: writes ISO.age
-#   sh tools/test-iso.sh check-key       what the build runs first: is there a public key?
+#   sh tools/test-iso.sh check-key       what the build runs first: can it encrypt to every key?
 #
 # Needs age (brew install age, apt install age) and, for get, gh. Losing the private key only
 # means building the ISO again.
@@ -53,7 +53,11 @@ key)
 	echo "The public key is now in $public: commit that file."
 	;;
 check-key)
+	need age
 	have_key
+	# age reads every key in the list, so one damaged line is found now, not after an hour.
+	age --encrypt --recipients-file "$public" </dev/null >/dev/null ||
+		die "age can't use the keys in $public (above)"
 	;;
 encrypt)
 	iso=${2:?usage: test-iso.sh encrypt ISO}
@@ -73,6 +77,8 @@ get)
 	run=${2:-$(gh run list --workflow "$workflow" --event workflow_dispatch --status success --limit 1 \
 		--json databaseId --jq '.[0].databaseId // empty')}
 	[ -n "$run" ] || die "no build started by hand yet. Start one: gh workflow run $workflow"
+	# The decrypted ISO is for this user only, wherever this runs: age and mv keep to the umask.
+	umask 077
 	dir=$(mktemp -d ./test-iso.XXXXXX)
 	trap 'rm -rf "$dir"' EXIT
 	trap 'exit 1' HUP INT TERM

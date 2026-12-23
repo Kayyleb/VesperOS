@@ -17,14 +17,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the version check below needs main's history
-      # A build started by hand uploads its ISO encrypted: without a key, stop here.
-      - name: Check for the test ISO key (builds started by hand)
-        if: github.event_name == 'workflow_dispatch'
-        run: sh tools/test-iso.sh check-key
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
       - name: Install test tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age
+      # A build started by hand uploads its ISO encrypted: without keys age can use, stop here.
+      - name: Check the test ISO keys (builds started by hand)
+        if: github.event_name == 'workflow_dispatch'
+        run: sh tools/test-iso.sh check-key
       - name: Run tests
         run: make test
       # Only a warning until the first package is published: nobody can have an older one with
