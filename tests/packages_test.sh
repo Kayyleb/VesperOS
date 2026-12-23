@@ -110,7 +110,7 @@ for package in packages:
 
     check(Path(f"tests/packages/{package}.sh").is_file(), "no installation test in tests/packages")
 
-assert (made["vesper-theme"], made["vesper-branding"]) == (5, 1), made
+assert (made["vesper-theme"], made["vesper-branding"], made["vesper-launcher"]) == (5, 1, 1), made
 
 # The Makefile: the file list is made on this computer; only fetching has the network.
 def make(*args):

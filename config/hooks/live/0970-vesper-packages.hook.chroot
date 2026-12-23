@@ -10,7 +10,7 @@ fail() {
 	exit 1
 }
 
-for package in vesper-branding vesper-icons-fluent vesper-search vesper-theme; do
+for package in vesper-branding vesper-icons-fluent vesper-launcher vesper-search vesper-theme; do
 	status=$(dpkg-query -W -f '${db:Status-Status}' "$package" 2>/dev/null) || :
 	[ "$status" = installed ] || fail "$package is not installed (config/packages.chroot)"
 	changed=$(dpkg --verify "$package" 2>&1) || changed="${changed:-dpkg --verify failed}"

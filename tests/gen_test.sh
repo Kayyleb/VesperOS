@@ -1614,7 +1614,7 @@ PY
 launcher_tokens() {
     output="$work/Tokens.qml"
     python3 -B tools/gen/launcher.py --tokens "$tokens" --out "$output" --skip-welcome
-    cmp "$output" "$share/plasma/plasmoids/org.vesper.launcher/contents/ui/Tokens.qml"
+    cmp "$output" "src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui/Tokens.qml"
     check_launcher_tokens "$tokens" "$output"
 
     # Distinct fixture values catch hardcoded literals and swapped equal-valued tokens.

@@ -17,12 +17,12 @@ got=$(python3 -c 'import hashlib; print(hashlib.sha256(open("LICENSE", "rb").rea
 
 python3 - <<'PY' || fail "a Plasma package doesn't state the license"
 import json, pathlib, sys
-files = [f for folder in ("config/includes.chroot/usr/share", "src/vesper-theme/usr/share")
-         for f in sorted(pathlib.Path(folder).rglob("metadata.json"))]
+files = [f for folder in ("config/includes.chroot", "src")
+         for f in sorted(pathlib.Path(folder).rglob("usr/**/metadata.json"))]
 bad = [str(f) for f in files
        if json.loads(f.read_text())["KPlugin"].get("License") != "GPL-3.0-or-later"]
-if not files:
-    bad = ["no metadata.json found"]
+if len(files) < 6:
+    bad = [f"only {len(files)} metadata.json found"]
 print("\n".join(bad), file=sys.stderr, end="\n" if bad else "")
 sys.exit(bool(bad))
 PY
@@ -30,7 +30,7 @@ PY
 grep -qx 'license = "GPL-3.0-or-later"' src/vesper-search/Cargo.toml ||
     fail "Cargo.toml doesn't state the license"
 # The first Files paragraph is Vesper's own; the crates' follow.
-for package in vesper-branding vesper-search vesper-theme; do
+for package in vesper-branding vesper-launcher vesper-search vesper-theme; do
     grep -A 2 -Fx 'Files: *' src/$package/debian/copyright | grep -qx 'License: GPL-3.0-or-later' ||
         fail "the $package package doesn't state its license"
 done

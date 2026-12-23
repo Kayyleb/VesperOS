@@ -5,6 +5,8 @@
 # compiles with the Plasma that is installed. The launcher relies on Plasma's private
 # org.kde.plasma.private.kicker module, so a Plasma update that changes it fails the build
 # here instead of shipping a dock button that does nothing. Changes nothing; idempotent.
+# Both come from the package vesper-launcher, whose own test (tests/packages) runs this too,
+# on a system with only what the package depends on.
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

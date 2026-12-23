@@ -139,7 +139,8 @@ falling back to any output; the dock's launcher is the only provider in our layo
 
 ## Layout and files
 
-- `config/includes.chroot/usr/share/plasma/plasmoids/org.vesper.launcher/`
+- Since 2026-12-23 both applets are the package `vesper-launcher` (`src/vesper-launcher`).
+- `src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/`
   (`metadata.json`, `contents/ui/main.qml`, `LauncherPanel.qml`, `AppGrid.qml`,
   `ResultsList.qml`, `Footer.qml`, `contents/config/main.xml`)
 - `.../org.vesper.searchbutton/`
