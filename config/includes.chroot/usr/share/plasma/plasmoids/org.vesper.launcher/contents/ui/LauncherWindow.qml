@@ -51,9 +51,9 @@ Kicker.DashboardWindow {
     keyEventProxy: search
 
     readonly property color accent: scrim.Kirigami.Theme.highlightColor
-    // Text on the accent: white or near-black, whichever stands out. Inside Plasma the theme's
-    // highlightedTextColor is the ordinary text color, dark on the dark Neutral accent.
-    readonly property color onAccent: 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b > 0.5 ? "#111113" : "#ffffff"
+    // Not "onAccent": beside a property named accent, QML takes that for the handler of its
+    // change signal and never assigns it, so the text stayed black.
+    readonly property color accentText: scrim.Kirigami.Theme.highlightedTextColor
     readonly property color selectionColor: withAlpha(accent, tokens.selectionAlpha)
 
     function withAlpha(c, a) {
@@ -481,7 +481,7 @@ Kicker.DashboardWindow {
                             text: chipButton.label
                             font.pixelSize: 13
                             font.weight: Font.Medium
-                            color: chipButton.active ? win.onAccent : tokens.text
+                            color: chipButton.active ? win.accentText : tokens.text
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
@@ -552,8 +552,8 @@ Kicker.DashboardWindow {
                                 elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignHCenter
                                 Layout.fillWidth: true
-                                Layout.leftMargin: 4
-                                Layout.rightMargin: 4
+                                Layout.leftMargin: 2
+                                Layout.rightMargin: 2
                                 Layout.bottomMargin: 10
                             }
                         }

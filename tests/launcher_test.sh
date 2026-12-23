@@ -504,19 +504,24 @@ check_hook('org.kde.plasma.launchermenu')
 print('PASS: image hook accepts complete image, diagnoses each omission, skips qml6 and preserves tree')
 PY
 
-# Readable text on every accent, worked out from the launcher's own expression and the
-# shipped color schemes (the boot test's screenshots are not checked for this).
+# Readable text on the accent: the launcher takes the theme's color for it, and every shipped
+# color scheme has one that stands out.
 python3 - <<'PY'
 import re
 from pathlib import Path
 
-qml = Path('config/includes.chroot/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui/LauncherWindow.qml').read_text()
-number = r'([\d.]+)'
-match = re.search(rf'color onAccent: {number} \* accent\.r \+ {number} \* accent\.g \+ {number} \* accent\.b > {number}'
-                  r' \? "(#\w{6})" : "(#\w{6})"$', qml, re.M)
-assert match, 'onAccent must be worked out from the accent color'
-red, green, blue, limit = map(float, match.groups()[:4])
-on_light, on_dark = match.groups()[4:]
+shared = Path('config/includes.chroot/usr/share')
+qml = (shared / 'plasma/plasmoids/org.vesper.launcher/contents/ui/LauncherWindow.qml').read_text()
+assert 'property color accentText: scrim.Kirigami.Theme.highlightedTextColor\n' in qml
+assert 'color: chipButton.active ? win.accentText : tokens.text' in qml
+
+# "onAccent: value" beside a property named accent is a signal handler to QML: the value is
+# never assigned, and nothing warns. No property may be named like a handler.
+sources = sorted(shared.rglob('*.qml'))
+assert len(sources) >= 10, sources
+for source in sources:
+    found = re.findall(r'^\s*(?:(?:readonly|required|default)\s+)*property\s+\S+\s+(on[A-Z]\w*)', source.read_text(), re.M)
+    assert not found, f'{source}: QML takes {found} for signal handlers'
 
 
 def luminance(rgb):
@@ -524,19 +529,18 @@ def luminance(rgb):
     return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
 
 
-schemes = sorted(Path('config/includes.chroot/usr/share/color-schemes').glob('Vesper*.colors'))
+schemes = sorted((shared / 'color-schemes').glob('Vesper*.colors'))
 assert len(schemes) >= 10, schemes
 for scheme in schemes:
     section = scheme.read_text().split('[Colors:Selection]')[1].split('\n[')[0]
-    accent = [int(v) / 255 for v in re.search(r'^BackgroundNormal=(.*)$', section, re.M)[1].split(',')]
-    chosen = on_light if red * accent[0] + green * accent[1] + blue * accent[2] > limit else on_dark
-    text = [int(chosen[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    accent, text = ([int(v) / 255 for v in re.search(rf'^{key}=(.*)$', section, re.M)[1].split(',')]
+                    for key in ('BackgroundNormal', 'ForegroundNormal'))
     low, high = sorted((luminance(accent), luminance(text)))
     contrast = (high + 0.05) / (low + 0.05)
-    assert contrast >= 4.5, f'{scheme.stem}: {chosen} on the accent has contrast {contrast:.1f}'
+    assert contrast >= 4.5, f'{scheme.stem}: text on the accent has contrast {contrast:.1f}'
 
 # The names in the last column stay clear of the scroll bar.
 assert 'QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: gridBar }' in qml
 assert 'cellWidth: Math.floor((width - (gridBar.visible ? gridBar.width : 0)) / tokens.columns)' in qml
-print('PASS: launcher text is readable on every accent, and the grid leaves room for its scroll bar')
+print('PASS: launcher text on the accent is readable, and the grid leaves room for its scroll bar')
 PY
