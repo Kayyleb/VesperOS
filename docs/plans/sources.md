@@ -307,7 +307,10 @@ What the checks can't see: code built into a Debian package that Debian didn't r
   image "originally used as the installation base", which is this.
 - `/usr/share/vesper/image.json` holds the same with the full commit. Nothing about the user or the machine that built it.
 - The build container has no git, so `make iso` writes these before it starts. A checkout
-  with uncommitted changes gets `-dirty`; the release refuses it.
+  with uncommitted changes gets `-dirty`; the release refuses it. So does one with ignored
+  files in `config/` that the build didn't put there, since they reach the image too. What is
+  inside the files the build fetches or makes isn't checked here (`tools/build-id.sh`).
+- About This System shows `BUILD_ID` too (`/etc/xdg/kcm-about-distrorc`).
 - **Later:** once os-release belongs to the `vesper-branding` package (`updates.md`), an
   update would overwrite `BUILD_ID`. `image.json` is therefore the reference, written by the
   image and owned by no package; that package's step decides how os-release keeps its line.

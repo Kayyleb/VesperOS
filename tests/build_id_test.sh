@@ -12,7 +12,9 @@ fail() {
 	echo "FAIL: $*" >&2
 	failures=$((failures + 1))
 }
-# No settings, hooks or signing from this computer.
+# No settings, hooks or signing from this computer, and no repository named by a git hook
+# or `git rebase --exec` that runs the tests.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME="$work"
 export GIT_AUTHOR_NAME='Secret Person' GIT_AUTHOR_EMAIL=secret@example.invalid
 export GIT_COMMITTER_NAME='Secret Person' GIT_COMMITTER_EMAIL=secret@example.invalid
@@ -43,7 +45,9 @@ make_id clean
 [ "$(get clean commit)" = "$commit" ] || fail 'clean: not the full commit'
 [ "$(get clean version)" = "$version" ] && [ "$(get clean date)" = 20270115 ] || fail 'clean: version or date'
 # Its own output must not make the next run dirty, nor must file modes.
-chmod +x "$work/clean/config/hooks/live/0200-branding.hook.chroot"
+branding=$work/clean/config/hooks/live/0200-branding.hook.chroot
+chmod -x "$branding"
+git -C "$work/clean" -c core.fileMode=true status --porcelain | grep -q branding || fail 'the mode change changed nothing'
 make_id clean
 [ "$(get clean build_id)" = "$want" ] || fail "second run: $(get clean build_id)"
 # Nothing about the person, the computer or the folder.
@@ -56,6 +60,90 @@ git -C "$work/clean" checkout -q -- config
 : >"$work/clean/config/new-file"
 make_id clean
 [ "$(get clean build_id)" = "$want-dirty" ] || fail "new file: $(get clean build_id)"
+
+rm "$work/clean/config/new-file"
+mkdir "$work/clean/config/new-dir"
+: >"$work/clean/config/new-dir/file"
+git -C "$work/clean" config status.showUntrackedFiles no
+make_id clean
+[ "$(get clean build_id)" = "$want-dirty" ] || fail "new file with git told to hide those: $(get clean build_id)"
+git -C "$work/clean" config --unset status.showUntrackedFiles
+rm -r "$work/clean/config/new-dir"
+
+# What a build leaves behind (live-build 20250505, make iso) isn't a change.
+leave() { # PATH...
+	for path in "$@"; do
+		mkdir -p "$work/clean/$(dirname "$path")"
+		echo left >"$work/clean/$path"
+	done
+}
+leave config/binary config/bootstrap config/chroot config/common config/source \
+	config/package-lists/live.list.chroot config/packages.chroot/vesper-search_0.1_amd64.deb \
+	config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz \
+	config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256 \
+	chroot.packages.install chroot.packages.live chroot.files binary.modified_timestamps \
+	vesper-amd64.hybrid.iso vesper-amd64.contents vesper-amd64.files vesper-amd64.packages \
+	test-7.iso build.log chroot/etc/passwd binary/live/x cache/x .build/config dist/vesper-search_0.1_amd64.deb
+mkdir -p "$work/clean/config/hooks/normal" "$work/clean/local/bin"
+for hook in normal/1000-create-mtab-symlink normal/9020-remove-man-cache live/0010-disable-kexec-tools \
+	live/0050-disable-sysvinit-tmpfs; do
+	ln -s "/usr/share/live/build/hooks/$hook.hook.chroot" "$work/clean/config/hooks/$hook.hook.chroot"
+done
+make_id clean
+[ "$(get clean build_id)" = "$want" ] || fail "after a build: $(cat "$work/out")"
+
+# Files git ignores that would go into the image all the same.
+for stray in config/packages.chroot/other_1_amd64.deb config/includes.chroot/var/log/a.log \
+	config/includes.chroot/usr/share/b.img config/includes.chroot/usr/src/vesper/more \
+	config/includes.chroot/usr/share/__pycache__/c.pyc config/hooks/normal/5000-mine.hook.chroot \
+	'config/includes.chroot/etc/two words.log'; do
+	leave "$stray"
+	make_id clean
+	[ "$(get clean build_id)" = "$want-dirty" ] || fail "ignored but in the image, $stray: $(get clean build_id)"
+	grep -qF "$stray" "$work/out" || fail "dirty without saying why: $(cat "$work/out")"
+	rm "$work/clean/$stray"
+done
+make_id clean
+[ "$(get clean build_id)" = "$want" ] || fail "strays removed: $(cat "$work/out")"
+
+# A second work tree, where .git is a file.
+git -C "$work/clean" worktree add -q --detach "$work/tree"
+make_id tree
+[ "$(get tree build_id)" = "$want" ] || fail "worktree: $(get tree build_id)"
+echo change >>"$work/tree/config/hooks/live/0200-branding.hook.chroot"
+make_id tree
+[ "$(get tree build_id)" = "$want-dirty" ] || fail "changed worktree: $(get tree build_id)"
+
+# A git that can't answer stops the build with its own message, and leaves no old ID behind.
+stops() { # WHAT MESSAGE [VARIABLE=VALUE...]
+	what=$1 message=$2
+	shift 2
+	echo old >"$work/clean/$image"
+	if env "$@" sh "$work/clean/tools/build-id.sh" >"$work/out" 2>&1; then fail "$what: accepted"; fi
+	grep -Eq "$message" "$work/out" || fail "$what: no reason given: $(cat "$work/out")"
+	[ ! -e "$work/clean/$image" ] || fail "$what: an ID was left behind"
+}
+stops "another owner's folder" 'dubious ownership' GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+mkdir "$work/no-git"
+for tool in sh sed dirname rm mkdir mv cut; do ln -s "$(command -v "$tool")" "$work/no-git/$tool"; done
+stops 'no git' 'git.*not found' PATH="$work/no-git"
+cp "$work/clean/.git/index" "$work/index"
+echo damaged >"$work/clean/.git/index"
+stops 'a damaged index' 'index file' x=
+cp "$work/index" "$work/clean/.git/index"
+# Each question to git, failing alone.
+mkdir "$work/bad-git"
+cat >"$work/bad-git/git" <<FAKE
+#!/bin/sh
+case " \$* " in *" \$BROKEN "*) echo "fatal: made-up \$BROKEN" >&2; exit 128 ;; esac
+exec "$(command -v git)" "\$@"
+FAKE
+chmod +x "$work/bad-git/git"
+for command in rev-parse log status ls-files; do
+	stops "a failing git $command" "^fatal: made-up $command" BROKEN="$command" PATH="$work/bad-git:$PATH"
+done
+make_id clean
+[ "$(get clean build_id)" = "$want" ] || fail "repaired: $(cat "$work/out")"
 
 # An unpacked archive, also inside someone else's repository.
 checkout clean/config/archive
@@ -72,6 +160,14 @@ if sh "$work/noversion/tools/build-id.sh" >/dev/null 2>&1; then fail 'a version 
 awk '/^iso:/ { on = 1; next } /^[^[:space:]#]/ { on = 0 }
 	on && /^\tsh tools\/build-id\.sh$/ { id = 1 }
 	on && /^\tdocker run / { exit !id }' Makefile || fail 'make iso must run tools/build-id.sh before docker'
+# live-build skips the stages an earlier build finished, unless they are cleaned away.
+sed -n '/^iso:/,/^$/p' Makefile | grep -q 'lb clean && lb config && lb build' || fail 'make iso must clean before it builds'
+
+# About This System shows BUILD_ID (KInfoCenter 6.3.6, kcms/about-distro/src/main.cpp).
+python3 -I -c 'import configparser, sys
+rc = configparser.ConfigParser(); rc.optionxform = str; rc.read(sys.argv[1])
+sys.exit(dict(rc["General"]) != {"ShowBuild": "true"})' config/includes.chroot/etc/xdg/kcm-about-distrorc ||
+	fail 'About This System must show the build, and change nothing else'
 
 # ---- the check on the booted image ----
 report() { # OS-RELEASE-ID JSON-ID JSON-COMMIT

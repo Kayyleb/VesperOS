@@ -8,6 +8,14 @@
 /config/chroot
 /config/common
 /config/source
+/config/hooks/normal/
+/config/hooks/live/0010-disable-kexec-tools.hook.chroot
+/config/hooks/live/0050-disable-sysvinit-tmpfs.hook.chroot
+/config/package-lists/live.list.chroot
+/chroot.packages.install
+/chroot.packages.live
+/chroot.files
+/binary.modified_timestamps
 /auto/.*
 *.iso
 *.iso.age
