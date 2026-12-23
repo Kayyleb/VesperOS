@@ -163,6 +163,18 @@ for key in showSupportUrl showKnownIssuesUrl showReleaseNotesUrl; do
 	grep -q "^$key:[[:space:]]*false[[:space:]]*$" "$welcome" || fail "$key not false in $welcome"
 done
 
+# locale.conf: the Location page starts on our placeholder zone, which must exist (Calamares
+# takes New York for one it can't find in zone.tab). See the file for why there is one.
+locale=$cal/modules/locale.conf
+[ -f "$locale" ] || fail "missing $locale"
+zone=$(sed -n 's/^region: "\(.*\)"$/\1/p' "$locale")/$(sed -n 's/^zone: "\(.*\)"$/\1/p' "$locale")
+awk -v z="$zone" '$3 == z { found = 1 } END { exit !found }' "$root/usr/share/zoneinfo/zone.tab" ||
+	fail "the zone $zone in $locale is not in zone.tab"
+# Nothing in the installer looks up where the computer is, or whether it is online, on a
+# server. (Debian's settings have neither; Calamares' own sample files do, but aren't shipped.)
+lookup=$(grep -rnE '^[[:space:]]*(geoip|internetCheckUrl):' "$cal" "$root/usr/share/calamares" 2>/dev/null || :)
+[ -z "$lookup" ] || fail "the installer would contact a server: $lookup"
+
 # Launcher (menu entry, and the desktop icon add-calamares-desktop-icon copies from it).
 edit "$launcher" \
 	-e 's/^Name=Install Debian$/Name=Install Vesper/' \

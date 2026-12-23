@@ -27,6 +27,10 @@ for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
+# The real file's layout: comments, tabs, and more columns on some lines.
+mkdir -p "$baseline/usr/share/zoneinfo"
+printf '# tzdb\nSH\t-1555-00542\tAtlantic/St_Helena\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\n' \
+    >"$baseline/usr/share/zoneinfo/zone.tab"
 mkdir -p "$baseline/usr/bin"
 touch "$baseline/usr/bin/kdialog"
 chmod +x "$baseline/usr/bin/kdialog"
@@ -498,6 +502,17 @@ instances:
   config: shellprocess_unrelated.conf
 EOF
             ;;
+        missing-locale-conf) rm "$target/etc/calamares/modules/locale.conf" ;;
+        unknown-zone)
+            sed 's/^zone: .*/zone: "Helena"/' "$includes/etc/calamares/modules/locale.conf" \
+                >"$target/etc/calamares/modules/locale.conf" ;;
+        no-zone) printf '%s\n' --- >"$target/etc/calamares/modules/locale.conf" ;;
+        geoip) printf 'geoip:\n    style: "json"\n' >>"$target/etc/calamares/modules/locale.conf" ;;
+        geoip-welcome) printf 'geoip:\n    style: "xml"\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
+        geoip-shipped)
+            mkdir -p "$target/usr/share/calamares/modules"
+            printf 'geoip:\n    style: "json"\n' >"$target/usr/share/calamares/modules/locale.conf" ;;
+        internet-check) printf '    internetCheckUrl: http://example.com\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         missing-version) printf '%s\n' 'ID=vesper' >"$target/$os_release" ;;
         version-with-space) printf '%s\n' 'VERSION_ID="0.1 beta"' >"$target/$os_release" ;;
@@ -704,6 +719,12 @@ for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc"
 done
 run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_efi_fallback not defined exactly once'
 run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
+run_case 'installer: requires locale.conf' reject_hook missing-locale-conf 'etc/calamares/modules/locale.conf'
+run_case 'installer: rejects a zone Calamares would replace with New York' reject_hook unknown-zone 'Atlantic/Helena in'
+run_case 'installer: rejects a locale.conf without a zone' reject_hook no-zone 'is not in zone.tab'
+for case in geoip geoip-welcome geoip-shipped internet-check; do
+    run_case "installer: rejects a lookup on a server ($case)" reject_hook "$case" 'the installer would contact a server'
+done
 run_case 'installer: rejects missing VERSION_ID' reject_hook missing-version 'no VERSION_ID'
 run_case 'installer: rejects a space in VERSION_ID' reject_hook version-with-space "unexpected VERSION_ID '0.1 beta'"
 run_case 'installer: rejects a slash in VERSION_ID' reject_hook version-with-slash "unexpected VERSION_ID '0.1/beta'"
