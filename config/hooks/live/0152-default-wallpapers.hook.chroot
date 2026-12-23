@@ -1,0 +1,66 @@
+#!/bin/sh
+# Install the pictures of default-wallpapers/ as wallpapers (tools/default-wallpapers.py made
+# packages of them in /usr/src/vesper/wallpapers). A "Vesper" package among them becomes the
+# default, and the generated moon and ridges move to "VesperMoon". Then point the login screen
+# at the default's dark picture.
+# Idempotent: packages are moved, so a second run finds none and only checks.
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+set -e
+
+root=${VESPER_ROOT:-}
+new=$root/usr/src/vesper/wallpapers
+all=$root/usr/share/wallpapers
+# In the theme's own folder and named without one in theme.conf.user: System Settings' login
+# page writes it that way too. With a path, saving anything there deletes the picture's link
+# and the setting (sddm-kcm 6.3.6 compares the two names).
+login=$root/usr/share/sddm/themes/breeze/login-background
+
+fail() {
+	echo "0152-default-wallpapers: $*" >&2
+	exit 1
+}
+
+[ -d "$new" ] || [ -L "$login" ] || fail "no $new (make iso runs tools/default-wallpapers.py)"
+if [ -d "$new/Vesper" ]; then
+	[ ! -e "$all/VesperMoon" ] || fail 'the generated wallpaper has moved already'
+	mv "$all/Vesper" "$all/VesperMoon"
+	sed -e 's/"Id": "Vesper"/"Id": "VesperMoon"/' -e 's/"Name": "Vesper"/"Name": "Vesper Moon"/' \
+		"$all/VesperMoon/metadata.json" >"$all/VesperMoon/metadata.json.new"
+	mv "$all/VesperMoon/metadata.json.new" "$all/VesperMoon/metadata.json"
+	grep -q '"Id": "VesperMoon"' "$all/VesperMoon/metadata.json" || fail 'the generated wallpaper kept its old id'
+	grep -q '"Name": "Vesper Moon"' "$all/VesperMoon/metadata.json" || fail 'the generated wallpaper kept its old name'
+fi
+for package in "$new"/*/; do
+	[ -d "$package" ] || continue
+	name=$(basename "$package")
+	[ ! -e "$all/$name" ] || fail "there is a wallpaper named $name already"
+	mv "$package" "$all/$name"
+done
+
+# The biggest dark picture (the generated ones come in several sizes).
+dark=$(for file in "$all"/Vesper/contents/images_dark/*; do
+	basename "$file"
+done | sort -t x -k 1,1n | tail -n 1)
+[ -n "$dark" ] && [ -s "$all/Vesper/contents/images_dark/$dark" ] || fail 'the default has no dark picture'
+[ -d "$(dirname "$login")" ] || fail "no $(dirname "$login") (package sddm-theme-breeze)"
+ln -sfn "../../../wallpapers/Vesper/contents/images_dark/$dark" "$login"
+[ -s "$login" ] || fail "$login leads nowhere"
+
+# In the real image: Qt must be able to open every picture (a damaged one would be black).
+if [ -z "$root" ]; then
+	run=$(mktemp -d)
+	for file in "$all"/Vesper*/contents/images*/*; do
+		cat >"$run/Load.qml" <<QML
+import QtQuick
+Image {
+    source: "file://$file"
+    sourceSize.width: 640
+    Component.onCompleted: { console.log("PICTURE", status === Image.Ready ? "ok" : "bad"); Qt.quit() }
+}
+QML
+		HOME=$run XDG_RUNTIME_DIR=$run QML_DISABLE_DISK_CACHE=1 QT_QPA_PLATFORM=offscreen \
+			QT_QUICK_BACKEND=software timeout 120 qml6 "$run/Load.qml" 2>&1 | grep -q 'PICTURE ok' ||
+			fail "Qt can't open $file"
+	done
+fi
+echo "0152-default-wallpapers: $(ls -d "$all"/Vesper* | wc -l | tr -d ' ') to choose from, behind the login screen: $dark"

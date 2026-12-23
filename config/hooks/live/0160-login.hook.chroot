@@ -17,7 +17,9 @@ fail() {
 [ -f "$theme/Main.qml" ] || fail "Breeze SDDM theme missing (package sddm-theme-breeze)"
 bg=$(sed -n 's/^background=//p' "$theme/theme.conf.user")
 [ -n "$bg" ] || fail "no background= in $theme/theme.conf.user"
-[ -s "$root$bg" ] || fail "background $bg missing or empty"
+# Without a slash in front it is a file in the theme's folder.
+case $bg in /*) bgfile=$root$bg ;; *) bgfile=$theme/$bg ;; esac
+[ -s "$bgfile" ] || fail "background $bg missing or empty"
 
 # Read the files the way SDDM 0.21 does (src/common/ConfigReader.cpp): every non-hidden file
 # in /usr/lib/sddm/sddm.conf.d, then in /etc/sddm.conf.d (each in name order, any name, not

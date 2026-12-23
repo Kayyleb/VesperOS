@@ -35,6 +35,8 @@ strays() {
 		config/includes.chroot/usr/share/vesper/image.json) ;;
 		config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz) ;;
 		config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256) ;;
+		# Made from default-wallpapers/, where a new or changed picture does count.
+		config/includes.chroot/usr/src/vesper/wallpapers/*) ;;
 		config/packages.chroot/vesper-search_*.deb) ;;
 		config/hooks/normal/* | config/hooks/live/0010-* | config/hooks/live/0050-*)
 			# lb config links to live-build's own hooks; a file is somebody's.
