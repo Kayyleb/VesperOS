@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version check below needs main's history
       # A build started by hand uploads its ISO encrypted: without a key, stop here.
       - name: Check for the test ISO key (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
@@ -25,6 +27,10 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age xorriso squashfs-tools
       - name: Run tests
         run: make test
+      # Only a warning until the first package is published: nobody can have an older one with
+      # the same number yet. Then drop the "|| echo" (docs/plans/updates.md).
+      - name: Has a changed vesper-search package a new version?
+        run: sh tools/deb-version.sh origin/main || echo "::warning::vesper-search changed without a new version"
       - name: Generated files match design/tokens.json
         run: |
           make gen
@@ -55,15 +61,18 @@ jobs:
       - name: Format, lint and test
         run: make rust-check
 
-  # The .deb the ISO installs, built as `make deb` does: crates vendored from Cargo.lock,
-  # then built in a trixie container with the network off. Installed and tried in a
-  # fresh trixie container before the ISO job takes it.
+  # The .deb the ISO installs and its source package, built as `make deb` does: crates
+  # vendored from Cargo.lock, then dpkg-buildpackage and lintian in a trixie container
+  # with the network off. The source package must give the same .deb again. Installed and
+  # tried in a fresh trixie container before the ISO job takes it.
   deb:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Build the .deb (network off)
+      - name: Build the .deb and its source package (network off)
         run: make deb
+      - name: Rebuild the .deb from the source package (network off, same bytes)
+        run: make deb-rebuild
       - name: Install the .deb and search a folder with it
         run: |
           docker run --rm -v "$PWD":/work -w /work debian:trixie sh -euc '
@@ -74,9 +83,14 @@ jobs:
             dpkg-deb -f "$deb" Depends | grep -F libdbus-1-3
             grep -Fx X-KDE-PluginInfo-EnabledByDefault=false /usr/share/krunner/dbusplugins/vesper-search.desktop
             test -f /usr/lib/systemd/user/vesper-search.service
+            # Newer than the 0.1.0 of earlier images; no conffiles or maintainer scripts,
+            # and the service is not turned on for anyone.
+            dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" gt 0.1.0
+            test "$(dpkg-deb --ctrl-tarfile "$deb" | tar -t | sort | tr "\n" " ")" = "./ ./control ./md5sums "
+            test -z "$(find /etc/systemd/user -name "vesper-search*")"
             grep -Fx SystemdService=vesper-search.service /usr/share/dbus-1/services/org.vesper.Search.service
             grep -q "^License: GPL-3.0-or-later" /usr/share/doc/vesper-search/copyright
-            grep -q "^== rusqlite " /usr/share/doc/vesper-search/copyright
+            grep -q "^Files: vendor/rusqlite-" /usr/share/doc/vesper-search/copyright
             home=$(mktemp -d)
             mkdir "$home/Docs" && touch "$home/Docs/Smoke Test.txt"
             HOME=$home vesper-search index "$home"
@@ -86,6 +100,17 @@ jobs:
         with:
           name: vesper-search-deb
           path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+      # The .deb's source: the program, the crates and how it is built.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vesper-search-source
+          path: |
+            dist/*.dsc
+            dist/*.tar.xz
+            dist/*.buildinfo
+            dist/*.changes
           if-no-files-found: error
           retention-days: 7
 

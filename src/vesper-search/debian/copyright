@@ -1,0 +1,696 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: vesper-search
+Source: https://github.com/Kayyleb/VesperOS
+Comment:
+ Written by tools/deb-copyright.py from the crates in vendor/; run make deb-copyright
+ after changing Cargo.lock.
+ .
+ vendor/ holds every crate of Cargo.lock, also those for other systems (Windows, WebAssembly)
+ and code inside crates that isn't used: the program links Debian's own SQLite and D-Bus.
+ .
+ The program also holds the Rust standard library, Copyright (c) The Rust Project
+ Contributors, used here under the Apache License 2.0
+ (/usr/share/common-licenses/Apache-2.0).
+
+Files: *
+Copyright: 2026 Kayyleb and Vesper contributors
+License: GPL-3.0-or-later
+
+Files: vendor/bitflags-2.13.2/*
+Copyright: Copyright (c) 2014 The Rust Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/bumpalo-3.20.4/*
+Copyright: Copyright (c) 2019 Nick Fitzgerald
+License: MIT or Apache-2.0
+
+Files: vendor/cc-1.13.0/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/cfg-if-1.0.5/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/dbus-0.9.12/*
+Copyright: Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
+License: Apache-2.0 or MIT
+
+Files: vendor/fallible-iterator-0.3.0/*
+Copyright: Copyright (c) 2015 The rust-openssl-verify Developers
+License: MIT or Apache-2.0
+
+Files: vendor/fallible-streaming-iterator-0.1.9/*
+Copyright: Copyright (c) 2016 The fallible-streaming-iterator Developers
+License: MIT or Apache-2.0
+
+Files: vendor/find-msvc-tools-0.1.17/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/foldhash-0.2.0/*
+Copyright: Copyright (c) 2024 Orson Peters
+License: Zlib
+
+Files: vendor/hashbrown-0.16.1/*
+Copyright: Copyright (c) 2016 Amanieu d'Antras
+License: MIT or Apache-2.0
+
+Files: vendor/hashbrown-0.17.2/*
+Copyright: Copyright (c) 2016 Amanieu d'Antras
+License: MIT or Apache-2.0
+
+Files: vendor/hashlink-0.12.3/*
+Copyright: This work is derived in part from the `linked-hash-map` crate, Copyright (c)
+ 2015 The Rust Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/js-sys-0.3.107/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/libc-0.2.191/*
+Copyright: Copyright (c) The Rust Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/libdbus-sys-0.2.7/*
+Copyright: Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
+License: Apache-2.0 or MIT
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/*
+Copyright: (C) 2005-02-02 David A. Wheeler
+ (c) 2006 Mandriva
+ Copyright (C) 1995 A. M. Kuchling
+ Copyright (C) 1995, A.M. Kuchling
+ Copyright (C) 2002 CodeFactory AB
+ Copyright (C) 2002 Red Hat Inc.
+ Copyright (C) 2002 Red Hat, Inc.
+ Copyright (C) 2002, 2003 CodeFactory AB
+ Copyright (C) 2002, 2003 Red Hat Inc.
+ Copyright (C) 2002, 2003 Red Hat, Inc.
+ Copyright (C) 2002, 2003 Red Hat, Inc., CodeFactory AB, and others
+ Copyright (C) 2002, 2003, 2004 Red Hat Inc.
+ Copyright (C) 2002, 2003, 2004 Red Hat, Inc.
+ Copyright (C) 2002, 2003, 2004, 2005 Red Hat Inc.
+ Copyright (C) 2002, 2003, 2004, 2005 Red Hat, Inc.
+ Copyright (C) 2002, 2003, 2004, 2006 Red Hat Inc.
+ Copyright (C) 2002, 2003, 2005 Red Hat Inc.
+ Copyright (C) 2002, 2003, 2006 Red Hat Inc.
+ Copyright (C) 2002, 2003, 2006 Red Hat, Inc.
+ Copyright (C) 2002, 2004 Red Hat Inc.
+ Copyright (C) 2002, 2005 Red Hat Inc.
+ Copyright (C) 2002, 2006 Red Hat Inc.
+ Copyright (C) 2002-2006 Red Hat Inc.
+ Copyright (C) 2003 CodeFactory AB
+ Copyright (C) 2003 Red Hat Inc.
+ Copyright (C) 2003 Red Hat, Inc.
+ Copyright (C) 2003, 2004 Red Hat Inc.
+ Copyright (C) 2003, 2004 Red Hat, Inc.
+ Copyright (C) 2003, 2004, 2005 Red Hat, Inc.
+ Copyright (C) 2003, 2004, 2007 Red Hat, Inc.
+ Copyright (C) 2003, 2005 Red Hat Inc.
+ Copyright (C) 2003, 2005 Red Hat, Inc.
+ Copyright (C) 2003,2008 Red Hat, Inc.
+ Copyright (C) 2004 Imendio HB
+ Copyright (C) 2004 Red Hat, Inc.
+ Copyright (C) 2004, 2005 Red Hat, Inc.
+ Copyright (C) 2004-2007 Red Hat, Inc.
+ Copyright (C) 2005 Lennart Poettering.
+ Copyright (C) 2005 Novell, Inc.
+ Copyright (C) 2005 Red Hat Inc.
+ Copyright (C) 2005 Red Hat, Inc.
+ Copyright (C) 2006 Christian Ehrlicher <ch.ehrlicher@gmx.de>
+ Copyright (C) 2006 Peter Kümmel <syntheticpp@gmx.net>
+ Copyright (C) 2006 Ralf Habacker <ralf.habacker@freenet.de>
+ Copyright (C) 2006 Red Hat, Inc.
+ Copyright (C) 2007 Ralf Habacker
+ Copyright (C) 2007 Ralf Habacker <ralf.habacker@freenet.de>
+ Copyright (C) 2007 Red Hat Inc.
+ Copyright (C) 2007 Red Hat, Inc.
+ Copyright (C) 2009 Klaralvdalens Datakonsult AB, a KDAB Group company, info@kdab.net
+ Copyright (C) 2011-2012 Collabora Ltd.
+ Copyright (C) 2013 Chengwei Yang / Intel
+ Copyright 2002-2007 Red Hat, Inc.
+ Copyright 2002-2008 Red Hat, Inc.
+ Copyright 2003 CodeFactory AB
+ Copyright 2003 Mark McLoughlin
+ Copyright 2003-2004 Imendio
+ Copyright 2003-2004 Red Hat, Inc.
+ Copyright 2003-2007 Red Hat, Inc.
+ Copyright 2004 Michael Meeks
+ Copyright 2006 Ralf Habacker
+ Copyright 2006 Sjoerd Simons
+ Copyright 2006-2014 Ralf Habacker <ralf.habacker@freenet.de>
+ Copyright 2006-2015 Ralf Habacker <ralf.habacker@freenet.de>
+ Copyright 2006-2018 Collabora Ltd.
+ Copyright 2007 Allison Lortie
+ Copyright 2009 Lennart Poettering
+ Copyright 2011 Collabora Ltd.
+ Copyright 2011 Roberto Guido
+ Copyright 2013 Chengwei Yang / Intel
+ Copyright 2016-2018 Collabora Ltd.
+ Copyright 2017 Collabora Ltd.
+ Copyright 2018 Collabora Ltd.
+ Copyright 2018 Laurent Bigonville
+ Copyright © 2003, 2004 Red Hat, Inc.
+ Copyright © 2011 Nokia Corporation
+ Copyright © 2011-2012 Nokia Corporation
+ Copyright © 2012-2013 Collabora Ltd.
+ Copyright © 2013 Intel Corporation
+ Copyright © 2014-2015 Canonical, Ltd.
+ Copyright © 2015 Collabora Ltd.
+ Copyright © 2017 Collabora Ltd.
+License: AFL-2.1 or GPL-2.0-or-later
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/dbus/dbus-hash.c
+Copyright: Copyright (c) 1991-1993 The Regents of the University of California.
+ Copyright (c) 1994 Sun Microsystems, Inc.
+ Copyright 1991-1993 The Regents of the University of California.
+ Copyright 1994 Sun Microsystems, Inc.
+ Copyright 2002-2005 Red Hat, Inc.
+ Copyright 2003 Joe Shaw
+ Copyright 2006 Sjoerd Simons
+ Copyright 2010 Fridrich Štrba
+ Copyright 2016 Ralf Habacker
+ Copyright 2017 Endless Mobile, Inc.
+License: AFL-2.1 or GPL-2.0-or-later, and TCL
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/dbus/dbus-sysdeps-win.c
+Copyright: Copyright (C) 2002, 2003 Red Hat, Inc.
+ Copyright (C) 2003 CodeFactory AB
+ Copyright (C) 2005 Novell, Inc.
+ Copyright (C) 2006 Christian Ehrlicher <ch.ehrlicher@gmx.de>
+ Copyright (C) 2006 Peter Kümmel <syntheticpp@gmx.net>
+ Copyright (C) 2006-2021 Ralf Habacker <ralf.habacker@freenet.de>
+ Copyright 2004 Eric Poech
+ Copyright 2004 Robert Shearman
+License: AFL-2.1 or GPL-2.0-or-later, and LGPL-2.1-or-later
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/dbus/dbus-server-launchd.*
+Copyright: Copyright (C) 2007, Tanner Lovelace <lovelace@wayfarer.org>
+ Copyright (C) 2008, Benjamin Reed <rangerrick@befunk.com>
+ Copyright (C) 2008, Colin Walters <walters@verbum.org>
+ Copyright (C) 2008-2009, Benjamin Reed <rangerrick@befunk.com>
+ Copyright (C) 2009, Jonas Bähr <jonas.baehr@web.de>
+License: MIT
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/dbus/dbus-test-tap.*
+Copyright: Copyright © 2017 Collabora Ltd.
+License: MIT
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/dbus/versioninfo.rc.in
+Copyright: Copyright (C) 2005 g10 Code GmbH
+ Copyright © 1994-2020 dbus contributors, see dbus source code for details
+License: FSFULLR-g10, and AFL-2.1 or GPL-2.0-or-later
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/doc/dbus-test-tool.1.xml.in
+Copyright: 2015 Collabora Ltd.
+License: GPL-2.0-or-later
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/doc/dbus-update-activation-environment.1.xml.in
+Copyright: 2015 Collabora Ltd.
+License: MIT
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/cmake/modules/COPYING-CMAKE-SCRIPTS
+Copyright: the D-Bus authors
+License: BSD-3-Clause-CMake
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/cmake/modules/FindGLIB2.cmake
+Copyright: Copyright (c) 2008 Laurent Montel, <montel@kde.org>
+ Copyright (c) 2013 Ralf Habacker, <ralf.habacker@freenet.de>
+License: BSD-3-Clause-CMake
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/cmake/modules/Win32Macros.cmake
+Copyright: Copyright (c) 2006-2007, Ralf Habacker
+License: BSD-3-Clause-CMake
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/cmake/modules/FindDocBookXSL.cmake
+Copyright: Copyright (c) 2010, Luigi Toscano, <luigi.toscano@tiscali.it>
+License: BSD-3-Clause-Toscano
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/m4/a*.m4
+Copyright: (C) 2003, 2004, 2005 Thomas Vander Stichele <thomas at apestaart dot org>
+ Copyright (c) 2008 Tom Howard <tomhoward@users.sf.net>
+ Copyright (c) 2009 Allan Caffee <allan.caffee@gmail.com>
+ Copyright (c) 2009 Tom Howard <tomhoward@users.sf.net>
+License: FSFAP
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/m4/ax_code_coverage.m4
+Copyright: Copyright (c) 2012 Christian Persch
+ Copyright (c) 2012 Dan Winship
+ Copyright (c) 2012 Paolo Borelli
+ Copyright (c) 2012 Xan Lopez
+ Copyright (c) 2012, 2016 Philip Withnall
+ Copyright (c) 2015,2018 Bastien ROUCARIES
+License: LGPL-2.1-or-later
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/m4/ld-version-script.m4
+Copyright: Copyright (C) 2008, 2009 Free Software Foundation, Inc.
+License: FSFULLR
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/m4/visibility.m4
+Copyright: Copyright (C) 2005, 2008, 2010-2014 Free Software Foundation, Inc.
+License: FSFULLR
+
+Files: vendor/libdbus-sys-0.2.7/vendor/dbus/m4/pkg.m4
+Copyright: Copyright © 2004 Scott James Remnant <scott@netsplit.com>.
+License: GPL-2.0-or-later-with-Autoconf-exception
+
+Files: vendor/libsqlite3-sys-0.38.2/*
+Copyright: Copyright (c) 2014 The rusqlite developers
+License: MIT
+
+Files: vendor/libsqlite3-sys-0.38.2/sqlcipher/*
+Copyright: Copyright (c) 2008 - 2013, ZETETIC LLC
+ Copyright (c) 2008, ZETETIC LLC
+ Copyright (c) 2008-2020 Zetetic LLC
+ Copyright (c) 2008-2024, ZETETIC LLC
+ SQLite's authors
+License: BSD-3-Clause-Zetetic, and public-domain
+
+Files: vendor/libsqlite3-sys-0.38.2/sqlite3/*
+Copyright: SQLite's authors
+License: public-domain
+
+Files: vendor/pkg-config-0.3.34/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/proc-macro2-1.0.107/*
+Copyright: David Tolnay
+ Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/quote-1.0.47/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/rsqlite-vfs-0.1.1/*
+Copyright: the sqlite-wasm-rs authors (the crate itself names nobody)
+License: MIT
+
+Files: vendor/rusqlite-0.40.2/*
+Copyright: Copyright (c) 2014 The rusqlite developers
+License: MIT
+
+Files: vendor/rustversion-1.0.23/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/shlex-2.0.1/*
+Copyright: Copyright (c) 2015 Nicholas Allegra (comex).
+License: MIT or Apache-2.0
+
+Files: vendor/smallvec-1.16.6/*
+Copyright: Copyright (c) 2018 The Servo Project Developers
+License: MIT or Apache-2.0
+
+Files: vendor/sqlite-wasm-rs-0.5.5/*
+Copyright: Copyright (c) 2024 Spxg
+License: MIT
+
+Files: vendor/sqlite-wasm-rs-0.5.5/shim/*
+Copyright: @author (c) Eyal Rozenberg <eyalroz1@gmx.com>
+ @author (c) Marco Paland (info@paland.com)
+ Copyright (C) 2011 by Valentin Ochs
+ 2005-2020 Rich Felker, et al. (musl)
+License: MIT
+
+Files: vendor/sqlite-wasm-rs-0.5.5/sqlite3/*
+Copyright: SQLite's authors
+License: public-domain
+
+Files: vendor/sqlite-wasm-rs-0.5.5/sqlite3mc/*
+Copyright: Copyright (C) 2005, 2007 Olivier Gay <olivier.gay@a3.epfl.ch>
+ Copyright (c) 2001 Alexander Peslyak
+ Copyright (c) 2015 Thomas Pornin
+ Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+ Copyright 2013-2014 RAD Game Tools and Valve Software
+ Copyright 2015 Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson, and Samuel Neves
+ Copyright 2016 Martin Raiber
+ Copyright: (c) 2006-2020 Ulrich Telle
+ Copyright: (c) 2006-2022 Ulrich Telle
+ Copyright: (c) 2006-2024 Ulrich Telle
+ Copyright: (c) 2006-2025 Ulrich Telle
+ Copyright: (c) 2006-2026 Ulrich Telle
+ Copyright: (c) 2019-2025 Ulrich Telle
+ Copyright: (c) 2019-2026 Ulrich Telle
+ Copyright: (c) 2020 Ulrich Telle
+ Copyright: (c) 2020-2023 Ulrich Telle
+ Copyright: (c) 2020-2026 Ulrich Telle
+ Copyright: (c) 2022 Ulrich Telle
+ Copyright: (c) 2023 Ulrich Telle
+ Copyright: (c) 2023-2023 Ulrich Telle
+ Copyright: (c) 2023-2024 Frank Denis
+ Copyright: (c) 2023-2024 Ulrich Telle
+ Copyright: (c) 2024-2024 Ulrich Telle
+ Copyright: (c) 2024-2026 Ulrich Telle
+ SQLite's authors
+ Joseph Birr-Pixton (fast-pbkdf2, CC0)
+ Steve Reid and others (SHA-1), Szymon Stefanek and others (Rijndael), the sqleet authors (ChaCha20-Poly1305): public domain
+License: MIT, and BSD-3-Clause-Gay, and CC0-1.0, and CC0-1.0 or Apache-2.0, and public-domain
+
+Files: vendor/syn-3.0.10/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/thiserror-2.0.21/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/thiserror-impl-2.0.21/*
+Copyright: David Tolnay
+License: MIT or Apache-2.0
+
+Files: vendor/tinyvec-1.13.3/*
+Copyright: Copyright (c) 2019 Daniel "Lokathor" Gee.
+License: Zlib or Apache-2.0 or MIT
+
+Files: vendor/unicode-ident-1.0.27/*
+Copyright: David Tolnay
+ Copyright © 1991-2023 Unicode, Inc.
+License: MIT or Apache-2.0, and Unicode-3.0
+
+Files: vendor/unicode-normalization-0.1.26/*
+Copyright: Copyright (c) 2015 The Rust Project Developers
+ Copyright © 1991-2023 Unicode, Inc.
+License: MIT or Apache-2.0, and Unicode-3.0
+
+Files: vendor/vcpkg-0.2.15/*
+Copyright: Copyright (c) 2017 Jim McGrath
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-0.2.130/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-macro-0.2.130/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-macro-support-0.2.130/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/wasm-bindgen-shared-0.2.130/*
+Copyright: Copyright (c) 2014 Alex Crichton
+License: MIT or Apache-2.0
+
+Files: vendor/windows-link-0.2.1/*
+Copyright: Copyright (c) Microsoft Corporation.
+License: MIT or Apache-2.0
+
+Files: vendor/windows-sys-0.61.2/*
+Copyright: Copyright (c) Microsoft Corporation.
+License: MIT or Apache-2.0
+
+License: AFL-2.1
+ The Academic Free License, version 2.1. The full text is in the source package:
+ vendor/dbus/COPYING inside the libdbus-sys crate. None of that code is in the program.
+
+License: Apache-2.0
+ Debian systems carry the full text in
+ /usr/share/common-licenses/Apache-2.0.
+
+License: BSD-3-Clause-CMake
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ .
+ 1. Redistributions of source code must retain the copyright
+ notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the copyright
+ notice, this list of conditions and the following disclaimer in the
+ documentation and/or other materials provided with the distribution.
+ 3. The name of the author may not be used to endorse or promote products
+ derived from this software without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+License: BSD-3-Clause-Gay
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ 1. Redistributions of source code must retain the above copyright
+ notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+ notice, this list of conditions and the following disclaimer in the
+ documentation and/or other materials provided with the distribution.
+ 3. Neither the name of the project nor the names of its contributors
+ may be used to endorse or promote products derived from this software
+ without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE PROJECT AND CONTRIBUTORS ``AS IS'' AND
+ ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED.  IN NO EVENT SHALL THE PROJECT OR CONTRIBUTORS BE LIABLE
+ FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ SUCH DAMAGE.
+
+License: BSD-3-Clause-Toscano
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ 1. Redistributions of source code must retain the above copyright
+ notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+ notice, this list of conditions and the following disclaimer in the
+ documentation and/or other materials provided with the distribution.
+ 3. Neither the name of the University nor the names of its contributors
+ may be used to endorse or promote products derived from this software
+ without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ SUCH DAMAGE.
+
+License: BSD-3-Clause-Zetetic
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+ Redistributions of source code must retain the above copyright
+ notice, this list of conditions and the following disclaimer.
+ Redistributions in binary form must reproduce the above copyright
+ notice, this list of conditions and the following disclaimer in the
+ documentation and/or other materials provided with the distribution.
+ Neither the name of the ZETETIC LLC nor the
+ names of its contributors may be used to endorse or promote products
+ derived from this software without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY ZETETIC LLC ''AS IS'' AND ANY
+ EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ DISCLAIMED. IN NO EVENT SHALL ZETETIC LLC BE LIABLE FOR ANY
+ DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+License: CC0-1.0
+ Debian systems carry the full text in
+ /usr/share/common-licenses/CC0-1.0.
+
+License: FSFAP
+ Copying and distribution of this file, with or without modification, are
+ permitted in any medium without royalty provided the copyright notice
+ and this notice are preserved. This file is offered as-is, without any
+ warranty.
+
+License: FSFULLR
+ This file is free software; the Free Software Foundation
+ gives unlimited permission to copy and/or distribute it,
+ with or without modifications, as long as this notice is preserved.
+
+License: FSFULLR-g10
+ This file is free software; as a special exception the author gives
+ unlimited permission to copy and/or distribute it, with or without
+ modifications, as long as this notice is preserved.
+ .
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY, to the extent permitted by law; without even the
+ implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+License: GPL-2.0-or-later
+ Version 2 of the GNU General Public License, or any later version.
+ Debian systems carry the full text in
+ /usr/share/common-licenses/GPL-2.
+
+License: GPL-2.0-or-later-with-Autoconf-exception
+ This program is free software; you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation; either version 2 of the License, or
+ (at your option) any later version.
+ .
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ General Public License for more details.
+ .
+ You should have received a copy of the GNU General Public License
+ along with this program; if not, write to the Free Software
+ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+ .
+ As a special exception to the GNU General Public License, if you
+ distribute this file as part of a program that contains a
+ configuration script generated by Autoconf, you may include it under
+ the same distribution terms that you use for the rest of that program.
+
+License: GPL-3.0-or-later
+ This program is free software: you can redistribute it and/or modify it under the terms of
+ the GNU General Public License as published by the Free Software Foundation, either version
+ 3 of the License, or (at your option) any later version. It comes with no warranty.
+ .
+ Debian systems carry the full text in
+ /usr/share/common-licenses/GPL-3.
+
+License: LGPL-2.1-or-later
+ Version 2.1 of the GNU Lesser General Public License, or any later
+ version. Debian systems carry the full text in
+ /usr/share/common-licenses/LGPL-2.1.
+
+License: MIT
+ Permission is hereby granted, free of charge, to any
+ person obtaining a copy of this software and associated
+ documentation files (the "Software"), to deal in the
+ Software without restriction, including without
+ limitation the rights to use, copy, modify, merge,
+ publish, distribute, sublicense, and/or sell copies of
+ the Software, and to permit persons to whom the Software
+ is furnished to do so, subject to the following
+ conditions:
+ .
+ The above copyright notice and this permission notice
+ shall be included in all copies or substantial portions
+ of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+ TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+ PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+ SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ DEALINGS IN THE SOFTWARE.
+
+License: TCL
+ This software is copyrighted by the Regents of the University of
+ California, Sun Microsystems, Inc., Scriptics Corporation, and
+ other parties.  The following terms apply to all files associated
+ with the software unless explicitly disclaimed in individual files.
+ .
+ The authors hereby grant permission to use, copy, modify,
+ distribute, and license this software and its documentation for any
+ purpose, provided that existing copyright notices are retained in
+ all copies and that this notice is included verbatim in any
+ distributions. No written agreement, license, or royalty fee is
+ required for any of the authorized uses.  Modifications to this
+ software may be copyrighted by their authors and need not follow
+ the licensing terms described here, provided that the new terms are
+ clearly indicated on the first page of each file where they apply.
+ .
+ IN NO EVENT SHALL THE AUTHORS OR DISTRIBUTORS BE LIABLE TO ANY
+ PARTY FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL
+ DAMAGES ARISING OUT OF THE USE OF THIS SOFTWARE, ITS DOCUMENTATION,
+ OR ANY DERIVATIVES THEREOF, EVEN IF THE AUTHORS HAVE BEEN ADVISED
+ OF THE POSSIBILITY OF SUCH DAMAGE.
+ .
+ THE AUTHORS AND DISTRIBUTORS SPECIFICALLY DISCLAIM ANY WARRANTIES,
+ INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
+ NON-INFRINGEMENT.  THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS,
+ AND THE AUTHORS AND DISTRIBUTORS HAVE NO OBLIGATION TO PROVIDE
+ MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+ .
+ GOVERNMENT USE: If you are acquiring this software on behalf of the
+ U.S. government, the Government shall have only "Restricted Rights"
+ in the software and related documentation as defined in the Federal
+ Acquisition Regulations (FARs) in Clause 52.227.19 (c) (2).  If you
+ are acquiring the software on behalf of the Department of Defense,
+ the software shall be classified as "Commercial Computer Software"
+ and the Government shall have only "Restricted Rights" as defined
+ in Clause 252.227-7013 (c) (1) of DFARs.  Notwithstanding the
+ foregoing, the authors grant the U.S. Government and others acting
+ in its behalf permission to use and distribute the software in
+ accordance with the terms specified in this license.
+
+License: Unicode-3.0
+ NOTICE TO USER: Carefully read the following legal agreement. BY
+ DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+ SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+ TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+ DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+ .
+ Permission is hereby granted, free of charge, to any person obtaining a
+ copy of data files and any associated documentation (the "Data Files") or
+ software and any associated documentation (the "Software") to deal in the
+ Data Files or Software without restriction, including without limitation
+ the rights to use, copy, modify, merge, publish, distribute, and/or sell
+ copies of the Data Files or Software, and to permit persons to whom the
+ Data Files or Software are furnished to do so, provided that either (a)
+ this copyright and permission notice appear with all copies of the Data
+ Files or Software, or (b) this copyright and permission notice appear in
+ associated Documentation.
+ .
+ THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+ KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+ THIRD PARTY RIGHTS.
+ .
+ IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+ BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+ OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+ FILES OR SOFTWARE.
+ .
+ Except as contained in this notice, the name of a copyright holder shall
+ not be used in advertising or otherwise to promote the sale, use or other
+ dealings in these Data Files or Software without prior written
+ authorization of the copyright holder.
+
+License: Zlib
+ This software is provided 'as-is', without any express or implied warranty. In
+ no event will the authors be held liable for any damages arising from the use of
+ this software.
+ .
+ Permission is granted to anyone to use this software for any purpose, including
+ commercial applications, and to alter it and redistribute it freely, subject to
+ the following restrictions:
+ .
+ 1. The origin of this software must not be misrepresented; you must not claim
+     that you wrote the original software. If you use this software in a product,
+     an acknowledgment in the product documentation would be appreciated but is
+     not required.
+ .
+ 2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+ .
+ 3. This notice may not be removed or altered from any source distribution.
+
+License: public-domain
+ Its authors gave it to the public domain, or disclaim copyright. SQLite's:
+ https://sqlite.org/copyright.html

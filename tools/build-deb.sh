@@ -1,120 +1,158 @@
 #!/bin/sh
-# build-deb.sh [--vendor-only] OUTDIR: build vesper-search and package it as a .deb in
-# OUTDIR (default: .). Runs in a Debian 13 container (make deb); needs cargo, rustc,
-# libsqlite3-dev, libdbus-1-dev, pkg-config and dpkg-dev.
+# build-deb.sh files|fetch|build|rebuild|copyright [OUTDIR]: vesper-search's Debian
+# package, .deb and source package, in OUTDIR (default: .). `make deb` and its neighbours run
+# it: files on this computer, the rest in the container of tools/deb-build.Dockerfile. Only
+# fetch and copyright need the network.
 #
-# The crates are vendored into OUTDIR/vendor from Cargo.lock (checksums checked) unless
-# already there; --vendor-only stops after that, so the build itself can run with the
-# network off (make deb does). The build is --frozen --offline: exactly the pinned
-# sources, nothing fetched. VESPER_COMMIT, if set, is noted in the package.
+#   files      list in OUTDIR/files.list what may go into the source package: what git
+#              tracks (in an unpacked archive without .git: everything but hidden files and
+#              target/). Stops on a file git doesn't know, so a private note is never packed
+#   fetch      download the crates of Cargo.lock and write the source package's two .orig
+#              archives: the program and the crates. With ORIG_DIR=folder, take both from
+#              that published source package instead, if they hold the same
+#   build      add src/vesper-search/debian, run dpkg-buildpackage, then lintian, whose
+#              errors fail the build
+#   rebuild    unpack the finished source package elsewhere, as `apt-get source` does,
+#              build it again and compare the .debs byte for byte
+#   copyright  download the crates and write debian/copyright from them
+#
+# Dates come from debian/changelog, never from the clock or the commit, and file modes are
+# set here: the same source always gives the same files.
 set -eu
 
-vendor_only=false
-if [ "${1:-}" = --vendor-only ]; then
-	vendor_only=true
-	shift
-fi
-out=${1:-.}
+die() {
+	printf 'build-deb: %s\n' "$*" >&2
+	exit 1
+}
+
+step=${1:-}
+case $step in
+files | fetch | build | rebuild | copyright) ;;
+*) echo "usage: build-deb.sh files|fetch|build|rebuild|copyright [OUTDIR]" >&2; exit 2 ;;
+esac
+out=${2:-.}
 root=$(cd "$(dirname "$0")/.." && pwd)
 crate=$root/src/vesper-search
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$crate/Cargo.toml" | head -n 1)
-[ -n "$version" ] || { echo "build-deb: no version in Cargo.toml" >&2; exit 1; }
-# Vendored again whenever Cargo.lock changes (a copy of it marks what is there).
-vendor=$out/vendor
-if ! cmp -s "$crate/Cargo.lock" "$vendor/.Cargo.lock" 2>/dev/null; then
-	rm -rf "$vendor" "$vendor.tmp"
-	cargo vendor --locked --versioned-dirs --manifest-path "$crate/Cargo.toml" "$vendor.tmp" >/dev/null
-	cp "$crate/Cargo.lock" "$vendor.tmp/.Cargo.lock"
-	mv "$vendor.tmp" "$vendor"
-fi
-$vendor_only && exit 0
+# 0.2.0-1+deb13 is upstream version 0.2.0. Cargo writes a pre-release 0.2.0-rc1, Debian
+# 0.2.0~rc1, which apt sorts before 0.2.0.
+version=$(sed -n '1s/^vesper-search (\(.*\)) .*/\1/p' "$crate/debian/changelog")
+upstream=${version%-*}
+name=vesper-search_$upstream
+cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$crate/Cargo.toml" | head -n 1)
+[ -n "$version" ] && [ "$upstream" = "$(printf %s "$cargo_version" | sed 's/-/~/')" ] ||
+	die "debian/changelog says '$version', Cargo.toml '$cargo_version'"
 
-arch=$(dpkg --print-architecture)
-# Cargo reads the vendored crates in place of crates.io.
-set -- --frozen --offline --manifest-path "$crate/Cargo.toml" \
-	--config "source.crates-io.replace-with='vendored'" \
-	--config "source.vendored.directory='$vendor'"
-cargo build --release "$@"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+umask 022
 
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/doc/vesper-search"
-install -m 0755 "${CARGO_TARGET_DIR:-$crate/target}/release/vesper-search" "$stage/usr/bin/vesper-search"
-# The KRunner runner, off by default until the launcher switches to it (M3 step 3).
-mkdir -p "$stage/usr/share/krunner/dbusplugins"
-install -m 0644 "$crate/data/vesper-search.desktop" "$stage/usr/share/krunner/dbusplugins/vesper-search.desktop"
-# The user service (enabled for all users by an image hook) and its D-Bus activation.
-mkdir -p "$stage/usr/lib/systemd/user" "$stage/usr/share/dbus-1/services"
-install -m 0644 "$crate/data/vesper-search.service" "$stage/usr/lib/systemd/user/vesper-search.service"
-install -m 0644 "$crate/data/org.vesper.Search.service" "$stage/usr/share/dbus-1/services/org.vesper.Search.service"
+# copy_files FROM TO: the listed files below FROM (a path in the repository) into TO.
+copy_files() {
+	[ -s "$out/files.list" ] || die "no files.list; run build-deb.sh files first (make deb does)"
+	while IFS= read -r file; do
+		case $file in "$1"/*) ;; *) continue ;; esac
+		to=$2/${file#"$1"/}
+		mkdir -p "$(dirname "$to")"
+		cp "$root/$file" "$to"
+	done <"$out/files.list"
+}
 
-# Library dependencies from the binary itself (libc6, libsqlite3-0).
-mkdir -p "$stage/debian"
-printf 'Source: vesper-search\n\nPackage: vesper-search\nArchitecture: any\n' >"$stage/debian/control"
-depends=$(cd "$stage" && dpkg-shlibdeps -O usr/bin/vesper-search | sed -n 's/^shlibs:Depends=//p')
-rm -rf "$stage/debian"
-[ -n "$depends" ] || { echo "build-deb: dpkg-shlibdeps found no dependencies" >&2; exit 1; }
-# dpkg-shlibdeps sees C symbols only. The index needs FTS5's secure-delete, which
-# SQLite has from 3.42 (trixie: 3.46), so say so.
-depends="$depends, libsqlite3-0 (>= 3.42.0)"
-# Opening a result runs kde-open (over D-Bus, so dpkg-shlibdeps can't see it).
-depends="$depends, kde-cli-tools"
+# pack FOLDER ARCHIVE: a tar of $work/FOLDER whose bytes depend on its contents only.
+pack() {
+	tar -C "$work" --format=gnu --sort=name --mtime="$orig_date" --owner=0 --group=0 \
+		--numeric-owner --mode=u=rwX,go=rX -cf "$work/pack.tar" "$1"
+	xz -T1 -6 <"$work/pack.tar" >"$out/$2"
+	rm "$work/pack.tar"
+}
 
-cat >"$stage/DEBIAN/control" <<CONTROL
-Package: vesper-search
-Version: $version
-Architecture: $arch
-Maintainer: Vesper <vesper@example.invalid>
-Depends: $depends
-Section: utils
-Priority: optional
-Description: Vesper's file-name index
- Indexes file and folder names in the user's home folder for the Vesper launcher.
- Names and paths only, never file contents; nothing leaves the computer.
-CONTROL
-# The commit it is built from, which the image's must be too (tools/source-bundle.py list).
-[ -z "${VESPER_COMMIT:-}" ] || printf 'Vesper-Commit: %s\n' "$VESPER_COMMIT" >>"$stage/DEBIAN/control"
-printf 'vesper-search %s, part of Vesper.\n' "$version" >"$stage/usr/share/doc/vesper-search/README"
+# reuse FOLDER ARCHIVE: take ARCHIVE from ORIG_DIR. Its hash must be the one in the .dsc
+# there, and it must hold what $work/FOLDER does: a repository never takes other bytes under
+# a published name, and changed code needs a new version.
+reuse() {
+	want=$(sed -n "/^Checksums-Sha256:/,/^[^ ]*:\$/s/^ \([0-9a-f]\{64\}\) [0-9]* $2\$/\1/p" \
+		"$ORIG_DIR/$name"-*.dsc | sort -u)
+	got=$(sha256sum <"$ORIG_DIR/$2")
+	[ "$want" = "${got%% *}" ] || die "$2 in $ORIG_DIR is not the one its .dsc names"
+	mkdir -p "$work/published"
+	tar -C "$work/published" -xf "$ORIG_DIR/$2"
+	diff -r "$work/published/$1" "$work/$1" >&2 ||
+		die "$2 was published with other contents; raise the version in Cargo.toml"
+	cp "$ORIG_DIR/$2" "$out/$2"
+}
 
-# vesper-search's own license, then notices of the crates built into the binary (normal
-# dependencies for this machine's target), with each crate's own license files.
-target=$(rustc -vV | sed -n 's/^host: //p')
-copyright=$stage/usr/share/doc/vesper-search/copyright
-{
-	echo "vesper-search is part of Vesper, Copyright (C) 2026 Kayyleb and Vesper contributors."
-	echo "License: GPL-3.0-or-later, with no warranty. Debian systems carry the full text in"
-	echo "/usr/share/common-licenses/GPL-3. Source: https://github.com/Kayyleb/VesperOS"
-	echo
-	echo "It includes the Rust standard library, Copyright (c) The Rust Project Contributors,"
-	echo "used here under the Apache License 2.0 (/usr/share/common-licenses/Apache-2.0)."
-	echo
-	echo "It includes these Rust crates, under their own licenses:"
-	echo
-	cargo tree "$@" --target "$target" -e normal --prefix none --format '{p}|{l}' |
-		sed 's/ (\*)$//' | sort -u | while IFS='|' read -r pkg license; do
-		name=${pkg%% *}
-		ver=${pkg#* v}
-		ver=${ver%% *}
-		[ "$name" = vesper-search ] && continue
-		echo "== $name $ver ($license)"
-		found=false
-		for f in "$vendor/$name-$ver"/LICENSE* "$vendor/$name-$ver"/LICENCE* \
-			"$vendor/$name-$ver"/COPYING* "$vendor/$name-$ver"/NOTICE*; do
-			[ -f "$f" ] || continue
-			found=true
-			echo
-			echo "-- ${f##*/}"
-			cat "$f"
-		done
-		$found || echo "(no license file in the crate; its license is $license)"
-		echo
+# Always downloaded afresh, into a Cargo home of its own: Cargo checks a download against
+# Cargo.lock, but would take an edited copy left from an earlier build as it is.
+vendor_crates() {
+	CARGO_HOME=$work/cargo-home cargo vendor --locked --versioned-dirs \
+		--manifest-path "$crate/Cargo.toml" "$work/vendor" >/dev/null
+	python3 "$root/tools/deb-copyright.py" "$work/vendor" >"$work/copyright"
+}
+
+case $step in
+files)
+	if [ -e "$root/.git" ]; then
+		git -C "$root" -c core.quotePath=false ls-files --others --exclude-standard -- \
+			src/vesper-search >"$work/strays"
+		if [ -s "$work/strays" ]; then
+			cat "$work/strays" >&2
+			die "git doesn't track the files above; git add them, or move them away"
+		fi
+		git -C "$root" -c core.quotePath=false ls-files -- LICENSE src/vesper-search >"$work/list"
+	else
+		(cd "$root" && find LICENSE src/vesper-search \( -name '.*' -o -path src/vesper-search/target \) \
+			-prune -o -type f -print) >"$work/list"
+	fi
+	cp "$work/list" "$out/files.list"
+	;;
+copyright)
+	vendor_crates
+	cp "$work/copyright" "$crate/debian/copyright"
+	;;
+fetch)
+	copy_files src/vesper-search "$work/vesper-search-$upstream"
+	rm -r "$work/vesper-search-$upstream/debian"
+	cp "$root/LICENSE" "$work/vesper-search-$upstream/"
+	vendor_crates
+	cmp "$work/copyright" "$crate/debian/copyright" ||
+		die "debian/copyright is out of date; run make deb-copyright"
+	# The oldest entry of this upstream version: a new Debian revision must not change
+	# the .orig archives.
+	orig_date=$(awk -v want="($upstream-" '
+		/^vesper-search / { ours = index($2, want) == 1 }
+		/^ -- / && ours { sub(/^.*>  /, ""); date = $0 }
+		END { print date }' "$crate/debian/changelog")
+	[ -n "$orig_date" ] || die "no date for $upstream in debian/changelog"
+	if [ -n "${ORIG_DIR:-}" ]; then how=reuse; else how=pack; fi
+	$how "vesper-search-$upstream" "$name.orig.tar.xz"
+	$how vendor "$name.orig-vendor.tar.xz"
+	;;
+build)
+	cp "$out/$name.orig.tar.xz" "$out/$name.orig-vendor.tar.xz" "$work/"
+	tree=$work/vesper-search-$upstream
+	tar -C "$work" -xf "$work/$name.orig.tar.xz"
+	tar -C "$tree" -xf "$work/$name.orig-vendor.tar.xz"
+	copy_files src/vesper-search/debian "$tree/debian"
+	# The checkout's modes depend on the person's umask.
+	find "$tree/debian" -type d -exec chmod 755 {} +
+	find "$tree/debian" -type f -exec chmod 644 {} +
+	chmod 755 "$tree/debian/rules"
+	(cd "$tree" && dpkg-buildpackage -us -uc)
+	lintian --fail-on error --tag-display-limit 0 "$work"/*.changes
+	for file in "$work"/vesper-search*; do
+		[ -d "$file" ] || cp "$file" "$out/"
 	done
-} >"$copyright"
-grep -q '^== rusqlite ' "$copyright" || { echo "build-deb: no crate notices written" >&2; exit 1; }
-
-deb=$out/vesper-search_${version}_$arch.deb
-dpkg-deb --root-owner-group --build "$stage" "$deb" >/dev/null
-echo "$deb"
+	;;
+rebuild)
+	dpkg-source -x "$out/vesper-search_$version.dsc" "$work/again"
+	(cd "$work/again" && dpkg-buildpackage -us -uc -b)
+	for package in vesper-search vesper-search-dbgsym; do
+		deb=${package}_${version}_$(dpkg --print-architecture).deb
+		cmp "$out/$deb" "$work/$deb" || die "the source package gives another $deb"
+		echo "build-deb: $deb rebuilt from its source package, byte for byte the same"
+	done
+	;;
+esac

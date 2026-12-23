@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
-.PHONY: iso sources test-iso clean run lint test check-packages gen deb rust-check
+.PHONY: iso sources test-iso clean run lint test check-packages gen deb deb-rebuild deb-copyright deb-image rust-check
 
 # The image installs vesper-search from config/packages.chroot/: the .deb named by
 # VESPER_DEB (CI passes the one its deb job built and tested), else one built now with
@@ -82,18 +82,31 @@ lint:
 test:
 	@set -e; for t in tests/*.sh; do [ -e "$$t" ] || continue; echo "== $$t"; sh "$$t"; done
 
-# vesper-search (src/vesper-search): build the .deb in a trixie container, with
-# trixie's rustc, into dist/. The crates are vendored first (network on); the build
-# runs with the network off. Files in the package are dated by the last commit.
-deb:
-	rm -f dist/vesper-search_*_amd64.deb
-	docker build -q --platform=linux/amd64 -t vesper-deb-build -f tools/deb-build.Dockerfile tools >/dev/null
-	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work vesper-deb-build \
-		sh tools/build-deb.sh --vendor-only dist
-	docker run --rm --platform=linux/amd64 --network none -v "$(CURDIR)":/work -w /work \
-		-e CARGO_TARGET_DIR=/tmp/target -e SOURCE_DATE_EPOCH="$$(git log -1 --format=%ct)" \
-		-e VESPER_COMMIT="$$(git -c core.fileMode=false describe --always --dirty --abbrev=40 --exclude='*')" \
-		vesper-deb-build sh tools/build-deb.sh dist
+# vesper-search (src/vesper-search): build its Debian package, the .deb and its source
+# package, in a trixie container with trixie's rustc, into dist/. The crates are vendored
+# first (network on); the build runs with the network off.
+DEB_RUN = docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work
+DEB_IMAGE = vesper-deb-build
+# For a new Debian revision of a published version: the folder (in this one) with that
+# version's .dsc and .orig archives, which are then used as they are.
+ORIG_DIR ?=
+deb: deb-image
+	rm -f dist/vesper-search_* dist/vesper-search-dbgsym_*
+	sh tools/build-deb.sh files dist
+	$(DEB_RUN) -e ORIG_DIR="$(ORIG_DIR)" $(DEB_IMAGE) sh tools/build-deb.sh fetch dist
+	$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh build dist
+
+# Build the .deb again from the source package in dist/, network off: the same bytes?
+deb-rebuild: deb-image
+	$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh rebuild dist
+
+# Rewrite debian/copyright after a change to Cargo.lock; make deb fails until it matches.
+deb-copyright: deb-image
+	$(DEB_RUN) $(DEB_IMAGE) sh tools/build-deb.sh copyright dist
+
+deb-image:
+	mkdir -p dist
+	docker build -q --platform=linux/amd64 -t $(DEB_IMAGE) -f tools/deb-build.Dockerfile tools >/dev/null
 
 # vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie). On Linux
 # the bus tests need dbus-daemon; VESPER_SKIP_BUS_TESTS=1 skips them outside CI.

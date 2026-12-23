@@ -1,0 +1,28 @@
+Source: vesper-search
+Section: utils
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+ cargo,
+ libdbus-1-dev,
+ libsqlite3-dev,
+ pkgconf,
+ rustc (>= 1.85),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+
+Package: vesper-search
+Architecture: any
+# The libraries come from the binary (dpkg-shlibdeps), but it sees C symbols only. The
+# index needs FTS5's secure-delete, which SQLite has from 3.42 (trixie: 3.46). Opening a
+# result runs kde-open over D-Bus.
+Depends:
+ kde-cli-tools,
+ libsqlite3-0 (>= 3.42.0),
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: Vesper's file-name index
+ Indexes file and folder names in the user's home folder for the Vesper
+ launcher. Names and paths only, never file contents; nothing leaves the
+ computer.
