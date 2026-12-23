@@ -164,17 +164,41 @@ commands, because the first is cheap enough for every build and the second is no
 1. Takes the package database (`/var/lib/dpkg`) out of the ISO's squashfs, the control data
    of every `.deb` in `pool/`, and the packages live-build unpacked for the boot files
    (from `build.log`; the ISO doesn't record them).
-2. Turns each into source name and version. They often differ from the package's own: 1,453
-   of 1,775 installed packages have another source name and 238 another version (checked).
+2. Turns each into source name and version. They often differ from the package's own: 1,475
+   of 1,799 installed packages have another source name and 241 another version (checked).
    The `Source` field gives both. Adds `Built-Using` and `Static-Built-Using`.
-3. Looks each one up in Debian's signed `Sources` indexes (trixie, updates, security,
-   backports) and writes `MANIFEST.json`: every binary package, its source, and each source
-   file's size and SHA-256.
-4. **Fails** on a package with no source, unless it is on a short exceptions list in the
-   repository, each entry with its reason. `vesper-search` maps to the repository.
-5. **Fails on files nobody accounts for:** files in the image that no package owns and that
-   neither `config/includes.chroot` nor a known hook step made, and boot files on the ISO
-   outside the known paths. This is what would have caught the Broadcom firmware.
+3. Looks each one up in the `Sources` indexes **inside the ISO** (`/var/lib/apt/lists`;
+   trixie, updates, security, backports). live-build fetches them as its last step on the
+   system and leaves them there (read in `chroot_archives`; the build log shows the
+   download). Their `InRelease` signatures are checked with Debian's keyring from the
+   container. So this works offline, and an update released after the build changes nothing.
+   One gap: packages go in a few minutes before those indexes, and `pool/` and the boot
+   files' packages a few minutes after. If an update lands in between, a version is missing
+   from them; `list` names it and looks in snapshot.debian.org's signed index for that hour.
+4. Writes `MANIFEST.json`: every binary package, its source, and each source file's size and
+   SHA-256. **Fails** on a package with no source, unless it is on a short exceptions list
+   in the repository, each entry with its reason. `vesper-search` maps to the repository.
+5. **Checks the kernel on the ISO:** `live/vmlinuz` and `live/initrd.img` must be byte for
+   byte the files in the squashfs's `/boot`, and that kernel a package in the database.
+   live-build copies them from there. Other boot files must be in known paths.
+6. **Checks `vesper-search`:** `tools/build-deb.sh` writes the commit into the `.deb`'s
+   control data (`Vesper-Commit`), and it must be the image's. A local build can pick up an
+   older `.deb` through `VESPER_DEB`; this catches it. Once Vesper's packages have source
+   packages (below), they are looked up like Debian's and the field goes.
+7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
+   image of 621f101, 56,927 of 202,135 entries belong to no package, and eleven path rules
+   (caches, the Fluent icons, ...) explain all but 272. So `list` fails only on what could be a program or
+   firmware, and reports the rest:
+   - any compiled program or library (ELF) no package owns, wherever it is;
+   - anything under `/usr/lib/firmware` no package owns (the Broadcom files);
+   - other regular files no package owns in program and library folders (`/usr/bin`,
+     `/usr/sbin`, `/usr/lib`, `/usr/libexec`, `/usr/local`), outside a short list: what
+     `config/includes.chroot` holds and what our hooks make.
+8. **Checks files a package does own** against dpkg's own checksums
+   (`/var/lib/dpkg/info/*.md5sums`), to catch one that was overwritten: `includes.chroot` is
+   copied over the packages and wins silently. Files we change on purpose are on the same
+   list; diversions (os-release) are followed. dpkg lists no checksums for configuration
+   files in `/etc`; those are left out.
 
 **`pack MANIFEST`** (releases only):
 
@@ -205,17 +229,18 @@ itself isn't reproducible today and doesn't have to be.
 
 ### Size
 
-Measured, without building anything: the package list came from the build log of a
-successful `main` build (2026-12-22, commit 6d77b65), the sizes from Debian's `Sources`
-indexes the same day. All 1,051 source packages were found in the exact version.
+Measured, without building anything: the package list came from the build log of `main` at
+621f101 (2026-12-22), the sizes from Debian's `Sources` indexes the same day. All 1,071
+source packages were found in the exact version. The review counted the same installed
+packages in the ISO itself.
 
 | | Source packages | Size |
 |---|---|---|
-| Installed packages (1,775 without Brave and `vesper-search`) | 967 | 5.86 GB |
+| Installed packages (1,799 without Brave and `vesper-search`) | 987 | 5.90 GB |
 | Added by `pool/` and the boot files | 9 | 0.01 GB |
 | Added by `Built-Using` and `Static-Built-Using` | 75 | 0.34 GB |
-| **Debian total** | **1,051** | **6.21 GB** |
-| Without NVIDIA's Tesla 535 package (question 4) | 1,050 | 5.60 GB |
+| **Debian total** | **1,071** | **6.25 GB** |
+| Without NVIDIA's Tesla 535 package (step 2) | 1,070 | 5.64 GB |
 | Crates and Fluent | | 0.03 GB |
 
 The biggest are Noto fonts (0.90 GB), NVIDIA Tesla 535 (0.61), Qt WebEngine (0.55) and
@@ -242,11 +267,11 @@ cover copies people pass on.
 
 | When | Check | If it fails |
 |---|---|---|
-| Every ISO build | `list` finds a source for every package; no unexplained files; `BUILD_ID` is the commit being built | The build fails |
+| Every ISO build | `list` passes: a source for every package, no unexplained program or firmware, the kernel and `vesper-search` match; `BUILD_ID` is the commit being built | The build fails |
 | Release, before upload | `pack` verified every hash; the commit in the tar, in `BUILD_ID` and at the tag are the same; no uncommitted changes | No release |
 | Release, upload order | Source and checksums first, downloaded again from the public address and compared; only then the ISO; the website link last | The ISO isn't uploaded |
 | Weekly | Every ISO on the download page still has its source: address, size | The owner gets an alert |
-| Each release | From the unpacked tar alone, network off: `vesper-search` builds, and one small Debian package | No release |
+| Each release | In a prepared trixie container with the build dependencies installed, network off, from the unpacked tar alone: `vesper-search` builds, and one small Debian package | No release |
 
 What the checks can't see: code built into a Debian package that Debian didn't record in
 `Built-Using`. We rely on Debian there (its policy requires it where a license does).
@@ -258,10 +283,20 @@ What the checks can't see: code built into a Debian package that Debian didn't r
 - **A new ISO with newer packages** is a new release with its own bundle. An ISO is never
   replaced under the same name.
 - **The Vesper repository** (`docs/plans/updates.md`) distributes `.deb` files, so each one
-  needs its source in the same repository: a source package (`deb-src`, so `apt source
-  vesper-search` works) with the crates or the Fluent archive inside. Publishing refuses a
-  `.deb` without it, and pruning keeps a source for three years after its `.deb` is gone.
-  Only Vesper's packages, so a few MB. This belongs in step 4 of that plan.
+  needs its source in the same repository, as a Debian source package: `apt source
+  vesper-search` then works. This has to be settled **before** that plan's step 3 packages
+  anything, because today's `tools/build-deb.sh` puts the `.deb` together by hand
+  (`dpkg-deb --build`, no `debian/` folder), which can't make one. So:
+  - Every Vesper package gets a `debian/` folder and is built with `dpkg-buildpackage`,
+    source and binary together, starting with `vesper-search`. One source package each,
+    since each has its own version.
+  - `vesper-icons-fluent`: the pinned upstream archive, unchanged, is its `.orig.tar.gz`; our
+    changes are in `debian/`. `vesper-search`: the vendored crates are a second `.orig`
+    archive. Parts made from `design/tokens.json` carry it and the generators.
+  - Publishing refuses a `.deb` without its source, and pruning keeps a source for three
+    years after its `.deb` is gone. Only Vesper's packages, so a few MB.
+  - From then on the ISO's bundle holds these same source packages in place of `crates/` and
+    `fluent/`.
 - A package we rebuild from Debian with changes counts as ours: our changed source goes in.
 
 ## 4. Knowing which commit an ISO came from
