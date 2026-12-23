@@ -77,11 +77,11 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 There is no download yet; the first public release will come with its complete source. Until
 then, build the ISO yourself (Docker, `curl` and about 15 GB of free disk; `make iso` first
-downloads the pinned Fluent icon theme with `tools/fetch-fluent.sh`, which a direct
-`lb build` also needs run first):
+downloads the pinned Fluent icon theme with `tools/fetch-fluent.sh` and records the commit with
+`tools/build-id.sh`; a direct `lb build` needs both run first, too):
 
 ```sh
-make iso      # build vesper-*.iso (10-40 minutes the first time)
+make iso      # build vesper-*.iso, replacing the last one (10-40 minutes the first time)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
 make test     # run the tests (also: make lint)
 make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitHub
