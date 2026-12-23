@@ -222,6 +222,9 @@ PY
 			folder
 			python3 "$tool" --source "$src" --add "$work/turned.$format" --name "my photo" >"$work/log" 2>&1 ||
 				{ fail "--add ($format, orientation $1): $(cat "$work/log")"; continue; }
+			# Its last line is the next command, as it must be typed here.
+			(cd / && eval "set -- $(tail -n 1 "$work/log")" && cd "$OLDPWD" && [ "$1 $2" = 'git add' ] && [ -f "$3" ]) ||
+				fail "--add doesn't end with the git add command: $(tail -n 1 "$work/log")"
 			sips -s format bmp "$src/my photo.jpg" --out "$work/result.bmp" >/dev/null 2>&1
 			[ "$(python3 -I "$work/bands.py" read "$work/result.bmp")" = "$2" ] ||
 				fail "--add ($format, orientation $1) shows $(python3 -I "$work/bands.py" read "$work/result.bmp"), expected $2"
@@ -288,6 +291,30 @@ mv "$root/pictures" "$root/elsewhere"
 if install_them; then fail 'package: accepted a build without tools/default-wallpapers.py'; fi
 if python3 "$tool" >"$work/log" 2>&1; then fail 'no --out: must say so'; fi
 grep -q -- '--out is needed' "$work/log" || fail 'no --out: must say so'
+
+# ---- Qt opens every picture ----
+mkdir "$work/qt"
+cat >"$work/qt/qml6" <<'FAKE'
+#!/bin/sh
+file=$(sed -n 's|^ *source: "file://\(.*\)"$|\1|p' "$1")
+echo "$file" >>"$OPENED"
+if [ -f "$file" ] && ! grep -q broken "$file"; then echo 'qml: PICTURE ok'; else echo 'qml: PICTURE bad'; fi
+FAKE
+printf '#!/bin/sh\nshift\nexec "$@"\n' >"$work/qt/timeout"
+chmod +x "$work/qt/qml6" "$work/qt/timeout"
+checks() { : >"$work/opened"; OPENED="$work/opened" PATH="$work/qt:$PATH" sh src/vesper-theme/check-pictures.sh "$1" >"$work/log" 2>&1; }
+image
+mkdir -p "$root/usr/share/wallpapers/Vesper-misty lake/contents/images"
+echo fine >"$root/usr/share/wallpapers/Vesper-misty lake/contents/images/1x1.jpg"
+checks "$root/usr/share" || fail "check-pictures refuses good pictures: $(cat "$work/log")"
+(cd "$root/usr/share" && pwd && find wallpapers -name '*x*.*g' | sort) | sed '1h;1d;G;s|\(.*\)\n\(.*\)|\2/\1|' >"$work/want"
+sort "$work/opened" | diff "$work/want" - >&2 || fail 'check-pictures must open every picture'
+[ "$(wc -l <"$work/opened")" -eq 11 ] || fail "check-pictures opened $(wc -l <"$work/opened") pictures, not 11"
+echo broken >"$root/usr/share/wallpapers/Vesper/contents/images_dark/1440x900.png"
+if checks "$root/usr/share"; then fail 'check-pictures accepts a broken picture'; fi
+grep -q 'open .*images_dark/1440x900.png' "$work/log" || fail 'check-pictures must name the broken picture'
+mkdir -p "$work/none/wallpapers"
+if checks "$work/none"; then fail 'check-pictures accepts a package without any picture'; fi
 
 # ---- the wiring ----
 rules=src/vesper-theme/debian/rules

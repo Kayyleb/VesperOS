@@ -1,0 +1,2 @@
+# GTK's tool may be installed after the icons: make the index then (postinst).
+interest-noawait /usr/sbin/update-icon-caches

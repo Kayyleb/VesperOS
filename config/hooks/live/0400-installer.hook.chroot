@@ -164,6 +164,25 @@ for key in showSupportUrl showKnownIssuesUrl showReleaseNotesUrl; do
 	grep -q "^$key:[[:space:]]*false[[:space:]]*$" "$welcome" || fail "$key not false in $welcome"
 done
 
+# locale.conf: the Location page starts on our placeholder zone, which must exist (Calamares
+# takes New York for one it can't find in zone.tab). See the file for why there is one.
+locale=$cal/modules/locale.conf
+[ -f "$locale" ] || fail "missing $locale"
+zone=$(sed -n 's/^region: "\(.*\)"$/\1/p' "$locale")/$(sed -n 's/^zone: "\(.*\)"$/\1/p' "$locale")
+awk -v z="$zone" '$3 == z { found = 1 } END { exit !found }' "$root/usr/share/zoneinfo/zone.tab" ||
+	fail "the zone $zone in $locale is not in zone.tab"
+# Nothing in the installer looks up where the computer is on a server (a geoip: section, in
+# locale.conf or welcome.conf), or asks one whether it is online ("internet" among the
+# requirements welcome.conf checks: without an internetCheckUrl that asks example.com, and an
+# internetCheckUrl alone does nothing). Debian's settings have neither; Calamares' own sample
+# files have both, but aren't shipped.
+lookup=$(grep -rnE '^[[:space:]]*["'\'']?geoip["'\'']?[[:space:]]*:' "$cal" "$root/usr/share/calamares" 2>/dev/null || :)
+[ -z "$lookup" ] || fail "the installer would look up where the computer is: $lookup"
+online=$(find "$cal" "$root/usr/share/calamares" -name 'welcome*.conf' -exec awk '
+	{ line = $0; sub(/(^|[[:space:]])#.*/, "", line) }
+	line ~ /(^|[][:space:][,-])["'\'']?internet["'\'']?[[:space:]]*([],]|$)/ { print FILENAME ": " $0 }' {} + 2>/dev/null || :)
+[ -z "$online" ] || fail "the installer would ask a server whether the computer is online: $online"
+
 # calamares-sources-final (the sources-final step) writes the installed system's
 # /etc/apt/sources.list with main and non-free-firmware only. Keep contrib too, as in the
 # live system: firmware-b43-installer (README, Broadcom Wi-Fi) is there. Debian 13.0.13

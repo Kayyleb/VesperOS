@@ -51,6 +51,8 @@ cp "$repo"/src/vesper-theme/usr/share/color-schemes/Vesper*.colors /usr/share/co
 appearance --mode dark --accent sage >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'vesper-appearance --mode dark'; }
 [ "$(appearance)" = 'mode=dark accent=sage' ] || fail "vesper-appearance says $(appearance) after a change"
 
+sh "$(dirname "$0")/upgrade.sh" "$deb"
+
 apt-get purge -y -qq vesper-settings </dev/null >/dev/null 2>&1
 left=$(find /usr/bin /usr/share/vesper /usr/share/applications -iname '*vesper*' 2>/dev/null || :)
 [ -z "$left" ] || fail "left behind after removal: $left"

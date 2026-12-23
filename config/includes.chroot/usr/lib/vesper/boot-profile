@@ -7,11 +7,11 @@
 # credentials only in a VM), or by vesper.boot-profile on the kernel command line. A
 # normal boot skips the unit, so nothing runs.
 #
-# It waits for the first user session's Plasma splash to close, then writes part 1:
-# milestones (seconds since the kernel started), systemd-analyze for the system and the
-# user, unit start times, live-config's log, the CPU time each process has used, the
-# firewall's status and live rules, AppArmor's state, the listening sockets, and
-# systemd-analyze plot.
+# It waits for the first user session's Plasma splash to close (in the live session also up to
+# 30 s more for Welcome to show), then writes part 1: milestones (seconds since the kernel
+# started), whether Welcome was shown, systemd-analyze for the system and the user, unit start
+# times, live-config's log, the CPU time each process has used, the firewall's status and
+# live rules, AppArmor's state, the listening sockets, and systemd-analyze plot.
 # 100 s later part 2: the CPU times again, the user's blame and the journal. Blobs are
 # gzip + base64 between "== NAME.gz.b64" and "== end". The report goes to
 # /run/vesper-boot-profile.txt (root only: it holds the journal, which other accounts
@@ -125,6 +125,18 @@ apparmor_state() {
 	printf 'profiles: %s\n' "$(awk 'END { print NR }' "$root/sys/kernel/security/apparmor/profiles" 2>&1)"
 }
 
+# Welcome to Vesper records this once its window has drawn a frame (vesper-welcome).
+welcome_shown() {
+	grep -qx 'Shown=1' "$root$home/.config/vesper-welcomerc" 2>/dev/null
+}
+
+# "welcome: shown" or "welcome: not shown", and the window's command line while it is open.
+# The boot test waits for this before it presses keys.
+welcome_state() {
+	pgrep -u "$uid" -af '/welcome/Main[.]qml' | sed 's/^[0-9]* /welcome: /'
+	if welcome_shown; then echo 'welcome: shown'; else echo 'welcome: not shown'; fi
+}
+
 # KDE Connect starts only once its user allows it (/usr/lib/vesper/kdeconnect-daemon).
 kdeconnect_state() {
 	if pgrep -x kdeconnectd >/dev/null; then echo running; else echo 'not running'; fi
@@ -221,6 +233,14 @@ if [ -n "$uid" ]; then
 	fi
 fi
 sleep "$settle"
+# The live session opens Welcome at login: up to 30 s more for it on a slow machine.
+if [ -n "$home" ] && grep -qw 'boot=live' "$root/proc/cmdline"; then
+	tries=0
+	until welcome_shown || [ "$tries" -ge 30 ]; do
+		sleep 1
+		tries=$((tries + 1))
+	done
+fi
 # systemd-analyze reports times only once the boot has finished.
 state=$(timeout 60 systemctl is-system-running --wait 2>/dev/null)
 mark "system ${state:-not finished}"
@@ -235,6 +255,7 @@ trap 'rm -f "$marks" "$part"' 0
 	section image image_identity
 	section cmdline cat "$root/proc/cmdline"
 	section marks cat "$marks"
+	if [ -n "$uid" ]; then section welcome welcome_state; fi
 	section analyze systemd-analyze
 	section blame systemd-analyze blame --no-pager
 	section critical-chain systemd-analyze critical-chain --no-pager

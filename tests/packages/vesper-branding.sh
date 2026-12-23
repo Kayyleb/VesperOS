@@ -67,6 +67,9 @@ done
 bad=$(dpkg-query -L vesper-branding | grep -v -e '^/usr' -e '^/etc$' -e '^/etc/default' -e '^/\.$' || :)
 [ -z "$bad" ] || fail "unexpected files: $bad"
 
+sh "$(dirname "$0")/upgrade.sh" "$deb"
+grep -qx 'BUILD_ID="0.1-20260101-g0123456789ab"' $os || fail 'an upgrade lost BUILD_ID'
+
 # An update brings Vesper's new version and keeps the commit the image was built from. It
 # writes the boot menu, and goes through if GRUB can't.
 mkdir -p /boot/grub

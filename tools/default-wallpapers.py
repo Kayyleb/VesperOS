@@ -17,6 +17,7 @@ Python's standard library only.
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import struct
@@ -232,6 +233,7 @@ def add(photo, name, source):
         shutil.copyfile(copy, source / f"{name}.jpg")
     _, width, height, _, _ = read(source / f"{name}.jpg")
     print(f"default-wallpapers: added {name}.jpg, {width} x {height}, upright and with nothing hidden in it")
+    print(f'Next, so that Vesper is built with it, run:\n\n    git add "{os.path.relpath(source / (name + ".jpg"))}"')
 
 
 def pictures(source):
