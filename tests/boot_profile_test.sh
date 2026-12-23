@@ -54,6 +54,10 @@ SH
 cat >"$bin/pgrep" <<'SH'
 #!/bin/sh
 [ "$*" != '-x kdeconnectd' ] || exit 1
+if [ "$*" = '-u 1000 -af /welcome/Main[.]qml' ]; then
+    [ ! -e "$FAKE_STATE/welcome" ] || echo '1234 qml6 /usr/share/vesper/welcome/Main.qml -- --live --installer --report-shown'
+    exit 0
+fi
 [ "$1 $2 $3" = "-u 1000 -x" ] || { echo "pgrep $*" >>"$FAKE_STATE/unexpected"; exit 2; }
 if [ "$4" = ksplashqml ]; then
     read -r left <"$FAKE_STATE/splash"
@@ -167,7 +171,9 @@ make_root() {
     echo 'LANG=C.UTF-8' >"$root/etc/default/locale"
     mkdir -p "$root/sys/kernel/security/apparmor"
     printf 'one (enforce)\ntwo (complain)\n' >"$root/sys/kernel/security/apparmor/profiles"
-    touch "$state/kwin_wayland" "$state/plasmashell"
+    mkdir -p "$root/home/user/.config"
+    printf '[General]\nShown=1\nTried=1\n' >"$root/home/user/.config/vesper-welcomerc"
+    touch "$state/kwin_wayland" "$state/plasmashell" "$state/welcome"
     echo 3 >"$state/splash"
 }
 
@@ -200,7 +206,7 @@ esac
 cmp -s "$report" "$root/dev/ttyS2" || fail 'fw_cfg: the serial port did not get the same report'
 # Sections in order, each once.
 sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
-expected='== vesper-boot-profile part 1|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
+expected='== vesper-boot-profile part 1|== cmdline|== marks|== welcome|== analyze|== blame|== critical-chain|== units|'
 expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== live-config-log|== default-locale|== medium|"
 expected="$expected== initrd-magic|== memory|== pressure|== firewall|== firewall-rules|== apparmor|== listening|== cpu-times|== plot.gz.b64|"
 expected="$expected== vesper-boot-profile part 2|== listening-late|== kdeconnectd|== cpu-times|== user-blame|== initramfs-conf|== initrd-contents|== initrd-modules|== journal.gz.b64|== vesper-boot-profile done|"
@@ -215,6 +221,8 @@ expected_marks='12.00 profile started
 33.00 system running'
 [ "$marks" = "$expected_marks" ] || fail "fw_cfg: marks were:
 $marks"
+[ "$(awk '/^== welcome$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'welcome: qml6 /usr/share/vesper/welcome/Main.qml -- --live --installer --report-shown
+welcome: shown' ] || fail 'fw_cfg: the state of Welcome is missing or wrong'
 grep -Fxq 'boot=live quiet' "$report" || fail 'fw_cfg: no kernel command line'
 grep -Fxq 'analyze critical-chain --no-pager' "$report" || fail 'fw_cfg: no critical chain'
 grep -Fxq 'user-analyze --user blame --no-pager XDG_RUNTIME_DIR='"$root"'/run/user/1000 HOME=/home/user' "$report" ||
@@ -279,6 +287,23 @@ run_profile cmdline
 [ -s "$root/run/vesper-boot-profile.txt" ] || fail 'cmdline: no report'
 [ ! -e "$root/dev/ttyS2" ] || fail 'cmdline: wrote to a serial port nobody asked for'
 echo 'PASS: without the VM channels, the report goes to the file only'
+
+# Welcome never drew a frame (only the try is recorded): 30 s more, then the report says so.
+make_root nowelcome
+rm "$state/welcome"
+printf '[General]\nTried=1\n' >"$root/home/user/.config/vesper-welcomerc"
+run_profile nowelcome
+report=$root/run/vesper-boot-profile.txt
+grep -Fxq 'welcome: not shown' "$report" || fail 'nowelcome: the report does not say so'
+if grep -Fxq 'welcome: shown' "$report"; then fail 'nowelcome: says it was shown'; fi
+grep -Fxq '63.00 system running' "$report" || fail "nowelcome: did not wait 30 s: $(grep 'system running' "$report")"
+# An installed system doesn't open it, so there is nothing to wait for.
+make_root installed
+rm "$state/welcome" "$root/home/user/.config/vesper-welcomerc"
+echo 'root=/dev/sda2 quiet vesper.boot-profile' >"$root/proc/cmdline"
+run_profile installed
+grep -Fxq '33.00 system running' "$root/run/vesper-boot-profile.txt" || fail 'installed: waited for Welcome'
+echo 'PASS: the report says whether Welcome was shown, and waits for it only in the live session'
 
 # Plasma never starts: give up at 300 s after boot and still report what is known.
 make_root noplasma

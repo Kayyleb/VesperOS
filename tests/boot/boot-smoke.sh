@@ -5,6 +5,14 @@
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
 # bar) under half the pixels may be bare sky. An idle lock screen shows only the
 # wallpaper there, a blank display no sky at all.
+# With EXPECT_COLOR, Welcome to Vesper comes first: it opens at login in the live session,
+# over the desktop the other checks measure. The guest's boot report says when it was drawn
+# and in which mode. Alt+Right and Alt+Left must turn its page (keys reach it at login). One
+# KRunner command arms an observer for the installer and starts Welcome again, which must not
+# open a second window. Tab and Enter on "Install Vesper" must start calamares and show it
+# over Welcome (the middle of the screen changes). The guest ends calamares and waits until
+# vesper-install has cleaned up; then Tab and Enter on "Keep trying", three Tabs and Enter on
+# "Finish" must close Welcome, and only then is baseline.png taken: the empty desktop.
 # With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
 # least 2% of the screen (the grid gives way to results), and Escape must restore the
 # desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
@@ -26,8 +34,7 @@
 # Close the editor and check desktop recovery, then switch back the same way
 # ("Use Baloo") and have the guest confirm Baloo and the disabled, stopped unit
 # before changing appearance. The
-# CI runs (420 s or longer) start these interactions when two light frames
-# 3 s apart show a settled desktop. All interactions share the boot deadline.
+# CI runs (420 s or longer) start these interactions at the first light frame. All interactions share the boot deadline.
 # Restore light after the dark check and verify final.png at the requested end.
 # Short diagnostic runs keep their initial observation and then exercise the UI.
 # With DARK_COLOR too, once those checks pass the harness switches the desktop to dark
@@ -63,6 +70,7 @@ pid=
 start=
 qemu_start=
 ui_deadline=
+ui_running=
 light_baseline=final.png
 
 fail() {
@@ -262,7 +270,7 @@ capture() {
     measure_light=
     case $1 in
         final.png|baseline.png) measure_light=yes ;;
-        shot-*) if [ "$duration" -ge 420 ] && [ "$light_baseline" = final.png ]; then measure_light=yes; fi ;;
+        shot-*) if [ "$duration" -ge 420 ] && [ -z "$ui_running" ]; then measure_light=yes; fi ;;
     esac
     if [ -n "$expect_color" ] && { [ -z "$desktop_at" ] || [ -n "$measure_light" ]; }; then
         fraction=$(python3 -I "$harness_dir/frame_color.py" "artifacts/$1" "$expect_color") ||
@@ -293,7 +301,7 @@ capture_due() {
 }
 
 monitor() {
-    if [ "$light_baseline" = baseline.png ]; then capture_due; fi
+    if [ -n "$ui_running" ]; then capture_due; fi
     monitor_raw "$1"
 }
 
@@ -319,7 +327,7 @@ ui_sleep() {
     if [ -n "$ui_deadline" ] && [ "$(( $(date +%s) + $1 ))" -ge "$ui_deadline" ]; then
         fail 'UI checks exceeded the boot duration'
     fi
-    if [ "$light_baseline" = baseline.png ]; then
+    if [ -n "$ui_running" ]; then
         sleep_end=$(( $(date +%s) + $1 ))
         until_shot=$((start + next - $(date +%s)))
         if [ "$until_shot" -le "$1" ]; then
@@ -333,6 +341,162 @@ ui_sleep() {
     sleep "$1"
 }
 
+# KRunner executes the quoted sh command. The fresh UART file lives in the
+# private QEMU workspace so reusing the screenshot directory cannot supply a pass.
+run_in_guest() {
+    monitor 'sendkey alt-f2' || fail 'sendkey failed'
+    ui_sleep 2
+    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+    monitor "type sh -c '$1'" || fail 'could not type guest command'
+    ui_sleep 2  # Let KRunner update the selected command before Enter.
+    monitor 'sendkey ret' || fail 'sendkey failed'
+}
+
+# Wait up to $2 s (15 by default) for line $1 on the probe UART.
+wait_probe_marker() {
+    waited=0
+    until tr -d '\r' <probe.log | grep -Fxq "$1"; do
+        check_alive
+        [ "$waited" -lt "${2:-15}" ] || return 1
+        ui_sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+# Runs $1 in the guest until it prints marker $2 on the probe UART: a second try for a
+# switch that was still finishing.
+guest_confirms() {
+    run_in_guest "$1"
+    wait_probe_marker "$2" && return 0
+    run_in_guest "$1"
+    wait_probe_marker "$2"
+}
+
+# Whether the middle of the screen in frame $1 differs from Welcome's first page
+# (welcome-live.png) in at least $2 of its pixels. On a 1280x800 screen the next page changes
+# 4%, the installer 12%, and the empty desktop 36%.
+middle_changed() {
+    middle_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/welcome-live.png \
+        "artifacts/$1" --middle) || fail "cannot compare $1 and welcome-live.png"
+    LC_ALL=C awk -v f="$middle_change" -v min="$2" 'BEGIN { exit !(f >= min) }'
+}
+
+# Press $1 (Alt+Right or Alt+Left) until frame $2 shows Welcome's $3 page: next or first.
+# Either way the page's heading has the focus afterwards. Pressing it once more changes
+# nothing, as there are only two pages.
+turn_page() {
+    for _ in 1 2; do
+        monitor "sendkey $1" || fail 'sendkey failed'
+        ui_sleep 2
+        capture "$2" 0
+        if middle_changed "$2" 0.01; then page=next; else page=first; fi
+        [ "$page" != "$3" ] || return 0
+    done
+    return 1
+}
+
+press_keys() {
+    for key in "$@"; do monitor "sendkey $key" || fail 'sendkey failed'; done
+}
+
+# The live session's Welcome window, from login to closing it. See the top of this file.
+check_welcome() {
+    waited=0
+    until tr -d '\r' <artifacts/boot-profile.txt 2>/dev/null | grep -qx 'welcome: shown'; do
+        check_alive
+        [ "$waited" -lt 90 ] || {
+            capture welcome-missing.png 0
+            fail 'Welcome did not open at login within 90s of the desktop (boot-profile.txt, section welcome; welcome-missing.png)'
+        }
+        ui_sleep 1
+        waited=$((waited + 1))
+    done
+    tr -d '\r' <artifacts/boot-profile.txt | grep -q '^welcome: .*Main\.qml -- --live --installer' ||
+        fail 'Welcome did not open with the live pages and the installer (boot-profile.txt, section welcome)'
+    ui_sleep 2
+    capture welcome-live.png 0
+    turn_page alt-right welcome-network.png next ||
+        fail 'Welcome does not have the keyboard at login: Alt+Right did not turn its page (welcome-network.png)'
+    turn_page alt-left welcome-back.png first ||
+        fail 'Alt+Left did not bring back the first page of Welcome (welcome-back.png)'
+
+    # Two copies of the observer after a retry do no harm.
+    guest_confirms "(timeout 300 sh -c \"until pgrep -x calamares; do sleep 1; done\" && echo installer-$nonce | sudo -n tee /dev/ttyS1) & vesper-welcome; pgrep -xc qml6 | grep -qx 1 && echo single-$nonce | sudo -n tee /dev/ttyS1" "single-$nonce" ||
+        fail 'starting Welcome again did not leave exactly one window, or the guest did not answer'
+    ui_sleep 2  # KRunner closes, and Welcome has the focus again.
+    started=
+    for attempt in 1 2; do
+        # Start over from the first page's heading. These may fail: a slow installer could
+        # be opening by now.
+        if [ "$attempt" = 2 ]; then
+            echo '::warning::Install Vesper needed a second try (welcome-installer-1.png)'
+            capture welcome-installer-1.png 0
+            turn_page alt-right welcome-network.png next || :
+            turn_page alt-left welcome-back.png first || :
+        fi
+        press_keys tab ret
+        if wait_probe_marker "installer-$nonce" 25; then
+            started=yes
+            break
+        fi
+    done
+    waited=0
+    until capture welcome-installer.png 0; [ -n "$started" ] && middle_changed welcome-installer.png 0.05; do
+        [ -n "$started" ] || fail 'Install Vesper in Welcome did not start the installer (welcome-installer.png)'
+        [ "$waited" -lt 40 ] || fail "the installer did not show over Welcome within 40s: welcome-installer.png differs from welcome-live.png in $middle_change of the middle"
+        ui_sleep 1
+        waited=$((waited + 1))
+    done
+    guest_confirms "sudo -n pkill -x calamares; flock -w 10 $install_lock true && echo ended-$nonce | sudo -n tee /dev/ttyS1" "ended-$nonce" ||
+        fail 'the installer did not end, or vesper-install did not clean up after it'
+    ui_sleep 2
+
+    finished=
+    for attempt in 1 2; do
+        if [ "$attempt" = 1 ]; then
+            press_keys tab ret  # From "Install Vesper" to "Keep trying".
+            ui_sleep 2
+            capture welcome-tried.png 0
+            middle_changed welcome-tried.png 0.01 || continue
+        else
+            # A lost key may have opened the installer again or the network settings.
+            echo '::warning::closing Welcome needed a second try (welcome-tried.png)'
+            run_in_guest 'sudo -n pkill -x calamares; pkill -x kcmshell6; vesper-welcome'
+            ui_sleep 3
+            press_keys alt-left alt-right
+            ui_sleep 2
+        fi
+        press_keys tab tab tab ret  # Settings button, Back, "Finish".
+        ui_sleep 2
+        run_in_guest "flock -w 5 $welcome_lock true && echo finished-$nonce | sudo -n tee /dev/ttyS1"
+        if wait_probe_marker "finished-$nonce" 10; then
+            finished=yes
+            break
+        fi
+    done
+    [ -n "$finished" ] || {
+        capture welcome-open.png 0
+        fail 'Welcome did not close with Keep trying and Finish (welcome-open.png)'
+    }
+    # The empty desktop, which every later check compares with.
+    for attempt in 1 2 3; do
+        ui_sleep 3
+        capture baseline.png "$elapsed"
+        if light_visible; then
+            light_baseline=baseline.png
+            return
+        fi
+    done
+    fail "the desktop did not come back after Welcome closed: baseline.png has fraction $final_fraction near $expect_color"
+}
+
+if [ -n "$expect_color" ]; then
+    nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
+    # Held as long as the installer (vesper-install) or Welcome's window is open.
+    install_lock='/run/user/*/vesper-install.lock'
+    welcome_lock='/run/user/*/vesper-welcome.lock'
+fi
+
 capture shot-0000s.png 0
 next=30
 while :; do
@@ -343,12 +507,9 @@ while :; do
         next=$((next + 30))
         if [ "$duration" -ge 420 ] && [ -n "$expect_color" ] && light_visible; then
             ui_deadline=$((start + duration))
-            ui_sleep 3
-            capture baseline.png "$elapsed"
-            if light_visible; then
-                light_baseline=baseline.png
-                break
-            fi
+            ui_running=yes
+            check_welcome
+            break
         fi
     elif [ "$elapsed" -ge "$duration" ]; then
         break
@@ -364,7 +525,11 @@ if [ -n "$expect_color" ]; then
     if [ "$duration" -ge 420 ] && [ "$light_baseline" = final.png ]; then
         fail 'desktop did not settle in time for UI checks'
     fi
-    reason="pass, desktop reached at ${desktop_at}s and still showing at the end"
+    if [ "$light_baseline" = final.png ]; then
+        ui_running=yes
+        check_welcome
+    fi
+    reason="pass, desktop reached at ${desktop_at}s and still showing at the end, Welcome opened at login and started the installer"
 else
     check_final 0
     if [ "$next" -gt 30 ] && [ "$duration" -ge 60 ]; then check_final 30; fi
@@ -458,28 +623,6 @@ if [ -n "$expect_color" ]; then
         fail "desktop did not recover within 20s after Konsole exited: launcher-after.png fraction $fraction did not recover to 90% of $final_fraction"
 fi
 
-# KRunner executes the quoted sh command. The fresh UART file lives in the
-# private QEMU workspace so reusing the screenshot directory cannot supply a pass.
-run_in_guest() {
-    monitor 'sendkey alt-f2' || fail 'sendkey failed'
-    ui_sleep 2
-    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
-    monitor "type sh -c '$1'" || fail 'could not type guest command'
-    ui_sleep 2  # Let KRunner update the selected command before Enter.
-    monitor 'sendkey ret' || fail 'sendkey failed'
-}
-
-# Wait up to $2 s (15 by default) for line $1 on the probe UART.
-wait_probe_marker() {
-    waited=0
-    until tr -d '\r' <probe.log | grep -Fxq "$1"; do
-        check_alive
-        [ "$waited" -lt "${2:-15}" ] || return 1
-        ui_sleep 1
-        waited=$((waited + 1))
-    done
-}
-
 # Wait up to $2 s for a window over the desktop: $1 differs from the light baseline in
 # at least 5% of pixels.
 wait_window() {
@@ -530,15 +673,6 @@ switch_file_search() {
         fail "desktop did not recover within 20s after closing Vesper Settings (settings-$1-closed.png)"
 }
 
-# Runs $1 in the guest until it prints marker $2 on the probe UART: a second try for a
-# switch that was still finishing.
-guest_confirms() {
-    run_in_guest "$1"
-    wait_probe_marker "$2" && return 0
-    run_in_guest "$1"
-    wait_probe_marker "$2"
-}
-
 # The probe file wasn't opened and saved: keep what the index, the service and the disk say
 # about it in file-probe.log. The file listed under another name: a key was lost while its
 # name was typed. In the index, with krunnerrc naming Vesper's search: the launcher didn't
@@ -585,7 +719,6 @@ edit_probe_file() {
 }
 
 if [ -n "$expect_color" ]; then
-    nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
     probe=vesperprobe-$nonce.txt
     # Armed before the switch, while Baloo is in use (typing in KRunner can't start
     # Vesper's search): once the switch has written Vesper's runner on (kwriteconfig6
@@ -665,7 +798,7 @@ if [ -n "$dark_color" ]; then
     reason="$reason, dark mode after ${dark_at}s"
 fi
 
-if [ "$light_baseline" = baseline.png ]; then
+if [ -n "$ui_deadline" ]; then
     if [ -n "$dark_color" ]; then
         run_in_guest 'vesper-appearance --mode light'
         launcher_start=$(date +%s)
