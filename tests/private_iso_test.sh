@@ -17,64 +17,104 @@ fail() {
 }
 
 # ---- the workflows ----
+# An allow-list: every step that hands files to someone names exactly what it hands over, and
+# no unknown action is used. A script that copies or sends an ISO somewhere can't be caught
+# for certain; the obvious ways are.
 cat >"$work/check.py" <<'PY'
 import re
 import sys
 from pathlib import Path
 
+BY_HAND = "github.event_name == 'workflow_dispatch'"
+PLAIN = {'build.log', 'dist/*.deb', 'boot-shots/', '_site', '~/.cargo/registry'}
+HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
+HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
+            'EmbarkStudios/cargo-deny-action'}
+
 
 def steps(text):
-    """The steps of every job, each as its own block of text, in order."""
-    lines, block, blocks, depth = text.splitlines(), [], [], None
-    for line in lines:
+    """Each step of each job as {key: value}, its with: entries included, in order."""
+    found, step, depth, block = [], None, None, None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
         indent = len(line) - len(line.lstrip())
         if line.strip() == 'steps:':
-            depth = None
+            depth, step = None, None
             continue
-        if re.match(r'\s*- ', line) and (depth is None or indent == depth):
-            depth = indent
-            if block:
-                blocks.append('\n'.join(block))
-            block = [line]
-        elif block:
-            block.append(line)
-    return blocks + (['\n'.join(block)] if block else [])
-
-
-def problems(text):
-    found, encrypted = [], False
-    by_hand = "if: github.event_name == 'workflow_dispatch'"
-    for step in steps(re.sub(r'^\s*#.*$', '', text, flags=re.M)):
-        if 'test-iso.sh encrypt' in step:
-            encrypted = by_hand in step
-        if not re.search(r'uses:\s*actions/(upload-artifact|upload-release-asset|cache)|gh release|gh-release', step):
+        if block and indent > block[1]:
+            step[block[0]] += '\n' + line.strip()
             continue
-        for iso in re.findall(r'\S*\*?\.iso\S*|path:\s*["\']?(?:\.|\*|\./?\*?)["\']?\s*$', step, re.M):
-            if not iso.rstrip('"\'').endswith('.iso.age'):
-                found.append(f'uploads {iso.strip()}')
-            elif not encrypted or by_hand not in step:
-                found.append('uploads the encrypted ISO without encrypting it first, or in every build')
+        block = None
+        if re.match(r'\s*- ', line) and depth in (None, indent):
+            depth, step = indent, {}
+            found.append(step)
+            line, indent = line.replace('- ', '  ', 1), indent + 2
+        if step is None or (depth is not None and indent <= depth):
+            step = None if step is not None and indent <= depth else step
+            continue
+        match = re.match(r'\s*([\w-]+):\s*(.*)$', line)
+        if match:
+            key, value = match[1], match[2].strip()
+            if value in ('|', '>', '|-', '>-', ''):
+                step[key], block = '', (key, indent) if key != 'with' and value else None
+            else:
+                step[key] = value.strip('"\'') if value[:1] in '"\'' else value
     return found
 
 
+def problems(text):
+    encrypted = False
+    for step in steps(text):
+        uses, run = step.get('uses', '').split('@')[0].split(' ')[0], step.get('run', '')
+        if 'test-iso.sh encrypt' in run:
+            encrypted = step.get('if') == BY_HAND
+        elif 'boot-smoke.sh' not in run and re.search(r'\.iso\b|squashfs|\bbinary/', run):
+            yield f'a script handles the ISO: {run[:60]}'
+        if re.search(r'gh release|curl[^\n]* (-T|--upload-file|-F|--form|-d|--data\S*) |\bscp\b|\brsync\b', run):
+            yield f'a script sends files away: {run[:60]}'
+        if not uses:
+            continue
+        if uses not in HANDS_OVER | HARMLESS:
+            yield f'{uses} is not an action this test knows'
+        if uses in HANDS_OVER:
+            path = step.get('path', '')
+            if path == '*.iso.age':
+                if not encrypted or step.get('if') != BY_HAND:
+                    yield 'the encrypted ISO is uploaded without encrypting it first, or in every build'
+            elif path not in PLAIN:
+                yield f'{uses} hands over {path!r}'
+
+
 for path in sys.argv[1:]:
-    text = Path(path).read_text()
-    for problem in problems(text):
+    for problem in problems(Path(path).read_text()):
         sys.exit(f'{path}: {problem}')
 PY
-python3 -I "$work/check.py" .github/workflows/*.yml || fail 'a workflow uploads an ISO anyone could download'
-grep -q 'iso\.age' .github/workflows/build-iso.yml || fail 'build-iso.yml no longer uploads the encrypted ISO'
-# The check itself must notice each of these.
+find .github/workflows -name '*.y*ml' -exec python3 -I "$work/check.py" {} + || fail 'a workflow may publish an ISO'
 flow=.github/workflows/build-iso.yml
+grep -q 'path: "\*\.iso\.age"' "$flow" || fail 'build-iso.yml no longer uploads the encrypted ISO'
+# The check itself must notice each of these.
 planted() { # NAME SED-SCRIPT
 	sed "$2" "$flow" >"$work/planted.yml"
 	! cmp -s "$flow" "$work/planted.yml" || fail "planted $1: nothing changed"
-	! python3 -I "$work/check.py" "$work/planted.yml" 2>/dev/null || fail "not noticed: $1"
+	! python3 -I "$work/check.py" "$work/planted.yml" >/dev/null 2>&1 || fail "not noticed: $1"
 }
 planted 'a plain ISO' 's/\*\.iso\.age/*.iso/'
-planted 'the whole folder' 's/path: build\.log/path: ./'
+for path in . './**' '"**"' 'vesper-*' 'binary/' 'binary/live/filesystem.squashfs' '${{ github.workspace }}'; do
+	planted "path $path" "s|path: build\\.log|path: $path|"
+done
+planted 'a list of paths' 's/path: build\.log/path: |\
+            build.log\
+            */'
 planted 'no encryption' 's/test-iso\.sh encrypt/test-iso.sh nothing/'
-planted 'in every build' "s/^        if: github.event_name == 'workflow_dispatch'\$//"
+planted 'no condition' "s/^        if: github.event_name == 'workflow_dispatch'\$//"
+planted 'pushes too' "s/== 'workflow_dispatch'\$/== 'workflow_dispatch' || github.event_name == 'push'/"
+planted 'another action' 's/uses: actions\/upload-artifact@/uses: ncipollo\/release-action@/'
+planted 'a copy among the screenshots' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: cp *.iso boot-shots\//'
+planted 'an upload by curl' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: curl -T thing https:\/\/example.invalid/'
+# A build started by hand must stop at once without a key, not after an hour.
+sed -n '/^  check:/,/^  [a-z-]*:$/p' "$flow" | grep -q 'test-iso\.sh check-key' ||
+	fail 'the first job must check for a key when a build is started by hand'
 
 # ---- the tool ----
 bin=$work/bin
@@ -111,7 +151,6 @@ chmod +x "$bin"/*
 export PATH="$bin:$PATH" FAKE_GH="$work/gh"
 export VESPER_TEST_ISO_KEY="$work/home/test-iso.key" VESPER_TEST_ISO_KEYS="$work/keys.txt"
 mkdir "$FAKE_GH"
-cp .github/test-iso-keys.txt "$VESPER_TEST_ISO_KEYS"
 grep -v '^age1' .github/test-iso-keys.txt >"$VESPER_TEST_ISO_KEYS" || :
 cd "$work/away"
 printf 'not really an ISO\n' >vesper.iso
@@ -119,6 +158,7 @@ printf 'not really an ISO\n' >vesper.iso
 if sh "$tool" encrypt vesper.iso 2>"$work/err"; then fail 'encrypt without a key must fail'; fi
 grep -q 'no public key' "$work/err" || fail "encrypt without a key must say so: $(cat "$work/err")"
 [ ! -e vesper.iso.age ] || fail 'encrypt without a key left a file to upload'
+if sh "$tool" check-key 2>/dev/null; then fail 'check-key without a key must fail'; fi
 
 out=$(sh "$tool" key) || fail 'key'
 case $(ls -l "$VESPER_TEST_ISO_KEY") in -rw-------*) ;; *) fail 'the private key must be readable by its owner only' ;; esac
@@ -126,9 +166,15 @@ case $(ls -l "$VESPER_TEST_ISO_KEY") in -rw-------*) ;; *) fail 'the private key
 ! grep -q SECRET "$VESPER_TEST_ISO_KEYS" || fail 'the private key must not be in the list'
 case $out in *SECRET*) fail 'the private key must not be shown' ;; esac
 before=$(cksum <"$VESPER_TEST_ISO_KEY")
-if sh "$tool" key >/dev/null 2>&1; then fail 'a second key must be refused'; fi
-[ "$(cksum <"$VESPER_TEST_ISO_KEY")" = "$before" ] || fail 'a second key replaced the first'
+sh "$tool" key >/dev/null || fail 'key again'
+[ "$(cksum <"$VESPER_TEST_ISO_KEY")" = "$before" ] || fail 'key again replaced the private key'
+[ "$(grep -c '^age1' "$VESPER_TEST_ISO_KEYS")" = 1 ] || fail 'key again listed the public key twice'
+# The list was thrown away or is another branch's: the public half comes back.
+grep -v '^age1' .github/test-iso-keys.txt >"$VESPER_TEST_ISO_KEYS" 2>/dev/null || : >"$VESPER_TEST_ISO_KEYS"
+sh "$tool" key >/dev/null || fail 'key with the public half missing'
+[ "$(grep -c '^age1' "$VESPER_TEST_ISO_KEYS")" = 1 ] || fail 'the public half did not come back'
 
+sh "$tool" check-key || fail 'check-key'
 sh "$tool" encrypt vesper.iso || fail 'encrypt'
 ! grep -q 'really an ISO' vesper.iso.age || fail 'the encrypted ISO holds the plain one'
 mv vesper.iso.age "$FAKE_GH/"
