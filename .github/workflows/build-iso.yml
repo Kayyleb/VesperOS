@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version check below needs main's history
       # A build started by hand uploads its ISO encrypted: without a key, stop here.
       - name: Check for the test ISO key (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
@@ -25,6 +27,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age
       - name: Run tests
         run: make test
+      - name: A changed vesper-search package has a new version
+        run: sh tools/deb-version.sh origin/main
       - name: Generated files match design/tokens.json
         run: |
           make gen

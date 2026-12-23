@@ -3,9 +3,12 @@ include /usr/share/dpkg/pkg-info.mk
 
 export CARGO_HOME := $(CURDIR)/debian/cargo-home
 export CARGO_TARGET_DIR := $(CURDIR)/debian/target
-# Panic messages name source files: without the build folder's path in them, the same
-# source gives the same binary in any folder.
-export RUSTFLAGS := --remap-path-prefix=$(CURDIR)/=
+# Panic messages and debug symbols name source files: without the build folder's path in
+# them, the same source gives the same files in any folder.
+export RUSTFLAGS := --remap-path-prefix=$(CURDIR)=/usr/src/vesper-search
+# Cargo.toml strips the program; here debhelper does, into the -dbgsym package.
+export CARGO_PROFILE_RELEASE_STRIP := false
+export CARGO_PROFILE_RELEASE_DEBUG := 2
 
 %:
 	dh $@

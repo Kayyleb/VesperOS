@@ -75,9 +75,13 @@ test:
 # first (network on); the build runs with the network off.
 DEB_RUN = docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work
 DEB_IMAGE = vesper-deb-build
+# For a new Debian revision of a published version: the folder (in this one) with that
+# version's .dsc and .orig archives, which are then used as they are.
+ORIG_DIR ?=
 deb: deb-image
-	rm -f dist/vesper-search_*
-	$(DEB_RUN) $(DEB_IMAGE) sh tools/build-deb.sh fetch dist
+	rm -f dist/vesper-search_* dist/vesper-search-dbgsym_*
+	sh tools/build-deb.sh files dist
+	$(DEB_RUN) -e ORIG_DIR="$(ORIG_DIR)" $(DEB_IMAGE) sh tools/build-deb.sh fetch dist
 	$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh build dist
 
 # Build the .deb again from the source package in dist/, network off: the same bytes?
