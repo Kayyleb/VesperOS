@@ -93,15 +93,32 @@ different bytes under an existing package, version and architecture is refused.
   repeat the 12 MB of crates for every change to the packaging.
 - **Versions** are Cargo's plus a revision: `0.1.0-1+deb13`, which apt sorts above the
   images' earlier `0.1.0`. New code raises the version in `Cargo.toml`, `Cargo.lock` and
-  `debian/changelog`; a change only in `debian/` raises the revision and keeps the
-  `.orig` archives.
+  `debian/changelog`; a change only in `debian/` raises the revision. Cargo's pre-release
+  `0.2.0-rc1` is `0.2.0~rc1` here, which apt sorts before `0.2.0`.
+- **A published version's `.orig` archives are reused, never made again.** The repository
+  refuses other bytes under the same name, and a newer `tar` or `xz` could give some. For
+  a new revision, `make deb ORIG_DIR=<folder>` takes both archives from the published source
+  package: their hashes must be the ones in its `.dsc`, and they must hold what the
+  checkout does, or the build stops and asks for a new version.
+- **Raising the version is checked three times.** On every push CI compares the branch with
+  where it left `main` (`tools/deb-version.sh`): changed code needs a new version, changed
+  packaging a new revision, one per pull request. `ORIG_DIR` catches it when building.
+  Publishing refuses different bytes under an existing version (step 4 of the order of
+  work, not built yet); only that also sees a change that comes from the tools, such as a
+  newer compiler.
+- **What goes in:** only files git tracks; an unknown file in the folder stops the build,
+  so a private note is never published. The crates are downloaded for every build and
+  checked against `Cargo.lock`.
 - **Dates come from the changelog**, not the clock or the commit, and the build folder's
   path is kept out of the program, so the same source gives the same bytes anywhere. CI
   unpacks the finished source package, builds it again with the network off and compares.
-- **Licenses:** `debian/copyright` lists every crate. `make deb-copyright` writes it from the
-  crates after `Cargo.lock` changes, and the build fails if it is out of date. A license it
-  doesn't know, a changed license text or a library hidden inside a crate stops it, for a
-  person to look at.
+- **Licenses:** `debian/copyright` lists every crate, and other people's code inside crates,
+  with their notices as they wrote them. `make deb-copyright` writes it after `Cargo.lock`
+  changes, and the build fails if it is out of date. An unknown license, a crate that names
+  nobody or a file that says something else than its entry stops it, for a person to look
+  at.
+- **Debug symbols** go into a package of their own, `vesper-search-dbgsym`, which nobody
+  installs unless they look into a crash. The repository publishes it too.
 - **Few overrides:** debhelper does the rest. The one that matters: its scripts for user
   services are left out, because they would turn the service on for everyone.
 - **lintian** runs on every build, and an error fails it. No overrides so far.

@@ -296,7 +296,8 @@ What the checks can't see: code built into a Debian package that Debian didn't r
     changes are in `debian/`. `vesper-search`: the vendored crates are a second `.orig`
     archive. Parts made from `design/tokens.json` carry it and the generators.
   - Publishing refuses a `.deb` without its source, and pruning keeps a source for three
-    years after its `.deb` is gone. Only Vesper's packages, so a few MB.
+    years after its `.deb` is gone. Only Vesper's packages, so it stays small (12 MB for
+    each version of `vesper-search`).
   - The ISO's bundle holds these same source packages (`packages/`); Fluent's replaces
     `fluent/` once it is one.
 - A package we rebuild from Debian with changes counts as ours: our changed source goes in.
