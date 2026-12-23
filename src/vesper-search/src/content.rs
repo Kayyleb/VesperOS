@@ -394,7 +394,15 @@ fn units(text: &str) -> impl Iterator<Item = Unit> + '_ {
 /// Prepared text rather than a tokenizer of our own: FTS5's tokenizer interface is C only
 /// (none in rusqlite), so it would be unsafe code reading untrusted text, and every program
 /// that opens the file would need it.
-fn index_text(body: &str) -> String {
+///
+/// Text without any such letter goes to the tokenizer as it is.
+fn index_text(body: &str) -> Cow<'_, str> {
+    if !body
+        .chars()
+        .any(|c| !c.is_ascii() && (spaceless(c) || hangul(c) || other_width(c)))
+    {
+        return Cow::Borrowed(body);
+    }
     let mut out = String::with_capacity(body.len() + body.len() / 4);
     let mut last: Option<Unit> = None;
     for u in units(body) {
@@ -415,7 +423,7 @@ fn index_text(body: &str) -> String {
     if let Some(l) = last.filter(|l| l.letter) {
         out.push_str(&ordinary_width(&body[l.start..l.end]));
     }
-    out
+    Cow::Owned(out)
 }
 
 /// The longest prefix of `text` of at most `max` bytes that ends on a character.
@@ -477,7 +485,7 @@ fn query_words(text: &str) -> Option<Vec<Word>> {
             continue;
         };
         typing = true;
-        let mut typed = index_text(w);
+        let mut typed = index_text(w).into_owned();
         if last.letter {
             // The document may go on after the query's last letter, which the pair before
             // it holds, so it isn't alone there.
@@ -1536,13 +1544,20 @@ mod tests {
         // Punctuation and spaces end a run; words of other scripts stay whole.
         assert_eq!(indexed("東京。都 市"), "東京 京 都 市");
         assert_eq!(indexed("在Excel中用2026年"), "在 Excel 中 中用 用 2026 年 年");
-        assert_eq!(indexed("state-of-the-art 2nd"), "state of the art 2nd");
+        assert_eq!(indexed("中 state-of-the-art 2nd"), "中 state of the art 2nd");
         // Marks stay on their letter.
         assert_eq!(indexed("ที่นี่"), "ที่นี่ นี่");
         assert_eq!(indexed("か\u{3099}き"), "がき き");
         // Hangul, decomposed too.
         assert_eq!(indexed("학교에서 2년"), "학교 교에 에서 서 2 년 년");
         assert_eq!(indexed("\u{1112}\u{1161}\u{11A8}\u{1100}\u{116D}"), "학교 교");
+    }
+
+    /// Exactly what the tokenizer got before there were pairs.
+    #[test]
+    fn text_without_such_letters_goes_to_the_tokenizer_as_it_is() {
+        let text = "State-of-the-art, «résumé» в Москве.\nहिन्दी भाषा";
+        assert!(matches!(index_text(text), Cow::Borrowed(t) if t == text));
     }
 
     #[test]
@@ -1555,7 +1570,7 @@ mod tests {
         // A Korean line ends between words.
         assert_eq!(indexed("학교\n에서"), "학교 교 에서 서");
         // Words of other scripts end there, as before.
-        assert_eq!(indexed("in\nside in\u{200B}side"), "in side in side");
+        assert_eq!(indexed("中 in\nside in\u{200B}side"), "中 in side in side");
     }
 
     #[test]
@@ -1579,7 +1594,7 @@ mod tests {
         );
         assert_eq!(
             match_expr("a \"b\" c*").as_deref(),
-            Some("\"a\" AND \"b\" AND \"c\"")
+            Some("\"a\" AND \"\"\"b\"\"\" AND \"c*\"")
         );
         assert_eq!(match_expr("*** \"\"").as_deref(), None);
         assert_eq!(match_expr("東京").as_deref(), Some("\"東京\""));
