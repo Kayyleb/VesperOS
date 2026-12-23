@@ -114,7 +114,7 @@ QQC2.ApplicationWindow {
 
     function go(id) {
         currentId = id;
-        scroll.contentItem.contentY = 0; // Every page starts at its top.
+        scroll.contentY = 0; // Every page starts at its top.
         Qt.callLater(focusHeading);
     }
 
@@ -238,18 +238,21 @@ QQC2.ApplicationWindow {
 
             // Picture, heading and lines, centered in the room above the buttons. They scroll
             // when a small window or a large font leaves too little; the buttons always show.
-            QQC2.ScrollView {
+            // Not a ScrollView: that takes its size from its content, and KDE's makes room for
+            // the bar when it shows, so the text would wrap by the bar and the bar show by the
+            // text (binding loops). Here the bar lies in the margin beside the text.
+            Flickable {
                 id: scroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                // Its height is what the buttons leave, never its content's: without this the
-                // two depend on each other (a binding loop).
-                implicitHeight: 0
-                contentWidth: availableWidth
-                contentHeight: Math.max(availableHeight, block.implicitHeight + 2 * block.margin)
+                contentWidth: width
+                contentHeight: Math.max(height, block.implicitHeight + 2 * block.margin)
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
 
                 Item {
-                    width: scroll.availableWidth
+                    width: scroll.width
                     height: scroll.contentHeight
 
                     ColumnLayout {

@@ -27,6 +27,11 @@ trap 'exit 1' HUP INT TERM
 export HOME="$work/home" TMPDIR="$work/tmp" XDG_RUNTIME_DIR="$work/run" XDG_DATA_HOME="$work/data"
 export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+# The controls' style that Plasma picks for Vesper's windows (plasma-integration, which
+# brings it). Without a session the tests would get Qt's own, which hides its mistakes.
+for style in /usr/lib/*/qt6/qml/org/kde/breeze/qmldir; do
+    [ ! -f "$style" ] || export QT_QUICK_CONTROLS_STYLE=org.kde.breeze
+done
 mkdir -p "$HOME" "$TMPDIR" "$work/with" "$work/without" "$work/bin"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 app=config/includes.chroot/usr/share/vesper/welcome
@@ -58,14 +63,16 @@ for prog in kcmshell6 kioclient vesper-settings vesper-welcome; do
 done
 export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
 
-# suite FOLDER IMPORTS: runs it. Qt only warns about a binding loop in Welcome's own window.
+# suite FOLDER IMPORTS: runs it. Qt only warns about a binding loop, whether it is in Main.qml
+# or in a control that Main.qml uses in a way the style can't settle.
 suite() {
     status=0
     "$runner" -input "$work/$1" -import "tests/welcome_qml/$2" -platform offscreen >"$work/$1.log" 2>&1 || status=$?
     cat "$work/$1.log"
     [ "$status" = 0 ] || exit "$status"
-    if grep '/Main\.qml.*Binding loop' "$work/$1.log" >&2; then
-        echo 'FAIL: Main.qml has a binding loop' >&2
+    if grep -q 'Binding loop' "$work/$1.log"; then
+        echo 'FAIL: the window has binding loops:' >&2
+        grep 'Binding loop' "$work/$1.log" | sort | uniq -c >&2
         exit 1
     fi
 }

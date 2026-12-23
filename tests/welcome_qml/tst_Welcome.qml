@@ -366,8 +366,8 @@ Item {
                 // The main button takes its colors from the scheme; it must not look like the other.
                 const main = button("pageButton0")
                 // (Whether this pair is readable is the next test's: the test's own style isn't Vesper's.)
-                compare(main.contentItem.color.toString(), Kirigami.Theme.highlightedTextColor.toString())
-                compare(main.background.color.toString(), Kirigami.Theme.highlightColor.toString())
+                compare(main.contentItem.color.toString(), app.contentItem.Kirigami.Theme.highlightedTextColor.toString())
+                compare(main.background.color.toString(), app.contentItem.Kirigami.Theme.highlightColor.toString())
                 compare(button("pageButton1").background.color.a, 0, "the alternative has no fill")
             }
 
