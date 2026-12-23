@@ -425,6 +425,28 @@ for package in src/*/debian; do
     notices "another $package-two in /usr/local/bin" "$image/usr/local/bin/$package-two hides"
     rm "$image/usr/local/bin/$package-two"
 done
+# live-build deletes every index after the packages are installed: 0960 makes them again, for
+# themes only, and before the check above looks at them.
+[ -f config/hooks/live/0960-icon-index.hook.chroot ] || fail "no hook makes the icon index again"
+mkdir -p "$work/tool" "$image/usr/share/icons/not a theme"
+cat >"$work/tool/update-icon-caches" <<'SH'
+#!/bin/sh
+[ $# = 1 ] && echo index >"$1/icon-theme.cache"
+SH
+chmod +x "$work/tool/update-icon-caches"
+for theme in Fluent Fluent-dark Fluent-light; do echo '[Icon Theme]' >"$image/usr/share/icons/$theme/index.theme"; done
+rm -f "$image"/usr/share/icons/*/icon-theme.cache
+notices "an image whose indexes live-build deleted" "no up-to-date icon index"
+remake() { env PATH="$1" VESPER_ROOT="$image" /bin/sh config/hooks/live/0960-icon-index.hook.chroot >"$work/log" 2>&1; }
+for run in first second; do
+    remake "$work/tool:$PATH" || { cat "$work/log" >&2; fail "making the icon index, $run time"; }
+    # The real tool gives the folder the index's time; the stand-in's write order can't.
+    for theme in Fluent Fluent-dark Fluent-light; do touch -t 202601010000 "$image/usr/share/icons/$theme"; done
+    hook || { cat "$work/log" >&2; fail "the hook refuses the indexes made again"; }
+done
+[ ! -e "$image/usr/share/icons/not a theme/icon-theme.cache" ] || fail "an index in a folder that is no theme"
+mkdir -p "$work/empty"
+if remake "$work/empty"; then fail "0960 passes without the tool that makes the index"; fi
 mv "$image/usr/share/icons/Fluent-dark/icon-theme.cache" "$work/kept"
 notices "icons without GTK's index" "in $image/usr/share/icons/Fluent-dark"
 touch -t 202501010000 "$work/kept"

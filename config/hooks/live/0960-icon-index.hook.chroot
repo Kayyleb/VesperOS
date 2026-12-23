@@ -1,0 +1,18 @@
+#!/bin/sh
+# Makes GTK's index of every icon theme again. The packages make them when they are installed,
+# but live-build's own hook 9000-remove-gnome-icon-cache deletes them all to save space (about
+# 2 MB), and without them every GTK app searches the icon folders itself when it starts.
+#
+# VESPER_ROOT (default empty) prefixes the paths; tests use it.
+set -eu
+
+root=${VESPER_ROOT:-}
+command -v update-icon-caches >/dev/null || {
+	echo "0960-icon-index: update-icon-caches is missing (package gtk-update-icon-cache)" >&2
+	exit 1
+}
+for index in "$root"/usr/share/icons/*/index.theme; do
+	[ -f "$index" ] || continue
+	# It only warns when it fails; 0970 checks the result for Vesper's icons.
+	update-icon-caches "${index%/index.theme}"
+done
