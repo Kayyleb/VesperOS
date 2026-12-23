@@ -65,9 +65,8 @@ SQLite (decision 1), in WAL mode, written by one writer thread only; queries rea
   path, even an empty one, is never opened, changed or deleted (step 1 review: `--db`
   pointed at a document used to replace it). FTS5's own `secure-delete` is on, so a
   deleted name's terms leave the index at once, except that a piece of it (three characters
-  at most) that began a page of the index can stay as the page's key until FTS5 next
-  merges that page (found in the review of PR #52; `clean_index` in `content.rs` is a
-  remedy for the text index, not yet used here).
+  at most) that began a page of the index can stay as the page's key until the next
+  clean-up (see Privacy).
 
 ### Ranking, in tiers
 
@@ -324,6 +323,13 @@ chip groups for the launcher, which the owner asked about in M2.
   settings, as it does with Baloo today; Vesper's launcher keeps none (M2).
 - Deleting data deletes it, in the files Vesper controls:
   - SQLite's `secure_delete` and FTS5's `secure-delete` are on;
+  - what FTS5 leaves even so, pieces of deleted names of three characters at most that
+    serve as page keys, goes with a clean-up: the writer merges the search index with
+    FTS5's own `merge`, in small steps, when the session is idle on AC with no events or
+    walks waiting, only if a name was deleted or renamed, and at most once a week, counted
+    from its start (`Store::clean_names`). It isn't run at once when a folder is excluded;
+    until then such pieces, without their name or path, can be read out of the index file.
+    An index from before this is cleaned once;
   - deleted rows stop being shown at once;
   - the WAL is checkpointed, and the result is checked: if a reader blocks it, it is
     retried, and finished on the next start if needed;

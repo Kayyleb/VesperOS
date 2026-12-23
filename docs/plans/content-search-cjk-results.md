@@ -220,8 +220,8 @@ current"); nothing calls it yet. Editing the keys by hand would be faster, but m
 writing FTS5's private tables; it wasn't tried.
 
 **The file-name index has the same gap:** pieces of deleted names, at most three letters
-each (18 of 572 keys in a test with 4,000 of 40,000 generated names deleted). It isn't
-changed here.
+each (18 of 572 keys in a test with 4,000 of 40,000 generated names deleted). The same code
+cleans it, and there the daemon runs it (`docs/plans/M3-search-daemon.md`, "Privacy").
 
 ## Limits
 
