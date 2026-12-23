@@ -175,11 +175,14 @@ fn the_index_is_cleaned_only_on_ac_and_away() {
     let said = "cleaned the index of deleted names";
     assert!(!d.logs().contains(said), "on battery");
     power.emit(power_changed(false));
-    wait("the clean-up", 20, || d.logs().contains(said));
+    // After a minute without a new name (`live::QUIET`).
+    wait("the clean-up", 100, || d.logs().contains(said));
     c.wait_state("current");
     d.assert_private(&env, &["secret-plan"]);
     stop(&env, d);
     assert!(!due());
+    let bytes = std::fs::read(env.db()).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"secret-plan"));
 }
 
 #[test]

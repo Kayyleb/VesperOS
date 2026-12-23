@@ -54,6 +54,19 @@ const FILLER: i64 = 0;
 /// At most one clean-up of the names index begins in this time ([`Store::names_due`]).
 pub const CLEAN_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// The most work one clean-up may do ([`Store::clean_fts`]), as rows of FTS5's tables, a page
+/// each, written or deleted per page the index had when it began. Undisturbed it takes 3 to 4.
+const CLEAN_WORK: i64 = 8;
+/// What a clean-up may do besides, for a small index.
+const CLEAN_WORK_MIN: i64 = 1000;
+
+/// How often one clean-up may begin writing the file anew ([`Store::rewrite`]): stopped that
+/// often, it waits for the next.
+const REWRITES: i64 = 3;
+
+/// Free disk space [`Store::rewrite`] leaves alone.
+const SPACE_MARGIN: u64 = 256 << 20;
+
 /// The files SQLite keeps beside a database, by suffix.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -254,6 +267,88 @@ pub struct Candidate {
 /// The columns of a [`Candidate`], from `entries e`.
 const CANDIDATE: &str = "e.id, e.lname, e.is_dir, e.mtime, e.size, e.ext, e.kinds";
 
+/// A merge of segments that FTS5 has begun and not finished.
+#[derive(Debug, PartialEq, Eq)]
+struct Merge {
+    inputs: usize,
+    first_input: i64,
+    output: i64,
+}
+
+impl Merge {
+    /// Tells it from any later merge: a segment number is used again only once it is free,
+    /// and the two aren't free at once while there is what they were merged into.
+    fn id(&self) -> i64 {
+        (self.first_input << 16) | self.output
+    }
+}
+
+/// The merges under way in an FTS5 index, from its structure record: 4 bytes of a counter, then
+/// numbers (levels, segments, a write counter; for each level how many of its segments are
+/// being merged, how many it has, and for each its number, first and last page). The output is
+/// the last segment of the next level. None if it doesn't read as that.
+fn merges(record: &[u8]) -> Option<Vec<Merge>> {
+    let mut rest = record.get(4..)?;
+    // The form for `contentless_delete` tables, which has more numbers.
+    if rest.starts_with(&[0xFF, 0, 0, 1]) {
+        return None;
+    }
+    // SQLite's variable-length integer.
+    let mut number = || -> Option<i64> {
+        let mut v = 0i64;
+        for i in 0..9 {
+            let (&b, tail) = rest.split_first()?;
+            rest = tail;
+            if i == 8 {
+                return Some((v << 8) | i64::from(b));
+            }
+            v = (v << 7) | i64::from(b & 0x7F);
+            if b < 0x80 {
+                return Some(v);
+            }
+        }
+        None
+    };
+    let (levels, _segments, _writes) = (number()?, number()?, number()?);
+    let mut all: Vec<(usize, Vec<i64>)> = Vec::new();
+    for _ in 0..levels {
+        let (merging, count) = (number()?, number()?);
+        let mut ids = Vec::new();
+        for _ in 0..count {
+            ids.push(number()?);
+            number()?;
+            number()?;
+        }
+        all.push((usize::try_from(merging).ok()?, ids));
+    }
+    let mut out = Vec::new();
+    for (i, (inputs, ids)) in all.iter().enumerate() {
+        if *inputs > 0 {
+            out.push(Merge {
+                inputs: *inputs,
+                first_input: *ids.first()?,
+                output: *all.get(i + 1)?.1.last()?,
+            });
+        }
+    }
+    Some(out)
+}
+
+/// Bytes free for this user on the disk that holds `folder`.
+fn free_space(folder: &Path) -> Result<u64> {
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: zero is a valid value of every field of the plain struct.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid C string and a valid struct to fill.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // The fields' types differ between systems.
+    #[allow(clippy::unnecessary_cast)]
+    Ok((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
 /// An FTS5 table that [`Store::clean_fts`] can clean, in a schema whose `meta` keeps its
 /// state.
 pub(crate) struct FtsIndex {
@@ -267,6 +362,29 @@ pub(crate) struct FtsState {
     pub stale: bool,
     /// A clean-up is under way.
     pub cleaning: bool,
+}
+
+/// How far a clean-up of an FTS5 index is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleaning {
+    /// Another step is needed.
+    More,
+    /// Finished, and no trace is left (or there was nothing to do).
+    Clean,
+    /// Ended with traces left: something was deleted meanwhile, or it reached its cap. They
+    /// wait for the next clean-up, not to be begun at once.
+    Owed,
+}
+
+/// What became of writing the names index's file anew ([`Store::rewrite`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rewrite {
+    Done,
+    /// Stopped halfway, the file as it was: to be tried again, or, after a few times, left for
+    /// the next clean-up.
+    Stopped,
+    /// Not enough free disk space: left for the next clean-up.
+    NoSpace,
 }
 
 impl FtsState {
@@ -283,6 +401,8 @@ pub struct Store {
     mime: Arc<MimeTable>,
     /// The content index is attached as schema `content` (`content.rs`).
     pub(crate) content: Cell<bool>,
+    /// The index's folder, for a writer of a file.
+    folder: Option<PathBuf>,
 }
 
 /// The columns derived from a name, written by every row writer so walks, crawls and
@@ -938,6 +1058,7 @@ impl Store {
             deleted: Cell::new(false),
             mime: Arc::default(),
             content: Cell::new(false),
+            folder: None,
         })
     }
 
@@ -961,6 +1082,7 @@ impl Store {
             deleted: Cell::new(false),
             mime: Arc::default(),
             content: Cell::new(false),
+            folder: None,
         })
     }
 
@@ -981,7 +1103,9 @@ impl Store {
     fn open_ours(path: &Path, mime: &Arc<MimeTable>) -> Result<Store> {
         check_owner(path)?;
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
-        Self::init(Connection::open_with_flags(path, open_flags(false))?, mime)
+        let mut store = Self::init(Connection::open_with_flags(path, open_flags(false))?, mime)?;
+        store.folder = path.parent().map(Path::to_path_buf);
+        Ok(store)
     }
 
     fn init(conn: Connection, mime: &Arc<MimeTable>) -> Result<Store> {
@@ -1019,6 +1143,7 @@ impl Store {
             deleted: Cell::new(false),
             mime: Arc::clone(mime),
             content: Cell::new(false),
+            folder: None,
         };
         store.conn.execute_batch(STALE_TRIGGERS)?;
         match schema {
@@ -1178,40 +1303,38 @@ impl Store {
 
     // ---- Cleaning an FTS5 index ----
 
-    fn fts_flag(&self, index: &FtsIndex, key: &str) -> Result<bool> {
-        let sql = format!("SELECT value != 0 FROM {}.meta WHERE key = ?1", index.schema);
-        let on = self
+    fn fts_meta(&self, index: &FtsIndex, key: &str) -> Result<Option<i64>> {
+        let sql = format!("SELECT value FROM {}.meta WHERE key = ?1", index.schema);
+        Ok(self
             .conn
             .prepare_cached(&sql)?
             .query_row([key], |r| r.get(0))
-            .optional()?;
-        Ok(on.unwrap_or(false))
+            .optional()?)
     }
 
-    fn set_fts_flag(&self, index: &FtsIndex, key: &str, on: bool) -> Result<()> {
+    fn set_fts_meta(&self, index: &FtsIndex, key: &str, value: i64) -> Result<()> {
         let sql = format!(
             "INSERT INTO {}.meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             index.schema
         );
-        self.conn.prepare_cached(&sql)?.execute(params![key, on])?;
+        self.conn.prepare_cached(&sql)?.execute(params![key, value])?;
         Ok(())
     }
 
     /// Whether `index` may hold traces of deleted words, and is being cleaned of them.
     pub(crate) fn fts_state(&self, index: &FtsIndex) -> Result<FtsState> {
         Ok(FtsState {
-            stale: self.fts_flag(index, "stale")?,
-            cleaning: self.fts_flag(index, "cleaning")?,
+            stale: self.fts_meta(index, "stale")?.unwrap_or(0) != 0,
+            cleaning: self.fts_meta(index, "cleaning")?.unwrap_or(0) != 0,
         })
     }
 
     pub(crate) fn set_stale(&self, index: &FtsIndex, stale: bool) -> Result<()> {
-        self.set_fts_flag(index, "stale", stale)
+        self.set_fts_meta(index, "stale", i64::from(stale))
     }
 
-    /// Takes the last traces of deleted words out of `index`, one step per call; returns
-    /// whether more is left.
+    /// One step of taking the last traces of deleted words out of `index`.
     ///
     /// FTS5's secure-delete takes a word out of its page but leaves the page's key (the word
     /// that began it, or as many letters as tell it from the one before) in the `_idx` table.
@@ -1220,9 +1343,23 @@ impl Store {
     /// done by editing FTS5's tables.
     ///
     /// `put` adds a row to the index and `take` removes it if it is there: FTS5 leaves an
-    /// index of one segment as it is, so there must be another. Words deleted while it runs
-    /// may leave traces in the part already merged: it still finishes, and more is left. A
-    /// crash halfway loses nothing; the next call goes on.
+    /// index of one segment as it is, so there must be another. A crash halfway loses
+    /// nothing; the next call goes on.
+    ///
+    /// Only the first step asks for the whole index (a negative `merge`); the others go on with
+    /// the merge under way (a positive one). Asked again after words were added, FTS5 begins
+    /// again with what it had merged as part of the input: with a word added every step it
+    /// never ends, and each step leaves two more segments, up to 2,000, where every write
+    /// fails with "disk full". `usermerge` is 2, its least: with more, a positive merge does
+    /// nothing while the one under way has no more segments than those words made. It has
+    /// finished when FTS5's record of its segments ([`merges`], only read) no longer has it,
+    /// not when nothing is left to merge, which with words added every step never comes.
+    ///
+    /// Whatever happens, one clean-up has a cap on its work in all, kept in `meta` from the
+    /// first step on: `CLEAN_WORK` times the index's pages. At the cap it ends with traces
+    /// left, as when words were deleted meanwhile (which may leave some in the part already
+    /// merged). The next clean-up takes those; its caller must not begin it at once, or there
+    /// is no cap.
     ///
     /// A step always finishes the word it is at, so one with a huge list of places makes it
     /// long: 387 ms and a WAL of 99 MiB with 150 documents of one repeated letter.
@@ -1232,39 +1369,82 @@ impl Store {
         pages: u32,
         put: impl Fn() -> Result<()>,
         take: impl Fn() -> Result<()>,
-    ) -> Result<bool> {
+    ) -> Result<Cleaning> {
         self.atomic(|| {
             let state = self.fts_state(index)?;
             if !state.any() {
-                return Ok(false);
+                return Ok(Cleaning::Clean);
             }
+            let FtsIndex { schema, table } = index;
             if !state.cleaning {
+                // The last page number each segment has a key for: about its pages.
+                let size: i64 = self.conn.query_row(
+                    &format!(
+                        "SELECT coalesce(sum(last), 0)
+                         FROM (SELECT max(pgno >> 1) AS last FROM {schema}.{table}_idx GROUP BY segid)"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )?;
                 take()?;
                 put()?;
-                self.set_fts_flag(index, "cleaning", true)?;
+                self.conn.execute(
+                    &format!("INSERT INTO {schema}.{table}({table}, rank) VALUES ('usermerge', 2)"),
+                    [],
+                )?;
+                self.set_fts_meta(index, "cleaning", 1)?;
+                self.set_fts_meta(index, "work", CLEAN_WORK_MIN + CLEAN_WORK * size)?;
                 // Last, since `take` may have set it.
                 self.set_stale(index, false)?;
             }
+            let pages = i64::from(pages.max(1));
             let changes =
                 || -> Result<i64> { Ok(self.conn.query_row("SELECT total_changes()", [], |r| r.get(0))?) };
             let before = changes()?;
-            let FtsIndex { schema, table } = index;
             self.conn
                 .prepare_cached(&format!(
                     "INSERT INTO {schema}.{table}({table}, rank) VALUES ('merge', ?1)"
                 ))?
-                .execute([-i64::from(pages.max(1))])?;
-            // FTS5's documented sign that nothing was left to merge.
-            if changes()? - before < 2 {
-                let stale = self.fts_flag(index, "stale")?;
-                take()?;
-                self.set_stale(index, stale)?;
-                self.set_fts_flag(index, "cleaning", false)?;
-                // The old keys are still in the WAL.
-                self.note_deleted(1);
+                .execute([if state.cleaning { pages } else { -pages }])?;
+            let work = changes()? - before;
+            let left = self.fts_meta(index, "work")?.unwrap_or(0) - work;
+            self.set_fts_meta(index, "work", left)?;
+            // FTS5's documented sign that it did nothing.
+            let idle = work < 2;
+            let finished = match merges(&self.fts_structure(index)?) {
+                None => idle,
+                Some(all) if state.cleaning => {
+                    let ours = self.fts_meta(index, "merge")?;
+                    !all.iter().any(|m| Some(m.id()) == ours)
+                }
+                Some(all) => {
+                    let ours = all.iter().max_by_key(|m| m.inputs).map(Merge::id);
+                    self.set_fts_meta(index, "merge", ours.unwrap_or(0))?;
+                    ours.is_none()
+                }
+            };
+            if !finished && !idle && left > 0 {
+                return Ok(Cleaning::More);
             }
-            Ok(self.fts_state(index)?.any())
+            let stale = !finished || self.fts_state(index)?.stale;
+            take()?;
+            self.set_stale(index, stale)?;
+            self.set_fts_meta(index, "cleaning", 0)?;
+            // The old keys are still in the WAL.
+            self.note_deleted(1);
+            Ok(if stale { Cleaning::Owed } else { Cleaning::Clean })
         })
+    }
+
+    /// FTS5's record of an index's segments (row 10 of its `_data` table); only read.
+    fn fts_structure(&self, index: &FtsIndex) -> Result<Vec<u8>> {
+        let FtsIndex { schema, table } = index;
+        Ok(self
+            .conn
+            .prepare_cached(&format!("SELECT block FROM {schema}.{table}_data WHERE id = 10"))?
+            .query_row([], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default())
     }
 
     /// Whether a clean-up of the names index should run at `now` (Unix time): one is under
@@ -1276,27 +1456,29 @@ impl Store {
         let recent = self
             .meta("cleaned")?
             .is_some_and(|at| at <= now && now - at < CLEAN_EVERY.as_secs() as i64);
-        Ok(state.cleaning || state.stale && !recent)
+        Ok(state.cleaning || self.rewrite_due()? || state.stale && !recent)
     }
 
-    /// Takes the last traces of deleted names out of the index (pieces of three characters
-    /// at most, which FTS5's secure-delete leaves as page keys), one step per call of about
-    /// `pages` pages; returns whether more is left to do now. When it returns false,
-    /// [`Store::checkpoint`]. `now` is kept as the time of a clean-up that begins, for
-    /// [`Store::names_due`].
-    ///
-    /// Names deleted while it runs may leave traces; the next clean-up takes those. How it
-    /// works: `Store::clean_fts`.
-    pub fn clean_names(&self, pages: u32, now: i64) -> Result<bool> {
+    /// Changes whenever names are added to the search index (FTS5's own record of its
+    /// segments, only compared). A file that only grows or is written again doesn't change it.
+    pub fn names_version(&self) -> Result<Vec<u8>> {
+        self.fts_structure(&NAMES)
+    }
+
+    /// One step, about `pages` pages, of taking the last traces of deleted names out of the
+    /// search index (pieces of three characters at most, which FTS5's secure-delete leaves as
+    /// page keys). How it works: `Store::clean_fts`. `now` is kept as the time of a clean-up that begins, for
+    /// [`Store::names_due`]. Once it ends, [`Store::rewrite`] is due.
+    pub fn clean_names(&self, pages: u32, now: i64) -> Result<Cleaning> {
         self.atomic(|| {
             let state = self.fts_state(&NAMES)?;
             if !state.any() {
-                return Ok(false);
+                return Ok(Cleaning::Clean);
             }
             if !state.cleaning {
                 self.set_meta("cleaned", now)?;
             }
-            self.clean_fts(
+            let step = self.clean_fts(
                 &NAMES,
                 pages,
                 || {
@@ -1313,8 +1495,74 @@ impl Store {
                     Ok(())
                 },
             )?;
-            Ok(self.fts_state(&NAMES)?.cleaning)
+            if step != Cleaning::More {
+                self.set_meta("rewrite", REWRITES)?;
+            }
+            Ok(step)
         })
+    }
+
+    /// Whether [`Store::rewrite`] is the clean-up's next part.
+    pub fn rewrite_due(&self) -> Result<bool> {
+        Ok(self.folder.is_some() && self.meta("rewrite")?.unwrap_or(0) > 0)
+    }
+
+    /// Writes the index's file anew (`VACUUM`), the last part of a clean-up. SQLite's
+    /// secure-delete zeroes a deleted row, but not the copies of rows that lie unused in a page
+    /// since it was split: whole names, of files deleted later. A page written anew has none.
+    ///
+    /// The new file is made in a temporary one, then goes through the WAL: it needs twice the
+    /// file's size free, checked first, and writes three times that. Searches go on
+    /// meanwhile; this connection does nothing else. `stop` is asked all the time while the
+    /// temporary file is made; putting it in place, at the end, isn't stopped. Stopped, or
+    /// after a crash, the index is as it was. Then call [`Store::checkpoint`]: until the WAL is
+    /// emptied, the old pages are still in the file.
+    pub fn rewrite(&self, stop: impl Fn() -> bool + Send + 'static) -> Result<Rewrite> {
+        match &self.folder {
+            Some(folder) => self.rewrite_within(free_space(folder)?, stop),
+            None => Ok(Rewrite::Done),
+        }
+    }
+
+    /// [`Store::rewrite`] with `free` bytes of disk space (for tests).
+    #[doc(hidden)]
+    pub fn rewrite_within(&self, free: u64, stop: impl Fn() -> bool + Send + 'static) -> Result<Rewrite> {
+        let tries = self.meta("rewrite")?.unwrap_or(0);
+        if tries <= 0 {
+            return Ok(Rewrite::Done);
+        }
+        let pages: i64 = self.conn.query_row("PRAGMA main.page_count", [], |r| r.get(0))?;
+        let page: i64 = self.conn.query_row("PRAGMA main.page_size", [], |r| r.get(0))?;
+        let needs = 2 * (pages * page) as u64 + SPACE_MARGIN;
+        if free < needs {
+            self.give_up_rewrite()?;
+            return Ok(Rewrite::NoSpace);
+        }
+        // Counted before it begins, so a crash counts too.
+        self.set_meta("rewrite", tries - 1)?;
+        self.conn.progress_handler(1000, Some(stop))?;
+        let made = self.conn.execute_batch("VACUUM main");
+        self.conn.progress_handler(1000, None::<fn() -> bool>)?;
+        match made {
+            Ok(()) => {
+                self.set_meta("rewrite", 0)?;
+                self.note_deleted(1);
+                Ok(Rewrite::Done)
+            }
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::OperationInterrupted => {
+                if tries == 1 {
+                    self.give_up_rewrite()?;
+                }
+                Ok(Rewrite::Stopped)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Leaves the rest of this clean-up for the next, a week after this one began.
+    fn give_up_rewrite(&self) -> Result<()> {
+        self.set_meta("rewrite", 0)?;
+        self.set_stale(&NAMES, true)
     }
 
     /// The generation number for a new crawl.
@@ -2260,6 +2508,53 @@ mod tests {
             )
             .unwrap();
         assert_eq!(postings, 0);
+    }
+
+    /// The record read against FTS5 itself: a merge begun and not finished, and its end. Cut
+    /// short anywhere it reads as nothing, or as a record without that merge.
+    #[test]
+    fn a_merge_under_way_is_read_from_fts5s_record() {
+        let s = Store::open_in_memory().unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/r"), g).unwrap();
+        for i in 0..3 {
+            s.begin().unwrap();
+            for j in 0..2000 {
+                let name = format!("{:x}-{i}-{j}", (i * 2000 + j) * 7_919);
+                s.upsert(root, name.as_bytes(), false, 1, 1, g).unwrap();
+            }
+            s.commit().unwrap();
+        }
+        let record = || s.fts_structure(&NAMES).unwrap();
+        let merge = |n: i64| {
+            s.conn
+                .execute("INSERT INTO names(names, rank) VALUES ('merge', ?1)", [n])
+                .unwrap()
+        };
+        let segments = || -> Vec<i64> {
+            let mut st = s.conn.prepare("SELECT DISTINCT segid FROM names_idx").unwrap();
+            let ids = st.query_map([], |r| r.get(0)).unwrap();
+            ids.map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(merges(&record()), Some(vec![]));
+        let before = segments();
+        merge(-1);
+        let (begun, now) = (record(), segments());
+        let found = merges(&begun).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].inputs, before.len());
+        assert!(before.contains(&found[0].first_input));
+        assert!(now.contains(&found[0].output) && !before.contains(&found[0].output));
+        for n in 0..begun.len() {
+            assert!(merges(&begun[..n]).is_none_or(|m| m.is_empty()), "{n} bytes");
+        }
+        assert_eq!(merges(&[0, 0, 0, 1, 0xFF, 0, 0, 1, 1, 1, 1]), None);
+        merge(1);
+        assert_eq!(merges(&record()), Some(found), "the same one");
+        for _ in 0..1000 {
+            merge(64);
+        }
+        assert_eq!(merges(&record()), Some(vec![]));
     }
 
     #[test]

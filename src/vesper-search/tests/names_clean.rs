@@ -6,12 +6,13 @@ mod common;
 
 use common::{Allow, FakeNotify, TempDir, changed, drain};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use vesper_search::content::{self, Identity};
-use vesper_search::live::{Engine, Never};
+use vesper_search::live::{Engine, Never, QUIET};
 use vesper_search::policy::Policy;
 use vesper_search::query::parse;
 use vesper_search::search;
-use vesper_search::store::{CLEAN_EVERY, Stat, Store};
+use vesper_search::store::{CLEAN_EVERY, Cleaning, Rewrite, Stat, Store};
 
 /// A Unix time to count from.
 const NOW: i64 = 1_800_000_000;
@@ -100,7 +101,40 @@ fn sound(db: &Path) {
 }
 
 fn clean(s: &Store) -> usize {
-    (1..10_000).find(|_| !s.clean_names(4, NOW).unwrap()).unwrap()
+    (1..10_000)
+        .find(|_| s.clean_names(4, NOW).unwrap() != Cleaning::More)
+        .unwrap()
+}
+
+/// The whole clean-up, begun at `now`.
+fn clean_all(s: &Store, now: i64) {
+    while s.clean_names(64, now).unwrap() == Cleaning::More {}
+    assert_eq!(s.rewrite(|| false).unwrap(), Rewrite::Done);
+}
+
+/// Whether nothing is to be done now, later or after a wait.
+fn may_clean(e: &Engine<FakeNotify>, now: i64) -> bool {
+    e.clean_in(&Allow, now).unwrap().is_some()
+}
+
+fn engine(t: &TempDir) -> Engine<FakeNotify> {
+    let policy = Policy::default_for(&t.path("home"), b"");
+    let store = Store::open(&t.path("index.sqlite")).unwrap();
+    let mut e = Engine::start(store, &policy, FakeNotify::default(), b"", &[]).unwrap();
+    drain(&mut e, &Never);
+    e.quiet = Duration::ZERO;
+    e
+}
+
+/// How often `what` is in the index's file and its WAL.
+fn in_files(db: &Path, what: &[u8]) -> usize {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    [db.to_owned(), wal.into()]
+        .iter()
+        .map(|p| std::fs::read(p).unwrap_or_default())
+        .map(|b| b.windows(what.len()).filter(|w| *w == what).count())
+        .sum()
 }
 
 fn opened(t: &TempDir) -> (Store, i64) {
@@ -140,7 +174,7 @@ fn cleaning_the_names_takes_out_the_last_traces_of_deleted_ones() {
     let gone = fill(&s, root, "gone", 1000, true, 200_000);
     fill(&s, root, "xxx-report", 1, false, 300_000);
     s.delete_subtree(gone).unwrap();
-    assert!(s.clean_names(1, NOW + WEEK).unwrap());
+    assert_eq!(s.clean_names(1, NOW + WEEK).unwrap(), Cleaning::More);
     drop(s);
     let s = Store::open(&db).unwrap();
     assert!(s.names_due(NOW + WEEK).unwrap(), "one under way goes on");
@@ -163,7 +197,7 @@ fn a_clean_up_begins_at_most_once_a_week_and_only_after_a_delete_or_rename() {
     assert!(!s.names_due(NOW).unwrap(), "added and seen again");
     s.move_row(id, root, b"second.txt", g).unwrap();
     assert!(s.names_due(NOW).unwrap(), "renamed");
-    while s.clean_names(64, NOW).unwrap() {}
+    clean_all(&s, NOW);
     assert!(!s.names_due(NOW + WEEK).unwrap(), "nothing since");
     s.delete_subtree(id).unwrap();
     assert!(!s.names_due(NOW + 1).unwrap());
@@ -175,7 +209,7 @@ fn a_clean_up_begins_at_most_once_a_week_and_only_after_a_delete_or_rename() {
     assert!(!s.names_due(NOW + WEEK - 1).unwrap());
     assert!(s.names_due(NOW - 1).unwrap());
     // A rolled-back delete isn't one.
-    while s.clean_names(64, NOW).unwrap() {}
+    clean_all(&s, NOW);
     s.begin().unwrap();
     let id = s.put(root, b"third.txt", &stat(false, 6), g).unwrap().id;
     s.delete_subtree(id).unwrap();
@@ -194,7 +228,7 @@ fn an_older_index_is_due_once() {
         .unwrap();
     let s = Store::open(&db).unwrap();
     assert!(s.names_due(NOW).unwrap());
-    while s.clean_names(64, NOW).unwrap() {}
+    clean_all(&s, NOW);
     drop(s);
     assert!(!Store::open(&db).unwrap().names_due(NOW + WEEK).unwrap());
 }
@@ -211,10 +245,10 @@ fn names_and_texts_are_marked_apart() {
         .unwrap();
     s.delete_text(id).unwrap();
     assert!(s.index_stale().unwrap() && !s.names_due(NOW).unwrap());
-    while s.clean_index(64).unwrap() {}
+    while s.clean_index(64).unwrap() == Cleaning::More {}
     s.delete_subtree(id).unwrap();
     assert!(!s.index_stale().unwrap() && s.names_due(NOW).unwrap());
-    while s.clean_names(64, NOW).unwrap() {}
+    clean_all(&s, NOW);
     assert!(!s.index_stale().unwrap());
     assert_eq!(content::match_expr("some words").map(|_| ()), Some(()));
     assert!(
@@ -228,35 +262,342 @@ fn names_and_texts_are_marked_apart() {
 #[test]
 fn the_engine_cleans_when_idle_on_ac_with_nothing_else_to_do() {
     let t = TempDir::new();
-    let db = t.path("index.sqlite");
     let home = t.dir("home");
     t.file("home/kept.txt");
-    let policy = Policy::default_for(&home, b"");
-    let mut e = Engine::start(
-        Store::open(&db).unwrap(),
-        &policy,
-        FakeNotify::default(),
-        b"",
-        &[],
-    )
-    .unwrap();
-    drain(&mut e, &Never);
+    let mut e = engine(&t);
     let root = e.store.find(&home).unwrap().unwrap();
-    fill(&e.store, root, "kept", 100, false, 1);
     let gone = fill(&e.store, root, "gone", 100, true, 100_000);
-    assert!(!e.may_clean(&Allow, NOW).unwrap(), "nothing was deleted");
+    assert!(!may_clean(&e, NOW), "nothing was deleted");
     e.store.delete_subtree(gone).unwrap();
-    assert!(e.may_clean(&Allow, NOW).unwrap());
+    assert_eq!(e.clean_in(&Allow, NOW).unwrap(), Some(Duration::ZERO));
 
-    assert!(!e.may_clean(&Never, NOW).unwrap(), "on battery or in use");
+    assert_eq!(e.clean_in(&Never, NOW).unwrap(), None, "on battery or in use");
     e.paused = true;
-    assert!(!e.may_clean(&Allow, NOW).unwrap(), "paused");
+    assert!(!may_clean(&e, NOW), "paused");
     e.paused = false;
     e.queue(vec![changed(root, b"kept.txt")]);
-    assert!(!e.may_clean(&Allow, NOW).unwrap(), "an event waits");
+    assert!(!may_clean(&e, NOW), "an event waits");
     e.apply().unwrap();
     e.reindex().unwrap();
-    assert!(!e.may_clean(&Allow, NOW).unwrap(), "a walk may run");
+    assert!(!may_clean(&e, NOW), "a walk may run");
+}
+
+/// Names added put it off; a file that is only written again doesn't.
+#[test]
+fn a_clean_up_waits_until_no_name_was_added_for_a_while() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    t.file("home/log.txt");
+    let mut e = engine(&t);
+    assert_eq!(QUIET, Duration::from_secs(60));
+    e.quiet = Duration::from_millis(400);
+    let root = e.store.find(&home).unwrap().unwrap();
+    let kept = fill(&e.store, root, "kept", 3000, false, 1);
+    let gone = fill(&e.store, root, "gone", 100, true, 100_000);
+    e.store.delete_subtree(gone).unwrap();
+    let wait = |e: &Engine<FakeNotify>| e.clean_in(&Allow, NOW).unwrap().unwrap();
+    let ready = |e: &Engine<FakeNotify>| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !wait(e).is_zero() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let add = |e: &Engine<FakeNotify>, name: &str| {
+        let g = e.store.generation().unwrap();
+        e.store.put(kept, name.as_bytes(), &stat(false, 9), g).unwrap();
+    };
+    assert!(wait(&e) > Duration::from_millis(100));
+    ready(&e);
+    add(&e, "added.txt");
+    assert!(wait(&e) > Duration::from_millis(100), "a name was added");
+    ready(&e);
+    std::fs::write(home.join("log.txt"), "longer").unwrap();
+    e.queue(vec![changed(root, b"log.txt")]);
+    e.apply().unwrap();
+    assert!(wait(&e).is_zero(), "only written again");
+    assert_eq!(e.clean(NOW, || false).unwrap(), None);
+    assert!(wait(&e).is_zero(), "its own step isn't a name added");
+    add(&e, "halfway.txt");
+    assert!(!wait(&e).is_zero(), "also between its steps");
+
+    // But where names never stop coming it doesn't wait for good.
+    e.quiet_most = Duration::from_millis(1500);
+    assert_eq!(
+        e.clean_in(&Never, NOW).unwrap(),
+        None,
+        "counted from here: idle on AC"
+    );
+    let begun = Instant::now();
+    let mut i = 0;
+    while !wait(&e).is_zero() {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        i += 1;
+        add(&e, &format!("busy {i}.txt"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(begun.elapsed() >= Duration::from_millis(1400));
+}
+
+fn segments(db: &Path) -> i64 {
+    raw(db)
+        .query_row("SELECT count(DISTINCT segid) FROM names_idx", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Names added between steps, each a new segment of the index, don't make the merge begin
+/// again: it takes as long as alone, leaves no trace, and its start is kept, over restarts.
+#[test]
+fn names_added_between_its_steps_dont_disturb_a_clean_up() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let (s, root) = opened(&t);
+    let kept = fill(&s, root, "kept", 8000, false, 1);
+    let first = fill(&s, root, "gone", 1000, true, 100_000);
+    let second = fill(&s, root, "gone too", 1000, true, 200_000);
+    s.delete_subtree(first).unwrap();
+    let alone = clean(&s);
+    assert_eq!(s.rewrite(|| false).unwrap(), Rewrite::Done);
+    s.delete_subtree(second).unwrap();
+    assert!(s.checkpoint().unwrap());
+    assert!(traces(&db) > 0);
+    drop(s);
+    let now = NOW + WEEK;
+    let mut steps = 1;
+    let ended = loop {
+        let s = Store::open(&db).unwrap();
+        match s.clean_names(4, now + steps as i64).unwrap() {
+            Cleaning::More => steps += 1,
+            ended => break ended,
+        }
+        assert!(
+            steps < 2 * alone,
+            "no end after {steps} steps, {alone} undisturbed"
+        );
+        assert_eq!(meta(&db, "cleaned"), Some(now + 1), "its start, not each step");
+        assert!(segments(&db) < 50, "{}", segments(&db));
+        let g = s.generation().unwrap();
+        s.put(kept, format!("more {steps}").as_bytes(), &stat(false, 7), g)
+            .unwrap();
+    };
+    assert_eq!(ended, Cleaning::Clean);
+    let s = Store::open(&db).unwrap();
+    assert!(s.checkpoint().unwrap());
+    assert_eq!(traces(&db), 0);
+    sound(&db);
+}
+
+/// The cap on a clean-up's work, counted over restarts: it ends there with the rest owed, the
+/// file is still written anew, and the next begins a week later.
+#[test]
+fn a_clean_up_ends_at_its_cap() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let (s, root) = opened(&t);
+    fill(&s, root, "kept", 8000, false, 1);
+    let gone = fill(&s, root, "gone", 1000, true, 100_000);
+    s.delete_subtree(gone).unwrap();
+    assert_eq!(s.clean_names(4, NOW).unwrap(), Cleaning::More);
+    let cap = meta(&db, "work").unwrap();
+    let pages: i64 = raw(&db)
+        .query_row("SELECT count(*) FROM names_data", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        (pages..1000 + 10 * pages).contains(&cap),
+        "{cap} for {pages} pages"
+    );
+    drop(s);
+    let s = Store::open(&db).unwrap();
+    assert_eq!(s.clean_names(4, NOW).unwrap(), Cleaning::More);
+    assert!(meta(&db, "work").unwrap() < cap, "each step counts");
+    // As if the rest had been used up.
+    raw(&db)
+        .execute("UPDATE meta SET value = 1 WHERE key = 'work'", [])
+        .unwrap();
+    assert_eq!(s.clean_names(4, NOW).unwrap(), Cleaning::Owed);
+    sound(&db);
+    assert_eq!(s.rewrite(|| false).unwrap(), Rewrite::Done);
+    assert!(!s.names_due(NOW + WEEK - 1).unwrap());
+    assert!(s.names_due(NOW + WEEK).unwrap());
+    clean_all(&s, NOW + WEEK);
+    assert!(s.checkpoint().unwrap());
+    assert_eq!(traces(&db), 0);
+}
+
+/// Whole names of deleted files lie unused in split pages, where neither secure-delete nor the
+/// merge reaches; writing the file anew leaves none, in the file or its WAL.
+#[test]
+fn no_whole_name_of_a_deleted_file_stays_in_the_file() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let home = t.dir("home");
+    let mut e = engine(&t);
+    let root = e.store.find(&home).unwrap().unwrap();
+    // Added in turns, as a home grows, so pages hold both kinds when they are split.
+    let g = e.store.generation().unwrap();
+    let (kept, gone) = (
+        fill(&e.store, root, "kept", 1, false, 1),
+        fill(&e.store, root, "gone", 1, true, 50),
+    );
+    let mut letters = Letters(5);
+    e.store.begin().unwrap();
+    for i in 0..32_000u64 {
+        if i % 500 == 499 {
+            e.store.commit().unwrap();
+            e.store.begin().unwrap();
+        }
+        let (dir, tail) = if i % 2 == 0 {
+            (gone, "-qzwxqzwx")
+        } else {
+            (kept, "-kept")
+        };
+        let mut name = letters.name(b"abcdefghijklmnop0123456789");
+        name.extend_from_slice(tail.as_bytes());
+        e.store.put(dir, &name, &stat(false, 100 + i), g).unwrap();
+    }
+    e.store.commit().unwrap();
+    e.store.delete_subtree(gone).unwrap();
+    assert!(e.store.checkpoint().unwrap());
+    e.store.take_deleted();
+    assert!(in_files(&db, b"-qzwxqzwx") > 0, "secure-delete alone leaves some");
+    let mut merged = false;
+    let ended = loop {
+        if let Some(ended) = e.clean(NOW, || false).unwrap() {
+            break ended;
+        }
+        if e.store.rewrite_due().unwrap() {
+            merged = true;
+            assert!(in_files(&db, b"-qzwxqzwx") > 0, "the merge doesn't reach them");
+        }
+    };
+    assert!(merged);
+    assert_eq!(ended, Rewrite::Done);
+    assert!(!e.needs_checkpoint);
+    let wal = std::fs::metadata(t.path("index.sqlite-wal")).map_or(0, |m| m.len());
+    assert_eq!(wal, 0, "the WAL was emptied");
+    assert_eq!(in_files(&db, b"-qzwxqzwx"), 0);
+    assert_eq!(traces(&db), 0);
+    sound(&db);
+    assert!(!may_clean(&e, NOW + WEEK));
+    // Everything else is as it was: a search, a new name, a delete.
+    assert_eq!(e.store.entry_count().unwrap(), 16_002);
+    t.file("home/after.txt");
+    e.queue(vec![changed(root, b"after.txt")]);
+    e.apply().unwrap();
+    let hits = search::search(&e.store, "after", 10, &|_| true).unwrap();
+    assert_eq!(hits.len(), 1);
+    e.store.delete_subtree(hits[0].id).unwrap();
+    assert!(may_clean(&e, NOW + WEEK), "marked as before");
+}
+
+/// Stopped or out of space, it changes nothing, and it isn't begun without end.
+#[test]
+fn writing_the_file_anew_can_be_stopped_and_needs_space() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let home = t.dir("home");
+    let mut e = engine(&t);
+    let root = e.store.find(&home).unwrap().unwrap();
+    fill(&e.store, root, "kept", 5000, false, 1);
+    let gone = fill(&e.store, root, "gone", 100, true, 100_000);
+    e.store.delete_subtree(gone).unwrap();
+    let merge = |e: &mut Engine<FakeNotify>, now: i64| {
+        while !e.store.rewrite_due().unwrap() {
+            assert_eq!(e.clean(now, || false).unwrap(), None);
+        }
+    };
+    merge(&mut e, NOW);
+    let before = std::fs::read(&db).unwrap().len();
+    e.quiet = Duration::from_millis(250);
+    for (tries, looks) in [(1, 0), (2, 5), (3, 30)] {
+        // Long enough since the last: only the stop itself makes it wait again.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(e.clean_in(&Allow, NOW).unwrap(), Some(Duration::ZERO));
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let stop = move || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= looks;
+        let ended = e.clean(NOW, stop).unwrap();
+        assert_eq!(ended, Some(Rewrite::Stopped), "after {looks} looks");
+        if tries < 3 {
+            let wait = e.clean_in(&Allow, NOW).unwrap().unwrap();
+            assert!(!wait.is_zero(), "it waits again");
+        }
+        sound(&db);
+        assert_eq!(std::fs::read(&db).unwrap().len(), before);
+    }
+    assert!(!may_clean(&e, NOW + 60), "three times, then no more this week");
+    assert!(may_clean(&e, NOW + WEEK), "still owed");
+    // Not enough space: not begun, and owed.
+    merge(&mut e, NOW + WEEK);
+    let size = std::fs::metadata(&db).unwrap().len();
+    let asked = e.store.rewrite_within(2 * size, || panic!("begun")).unwrap();
+    assert_eq!(asked, Rewrite::NoSpace);
+    assert!(!may_clean(&e, NOW + WEEK + 60));
+    assert!(may_clean(&e, NOW + 2 * WEEK));
+    merge(&mut e, NOW + 2 * WEEK);
+    let plenty = 2 * size + (1 << 30);
+    assert_eq!(e.store.rewrite_within(plenty, || false).unwrap(), Rewrite::Done);
+    sound(&db);
+}
+
+/// Run by the test below in a process of its own, which it kills.
+#[test]
+fn child_that_cleans_without_end() {
+    let Some(db) = std::env::var_os("VESPER_CLEAN_CHILD") else {
+        return;
+    };
+    let s = Store::open(Path::new(&db)).unwrap();
+    println!("ready");
+    let root = s.find(Path::new("/r")).unwrap().unwrap();
+    let mut i = 0;
+    loop {
+        let gone = fill(&s, root, "gone", 50, true, 1_000_000 + 100 * i);
+        s.delete_subtree(gone).unwrap();
+        clean_all(&s, NOW + i as i64 * WEEK);
+        s.checkpoint().unwrap();
+        i += 1;
+    }
+}
+
+/// Killed at any moment of a merge, a VACUUM or a checkpoint, the index is whole.
+#[test]
+fn a_crash_during_a_clean_up_leaves_the_index_whole() {
+    use std::io::{BufRead, BufReader};
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let (s, root) = opened(&t);
+    fill(&s, root, "kept", 8000, false, 1);
+    drop(s);
+    for wait in [5, 20, 45, 80, 130, 190, 260, 340] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "child_that_cleans_without_end", "--nocapture"])
+            .env("VESPER_CLEAN_CHILD", &db)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        assert!(out.lines().any(|l| l.unwrap().contains("ready")));
+        std::thread::sleep(Duration::from_millis(wait));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // Whatever it was doing, finished here.
+        let s = Store::open(&db).unwrap();
+        let ok: String = raw(&db)
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok", "killed after {wait} ms");
+        if let Some(gone) = s.find(Path::new("/r/gone")).unwrap() {
+            s.delete_subtree(gone).unwrap();
+        }
+        while s.clean_names(64, NOW).unwrap() == Cleaning::More {}
+        assert!(s.checkpoint().unwrap());
+        sound(&db);
+        assert_eq!(s.entry_count().unwrap() - s.folder_count().unwrap(), 8000);
+        assert_eq!(
+            std::fs::read_dir(&t.0).unwrap().count(),
+            3,
+            "nothing left beside it"
+        );
+    }
 }
 
 #[test]
@@ -264,16 +605,7 @@ fn a_clean_up_finishes_though_names_go_meanwhile_and_the_next_takes_those() {
     let t = TempDir::new();
     let db = t.path("index.sqlite");
     let home = t.dir("home");
-    let policy = Policy::default_for(&home, b"");
-    let mut e = Engine::start(
-        Store::open(&db).unwrap(),
-        &policy,
-        FakeNotify::default(),
-        b"",
-        &[],
-    )
-    .unwrap();
-    drain(&mut e, &Never);
+    let mut e = engine(&t);
     let root = e.store.find(&home).unwrap().unwrap();
     fill(&e.store, root, "kept", 30_000, false, 1);
     let first = fill(&e.store, root, "gone", 1000, true, 100_000);
@@ -281,24 +613,21 @@ fn a_clean_up_finishes_though_names_go_meanwhile_and_the_next_takes_those() {
     e.store.delete_subtree(first).unwrap();
     // To the end, or for `steps`: whether it finished.
     let run = |e: &mut Engine<FakeNotify>, now: i64, steps: usize| {
-        (0..steps).any(|_| e.may_clean(&Allow, now).unwrap() && e.clean(now).unwrap())
+        (0..steps).any(|_| {
+            assert!(may_clean(e, now));
+            e.clean(now, || false).unwrap() == Some(Rewrite::Done)
+        })
     };
     assert!(!run(&mut e, NOW, 2), "more than two steps");
     e.store.delete_subtree(second).unwrap();
     assert!(run(&mut e, NOW, 10_000));
     assert!(!e.needs_checkpoint, "the WAL was emptied");
-    assert!(
-        !e.may_clean(&Allow, NOW + 60).unwrap(),
-        "once a week, counted from its start"
-    );
-    assert!(
-        e.may_clean(&Allow, NOW + WEEK).unwrap(),
-        "the second's names are owed"
-    );
+    assert!(!may_clean(&e, NOW + 60), "once a week, counted from its start");
+    assert!(may_clean(&e, NOW + WEEK), "the second's names are owed");
     assert!(run(&mut e, NOW + WEEK, 10_000));
     assert_eq!(traces(&db), 0);
     sound(&db);
-    assert!(!e.may_clean(&Allow, NOW + 3 * WEEK).unwrap());
+    assert!(!may_clean(&e, NOW + 3 * WEEK));
 }
 
 /// A failed clean-up isn't tried again in the session, and the engine goes on.
@@ -308,16 +637,7 @@ fn a_failed_clean_up_is_left_for_the_next_start() {
     let db = t.path("index.sqlite");
     let home = t.dir("home");
     t.file("home/kept.txt");
-    let policy = Policy::default_for(&home, b"");
-    let mut e = Engine::start(
-        Store::open(&db).unwrap(),
-        &policy,
-        FakeNotify::default(),
-        b"",
-        &[],
-    )
-    .unwrap();
-    drain(&mut e, &Never);
+    let mut e = engine(&t);
     let root = e.store.find(&home).unwrap().unwrap();
     let gone = fill(&e.store, root, "gone", 10, true, 100_000);
     e.store.delete_subtree(gone).unwrap();
@@ -327,9 +647,9 @@ fn a_failed_clean_up_is_left_for_the_next_start() {
              BEGIN SELECT RAISE(ABORT, 'fail'); END",
         )
         .unwrap();
-    assert!(e.may_clean(&Allow, NOW).unwrap());
-    assert!(e.clean(NOW).is_err());
-    assert!(!e.may_clean(&Allow, NOW).unwrap());
+    assert!(may_clean(&e, NOW));
+    assert!(e.clean(NOW, || false).is_err());
+    assert!(!may_clean(&e, NOW));
     raw(&db).execute_batch("DROP TRIGGER fail").unwrap();
     sound(&db);
     assert_eq!(meta(&db, "cleaned"), None, "nothing of it is kept");
@@ -338,13 +658,5 @@ fn a_failed_clean_up_is_left_for_the_next_start() {
     e.apply().unwrap();
     assert!(e.store.find(&home.join("later.txt")).unwrap().is_some());
     drop(e);
-    let e = Engine::start(
-        Store::open(&db).unwrap(),
-        &policy,
-        FakeNotify::default(),
-        b"",
-        &[],
-    )
-    .unwrap();
-    assert!(e.may_clean(&Allow, NOW).unwrap());
+    assert!(may_clean(&engine(&t), NOW));
 }

@@ -45,8 +45,8 @@ use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 use crate::query::{Filters, Query};
 use crate::search::{Hit, Within, under};
 use crate::store::{
-    self, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, conditions, create_file,
-    existing, fold_char, follow_link, phrase, remove_stale_staging,
+    self, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, conditions,
+    create_file, existing, fold_char, follow_link, phrase, remove_stale_staging,
 };
 
 /// SQLite's `application_id` for a content index ("VSC1").
@@ -839,16 +839,17 @@ impl Store {
         Ok(self.fts_state(&TEXTS)?.any())
     }
 
-    /// Takes the last traces of deleted words out of the index, one step of about `pages`
-    /// pages per call, and returns whether more is left: call it until false, then
-    /// [`Store::checkpoint`]. Nothing to do unless a text was deleted since it last
-    /// finished. How it works: `Store::clean_fts`.
+    /// One step, about `pages` pages, of taking the last traces of deleted words out of the
+    /// index: call it while it says [`Cleaning::More`], then [`Store::checkpoint`]. Nothing to
+    /// do unless a text was deleted since it last finished. How it works: `Store::clean_fts`.
     ///
     /// For a file of 1 GiB that is under 10 s of work, and 1.4 GiB written to the WAL and up
     /// to as much again to the file (`docs/plans/content-search-cjk-results.md`). So run it
-    /// when idle, after many deletes rather than each, and with no texts waiting: one stored
-    /// halfway is merged too, and one deleted halfway makes it go over the index once more.
-    pub fn clean_index(&self, pages: u32) -> Result<bool> {
+    /// when idle, after many deletes rather than each. Texts stored between steps don't
+    /// disturb it. [`Cleaning::Owed`] means traces are left for the next clean-up, a week
+    /// later, not at once: `clean_fts` caps the work of one, which means nothing if the next
+    /// follows on it.
+    pub fn clean_index(&self, pages: u32) -> Result<Cleaning> {
         self.clean_fts(
             &TEXTS,
             pages,

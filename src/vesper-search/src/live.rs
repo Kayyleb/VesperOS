@@ -9,6 +9,7 @@
 //! The engine doesn't know where events come from (inotify on Linux, or a test). It runs
 //! on one thread, which owns the write connection.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::policy::Policy;
 use crate::rules::{Rules, parse_mountinfo};
-use crate::store::{Result, Store};
+use crate::store::{Result, Rewrite, Store};
 use crate::walk::{Walk, Watched, Watcher, open_dir, stat_at};
 
 /// What the event source reports, folders named by row id.
@@ -116,6 +117,16 @@ pub struct Status {
     pub walks_done: u64,
 }
 
+/// What a clean-up knows of the names being added.
+struct NamesSeen {
+    /// The search index's version when last looked at (`Store::names_version`).
+    version: Vec<u8>,
+    /// Since when it is that.
+    since: Instant,
+    /// Since when a clean-up could run but for this.
+    wanted: Option<Instant>,
+}
+
 pub struct Engine<N: Notify> {
     pub store: Store,
     rules: Rules,
@@ -135,6 +146,12 @@ pub struct Engine<N: Notify> {
     pub paused: bool,
     /// A clean-up of the index failed: none is tried again in this session.
     clean_failed: bool,
+    /// How long no name must have been added before a clean-up goes on ([`QUIET`]; shorter in
+    /// tests).
+    pub quiet: Duration,
+    /// [`QUIET_MOST`], shorter in tests.
+    pub quiet_most: Duration,
+    names_seen: RefCell<NamesSeen>,
     serials: u64,
     pub status: Status,
     mounts: BTreeSet<(PathBuf, String)>,
@@ -142,8 +159,17 @@ pub struct Engine<N: Notify> {
     private: Vec<PathBuf>,
 }
 
-/// Index pages a clean-up merges per step: a few milliseconds (`Store::clean_names`).
+/// Index pages a clean-up merges per step (`Store::clean_names`). At 500,000 names a step
+/// takes 7 to 10 ms at the median and has taken up to 172.
 const CLEAN_PAGES: u32 = 64;
+
+/// How long no name must have been added before a clean-up begins or goes on, so it doesn't
+/// compete with whatever is making files.
+pub const QUIET: Duration = Duration::from_secs(60);
+
+/// But it waits no longer than this once it could run: where files come and go all the time,
+/// names would stay for good. (Names added don't disturb it: `Store::clean_fts`.)
+pub const QUIET_MOST: Duration = Duration::from_secs(600);
 
 /// Entries a walk reads before queued events are applied again.
 pub const STEP: usize = 2000;
@@ -174,6 +200,13 @@ impl<N: Notify> Engine<N> {
             needs_checkpoint: false,
             paused: false,
             clean_failed: false,
+            quiet: QUIET,
+            quiet_most: QUIET_MOST,
+            names_seen: RefCell::new(NamesSeen {
+                version: Vec::new(),
+                since: Instant::now(),
+                wanted: None,
+            }),
             serials: 0,
             status: Status::default(),
             mounts: mount_set(mountinfo),
@@ -724,39 +757,68 @@ impl<N: Notify> Engine<N> {
             .min()
     }
 
-    /// Whether the index should be cleaned of the traces deleted names left in it, one
-    /// [`Engine::clean`] at a time (`now` is Unix time): it is due (`Store::names_due`), the
-    /// gate is open (AC power, session idle), and nothing else waits, neither events nor
-    /// walks that may run now.
-    pub fn may_clean(&self, gate: &dyn Gate, now: i64) -> Result<bool> {
+    /// How long until the next part of cleaning the index of what deleted names left in it
+    /// should run ([`Engine::clean`]), zero for now, None if none should (`now` is Unix time).
+    /// One should if it is due (`Store::names_due`), the gate is open (AC power, session idle)
+    /// and nothing else waits, neither events nor walks that may run now; and then once no
+    /// name was added for [`QUIET`], or after [`QUIET_MOST`].
+    pub fn clean_in(&self, gate: &dyn Gate, now: i64) -> Result<Option<Duration>> {
+        let mut seen = self.names_seen.borrow_mut();
         if self.paused
             || self.clean_failed
             || !gate.may_recover()
             || !self.pending.is_empty()
             || self.has_work(gate)
+            || !self.store.names_due(now)?
         {
-            return Ok(false);
+            if !gate.may_recover() {
+                seen.wanted = None;
+            }
+            return Ok(None);
         }
-        self.store.names_due(now)
+        let version = self.store.names_version()?;
+        if seen.version != version {
+            seen.version = version;
+            seen.since = Instant::now();
+        }
+        let waited = seen.wanted.get_or_insert_with(Instant::now).elapsed();
+        let quiet = self.quiet.saturating_sub(seen.since.elapsed());
+        Ok(Some(quiet.min(self.quiet_most.saturating_sub(waited))))
     }
 
-    /// One step of the clean-up; true when it has finished, with the WAL emptied (or owed, as
-    /// after deletes). An error ends it for this session and is the caller's to report: the
-    /// index is as it was before the step, and search goes on.
-    pub fn clean(&mut self, now: i64) -> Result<bool> {
-        match self.store.clean_names(CLEAN_PAGES, now) {
-            Ok(true) => Ok(false),
-            Ok(false) => {
-                self.store.take_deleted();
-                self.needs_checkpoint = true;
-                self.flush_deleted()?;
-                Ok(true)
-            }
-            Err(e) => {
-                self.clean_failed = true;
-                Err(e)
-            }
+    /// The next part of the clean-up: a step of the merge (`Store::clean_names`) or, after the
+    /// last, writing the file anew (`Store::rewrite`), which `stop` can end at any time. None
+    /// while there is more to do; else how it ended, with the WAL emptied (or owed, as after
+    /// deletes). An error ends it for this session and is the caller's to report: the index is
+    /// as it was before this part, and search goes on.
+    pub fn clean(&mut self, now: i64, stop: impl Fn() -> bool + Send + 'static) -> Result<Option<Rewrite>> {
+        let r = self.clean_part(now, stop);
+        if r.is_err() {
+            self.clean_failed = true;
         }
+        r
+    }
+
+    fn clean_part(&mut self, now: i64, stop: impl Fn() -> bool + Send + 'static) -> Result<Option<Rewrite>> {
+        let ended = if self.store.rewrite_due()? {
+            Some(self.store.rewrite(stop)?)
+        } else {
+            self.store.clean_names(CLEAN_PAGES, now)?;
+            None
+        };
+        // Its own writes don't count as names added; but once stopped, it waits as long again.
+        let seen = self.names_seen.get_mut();
+        seen.version = self.store.names_version()?;
+        if ended.is_some() {
+            seen.since = Instant::now();
+            seen.wanted = None;
+        }
+        // What was deleted is in the WAL until it is emptied.
+        if self.store.take_deleted() {
+            self.needs_checkpoint = true;
+        }
+        self.flush_deleted()?;
+        Ok(ended)
     }
 
     /// Whether any walk is queued, runnable or not.
