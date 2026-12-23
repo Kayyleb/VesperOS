@@ -70,13 +70,13 @@ echo 'PASS: live boot arguments contain each required word once, with loglevel=3
 
 check_grub() (
     GRUB_CMDLINE_LINUX_DEFAULT=$1
-    # shellcheck source=config/includes.chroot/etc/default/grub.d/vesper.cfg
-    . "$includes/etc/default/grub.d/vesper.cfg"
+    # shellcheck source=src/vesper-branding/etc/default/grub.d/vesper.cfg
+    . "$repo/src/vesper-branding/etc/default/grub.d/vesper.cfg"
     [ "$GRUB_CMDLINE_LINUX_DEFAULT" = "$2" ] ||
         fail "GRUB defaults from '$1' produced '$GRUB_CMDLINE_LINUX_DEFAULT', expected '$2'"
     once=$GRUB_CMDLINE_LINUX_DEFAULT
-    # shellcheck source=config/includes.chroot/etc/default/grub.d/vesper.cfg
-    . "$includes/etc/default/grub.d/vesper.cfg"
+    # shellcheck source=src/vesper-branding/etc/default/grub.d/vesper.cfg
+    . "$repo/src/vesper-branding/etc/default/grub.d/vesper.cfg"
     [ "$GRUB_CMDLINE_LINUX_DEFAULT" = "$once" ] ||
         fail "sourcing GRUB defaults twice from '$1' produced '$GRUB_CMDLINE_LINUX_DEFAULT', expected '$once'"
 )

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Vesper's os-release takes the place of Debian's, which belongs to base-files. dpkg puts
+# Debian's beside it from now on, also when a point release brings a new one. Copied, not
+# renamed (dpkg advises against that for a package every system needs), so that the system
+# has an os-release at every moment.
+set -e
+
+os=/usr/lib/os-release
+case $1 in
+install | upgrade)
+	dpkg-divert --package vesper-branding --no-rename --divert "$os.debian" --add "$os"
+	if [ ! -e "$os.debian" ]; then
+		cp -p "$os" "$os.debian.new"
+		mv -f "$os.debian.new" "$os.debian"
+	fi
+	;;
+esac
+
+#DEBHELPER#

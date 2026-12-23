@@ -28,7 +28,7 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 (link, visited, negative, neutral, positive). Change a value there, then run `make gen`:
 
 The files the look is made of are in `src/vesper-theme/usr`, which becomes the `vesper-theme`
-package.
+package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` package.
 
 - `tools/gen/logo.py` writes the logo (below): the mark for light and dark backgrounds and
   the app icon, in `design/logo/` and as the `vesper` icon (os-release `LOGO`, the dock's

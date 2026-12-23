@@ -273,7 +273,7 @@ same "$(key Name)" "Welcome to Vesper" "entry Name"
 same "$(key Exec)" vesper-welcome "entry Exec (no arguments: every page, nothing recorded)"
 same "$(key Terminal)" false "entry Terminal"
 same "$(key Icon)" vesper "entry Icon"
-[ -f "$share/icons/hicolor/scalable/apps/vesper.svg" ] || fail "the icon vesper.svg is not shipped"
+[ -f src/vesper-branding/usr/share/icons/hicolor/scalable/apps/vesper.svg ] || fail "the icon vesper.svg is not shipped"
 case $(key Categories) in System\;*) ;; *) fail "entry Categories: $(key Categories)" ;; esac
 for word in welcome tour install "getting started"; do
 	case ";$(key Keywords)" in *";$word;"*) ;; *) fail "entry Keywords lack [$word]" ;; esac

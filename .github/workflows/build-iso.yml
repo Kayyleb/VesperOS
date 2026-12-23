@@ -69,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [vesper-icons-fluent, vesper-search, vesper-theme]
+        package: [vesper-branding, vesper-icons-fluent, vesper-search, vesper-theme]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

@@ -1,0 +1,22 @@
+#!/bin/sh
+# write-os-release: writes /usr/lib/os-release: Vesper's (/usr/share/vesper/os-release) and,
+# as its last line, BUILD_ID, which names the commit this system's image was built from. That
+# is in /usr/share/vesper/image.json, which the image wrote and no package owns, so an update
+# of Vesper brings the new version and keeps the line. No image.json, no line.
+#
+# vesper-branding's postinst runs this, and the image build once more, because image.json
+# comes into the image after the packages. The finished file replaces the old one in one step:
+# there is an os-release at every moment.
+set -eu
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+image=$root/usr/share/vesper/image.json
+new=$root/usr/lib/os-release.vesper-new
+
+id=
+[ ! -f "$image" ] || id=$(sed -n 's/.*"build_id": "\([0-9A-Za-z.~+-]*\)".*/\1/p' "$image" | head -n 1)
+cat "$root/usr/share/vesper/os-release" >"$new"
+[ -z "$id" ] || printf 'BUILD_ID="%s"\n' "$id" >>"$new"
+chmod 644 "$new"
+mv -f "$new" "$root/usr/lib/os-release"
