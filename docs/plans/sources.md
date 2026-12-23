@@ -62,8 +62,8 @@ What the licenses say (checked in their text):
 
 Not needed:
 
-- **Firmware, microcode:** there is no source to give, and the licenses only ask to be kept
-  with the files. Debian's source packages for them are included anyway: simpler than
+- **Firmware, microcode:** there is no source to give; most of their licenses only ask to
+  be kept with the files (the stricter ones are under "For a lawyer"). Debian's source packages for them are included anyway: simpler than
   exceptions, and some may hold a free part. One exception, see question 4.
 - **Brave, and apps installed from Flathub or apt later:** those servers distribute them.
 - **Debian updates on installed systems:** Debian distributes those.
