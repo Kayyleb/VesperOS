@@ -451,7 +451,10 @@ impl WriterThread {
                 break e;
             }
             self.publish(&engine, &gate, &mut unwatched_sent);
-            let timeout = if engine.has_work(&gate) {
+            let cleaning = engine
+                .may_clean(&gate, store::unix_now())
+                .map_err(|e| e.private())?;
+            let timeout = if engine.has_work(&gate) || cleaning {
                 0
             } else if let Some(t) = first_pending {
                 BATCH.saturating_sub(t.elapsed()).as_millis() as i32
@@ -536,6 +539,18 @@ impl WriterThread {
                         engine.status.errors,
                         engine.unwatched.len()
                     );
+                }
+            }
+            // One step each time round, so events, commands and the end of idle are seen
+            // between them.
+            if engine
+                .may_clean(&gate, store::unix_now())
+                .map_err(|e| e.private())?
+            {
+                match engine.clean(store::unix_now()) {
+                    Ok(true) => eprintln!("vesper-search: cleaned the index of deleted names"),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("vesper-search: can't clean the index: {}", e.private()),
                 }
             }
         };

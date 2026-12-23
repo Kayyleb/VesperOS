@@ -147,6 +147,41 @@ fn changes_made_while_stopped_are_found_only_on_ac_and_away() {
     drop(d);
 }
 
+/// The index is cleaned of the traces deleted names left (`Store::clean_names`) under the same
+/// conditions, and says so without a name.
+#[test]
+fn the_index_is_cleaned_only_on_ac_and_away() {
+    let Some(env) = Env::new() else { return };
+    let (d, c) = env.running(&["first.txt", "secret-plan.txt"]);
+    c.wait_state("current");
+    std::fs::remove_file(env.home().join("secret-plan.txt")).unwrap();
+    c.wait_gone("secret-plan", "secret-plan.txt");
+    stop(&env, d);
+    let due = || {
+        vesper_search::store::Store::open(&env.db())
+            .unwrap()
+            .names_due(vesper_search::store::unix_now())
+            .unwrap()
+    };
+    assert!(due());
+    let power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(true));
+    let compositor = Compositor::start(&env.t);
+    let d = daemon_with(&env, &compositor);
+    compositor.wait_asks(1);
+    compositor.idled();
+    wait_flag(&c, "idle", true);
+    c.wait_state("current");
+    stays(&c, "on_ac", false);
+    let said = "cleaned the index of deleted names";
+    assert!(!d.logs().contains(said), "on battery");
+    power.emit(power_changed(false));
+    wait("the clean-up", 20, || d.logs().contains(said));
+    c.wait_state("current");
+    d.assert_private(&env, &["secret-plan"]);
+    stop(&env, d);
+    assert!(!due());
+}
+
 #[test]
 fn away_on_battery_still_waits() {
     let Some(env) = Env::new() else { return };

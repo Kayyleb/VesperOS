@@ -131,14 +131,19 @@ pub struct Engine<N: Notify> {
     /// Rows were deleted and the WAL hasn't been emptied since: deleted names may still
     /// be in it. `flush_deleted` retries until it succeeds.
     pub needs_checkpoint: bool,
-    /// Paused by the user: no walk runs (events still apply).
+    /// Paused by the user: no walk runs (events still apply), and no clean-up.
     pub paused: bool,
+    /// A clean-up of the index failed: none is tried again in this session.
+    clean_failed: bool,
     serials: u64,
     pub status: Status,
     mounts: BTreeSet<(PathBuf, String)>,
     /// The index and its side files, never indexed.
     private: Vec<PathBuf>,
 }
+
+/// Index pages a clean-up merges per step: a few milliseconds (`Store::clean_names`).
+const CLEAN_PAGES: u32 = 64;
 
 /// Entries a walk reads before queued events are applied again.
 pub const STEP: usize = 2000;
@@ -168,6 +173,7 @@ impl<N: Notify> Engine<N> {
             unwatched: BTreeSet::new(),
             needs_checkpoint: false,
             paused: false,
+            clean_failed: false,
             serials: 0,
             status: Status::default(),
             mounts: mount_set(mountinfo),
@@ -716,6 +722,41 @@ impl<N: Notify> Engine<N> {
             .filter_map(|j| j.not_before)
             .map(|t| t.saturating_duration_since(now))
             .min()
+    }
+
+    /// Whether the index should be cleaned of the traces deleted names left in it, one
+    /// [`Engine::clean`] at a time (`now` is Unix time): it is due (`Store::names_due`), the
+    /// gate is open (AC power, session idle), and nothing else waits, neither events nor
+    /// walks that may run now.
+    pub fn may_clean(&self, gate: &dyn Gate, now: i64) -> Result<bool> {
+        if self.paused
+            || self.clean_failed
+            || !gate.may_recover()
+            || !self.pending.is_empty()
+            || self.has_work(gate)
+        {
+            return Ok(false);
+        }
+        self.store.names_due(now)
+    }
+
+    /// One step of the clean-up; true when it has finished, with the WAL emptied (or owed, as
+    /// after deletes). An error ends it for this session and is the caller's to report: the
+    /// index is as it was before the step, and search goes on.
+    pub fn clean(&mut self, now: i64) -> Result<bool> {
+        match self.store.clean_names(CLEAN_PAGES, now) {
+            Ok(true) => Ok(false),
+            Ok(false) => {
+                self.store.take_deleted();
+                self.needs_checkpoint = true;
+                self.flush_deleted()?;
+                Ok(true)
+            }
+            Err(e) => {
+                self.clean_failed = true;
+                Err(e)
+            }
+        }
     }
 
     /// Whether any walk is queued, runnable or not.
