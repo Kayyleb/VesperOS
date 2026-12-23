@@ -1,0 +1,6 @@
+Explanation: Only while the image is built (live-build takes this file out again), so everyone
+Explanation: can still install these. firmware-libertas recommends the first: 58 MB for
+Explanation: data-centre switches. The other two download firmware that may not be shipped.
+Package: firmware-marvell-prestera firmware-b43-installer firmware-b43legacy-installer
+Pin: release *
+Pin-Priority: -1

@@ -8,8 +8,18 @@
 /config/chroot
 /config/common
 /config/source
+/config/hooks/normal/
+/config/hooks/live/0010-disable-kexec-tools.hook.chroot
+/config/hooks/live/0050-disable-sysvinit-tmpfs.hook.chroot
+/config/package-lists/live.list.chroot
+/chroot.packages.install
+/chroot.packages.live
+/chroot.files
+/binary.modified_timestamps
 /auto/.*
 *.iso
+*.iso.age
+/test-iso.*/
 *.img
 *.contents
 *.files
@@ -30,6 +40,9 @@ __pycache__/
 
 # Fluent icon theme archive, fetched by tools/fetch-fluent.sh for the image build
 /config/includes.chroot/usr/src/vesper/
+
+# Which commit the image is built from, written by tools/build-id.sh
+/config/includes.chroot/usr/share/vesper/image.json
 
 # tools/ai-bench.py output (results, raw logs, review sheet)
 /ai-bench-*/

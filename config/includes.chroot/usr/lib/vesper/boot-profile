@@ -111,6 +111,12 @@ blob() {
 	printf '== end\n'
 }
 
+# Which commit the image was built from. tests/boot/check-build-id.sh reads it.
+image_identity() {
+	grep '^BUILD_ID=' "$root/etc/os-release"
+	cat "$root/usr/share/vesper/image.json"
+}
+
 # AppArmor: the kernel's LSM, the profile service (Debian skips it on a live system) and
 # the profiles loaded. tests/boot/check-privacy.sh reads the "lsm:" line.
 apparmor_state() {
@@ -246,6 +252,7 @@ trap 'rm -f "$marks" "$part"' 0
 	# The guest's clock comes from QEMU's RTC (whole seconds) and no network corrects it.
 	awk -v now="$(date +%s.%N)" -v u="$(up)" \
 		'BEGIN { printf "now_epoch=%.3f uptime=%.3f boot_epoch=%.3f\n", now, u, now - u }'
+	section image image_identity
 	section cmdline cat "$root/proc/cmdline"
 	section marks cat "$marks"
 	if [ -n "$uid" ]; then section welcome welcome_state; fi
