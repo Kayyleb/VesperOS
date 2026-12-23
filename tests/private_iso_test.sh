@@ -26,7 +26,9 @@ import sys
 from pathlib import Path
 
 BY_HAND = "github.event_name == 'workflow_dispatch'"
-PLAIN = {'build.log', 'dist/*.deb', 'boot-shots/', '_site', '~/.cargo/registry'}
+# vesper-search's package and its source package (.dsc, .tar.xz and what built them) are in dist/.
+PLAIN = {'build.log', 'boot-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.xz',
+         'dist/*.buildinfo', 'dist/*.changes'}
 HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
 HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
             'EmbarkStudios/cargo-deny-action'}
@@ -82,7 +84,7 @@ def problems(text):
             if path == '*.iso.age':
                 if not encrypted or step.get('if') != BY_HAND:
                     yield 'the encrypted ISO is uploaded without encrypting it first, or in every build'
-            elif path not in PLAIN:
+            elif not path.strip() or not set(path.split('\n')) - {''} <= PLAIN:
                 yield f'{uses} hands over {path!r}'
 
 
