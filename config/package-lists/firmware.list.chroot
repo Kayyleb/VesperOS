@@ -1,0 +1,29 @@
+# Firmware, chosen by us. live-build's --firmware-chroot would install every package with a
+# file in lib/firmware, among them two that download Broadcom's Wi-Fi firmware during the
+# build, which Debian itself may not ship (docs/plans/sources.md). The 0105 hook fails the
+# build if the image holds more or less than this list and what it brings along.
+#
+# Not here, on purpose: b43 and b43legacy (Broadcom Wi-Fi from about 2002 to 2010; with a
+# cable or phone tethering, `sudo apt install firmware-b43-installer` gets it), Intel Wi-Fi
+# from about 2004 (ipw2x00), TV and telephone cards, data-centre network cards, and NVIDIA's
+# firmware for its own driver, which Vesper doesn't ship. All stay installable from Debian.
+
+# Graphics (AMD, Intel, NVIDIA), MediaTek Wi-Fi, processor updates, and the free firmware of
+# two kinds of USB Wi-Fi stick (ath9k-htc, carl9170), mostly as recommended packages
+firmware-linux
+firmware-misc-nonfree
+# Wi-Fi and Bluetooth: Intel, Realtek (and its Ethernet), Qualcomm Atheros, Broadcom,
+# Marvell (Surface tablets), ZyDAS USB sticks, older Broadcom Bluetooth
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-libertas
+firmware-zd1211
+bluez-firmware
+# Laptop sound: Intel, Cirrus amplifiers
+firmware-sof-signed
+firmware-intel-sound
+firmware-cirrus
+# Broadcom Ethernet in older desktops and servers
+firmware-bnx2

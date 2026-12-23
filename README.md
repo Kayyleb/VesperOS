@@ -88,6 +88,10 @@ make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitH
 make deb      # build the vesper-search package (Rust; also: make rust-check)
 ```
 
+Wi-Fi works out of the box on most laptops. Broadcom Wi-Fi from before about 2011 (`b43`) needs
+firmware Vesper may not include: connect a cable or your phone's USB tethering once and run
+`sudo apt install firmware-b43-installer`.
+
 ## Installing beside another system
 
 Start the USB stick in UEFI mode (not "Legacy" or "CSM") so Vesper is added to the

@@ -355,7 +355,7 @@ Debian without network.
    `.deb` artifact can stay: its source is the public repository at that commit.
    *Tests:* no step in any workflow uploads an unencrypted `.iso`; the ISO is encrypted
    before the upload step; a missing key fails the run.
-2. **Only firmware we chose.** `--firmware-chroot false` in `auto/config` and an explicit list
+2. **Only firmware we chose** (agreed and built 2026-12-22). `--firmware-chroot false` in `auto/config` and an explicit list
    in `config/package-lists`. Today's `firmware-linux` and `firmware-misc-nonfree` already
    bring graphics (AMD, Intel, NVIDIA), MediaTek and CPU microcode. To add, for Wi-Fi and
    Bluetooth: `firmware-iwlwifi`, `-realtek`, `-atheros`, `-brcm80211`, `-libertas`,
