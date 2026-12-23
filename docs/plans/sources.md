@@ -184,11 +184,12 @@ commands, because the first is cheap enough for every build and the second is no
 6. **Checks `vesper-search`:** `tools/build-deb.sh` writes the commit into the `.deb`'s
    control data (`Vesper-Commit`), and it must be the image's. A local build can pick up an
    older `.deb` through `VESPER_DEB`; this catches it. Once Vesper's packages have source
-   packages (below), they are looked up like Debian's and the field goes.
+   packages (below), they are looked up like Debian's and the field goes: it would change a
+   package's bytes at every commit, which `updates.md` rules out.
 7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
    image of 621f101, 56,927 of 202,135 entries belong to no package, and eleven path rules
-   (caches, the Fluent icons, ...) explain all but 272. So `list` fails only on what could be a program or
-   firmware, and reports the rest:
+   explain all but 272. So `list` fails only on what could be a program or firmware, and
+   reports the rest:
    - any compiled program or library (ELF) no package owns, wherever it is;
    - anything under `/usr/lib/firmware` no package owns (the Broadcom files);
    - other regular files no package owns in program and library folders (`/usr/bin`,
@@ -349,7 +350,8 @@ Debian without network.
 1. **Test ISOs stop being public** (question 2). Ordinary runs build and boot the ISO but
    don't upload it. A run started by hand uploads it **encrypted** to the owner's public key
    (`age`); the workflow holds no secret, and the private key stays with the owner. The README
-   no longer offers CI's ISOs. The owner deletes the ones already there.
+   no longer offers CI's ISOs. The owner deletes the ones already there. The `vesper-search`
+   `.deb` artifact can stay: its source is the public repository at that commit.
    *Tests:* no step in any workflow uploads an unencrypted `.iso`; the ISO is encrypted
    before the upload step; a missing key fails the run.
 2. **Only firmware we chose.** `--firmware-chroot false` in `auto/config` and an explicit list
@@ -371,8 +373,9 @@ Debian without network.
 
    *Tests:* that hook on a fake root, with and without the files; `auto/config` says `false`;
    every listed package resolves (`make check-packages`). The boot test compares the
-   image's firmware packages with the list. Then a start on the owner's laptop: Wi-Fi,
-   Bluetooth, sound and graphics as before.
+   image's firmware packages with the list plus what those recommend (`firmware-libertas`
+   brings 60 MB for network switches, to weigh then). Then a start on the owner's laptop:
+   Wi-Fi, Bluetooth, sound and graphics as before.
 3. **Build identity:** `BUILD_ID`, `image.json`, `-dirty`. *Tests:* clean, dirty and
    not-a-git-checkout; the values agree; no host name, user name or path in the file. The
    boot test reads it from the running system.
