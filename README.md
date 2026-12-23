@@ -66,9 +66,11 @@ called **Vesper**.
   right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
   its profiles in a live session), and disk encryption offered in the installer.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
-  it doesn't look up where you are, and starts on an island in the Atlantic. It doesn't overwrite
-  other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
-  partition with a system already there.
+  it doesn't look up where you are, and starts on an island in the Atlantic. It suggests
+  `vesper` as the computer's name, not your own name and laptop model, which networks would
+  see. It doesn't overwrite other systems' boot loaders (unless you choose to format their EFI
+  partition), and warns before it starts if Vesper can't share an EFI partition with a system
+  already there.
 
 Planned next: optional on-device AI. To help choose its hardware tiers,
 `python3 tools/ai-bench.py` measures local models on a Linux machine and writes a report

@@ -272,6 +272,25 @@ requirements:
         - root
 EOF
 
+cat >"$baseline/etc/calamares/modules/users.conf" <<'EOF'
+---
+userGroup:       users
+defaultGroups:
+    - cdrom
+    - sudo
+autologinGroup:  autologin
+sudoersGroup:    sudo
+setRootPassword: false
+
+passwordRequirements:
+    nonempty: true
+    minLength: -1  # Password at least this many characters
+    libpwquality:
+        - minlen=0
+        - minclass=0
+
+EOF
+
 cat >"$baseline/$launcher" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -413,6 +432,12 @@ EOF
     sed -E 's/^(show(Support|KnownIssues|ReleaseNotes)Url:[[:space:]]*)true$/\1false/' \
         "$baseline/etc/calamares/modules/welcome.conf" >"$work/welcome.expected"
     diff -u "$work/welcome.expected" "$cal/modules/welcome.conf"
+
+    # Debian's file unchanged, then one hostname section whose template is just "vesper".
+    { cat "$baseline/etc/calamares/modules/users.conf"
+      printf '%s\n' '' '# Vesper: a neutral suggestion for the computer name.' 'hostname:' '    template: "vesper"'
+    } >"$work/users.expected"
+    diff -u "$work/users.expected" "$cal/modules/users.conf"
 
     grep -qx 'Name=Install Vesper' "$root/$launcher"
     grep -qx 'Icon=vesper-installer' "$root/$launcher"
@@ -596,6 +621,11 @@ EOF
         unexpected-launcher)
             sed 's/^Name=Install Debian$/Name=Install Something/' "$target/$launcher" >"$work/launcher.edited"
             mv "$work/launcher.edited" "$target/$launcher" ;;
+        missing-users) rm "$target/etc/calamares/modules/users.conf" ;;
+        upstream-hostname)
+            printf '%s\n' 'hostname:' '    template: "${first}-${product}"' >>"$target/etc/calamares/modules/users.conf" ;;
+        indented-hostname)
+            printf '%s\n' '  hostname:' '    template: "vesper"' >>"$target/etc/calamares/modules/users.conf" ;;
         missing-icon) rm "$target/$icon" ;;
         missing-logo) rm "$target/etc/calamares/branding/vesper/logo.svg" ;;
         unexpected-efi-id)
@@ -813,6 +843,9 @@ run_case 'installer: rejects missing VERSION_ID' reject_hook missing-version 'no
 run_case 'installer: rejects a space in VERSION_ID' reject_hook version-with-space "unexpected VERSION_ID '0.1 beta'"
 run_case 'installer: rejects a slash in VERSION_ID' reject_hook version-with-slash "unexpected VERSION_ID '0.1/beta'"
 run_case 'installer: rejects an unexpected launcher name' reject_hook unexpected-launcher 'launcher name not set'
+run_case 'installer: rejects missing users.conf' reject_hook missing-users 'modules/users.conf'
+run_case "installer: rejects an upstream hostname section that isn't Vesper's" reject_hook upstream-hostname 'the suggested computer name is not "vesper"'
+run_case 'installer: rejects an indented hostname section instead of adding a second' reject_hook indented-hostname 'the suggested computer name is not "vesper"'
 run_case 'installer: rejects a missing icon' reject_hook missing-icon 'missing vesper-installer.svg'
 run_case 'installer: rejects missing logo SVG and PNG' reject_hook missing-logo 'missing or empty '"$work/missing-logo/etc/calamares/branding/vesper/logo.png"
 run_case 'installer: rejects a different EFI bootloader ID' reject_hook unexpected-efi-id 'efiBootloaderId is not "vesper"'

@@ -35,7 +35,7 @@ edit() {
 	rm "$file.tmp"
 }
 
-for f in "$cal/settings.conf" "$cal/modules/bootloader.conf" "$cal/modules/welcome.conf" \
+for f in "$cal/settings.conf" "$cal/modules/bootloader.conf" "$cal/modules/welcome.conf" "$cal/modules/users.conf" \
 	"$launcher" "$sources" "$brand/branding.desc" "$brand/show.qml"; do
 	[ -f "$f" ] || fail "missing $f"
 done
@@ -192,6 +192,18 @@ for type in deb deb-src; do
 done
 [ "$(grep -cE '^[[:space:]]*deb' "$sources")" -eq 8 ] || fail "not eight package sources in $sources"
 [ -x "$sources" ] || fail "$sources is not executable"
+
+# users.conf: suggest "vesper" as the computer's name. Calamares' own suggestion is the
+# person's first name and the laptop's model (${first}-${product}), which every network the
+# computer joins, and any log someone shares, would then show. It stays editable. Debian's
+# file has no hostname section; if one appears, look at it instead of adding a second.
+users=$cal/modules/users.conf
+if ! grep -q '^[[:space:]]*hostname:' "$users"; then
+	printf '\n# Vesper: a neutral suggestion for the computer name.\nhostname:\n    template: "vesper"\n' >>"$users"
+fi
+[ "$(grep -c '^[[:space:]]*hostname:' "$users")" -eq 1 ] &&
+	[ "$(sed -n '/^hostname:$/{n;p;}' "$users")" = '    template: "vesper"' ] ||
+	fail "the suggested computer name is not \"vesper\" in $users"
 
 # Launcher (menu entry, and the desktop icon add-calamares-desktop-icon copies from it).
 edit "$launcher" \
