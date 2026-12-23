@@ -28,6 +28,10 @@ for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
+# The real file's layout: comments, tabs, and more columns on some lines.
+mkdir -p "$baseline/usr/share/zoneinfo"
+printf '# tzdb\nSH\t-1555-00542\tAtlantic/St_Helena\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\n' \
+    >"$baseline/usr/share/zoneinfo/zone.tab"
 mkdir -p "$baseline/usr/bin"
 touch "$baseline/usr/bin/kdialog"
 chmod +x "$baseline/usr/bin/kdialog"
@@ -504,6 +508,14 @@ fallback_key_variant() {
     fi
 }
 
+unused_internet_url() {
+    target=$work/unused-internet-url
+    cp -R "$baseline" "$target"
+    printf '%s\n' '    internetCheckUrl: http://example.com' '    # - internet' '    note: "no internet needed"' \
+        >>"$target/etc/calamares/modules/welcome.conf"
+    run_hook "$target"
+}
+
 upstream_vesper_id() {
     target=$work/upstream-vesper
     cp -R "$baseline" "$target"
@@ -585,6 +597,24 @@ instances:
   config: shellprocess_unrelated.conf
 EOF
             ;;
+        missing-locale-conf) rm "$target/etc/calamares/modules/locale.conf" ;;
+        unknown-zone)
+            sed 's/^zone: .*/zone: "Helena"/' "$includes/etc/calamares/modules/locale.conf" \
+                >"$target/etc/calamares/modules/locale.conf" ;;
+        no-zone) printf '%s\n' --- >"$target/etc/calamares/modules/locale.conf" ;;
+        geoip) printf 'geoip:\n    style: "json"\n' >>"$target/etc/calamares/modules/locale.conf" ;;
+        geoip-welcome) printf 'geoip:\n    style: "xml"\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
+        geoip-shipped)
+            mkdir -p "$target/usr/share/calamares/modules"
+            printf 'geoip:\n    style: "json"\n' >"$target/usr/share/calamares/modules/locale.conf" ;;
+        geoip-quoted) printf '"geoip" :\n    style: "json"\n' >>"$target/etc/calamares/modules/locale.conf" ;;
+        internet) # Debian's list, with one entry more and no internetCheckUrl.
+            sed 's/^        - power$/&\
+        - internet/' "$target/etc/calamares/modules/welcome.conf" >"$work/welcome.edited"
+            mv "$work/welcome.edited" "$target/etc/calamares/modules/welcome.conf" ;;
+        internet-quoted) printf '    also:\n        -  "internet"  # comment\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
+        internet-inline) printf '    check: [ storage, internet, ram ]\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
+        internet-last) printf "    check: [storage,'internet']\\n" >>"$target/etc/calamares/modules/welcome.conf" ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         no-sources-step)
             sed '/^  - sources-final$/d' "$settings" >"$work/settings.edited"
@@ -810,6 +840,16 @@ for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc"
 done
 run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_efi_fallback not defined exactly once'
 run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
+run_case 'installer: requires locale.conf' reject_hook missing-locale-conf 'etc/calamares/modules/locale.conf'
+run_case 'installer: rejects a zone Calamares would replace with New York' reject_hook unknown-zone 'Atlantic/Helena in'
+run_case 'installer: rejects a locale.conf without a zone' reject_hook no-zone 'is not in zone.tab'
+for case in geoip geoip-quoted geoip-welcome geoip-shipped; do
+    run_case "installer: rejects a location lookup ($case)" reject_hook "$case" 'the installer would look up where the computer is'
+done
+for case in internet internet-quoted internet-inline internet-last; do
+    run_case "installer: rejects a check whether it is online ($case)" reject_hook "$case" 'the installer would ask a server whether'
+done
+run_case 'installer: an internetCheckUrl nobody uses, or the word in a comment, is no reason to stop' unused_internet_url
 run_case 'installer: an installed system keeps contrib in its package sources' installed_sources
 run_case 'installer: requires the script that writes the package sources' reject_hook missing-helper "$sources" "$sources"
 run_case 'installer: rejects settings without the sources-final step' reject_hook no-sources-step "no single '  - sources-final' step"

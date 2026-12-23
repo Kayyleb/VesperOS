@@ -1,7 +1,7 @@
 # Plan: "Welcome to Vesper"
 
 Status: draft v3, 2026-12-22, revised after an independent review (Codex was at its usage
-limit), the owner's decisions (at the end) and step 1, which is built (PR #41). Milestone
+limit), the owner's decisions (at the end) and steps 1 (PR #41), 2 and 3a, which are built. Milestone
 5: a welcome app for the live session and the first login after install. PR #45 removes
 KDE's Welcome Center.
 
@@ -77,9 +77,9 @@ translations change, and Debian's one patch adds a build dependency.
   Live means `boot=live` on the kernel command line (`VESPER_CMDLINE` overrides it in
   tests), so nothing has to be removed from installed systems.
 - **One window at a time.** The command holds a `flock` (as `vesper-install` does). A
-  second launch doesn't start a second window: it raises the first through KWin's
-  scripting interface (`dbus-send` to `org.kde.KWin /Scripting`, a short script that
-  activates the window whose class is `org.vesper.welcome.qml`), and exits.
+  second launch doesn't start a second window: it raises the first through
+  `/usr/lib/vesper/raise-window` (a short KWin script that activates the window whose class
+  is `org.vesper.welcome.qml`), and exits.
 - **When it shows:** `/etc/xdg/autostart/org.vesper.welcome.qml.desktop` runs
   `vesper-welcome --autostart` at every login (`OnlyShowIn=KDE`). It shows once per
   user: in the live session at each boot (the live home is in RAM), and at each user's
@@ -91,8 +91,10 @@ translations change, and Debian's one patch adds a build dependency.
   with `kwriteconfig6`. Step 1 writes it just before the window opens, as KDE's daemon
   does, so a page that fails can't trap a user in it at every login. But then a window that
   never opens counts as seen too, and that user never gets the privacy page. Step 2 changes
-  it: written once the window is visible (the window reports it), and also after a second
-  failed start, so a broken Welcome is tried twice and not forever. If it can't be written
+  it: `--autostart` writes `Tried=1` before the window opens, and the window runs
+  `vesper-welcome --shown` at its first frame, which writes `Shown=1`. An autostart that finds
+  `Tried` without `Shown` writes `Shown` itself before it opens, so a broken Welcome is tried
+  twice and not forever, whatever became of the first try (a crash, a hang, a logout). If it can't be written
   (a full or read-only home), Welcome opens anyway. Deleting the file shows it again.
 - **Arriving as an update:** once Welcome is in the Vesper repository, people who installed
   before it existed have no "seen" file and would get the first-login pages at their next
@@ -177,8 +179,13 @@ were wrong in both directions):
 | The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
 | Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |
-| Live session only: the installer's time-zone guess (Calamares' default `locale.conf`: `geoip.kde.org`) | when the installer opens; **to be turned off** (owner decision 7) | KDE's GeoIP server |
 | After an AI choice (M4) | when the model downloads | the manifest's mirrors |
+
+The installer isn't in the list: an earlier version had its time-zone guess from KDE's GeoIP
+server, but that is in Calamares' sample `locale.conf`, which Debian doesn't ship (checked
+in the 3.3.14-1 package and by watching its connections). The `0400` hook keeps it so.
+Crash reports (`drkonqi-sentry-postman.timer`) go to KDE only once the user has sent one or
+turned automatic reports on; the page should say so in its "when you ask" part.
 
 Not in the list on purpose: `apt-daily.timer` runs but downloads nothing (apt's
 `APT::Periodic` settings are off and nothing in the image sets them). KDE Connect would
@@ -194,11 +201,17 @@ install, and the build fails if it or any NetworkManager `[connectivity]` URI is
 
 The rows are one list, `claims` in `Privacy.qml`. They are kept true three ways:
 
-- **Build hook** (`0450`), the main one: every enabled system or user timer and every
-  `/etc/xdg/autostart` entry in the image must be on an allowlist, each marked "stays
-  local" or tied to a row of `claims`. A package that brings a new one fails the build
-  until someone looks at it. Also: the connectivity package and `popularity-contest` are
-  absent, and KDE's usage-data feedback is left at its default (off).
+- **Build hook** (`0470-network-claims`, a hook of its own), the main one: everything the
+  image starts at boot, at login or on a schedule must be on an allowlist: units of every type
+  that a `.wants`, `.requires` or `.upholds` folder or a drop-in starts (system and user, new
+  users' home included), autostart entries, cron jobs, and init scripts without a unit. Each
+  is marked "contacts no server", "only after the user asked", or tied to a row of `claims`
+  (`claim:updates` and `claim:clock` so far; step 3b names its rows the same, and checks that).
+  A package that brings a new one fails the build until someone looks at it. It doesn't follow
+  what those start in turn (a unit's own `Wants=`, D-Bus services, kded's modules). Also: the
+  connectivity package and `popularity-contest` are absent, apt downloads nothing by itself,
+  and KDE's usage data, automatic crash reports and time zone lookup (kded's `geotimezoned`,
+  which asks `geoip.kde.org`) are left at their default (off).
 - **Runtime, in the boot test:** the firewall's live rules, AppArmor and listening sockets
   (`tests/boot/check-privacy.sh`, PRs #39 and #45, done).
 - **Network capture**, on an installed disk (the updates plan's gate), not the live ISO:
@@ -243,7 +256,11 @@ the page says "connected to a network", never "online".
 - **Screen reader:** every control has `Accessible.name`; swatches and tier cards are
   radio buttons with names ("Sage, selected"); headings use the heading role. Checked by
   a QML test that walks every page. Orca ships from step 3a (owner
-  decision 6).
+  decision 6); in a VM it read Welcome's pages and buttons, and the installer's, which runs as root.
+  Limits, which the README states: Orca's own key commands may not work in every app (KWin
+  has the accessibility keyboard interface they need on Wayland only from Plasma 6.4; trixie
+  has 6.3), the login screen doesn't speak, and the live session's choice isn't carried over
+  to the installed system.
 - **Contrast and color:** colors come from the Vesper color schemes (Kirigami.Theme),
   which `make gen` already checks at 4.5:1. Preview cards and swatches come from a
   `Tokens.qml` written by the launcher's generator (`tools/gen/launcher.py`, extended
@@ -278,18 +295,23 @@ the page says "connected to a network", never "online".
      `org.kde.plasma.networkmanagement` module on the import path): page lists per mode
      and per network state; footer at first and last page; Alt+arrows; focus on headings;
      every control named; the small-window check above.
-2. **Live pages and autostart.** Try or install, Network and offline. In this step
+2. **Live pages and autostart** (done). Try or install, Network and offline. In this step
    `--autostart` shows Welcome only in the live session and exits at once otherwise, so an
    install made from this step's ISO shows nothing; tested in `welcome_test.sh`. The hook
    also checks the installer launcher, `vesper-install` and plasma-nm's QML module, and
    loads Main.qml in live mode. "Seen" is written when the window is visible (above). Tests
    also cover logging out and in with Welcome open. Boot test: see below.
 3. **First-login pages, without AI**, in two PRs; needs PR #45.
-   - **3a, what the pages promise:** the timer and autostart allowlist; the installer's
-     GeoIP lookup off, with no time zone chosen in advance (Calamares' own default is New
-     York, so someone clicking Next would get it: the page must make the user pick); Orca
-     and a speech voice in the image, checked to speak, with how to turn it on in the live
-     session; Discover's first refresh as the owner decides below.
+   - **3a, what the pages promise** (done): the allowlist of what starts by itself; no lookup by
+     the installer (there was none, see above); Orca and espeak-ng's voices in the image,
+     with Meta+Alt+S on the live session's first page (a build hook checks that the voice makes
+     sound); Discover's first refresh stays 5 minutes after login until the owner decides
+     below. The installer can't be made to insist on a time zone by its settings: its Location page
+     always has a zone and its Next button is always on, and with none configured it takes New
+     York. So it starts on the zone set in the live session, if there is one (`vesper-install`
+     passes it on), and else on St Helena (`etc/calamares/modules/locale.conf` says why): nobody
+     takes that for their own, and left alone the clock shows UTC. Step 3b's first page could
+     point it out when `/etc/timezone` still says `Atlantic/St_Helena`.
    - **3b, the pages:** Welcome, Privacy, Network, Look, Apps and updates, Tour;
      `--autostart` on installed systems; `--disk-state`; LibreOffice's button. QML tests
      with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
@@ -312,18 +334,23 @@ QML test for each text.
 ## Boot test (`tests/boot/boot-smoke.sh`)
 
 From step 2 the live session opens Welcome at login, which covers the desktop the
-current checks measure. The test then:
+current checks measure. The test then (built, except the last item, which needs step 3b's
+Look page):
 
-- waits until a guest observer reports `vesper-welcome` running in live mode on the UART,
-  and keeps `welcome-live.png`. The other checks need a picture of the empty desktop, which
+- waits until the guest's boot report (`/usr/lib/vesper/boot-profile`, section `welcome`)
+  says the window drew a frame (`Shown=1`) in live mode: no key is needed for that. It keeps
+  `welcome-live.png`. The other checks need a picture of the empty desktop, which
   no longer exists at login: Welcome is closed first (below), and only then is
   `baseline.png` taken;
+- presses Alt+Right and Alt+Left, which must turn the page: Welcome has the keyboard at login;
+- starts `vesper-welcome` again through KRunner, which must leave one window;
 - Tab, then Enter on **Install Vesper** (the page's heading has focus; the QML tests fix
   the Tab order), and waits for the guest to report a
   `calamares` process. Calamares runs as root (Debian's `calamares-install-debian` starts
-  it with `pkexec`), so the screenshot must show its window above Welcome
-  (`welcome-installer.png` differs from `welcome-live.png` over at least the installer's
-  size), and the guest ends it with `sudo -n pkill -x calamares` (the live user has
+  it with `pkexec`), so the screenshot must show its window, and above Welcome:
+  at least 25% of a strip beside Welcome changes, which only the wider installer reaches (40%
+  measured in CI), and at least 1% of the middle of the screen, where Welcome is (6.4%
+  measured; both windows are light, so most pixels stay alike). The guest ends it with `sudo -n pkill -x calamares` (the live user has
   passwordless sudo, which `vesper-install` and Debian's wrapper already use), then
   waits until `vesper-install`'s lock in `$XDG_RUNTIME_DIR` is free again, so the
   wrapper has restored `/etc/fstab`;
@@ -345,8 +372,9 @@ Welcome opens at the first login of an installed disk and not at the second.
   set to its strictest), but another window opening just after takes it. The test fails
   with a clear message when its keys don't reach Welcome. Asking for focus again later
   isn't a way out: KWin refuses that without a token from a user's action.
-- **Autostart order:** Plasma 6 starts autostart entries through systemd, so Welcome may
-  appear before the panels; checked in step 2.
+- **Autostart order:** Plasma 6 starts autostart entries through systemd. In a VM Welcome
+  opened up to a second before Plasma's splash closed, and still had the keyboard and its place
+  between the panels afterwards.
 - **plasma-nm's QML module isn't a public API.** Loaded behind a Loader with a fallback
   ("Open Wi-Fi settings" only), and checked by the hook.
 - **Raising through KWin scripting** depends on KWin's script API (`workspace.windowList()`,
@@ -354,8 +382,8 @@ Welcome opens at the first login of an installed disk and not at the second.
   the launcher entry while Welcome is open and checks that no second window appears.
 - **The network capture** sees DNS names, not every connection (an address used without
   DNS would pass); good enough for the list's purpose, and said so in the job.
-- **Boot-test time:** the extra steps add about 60 s to a test that already shares one
-  deadline.
+- **Boot-test time:** the extra steps take 64 s (measured against a real Plasma session) in a
+  test that shares one deadline: about 335 of its 420 s when the desktop shows up at 60 s.
 
 ## Owner decisions (2026-12-21)
 

@@ -54,18 +54,27 @@ called **Vesper**.
   time you open it, with no password; that takes an internet connection), Marknote for notes,
   Dolphin (hidden files shown), Konsole, Haruna for video, Elisa for music, and Discover
   with Flathub. Links between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
-- **Welcome (in progress):** "Welcome to Vesper" in the launcher opens a short set of pages
-  (the live session's, with the installer; a first login's, with the network and a tour of
-  the desktop). Nothing opens it by itself yet.
+- **Welcome (in progress):** the live session opens "Welcome to Vesper" at login: install
+  Vesper or keep trying it, the network, and what works without one. The launcher opens it
+  again. An installed system has only a short tour so far, opened from the launcher.
+- **Screen reader:** Orca with espeak-ng's voices; Meta+Alt+S turns it on and off, in the
+  live session too. Its limits: Orca's own key commands may not work in every app (Plasma 6.3
+  lacks the part they need on Wayland), the login screen doesn't speak, and turning it on in
+  the live session doesn't turn it on in the installed system.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, and nothing
-  listening on the network by default (both checked in CI's boot). KDE Connect stays off
+  listening on the network by default (both checked in CI's boot). The build fails if a
+  package brings something that starts by itself (at boot, at login or on a schedule) and that
+  nobody has looked at. KDE Connect stays off
   until you open it and allow it; that opens its ports to local networks only, and its
   right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
   its profiles in a live session), and disk encryption offered in the installer.
-- **Installer:** "Install Vesper" on the live desktop (Calamares). It suggests `vesper` as the
-  computer's name, not your own name and laptop model, which networks would see. It doesn't
-  overwrite other systems' boot loaders (unless you choose to format their EFI partition), and
-  warns before it starts if Vesper can't share an EFI partition with a system already there.
+- **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
+  it doesn't look up where you are, and starts on the one set in the live session, or else on
+  an island in the Atlantic. It suggests
+  `vesper` as the computer's name, not your own name and laptop model, which networks would
+  see. It doesn't overwrite other systems' boot loaders (unless you choose to format their EFI
+  partition), and warns before it starts if Vesper can't share an EFI partition with a system
+  already there.
 
 Planned next: optional on-device AI. To help choose its hardware tiers,
 `python3 tools/ai-bench.py` measures local models on a Linux machine and writes a report

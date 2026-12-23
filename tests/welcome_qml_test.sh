@@ -38,7 +38,7 @@ cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
 
 # The buttons really run their commands (Plasma's executable engine); these stand-ins record
 # them instead of opening anything.
-for prog in kcmshell6 kioclient vesper-settings; do
+for prog in kcmshell6 kioclient vesper-settings vesper-welcome; do
     printf '#!/bin/sh\necho "%s $*" >>"$WELCOME_TEST_DIR/ran.log"\n' "$prog" >"$work/bin/$prog"
     chmod +x "$work/bin/$prog"
 done
@@ -50,16 +50,16 @@ export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
 # on the import path): the Loader fails and Welcome must carry on.
 "$runner" -input "$work/without" -import tests/welcome_qml/broken -platform offscreen
 
-# Each of the three commands ran, as written (the engine starts them in the background).
+# Each of the four commands ran, as written (the engine starts them in the background).
 tries=0
 while [ "$tries" -lt 50 ]; do
-    [ -f "$work/ran.log" ] && [ "$(sort -u "$work/ran.log" | wc -l | tr -d ' ')" -ge 3 ] && break
+    [ -f "$work/ran.log" ] && [ "$(sort -u "$work/ran.log" | wc -l | tr -d ' ')" -ge 4 ] && break
     tries=$((tries + 1))
     sleep 0.1
 done
 for want in "kcmshell6 kcm_networkmanagement" \
     "kioclient exec /usr/share/applications/calamares-install-debian.desktop" \
-    "vesper-settings "; do
+    "vesper-settings " "vesper-welcome --shown"; do
     if ! grep -qxF "$want" "$work/ran.log" 2>/dev/null; then
         echo "FAIL: the button's command did not run: $want" >&2
         cat "$work/ran.log" >&2 2>/dev/null || :
