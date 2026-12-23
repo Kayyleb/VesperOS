@@ -80,7 +80,8 @@ get)
 		die "run $run has no encrypted ISO (they are kept for 3 days)"
 	set -- "$dir"/*.iso.age
 	[ $# -eq 1 ] && [ -f "$1" ] || die "expected one ISO in run $run"
-	iso=vesper-test-$run.iso
+	# Not vesper*.iso: make iso's lb clean removes those.
+	iso=test-$run.iso
 	# Under its real name only once it is complete: age checks every part as it decrypts.
 	age --decrypt --identity "$private" --output "$dir/iso" "$1" ||
 		die 'the ISO could not be decrypted: made for another key, or damaged'

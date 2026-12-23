@@ -15,6 +15,7 @@ includes=config/includes.chroot
 launcher=usr/share/applications/calamares-install-debian.desktop
 icon=usr/share/icons/hicolor/scalable/apps/vesper-installer.svg
 os_release=usr/lib/os-release
+sources=usr/share/calamares/helpers/calamares-sources-final
 baseline=$work/debian
 mkdir -p "$baseline/etc" "$baseline/usr/lib" "$baseline/$(dirname "$launcher")" "$baseline/$(dirname "$icon")"
 cp -R "$includes/etc/calamares" "$baseline/etc/"
@@ -302,6 +303,36 @@ StartupWMClass=calamares
 StartupNotify=True
 EOF
 
+mkdir -p "$baseline/$(dirname "$sources")"
+cat >"$baseline/$sources" <<'SCRIPT'
+#!/bin/sh
+#
+# Writes the final sources.list file
+#
+
+CHROOT=$(mount | grep proc | grep calamares | awk '{print $3}' | sed -e "s#/proc##g")
+RELEASE="trixie"
+
+cat << EOF > $CHROOT/etc/apt/sources.list
+# See https://wiki.debian.org/SourcesList for more information.
+deb http://deb.debian.org/debian $RELEASE main non-free-firmware
+deb-src http://deb.debian.org/debian $RELEASE main non-free-firmware
+
+deb http://deb.debian.org/debian $RELEASE-updates main non-free-firmware
+deb-src http://deb.debian.org/debian $RELEASE-updates main non-free-firmware
+
+deb http://security.debian.org/debian-security/ $RELEASE-security main non-free-firmware
+deb-src http://security.debian.org/debian-security/ $RELEASE-security main non-free-firmware
+
+# Backports allow you to install newer versions of software made available for this release
+deb http://deb.debian.org/debian $RELEASE-backports main non-free-firmware
+deb-src http://deb.debian.org/debian $RELEASE-backports main non-free-firmware
+EOF
+
+exit 0
+SCRIPT
+chmod +x "$baseline/$sources"
+
 run_hook() {
     VESPER_ROOT="$1" sh "$hook"
 }
@@ -324,7 +355,7 @@ divert.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >>"$DIVERT_LOG"\n')
 divert.chmod(0o755)
 env = dict(os.environ, PATH=str(stubs) + os.pathsep + os.environ['PATH'])
 
-for case in ('valid', 'missing-icon', 'missing-logo-line'):
+for case in ('valid', 'missing-icon', 'missing-logo-line', 'missing-build-id', 'empty-build-id'):
     root = work / ('branding root ' + case)
     (root / 'etc').mkdir(parents=True)
     (root / 'usr/lib').mkdir(parents=True)
@@ -335,13 +366,23 @@ for case in ('valid', 'missing-icon', 'missing-logo-line'):
     if case == 'missing-logo-line':
         script = work / 'branding-without-logo.hook.chroot'
         script.write_text(hook.read_text().replace('\nLOGO=vesper\n', '\n'))
+    build_id = '0.1-20260101-g0123456789ab-dirty'
+    if case != 'missing-build-id':
+        image = root / 'usr/share/vesper/image.json'
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_text('{"version": "0.1", "build_id": "%s", "commit": "x"}\n'
+                         % ('' if case == 'empty-build-id' else build_id))
     divert_log = root / 'divert.log'
     result = subprocess.run(['sh', str(script)], text=True, capture_output=True,
                             env=dict(env, VESPER_ROOT=str(root), DIVERT_LOG=str(divert_log)))
     assert result.returncode == (0 if case == 'valid' else 1), (case, result)
     args = divert_log.read_text().splitlines()
     assert args[:2] == ['--root', str(root)], (case, args)
+    if case.endswith('build-id'):
+        assert 'no build_id' in result.stderr, (case, result)
+        continue
     release = (root / 'etc/os-release').read_text().splitlines()
+    assert [line for line in release if line.startswith('BUILD_ID=')] == [f'BUILD_ID="{build_id}"'], (case, release)
     lines = [line for line in release if line.startswith('LOGO=')]
     assert lines == ([] if case == 'missing-logo-line' else ['LOGO=vesper']), (case, lines)
     assert (root / 'etc/hostname').exists() == (case == 'valid'), case
@@ -479,6 +520,27 @@ space_in_path() {
     check_success "$target"
 }
 
+# Debian's script, edited by the hook and run on a made-up target, writes its own
+# sources.list with contrib added and nothing else changed.
+installed_sources() {
+    target=$work/sources
+    cp -R "$baseline" "$target"
+    run_hook "$target"
+    mkdir -p "$work/mount-bin"
+    printf '#!/bin/sh\necho "proc on $MADE_UP/proc type proc (rw)"\n' >"$work/mount-bin/mount"
+    chmod +x "$work/mount-bin/mount"
+    for from in "$baseline" "$target"; do
+        MADE_UP=$work/calamares-root-$(basename "$from")
+        export MADE_UP
+        mkdir -p "$MADE_UP/etc/apt"
+        PATH="$work/mount-bin:$PATH" "$from/$sources"
+    done
+    sed 's/ main non-free-firmware$/ main contrib non-free-firmware/' \
+        "$work/calamares-root-debian/etc/apt/sources.list" >"$work/sources.expected"
+    [ "$(grep -c '^deb.* trixie.* main contrib non-free-firmware$' "$work/sources.expected")" -eq 8 ]
+    diff -u "$work/sources.expected" "$work/calamares-root-sources/etc/apt/sources.list"
+}
+
 reject_hook() {
     target=$work/$1
     if [ "$1" = missing-helper ]; then target=$target-${3##*/}; fi
@@ -524,6 +586,20 @@ instances:
 EOF
             ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
+        no-sources-step)
+            sed '/^  - sources-final$/d' "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
+        sources-*)
+            case $1 in
+                sources-components) edit='s/-backports main non-free-firmware$/-backports main/' ;;
+                sources-one-less) edit='/^deb-src .*-updates /d' ;;
+                sources-one-more) edit='/^deb .*-updates /{p;s/-updates/-proposed/;}' ;;
+                sources-duplicate) edit='/^deb .*-updates /{p;s/^deb/deb-src/;}' ;;
+                sources-other-file) edit='s,/etc/apt/sources.list$,/etc/apt/sources.list.d/debian.sources,' ;;
+            esac
+            sed "$edit" "$target/$sources" >"$work/sources.edited"
+            if cmp -s "$target/$sources" "$work/sources.edited"; then echo 'nothing edited' >&2; return 1; fi
+            cat "$work/sources.edited" >"$target/$sources" ;;
         missing-version) printf '%s\n' 'ID=vesper' >"$target/$os_release" ;;
         version-with-space) printf '%s\n' 'VERSION_ID="0.1 beta"' >"$target/$os_release" ;;
         version-with-slash) printf '%s\n' 'VERSION_ID="0.1/beta"' >"$target/$os_release" ;;
@@ -734,6 +810,14 @@ for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc"
 done
 run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_efi_fallback not defined exactly once'
 run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
+run_case 'installer: an installed system keeps contrib in its package sources' installed_sources
+run_case 'installer: requires the script that writes the package sources' reject_hook missing-helper "$sources" "$sources"
+run_case 'installer: rejects settings without the sources-final step' reject_hook no-sources-step "no single '  - sources-final' step"
+run_case 'installer: rejects package sources with other components' reject_hook sources-components 'no single deb line with contrib for trixie-backports'
+run_case 'installer: rejects package sources with a line missing' reject_hook sources-one-less 'no single deb-src line with contrib for trixie-updates'
+run_case 'installer: rejects package sources with a line more' reject_hook sources-one-more 'not eight package sources'
+run_case 'installer: rejects package sources with a line twice' reject_hook sources-duplicate 'no single deb-src line with contrib for trixie-updates'
+run_case 'installer: rejects package sources written elsewhere' reject_hook sources-other-file "doesn't write etc/apt/sources.list once"
 run_case 'installer: rejects missing VERSION_ID' reject_hook missing-version 'no VERSION_ID'
 run_case 'installer: rejects a space in VERSION_ID' reject_hook version-with-space "unexpected VERSION_ID '0.1 beta'"
 run_case 'installer: rejects a slash in VERSION_ID' reject_hook version-with-slash "unexpected VERSION_ID '0.1/beta'"

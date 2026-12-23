@@ -8,19 +8,26 @@ ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 # The image installs vesper-search from config/packages.chroot/: the .deb named by
 # VESPER_DEB (CI passes the one its deb job built and tested), else one built now with
 # make deb, so an image never ships an older daemon than the checkout.
+#
+# lb clean comes first: live-build skips the stages an earlier build finished, and that image
+# would be named after a commit it wasn't built from. It keeps the downloaded packages
+# (cache/) but removes the previous build's vesper*.iso, so each build replaces the last ISO:
+# rename one to keep it. ISOs from make test-iso (test-RUN.iso) stay.
 VESPER_DEB ?=
 iso:
 	@[ -n "$(VESPER_DEB)" ] || $(MAKE) deb
 	mkdir -p config/packages.chroot && rm -f config/packages.chroot/vesper-search_*.deb
 	deb="$(VESPER_DEB)"; cp "$${deb:-$$(ls dist/vesper-search_*_amd64.deb)}" config/packages.chroot/
 	sh tools/fetch-fluent.sh
+	python3 tools/default-wallpapers.py
+	sh tools/build-id.sh
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 			live-build apt-utils debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
 			mtools dosfstools syslinux syslinux-common isolinux ca-certificates && \
 		chmod +x auto/* config/hooks/live/* && \
-		lb config && lb build'
+		lb clean && lb config && lb build'
 
 # Regenerate color schemes, wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
 # Outputs are committed; CI fails if running this changes any file.
@@ -42,7 +49,8 @@ clean:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && apt-get install -y live-build && lb clean --purge'
 
-# Fetch the ISO of a GitHub build started by hand, encrypted to the maintainers' key.
+# Fetch the ISO of a GitHub build started by hand, encrypted to the maintainers' key, as
+# test-RUN.iso. make run then boots it, being the newest.
 test-iso:
 	sh tools/test-iso.sh get $(RUN)
 

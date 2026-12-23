@@ -156,6 +156,10 @@ make_root() {
         "$root/run/live/medium/live" "$root/etc/xdg/autostart" "$root/dev" "$state"
     echo '12.00 0.00' >"$root/proc/uptime"
     echo 'boot=live quiet' >"$root/proc/cmdline"
+    mkdir -p "$root/etc" "$root/usr/share/vesper"
+    printf 'NAME="Vesper"\nBUILD_ID="0.1-20260101-g0123456789ab"\n' >"$root/etc/os-release"
+    echo '{"version": "0.1", "build_id": "0.1-20260101-g0123456789ab", "commit": "0123456789abcdef0123456789abcdef01234567", "date": "20260101"}' \
+        >"$root/usr/share/vesper/image.json"
     echo 'some avg10=1.00 avg60=0.50 avg300=0.10 total=1' >"$root/proc/pressure/cpu"
     printf '\050\265\057\375rest' >"$root/run/live/medium/live/initrd.img-6.12"
     : >"$root/etc/xdg/autostart/baloo_file.desktop"
@@ -200,12 +204,14 @@ esac
 cmp -s "$report" "$root/dev/ttyS2" || fail 'fw_cfg: the serial port did not get the same report'
 # Sections in order, each once.
 sections=$(grep '^== ' "$report" | grep -v '^== end$' | tr '\n' '|')
-expected='== vesper-boot-profile part 1|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
+expected='== vesper-boot-profile part 1|== image|== cmdline|== marks|== analyze|== blame|== critical-chain|== units|'
 expected="$expected== user-analyze|== user-blame|== user-critical-chain|== user-units|== autostart|== live-config-log|== default-locale|== medium|"
 expected="$expected== initrd-magic|== memory|== pressure|== firewall|== firewall-rules|== apparmor|== listening|== cpu-times|== plot.gz.b64|"
 expected="$expected== vesper-boot-profile part 2|== listening-late|== kdeconnectd|== cpu-times|== user-blame|== initramfs-conf|== initrd-contents|== initrd-modules|== journal.gz.b64|== vesper-boot-profile done|"
 [ "$sections" = "$expected" ] || fail "fw_cfg: sections were $sections"
 # Milestones: ksplashqml shows up in three checks, so it is gone after two half-second polls.
+sh tests/boot/check-build-id.sh "$report" 0123456789abcdef0123456789abcdef01234567 >/dev/null ||
+    fail 'fw_cfg: the report does not say which commit the image is from'
 marks=$(awk '/^== marks$/ { on = 1; next } /^== / { on = 0 } on' "$report")
 expected_marks='12.00 profile started
 12.00 user runtime dir (uid 1000)

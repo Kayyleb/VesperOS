@@ -305,10 +305,12 @@ What the checks can't see: code built into a Debian package that Debian didn't r
 - `BUILD_ID` in os-release, for example `BUILD_ID=0.4-20270115-g1a2b3c4d5e6f`: version, the
   commit's date, the commit. The os-release manual describes the field as identifying the
   image "originally used as the installation base", which is this.
-- `/usr/share/vesper/image.json` holds the same with the full commit and live-build's
-  version. Nothing about the user or the machine that built it.
+- `/usr/share/vesper/image.json` holds the same with the full commit. Nothing about the user or the machine that built it.
 - The build container has no git, so `make iso` writes these before it starts. A checkout
-  with uncommitted changes gets `-dirty`; the release refuses it.
+  with uncommitted changes gets `-dirty`; the release refuses it. So does one with ignored
+  files in `config/` that the build didn't put there, since they reach the image too. What is
+  inside the files the build fetches or makes isn't checked here (`tools/build-id.sh`).
+- About This System shows `BUILD_ID` too (`/etc/xdg/kcm-about-distrorc`).
 - **Later:** once os-release belongs to the `vesper-branding` package (`updates.md`), an
   update would overwrite `BUILD_ID`. `image.json` is therefore the reference, written by the
   image and owned by no package; that package's step decides how os-release keeps its line.
@@ -355,7 +357,7 @@ Debian without network.
    `.deb` artifact can stay: its source is the public repository at that commit.
    *Tests:* no step in any workflow uploads an unencrypted `.iso`; the ISO is encrypted
    before the upload step; a missing key fails the run.
-2. **Only firmware we chose.** `--firmware-chroot false` in `auto/config` and an explicit list
+2. **Only firmware we chose** (agreed and built 2026-12-22). `--firmware-chroot false` in `auto/config` and an explicit list
    in `config/package-lists`. Today's `firmware-linux` and `firmware-misc-nonfree` already
    bring graphics (AMD, Intel, NVIDIA), MediaTek and CPU microcode. To add, for Wi-Fi and
    Bluetooth: `firmware-iwlwifi`, `-realtek`, `-atheros`, `-brcm80211`, `-libertas`,
@@ -377,7 +379,8 @@ Debian without network.
    image's firmware packages with the list plus what those recommend (`firmware-libertas`
    brings 60 MB for network switches, to weigh then). Then a start on the owner's laptop:
    Wi-Fi, Bluetooth, sound and graphics as before.
-3. **Build identity:** `BUILD_ID`, `image.json`, `-dirty`. *Tests:* clean, dirty and
+3. **Build identity** (built 2026-12-22; live-build's version is left to `build.log`):
+   `BUILD_ID`, `image.json`, `-dirty`. *Tests:* clean, dirty and
    not-a-git-checkout; the values agree; no host name, user name or path in the file. The
    boot test reads it from the running system.
 4. **`source-bundle.py list`**, run in CI on each ISO. *Tests:* source name and version
@@ -422,8 +425,9 @@ notices. The first public ISO waits for step 7.
    Other testers get release candidates that go through the same steps as a release. Until
    step 7 works, no ISO for anyone else.
 3. **Old Broadcom Wi-Fi cards** (`b43`, `b43legacy`). Recommended: leave their firmware out.
-   Those laptops need a cable or phone tethering once, then install
-   `firmware-b43-installer`, which downloads it for that user. Welcome or the docs can say so.
+   Those laptops (many up to about 2013) need a cable or phone tethering once, then install
+   `firmware-b43-installer` from `contrib`, which downloads it for that user. The README says
+   so, and the installer keeps `contrib` enabled for it (0400-installer hook).
 4. **The other firmware left out** (step 2: server cards, TV cards, laptop Wi-Fi from about
    2004). Recommended: yes; all of it stays installable from Debian.
 5. **How long to keep sources.** Recommended: as long as the ISO is offered plus three years,
