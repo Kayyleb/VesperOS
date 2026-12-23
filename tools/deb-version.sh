@@ -26,24 +26,26 @@ higher() {
 	python3 -I - "$1" "$2" <<'PY'
 import re
 import sys
+from itertools import zip_longest
 
 
-def key(part):
+def pairs(part):
     """Text and numbers by turns; "~" sorts before the end, letters before other signs."""
-    pairs = [([-1 if c == "~" else ord(c) + 256 * (not c.isalpha()) for c in text] + [0], int(number or 0))
-             for text, number in re.findall(r"(\D*)(\d*)", part)]
-    while pairs and pairs[-1] == ([0], 0):
-        pairs.pop()
-    return pairs + [([0], 0)]
+    return [([-1 if c == "~" else ord(c) + 256 * (not c.isalpha()) for c in text] + [0], int(number or 0))
+            for text, number in re.findall(r"(\D*)(\d*)", part)]
 
 
-def order(version):
+def parts(version):
     epoch, colon, rest = version.rpartition(":")
     upstream, dash, revision = rest.rpartition("-")
-    return int(epoch or 0), key(upstream if dash else rest), key(revision if dash else "")
+    return pairs(epoch), pairs(upstream if dash else rest), pairs(revision if dash else "")
 
 
-sys.exit(order(sys.argv[1]) <= order(sys.argv[2]))
+for new, old in zip(parts(sys.argv[1]), parts(sys.argv[2])):
+    for a, b in zip_longest(new, old, fillvalue=([0], 0)):
+        if a != b:
+            sys.exit(a < b)
+sys.exit(1)
 PY
 }
 
