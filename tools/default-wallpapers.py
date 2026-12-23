@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Turn the pictures in default-wallpapers/ into Plasma wallpaper packages.
 
-Usage: python3 tools/default-wallpapers.py [--source DIR] [--out DIR]
+Usage: python3 tools/default-wallpapers.py --out DIR [--source DIR]
        python3 tools/default-wallpapers.py --clean [--source DIR]
        python3 tools/default-wallpapers.py --check [--source DIR]
        python3 tools/default-wallpapers.py --add PHOTO --name NAME [--source DIR]
 
-`make iso` runs the first form. It writes one package per picture for the image build
-(config/hooks/live/0152-default-wallpapers.hook.chroot installs them): "Vesper" from light.*
+The build of the vesper-theme package runs the first form. It writes one wallpaper per picture
+(src/vesper-theme/wallpapers.sh adds them to the package): "Vesper" from light.*
 and dark.*, and one named after each other picture. Without light and dark there is no
 "Vesper" here, and the generated moon and ridges (tools/gen/wallpaper.py) stay the default.
 
@@ -28,7 +28,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "default-wallpapers"
-OUT = ROOT / "config/includes.chroot/usr/src/vesper/wallpapers"
 MAX_BYTES = 15 * 1000 * 1000
 MIN_SIZE = (1920, 1080)
 MAX_SIDE = 16384
@@ -288,7 +287,7 @@ def package(out, identifier, name, light, dark=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--source", type=Path, default=SOURCE)
-    parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--add", type=Path, metavar="PHOTO")
@@ -312,6 +311,8 @@ def main():
         sys.exit("\n".join(dirty))
     if options.check:
         return
+    if not options.out:
+        parser.error("--out is needed (or --check, --clean, --add)")
     # The last run's packages. Only a folder this script made: they all have metadata.json.
     if options.out.is_dir():
         if any(not (entry / "metadata.json").is_file() for entry in options.out.iterdir()):

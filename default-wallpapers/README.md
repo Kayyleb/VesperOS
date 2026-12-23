@@ -32,6 +32,9 @@ You can also put a finished JPG or PNG here by hand. Then run
 - **Privacy:** photos hold where and when they were taken. This repository is public, and what
   is pushed stays in its history for good, even if it is removed later. So don't upload photos
   through GitHub's web page; that skips the clean-up.
+- **Commit it:** the ISO gets the pictures through the `vesper-theme` package, which takes only
+  files git knows. A new or changed picture also needs a new version at the top of
+  `src/vesper-theme/debian/changelog`, or installed systems won't get it.
 - **Size:** 3840 x 2160 is best; a default must be at least 1920 x 1080. At most 15 MB each.
   Pictures are scaled to fill the screen, so edges can be cut off on other shapes.
 - **Rights:** Vesper is public and may be sold, so only add pictures you made or may give out

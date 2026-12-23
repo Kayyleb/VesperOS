@@ -17,7 +17,8 @@ got=$(python3 -c 'import hashlib; print(hashlib.sha256(open("LICENSE", "rb").rea
 
 python3 - <<'PY' || fail "a Plasma package doesn't state the license"
 import json, pathlib, sys
-files = sorted(pathlib.Path("config/includes.chroot/usr/share").rglob("metadata.json"))
+files = [f for folder in ("config/includes.chroot/usr/share", "src/vesper-theme/usr/share")
+         for f in sorted(pathlib.Path(folder).rglob("metadata.json"))]
 bad = [str(f) for f in files
        if json.loads(f.read_text())["KPlugin"].get("License") != "GPL-3.0-or-later"]
 if not files:
@@ -29,9 +30,10 @@ PY
 grep -qx 'license = "GPL-3.0-or-later"' src/vesper-search/Cargo.toml ||
     fail "Cargo.toml doesn't state the license"
 # The first Files paragraph is Vesper's own; the crates' follow.
-grep -A 2 -Fx 'Files: *' src/vesper-search/debian/copyright |
-    grep -qx 'License: GPL-3.0-or-later' ||
-    fail "the vesper-search package doesn't state its license"
+for package in vesper-search vesper-theme; do
+    grep -A 2 -Fx 'Files: *' src/$package/debian/copyright | grep -qx 'License: GPL-3.0-or-later' ||
+        fail "the $package package doesn't state its license"
+done
 # The first paragraph is Vesper's own; a later one gives live-build's license.
 sed -n '1,/^$/p' config/includes.chroot/usr/share/doc/vesper/copyright |
     grep -qx 'License: GPL-3.0-or-later' || fail "the image doesn't state Vesper's license"

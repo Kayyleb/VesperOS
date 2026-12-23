@@ -294,7 +294,8 @@ What the checks can't see: code built into a Debian package that Debian didn't r
     a package is made".
   - `vesper-icons-fluent` (done): the pinned upstream archive, unchanged, is its
     `.orig.tar.gz`; our changes are in `debian/`. `vesper-search`: the vendored crates are a second `.orig`
-    archive. Parts made from `design/tokens.json` carry it and the generators.
+    archive. Parts made from `design/tokens.json` carry it and the generators
+    (`vesper-theme`, done).
   - Publishing refuses a `.deb` without its source, and pruning keeps a source for three
     years after its `.deb` is gone. Only Vesper's packages, so it stays small (12 MB for
     each version of `vesper-search`).

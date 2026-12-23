@@ -1,7 +1,7 @@
 #!/bin/sh
 # build-deb.sh STEP PACKAGE [OUTDIR]: a Vesper package, .deb and source package, in OUTDIR
-# (default: .). A package is a folder of src/ with a debian/ folder in it: vesper-search and
-# vesper-icons-fluent. `make deb` and its neighbours run this: files on this computer, the
+# (default: .). A package is a folder of src/ with a debian/ folder in it: vesper-search,
+# vesper-icons-fluent and vesper-theme. `make deb` and its neighbours run this: files on this computer, the
 # rest in the container of tools/deb-build.Dockerfile. Only fetch and copyright need the
 # network.
 #
@@ -9,8 +9,9 @@
 #   files      list in OUTDIR/PACKAGE.files what may go into the source package: what git
 #              tracks (in an unpacked archive without .git: everything but hidden files and
 #              target/). Stops on a file git doesn't know, so a private note is never packed
-#   fetch      write the source package's .orig archives. vesper-search: the program, and the
-#              crates of Cargo.lock, downloaded. vesper-icons-fluent: upstream's own archive,
+#   fetch      write the source package's .orig archives. vesper-theme: its files with what
+#              makes them (design/tokens.json, the generators, default-wallpapers/).
+#              vesper-search: the program, and the crates of Cargo.lock, downloaded. vesper-icons-fluent: upstream's own archive,
 #              as pinned in tools/fetch-fluent.sh. With ORIG_DIR=folder, take them from that
 #              published source package instead, if they hold the same
 #   build      add src/PACKAGE/debian, run dpkg-buildpackage, then lintian, whose errors fail
@@ -40,6 +41,10 @@ source=$root/src/$package
 
 case $package in
 vesper-icons-fluent) outside= ;;
+vesper-theme)
+	outside='LICENSE default-wallpapers design/tokens.json tools/default-wallpapers.py tools/gen/colorschemes.py
+		tools/gen/lookandfeel.py tools/gen/plasmatheme.py tools/gen/tokens.py tools/gen/wallpaper.py'
+	;;
 *) outside=LICENSE ;;
 esac
 if [ "$step" = outside ]; then
@@ -75,12 +80,18 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 umask 022
 
-# copy_files FROM TO: the listed files below FROM (a path in the repository) into TO.
+# copy_files FROM TO: the listed files below FROM (a path in the repository) into TO. With .
+# as FROM, all of them but debian/: what src/PACKAGE holds, and the rest at its usual path.
 copy_files() {
 	[ -s "$out/$package.files" ] || die "no $package.files; run build-deb.sh files first (make deb does)"
 	while IFS= read -r file; do
-		case $file in "$1"/*) ;; *) continue ;; esac
-		to=$2/${file#"$1"/}
+		case $1:$file in
+		".:src/$package/debian/"*) continue ;;
+		".:src/$package/"*) to=$2/${file#"src/$package/"} ;;
+		.:*) to=$2/$file ;;
+		"$1:$1/"*) to=$2/${file#"$1"/} ;;
+		*) continue ;;
+		esac
 		mkdir -p "$(dirname "$to")"
 		cp "$root/$file" "$to"
 	done <"$out/$package.files"
@@ -125,19 +136,22 @@ vendor_crates() {
 case $step in
 files)
 	if [ -e "$root/.git" ]; then
+		# shellcheck disable=SC2086 # one word per path
 		git -C "$root" -c core.quotePath=false ls-files --others --exclude-standard -- \
-			"src/$package" >"$work/strays"
+			$outside "src/$package" >"$work/strays"
 		if [ -s "$work/strays" ]; then
 			cat "$work/strays" >&2
 			die "git doesn't track the files above; git add them, or move them away"
 		fi
-		# shellcheck disable=SC2086 # one word per path
+		# shellcheck disable=SC2086
 		git -C "$root" -c core.quotePath=false ls-files -- $outside "src/$package" >"$work/list"
 	else
 		# shellcheck disable=SC2086
 		(cd "$root" && find $outside "src/$package" \( -name '.*' -o -path "src/$package/target" \) \
 			-prune -o -type f -print) >"$work/list"
 	fi
+	# Bad pictures are named here already, before the container starts.
+	[ "$package" != vesper-theme ] || python3 "$root/tools/default-wallpapers.py" --check
 	cp "$work/list" "$out/$package.files"
 	;;
 copyright)
@@ -158,12 +172,7 @@ fetch)
 			die "$archive was published with other contents than tools/fetch-fluent.sh pins"
 		exit
 	fi
-	copy_files "src/$package" "$work/$package-$upstream"
-	rm -r "$work/$package-$upstream/debian"
-	for file in $outside; do
-		mkdir -p "$work/$package-$upstream/$(dirname "$file")"
-		cp "$root/$file" "$work/$package-$upstream/$file"
-	done
+	copy_files . "$work/$package-$upstream"
 	# The oldest entry of this upstream version: a new Debian revision must not change
 	# the .orig archives.
 	orig_date=$(awk -v want="($upstream-" -v name="$package" '

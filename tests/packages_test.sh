@@ -129,6 +129,64 @@ assert sorted(listed) == packages, f"the 0970 hook checks {listed}"
 PY
 echo 'PASS: package files, Makefile and CI agree'
 
+# vesper-theme's source package holds what makes its files, and only what git tracks.
+theme=$work/theme
+mkdir "$theme"
+outside=$(sh tools/build-deb.sh outside vesper-theme)
+# shellcheck disable=SC2086 # one word per path
+tar -cf - $outside src/vesper-theme tools/build-deb.sh | tar -xf - -C "$theme"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git -C "$theme" init -q
+printf '*.log\n*.heic\n' >"$theme/.gitignore"
+git -C "$theme" add -A
+deb() { sh "$theme/tools/build-deb.sh" "$1" vesper-theme "$work/out" >"$work/log" 2>&1; }
+deb files || { cat "$work/log" >&2; fail "build-deb.sh files vesper-theme"; }
+for want in LICENSE design/tokens.json default-wallpapers/README.md src/vesper-theme/debian/rules \
+    src/vesper-theme/usr/share/wallpapers/Vesper/metadata.json; do
+    grep -Fqx "$want" "$work/out/vesper-theme.files" || fail "vesper-theme's source package leaves out $want"
+done
+# Every script it runs, with everything those import.
+python3 -I - "$work/out/vesper-theme.files" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+files = set(Path(sys.argv[1]).read_text().split("\n"))
+rules = Path("src/vesper-theme/debian/rules").read_text()
+runs = {f"tools/gen/{name}.py" for name in re.findall(r"\S+:(\w+)(?= |$)", rules, re.M)} | {"tools/default-wallpapers.py"}
+assert len(runs) == 5, runs
+for script in sorted(runs):
+    assert script in files, f"the source package leaves out {script}"
+    for module in re.findall(r"^(?:import|from) (\w+)", Path(script).read_text(), re.M):
+        needs = f"tools/gen/{module}.py"
+        assert not Path(needs).is_file() or needs in files, f"the source package leaves out {needs}"
+PY
+echo picture >"$theme/default-wallpapers/light.png"
+if deb files; then fail "a picture git doesn't track: must stop, not be left out in silence"; fi
+grep -Fqx default-wallpapers/light.png "$work/log" || fail "must name the picture git doesn't track"
+git -C "$theme" add -A
+if deb files; then fail "a file that is no picture: must stop before the container starts"; fi
+grep -q 'light.png: it is not a JPG or PNG' "$work/log" || fail "must say what is wrong with the picture"
+rm "$theme/default-wallpapers/light.png"
+git -C "$theme" add -A
+# What goes into the .orig, with stand-ins: only the list of files is of interest.
+mkdir "$work/fakes"
+real_tar=$(command -v tar)
+cat >"$work/fakes/tar" <<FAKE
+#!/bin/sh
+for last; do :; done
+exec "$real_tar" -C "\$2" -cf "\$2/pack.tar" "\$last"
+FAKE
+printf '#!/bin/sh\ncat\n' >"$work/fakes/xz"
+chmod +x "$work/fakes/"*
+deb files || fail "build-deb.sh files again"
+(PATH="$work/fakes:$PATH" && export PATH && deb fetch) || { cat "$work/log" >&2; fail "build-deb.sh fetch vesper-theme"; }
+tar -tf "$work/out/vesper-theme_"*.orig.tar.xz | sed -e '/\/$/d' -e 's|^[^/]*/||' | LC_ALL=C sort >"$work/orig"
+sed -e '/^src\/vesper-theme\/debian\//d' -e 's|^src/vesper-theme/||' "$work/out/vesper-theme.files" |
+    LC_ALL=C sort | diff - "$work/orig" || fail "what the .orig holds"
+echo 'PASS: the theme package'\''s source'
+
 # tools/stage-debs.sh in a small tree.
 tree=$work/tree
 debs=$work/debs

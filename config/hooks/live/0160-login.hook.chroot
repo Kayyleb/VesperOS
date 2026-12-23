@@ -1,22 +1,22 @@
 #!/bin/sh
-# Check the login screen setup (/usr/lib/sddm/sddm.conf.d/vesper.conf and
-# /usr/share/sddm/themes/breeze/theme.conf.user, both from config/includes.chroot) against
-# the built image, so a missing theme, background or a competing theme setting fails the
-# build.
+# Check the login screen (package vesper-theme: /usr/lib/sddm/sddm.conf.d/vesper.conf and
+# /usr/share/sddm/themes/vesper, whose files are links to Breeze's) in the built image, so a
+# missing theme, background or a competing theme setting fails the build.
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.
 root=${VESPER_ROOT:-}
-theme=$root/usr/share/sddm/themes/breeze
+theme=$root/usr/share/sddm/themes/vesper
 
 fail() {
 	echo "login: $*" >&2
 	exit 1
 }
 
+[ -f "$theme/theme.conf" ] || fail "no $theme/theme.conf (package vesper-theme)"
 [ -f "$theme/Main.qml" ] || fail "Breeze SDDM theme missing (package sddm-theme-breeze)"
-bg=$(sed -n 's/^background=//p' "$theme/theme.conf.user")
-[ -n "$bg" ] || fail "no background= in $theme/theme.conf.user"
+bg=$(sed -n 's/^background=//p' "$theme/theme.conf")
+[ -n "$bg" ] || fail "no background= in $theme/theme.conf"
 # Without a slash in front it is a file in the theme's folder.
 case $bg in /*) bgfile=$root$bg ;; *) bgfile=$theme/$bg ;; esac
 [ -s "$bgfile" ] || fail "background $bg missing or empty"
@@ -51,4 +51,4 @@ if [ $# -gt 0 ]; then
 		END { print current }
 	' "$@")
 fi
-[ "$current" = breeze ] || fail "SDDM theme is '$current', not breeze"
+[ "$current" = vesper ] || fail "SDDM theme is '$current', not vesper"

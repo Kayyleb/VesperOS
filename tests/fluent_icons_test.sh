@@ -211,7 +211,7 @@ check_theme() {
     ' "$1" || fail "generated icon theme must be $2"
 }
 
-look_and_feel=$repo/config/includes.chroot/usr/share/plasma/look-and-feel
+look_and_feel=$repo/src/vesper-theme/usr/share/plasma/look-and-feel
 check_theme "$look_and_feel/org.vesper.desktop.light/contents/defaults" Fluent-light
 check_theme "$look_and_feel/org.vesper.desktop/contents/defaults" Fluent-dark
 awk '
