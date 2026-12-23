@@ -57,12 +57,16 @@ called **Vesper**.
 - **Welcome (in progress):** the live session opens "Welcome to Vesper" at login: install
   Vesper or keep trying it, the network, and what works without one. The launcher opens it
   again. An installed system has only a short tour so far, opened from the launcher.
+- **Screen reader:** Orca with espeak-ng's voices; Meta+Alt+S turns it on and off, in the
+  live session too.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, and nothing
-  listening on the network by default (both checked in CI's boot). KDE Connect stays off
+  listening on the network by default (both checked in CI's boot). The build fails if a
+  package brings a timer or a program started at login that nobody has looked at. KDE Connect stays off
   until you open it and allow it; that opens its ports to local networks only, and its
   right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
   its profiles in a live session), and disk encryption offered in the installer.
-- **Installer:** "Install Vesper" on the live desktop (Calamares). It doesn't overwrite
+- **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
+  it doesn't look up where you are, and starts on an island in the Atlantic. It doesn't overwrite
   other systems' boot loaders (unless you choose to format their EFI partition), and warns before it starts if Vesper can't share an EFI
   partition with a system already there.
 

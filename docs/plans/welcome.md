@@ -1,7 +1,7 @@
 # Plan: "Welcome to Vesper"
 
 Status: draft v3, 2026-12-22, revised after an independent review (Codex was at its usage
-limit), the owner's decisions (at the end) and steps 1 (PR #41) and 2, which are built. Milestone
+limit), the owner's decisions (at the end) and steps 1 (PR #41), 2 and 3a, which are built. Milestone
 5: a welcome app for the live session and the first login after install. PR #45 removes
 KDE's Welcome Center.
 
@@ -179,8 +179,13 @@ were wrong in both directions):
 | The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
 | Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |
-| Live session only: the installer's time-zone guess (Calamares' default `locale.conf`: `geoip.kde.org`) | when the installer opens; **to be turned off** (owner decision 7) | KDE's GeoIP server |
 | After an AI choice (M4) | when the model downloads | the manifest's mirrors |
+
+The installer isn't in the list: an earlier version had its time-zone guess from KDE's GeoIP
+server, but that is in Calamares' sample `locale.conf`, which Debian doesn't ship (checked
+in the 3.3.14-1 package and by watching its connections). The `0400` hook keeps it so.
+Crash reports (`drkonqi-sentry-postman.timer`) go to KDE only once the user has sent one or
+turned automatic reports on; the page should say so in its "when you ask" part.
 
 Not in the list on purpose: `apt-daily.timer` runs but downloads nothing (apt's
 `APT::Periodic` settings are off and nothing in the image sets them). KDE Connect would
@@ -196,9 +201,10 @@ install, and the build fails if it or any NetworkManager `[connectivity]` URI is
 
 The rows are one list, `claims` in `Privacy.qml`. They are kept true three ways:
 
-- **Build hook** (`0450`), the main one: every enabled system or user timer and every
+- **Build hook** (`0470-network-claims`, a hook of its own), the main one: every enabled system or user timer and every
   `/etc/xdg/autostart` entry in the image must be on an allowlist, each marked "stays
-  local" or tied to a row of `claims`. A package that brings a new one fails the build
+  local", "only after the user asked", or tied to a row of `claims` (`claim:updates` so far;
+  step 3b names its rows the same, and checks that). A package that brings a new one fails the build
   until someone looks at it. Also: the connectivity package and `popularity-contest` are
   absent, and KDE's usage-data feedback is left at its default (off).
 - **Runtime, in the boot test:** the firewall's live rules, AppArmor and listening sockets
@@ -245,7 +251,7 @@ the page says "connected to a network", never "online".
 - **Screen reader:** every control has `Accessible.name`; swatches and tier cards are
   radio buttons with names ("Sage, selected"); headings use the heading role. Checked by
   a QML test that walks every page. Orca ships from step 3a (owner
-  decision 6).
+  decision 6); in a VM it read Welcome's pages and buttons, and the installer's, which runs as root.
 - **Contrast and color:** colors come from the Vesper color schemes (Kirigami.Theme),
   which `make gen` already checks at 4.5:1. Preview cards and swatches come from a
   `Tokens.qml` written by the launcher's generator (`tools/gen/launcher.py`, extended
@@ -287,11 +293,15 @@ the page says "connected to a network", never "online".
    loads Main.qml in live mode. "Seen" is written when the window is visible (above). Tests
    also cover logging out and in with Welcome open. Boot test: see below.
 3. **First-login pages, without AI**, in two PRs; needs PR #45.
-   - **3a, what the pages promise:** the timer and autostart allowlist; the installer's
-     GeoIP lookup off, with no time zone chosen in advance (Calamares' own default is New
-     York, so someone clicking Next would get it: the page must make the user pick); Orca
-     and a speech voice in the image, checked to speak, with how to turn it on in the live
-     session; Discover's first refresh as the owner decides below.
+   - **3a, what the pages promise** (done): the timer and autostart allowlist; no lookup by
+     the installer (there was none, see above); Orca and espeak-ng's voices in the image,
+     with Meta+Alt+S on the live session's first page (a build hook checks that the voice makes
+     sound); Discover's first refresh stays 5 minutes after login until the owner decides
+     below. The installer can't be made to insist on a time zone by its settings: its Location page
+     always has a zone and its Next button is always on, and with none configured it takes New
+     York. So it starts on St Helena (`etc/calamares/modules/locale.conf` says why): nobody
+     takes that for their own, and left alone the clock shows UTC. Step 3b's first page could
+     point it out when `/etc/timezone` still says `Atlantic/St_Helena`.
    - **3b, the pages:** Welcome, Privacy, Network, Look, Apps and updates, Tour;
      `--autostart` on installed systems; `--disk-state`; LibreOffice's button. QML tests
      with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
