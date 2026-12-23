@@ -7,11 +7,11 @@
 # credentials only in a VM), or by vesper.boot-profile on the kernel command line. A
 # normal boot skips the unit, so nothing runs.
 #
-# It waits for the first user session's Plasma splash to close, then writes part 1:
-# milestones (seconds since the kernel started), whether Welcome was shown, systemd-analyze for the system and the
-# user, unit start times, live-config's log, the CPU time each process has used, the
-# firewall's status and live rules, AppArmor's state, the listening sockets, and
-# systemd-analyze plot.
+# It waits for the first user session's Plasma splash to close (in the live session also up to
+# 30 s more for Welcome to show), then writes part 1: milestones (seconds since the kernel
+# started), whether Welcome was shown, systemd-analyze for the system and the user, unit start
+# times, live-config's log, the CPU time each process has used, the firewall's status and
+# live rules, AppArmor's state, the listening sockets, and systemd-analyze plot.
 # 100 s later part 2: the CPU times again, the user's blame and the journal. Blobs are
 # gzip + base64 between "== NAME.gz.b64" and "== end". The report goes to
 # /run/vesper-boot-profile.txt (root only: it holds the journal, which other accounts

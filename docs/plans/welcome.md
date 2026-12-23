@@ -327,9 +327,10 @@ Look page):
 - Tab, then Enter on **Install Vesper** (the page's heading has focus; the QML tests fix
   the Tab order), and waits for the guest to report a
   `calamares` process. Calamares runs as root (Debian's `calamares-install-debian` starts
-  it with `pkexec`), so the screenshot must show its window above Welcome: at least 5% of the
-  middle of the screen changes (12% measured; both windows are light, so most pixels stay
-  alike). The guest ends it with `sudo -n pkill -x calamares` (the live user has
+  it with `pkexec`), so the screenshot must show its window, and above Welcome:
+  at least 25% of a strip beside Welcome changes, which only the wider installer reaches (40%
+  measured in CI), and at least 1% of the middle of the screen, where Welcome is (6.4%
+  measured; both windows are light, so most pixels stay alike). The guest ends it with `sudo -n pkill -x calamares` (the live user has
   passwordless sudo, which `vesper-install` and Debian's wrapper already use), then
   waits until `vesper-install`'s lock in `$XDG_RUNTIME_DIR` is free again, so the
   wrapper has restored `/etc/fstab`;
