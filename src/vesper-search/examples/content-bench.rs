@@ -786,7 +786,41 @@ fn rekey(out: &mut String, dir: &Path, prefix: Option<u32>, sizes: &[(usize, usi
         )
         .unwrap();
         s.checkpoint().unwrap();
+        if gone > 0 {
+            clean(out, &s, dir);
+        }
     }
+}
+
+/// Times `clean_index` after those deletes, in steps of 64 pages.
+fn clean(out: &mut String, s: &Store, dir: &Path) {
+    let db = dir.join("content.sqlite");
+    let mib = || std::fs::metadata(&db).unwrap().len() as f64 / 1048576.0;
+    let (before, start) = (mib(), Instant::now());
+    let mut steps = Vec::new();
+    loop {
+        let t = Instant::now();
+        let more = s.clean_index(64).unwrap();
+        steps.push(t.elapsed());
+        if !more {
+            break;
+        }
+    }
+    let took = start.elapsed();
+    s.checkpoint().unwrap();
+    steps.sort();
+    writeln!(
+        out,
+        "\nCleaning the index after that: {:.1} s in {} steps (median {} ms, p95 {} ms, longest {} ms); \
+         file {before:.0} MiB before, {:.0} after.",
+        took.as_secs_f64(),
+        steps.len(),
+        ms(percentile(&steps, 0.5)),
+        ms(percentile(&steps, 0.95)),
+        ms(percentile(&steps, 1.0)),
+        mib()
+    )
+    .unwrap();
 }
 
 /// The id of entry `?2`'s text.
