@@ -24,11 +24,11 @@ Item {
                 compare(app.connected, false)
                 compare(app.pages.slice(), ["welcome", "network", "tour"])
                 app.go("network")
-                compare(app.page.buttons.length, 1)
-                compare(app.page.buttons[0].text, "Wi-Fi & Network settings")
+                compare(app.page.buttons.length, 2)
+                compare(app.page.buttons[1].text, "Wi-Fi & Network settings")
                 // Unknown, so no claim either way: this machine may well be online.
-                verify(app.page.paragraphs[0].indexOf("Check or change") === 0)
-                verify(app.page.paragraphs.join(" ").indexOf("isn't connected") < 0)
+                compare(app.page.lines.length, 1)
+                verify(app.page.lines[0].indexOf("connected") < 0)
             }
 
             function test_live_pages_without_the_module() {
@@ -47,12 +47,12 @@ Item {
                 const unit = Kirigami.Units.gridUnit
                 compare(app.minimumWidth, unit * 22)
                 compare(app.minimumHeight, unit * 20)
-                // 36 by 30 grid units, at most 90% of the usable screen, never under the minimum.
-                const wantWidth = app.fit(unit * 36, unit * 22, Screen.desktopAvailableWidth)
-                const wantHeight = app.fit(unit * 30, unit * 20, Screen.desktopAvailableHeight)
+                // 34 by 28 grid units, at most 90% of the usable screen, never under the minimum.
+                const wantWidth = app.fit(unit * 34, unit * 22, Screen.desktopAvailableWidth)
+                const wantHeight = app.fit(unit * 28, unit * 20, Screen.desktopAvailableHeight)
                 compare(app.width, wantWidth)
                 compare(app.height, wantHeight)
-                verify(app.width <= unit * 36 && app.height <= unit * 30, "never bigger than 36 by 30 grid units")
+                verify(app.width <= unit * 34 && app.height <= unit * 28, "never bigger than 34 by 28 grid units")
                 verify(app.width <= Math.max(unit * 22, Screen.desktopAvailableWidth * 0.9), "within 90% of the screen's width")
                 verify(app.height <= Math.max(unit * 20, Screen.desktopAvailableHeight * 0.9), "within 90% of the screen's height")
             }

@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import org.kde.kirigami as Kirigami
 import org.kde.plasma.networkmanagement as PlasmaNM
 
 // Welcome's window with a fake plasma-nm (tests/welcome_qml/fake): page lists, footer, keys,
@@ -70,7 +71,10 @@ Item {
             function root() { return app.contentItem }
             function button(name) { return find(root(), name) }
             function isButton(item) { return item.hasOwnProperty("clicked") && item.hasOwnProperty("text") && item.hasOwnProperty("highlighted") }
-            function allButtons() { return findAll(root(), isButton, []) }
+            function allButtons() { return findAll(root(), item => isButton(item) && item.visible, []) }
+
+            // The page as someone reads it.
+            function spoken() { return app.page.lines.concat(app.page.note || []).join(" ") }
 
             function pageIds() { return app.pages.slice() }
 
@@ -109,45 +113,85 @@ Item {
                 compare(pageIds(), ["welcome", "tour"], "and goes once left")
             }
 
-            function test_footer_buttons() {
+            function test_buttons_move_between_pages() {
                 reset(modes.first, 1)
                 const back = button("backButton")
-                const next = button("nextButton")
-                verify(back && next, "footer buttons exist")
-                compare(back.text, "Skip")
-                compare(next.text, "Next")
-                mouseClick(next)
+                verify(!back.visible, "nothing to go back to on the first page")
+                mouseClick(button("pageButton0"))
                 compare(app.currentId, "network")
+                verify(back.visible)
                 compare(back.text, "Back")
-                compare(next.text, "Next")
-                mouseClick(next)
+                settle()
+                mouseClick(button("pageButton0"))
                 compare(app.currentId, "tour")
-                compare(next.text, "Finish")
+                settle()
                 mouseClick(back)
                 compare(app.currentId, "network")
                 mouseClick(back)
                 compare(app.currentId, "welcome")
-                compare(back.text, "Skip")
+                verify(!back.visible)
             }
 
-            function test_skip_and_finish_close_the_window() {
-                reset(modes.first, 4)
-                compare(button("backButton").text, "Skip")
-                mouseClick(button("backButton"))
-                verify(!app.visible, "Skip closes the window")
-                app.visible = true
-                reset(modes.first, 4)
-                app.go("tour")
-                settle()
-                compare(button("nextButton").text, "Finish")
-                mouseClick(button("nextButton"))
-                verify(!app.visible, "Finish closes the window")
-                app.visible = true
-                reset(modes.first, 4)
-                app.go("tour")
-                settle()
-                mouseClick(button("backButton"))
-                verify(app.visible, "Back on the last page doesn't close the window")
+            function test_closing_buttons_close_the_window() {
+                // The page and the button that closes Welcome from it.
+                for (const c of [[modes.first, "welcome", "pageButton1"], [modes.first, "tour", "pageButton0"],
+                                 [modes.live, "network", "pageButton0"], [modes.liveNoInstaller, "network", "pageButton0"]]) {
+                    reset(c[0], 4)
+                    app.go(c[1])
+                    settle()
+                    mouseClick(button(c[2]))
+                    verify(!app.visible, c[1] + ": " + c[2] + " closes the window")
+                    compare(ran.count, 0)
+                    app.visible = true
+                }
+            }
+
+            // On every page: no two controls that do the same, one main button, and always a way on.
+            function test_every_control_does_something_else() {
+                for (const setup of [modes.live, modes.liveNoInstaller, modes.first, modes.reopened]) {
+                    reset(setup, 1)
+                    for (const id of app.pages) {
+                        app.go(id)
+                        settle()
+                        const does = app.page.buttons.map(b => b.command)
+                        if (!app.first)
+                            does.push("back")
+                        compare(new Set(does).size, does.length, id + ": " + does)
+                        const labels = allButtons().map(b => b.text)
+                        compare(labels.length, does.length, id + ": a button for each, and no other: " + labels)
+                        compare(new Set(labels).size, labels.length, id + ": " + labels)
+                        compare(allButtons().filter(b => b.main).length, 1, id + ": one main button")
+                        verify(button("pageButton0").main, id + ": the first one")
+                        verify(does.indexOf(app.last ? "close" : "next") >= 0, id + ": a way on")
+                    }
+                }
+            }
+
+            // The main button is where it was, whichever page it is.
+            function test_main_button_stays_in_place() {
+                for (const setup of [modes.live, modes.reopened]) {
+                    reset(setup, 1)
+                    const places = app.pages.map(id => {
+                        app.go(id)
+                        settle()
+                        const b = button("pageButton0"), at = b.mapToItem(root(), b.width / 2, 0)
+                        return Math.round(at.x) + "," + Math.round(at.y)
+                    })
+                    compare(new Set(places).size, 1, places.join(" "))
+                }
+            }
+
+            function test_words_and_buttons_are_centered() {
+                reset(modes.live, 1)
+                for (const id of app.pages) {
+                    app.go(id)
+                    settle()
+                    for (const name of ["picture", "heading", "line", "pageButton0", "pageButton1", "note", "dots"]) {
+                        const item = button(name)
+                        const middle = item.mapToItem(root(), item.width / 2, 0).x
+                        verify(Math.abs(middle - root().width / 2) <= 1, id + "/" + name + " at " + middle)
+                    }
+                }
             }
 
             function test_dots_follow_the_pages() {
@@ -180,7 +224,7 @@ Item {
 
             function test_alt_arrows_from_a_button() {
                 reset(modes.first, 1)
-                button("nextButton").forceActiveFocus()
+                button("pageButton1").forceActiveFocus()
                 keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "network", "keys pressed on a button still move the page")
             }
@@ -194,12 +238,12 @@ Item {
 
             function test_focus_moves_to_the_heading() {
                 reset(modes.first, 1)
-                button("nextButton").forceActiveFocus()
+                button("pageButton0").forceActiveFocus()
                 verify(!app.heading.activeFocus)
                 app.next()
-                tryVerify(() => app.heading.activeFocus, 2000, "heading focused after Next")
-                compare(app.heading.text, "Network")
-                button("nextButton").forceActiveFocus()
+                tryVerify(() => app.heading.activeFocus, 2000, "heading focused on the next page")
+                compare(app.heading.text, "With or without internet")
+                button("backButton").forceActiveFocus()
                 app.back()
                 tryVerify(() => app.heading.activeFocus, 2000, "heading focused after Back")
                 compare(app.heading.text, "Welcome to Vesper")
@@ -229,7 +273,7 @@ Item {
             function test_tab_order_on_the_live_pages() {
                 reset(modes.live, 1)
                 tryVerify(() => app.heading.activeFocus)
-                for (const name of ["pageButton0", "pageButton1", "backButton", "nextButton"]) {
+                for (const name of ["pageButton0", "pageButton1", "pageButton0"]) {
                     keyClick(Qt.Key_Tab)
                     compare(app.activeFocusItem.objectName, name, "live page")
                 }
@@ -239,28 +283,13 @@ Item {
                 keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "network")
                 tryVerify(() => app.heading.activeFocus)
-                for (const name of ["pageButton0", "backButton", "nextButton"]) {
+                for (const name of ["pageButton0", "pageButton1", "backButton", "pageButton0"]) {
                     keyClick(Qt.Key_Tab)
                     compare(app.activeFocusItem.objectName, name, "network page")
                 }
                 keyClick(Qt.Key_Return)
-                verify(!app.visible, "Finish closes the window")
+                verify(!app.visible, "the main button closes the window")
                 app.visible = true
-            }
-
-            function test_tab_reaches_the_buttons() {
-                reset(modes.live, 4)
-                tryVerify(() => app.heading.activeFocus)
-                const seen = []
-                for (let i = 0; i < 6; i++) {
-                    keyClick(Qt.Key_Tab)
-                    const item = app.activeFocusItem
-                    if (item && item.objectName)
-                        seen.push(item.objectName)
-                }
-                verify(seen.indexOf("pageButton0") >= 0, "Tab reaches the page's buttons: " + seen)
-                verify(seen.indexOf("pageButton1") >= 0, "Tab reaches the second button: " + seen)
-                verify(seen.indexOf("backButton") >= 0 && seen.indexOf("nextButton") >= 0, "and the footer: " + seen)
             }
 
             function test_keys_press_the_focused_button() {
@@ -270,9 +299,9 @@ Item {
                     keyClick(key)
                     compare(ran.count, 1, "page button, key " + key)
                     compare(app.currentId, "live")
-                    button("nextButton").forceActiveFocus()
+                    button("pageButton1").forceActiveFocus()
                     keyClick(key)
-                    compare(app.currentId, "network", "footer button, key " + key)
+                    compare(app.currentId, "network", "the alternative, key " + key)
                     button("backButton").forceActiveFocus()
                     keyClick(key)
                     compare(app.currentId, "live", "Back, key " + key)
@@ -298,13 +327,16 @@ Item {
             function test_text_is_readable_in_light_and_dark() {
                 reset(modes.live, 4)
                 const before = app.base
-                const texts = findAll(root(), item => item.objectName === "heading" || item.objectName === "paragraph", [])
-                verify(texts.length >= 2, "heading and paragraphs found")
+                const texts = findAll(root(), item => ["heading", "line", "note"].indexOf(item.objectName) >= 0, [])
+                compare(texts.length, 4, "heading, two lines and the note")
                 for (const background of ["#fafafb", "#eceef1", "#1f2024", "#17181b"]) {
                     app.base = background
                     compare(app.color.toString(), background)
                     for (const item of texts)
-                        verify(contrast(item.color, app.base) >= 7, item.objectName + " on " + background)
+                        verify(contrast(item.color, app.base) >= 4.5, item.text + " on " + background)
+                    verify(contrast(button("heading").color, app.base) >= 7, "heading on " + background)
+                    const quiet = button("pageButton1")
+                    verify(contrast(quiet.contentItem.color, app.base) >= 7, "the alternative on " + background)
                     const dots = findAll(button("dots"), item => item.hasOwnProperty("radius"), [])
                     compare(dots.length, 2)
                     const dot = dots[1], o = dot.opacity
@@ -313,6 +345,23 @@ Item {
                     verify(contrast(seen, app.base) >= 3, "inactive dot on " + background + ": " + contrast(seen, app.base))
                 }
                 app.base = before
+                // The main button takes its colors from the scheme; it must not look like the other.
+                const main = button("pageButton0")
+                // (tools/gen/colorschemes.py holds this pair at 4.5:1; the test's own style doesn't.)
+                compare(main.contentItem.color.toString(), Kirigami.Theme.highlightedTextColor.toString())
+                compare(main.background.color.toString(), Kirigami.Theme.highlightColor.toString())
+                compare(button("pageButton1").background.color.a, 0, "the alternative has no fill")
+            }
+
+            function test_keyboard_focus_shows() {
+                reset(modes.live, 4)
+                const main = button("pageButton0"), ring = main.background.children[0]
+                verify(!ring.visible)
+                tryVerify(() => app.heading.activeFocus)
+                keyClick(Qt.Key_Tab)
+                verify(main.activeFocus && ring.visible, "a ring around the focused button")
+                keyClick(Qt.Key_Tab)
+                verify(!ring.visible && button("pageButton1").background.children[0].visible, "and it moves on")
             }
 
             function test_every_page_is_named() {
@@ -324,61 +373,81 @@ Item {
                         verify(app.heading.text !== "", id + ": heading text")
                         compare(app.heading.Accessible.role, Accessible.Heading)
                         compare(app.heading.Accessible.name, app.heading.text)
-                        compare(app.heading.Accessible.description, app.page.paragraphs.join(" "))
+                        compare(app.heading.Accessible.description, spoken())
                         const buttons = allButtons()
-                        verify(buttons.length >= 2, id + ": buttons found")
+                        verify(buttons.length >= 1, id + ": buttons found")
                         for (const b of buttons) {
                             verify(b.text !== "", id + ": button without text")
                             compare(b.Accessible.name, b.text, id + ": button name")
                         }
                         const page = app.page
                         verify(page.buttons.length <= 2, id + ": at most two page buttons")
-                        verify(page.paragraphs.length <= 3, id + ": short")
+                        verify(page.lines.length >= 1 && page.lines.length <= 2, id + ": one or two lines")
+                        for (const line of page.lines)
+                            verify(line.length <= 110, id + ": short: " + line)
+                        verify(page.icon !== "", id + ": a picture")
+                        for (const dead of ["USB", "stick"])
+                            verify(spoken().indexOf(dead) < 0, id + ": it may be a virtual machine")
                     }
                 }
             }
 
+            // Buttons, note and dots inside the window, and every word reachable by scrolling:
+            // the smallest screens, and the window's own minimum with a font twice the size.
             function test_small_window_keeps_everything_inside() {
-                for (const setup of [[modes.live, 1], [modes.liveNoInstaller, 1], [modes.first, 1], [modes.reopened, 1]]) {
-                    reset(setup[0], setup[1])
-                    app.width = 920
-                    app.height = 410
-                    for (const id of app.pages) {
-                        app.go(id)
-                        settle()
-                        const win = root()
-                        const names = ["backButton", "nextButton", "pageButton0", "pageButton1"]
-                        for (const name of names) {
-                            const b = button(name)
-                            if (!b)
-                                continue
-                            const p = b.mapToItem(win, 0, 0)
-                            verify(p.x >= 0 && p.y >= 0 && p.x + b.width <= win.width && p.y + b.height <= win.height,
-                                   id + "/" + name + " at " + p.x + "," + p.y + " size " + b.width + "x" + b.height
-                                   + " in window " + win.width + "x" + win.height)
+                const unit = Kirigami.Units.gridUnit
+                for (const size of [[920, 410], [unit * 22, unit * 20], [unit * 34, unit * 28]]) {
+                    for (const setup of [modes.live, modes.liveNoInstaller, modes.first, modes.reopened]) {
+                        reset(setup, 1)
+                        app.width = size[0]
+                        app.height = size[1]
+                        for (const id of app.pages) {
+                            app.go(id)
+                            settle()
+                            const win = root(), where = id + " at " + size + ": "
+                            for (const b of allButtons().concat([button("dots"), button("note")])) {
+                                const p = b.mapToItem(win, 0, 0)
+                                verify(p.x >= 0 && p.y >= 0 && p.x + b.width <= win.width && p.y + b.height <= win.height,
+                                       where + (b.text || b.objectName) + " at " + p.x + "," + p.y + " size " + b.width + "x" + b.height)
+                            }
+                            // The words don't run under the buttons: they fit, or they scroll.
+                            const block = button("pageContent"), scroll = block.parent
+                            verify(block.y >= 0 && block.y + block.height <= scroll.height, where + "the words fit what scrolls")
+                            verify(block.width <= win.width, where + "and the width")
                         }
                     }
                 }
+                reset(modes.live, 1)
+                app.width = unit * 34
+                app.height = unit * 28
+                settle()
+                const flick = button("pageContent").parent.parent.parent
+                verify(button("picture").visible, "the picture shows at the usual size")
+                verify(button("pageContent").parent.height <= flick.height + 1, "and nothing needs scrolling")
+                app.height = unit * 20
+                settle()
+                verify(!button("picture").visible, "it gives way to the words in a low window")
             }
 
             function test_installer_page() {
                 reset(modes.live, 4)
                 compare(app.page.title, "Welcome to Vesper")
                 compare(button("pageButton0").text, "Install Vesper")
-                compare(button("pageButton1").text, "Keep trying")
+                compare(button("pageButton1").text, "Try it first")
+                verify(spoken().indexOf("lost when you shut down") >= 0, "said before anyone starts")
                 mouseClick(button("pageButton0"))
                 compare(ran.count, 1)
                 compare(ran.signalArguments[0][0], "kioclient exec /usr/share/applications/calamares-install-debian.desktop")
                 compare(app.currentId, "live", "Install doesn't leave the page")
                 mouseClick(button("pageButton1"))
                 compare(app.currentId, "network")
-                compare(ran.count, 1, "Keep trying runs no command")
+                compare(ran.count, 1, "Try it first runs no command")
             }
 
             function test_live_page_names_the_screen_reader_keys() {
                 for (const mode of [modes.live, modes.liveNoInstaller]) {
                     reset(mode, 4)
-                    verify(app.page.paragraphs.join(" ").indexOf("Screen reader: press Meta+Alt+S") >= 0, mode)
+                    verify(app.page.note.indexOf("Screen reader: Meta+Alt+S") >= 0, mode)
                     // Read out with the heading, which has the focus at login.
                     verify(app.heading.Accessible.description.indexOf("Meta+Alt+S") >= 0, mode)
                 }
@@ -386,9 +455,10 @@ Item {
 
             function test_no_installer_launcher() {
                 reset(modes.liveNoInstaller, 4)
-                compare(button("pageButton0").text, "Keep trying")
+                compare(button("pageButton0").text, "Try it")
                 verify(button("pageButton1") === null || !button("pageButton1").visible)
-                verify(app.page.paragraphs.join(" ").indexOf("installer wasn't found") >= 0)
+                verify(spoken().indexOf("installer wasn't found") >= 0)
+                verify(spoken().indexOf("lost when you shut down") >= 0)
                 for (const b of allButtons())
                     verify(b.text !== "Install Vesper")
             }
@@ -397,29 +467,32 @@ Item {
                 reset(modes.live, 4)
                 app.go("network")
                 settle()
-                verify(app.page.paragraphs[0].indexOf("is connected to a network") >= 0)
-                verify(app.page.paragraphs.join(" ").indexOf("lost when you shut down") >= 0, "live-only line")
-                mouseClick(button("pageButton0"))
+                compare(app.page.lines[0], "You can install Vesper and use its apps without internet. Discover, updates and the web need it.")
+                compare(app.page.lines[1], "This computer is connected to a network.")
+                compare(button("pageButton0").text, "Start using Vesper")
+                mouseClick(button("pageButton1"))
                 compare(ran.signalArguments[0][0], "kcmshell6 kcm_networkmanagement")
                 PlasmaNM.FakeState.connectivity = 1
-                verify(app.page.paragraphs[0].indexOf("isn't connected") >= 0)
-                verify(app.page.paragraphs[0].indexOf("online") < 0, "never says online")
+                verify(app.page.lines[1].indexOf("isn't connected") >= 0)
+                verify(app.page.lines[1].indexOf("online") < 0, "never says online")
                 for (const state of [2, 3]) {
                     PlasmaNM.FakeState.connectivity = state
-                    verify(app.page.paragraphs[0].indexOf("is on a network, but it may not reach the internet") >= 0, "state " + state)
+                    verify(app.page.lines[1].indexOf("is on a network, but it may not reach the internet") >= 0, "state " + state)
                 }
                 PlasmaNM.FakeState.connectivity = 0
-                verify(app.page.paragraphs[0].indexOf("Check or change") === 0, "unknown: no claim either way")
+                compare(app.page.lines.length, 1, "unknown: no claim either way")
                 reset(modes.reopened, 4)
                 app.go("network")
-                verify(app.page.paragraphs.join(" ").indexOf("lost when you shut down") < 0, "no live-only line at a first login")
+                verify(spoken().indexOf("install Vesper") < 0, "nothing to install at a first login")
+                compare(button("pageButton0").text, "Continue")
             }
 
             function test_tour_page() {
                 reset(modes.reopened, 4)
                 app.go("tour")
                 compare(app.page.title, "Finding your way")
-                mouseClick(button("pageButton0"))
+                settle()
+                mouseClick(button("pageButton1"))
                 compare(ran.signalArguments[0][0], "vesper-settings")
             }
 
@@ -430,7 +503,7 @@ Item {
                     for (const id of ["live", "network", "welcome", "tour"]) {
                         app.currentId = id
                         for (const b of app.page.buttons)
-                            verify(b.command === "next" || allowed.test(b.command), id + ": " + b.command)
+                            verify(b.command === "next" || b.command === "close" || allowed.test(b.command), id + ": " + b.command)
                     }
                 }
             }

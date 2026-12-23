@@ -303,13 +303,17 @@ done
 
 # ---- the desktop entry and the app id ----
 key() { sed -n "s/^$1=//p" "$entry"; }
+akey() { sed -n "s/^$1=//p" "$autostart"; }
 same "$(sed -n '1p' "$entry")" "[Desktop Entry]" "entry header"
 same "$(key Type)" Application "entry Type"
 same "$(key Name)" "Welcome to Vesper" "entry Name"
 same "$(key Exec)" vesper-welcome "entry Exec (no arguments: every page, nothing recorded)"
 same "$(key Terminal)" false "entry Terminal"
-same "$(key Icon)" vesper "entry Icon"
-[ -f "$share/icons/hicolor/scalable/apps/vesper.svg" ] || fail "the icon vesper.svg is not shipped"
+same "$(key Icon)" vesper-welcome "entry Icon"
+same "$(akey Icon)" vesper-welcome "autostart Icon"
+for icon in vesper vesper-welcome; do # The first page's picture, and Welcome's own icon.
+	[ -f "$share/icons/hicolor/scalable/apps/$icon.svg" ] || fail "the icon $icon.svg is not shipped"
+done
 case $(key Categories) in System\;*) ;; *) fail "entry Categories: $(key Categories)" ;; esac
 for word in welcome tour install "getting started"; do
 	case ";$(key Keywords)" in *";$word;"*) ;; *) fail "entry Keywords lack [$word]" ;; esac
@@ -339,7 +343,6 @@ same "$(grep -c 'visible: true' "$qml")" 0 "the window is never made visible ear
 # reopens the last session's windows, so logging out with Welcome open doesn't bring it back.
 [ -f "$autostart" ] || fail "no autostart entry named after the app id"
 same "$(basename "$autostart")" "$(basename "$entry")" "autostart entry name"
-akey() { sed -n "s/^$1=//p" "$autostart"; }
 same "$(sed -n '1p' "$autostart")" "[Desktop Entry]" "autostart header"
 same "$(akey Type)" Application "autostart Type"
 same "$(akey Exec)" "vesper-welcome --autostart" "autostart Exec"

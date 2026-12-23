@@ -11,8 +11,8 @@
 # KRunner command arms an observer for the installer and starts Welcome again, which must not
 # open a second window. Tab and Enter on "Install Vesper" must start calamares and show it
 # over Welcome (the screen changes beside Welcome and where Welcome is). The guest ends calamares and waits until
-# vesper-install has cleaned up; then Tab and Enter on "Keep trying", three Tabs and Enter on
-# "Finish" must close Welcome, and only then is baseline.png taken: the empty desktop.
+# vesper-install has cleaned up; then Tab and Enter on "Try it first", and Tab and Enter on
+# "Start using Vesper" must close Welcome, and only then is baseline.png taken: the empty desktop.
 # With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
 # least 2% of the screen (the grid gives way to results), and Escape must restore the
 # desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
@@ -374,8 +374,9 @@ guest_confirms() {
 
 # Whether part of the screen in frame $1 differs from Welcome's first page (welcome-live.png)
 # in at least $3 of its pixels: --middle, where Welcome is, or --beside, left of it
-# (frame_color.py). Measured in CI, 1280x800: the next page changes 4.8% of the middle and
-# nothing beside it; the installer, which is wider, 6.4% and 40%; the empty desktop 10% beside
+# (frame_color.py). Measured at 1280x800: the next page changes 9% of the middle and nothing
+# beside it, a focus ring 0.5% of the middle; the installer, which is wider, 14% of the middle
+# and 30% beside it (more where windows have shadows); the empty desktop at most 10% beside
 # it, where Welcome's shadow was.
 area_changed() {
     area_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/welcome-live.png \
@@ -385,7 +386,7 @@ area_changed() {
 
 # The installer is there (beside Welcome) and above Welcome (in the middle).
 installer_shown() {
-    area_changed welcome-installer.png --beside 0.25 || { where='beside Welcome, less than the 25% its step list changes'; return 1; }
+    area_changed welcome-installer.png --beside 0.2 || { where='beside Welcome, less than the 20% its step list changes'; return 1; }
     area_changed welcome-installer.png --middle 0.01 || { where='of the middle: it is behind Welcome'; return 1; }
 }
 
@@ -462,7 +463,7 @@ check_welcome() {
     finished=
     for attempt in 1 2; do
         if [ "$attempt" = 1 ]; then
-            press_keys tab ret  # From "Install Vesper" to "Keep trying".
+            press_keys tab ret  # From "Install Vesper" to "Try it first".
         else
             # A lost key may have opened the installer again or the network settings.
             echo '::warning::closing Welcome needed a second try (welcome-tried.png)'
@@ -473,8 +474,8 @@ check_welcome() {
         fi
         ui_sleep 2
         capture welcome-tried.png 0
-        area_changed welcome-tried.png --middle 0.01 || continue  # "Keep trying" didn't move on.
-        press_keys tab tab tab ret  # Settings button, Back, "Finish".
+        area_changed welcome-tried.png --middle 0.01 || continue  # "Try it first" didn't move on.
+        press_keys tab ret  # "Start using Vesper".
         ui_sleep 2
         run_in_guest "flock -w 5 $welcome_lock true && echo finished-$nonce | sudo -n tee /dev/ttyS1"
         if wait_probe_marker "finished-$nonce" 10; then
@@ -484,7 +485,7 @@ check_welcome() {
     done
     [ -n "$finished" ] || {
         capture welcome-open.png 0
-        fail 'Welcome did not close with Keep trying and Finish (welcome-open.png)'
+        fail 'Welcome did not close with Try it first and Start using Vesper (welcome-open.png)'
     }
     # The empty desktop, which every later check compares with.
     for attempt in 1 2 3; do

@@ -1,7 +1,8 @@
 // Welcome to Vesper: a short set of pages shown in the live session and at a new user's first
-// login. One window, a heading, a paragraph or two and at most two buttons per page, and a
-// footer (Skip or Back, page dots, Next or Finish). Designed after KDE's Welcome Center
-// (modes, footer, page layout); written anew, no KDE file is used.
+// login. Every page has the same layout, centered: a picture, a large heading, one or two
+// short lines, whatever the page is about, then one main button and at most one quiet
+// alternative; below them Back and the page dots. No two controls on a page do the same
+// thing. The modes come from KDE's Welcome Center; written anew, no KDE file is used.
 //
 // Run by Qt's qml runtime through /usr/local/bin/vesper-welcome, which passes the mode:
 //   --live | (nothing: first login), --reopened (started by hand: every page is shown),
@@ -32,11 +33,12 @@ QQC2.ApplicationWindow {
     }
 
     title: "Welcome to Vesper"
-    // 36 by 30 grid units, at most 90% of the usable screen, at least 22 by 20.
+    // 34 by 28 grid units, which the pages fill, at most 90% of the usable screen, at least
+    // 22 by 20. The same for every page, so the window doesn't jump.
     minimumWidth: Kirigami.Units.gridUnit * 22
     minimumHeight: Kirigami.Units.gridUnit * 20
-    width: fit(Kirigami.Units.gridUnit * 36, minimumWidth, Screen.desktopAvailableWidth)
-    height: fit(Kirigami.Units.gridUnit * 30, minimumHeight, Screen.desktopAvailableHeight)
+    width: fit(Kirigami.Units.gridUnit * 34, minimumWidth, Screen.desktopAvailableWidth)
+    height: fit(Kirigami.Units.gridUnit * 28, minimumHeight, Screen.desktopAvailableHeight)
 
     // The size wanted, cut to 90% of the usable screen, but never under the minimum.
     function fit(wanted, minimum, available) {
@@ -81,7 +83,7 @@ QQC2.ApplicationWindow {
             return "This computer isn't connected to a network yet.";
         if (connectivity > connectivityNone)
             return "This computer is on a network, but it may not reach the internet.";
-        return "Check or change this computer's connection here.";
+        return "";
     }
 
     // Emitted with the command each button runs (tests listen).
@@ -126,34 +128,51 @@ QQC2.ApplicationWindow {
         launcher.connectSource(command + " >/dev/null 2>&1 &");
     }
 
-    // What each page says. buttons: at most two; "next" moves on, anything else is a command.
+    // What a button does: "next" moves on, "close" closes Welcome, anything else is a command.
+    function act(command) {
+        if (command === "next")
+            next();
+        else if (command === "close")
+            close();
+        else
+            run(command);
+    }
+
+    // What each page says. lines: at most two. note: small print. buttons: the main one, then
+    // at most one alternative.
     function content(id) {
         const settings = { text: "Wi-Fi & Network settings", command: "kcmshell6 kcm_networkmanagement" };
         if (id === "live") {
-            const pitch = "You're running Vesper from the USB stick. Try it as long as you like, or install it on this computer.";
-            const reader = "Screen reader: press Meta+Alt+S to turn it on or off.";
-            if (installerAvailable)
-                return { title: "Welcome to Vesper", paragraphs: [pitch, reader],
-                         buttons: [{ text: "Install Vesper", command: "kioclient exec /usr/share/applications/calamares-install-debian.desktop" },
-                                   { text: "Keep trying", command: "next" }] };
-            return { title: "Welcome to Vesper", paragraphs: [pitch, "The installer wasn't found in this session, so it can't be installed from here.", reader],
-                     buttons: [{ text: "Keep trying", command: "next" }] };
+            const page = { icon: "vesper", title: "Welcome to Vesper",
+                           note: "Screen reader: Meta+Alt+S turns it on and off." };
+            const lost = "Changes you make now are lost when you shut down.";
+            if (installerAvailable) {
+                page.lines = ["Try it for as long as you like, or install it on this computer.", lost];
+                page.buttons = [{ text: "Install Vesper", command: "kioclient exec /usr/share/applications/calamares-install-debian.desktop" },
+                                { text: "Try it first", command: "next" }];
+            } else {
+                page.lines = ["Try it for as long as you like. The installer wasn't found, so it can't be installed from here.", lost];
+                page.buttons = [{ text: "Try it", command: "next" }];
+            }
+            return page;
         }
-        if (id === "network") {
-            const paragraphs = [networkState];
-            if (mode === "live")
-                paragraphs.push("Without a network, installing Vesper, the preinstalled apps, the launcher and Settings all work. Discover and Flathub, updates and the web need the internet.",
-                                "Changes made in the live session are lost when you shut down.");
-            else
-                paragraphs.push("Vesper works without a network; Discover, updates and the web need one.");
-            return { title: "Network", paragraphs: paragraphs, buttons: [settings] };
-        }
+        if (id === "network")
+            return { icon: "network-wireless", title: "With or without internet",
+                     lines: [mode === "live" ? "You can install Vesper and use its apps without internet. Discover, updates and the web need it."
+                                             : "Vesper and its apps work without internet. Discover, updates and the web need it.",
+                             networkState].filter(line => line !== ""),
+                     note: "",
+                     buttons: [mode === "live" ? { text: "Start using Vesper", command: "close" } : { text: "Continue", command: "next" }, settings] };
         if (id === "welcome")
-            return { title: "Welcome to Vesper", buttons: [],
-                     paragraphs: ["A quick look around before you start. You can open this again any time: search the launcher for Welcome."] };
-        return { title: "Finding your way", buttons: [{ text: "Open Settings", command: "vesper-settings" }],
-                 paragraphs: ["The launcher opens with the Meta key or the dock's first button; it searches apps, files and settings. The dock holds your apps, and the top bar has the tray and the clock.",
-                              "Settings has the everyday options, and File Search for what the launcher can find."] };
+            return { icon: "vesper", title: "Welcome to Vesper",
+                     lines: ["A quick look around before you start.", "To open this again, search the launcher for Welcome."],
+                     note: "Screen reader: Meta+Alt+S turns it on and off.",
+                     buttons: [{ text: "Show me around", command: "next" }, { text: "Not now", command: "close" }] };
+        return { icon: "user-desktop", title: "Finding your way",
+                 lines: ["The launcher opens with the Meta key or the dock's first button. It finds apps, files and settings.",
+                         "Your apps are in the dock, the tray and clock in the top bar."],
+                 note: "",
+                 buttons: [{ text: "Start using Vesper", command: "close" }, { text: "Open Settings", command: "vesper-settings" }] };
     }
 
     readonly property var page: content(currentId)
@@ -193,6 +212,7 @@ QQC2.ApplicationWindow {
         id: view
         anchors.fill: parent
         objectName: "view"
+        padding: 0
         background: Rectangle {
             color: root.base
         }
@@ -200,117 +220,188 @@ QQC2.ApplicationWindow {
         implicitWidth: 0
         implicitHeight: 0
 
-        // Tab follows this order: the heading, the page's buttons, then the footer. (As the
-        // Page's own footer it would come first, and Tab would offer Skip before anything.)
+        // Tab follows this order: the heading, the main button, the alternative, then Back.
         ColumnLayout {
             anchors.fill: parent
             spacing: 0
 
+            // Picture, heading and lines, centered in the room above the buttons. They scroll
+            // when a small window or a large font leaves too little; the buttons always show.
             QQC2.ScrollView {
                 id: scroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                padding: Kirigami.Units.gridUnit * 1.5
                 contentWidth: availableWidth
+                contentHeight: Math.max(availableHeight, block.implicitHeight + 2 * block.margin)
 
-                ColumnLayout {
-                    objectName: "pageContent"
+                Item {
                     width: scroll.availableWidth
-                    spacing: Kirigami.Units.largeSpacing
+                    height: scroll.contentHeight
 
-                    Kirigami.Heading {
-                        id: headingItem
-                        objectName: "heading"
-                        level: 1
-                        text: root.page.title
-                        color: tokens.text
-                        wrapMode: Text.Wrap
-                        Layout.fillWidth: true
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: text
-                        // Focus goes here on each page and never to the paragraphs, so a screen
-                        // reader gets them with the heading.
-                        Accessible.description: root.page.paragraphs.join(" ")
-                        Component.onCompleted: root.heading = headingItem
-                    }
+                    ColumnLayout {
+                        id: block
+                        objectName: "pageContent"
+                        readonly property int margin: Kirigami.Units.gridUnit
+                        anchors.centerIn: parent
+                        // Short lines are easier to read; the page's own content may be wider.
+                        width: Math.min(parent.width - 2 * Kirigami.Units.gridUnit * 1.5, Kirigami.Units.gridUnit * 27)
+                        spacing: Kirigami.Units.largeSpacing
 
-                    Repeater {
-                        model: root.page.paragraphs
-                        QQC2.Label {
-                            objectName: "paragraph"
-                            required property string modelData
-                            text: modelData
+                        Kirigami.Icon {
+                            objectName: "picture"
+                            source: root.page.icon
+                            visible: root.height >= Kirigami.Units.gridUnit * 25
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.preferredWidth: Kirigami.Units.gridUnit * 5
+                            Layout.preferredHeight: Kirigami.Units.gridUnit * 5
+                            Layout.bottomMargin: Kirigami.Units.largeSpacing
+                            Accessible.ignored: true
+                        }
+
+                        Kirigami.Heading {
+                            id: headingItem
+                            objectName: "heading"
+                            level: 1
+                            text: root.page.title
                             color: tokens.text
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 2.2
+                            font.weight: Font.DemiBold
+                            horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
-                            Accessible.role: Accessible.StaticText
+                            Accessible.role: Accessible.Heading
                             Accessible.name: text
+                            // Focus goes here on each page and never to the lines, so a screen
+                            // reader gets them with the heading.
+                            Accessible.description: root.page.lines.concat(root.page.note || []).join(" ")
+                            Component.onCompleted: root.heading = headingItem
                         }
-                    }
 
-                    RowLayout {
-                        spacing: Kirigami.Units.smallSpacing
                         Repeater {
-                            model: root.page.buttons
-                            PageButton {
-                                required property var modelData
+                            model: root.page.lines
+                            QQC2.Label {
+                                objectName: "line"
+                                required property string modelData
                                 required property int index
-                                objectName: "pageButton" + index
-                                text: modelData.text
-                                onClicked: modelData.command === "next" ? root.next() : root.run(modelData.command)
+                                text: modelData
+                                color: index === 0 ? tokens.text : tokens.sub
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
                             }
                         }
                     }
                 }
             }
 
-            QQC2.ToolBar {
-                objectName: "footer"
-                position: QQC2.ToolBar.Footer
-                Layout.fillWidth: true
-                contentItem: RowLayout {
+            ColumnLayout {
+                objectName: "actions"
+                Layout.fillWidth: false
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    model: root.page.buttons
                     PageButton {
-                        objectName: "backButton"
-                        text: root.first ? "Skip" : "Back"
-                        onClicked: root.first ? root.close() : root.back()
-                    }
-                    Item {
+                        required property var modelData
+                        required property int index
+                        objectName: "pageButton" + index
+                        main: index === 0
+                        text: modelData.text
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Kirigami.Units.gridUnit
-                        Row {
-                            objectName: "dots"
-                            anchors.centerIn: parent
-                            spacing: Kirigami.Units.smallSpacing
-                            Accessible.role: Accessible.Indicator
-                            Accessible.name: "Page " + (root.index + 1) + " of " + root.pages.length
-                            Repeater {
-                                model: root.pages.length
-                                Rectangle {
-                                    required property int index
-                                    width: index === root.index ? Kirigami.Units.gridUnit * 1.2 : Kirigami.Units.gridUnit * 0.5
-                                    height: Kirigami.Units.gridUnit * 0.5
-                                    radius: height / 2
-                                    color: index === root.index ? Kirigami.Theme.highlightColor : tokens.sub
-                                    opacity: index === root.index ? 1 : 0.7
-                                }
-                            }
-                        }
+                        Layout.minimumWidth: Kirigami.Units.gridUnit * 14
+                        onClicked: root.act(modelData.command)
                     }
-                    PageButton {
-                        objectName: "nextButton"
-                        text: root.last ? "Finish" : "Next"
-                        highlighted: true
-                        onClicked: root.last ? root.close() : root.next()
+                }
+            }
+
+            QQC2.Label {
+                objectName: "note"
+                // It keeps its place when empty, so the main button is in the same spot on
+                // every page.
+                text: root.page.note || " "
+                color: tokens.sub
+                font: Kirigami.Theme.smallFont
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                Accessible.ignored: root.page.note === ""
+            }
+
+            Item {
+                objectName: "footer"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 3
+                PageButton {
+                    objectName: "backButton"
+                    visible: !root.first
+                    text: "Back"
+                    anchors.left: parent.left
+                    anchors.leftMargin: Kirigami.Units.largeSpacing
+                    anchors.verticalCenter: parent.verticalCenter
+                    onClicked: root.back()
+                }
+                Row {
+                    objectName: "dots"
+                    anchors.centerIn: parent
+                    spacing: Kirigami.Units.smallSpacing
+                    Accessible.role: Accessible.Indicator
+                    Accessible.name: "Page " + (root.index + 1) + " of " + root.pages.length
+                    Repeater {
+                        model: root.pages.length
+                        Rectangle {
+                            required property int index
+                            width: index === root.index ? Kirigami.Units.gridUnit * 1.2 : Kirigami.Units.gridUnit * 0.5
+                            height: Kirigami.Units.gridUnit * 0.5
+                            radius: height / 2
+                            color: index === root.index ? Kirigami.Theme.highlightColor : tokens.sub
+                            opacity: index === root.index ? 1 : 0.7
+                        }
                     }
                 }
             }
         }
     }
 
-    // Enter presses the focused button, as Space does (Qt's buttons take only Space). Held
-    // down, it presses once.
+    // The main button is filled with the accent; the others are only text until the pointer or
+    // the keyboard is on them. Enter presses the focused button, as Space does (Qt's buttons
+    // take only Space). Held down, it presses once.
     component PageButton: QQC2.Button {
+        id: button
+        property bool main: false
         Accessible.name: text
+        horizontalPadding: Kirigami.Units.gridUnit
+        verticalPadding: Kirigami.Units.gridUnit * (main ? 0.6 : 0.35)
+        contentItem: QQC2.Label {
+            text: button.text
+            color: button.main ? Kirigami.Theme.highlightedTextColor : tokens.text
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * (button.main ? 1.1 : 1)
+            font.weight: button.main ? Font.DemiBold : Font.Normal
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            radius: Math.min(tokens.buttonRadius, height / 2)
+            color: button.main ? Kirigami.Theme.highlightColor : button.hovered || button.down ? tokens.hover : "transparent"
+            opacity: button.main && button.down ? 0.8 : button.main && button.hovered ? 0.9 : 1
+            // Keyboard focus: a ring around the button, clear of its fill.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: button.main ? -4 : 0
+                radius: parent.radius + (button.main ? 4 : 0)
+                color: "transparent"
+                border.width: 2
+                border.color: tokens.text
+                visible: button.visualFocus
+            }
+        }
         Keys.onReturnPressed: event => press(event)
         Keys.onEnterPressed: event => press(event)
         function press(event) {
