@@ -28,7 +28,9 @@ PY
 
 grep -qx 'license = "GPL-3.0-or-later"' src/vesper-search/Cargo.toml ||
     fail "Cargo.toml doesn't state the license"
-grep -q '^	echo "License: GPL-3.0-or-later' tools/build-deb.sh ||
+# The first Files paragraph is Vesper's own; the crates' follow.
+grep -A 2 -Fx 'Files: *' src/vesper-search/debian/copyright |
+    grep -qx 'License: GPL-3.0-or-later' ||
     fail "the vesper-search package doesn't state its license"
 # The first paragraph is Vesper's own; a later one gives live-build's license.
 sed -n '1,/^$/p' config/includes.chroot/usr/share/doc/vesper/copyright |
