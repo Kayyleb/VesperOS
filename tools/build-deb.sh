@@ -197,10 +197,17 @@ build)
 	chmod 755 "$tree/debian/rules"
 	(cd "$tree" && dpkg-buildpackage -us -uc)
 	lintian --fail-on error --tag-display-limit 0 "$work"/*.changes
-	(cd "$root/config/includes.chroot" && find . ! -type d) | LC_ALL=C sort >"$work/includes"
+	(cd "$root/config/includes.chroot" && find . ! -type d) >"$work/includes"
 	for deb in "$work"/*.deb; do
-		dpkg-deb --fsys-tarfile "$deb" >"$work/payload.tar"
-		tar -tf "$work/payload.tar" | LC_ALL=C sort | LC_ALL=C comm -12 "$work/includes" - >"$work/both"
+		# Unpacked, so that a path through a link to a folder finds the file behind it, as the
+		# copy into the image does.
+		payload=$work/payload-${deb##*/}
+		dpkg-deb -x "$deb" "$payload"
+		absolute=$(find "$payload" -type l -lname '/*' | head -n 3)
+		[ -z "$absolute" ] || die "links in packages must be relative: $absolute"
+		while IFS= read -r file; do
+			if [ -e "$payload/$file" ] || [ -L "$payload/$file" ]; then printf '%s\n' "$file"; fi
+		done <"$work/includes" >"$work/both"
 		if [ -s "$work/both" ]; then
 			cat "$work/both" >&2
 			die "config/includes.chroot would overwrite the files above of ${deb##*/}"

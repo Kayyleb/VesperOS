@@ -212,11 +212,13 @@ echo source >"../vesper-search_$v.dsc"
     printf 'Files:\n 0a 5 not-this-either_1_arm64.deb\n'
 } >"../vesper-search_${v}_arm64.changes"
 FAKE
-# The payload: a tar with one program.
+# The payload: a program, a folder and links.
 fake dpkg-deb <<'FAKE'
-[ "$1" = --fsys-tarfile ] || exit 2
-mkdir -p "$TMPDIR/payload/usr/bin" && : >"$TMPDIR/payload/usr/bin/vesper-search"
-exec "$REAL_TAR" -C "$TMPDIR/payload" -cf - .
+[ "$1" = -x ] && [ -f "$2" ] || exit 2
+mkdir -p "$3/usr/bin" "$3/usr/share/real" && : >"$3/usr/bin/vesper-search" && : >"$3/usr/share/real/icon"
+ln -s ../../usr/share/real "$3/usr/share/linked"
+ln -s nowhere "$3/usr/share/dangling"
+[ -z "$ABSOLUTE" ] || ln -s /usr/share/real "$3/usr/share/absolute"
 FAKE
 # Like the real one, it only fails for an error when told to.
 fake lintian <<'FAKE'
@@ -236,7 +238,7 @@ FAKE
 REAL_TAR=$(command -v tar)
 mkdir "$work/tmp"
 export REAL_TAR TMPDIR="$work/tmp" MODES="$work/modes" CRATE="$crate" CALLS="$work/calls"
-export BREAK='' ERRORS='' CARGO_HOME="$work/persons-own"
+export BREAK='' ERRORS='' ABSOLUTE='' CARGO_HOME="$work/persons-own"
 deb() {
     : >"$CALLS"
     PATH=$work/bin:$PATH sh "$tree/tools/build-deb.sh" "$1" vesper-search "$out" >"$work/log" 2>&1
@@ -329,6 +331,18 @@ echo older >"$tree/config/includes.chroot/usr/bin/vesper-search"
 refuses build "a file the image would overwrite" "./usr/bin/vesper-search"
 rm "$tree/config/includes.chroot/usr/bin/vesper-search"
 works build "that file moved away"
+mkdir -p "$tree/config/includes.chroot/usr/share/linked"
+echo mine >"$tree/config/includes.chroot/usr/share/linked/new"
+works build "a new file behind a link to a folder"
+echo mine >"$tree/config/includes.chroot/usr/share/linked/icon"
+refuses build "a file of the package's behind a link to a folder" "./usr/share/linked/icon"
+rm "$tree/config/includes.chroot/usr/share/linked/icon"
+echo mine >"$tree/config/includes.chroot/usr/share/dangling"
+refuses build "a link of the package's" "./usr/share/dangling"
+rm "$tree/config/includes.chroot/usr/share/dangling"
+ABSOLUTE=yes
+refuses build "an absolute link, which this check can't follow" "must be relative"
+ABSOLUTE=''
 
 # rebuild: from the finished source package, every .deb compared.
 works rebuild "the same packages"

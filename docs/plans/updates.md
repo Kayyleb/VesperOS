@@ -110,6 +110,13 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
 - **Fluent's version** is its release's date (`2026.07.27-1+deb13`), from the pin in
   `tools/fetch-fluent.sh`: commit and SHA-256. A new pin needs a new version, a change to
   Vesper's patches or its extra icon a new revision.
+- **Folders and links:** dpkg never turns a folder into a link, or a link into a folder, when
+  it upgrades a package; it leaves what is there. Fluent is mostly links, so compare a new
+  release's with the old one's. A change needs `debian/maintscript` (`dir_to_symlink`,
+  `symlink_to_dir`). Before any package's second version is published, run
+  `tests/packages/upgrade.sh NEW.deb OLD.deb` with the published one: it upgrades and compares
+  every file, folder and link. Until then CI runs it with the new package under an older
+  number, which tries the installation scripts.
 - **What goes in:** only files git tracks; an unknown file in the folder stops the build,
   so a private note is never published. The crates are downloaded for every build and
   checked against `Cargo.lock`.
@@ -127,8 +134,9 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   services are left out, because they would turn the service on for everyone.
 - **lintian** runs on every build, and an error fails it. No overrides so far.
 - **Into the image:** `tools/stage-debs.sh` takes exactly the version each changelog names.
-  The package build fails if `config/includes.chroot` has a file the package owns, and the
-  0970 hook fails the image if any of a package's files was changed after it was installed.
+  The package build fails if `config/includes.chroot` has a file the package owns, also behind
+  a link to a folder, and the 0970 hook fails the image if a package's files, folders or links
+  aren't the ones in its `.deb`.
 - **In CI** each package has a job that builds it, builds it again from its source, and tries
   it in a clean trixie (`tests/packages/PACKAGE.sh`); the ISO takes those files.
 

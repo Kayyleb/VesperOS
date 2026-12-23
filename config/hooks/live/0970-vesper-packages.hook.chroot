@@ -3,16 +3,58 @@
 # in the image exactly as they were built. config/includes.chroot is copied over them and the
 # other hooks run after them, so a file changed there would win without a word, until an
 # update put the package's back. Changes nothing.
+#
+# dpkg --verify compares the files' contents, but knows nothing of links and folders: those are
+# compared with the .deb, which live-build keeps in /packages until the hooks are done.
+#
+# tests/packages/upgrade.sh runs it too, for one package: VESPER_PACKAGES names it and
+# VESPER_DEBS the folder with its .deb. VESPER_ROOT (default empty) prefixes the paths; tests
+# use it.
 set -eu
+
+root=${VESPER_ROOT:-}
+debs=${VESPER_DEBS:-$root/packages}
+packages=${VESPER_PACKAGES:-vesper-icons-fluent vesper-search}
 
 fail() {
 	echo "0970-vesper-packages: $*" >&2
 	exit 1
 }
 
-for package in vesper-icons-fluent vesper-search; do
+# targets FOLDER: where the links listed in $work/links lead in FOLDER, one per line.
+targets() { (cd "$1" && tr '\n' '\0' <"$work/links" | xargs -0 readlink) || :; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for package in $packages; do
 	status=$(dpkg-query -W -f '${db:Status-Status}' "$package" 2>/dev/null) || :
 	[ "$status" = installed ] || fail "$package is not installed (config/packages.chroot)"
 	changed=$(dpkg --verify "$package" 2>&1) || changed="${changed:-dpkg --verify failed}"
 	[ -z "$changed" ] || fail "$package's files were changed: $changed"
+
+	set -- "$debs/${package}"_*.deb
+	[ $# = 1 ] && [ -f "$1" ] || fail "$debs doesn't hold one .deb of $package"
+	dpkg-deb -x "$1" "$work/$package"
+	(cd "$work/$package" && find . -type d) >"$work/folders"
+	(cd "$work/$package" && find . -type l) >"$work/links"
+	while IFS= read -r path; do
+		[ -d "$root/$path" ] && [ ! -L "$root/$path" ] || fail "$package's folder ${path#.} is not a folder now"
+	done <"$work/folders"
+	while IFS= read -r path; do
+		[ -L "$root/$path" ] || fail "$package's link ${path#.} is not a link now"
+	done <"$work/links"
+	if [ -s "$work/links" ]; then
+		targets "$work/$package" >"$work/want"
+		targets "$root/" >"$work/got"
+		cmp -s "$work/want" "$work/got" || fail "$package's links lead elsewhere:
+$(diff "$work/want" "$work/got" | head -n 6)"
+	fi
+
+	# GTK ignores an index that is older than its folder.
+	[ "$package" = vesper-icons-fluent ] || continue
+	for theme in Fluent Fluent-dark Fluent-light; do
+		folder=$root/usr/share/icons/$theme
+		[ -s "$folder/icon-theme.cache" ] && [ ! "$folder" -nt "$folder/icon-theme.cache" ] ||
+			fail "no up-to-date icon index for GTK apps in $folder"
+	done
 done
