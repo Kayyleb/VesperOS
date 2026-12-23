@@ -50,14 +50,16 @@ one-off migration tool that checks every file. Not worth it for a few testers. I
 
 ### 1. Vesper's parts become packages
 
-Built from this repo (no separate repos), each a plain `.deb` like `vesper-search` is
-today (`tools/build-deb.sh`, reproducible, network off):
+Built from this repo (no separate repos), each reproducible and with the network off, as
+`vesper-search` is today (`tools/build-deb.sh`). Unlike today's hand-assembled `.deb`, each has
+a `debian/` folder and is built with `dpkg-buildpackage`, so it comes with a source package
+to publish beside it (the GPL asks for it; `docs/plans/sources.md`):
 
 | Package | Holds | Depends on (examples) |
 |---|---|---|
 | `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo | as now |
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build), a `vesper` SDDM theme | `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
-| `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; its source archive is published beside it (GPL-3.0) | `breeze-icon-theme` (inherited) |
+| `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `breeze-icon-theme` (inherited) |
 | `vesper-branding` | Logo icons, the os-release divert and `LOGO=`, GRUB settings | `base-files` |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open |
@@ -86,8 +88,8 @@ Rules:
 - Programs move from `/usr/local/bin` to `/usr/bin` or `/usr/lib/vesper` (packages never
   own `/usr/local`).
 - Files go under `/usr` wherever the program reads them from there. `/etc` only for what
-  must be there, declared as conffiles explicitly (the current `dpkg-deb --build` script
-  declares none, so it gains a `conffiles` list or moves to debhelper).
+  must be there, declared as conffiles (debhelper does that; the current `dpkg-deb --build`
+  script declares none).
 - **No file another package owns, and no editing other packages' files.**
   - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
     now, because apt needs both before it can resolve `brave-origin`. On the installed
@@ -166,8 +168,10 @@ misses files that maintainer scripts create).
   same manifest's files. Publishing, promotion and the weekly refresh run one at a time
   (a shared concurrency group). Each publish uploads pool files and indexes first and
   switches the signed `InRelease` last; indexes are also served by hash
-  (`Acquire-By-Hash`). Pruning keeps every file that either channel, or any metadata still
-  within its `Valid-Until`, refers to.
+  (`Acquire-By-Hash`). Source packages are published with their packages (`deb-src`); a
+  package without its source is refused. Pruning keeps every file that either channel, or
+  any metadata still within its `Valid-Until`, refers to, and a source for three years
+  after its package is gone (`docs/plans/sources.md`).
 - The AI model manifest (M4) could ship as a `.deb` from this repository instead of a
   separately signed file: apt's check then covers it, and the key has one use. To decide
   in M4.
@@ -266,7 +270,9 @@ point release could change it on installed machines.
 2. The owner decides hosting and the domain; the key is made (primary offline, signing
    subkey in the protected environment). First, because both are written into packages
    and installs.
-3. Package the parts one at a time, the image installing each package in place of its
+3. First move `vesper-search` to a `debian/` folder with a source package (step 8 of
+   `docs/plans/sources.md`); every later package follows that pattern. Then
+   package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent` and `vesper-theme` first,
    then `vesper-branding`, the launcher and Settings, then `vesper-defaults`. Each gets its
    `Depends` and the ownership checks from the first.

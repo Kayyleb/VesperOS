@@ -45,8 +45,8 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 ## Milestone 5: public release
 - [x] License chosen: GPL-3.0-or-later
 - [ ] Matching source published with every ISO (the GPL asks for it): Debian's source packages
-      (live-build can collect them), Fluent, vesper-search's crates and the Vesper commit,
-      which the image should record
+      in the exact versions, Fluent, vesper-search's crates and the Vesper commit, which the
+      image should record (plan, draft: `docs/plans/sources.md`)
 - [x] Brave Origin isn't in the ISO (its terms don't clearly allow that): it installs from
       Brave's own repository the first time the browser is opened
 - [ ] Docs site, issue templates, contribution guide (project page, issue forms and
