@@ -10,7 +10,6 @@ unit=vesper-search.service
 python3 -I - "$data" "$unit" "$work" <<'PY'
 from configparser import ConfigParser, DuplicateOptionError
 from pathlib import Path
-import shlex
 import sys
 
 data, unit, work = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
@@ -90,13 +89,9 @@ else:
 
 packages = Path("config/package-lists/desktop.list.chroot").read_text().splitlines()
 assert "dbus-user-session" in {line.partition("#")[0].strip() for line in packages}, "missing dbus-user-session"
-script = Path("tools/build-deb.sh").read_text().replace("\\\n", " ")
-installs = [shlex.split(line, comments=True) for line in script.splitlines()
-            if line.lstrip().startswith("install ")]
+installs = [line.split() for line in Path("src/vesper-search/debian/install").read_text().splitlines()]
 for name, directory in ((unit, "usr/lib/systemd/user"), (activation, "usr/share/dbus-1/services")):
-    dst = "$stage/" + directory
-    assert any(args[-2] == "$crate/data/" + name and args[-1].rstrip("/") in (dst, dst + "/" + name)
-               for args in installs), f"missing install of {name} to {directory}"
+    assert ["data/" + name, directory] in installs, f"missing install of {name} to {directory}"
 print("PASS: search unit, sandbox mutations, activation, runner and package installation")
 PY
 
