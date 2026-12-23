@@ -39,6 +39,9 @@ __pycache__/
 /dist/
 /config/packages.chroot/
 
+# Wallpaper packages made from default-wallpapers/ for the image build
+/config/includes.chroot/usr/src/vesper/wallpapers/
+
 # Which commit the image is built from, written by tools/build-id.sh
 /config/includes.chroot/usr/share/vesper/image.json
 

@@ -17,6 +17,7 @@ VESPER_DEBS ?=
 iso:
 	@[ -n "$(VESPER_DEBS)" ] || $(MAKE) deb
 	sh tools/stage-debs.sh "$(or $(VESPER_DEBS),dist)"
+	python3 tools/default-wallpapers.py
 	sh tools/build-id.sh
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \

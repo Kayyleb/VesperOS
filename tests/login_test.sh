@@ -8,7 +8,7 @@ trap 'exit 1' HUP INT TERM
 export LC_ALL=C
 
 hook=config/hooks/live/0160-login.hook.chroot
-wallpaper_hook=config/hooks/live/0150-wallpaper.hook.chroot
+wallpaper_hook=config/hooks/live/0152-default-wallpapers.hook.chroot
 includes=config/includes.chroot
 sddm_config=usr/lib/sddm/sddm.conf.d/vesper.conf
 theme_dir=usr/share/sddm/themes/breeze
@@ -54,11 +54,11 @@ print("PASS: vesper.conf selects Breeze, breeze_cursors, and the token font fami
 theme = read_ini(sys.argv[2])
 require(theme.get("General", "type", fallback="") == "image",
         "theme.conf.user must set [General] type=image")
-width, height = max(tokens["wallpaper"]["sizes"], key=lambda size: size[0] * size[1])
-expected = f"/usr/share/wallpapers/Vesper/contents/images_dark/{width}x{height}.png"
+# The link 0152-default-wallpapers.hook.chroot makes (tests/default_wallpapers_test.sh).
+expected = "/usr/share/vesper/login-background"
 require(theme.get("General", "background", fallback="") == expected,
         f"theme.conf.user must set [General] background={expected}")
-print("PASS: theme.conf.user selects the largest dark wallpaper by pixel area")
+print("PASS: theme.conf.user selects the default wallpaper's dark picture")
 PY
 
 grep -Eq '^[[:space:]]*sddm-theme-breeze[[:space:]]*$'     config/package-lists/desktop.list.chroot ||
