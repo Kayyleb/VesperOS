@@ -22,7 +22,7 @@ jobs:
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
       - name: Install test tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age xorriso squashfs-tools
       - name: Run tests
         run: make test
       - name: Generated files match design/tokens.json
@@ -169,6 +169,21 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
+      # The exact source of every program in the ISO, and nothing in it without one. A gap fails
+      # the build in the last step, so that the boot test still runs and has its say.
+      - name: Find the source of everything in the ISO
+        id: sources
+        continue-on-error: true
+        timeout-minutes: 15
+        run: make sources
+      - name: Upload the list of sources
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: source-manifest
+          path: dist/MANIFEST.json
+          if-no-files-found: ignore
+
       # Anyone with a GitHub account can download a public repository's artifacts, and an ISO
       # needs its source beside it (docs/plans/sources.md). So ordinary builds upload none,
       # and one started by hand uploads it encrypted to the owner (tools/test-iso.sh get).
@@ -223,3 +238,9 @@ jobs:
 
       - name: Check the firewall and AppArmor in the booted image
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt
+
+      - name: Everything in the ISO has its source
+        if: ${{ !cancelled() && steps.sources.outcome != 'success' && steps.sources.outcome != 'skipped' }}
+        run: |
+          echo 'No: see the step "Find the source of everything in the ISO" above'
+          exit 1
