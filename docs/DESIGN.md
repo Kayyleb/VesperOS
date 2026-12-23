@@ -65,7 +65,11 @@ bar. The owner's design, subject to change.
 |---|---|---|---|
 | Light backgrounds (`design/logo/vesper-light.svg`) | `#4e3d7e` | `#a08be8` | none |
 | Dark backgrounds (`design/logo/vesper-dark.svg`, boot splash) | `#cbbef7` | `#a08be8` | none |
-| App icon (`design/logo/vesper-icon.svg`, `vesper`; dock, installer, About this System) | `#cbbef7` | `#e4dcff` | `#4e3d7e` rounded tile |
+| App icon (`design/logo/vesper-icon.svg`, `vesper`; dock, About this System) | `#cbbef7` | `#e4dcff` | `#4e3d7e` rounded tile |
+| Welcome's icon (`vesper-welcome`) | `#4e3d7e` | `#a08be8` | `#e4dcff` rounded tile |
+
+The installer's icon (`vesper-installer`) is the app icon with a badge: an arrow onto a line.
+They keep the launcher, Welcome and the installer apart in the dock.
 
 The star keeps one color on light and dark backgrounds. Each square-root color reaches
 3:1 against its backgrounds, WCAG's rule for graphics; `logo.py` refuses to write if one

@@ -10,6 +10,8 @@ the end of its bar. Writes:
   DIR/vesper-icon.svg    the app icon: the mark on a purple rounded tile, for any background
   ICONS/vesper.svg       the app icon in hicolor (scalable apps): os-release's LOGO and the
                          launcher's dock button
+  ICONS/vesper-welcome.svg   Welcome's icon: the same tile with its colors the other way
+                         round, so the dock doesn't show two alike
 
 Other generators draw the mark through mark_group() and icon(): installer.py (the
 installer's logo and the Install Vesper icon) and bootsplash.py (the boot menu splash).
@@ -71,9 +73,11 @@ def mark(tokens, mode):
     ]) + "\n"
 
 
-def icon(tokens, size):
-    """The app icon: the mark on a rounded tile, drawn in a 512 box shown at size px."""
-    tile = tokens["logo"]["tile"]
+def icon(tokens, size, colors="tile", badge=""):
+    """The app icon: the mark on a rounded tile, drawn in a 512 box shown at size px.
+
+    colors names the logo tokens' fill, root and star; badge is SVG drawn on top."""
+    tile = {**tokens["logo"]["tile"], **tokens["logo"][colors]}
     logo = tokens["logo"]
     n = W.num
     side = 512
@@ -84,6 +88,7 @@ def icon(tokens, size):
         HEADER,
         f'<rect width="{side}" height="{side}" rx="{n(side * tile["radius"])}" fill="{tile["fill"]}"/>',
         mark_group(tokens, tile, side / 2, side / 2, height),
+        *([badge] if badge else []),
         "</svg>",
     ]) + "\n"
 
@@ -120,7 +125,7 @@ def check(tokens):
         failures.append(f"logo.tile.radius: needs 0..0.5 of the side, got {tile.get('radius')!r}")
     if not (number(tile.get("mark_width")) and 0 < tile["mark_width"] <= 1):
         failures.append(f"logo.tile.mark_width: needs more than 0 and at most 1, got {tile.get('mark_width')!r}")
-    for group in ("light", "dark", "tile"):
+    for group in ("light", "dark", "tile", "welcome_tile"):
         for key in ("fill", "root", "star"):
             if key in logo[group] and not color(logo[group][key]):
                 failures.append(f"logo.{group}.{key}: not a #rrggbb color: {logo[group][key]!r}")
@@ -128,7 +133,8 @@ def check(tokens):
              ("light root", logo["light"]["root"], "light view", tokens["modes"]["light"]["surface"]["view"]),
              ("dark root", logo["dark"]["root"], "dark window", tokens["modes"]["dark"]["surface"]["window"]),
              ("dark root", logo["dark"]["root"], "dark sky", tokens["modes"]["dark"]["sky"]),
-             ("tile root", logo["tile"]["root"], "tile", logo["tile"]["fill"])]
+             ("tile root", logo["tile"]["root"], "tile", logo["tile"]["fill"]),
+             ("welcome_tile root", logo["welcome_tile"]["root"], "welcome tile", logo["welcome_tile"]["fill"])]
     for name, fg, bg_name, bg in pairs:
         if not (color(fg) and color(bg)):
             continue
@@ -148,7 +154,7 @@ def build(tokens):
         "vesper-dark.svg": mark(tokens, "dark"),
         "vesper-icon.svg": icon(tokens, 256),
     }
-    icons = {"vesper.svg": icon(tokens, 128)}
+    icons = {"vesper.svg": icon(tokens, 128), "vesper-welcome.svg": icon(tokens, 128, "welcome_tile")}
     return files, icons, []
 
 
