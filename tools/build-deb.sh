@@ -6,7 +6,7 @@
 # The crates are vendored into OUTDIR/vendor from Cargo.lock (checksums checked) unless
 # already there; --vendor-only stops after that, so the build itself can run with the
 # network off (make deb does). The build is --frozen --offline: exactly the pinned
-# sources, nothing fetched.
+# sources, nothing fetched. VESPER_COMMIT, if set, is noted in the package.
 set -eu
 
 vendor_only=false
@@ -75,6 +75,8 @@ Description: Vesper's file-name index
  Indexes file and folder names in the user's home folder for the Vesper launcher.
  Names and paths only, never file contents; nothing leaves the computer.
 CONTROL
+# The commit it is built from, which the image's must be too (tools/source-bundle.py list).
+[ -z "${VESPER_COMMIT:-}" ] || printf 'Vesper-Commit: %s\n' "$VESPER_COMMIT" >>"$stage/DEBIAN/control"
 printf 'vesper-search %s, part of Vesper.\n' "$version" >"$stage/usr/share/doc/vesper-search/README"
 
 # vesper-search's own license, then notices of the crates built into the binary (normal
