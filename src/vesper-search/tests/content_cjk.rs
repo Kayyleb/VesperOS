@@ -610,6 +610,12 @@ fn traces(db: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// That a test has something to clean: SQLite before 3.55 leaves traces of what is deleted.
+/// Later ones may leave none; then the rest of the test still holds, with less to show.
+fn leaves_traces(any: bool) {
+    assert!(any || rusqlite::version_number() >= 3_055_000, "nothing to clean");
+}
+
 /// FTS5's secure-delete leaves a deleted word that began a page of the index as the page's
 /// key. `clean_index` takes those out too, in steps, and nothing of the words is left in the
 /// file; also in an index of one segment, after a delete or a crash halfway, and at once
@@ -711,7 +717,7 @@ fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
         .unwrap();
     assert_eq!(segments, 1);
     s.delete_text(500).unwrap();
-    assert!(!traces(&db).is_empty());
+    leaves_traces(!traces(&db).is_empty());
     assert_eq!(s.clean_index(1).unwrap(), Cleaning::More);
     s.detach_content().unwrap();
     s.attach_content(&db).unwrap();
@@ -748,7 +754,7 @@ fn texts_stored_between_its_steps_dont_disturb_a_clean_up() {
     for i in (10..200).step_by(10) {
         s.delete_text(i).unwrap();
     }
-    assert!(!traces(&db).is_empty());
+    leaves_traces(!traces(&db).is_empty());
     let mut steps = 1;
     let ended = loop {
         match s.clean_index(16).unwrap() {

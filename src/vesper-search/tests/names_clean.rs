@@ -8,7 +8,7 @@ use common::{Allow, FakeNotify, TempDir, changed, drain};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use vesper_search::content::{self, Identity};
-use vesper_search::live::{Engine, Never, QUIET};
+use vesper_search::live::{Engine, Never, QUIET, QUIET_MOST};
 use vesper_search::policy::Policy;
 use vesper_search::query::parse;
 use vesper_search::search;
@@ -73,6 +73,12 @@ fn fill(s: &Store, root: i64, name: &str, n: usize, gone: bool, seed: u64) -> i6
     }
     s.commit().unwrap();
     dir
+}
+
+/// That a test has something to clean: SQLite before 3.55 leaves traces of what is deleted.
+/// Later ones may leave none; then the rest of the test still holds, with less to show.
+fn leaves_traces(any: bool) {
+    assert!(any || rusqlite::version_number() >= 3_055_000, "nothing to clean");
 }
 
 /// Page keys of the names index with a letter only the deleted names had.
@@ -157,7 +163,7 @@ fn cleaning_the_names_takes_out_the_last_traces_of_deleted_ones() {
 
     s.delete_subtree(gone).unwrap();
     assert!(s.checkpoint().unwrap());
-    assert!(traces(&db) > 0, "secure-delete alone leaves some");
+    leaves_traces(traces(&db) > 0);
     assert!(s.names_due(NOW).unwrap());
     s.take_deleted();
     let steps = clean(&s);
@@ -289,7 +295,11 @@ fn a_clean_up_waits_until_no_name_was_added_for_a_while() {
     let home = t.dir("home");
     t.file("home/log.txt");
     let mut e = engine(&t);
-    assert_eq!(QUIET, Duration::from_secs(60));
+    assert_eq!(
+        (QUIET, QUIET_MOST),
+        (Duration::from_secs(60), Duration::from_secs(600))
+    );
+    assert_eq!(e.quiet_most, QUIET_MOST);
     e.quiet = Duration::from_millis(400);
     let root = e.store.find(&home).unwrap().unwrap();
     let kept = fill(&e.store, root, "kept", 3000, false, 1);
@@ -360,7 +370,7 @@ fn names_added_between_its_steps_dont_disturb_a_clean_up() {
     assert_eq!(s.rewrite(|| false).unwrap(), Rewrite::Done);
     s.delete_subtree(second).unwrap();
     assert!(s.checkpoint().unwrap());
-    assert!(traces(&db) > 0);
+    leaves_traces(traces(&db) > 0);
     drop(s);
     let now = NOW + WEEK;
     let mut steps = 1;
@@ -459,7 +469,8 @@ fn no_whole_name_of_a_deleted_file_stays_in_the_file() {
     e.store.delete_subtree(gone).unwrap();
     assert!(e.store.checkpoint().unwrap());
     e.store.take_deleted();
-    assert!(in_files(&db, b"-qzwxqzwx") > 0, "secure-delete alone leaves some");
+    let left = in_files(&db, b"-qzwxqzwx") > 0;
+    leaves_traces(left);
     let mut merged = false;
     let ended = loop {
         if let Some(ended) = e.clean(NOW, || false).unwrap() {
@@ -467,7 +478,10 @@ fn no_whole_name_of_a_deleted_file_stays_in_the_file() {
         }
         if e.store.rewrite_due().unwrap() {
             merged = true;
-            assert!(in_files(&db, b"-qzwxqzwx") > 0, "the merge doesn't reach them");
+            assert!(
+                !left || in_files(&db, b"-qzwxqzwx") > 0,
+                "the merge doesn't reach them"
+            );
         }
     };
     assert!(merged);
@@ -536,6 +550,111 @@ fn writing_the_file_anew_can_be_stopped_and_needs_space() {
     merge(&mut e, NOW + 2 * WEEK);
     let plenty = 2 * size + (1 << 30);
     assert_eq!(e.store.rewrite_within(plenty, || false).unwrap(), Rewrite::Done);
+    sound(&db);
+}
+
+/// An index whose merge is done and whose file waits to be written anew, for the last time.
+fn at_the_last_try(t: &TempDir) -> Store {
+    let (s, root) = opened(t);
+    fill(&s, root, "kept", 5000, false, 1);
+    let gone = fill(&s, root, "gone", 100, true, 100_000);
+    s.delete_subtree(gone).unwrap();
+    while s.clean_names(64, NOW).unwrap() == Cleaning::More {}
+    for _ in 0..2 {
+        assert_eq!(s.rewrite(|| true).unwrap(), Rewrite::Stopped);
+    }
+    assert!(s.checkpoint().unwrap());
+    assert_eq!(meta(&t.path("index.sqlite"), "rewrite"), Some(1));
+    s
+}
+
+/// However the last try ends, short of success, the rest is owed to the next clean-up.
+#[test]
+fn a_last_try_that_fails_isnt_forgotten() {
+    // Its folder can't be looked at: nothing was tried.
+    let t = TempDir::new();
+    let s = at_the_last_try(&t);
+    let away = t.0.with_extension("away");
+    std::fs::rename(&t.0, &away).unwrap();
+    let looked = s.rewrite(|| panic!("begun"));
+    std::fs::rename(&away, &t.0).unwrap();
+    assert!(looked.is_err());
+    assert!(s.rewrite_due().unwrap());
+    drop(s);
+
+    // Damage in the file, which VACUUM meets.
+    let db = t.path("index.sqlite");
+    let (page, size): (u64, u64) = raw(&db)
+        .query_row(
+            "SELECT rootpage, (SELECT page_size FROM pragma_page_size)
+             FROM sqlite_master WHERE name = 'entries_initials'",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )
+        .unwrap();
+    let s = Store::open(&db).unwrap();
+    s.checkpoint().unwrap();
+    drop(s);
+    let file = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+    std::os::unix::fs::FileExt::write_all_at(&file, &vec![0xFF; size as usize], (page - 1) * size).unwrap();
+    let s = Store::open(&db).unwrap();
+    assert!(s.rewrite(|| false).is_err());
+    assert!(!s.rewrite_due().unwrap());
+    assert!(!s.names_due(NOW + 60).unwrap());
+    assert!(s.names_due(NOW + WEEK).unwrap());
+}
+
+/// A last try that succeeds leaves owed what was: nothing, or names deleted during the merge.
+#[test]
+fn a_last_try_that_succeeds_leaves_owed_what_was() {
+    for deleted_meanwhile in [false, true] {
+        let t = TempDir::new();
+        let s = at_the_last_try(&t);
+        if deleted_meanwhile {
+            let kept = s.find(Path::new("/r/kept")).unwrap().unwrap();
+            s.delete_children(kept).unwrap();
+        }
+        assert_eq!(s.rewrite(|| false).unwrap(), Rewrite::Done);
+        assert_eq!(s.names_due(NOW + WEEK).unwrap(), deleted_meanwhile);
+        sound(&t.path("index.sqlite"));
+    }
+}
+
+/// Run by the test below in a process of its own, which it kills in the middle of a VACUUM.
+#[test]
+fn child_that_stays_in_a_vacuum() {
+    let Some(db) = std::env::var_os("VESPER_VACUUM_CHILD") else {
+        return;
+    };
+    let s = Store::open(Path::new(&db)).unwrap();
+    let _ = s.rewrite(|| {
+        println!("in it");
+        std::thread::sleep(Duration::from_secs(60));
+        false
+    });
+}
+
+#[test]
+fn a_kill_during_the_last_try_isnt_forgotten() {
+    use std::io::{BufRead, BufReader};
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    drop(at_the_last_try(&t));
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_that_stays_in_a_vacuum", "--nocapture"])
+        .env("VESPER_VACUUM_CHILD", &db)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = BufReader::new(child.stdout.take().unwrap());
+    let began = out.lines().any(|l| l.unwrap().contains("in it"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(began);
+    let s = Store::open(&db).unwrap();
+    assert!(!s.rewrite_due().unwrap());
+    assert!(!s.names_due(NOW + 60).unwrap());
+    assert!(s.names_due(NOW + WEEK).unwrap());
     sound(&db);
 }
 

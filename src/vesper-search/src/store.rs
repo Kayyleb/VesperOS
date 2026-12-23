@@ -1535,34 +1535,38 @@ impl Store {
         let page: i64 = self.conn.query_row("PRAGMA main.page_size", [], |r| r.get(0))?;
         let needs = 2 * (pages * page) as u64 + SPACE_MARGIN;
         if free < needs {
-            self.give_up_rewrite()?;
+            // Left for the next clean-up, a week after this one began.
+            self.atomic(|| {
+                self.set_meta("rewrite", 0)?;
+                self.set_stale(&NAMES, true)
+            })?;
             return Ok(Rewrite::NoSpace);
         }
-        // Counted before it begins, so a crash counts too.
-        self.set_meta("rewrite", tries - 1)?;
+        // Counted before it begins, so a crash counts too; and after the last try the rest is
+        // the next clean-up's, however that try ends.
+        let stale = self.fts_state(&NAMES)?.stale;
+        self.atomic(|| {
+            self.set_meta("rewrite", tries - 1)?;
+            self.set_stale(&NAMES, stale || tries == 1)
+        })?;
         self.conn.progress_handler(1000, Some(stop))?;
         let made = self.conn.execute_batch("VACUUM main");
         self.conn.progress_handler(1000, None::<fn() -> bool>)?;
         match made {
             Ok(()) => {
-                self.set_meta("rewrite", 0)?;
+                self.atomic(|| {
+                    self.set_meta("rewrite", 0)?;
+                    // Names deleted during the merge are still owed.
+                    self.set_stale(&NAMES, stale)
+                })?;
                 self.note_deleted(1);
                 Ok(Rewrite::Done)
             }
             Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::OperationInterrupted => {
-                if tries == 1 {
-                    self.give_up_rewrite()?;
-                }
                 Ok(Rewrite::Stopped)
             }
             Err(e) => Err(e.into()),
         }
-    }
-
-    /// Leaves the rest of this clean-up for the next, a week after this one began.
-    fn give_up_rewrite(&self) -> Result<()> {
-        self.set_meta("rewrite", 0)?;
-        self.set_stale(&NAMES, true)
     }
 
     /// The generation number for a new crawl.
@@ -2508,6 +2512,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(postings, 0);
+    }
+
+    /// What the system's own `df` says, give or take what others write meanwhile.
+    #[test]
+    fn free_space_is_what_the_disk_has() {
+        let dir = std::env::temp_dir();
+        let free = free_space(&dir).unwrap();
+        let out = std::process::Command::new("df")
+            .arg("-Pk")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        // Counted from the size used in percent, as a file system's name may hold spaces.
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let percent = fields.iter().position(|f| f.ends_with('%')).unwrap();
+        let df = fields[percent - 1].parse::<u64>().unwrap() * 1024;
+        assert!(free.abs_diff(df) < df / 5 + (1 << 30), "{free}, df says {df}");
+        assert!(free_space(&dir.join("no such folder")).is_err());
     }
 
     /// The record read against FTS5 itself: a merge begun and not finished, and its end. Cut
