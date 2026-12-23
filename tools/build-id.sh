@@ -13,7 +13,7 @@
 #
 # Limits: file modes, and what earlier `lb config` runs left in config/{binary,bootstrap,
 # chroot,common,source}, don't count. Nor does what is inside the files the build fetches or
-# makes (the vesper-search .deb, also one named by VESPER_DEB): those are known by name.
+# makes (Vesper's own .debs, also ones from VESPER_DEBS): those are known by name.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -33,9 +33,7 @@ strays() {
 		'' | config/binary | config/bootstrap | config/chroot | config/common | config/source) ;;
 		config/package-lists/live.list.chroot) ;;
 		config/includes.chroot/usr/share/vesper/image.json) ;;
-		config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz) ;;
-		config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256) ;;
-		config/packages.chroot/vesper-search_*.deb) ;;
+		config/packages.chroot/vesper-*_*.deb) ;;
 		config/hooks/normal/* | config/hooks/live/0010-* | config/hooks/live/0050-*)
 			# lb config links to live-build's own hooks; a file is somebody's.
 			[ -L "$file" ] || printf '!! %s\n' "$file"

@@ -1,20 +1,24 @@
 #!/bin/sh
-# build-deb.sh files|fetch|build|rebuild|copyright [OUTDIR]: vesper-search's Debian
-# package, .deb and source package, in OUTDIR (default: .). `make deb` and its neighbours run
-# it: files on this computer, the rest in the container of tools/deb-build.Dockerfile. Only
-# fetch and copyright need the network.
+# build-deb.sh STEP PACKAGE [OUTDIR]: a Vesper package, .deb and source package, in OUTDIR
+# (default: .). A package is a folder of src/ with a debian/ folder in it: vesper-search and
+# vesper-icons-fluent. `make deb` and its neighbours run this: files on this computer, the
+# rest in the container of tools/deb-build.Dockerfile. Only fetch and copyright need the
+# network.
 #
-#   files      list in OUTDIR/files.list what may go into the source package: what git
+#   outside    print what goes into the .orig archive from outside src/PACKAGE
+#   files      list in OUTDIR/PACKAGE.files what may go into the source package: what git
 #              tracks (in an unpacked archive without .git: everything but hidden files and
 #              target/). Stops on a file git doesn't know, so a private note is never packed
-#   fetch      download the crates of Cargo.lock and write the source package's two .orig
-#              archives: the program and the crates. With ORIG_DIR=folder, take both from
-#              that published source package instead, if they hold the same
-#   build      add src/vesper-search/debian, run dpkg-buildpackage, then lintian, whose
-#              errors fail the build
+#   fetch      write the source package's .orig archives. vesper-search: the program, and the
+#              crates of Cargo.lock, downloaded. vesper-icons-fluent: upstream's own archive,
+#              as pinned in tools/fetch-fluent.sh. With ORIG_DIR=folder, take them from that
+#              published source package instead, if they hold the same
+#   build      add src/PACKAGE/debian, run dpkg-buildpackage, then lintian, whose errors fail
+#              the build. A file that config/includes.chroot has too also fails it: that
+#              folder is copied over the installed packages
 #   rebuild    unpack the finished source package elsewhere, as `apt-get source` does,
 #              build it again and compare the .debs byte for byte
-#   copyright  download the crates and write debian/copyright from them
+#   copyright  (vesper-search) download the crates and write debian/copyright from them
 #
 # Dates come from debian/changelog, never from the clock or the commit, and file modes are
 # set here: the same source always gives the same files.
@@ -25,25 +29,46 @@ die() {
 	exit 1
 }
 
-step=${1:-}
+step=${1:-} package=${2:-}
 case $step in
-files | fetch | build | rebuild | copyright) ;;
-*) echo "usage: build-deb.sh files|fetch|build|rebuild|copyright [OUTDIR]" >&2; exit 2 ;;
+outside | files | fetch | build | rebuild | copyright) ;;
+*) echo "usage: build-deb.sh outside|files|fetch|build|rebuild|copyright PACKAGE [OUTDIR]" >&2; exit 2 ;;
 esac
-out=${2:-.}
 root=$(cd "$(dirname "$0")/.." && pwd)
-crate=$root/src/vesper-search
+source=$root/src/$package
+[ -n "$package" ] && [ -f "$source/debian/changelog" ] || die "no package src/$package/debian"
+
+case $package in
+vesper-icons-fluent) outside= ;;
+*) outside=LICENSE ;;
+esac
+if [ "$step" = outside ]; then
+	printf '%s\n' "$outside"
+	exit
+fi
+
+out=${3:-.}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
 # 0.2.0-1+deb13 is upstream version 0.2.0. Cargo writes a pre-release 0.2.0-rc1, Debian
-# 0.2.0~rc1, which apt sorts before 0.2.0.
-version=$(sed -n '1s/^vesper-search (\(.*\)) .*/\1/p' "$crate/debian/changelog")
+# 0.2.0~rc1, which apt sorts before 0.2.0. Fluent's release 2026-07-27 is 2026.07.27.
+version=$(sed -n "1s/^$package (\(.*\)) .*/\1/p" "$source/debian/changelog")
 upstream=${version%-*}
-name=vesper-search_$upstream
-cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$crate/Cargo.toml" | head -n 1)
-[ -n "$version" ] && [ "$upstream" = "$(printf %s "$cargo_version" | sed 's/-/~/')" ] ||
-	die "debian/changelog says '$version', Cargo.toml '$cargo_version'"
+name=${package}_$upstream
+[ -n "$version" ] || die "no version in src/$package/debian/changelog"
+case $package in
+vesper-search)
+	theirs=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$source/Cargo.toml" | head -n 1)
+	[ "$upstream" = "$(printf %s "$theirs" | sed 's/-/~/')" ] ||
+		die "debian/changelog says '$version', Cargo.toml '$theirs'"
+	;;
+vesper-icons-fluent)
+	theirs=$(sed -n 's/^TAG=//p' "$root/tools/fetch-fluent.sh")
+	[ "$upstream" = "$(printf %s "$theirs" | tr - .)" ] ||
+		die "debian/changelog says '$version', tools/fetch-fluent.sh '$theirs'"
+	;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -52,13 +77,13 @@ umask 022
 
 # copy_files FROM TO: the listed files below FROM (a path in the repository) into TO.
 copy_files() {
-	[ -s "$out/files.list" ] || die "no files.list; run build-deb.sh files first (make deb does)"
+	[ -s "$out/$package.files" ] || die "no $package.files; run build-deb.sh files first (make deb does)"
 	while IFS= read -r file; do
 		case $file in "$1"/*) ;; *) continue ;; esac
 		to=$2/${file#"$1"/}
 		mkdir -p "$(dirname "$to")"
 		cp "$root/$file" "$to"
-	done <"$out/files.list"
+	done <"$out/$package.files"
 }
 
 # pack FOLDER ARCHIVE: a tar of $work/FOLDER whose bytes depend on its contents only.
@@ -69,18 +94,23 @@ pack() {
 	rm "$work/pack.tar"
 }
 
-# reuse FOLDER ARCHIVE: take ARCHIVE from ORIG_DIR. Its hash must be the one in the .dsc
-# there, and it must hold what $work/FOLDER does: a repository never takes other bytes under
-# a published name, and changed code needs a new version.
-reuse() {
+# published ARCHIVE: ARCHIVE in ORIG_DIR must have the hash that the .dsc there names. A
+# repository never takes other bytes under a published name.
+published() {
 	want=$(sed -n "/^Checksums-Sha256:/,/^[^ ]*:\$/s/^ \([0-9a-f]\{64\}\) [0-9]* $2\$/\1/p" \
 		"$ORIG_DIR/$name"-*.dsc | sort -u)
 	got=$(sha256sum <"$ORIG_DIR/$2")
 	[ "$want" = "${got%% *}" ] || die "$2 in $ORIG_DIR is not the one its .dsc names"
+}
+
+# reuse FOLDER ARCHIVE: take ARCHIVE from ORIG_DIR. It must hold what $work/FOLDER does:
+# changed code needs a new version.
+reuse() {
+	published "$2"
 	mkdir -p "$work/published"
 	tar -C "$work/published" -xf "$ORIG_DIR/$2"
 	diff -r "$work/published/$1" "$work/$1" >&2 ||
-		die "$2 was published with other contents; raise the version in Cargo.toml"
+		die "$2 was published with other contents; raise the version"
 	cp "$ORIG_DIR/$2" "$out/$2"
 }
 
@@ -88,7 +118,7 @@ reuse() {
 # Cargo.lock, but would take an edited copy left from an earlier build as it is.
 vendor_crates() {
 	CARGO_HOME=$work/cargo-home cargo vendor --locked --versioned-dirs \
-		--manifest-path "$crate/Cargo.toml" "$work/vendor" >/dev/null
+		--manifest-path "$source/Cargo.toml" "$work/vendor" >/dev/null
 	python3 "$root/tools/deb-copyright.py" "$work/vendor" >"$work/copyright"
 }
 
@@ -96,63 +126,100 @@ case $step in
 files)
 	if [ -e "$root/.git" ]; then
 		git -C "$root" -c core.quotePath=false ls-files --others --exclude-standard -- \
-			src/vesper-search >"$work/strays"
+			"src/$package" >"$work/strays"
 		if [ -s "$work/strays" ]; then
 			cat "$work/strays" >&2
 			die "git doesn't track the files above; git add them, or move them away"
 		fi
-		git -C "$root" -c core.quotePath=false ls-files -- LICENSE src/vesper-search >"$work/list"
+		# shellcheck disable=SC2086 # one word per path
+		git -C "$root" -c core.quotePath=false ls-files -- $outside "src/$package" >"$work/list"
 	else
-		(cd "$root" && find LICENSE src/vesper-search \( -name '.*' -o -path src/vesper-search/target \) \
+		# shellcheck disable=SC2086
+		(cd "$root" && find $outside "src/$package" \( -name '.*' -o -path "src/$package/target" \) \
 			-prune -o -type f -print) >"$work/list"
 	fi
-	cp "$work/list" "$out/files.list"
+	cp "$work/list" "$out/$package.files"
 	;;
 copyright)
+	[ "$package" = vesper-search ] || die "$package's debian/copyright is written by hand"
 	vendor_crates
-	cp "$work/copyright" "$crate/debian/copyright"
+	cp "$work/copyright" "$source/debian/copyright"
 	;;
 fetch)
-	copy_files src/vesper-search "$work/vesper-search-$upstream"
-	rm -r "$work/vesper-search-$upstream/debian"
-	cp "$root/LICENSE" "$work/vesper-search-$upstream/"
-	vendor_crates
-	cmp "$work/copyright" "$crate/debian/copyright" ||
-		die "debian/copyright is out of date; run make deb-copyright"
+	if [ "$package" = vesper-icons-fluent ]; then
+		archive=$name.orig.tar.gz
+		if [ -n "${ORIG_DIR:-}" ]; then
+			published "$archive"
+			cp "$ORIG_DIR/$archive" "$out/$archive"
+		fi
+		# Downloads only what isn't there already, and checks it.
+		sh "$root/tools/fetch-fluent.sh" "$out/$archive"
+		[ -z "${ORIG_DIR:-}" ] || cmp "$ORIG_DIR/$archive" "$out/$archive" ||
+			die "$archive was published with other contents than tools/fetch-fluent.sh pins"
+		exit
+	fi
+	copy_files "src/$package" "$work/$package-$upstream"
+	rm -r "$work/$package-$upstream/debian"
+	for file in $outside; do
+		mkdir -p "$work/$package-$upstream/$(dirname "$file")"
+		cp "$root/$file" "$work/$package-$upstream/$file"
+	done
 	# The oldest entry of this upstream version: a new Debian revision must not change
 	# the .orig archives.
-	orig_date=$(awk -v want="($upstream-" '
-		/^vesper-search / { ours = index($2, want) == 1 }
+	orig_date=$(awk -v want="($upstream-" -v name="$package" '
+		/^[^ ]/ { ours = $1 == name && index($2, want) == 1 }
 		/^ -- / && ours { sub(/^.*>  /, ""); date = $0 }
-		END { print date }' "$crate/debian/changelog")
+		END { print date }' "$source/debian/changelog")
 	[ -n "$orig_date" ] || die "no date for $upstream in debian/changelog"
 	if [ -n "${ORIG_DIR:-}" ]; then how=reuse; else how=pack; fi
-	$how "vesper-search-$upstream" "$name.orig.tar.xz"
-	$how vendor "$name.orig-vendor.tar.xz"
+	if [ "$package" = vesper-search ]; then
+		vendor_crates
+		cmp "$work/copyright" "$source/debian/copyright" ||
+			die "debian/copyright is out of date; run make deb-copyright"
+		$how vendor "$name.orig-vendor.tar.xz"
+	fi
+	$how "$package-$upstream" "$name.orig.tar.xz"
 	;;
 build)
-	cp "$out/$name.orig.tar.xz" "$out/$name.orig-vendor.tar.xz" "$work/"
-	tree=$work/vesper-search-$upstream
-	tar -C "$work" -xf "$work/$name.orig.tar.xz"
-	tar -C "$tree" -xf "$work/$name.orig-vendor.tar.xz"
-	copy_files src/vesper-search/debian "$tree/debian"
+	tree=$work/$package-$upstream
+	mkdir "$tree"
+	for archive in "$out/$name".orig*.tar.*; do
+		cp "$archive" "$work/"
+		case $archive in
+		*.orig-*) tar -C "$tree" -xf "$archive" ;;
+		*) tar -C "$tree" --strip-components=1 -xf "$archive" ;;
+		esac
+	done
+	copy_files "src/$package/debian" "$tree/debian"
 	# The checkout's modes depend on the person's umask.
 	find "$tree/debian" -type d -exec chmod 755 {} +
 	find "$tree/debian" -type f -exec chmod 644 {} +
 	chmod 755 "$tree/debian/rules"
 	(cd "$tree" && dpkg-buildpackage -us -uc)
 	lintian --fail-on error --tag-display-limit 0 "$work"/*.changes
-	for file in "$work"/vesper-search*; do
+	(cd "$root/config/includes.chroot" && find . ! -type d) | LC_ALL=C sort >"$work/includes"
+	for deb in "$work"/*.deb; do
+		dpkg-deb --fsys-tarfile "$deb" >"$work/payload.tar"
+		tar -tf "$work/payload.tar" | LC_ALL=C sort | LC_ALL=C comm -12 "$work/includes" - >"$work/both"
+		if [ -s "$work/both" ]; then
+			cat "$work/both" >&2
+			die "config/includes.chroot would overwrite the files above of ${deb##*/}"
+		fi
+	done
+	for file in "$work/$package"[_-]*; do
 		[ -d "$file" ] || cp "$file" "$out/"
 	done
 	;;
 rebuild)
-	dpkg-source -x "$out/vesper-search_$version.dsc" "$work/again"
+	dpkg-source -x "$out/${package}_$version.dsc" "$work/again"
 	(cd "$work/again" && dpkg-buildpackage -us -uc -b)
-	for package in vesper-search vesper-search-dbgsym; do
-		deb=${package}_${version}_$(dpkg --print-architecture).deb
+	# Every .deb the build handed over.
+	sed -n '/^Checksums-Sha256:/,/^[^ ]/s/^ [0-9a-f]* [0-9]* \(.*\.deb\)$/\1/p' \
+		"$out/${package}_${version}_$(dpkg --print-architecture).changes" >"$work/debs"
+	[ -s "$work/debs" ] || die "no .deb in the .changes file"
+	while IFS= read -r deb; do
 		cmp "$out/$deb" "$work/$deb" || die "the source package gives another $deb"
 		echo "build-deb: $deb rebuilt from its source package, byte for byte the same"
-	done
+	done <"$work/debs"
 	;;
 esac

@@ -5,20 +5,18 @@ ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
 .PHONY: iso test-iso clean run lint test check-packages gen deb deb-rebuild deb-copyright deb-image rust-check
 
-# The image installs vesper-search from config/packages.chroot/: the .deb named by
-# VESPER_DEB (CI passes the one its deb job built and tested), else one built now with
-# make deb, so an image never ships an older daemon than the checkout.
+# The image installs Vesper's own packages (src/*/debian) from config/packages.chroot/: the
+# .debs in the folder VESPER_DEBS (CI passes the ones its deb jobs built and tested), else
+# built now with make deb. tools/stage-debs.sh takes only the checkout's own versions.
 #
 # lb clean comes first: live-build skips the stages an earlier build finished, and that image
 # would be named after a commit it wasn't built from. It keeps the downloaded packages
 # (cache/) but removes the previous build's vesper*.iso, so each build replaces the last ISO:
 # rename one to keep it. ISOs from make test-iso (test-RUN.iso) stay.
-VESPER_DEB ?=
+VESPER_DEBS ?=
 iso:
-	@[ -n "$(VESPER_DEB)" ] || $(MAKE) deb
-	mkdir -p config/packages.chroot && rm -f config/packages.chroot/vesper-search_*.deb
-	deb="$(VESPER_DEB)"; cp "$${deb:-$$(ls dist/vesper-search_*_amd64.deb)}" config/packages.chroot/
-	sh tools/fetch-fluent.sh
+	@[ -n "$(VESPER_DEBS)" ] || $(MAKE) deb
+	sh tools/stage-debs.sh "$(or $(VESPER_DEBS),dist)"
 	sh tools/build-id.sh
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
@@ -58,7 +56,7 @@ run:
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
 	sh tools/run-iso.sh "$(ISO)"
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/installer/* config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh)
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/installer/* config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh tests/packages/*.sh)
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:
@@ -70,27 +68,34 @@ lint:
 test:
 	@set -e; for t in tests/*.sh; do [ -e "$$t" ] || continue; echo "== $$t"; sh "$$t"; done
 
-# vesper-search (src/vesper-search): build its Debian package, the .deb and its source
-# package, in a trixie container with trixie's rustc, into dist/. The crates are vendored
-# first (network on); the build runs with the network off.
+# Vesper's own packages, each a folder of src/ with a debian/ folder: build the .deb and its
+# source package in a trixie container, into dist/. What a package needs is downloaded first
+# (vesper-search's crates, Fluent's archive); the build runs with the network off. One
+# package only: make deb PACKAGES=vesper-search
+PACKAGES ?= $(patsubst src/%/debian/changelog,%,$(wildcard src/*/debian/changelog))
 DEB_RUN = docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work
 DEB_IMAGE = vesper-deb-build
 # For a new Debian revision of a published version: the folder (in this one) with that
-# version's .dsc and .orig archives, which are then used as they are.
+# version's .dsc and .orig archives, which are then used as they are. With PACKAGES.
 ORIG_DIR ?=
 deb: deb-image
-	rm -f dist/vesper-search_* dist/vesper-search-dbgsym_*
-	sh tools/build-deb.sh files dist
-	$(DEB_RUN) -e ORIG_DIR="$(ORIG_DIR)" $(DEB_IMAGE) sh tools/build-deb.sh fetch dist
-	$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh build dist
+	set -e; for p in $(PACKAGES); do \
+		rm -f dist/$${p}_* dist/$$p-dbgsym_*; \
+		sh tools/build-deb.sh files $$p dist; \
+		$(DEB_RUN) -e ORIG_DIR="$(ORIG_DIR)" $(DEB_IMAGE) sh tools/build-deb.sh fetch $$p dist; \
+		$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh build $$p dist; \
+	done
 
-# Build the .deb again from the source package in dist/, network off: the same bytes?
+# Build the .debs again from the source packages in dist/, network off: the same bytes?
 deb-rebuild: deb-image
-	$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh rebuild dist
+	set -e; for p in $(PACKAGES); do \
+		$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh rebuild $$p dist; \
+	done
 
-# Rewrite debian/copyright after a change to Cargo.lock; make deb fails until it matches.
+# Rewrite vesper-search's debian/copyright after a change to Cargo.lock; make deb fails until
+# it matches.
 deb-copyright: deb-image
-	$(DEB_RUN) $(DEB_IMAGE) sh tools/build-deb.sh copyright dist
+	$(DEB_RUN) $(DEB_IMAGE) sh tools/build-deb.sh copyright vesper-search dist
 
 deb-image:
 	mkdir -p dist
