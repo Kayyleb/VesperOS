@@ -67,6 +67,59 @@ passes "changed packaging with a new revision"
 branch license && echo more >>"$repo/LICENSE" && commit license
 refuses "a changed LICENSE, which is in the .orig" "needs a new version"
 
+# Not only new, but higher than main's newest, in Debian's order; also when the entry for main's
+# version was rewritten instead of a new one added.
+g checkout -q main
+version 0.3.0-2+deb13 && commit "a later version"
+rewrite() {
+    printf 'vesper-search (%s) trixie; urgency=medium\n\n  * x\n\n -- V <v@example.invalid>  date\n\n' "$1" >"$work/new"
+    git -C "$repo" show main:src/vesper-search/debian/changelog | sed 1,6d >>"$work/new"
+    cp "$work/new" "$crate/debian/changelog"
+}
+for how in version rewrite; do
+    for lower in 0.2.0-1+deb13 0.3.0~rc1-9+deb13 0.3.0-1+deb13; do
+        branch lower && $how $lower && commit lower
+        refuses "$how: $lower after 0.3.0-2+deb13" "$lower needs a new revision in debian/changelog, higher than 0.3.0-2+deb13"
+        echo four >"$crate/src/main.rs" && commit code
+        refuses "$how: changed code, and $lower after 0.3.0-2+deb13" "$lower needs a new version"
+    done
+    branch higher && $how 0.3.0-10+deb13 && commit higher
+    passes "$how: revision 10 after 2"
+    echo four >"$crate/src/main.rs" && $how 0.10.0~rc1-1+deb13 && commit higher
+    passes "$how: changed code, and 0.10.0~rc1 after 0.3.0"
+done
+branch broken && echo nonsense >"$crate/debian/changelog" && commit broken
+refuses "a changelog without a version" "no version in the first line"
+g checkout -q main && g reset -q --hard HEAD~1
+
+# The order itself, and as dpkg has it where there is one.
+sed -n '/^higher() {/,/^}/p' tools/deb-version.sh >"$work/higher.sh"
+# shellcheck source=/dev/null
+. "$work/higher.sh"
+while read -r low high; do
+    higher "$high" "$low" || fail "$high must be higher than $low"
+    if higher "$low" "$high"; then fail "$low must not be higher than $high"; fi
+    if higher "$low" "$low"; then fail "$low must not be higher than itself"; fi
+    if command -v dpkg >/dev/null 2>&1; then
+        dpkg --compare-versions "$high" gt "$low" || fail "dpkg disagrees about $low and $high"
+    fi
+done <<'ORDER'
+0.1.0 0.1.0-1+deb13
+0.1.0-1+deb13 0.1.0-2+deb13
+0.1.0-9+deb13 0.1.0-10+deb13
+0.1.0-1+deb13 0.1.0-1+deb14
+0.1.0-9+deb13 0.1.1-1+deb13
+0.9.0-1+deb13 0.10.0-1+deb13
+1.0~rc1-1+deb13 1.0~rc2-1+deb13
+1.0~rc9-1+deb13 1.0-1+deb13
+1.0~~ 1.0~
+1.0 1.0a
+1.0a 1.0+b
+2026.07.27-1+deb13 2026.09.01-1+deb13
+9.9 1:0.1
+ORDER
+if higher 1.0-0 1.0 || higher 1.0 1.0-0 || higher 1.00 1.0; then fail "equal versions, written in other ways"; fi
+
 # main moves on; a branch without changes of its own still passes.
 g checkout -q main && g merge -q code
 # On main itself CI names the commit main was at before the push.
