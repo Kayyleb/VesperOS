@@ -28,6 +28,32 @@ use crate::query::Filters;
 /// Bumped when the schema changes; an index with another version is rebuilt.
 pub const SCHEMA_VERSION: i64 = 7;
 
+/// Marks the names index stale in the same transaction whenever a name leaves `entries`, by
+/// whatever path (`Store::clean_names`). A temporary trigger, made for each connection that
+/// writes, so an index made before it needs no other schema.
+const STALE_TRIGGERS: &str = "
+CREATE TEMP TRIGGER names_stale_ad AFTER DELETE ON main.entries BEGIN
+    UPDATE meta SET value = 1 WHERE key = 'stale' AND value != 1;
+END;
+CREATE TEMP TRIGGER names_stale_au AFTER UPDATE OF lname ON main.entries
+    WHEN old.lname != new.lname BEGIN
+    UPDATE meta SET value = 1 WHERE key = 'stale' AND value != 1;
+END;
+";
+
+/// The FTS5 index of the names, for [`Store::clean_names`].
+const NAMES: FtsIndex = FtsIndex {
+    schema: "main",
+    table: "names",
+};
+
+/// The row of a made-up name that [`Store::clean_names`] adds to `names` while it works.
+/// `entries` has none with it (they number from 1), so no search shows it.
+const FILLER: i64 = 0;
+
+/// At most one clean-up of the names index begins in this time ([`Store::names_due`]).
+pub const CLEAN_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
+
 /// The files SQLite keeps beside a database, by suffix.
 pub const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -227,6 +253,27 @@ pub struct Candidate {
 
 /// The columns of a [`Candidate`], from `entries e`.
 const CANDIDATE: &str = "e.id, e.lname, e.is_dir, e.mtime, e.size, e.ext, e.kinds";
+
+/// An FTS5 table that [`Store::clean_fts`] can clean, in a schema whose `meta` keeps its
+/// state.
+pub(crate) struct FtsIndex {
+    pub schema: &'static str,
+    pub table: &'static str,
+}
+
+/// What `meta` says of an FTS5 index.
+pub(crate) struct FtsState {
+    /// Words were deleted since the last clean-up began, so page keys may still hold some.
+    pub stale: bool,
+    /// A clean-up is under way.
+    pub cleaning: bool,
+}
+
+impl FtsState {
+    pub fn any(&self) -> bool {
+        self.stale || self.cleaning
+    }
+}
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -973,6 +1020,7 @@ impl Store {
             mime: Arc::clone(mime),
             content: Cell::new(false),
         };
+        store.conn.execute_batch(STALE_TRIGGERS)?;
         match schema {
             None => {
                 // Both in one transaction: an index never exists without its incarnation.
@@ -980,12 +1028,17 @@ impl Store {
                 store.set_meta("schema", SCHEMA_VERSION)?;
                 store.set_meta("incarnation", random_nonzero())?;
                 store.set_meta("globs2", mime.identity())?;
+                store.set_meta("stale", 0)?;
                 store.commit()?;
             }
             Some(SCHEMA_VERSION) => {
                 // An index left half-made by an older build gets its incarnation now.
                 if store.meta("incarnation")?.unwrap_or(0) == 0 {
                     store.set_meta("incarnation", random_nonzero())?;
+                }
+                // Made before clean-ups were: names may have been deleted from it.
+                if store.meta("stale")?.is_none() {
+                    store.set_meta("stale", 1)?;
                 }
             }
             Some(_) => return Err(Error::OldSchema),
@@ -1108,6 +1161,162 @@ impl Store {
         Ok(())
     }
 
+    /// Runs `f` whole or not at all: in a savepoint, so inside the caller's transaction or
+    /// as its own.
+    pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("SAVEPOINT whole")?;
+        let r = f().and_then(|v| {
+            self.conn.execute_batch("RELEASE whole")?;
+            Ok(v)
+        });
+        if r.is_err() {
+            // Fails harmlessly when SQLite has rolled back the whole transaction itself.
+            let _ = self.conn.execute_batch("ROLLBACK TO whole; RELEASE whole");
+        }
+        r
+    }
+
+    // ---- Cleaning an FTS5 index ----
+
+    fn fts_flag(&self, index: &FtsIndex, key: &str) -> Result<bool> {
+        let sql = format!("SELECT value != 0 FROM {}.meta WHERE key = ?1", index.schema);
+        let on = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row([key], |r| r.get(0))
+            .optional()?;
+        Ok(on.unwrap_or(false))
+    }
+
+    fn set_fts_flag(&self, index: &FtsIndex, key: &str, on: bool) -> Result<()> {
+        let sql = format!(
+            "INSERT INTO {}.meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            index.schema
+        );
+        self.conn.prepare_cached(&sql)?.execute(params![key, on])?;
+        Ok(())
+    }
+
+    /// Whether `index` may hold traces of deleted words, and is being cleaned of them.
+    pub(crate) fn fts_state(&self, index: &FtsIndex) -> Result<FtsState> {
+        Ok(FtsState {
+            stale: self.fts_flag(index, "stale")?,
+            cleaning: self.fts_flag(index, "cleaning")?,
+        })
+    }
+
+    pub(crate) fn set_stale(&self, index: &FtsIndex, stale: bool) -> Result<()> {
+        self.set_fts_flag(index, "stale", stale)
+    }
+
+    /// Takes the last traces of deleted words out of `index`, one step per call; returns
+    /// whether more is left.
+    ///
+    /// FTS5's secure-delete takes a word out of its page but leaves the page's key (the word
+    /// that began it, or as many letters as tell it from the one before) in the `_idx` table.
+    /// Only writing the page again makes a new key, so this merges the whole index into one
+    /// segment with FTS5's own `merge`, about `pages` pages of 4 KiB per step. It is never
+    /// done by editing FTS5's tables.
+    ///
+    /// `put` adds a row to the index and `take` removes it if it is there: FTS5 leaves an
+    /// index of one segment as it is, so there must be another. Words deleted while it runs
+    /// may leave traces in the part already merged: it still finishes, and more is left. A
+    /// crash halfway loses nothing; the next call goes on.
+    ///
+    /// A step always finishes the word it is at, so one with a huge list of places makes it
+    /// long: 387 ms and a WAL of 99 MiB with 150 documents of one repeated letter.
+    pub(crate) fn clean_fts(
+        &self,
+        index: &FtsIndex,
+        pages: u32,
+        put: impl Fn() -> Result<()>,
+        take: impl Fn() -> Result<()>,
+    ) -> Result<bool> {
+        self.atomic(|| {
+            let state = self.fts_state(index)?;
+            if !state.any() {
+                return Ok(false);
+            }
+            if !state.cleaning {
+                take()?;
+                put()?;
+                self.set_fts_flag(index, "cleaning", true)?;
+                // Last, since `take` may have set it.
+                self.set_stale(index, false)?;
+            }
+            let changes =
+                || -> Result<i64> { Ok(self.conn.query_row("SELECT total_changes()", [], |r| r.get(0))?) };
+            let before = changes()?;
+            let FtsIndex { schema, table } = index;
+            self.conn
+                .prepare_cached(&format!(
+                    "INSERT INTO {schema}.{table}({table}, rank) VALUES ('merge', ?1)"
+                ))?
+                .execute([-i64::from(pages.max(1))])?;
+            // FTS5's documented sign that nothing was left to merge.
+            if changes()? - before < 2 {
+                let stale = self.fts_flag(index, "stale")?;
+                take()?;
+                self.set_stale(index, stale)?;
+                self.set_fts_flag(index, "cleaning", false)?;
+                // The old keys are still in the WAL.
+                self.note_deleted(1);
+            }
+            Ok(self.fts_state(index)?.any())
+        })
+    }
+
+    /// Whether a clean-up of the names index should run at `now` (Unix time): one is under
+    /// way, or names were deleted or renamed since the last and [`CLEAN_EVERY`] has passed
+    /// since that one began.
+    pub fn names_due(&self, now: i64) -> Result<bool> {
+        let state = self.fts_state(&NAMES)?;
+        // A start in the future: the clock was set back, so it says nothing.
+        let recent = self
+            .meta("cleaned")?
+            .is_some_and(|at| at <= now && now - at < CLEAN_EVERY.as_secs() as i64);
+        Ok(state.cleaning || state.stale && !recent)
+    }
+
+    /// Takes the last traces of deleted names out of the index (pieces of three characters
+    /// at most, which FTS5's secure-delete leaves as page keys), one step per call of about
+    /// `pages` pages; returns whether more is left to do now. When it returns false,
+    /// [`Store::checkpoint`]. `now` is kept as the time of a clean-up that begins, for
+    /// [`Store::names_due`].
+    ///
+    /// Names deleted while it runs may leave traces; the next clean-up takes those. How it
+    /// works: `Store::clean_fts`.
+    pub fn clean_names(&self, pages: u32, now: i64) -> Result<bool> {
+        self.atomic(|| {
+            let state = self.fts_state(&NAMES)?;
+            if !state.any() {
+                return Ok(false);
+            }
+            if !state.cleaning {
+                self.set_meta("cleaned", now)?;
+            }
+            self.clean_fts(
+                &NAMES,
+                pages,
+                || {
+                    self.conn
+                        .execute("INSERT INTO names(rowid, lname) VALUES (?1, 'xxx')", [FILLER])?;
+                    Ok(())
+                },
+                || {
+                    self.conn.execute(
+                        "INSERT INTO names(names, rowid, lname)
+                         SELECT 'delete', id, 'xxx' FROM names_docsize WHERE id = ?1",
+                        [FILLER],
+                    )?;
+                    Ok(())
+                },
+            )?;
+            Ok(self.fts_state(&NAMES)?.cleaning)
+        })
+    }
+
     /// The generation number for a new crawl.
     pub fn begin_crawl(&self) -> Result<i64> {
         let generation = self.meta("gen")?.unwrap_or(0) + 1;
@@ -1191,7 +1400,7 @@ impl Store {
     /// Moves everything from the WAL into the database and empties the WAL, so deleted
     /// rows leave no copy there (secure_delete has zeroed them in the database, and
     /// FTS5's secure-delete removed their terms, all but some page keys: see
-    /// `Store::clean_index`). Both indexes, each by name, when the
+    /// `Store::clean_fts`). Both indexes, each by name, when the
     /// content index is attached. Returns false if a reader kept either from finishing
     /// after a few tries; `open` tries again next time.
     pub fn checkpoint(&self) -> Result<bool> {
