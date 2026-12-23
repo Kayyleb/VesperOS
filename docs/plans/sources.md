@@ -24,9 +24,9 @@ own domain.
 
 Three things need fixing before the first public ISO, whatever else is decided:
 
-1. **CI's ISOs are already public.** The repository is public, so anyone with a GitHub
-   account can download every run's ISO, also from a run started by hand, and the README
-   invites them to. No Debian source goes with them. On 2026-12-22 there were 41 (checked).
+1. **CI's ISOs were public** (fixed by step 1). The repository is public, so anyone with a
+   GitHub account could download every run's ISO, also from a run started by hand. No Debian
+   source went with them.
 2. **The image holds Broadcom Wi-Fi firmware that Debian itself won't ship** (checked in the
    build log). `firmware-b43-installer` and `firmware-b43legacy-installer` download it from
    the internet while the image is built and unpack it into the image. Debian ships only
@@ -347,10 +347,11 @@ Small PRs, each useful alone. Tests are `tests/*.sh` with small made-up inputs (
 package database, fake `Sources`, a local folder as the server), so they run on macOS and
 Debian without network.
 
-1. **Test ISOs stop being public** (question 2). Ordinary runs build and boot the ISO but
+1. **Test ISOs stop being public** (question 2; agreed and built 2026-12-22, and the 45 ISOs
+   that were there are deleted). Ordinary runs build and boot the ISO but
    don't upload it. A run started by hand uploads it **encrypted** to the owner's public key
    (`age`); the workflow holds no secret, and the private key stays with the owner. The README
-   no longer offers CI's ISOs. The owner deletes the ones already there. The `vesper-search`
+   no longer offers CI's ISOs. The `vesper-search`
    `.deb` artifact can stay: its source is the public repository at that commit.
    *Tests:* no step in any workflow uploads an unencrypted `.iso`; the ISO is encrypted
    before the upload step; a missing key fails the run.

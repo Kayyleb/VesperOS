@@ -1,15 +1,21 @@
 //! content-bench: measures the content index (step 1a of the content-search plan) on a
 //! generated corpus. Not a test: `tools/content-bench.sh` runs it, in release mode.
 //!
-//!     content-bench DIR [--docs N] [--prefix N] [--seed N]
+//!     content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced]
+//!
+//! `--spaced` leaves Chinese, Japanese, Thai and Korean out.
 //!
 //! DIR must be an empty folder only the user can write to; the indexes are made there
 //! and left for inspection (the wrapper deletes them). Documents are generated, never
 //! read from disk: prose in English, French, German, Spanish, Russian, Greek, Hindi,
-//! Chinese, Japanese and Thai, from per-language vocabularies with Zipf-distributed
-//! word frequencies, sizes log-uniform from 1 KiB to 1 MiB. Prints the index size per
+//! Chinese, Japanese, Thai and Korean, from per-language vocabularies with Zipf-distributed
+//! word frequencies (the last four from `corpus/mod.rs`), sizes log-uniform from 1 KiB to 1 MiB. Prints the index size per
 //! MiB of text and query times (median and p95, warm cache) as Markdown.
 
+#[allow(dead_code)] // cjk-bench uses the rest
+mod corpus;
+
+use corpus::{Rng, Words};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,29 +24,6 @@ use std::time::{Duration, Instant};
 use vesper_search::content::{self, Budget, Identity};
 use vesper_search::query::parse;
 use vesper_search::store::{self, Stat, Store};
-
-// ---- A small deterministic PRNG (splitmix64) ----
-
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Rng {
-        Rng(seed)
-    }
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-    fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
 
 // ---- Languages ----
 
@@ -104,20 +87,6 @@ fn syllable_vocab(rng: &mut Rng, n: usize, onsets: &[&str], nuclei: &[&str], cod
     words
 }
 
-/// Characters from `ranges`, in a random order: a ranked "vocabulary" of single
-/// characters (Han), for scripts whose tokens are characters.
-fn char_vocab(rng: &mut Rng, ranges: &[(u32, u32)], n: usize) -> Vec<String> {
-    let mut all: Vec<char> = ranges
-        .iter()
-        .flat_map(|&(a, b)| (a..=b).filter_map(char::from_u32))
-        .collect();
-    for i in (1..all.len()).rev() {
-        all.swap(i, rng.below(i + 1));
-    }
-    all.truncate(n);
-    all.into_iter().map(String::from).collect()
-}
-
 fn languages(rng: &mut Rng) -> Vec<Lang> {
     let latin_on = [
         "b", "c", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "r", "s", "t", "v", "w", "st", "tr",
@@ -170,21 +139,6 @@ fn languages(rng: &mut Rng) -> Vec<Lang> {
     ];
     let hi_nu = ["", "ा", "ि", "ी", "ु", "ू", "े", "ै", "ो", "ं"];
     let hi_co = ["", "्", "ं", "ः"];
-    let th_on = [
-        "ก", "ข", "ค", "ง", "จ", "ช", "ด", "ต", "ท", "น", "บ", "ป", "พ", "ม", "ย", "ร", "ล", "ว", "ส", "ห",
-        "อ",
-    ];
-    let th_nu = ["ะ", "า", "ิ", "ี", "ุ", "ู", "ั", "เ", "แ", "โ", "ไ", "ำ", ""];
-    let th_co = ["น", "ม", "ง", "ก", "ด", "บ", "่", "้"];
-    let hira = [
-        "あ", "い", "う", "え", "お", "か", "き", "く", "け", "こ", "さ", "し", "す", "た", "ち", "つ", "て",
-        "と", "な", "に", "の", "は", "ま", "も", "や", "よ", "ら", "り", "る", "れ", "を", "ん", "が", "で",
-    ];
-    let kata = [
-        "ア", "イ", "カ", "キ", "ク", "サ", "シ", "ス", "タ", "テ", "ト", "ナ", "ニ", "マ", "ミ", "ラ", "リ",
-        "ル", "レ", "ロ", "ン", "ー",
-    ];
-    let han = char_vocab(rng, &[(0x4E00, 0x9FA5)], 3500);
     let mk = |name, share, script, vocab: Vec<String>, end| {
         let cdf = zipf_cdf(vocab.len(), 1.07);
         Lang {
@@ -197,30 +151,18 @@ fn languages(rng: &mut Rng) -> Vec<Lang> {
         }
     };
     let big = 120_000;
-    let mut ja_vocab: Vec<String> = Vec::new();
-    // Japanese: kana particles and kanji words of 1 to 3 characters.
-    ja_vocab.extend(hira.iter().map(|s| s.to_string()));
-    let mut seen = HashSet::new();
-    while ja_vocab.len() < 20_000 {
-        let w: String = match rng.below(4) {
-            0 => (0..2 + rng.below(4))
-                .map(|_| kata[rng.below(kata.len())])
-                .collect(),
-            1 => (0..2 + rng.below(2))
-                .map(|_| hira[rng.below(hira.len())])
-                .collect(),
-            _ => (0..1 + rng.below(3))
-                .map(|_| han[rng.below(2000)].as_str())
-                .collect(),
-        };
-        if seen.insert(w.clone()) {
-            ja_vocab.push(w);
-        }
-    }
+    let from = |name, share, script, w: Words, end| Lang {
+        name,
+        share,
+        script,
+        vocab: w.words,
+        cdf: w.cdf,
+        end,
+    };
     vec![
         mk(
             "English",
-            35,
+            31,
             Script::Spaced,
             syllable_vocab(rng, big, &latin_on, &latin_nu, &latin_co),
             ".",
@@ -267,22 +209,17 @@ fn languages(rng: &mut Rng) -> Vec<Lang> {
             syllable_vocab(rng, big, &hi_on, &hi_nu, &hi_co),
             "।",
         ),
-        mk("Chinese", 12, Script::Joined, han.clone(), "。"),
-        mk("Japanese", 6, Script::Joined, ja_vocab, "。"),
-        mk(
-            "Thai",
-            5,
-            Script::Joined,
-            syllable_vocab(rng, 40_000, &th_on, &th_nu, &th_co),
-            " ",
-        ),
+        from("Chinese", 12, Script::Joined, corpus::chinese(rng), "。"),
+        from("Japanese", 6, Script::Joined, corpus::japanese(rng), "。"),
+        from("Thai", 5, Script::Joined, corpus::thai(rng), " "),
+        from("Korean", 4, Script::Spaced, corpus::korean(rng), "."),
     ]
 }
 
 /// One generated document: its language and text of about `size` bytes.
 fn document(langs: &[Lang], seed: u64, i: usize, planted: &[(usize, &str)]) -> (usize, String) {
     let mut rng = Rng::new(seed ^ (i as u64).wrapping_mul(0xA24B_AED4_963E_E407));
-    let mut pick = rng.below(100) as u32;
+    let mut pick = rng.below(langs.iter().map(|l| l.share as usize).sum()) as u32;
     let lang = langs
         .iter()
         .position(|l| {
@@ -320,6 +257,10 @@ fn document(langs: &[Lang], seed: u64, i: usize, planted: &[(usize, &str)]) -> (
                 text.push(if l.name == "Thai" { ' ' } else { '、' });
             }
             text.push_str(word);
+            // Numbers and Latin names among the letters, with nothing between.
+            if l.script == Script::Joined && rng.below(25) == 0 {
+                text.push_str(["2026", "5", "10", "PDF", "Excel", "USB", "Linux"][rng.below(7)]);
+            }
         }
         text.push_str(l.end);
         text.push(if rng.below(6) == 0 { '\n' } else { ' ' });
@@ -355,6 +296,8 @@ struct Row {
     full: (Duration, Duration),
     budget: (Duration, Duration),
     fallback: usize,
+    /// Runs within the budget that found a file, percent.
+    found: usize,
 }
 
 /// What `lstat` would say about document `i`, of `bytes` bytes.
@@ -372,7 +315,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dir = PathBuf::from(
         args.get(1)
-            .expect("usage: content-bench DIR [--docs N] [--prefix N] [--seed N]"),
+            .expect("usage: content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced]"),
     );
     let opt = |name: &str| {
         args.iter()
@@ -386,7 +329,10 @@ fn main() {
 
     let mut rng = Rng::new(seed);
     let t0 = Instant::now();
-    let langs = languages(&mut rng);
+    let mut langs = languages(&mut rng);
+    if args.iter().any(|a| a == "--spaced") {
+        langs.truncate(7);
+    }
     eprintln!("vocabularies: {:.1} s", t0.elapsed().as_secs_f64());
 
     // Rare words: each planted in 3 documents; absent words: in none.
@@ -410,6 +356,7 @@ fn main() {
     let mut sizes: Vec<(usize, usize, usize)> = Vec::with_capacity(docs); // (doc, lang, bytes)
     let mut ids = Vec::with_capacity(docs);
     let mut index_time = Duration::ZERO;
+    let mut lang_time = vec![Duration::ZERO; langs.len()];
     s.begin().unwrap();
     for i in 0..docs {
         let (lang, text) = document(&langs, seed, i, &planted);
@@ -431,6 +378,7 @@ fn main() {
         let t = Instant::now();
         s.put_text(id, &identity, "text", 1, &text).unwrap();
         index_time += t.elapsed();
+        lang_time[lang] += t.elapsed();
         if i % 50 == 49 {
             s.commit().unwrap();
             s.begin().unwrap();
@@ -480,6 +428,12 @@ fn main() {
         .map(|(l, b)| format!("{} {:.0}%", l.name, *b as f64 * 100.0 / text_bytes as f64))
         .collect();
     writeln!(out, "Text by language: {}", mix.join(", ")).unwrap();
+    let rates: Vec<String> = langs
+        .iter()
+        .zip(by_lang.iter().zip(&lang_time))
+        .map(|(l, (b, t))| format!("{} {:.0}", l.name, *b as f64 / 1048576.0 / t.as_secs_f64()))
+        .collect();
+    writeln!(out, "put_text by language, MiB/s: {}", rates.join(", ")).unwrap();
     writeln!(out).unwrap();
     writeln!(out, "| Part | MiB | MiB per MiB of text |").unwrap();
     writeln!(out, "|---|---|---|").unwrap();
@@ -509,7 +463,6 @@ fn main() {
     let en = &langs[0];
     let fr = &langs[1];
     let ru = &langs[4];
-    let zh = &langs[7];
     // The most frequent words of exactly 3 characters and of 5 or more, searched as
     // typed: both are prefixes (`PREFIX_MIN`).
     let top = |l: &Lang, len: &dyn Fn(usize) -> bool, n: usize| -> Vec<String> {
@@ -541,22 +494,22 @@ fn main() {
         .iter()
         .map(|&(a, b)| format!("{} {}", en.vocab[a], en.vocab[b]))
         .collect();
-    // CJK phrases: taken from a generated Chinese document, so they exist.
-    let zh_doc = (0..docs)
-        .find(|&i| sizes[i].1 == 7 && sizes[i].2 > 20_000)
-        .unwrap_or(0);
-    let (_, zh_text) = document(&langs, seed, zh_doc, &planted);
-    let han_chars: Vec<char> = zh_text
-        .chars()
-        .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
-        .collect();
-    let cjk2: Vec<String> = (0..5)
-        .map(|k| han_chars[100 + k * 97..102 + k * 97].iter().collect())
-        .collect();
-    let cjk4: Vec<String> = (0..5)
-        .map(|k| han_chars[200 + k * 89..204 + k * 89].iter().collect())
-        .collect();
-    let cjk_common = vec![format!("{}{}", zh.vocab[0], zh.vocab[1]), zh.vocab[0].repeat(2)];
+    // Pieces of documents of each language written without spaces, and Korean: they exist.
+    let pieces = |lang: usize, n: usize| -> Vec<String> {
+        let mut rng = Rng::new(seed ^ (lang * 100 + n) as u64);
+        let mine: Vec<usize> = (0..docs).filter(|&i| sizes[i].1 == lang).collect();
+        let mut out = Vec::new();
+        while out.len() < 10 && !mine.is_empty() {
+            let (_, text) = document(&langs, seed, mine[rng.below(mine.len())], &planted);
+            out.extend(corpus::piece(&mut rng, &text, n));
+        }
+        out
+    };
+    let cjk2 = pieces(7, 2);
+    // The first two characters of the vocabulary's words: very common pairs.
+    let cjk_common: Vec<String> = ["我们", "一个", "中国", "时候", "没有"]
+        .map(String::from)
+        .to_vec();
 
     let classes: Vec<(&str, Vec<String>, bool)> = vec![
         (
@@ -574,9 +527,23 @@ fn main() {
         ("3-character prefix (raw `\"abc\" *`)", prefix3, true),
         ("4-character prefix (last word)", prefix4, false),
         ("two words", two, false),
-        ("CJK phrase, 2 characters", cjk2.clone(), false),
-        ("CJK phrase, 4 characters", cjk4, false),
-        ("CJK phrase, 2 common characters", cjk_common, false),
+        ("Chinese, common words of 2 letters", cjk_common, false),
+        (
+            "Chinese, a number or Latin word and a letter",
+            ["2026年", "Excel的", "PDF文", "5月"].map(String::from).to_vec(),
+            false,
+        ),
+        ("Chinese, 2 letters", cjk2.clone(), false),
+        ("Chinese, 4 letters", pieces(7, 4), false),
+        ("Chinese, 8 letters", pieces(7, 8), false),
+        ("Japanese, 2 letters", pieces(8, 2), false),
+        ("Japanese, 4 letters", pieces(8, 4), false),
+        ("Japanese, 8 letters", pieces(8, 8), false),
+        ("Thai, 2 letters", pieces(9, 2), false),
+        ("Thai, 4 letters", pieces(9, 4), false),
+        ("Thai, 8 letters", pieces(9, 8), false),
+        ("Korean, 2 letters", pieces(10, 2), false),
+        ("Korean, 4 letters", pieces(10, 4), false),
     ];
     let reps = 11;
     let mut rows = Vec::new();
@@ -584,6 +551,7 @@ fn main() {
         let mut full = Vec::new();
         let mut budget = Vec::new();
         let mut fallback = 0;
+        let mut any = 0;
         let mut counts = Vec::new();
         for q in queries {
             let expr = if *raw_prefix {
@@ -591,7 +559,8 @@ fn main() {
             } else {
                 content::match_expr(q).unwrap_or_default()
             };
-            counts.push(count(&s, &expr));
+            // Not searched: none.
+            counts.push(if expr.is_empty() { 0 } else { count(&s, &expr) });
             for r in 0..reps {
                 // Unlimited: the whole ranked read (what a 15 ms budget cuts short).
                 let t = Instant::now();
@@ -629,6 +598,7 @@ fn main() {
                         if !f.ranked {
                             fallback += 1;
                         }
+                        any += usize::from(!f.hits.is_empty());
                     }
                 }
                 let _ = n;
@@ -652,52 +622,60 @@ fn main() {
             } else {
                 fallback * 100 / budget.len()
             },
+            found: any * 100 / budget.len().max(1),
         });
     }
     writeln!(
         out,
-        "| Query | Queries | Matching documents | Ranked, no limit: median / p95 ms | With 15/30 ms budget: median / p95 ms | Fell back to rowid order |"
+        "| Query | Queries | Matching documents | Ranked, no limit: median / p95 ms | With 15/30 ms budget: median / p95 ms | Fell back to rowid order | Found within 30 ms |"
     )
     .unwrap();
-    writeln!(out, "|---|---|---|---|---|---|").unwrap();
+    writeln!(out, "|---|---|---|---|---|---|---|").unwrap();
     for r in &rows {
         let budget = if r.fallback == usize::MAX {
-            ("-".to_string(), "-".to_string(), "-".to_string())
+            ["-"; 4].map(String::from)
         } else {
-            (ms(r.budget.0), ms(r.budget.1), format!("{}%", r.fallback))
+            [
+                ms(r.budget.0),
+                ms(r.budget.1),
+                format!("{}%", r.fallback),
+                format!("{}%", r.found),
+            ]
         };
         writeln!(
             out,
-            "| {} | {} | {} | {} / {} | {} / {} | {} |",
+            "| {} | {} | {} | {} / {} | {} / {} | {} | {} |",
             r.class,
             r.queries,
             r.matches,
             ms(r.full.0),
             ms(r.full.1),
-            budget.0,
-            budget.1,
-            budget.2
+            budget[0],
+            budget[1],
+            budget[2],
+            budget[3]
         )
         .unwrap();
     }
     writeln!(out).unwrap();
 
-    // ---- Snippets on the largest documents: FTS5's snippet() and highlight(), and
-    // the scan `content::snippets` does ----
+    // ---- Snippets on the largest documents: the scan `content::snippets` does (FTS5's
+    // own functions took hundreds of ms here, step 1a's results, and the index keeps no
+    // text for them now) ----
     let mut big: Vec<&(usize, usize, usize)> = sizes.iter().filter(|(_, _, b)| *b >= 900 * 1024).collect();
     big.sort_by_key(|(_, _, b)| std::cmp::Reverse(*b));
     writeln!(
         out,
-        "| Snippet of a 0.9 to 1 MiB document | Samples | FTS5 snippet(): median / p95 ms | FTS5 highlight(): median / p95 ms | content::snippets (scan): median / p95 ms |"
+        "| Snippet of a 0.9 to 1 MiB document | Samples | content::snippets: median / p95 ms |"
     )
     .unwrap();
-    writeln!(out, "|---|---|---|---|---|").unwrap();
+    writeln!(out, "|---|---|---|").unwrap();
     for (label, rank) in [
         ("frequent word (rank 3)", 2usize),
         ("less frequent word (rank 2000)", 2000),
     ] {
-        let (mut fts, mut hl, mut scan) = (Vec::new(), Vec::new(), Vec::new());
-        for (k, &&(i, lang, _)) in big.iter().take(30).enumerate() {
+        let mut scan = Vec::new();
+        for &&(i, lang, _) in big.iter().take(30) {
             let l = &langs[lang];
             let word = &l.vocab[rank];
             let query = format!("{word} {word}");
@@ -721,28 +699,12 @@ fn main() {
             let t = Instant::now();
             content::snippets(&s, &query, &mut shown, far).unwrap();
             scan.push(t.elapsed());
-            // FTS5's own functions cost seconds on these: only the first 10.
-            if k < 10 {
-                fts.push(time_aux(
-                    &expr,
-                    ids[i],
-                    "snippet(texts, 0, char(2), char(3), char(1), 24)",
-                ));
-                hl.push(time_aux(&expr, ids[i], "highlight(texts, 0, char(2), char(3))"));
-            }
         }
-        for v in [&mut fts, &mut hl, &mut scan] {
-            v.sort();
-        }
+        scan.sort();
         writeln!(
             out,
-            "| {label} | {} ({} for FTS5) | {} / {} | {} / {} | {} / {} |",
+            "| {label} | {} | {} / {} |",
             scan.len(),
-            fts.len(),
-            ms(percentile(&fts, 0.5)),
-            ms(percentile(&fts, 0.95)),
-            ms(percentile(&hl, 0.5)),
-            ms(percentile(&hl, 0.95)),
             ms(percentile(&scan, 0.5)),
             ms(percentile(&scan, 0.95))
         )
@@ -824,7 +786,41 @@ fn rekey(out: &mut String, dir: &Path, prefix: Option<u32>, sizes: &[(usize, usi
         )
         .unwrap();
         s.checkpoint().unwrap();
+        if gone > 0 {
+            clean(out, &s, dir);
+        }
     }
+}
+
+/// Times `clean_index` after those deletes, in steps of 64 pages.
+fn clean(out: &mut String, s: &Store, dir: &Path) {
+    let db = dir.join("content.sqlite");
+    let mib = || std::fs::metadata(&db).unwrap().len() as f64 / 1048576.0;
+    let (before, start) = (mib(), Instant::now());
+    let mut steps = Vec::new();
+    loop {
+        let t = Instant::now();
+        let more = s.clean_index(64).unwrap();
+        steps.push(t.elapsed());
+        if !more {
+            break;
+        }
+    }
+    let took = start.elapsed();
+    s.checkpoint().unwrap();
+    steps.sort();
+    writeln!(
+        out,
+        "\nCleaning the index after that: {:.1} s in {} steps (median {} ms, p95 {} ms, longest {} ms); \
+         file {before:.0} MiB before, {:.0} after.",
+        took.as_secs_f64(),
+        steps.len(),
+        ms(percentile(&steps, 0.5)),
+        ms(percentile(&steps, 0.95)),
+        ms(percentile(&steps, 1.0)),
+        mib()
+    )
+    .unwrap();
 }
 
 /// The id of entry `?2`'s text.
@@ -836,23 +832,6 @@ fn count_in(expr: &str, id: i64) -> i64 {
         let sql = format!("SELECT count(*) FROM content.texts WHERE texts MATCH ?1 AND rowid = {TEXT_ID}");
         c.query_row(&sql, rusqlite::params![expr, id], |r| r.get(0))
             .unwrap_or(0)
-    })
-}
-
-/// The time of one FTS5 auxiliary function call (`snippet()`, `highlight()`) on one
-/// document, warm.
-fn time_aux(expr: &str, id: i64, call: &str) -> Duration {
-    with_raw(|c| {
-        let sql = format!("SELECT {call} FROM content.texts WHERE texts MATCH ?1 AND rowid = {TEXT_ID}");
-        let run = || {
-            c.query_row(&sql, rusqlite::params![expr, id], |r| r.get::<_, String>(0))
-                .map(|s| s.len())
-                .unwrap_or(0)
-        };
-        run();
-        let t = Instant::now();
-        run();
-        t.elapsed()
     })
 }
 

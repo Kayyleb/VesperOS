@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
-.PHONY: iso clean run lint test check-packages gen deb rust-check
+.PHONY: iso test-iso clean run lint test check-packages gen deb rust-check
 
 # The image installs vesper-search from config/packages.chroot/: the .deb named by
 # VESPER_DEB (CI passes the one its deb job built and tested), else one built now with
@@ -41,6 +41,10 @@ check-packages:
 clean:
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && apt-get install -y live-build && lb clean --purge'
+
+# Fetch the ISO of a GitHub build started by hand, encrypted to the maintainers' key.
+test-iso:
+	sh tools/test-iso.sh get $(RUN)
 
 # Boot the newest ISO in QEMU with UEFI, like CI (KVM if available, else emulation).
 run:

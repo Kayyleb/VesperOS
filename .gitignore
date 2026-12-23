@@ -10,6 +10,8 @@
 /config/source
 /auto/.*
 *.iso
+*.iso.age
+/test-iso.*/
 *.img
 *.contents
 *.files
