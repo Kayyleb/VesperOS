@@ -30,8 +30,9 @@ iso:
 		lb clean && lb config && lb build'
 
 # Find the exact source of everything in the newest ISO, right after make iso (it reads
-# build.log too), and write dist/MANIFEST.json. Fails if something has none, or if the ISO
-# isn't from the current commit (docs/plans/sources.md).
+# build.log, live-build's cache/ and Vesper's packages in dist/), and write dist/MANIFEST.json
+# and dist/unowned.txt. Fails if something has none, or if the ISO isn't from the current
+# commit (docs/plans/sources.md).
 sources:
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
 	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
@@ -40,7 +41,7 @@ sources:
 			python3 xorriso squashfs-tools gpgv debian-archive-keyring ca-certificates >/dev/null && \
 		python3 -I tools/source-bundle.py list "$$1" --commit "$$2"' sh "$(ISO)" "$$(git rev-parse HEAD)"
 
-# Regenerate color schemes,wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
+# Regenerate color schemes, wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
 # Outputs are committed; CI fails if running this changes any file.
 gen:
 	python3 tools/gen/logo.py

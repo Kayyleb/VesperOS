@@ -50,17 +50,20 @@ out.write(b'#\n# START OF DATA - DO NOT MODIFY\n#\n' + data)
 sys.exit(1 if os.environ.get('CUT') else 0)
 PY
 # A signature here is the word "good" or "bad" on a last line; "none" stands for a key it lacks.
-cat >"$work/bin/gpgv" <<'PY'
-#!/usr/bin/env python3
-import sys
-assert sys.argv[1:5] == ['--status-fd', '2', '--keyring', 'the-keyring'] and sys.argv[5:7] == ['--output', '-']
-body, _, signature = open(sys.argv[7]).read().rpartition('\nSIGNED ')
-sys.stdout.write(body)
-for word in signature.split():
-    print({'good': '[GNUPG:] GOODSIG 1 Debian', 'bad': '[GNUPG:] BADSIG 1 Debian',
-           'none': '[GNUPG:] ERRSIG 2'}[word], file=sys.stderr)
-sys.exit(0 if signature.split() == ['good'] else 2)
-PY
+cat >"$work/bin/gpgv" <<'FAKE'
+#!/bin/sh
+[ "$1 $2 $3 $4 $5 $6" = '--status-fd 2 --keyring the-keyring --output -' ] || exit 9
+sed '$d' "$7"
+signature=$(tail -n 1 "$7")
+for word in ${signature#SIGNED }; do
+	case $word in
+	good) echo '[GNUPG:] GOODSIG 1 Debian' ;;
+	bad) echo '[GNUPG:] BADSIG 1 Debian' ;;
+	none) echo '[GNUPG:] ERRSIG 2' ;;
+	esac >&2
+done
+[ "$signature" = 'SIGNED good' ] || exit 2
+FAKE
 chmod +x "$work"/bin/*
 
 cat >"$work/test.py" <<'PY'
@@ -79,6 +82,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import time
 from pathlib import Path
 
 WORK, REPO = Path(sys.argv[1]), Path(sys.argv[2])
@@ -112,6 +116,47 @@ def binary(name, version, more=''):
     return f'Package: {name}\nVersion: {version}\nArchitecture: amd64\n{more}Description: made up\n'
 
 
+def deb(control, files=None, compression='xz'):
+    """A .deb holding the files ({path: bytes, or ('link', target)})."""
+    def packed(entries):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode='w:' + compression) as tar:
+            for path, data in entries.items():
+                member = tarfile.TarInfo('.' + path)
+                if isinstance(data, tuple):
+                    member.type, member.linkname = tarfile.SYMTYPE, data[1]
+                    tar.addfile(member)
+                else:
+                    member.size = len(data)
+                    tar.addfile(member, io.BytesIO(data))
+        return out.getvalue()
+    made = b'!<arch>\n'
+    for name, content in (('debian-binary', b'2.0\n'), (f'control.tar.{compression}', packed({'/control': control.encode()})),
+                          (f'data.tar.{compression}', packed(files or {}))):
+        made += f'{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(content):<10}`\n'.encode() + content + b'\n' * (len(content) % 2)
+    return made
+
+
+def listed(control, data):
+    """A package as Debian's Packages list has it: its control data and the .deb's checksum."""
+    return f'{control}Size: {len(data)}\nSHA256: {sha(data)}\n'
+
+
+# The boot files and the packages they come from. xorriso writes into isolinux.bin.
+SHIM, GRUB, BIOS = b'MZ shim', b'MZ signed grub', bytes(range(200))
+POOL = {
+    'pool/main/g/grub/grub-efi-amd64-signed_1_amd64.deb': (
+        binary('grub-efi-amd64-signed', '1+2.12+9', 'Built-Using: grub2 (= 2.12-9)\n'), {'/usr/lib/grub/gcdx64.efi.signed': GRUB}, 'xz'),
+    'pool/main/s/shim/shim-signed_1.51_amd64.deb': (
+        binary('shim-signed', '1.51+16.1-2', 'Source: shim-signed (1.51)\n'), {'/usr/lib/shim/shimx64.efi.signed': SHIM}, 'gz')}
+CACHE = {
+    'isolinux_3%3a6.04-1_all.deb': (binary('isolinux', '3:6.04-1', 'Source: syslinux\n'), {'/usr/lib/ISOLINUX/isolinux.bin': BIOS}, 'xz'),
+    'shim-unsigned_16.1-2_amd64.deb': (binary('shim-unsigned', '16.1-2', 'Source: shim\n'), {'/usr/lib/shim/shimx64.efi': b'MZ unsigned'}, 'xz'),
+    'grub-efi-amd64-bin_2.12-9_amd64.deb': (binary('grub-efi-amd64-bin', '2.12-9', 'Source: grub2\n'),
+                                            {'/usr/lib/grub/x86_64-efi/tar.mod': ELF + b'tar', '/usr/lib/grub/x86_64-efi/fs.lst': b'tar\n'}, 'xz')}
+DEBS = {name: deb(*parts) for name, parts in {**POOL, **CACHE}.items()}
+OWN_VERSION = '0.1.0-1+deb13'
+
 SOURCES = {
     'trixie': [('hello', '1.0-1'), ('foo', '1:2.3-4'), ('foo', '1:2.2-1'), ('rusty', '0.1-1'), ('glue', '3-1'),
                ('rust-a', '1.0-2'), ('rust-b', '2.0-1'), ('dpkg', '1.22'), ('base-files', '13.8'), ('linux', '6.1-1'),
@@ -120,8 +165,7 @@ SOURCES = {
     'trixie-updates': [], 'trixie-security': [('wget', '1')], 'trixie-backports': [('hello', '3.0-1~bpo13+1')],
 }
 BINARIES = {
-    'trixie': [binary('isolinux', '3:6.04-1', 'Source: syslinux\n'), binary('shim-unsigned', '16.1-2', 'Source: shim\n'),
-               binary('grub-efi-amd64-bin', '2.12-9', 'Source: grub2\n'), binary('hello', '1.0-1')],
+    'trixie': [binary('hello', '1.0-1'), *(listed({**POOL, **CACHE}[name][0], data) for name, data in DEBS.items())],
     'trixie-updates': [], 'trixie-security': [], 'trixie-backports': [],
 }
 
@@ -161,6 +205,7 @@ class World:
         self.status, self.files, self.iso, self.repo = [], {}, {}, {}
         self.commit, self.options, self.env = COMMIT, [], {}
         self.server = {}
+        self.dist, self.cache = {}, {name: DEBS[name] for name in CACHE}
         self.package('dpkg', '1.22', {'/usr/bin/dpkg': ELF + b'dpkg'})
         self.package('hello', '1.0-1', {'/usr/bin/hello': ELF + b'hello', '/usr/share/doc/a b\\c "d"': b'odd name',
                                         '/usr/share/doc/two\nlines': b'x', '/usr/share/doc/gr\u00fcn': 'gr\u00fcn'.encode()})
@@ -172,7 +217,9 @@ class World:
         self.package('linux-image-6.1', '6.1-1', {'/boot/vmlinuz-6.1': KERNEL, '/usr/lib/modules/6.1/a.ko': ELF + b'ko'},
                      'Source: linux-signed-amd64 (6.1+1)\nBuilt-Using: linux (= 6.1-1)\n')
         self.package('base-files', '13.8', {'/usr/lib/os-release': b'NAME=Debian\n', '/etc/issue': b'Debian\n'})
-        self.package('vesper-search', '0.1.0', {'/usr/bin/vesper-search': ELF + b'search'}, f'Vesper-Commit: {COMMIT}\n')
+        self.package('grub-common', '2.12-9', {'/usr/share/grub/unicode.pf2': b'font'}, 'Source: grub2\n')
+        self.own('vesper-search', OWN_VERSION, {'vesper-search': {'/usr/bin/vesper-search': ELF + b'search',
+                                                                  '/usr/share/vs/link': ('link', 'x')}})
         self.status.append('Package: gone\nStatus: deinstall ok config-files\nVersion: 9-9\nArchitecture: amd64\n')
         # os-release is diverted, as the 0200 hook does.
         self.files['/usr/lib/os-release.debian'] = self.files['/usr/lib/os-release']
@@ -192,14 +239,13 @@ class World:
         self.files['/var/lib/apt/lists/brave.example_dists_stable_InRelease'] = b'Suite: stable\n\nSIGNED none'
         self.iso = {'live/vmlinuz': KERNEL, 'live/vmlinuz-6.1': KERNEL, 'live/initrd.img': INITRD,
                     'live/initrd.img-6.1': INITRD, 'live/filesystem.packages': b'hello 1.0-1\n', '.disk/info': b'Vesper',
-                    'live/filesystem.size': b'1', 'isolinux/isolinux.bin': b'boot', 'isolinux/live.cfg': b'cfg',
-                    'EFI/boot/bootx64.efi': b'MZ', 'EFI/boot/grubx64.efi': b'MZ', 'EFI/boot/bootia32.efi': b'MZ',
-                    'boot/grub/x86_64-efi/tar.mod': ELF, 'boot/grub/efi.img': b'fat', 'boot/grub/grub.cfg': b'cfg',
+                    'live/filesystem.size': b'1', 'isolinux/isolinux.bin': BIOS[:8] + b'table' * 11 + b'!' + BIOS[64:],
+                    'isolinux/live.cfg': b'cfg', 'EFI/boot/bootx64.efi': SHIM, 'EFI/boot/grubx64.efi': GRUB,
+                    'EFI/boot/bootia32.efi': b'MZ', 'boot/grub/x86_64-efi/tar.mod': ELF + b'tar',
+                    'boot/grub/x86_64-efi/fs.lst': b'tar\n', 'boot/grub/unicode.pf2': b'font',
+                    'boot/grub/efi.img': b'fat' + SHIM + b'...' + GRUB, 'boot/grub/grub.cfg': b'cfg',
                     'dists/trixie/Release': b'x', 'sha256sum.txt': b'x',
-                    'pool/main/g/grub/grub-efi-amd64-signed_1_amd64.deb': deb(binary(
-                        'grub-efi-amd64-signed', '1+2.12+9', 'Built-Using: grub2 (= 2.12-9)\n')),
-                    'pool/main/s/shim/shim-signed_1.51_amd64.deb': deb(binary(
-                        'shim-signed', '1.51+16.1-2', 'Source: shim-signed (1.51)\n'), 'gz')}
+                    **{name: DEBS[name] for name in POOL}}
         self.log = ('[2027-01-15 10:00:00] lb chroot_install-packages install\nUnpacking hello (1.0-1) ...\n'
                     'Unpacking not-for-boot (1) ...\n'
                     '[2027-01-15 10:01:00] lb binary_syslinux \nUnpacking isolinux (3:6.04-1) ...\n'
@@ -208,22 +254,41 @@ class World:
                     'Unpacking shim-unsigned:amd64 (16.1-2) ...\nUnpacking shim-signed:amd64 (1.51+16.1-2) ...\n'
                     'Unpacking hello (1.0-1) over (1.0-0) ...\n')
         self.known = 'made /usr/lib/os-release our hook\nmade /usr/lib/made/*.cache a hook\n'
-        self.repo = {'config/includes.chroot/usr/local/bin/vesper-x': b'#!/bin/sh\necho x\n',
-                     'tools/fetch-fluent.sh': (REPO / 'tools/fetch-fluent.sh').read_bytes(),
+        self.repo |= {'config/includes.chroot/usr/local/bin/vesper-x': b'#!/bin/sh\necho x\n',
+                      'tools/fetch-fluent.sh': (REPO / 'tools/fetch-fluent.sh').read_bytes(),
                      'src/vesper-search/Cargo.lock': b'version = 4\n[[package]]\nname = "vesper-search"\nversion = "0.1.0"\n'
                      b'[[package]]\nname = "zbus"\nversion = "5.1.0"\nchecksum = "' + b'ab' * 32 +
                      b'"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'}
 
+    def own(self, source, version, packages, extra='', installed=True):
+        """One of Vesper's packages: in src/, built into dist/, and installed."""
+        upstream = version.rsplit('-', 1)[0]
+        stanza = ''.join(f'\nPackage: {name}\nArchitecture: any\n' for name in packages)
+        self.repo[f'src/{source}/debian/control'] = f'Source: {source}\n{stanza}'.encode()
+        def rows(names):
+            return 'Checksums-Sha256:' + ''.join(f'\n {sha(self.dist[name])} {len(self.dist[name])} {name}' for name in names) + '\n'
+        archives, dsc = [f'{source}_{upstream}.orig.tar.xz', f'{source}_{version}.debian.tar.xz'], f'{source}_{version}.dsc'
+        self.dist.update({name: name.encode() for name in archives})
+        self.dist[dsc] = f'Format: 3.0 (quilt)\nSource: {source}\nVersion: {version}\n{rows(archives)}'.encode()
+        more = extra + (f'Source: {source}\n' if list(packages) != [source] else '')
+        debs = {f'{name}_{version}_amd64.deb': deb(binary(name, version, more), files) for name, files in packages.items()}
+        self.dist.update(debs)
+        self.dist[f'{source}_{version}_amd64.changes'] = (
+            f'Source: {source}\nVersion: {version}\n{rows([dsc, *archives, *debs])}').encode()
+        for name, files in packages.items() if installed else ():
+            self.package(name, version, files, more)
+
     def package(self, name, version, files, more=''):
         self.status.append(binary(name, version, 'Status: install ok installed\n' + more))
         self.files.update({re.sub('^/lib/', '/usr/lib/', path): data for path, data in files.items()})
+        kept, files = files, {path: b'' if isinstance(data, tuple) else data for path, data in files.items()}
         info = '/var/lib/dpkg/info/' + name + (':amd64' if 'Multi-Arch: same' in more else '')
         self.files[info + '.list'] = ('/.\n/usr\n' + ''.join(
             path + '\n' for path in files if '\n' not in path)).encode()
         # Files in /etc are settings, which dpkg leaves out.
         self.files[info + '.md5sums'] = ''.join(
             f'{hashlib.md5(data).hexdigest()}  {path[1:]}\n' for path, data in files.items()
-            if '\n' not in path and not path.startswith('/etc')).encode()
+            if '\n' not in path and not path.startswith('/etc') and not isinstance(kept[path], tuple)).encode()
 
     def replace(self, old, new):
         """Change dpkg's database."""
@@ -233,7 +298,8 @@ class World:
     def folders(self, base, special=True):
         """Write the system and the ISO's other files as folders; returns both."""
         system = dict(self.files, **{'/var/lib/dpkg/status': '\n'.join(self.status).encode()})
-        for name, tree in (('system', system), ('iso', self.iso), ('repo', self.repo)):
+        for name, tree in (('system', system), ('iso', self.iso), ('repo', self.repo),
+                           ('dist', self.dist), ('cache', self.cache)):
             root = base / name
             root.mkdir(parents=True)
             for path, data in tree.items():
@@ -270,17 +336,24 @@ class World:
                             tar.add(place, str(place.relative_to(folder)), recursive=False)
         (base / 'build.log').write_text(self.log)
         (base / 'known').write_text(self.known)
+        (base / 'out').mkdir()
+        for name in ('MANIFEST.json', 'unowned.txt'):
+            (base / 'out' / name).write_text('an older one')
         Server.files = self.server
         Server.asked = []
+        started = time.monotonic()
         done = subprocess.run(
             [sys.executable, '-I', TOOL, 'list', image, '--log', base / 'build.log', '--commit', self.commit,
              '--output', base / 'out/MANIFEST.json', '--repo', base / 'repo', '--known', base / 'known',
+             '--own', base / 'dist', '--cache', base / 'cache',
              '--keyring', 'the-keyring', '--mirror', URL, '--snapshot', URL + '/snapshot', *self.options],
             capture_output=True, text=True, env=env)
-        self.code, self.out = done.returncode, done.stdout + done.stderr
+        self.code, self.out, self.seconds = done.returncode, done.stdout + done.stderr, time.monotonic() - started
         self.asked = list(Server.asked)
         manifest = base / 'out/MANIFEST.json'
         self.manifest = json.loads(manifest.read_text()) if manifest.exists() else None
+        listed = base / 'out/unowned.txt'
+        self.unowned = listed.read_text().splitlines() if listed.exists() else None
         left = [path.name for path in base.glob('source-bundle.*')]
         if left:
             fail(f'temporary files left behind: {left}')
@@ -289,27 +362,29 @@ class World:
         return self
 
 
-def deb(control, compression='xz'):
-    packed = io.BytesIO()
-    with tarfile.open(fileobj=packed, mode='w:' + compression) as tar:
-        member = tarfile.TarInfo('./control')
-        member.size = len(control.encode())
-        tar.addfile(member, io.BytesIO(control.encode()))
-    data = b'!<arch>\n'
-    for name, content in (('debian-binary', b'2.0\n'), (f'control.tar.{compression}', packed.getvalue())):
-        data += f'{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(content):<10}`\n'.encode() + content + b'\n' * (len(content) % 2)
-    return data
-
-
 class Server(http.server.BaseHTTPRequestHandler):
-    files, asked = {}, []
+    """Serves files; ('cut',), ('hang',), ('trickle',) and ('error',) in place of bytes misbehave."""
+    files, asked, released = {}, [], threading.Event()
 
     def do_GET(self):
         self.asked.append(self.path)
         data = self.files.get(self.path)
-        self.send_response(200 if data is not None else 404)
-        self.end_headers()
-        self.wfile.write(data or b'')
+        if data == ('hang',):
+            self.released.wait(60)
+        elif isinstance(data, tuple):
+            self.send_response(503 if data == ('error',) else 200)
+            self.send_header('Content-Length', '100000')
+            self.end_headers()
+            try:
+                for _ in range(1 if data != ('trickle',) else 300):
+                    self.wfile.write(b'Suite')
+                    time.sleep(0.1 if data == ('trickle',) else 0)
+            except OSError:
+                pass
+        else:
+            self.send_response(200 if data is not None else 404)
+            self.end_headers()
+            self.wfile.write(data or b'')
 
     def log_message(self, *_):
         pass
@@ -376,8 +451,22 @@ def check_good(world):
     packages = {one['name']: one for one in manifest['packages']}
     if packages['libfoo1']['source'] != {'name': 'foo', 'version': '1:2.3-4'} or packages['libfoo1']['version'] != '1:2.3-4+b1':
         fail(f'libfoo1: {packages["libfoo1"]}')
-    if packages['vesper-search']['source'] != {'name': 'vesper-search', 'commit': COMMIT}:
+    if packages['vesper-search']['source'] != {'name': 'vesper-search', 'version': OWN_VERSION}:
         fail(f'vesper-search: {packages["vesper-search"]}')
+    ours = manifest['own_sources']
+    if [(one['name'], one['version'], one['needed_by']) for one in ours] != [('vesper-search', OWN_VERSION, ['vesper-search'])] or \
+            {one['name']: one['sha256'] for one in ours[0]['files']} != {
+                name: sha(data) for name, data in World().dist.items() if name.endswith(('.dsc', '.tar.xz'))}:
+        fail(f"Vesper's own source: {ours}")
+    if set(manifest['iso']['not_compared']) != {'EFI/boot/bootia32.efi', 'boot/grub/efi.img'}:
+        fail(f'boot files not compared: {manifest["iso"]["not_compared"]}')
+    lines = dict(line.partition('\t')[::2] for line in world.unowned)
+    for path, why in {'/var/cache/some thing.cache': '', '/usr/lib/made/by-hook.cache': 'a hook', '/etc/alternatives': None,
+                      '/usr/local/bin/vesper-x': 'the same as in config/includes.chroot', '/usr/bin/hello': None}.items():
+        if lines.get(path) != why:
+            fail(f'unowned.txt says about {path}: {lines.get(path)}')
+    if 'and more' in world.out or 'an older one' in world.unowned:
+        fail('unowned files hidden, or an older list left')
     if packages['rusty']['built_using'][-1] != {'name': 'rust-b', 'version': '2.0-1'}:
         fail('built_using')
     if {'gone', 'not-for-boot', 'nor-this'} & set(packages):
@@ -429,10 +518,14 @@ bad('the version of the package, not of the source', lambda w: w.replace('Source
 bad('without the epoch', lambda w: w.replace('foo (1:2.2-1)', 'foo (2.2-1)'), r'foo 2\.2-1, needed by bar-tools')
 bad('Built-Using', lambda w: w.replace('glue (= 3-1)', 'glue (= 3-2)'), r'glue 3-2, needed by rusty')
 bad('Static-Built-Using', lambda w: w.replace('rust-b (= 2.0-1)', 'rust-b (= 2.0-3)'), r'rust-b 2\.0-3, needed by rusty')
-bad('only in pool/', on_iso('pool/main/k/keyutils_1_amd64.deb', deb(binary('keyutils', '1.6-1'))), r'keyutils 1\.6-1, needed by keyutils')
-bad('Built-Using in pool/', on_iso('pool/main/k/k.deb', deb(binary('hello', '1.0-1', 'Built-Using: late (= 1)\n'))), r'late 1, needed by hello')
+bad('a Built-Using it cannot read', lambda w: w.replace('glue (= 3-1)', 'glue (>= 3)'), r'rusty 0\.1-1: cannot read "Built-Using: glue \(>= 3\)"')
+bad('another Built-Using', lambda w: w.replace('Built-Using: glue', 'X-Cargo-Built-Using: serde (= 1.0-1)\nBuilt-Using: glue'), r'serde 1\.0-1, needed by rusty')
+bad('only in pool/', on_iso('pool/main/k/keyutils_1_amd64.deb', deb(binary('keyutils', '1.6-1'))), r'keyutils 1\.6-1, needed by keyutils',
+    r'keyutils 1\.6-1 \(keyutils_1_amd64\.deb\): not in any package list', only=2)
+bad('Built-Using in pool/', on_iso('pool/main/k/k.deb', deb(binary('hello', '1.0-1', 'Built-Using: late (= 1)\n'))), r'late 1, needed by hello',
+    'k.deb.*another file than the one Debian signed', only=2)
 bad('half-installed', lambda w: w.status.append(binary('half', '4-4', 'Status: install ok half-configured\n')),
-    r'half 4-4, needed by half', r'list of files is missing.*\n +half 4-4\n', only=2)
+    r'half 4-4, needed by half', r'or their checksums, is missing.*\n +half 4-4: no list of its files\n', only=2)
 
 
 def no_files(world):
@@ -459,11 +552,17 @@ if good(world.run(), 'an exception'):
     if world.manifest['without_source'] != [{'name': 'hello', 'version': '1.0-9', 'needed_by': ['hello'],
                                              'reason': 'Because of a good reason.'}]:
         fail(f'the exception in the manifest: {world.manifest["without_source"]}')
+    if 'hello 1.0-9, needed by hello: Because of a good reason.' not in world.out or \
+            not world.out.endswith('except what tools/source-bundle.known excuses: hello 1.0-9\n'):
+        fail(f'the exception must be printed, and named in the last line:\n{world.out}')
 world = World()
 world.known += 'no-source other Not needed.\n'
 if good(world.run(), 'an exception nobody needs') and 'no-source other' not in world.out:
     fail('an unused exception must be mentioned')
-for line in ('no-source hello', 'maybe /usr/x a reason', 'made usr/x a reason'):
+if "except what tools/source-bundle.known excuses" in world.out:
+    fail('an exception nobody needs must not count')
+for line in ('no-source hello', 'maybe /usr/x a reason', 'made usr/x a reason', 'no-source * a reason', 'changed /usr/bin/* a reason',
+             'made /usr/lib/firmware/** a reason', 'changed /usr/lib/firmware/x a reason'):
     world = World()
     world.known += line + '\n'
     world.run()
@@ -534,7 +633,7 @@ def served(made, root):
 
 
 bad('released during the build, nowhere to be found', newer, r'hello 1\.0-1\+deb13u1, needed by hello',
-    'grub-late 5-1, unpacked for the boot files', 'http://.*404', only=2)
+    'grub-late 5-1, unpacked for the boot files', 'http://.*not there', only=2)
 world = World()
 newer(world)
 world.server = served(lists(LATE, LATE_BINARIES, ['trixie-updates']), '/debian')
@@ -602,6 +701,43 @@ if bad('a whole foreign archive', many, 'own7 1, needed by own7', "servers weren
     fail("Debian's servers were asked for 30 packages")
 
 
+# Servers that fail: the report still comes, in time, and says so.
+UPDATES = '/debian/dists/trixie-updates/'
+
+
+def failing(answer, wait, seconds, then=None):
+    def change(world):
+        newer(world)
+        world.server = dict(served(lists(LATE, LATE_BINARIES, ['trixie-updates']), '/debian'), **{UPDATES + 'InRelease': answer})
+        world.options = ['--answer-seconds', str(wait), '--network-seconds', str(seconds)]
+    return change
+
+
+for what, answer, wait, seconds, words in (
+        ('cuts its answers short', ('cut',), 5, 60, '127.0.0.1:.* gave no complete answer'),
+        ('answers with an error', ('error',), 5, 60, '127.0.0.1:.* gave no complete answer'),
+        ('hangs', ('hang',), 1, 60, "127.0.0.1:.* couldn't be reached"),
+        ('trickles', ('trickle',), 5, 2, "127.0.0.1:.* couldn't be reached")):
+    world = bad(f'a server that {what}', failing(answer, wait, seconds), 'hello 1.0-1.deb13u1, needed by hello .perhaps released during the build, but ' + words, only=2)
+    if world.seconds > 25:
+        fail(f'a server that {what} took {world.seconds:.0f} s')
+    if answer in (('hang',), ('trickle',)) and len(world.asked) != 1:
+        fail(f'a server that {what} was asked again: {world.asked}')
+Server.released.set()
+
+
+def unreachable(world):
+    newer(world)
+    # Later options win: nobody listens on port 1.
+    world.options = ['--mirror', 'http://127.0.0.1:1', '--snapshot', URL + '/snapshot', '--network-seconds', '30']
+    world.server = snapshot
+
+
+world = World()
+unreachable(world)
+if good(world.run(), 'one server down, the other has it') and '127.0.0.1:1/' not in world.out:
+    fail('a server that is down must be mentioned')
+
 # The boot files' packages.
 def log(old, new):
     def change(world):
@@ -618,6 +754,33 @@ bad('an unknown boot package', log('isolinux (3:6.04-1)', 'isolinux (3:6.04-2)')
 bad('another program on the ISO', on_iso('tools/setup.exe', b'MZ'), r'tools/setup\.exe \(2 bytes\)')
 bad('a second system on the ISO', on_iso('live/extra.squashfs', b'hsqs'), r'live/extra\.squashfs')
 bad('a program among the boot files', on_iso('isolinux/extra.com', b'MZ'), r'isolinux/extra\.com')
+
+bad('a program called a setting', on_iso('isolinux/live.cfg', b'MZ program'), r'isolinux/live\.cfg \(10 bytes\): a program under')
+bad('a program among the notes', on_iso('.disk/info', ELF), r'\.disk/info .*a program under')
+bad('a changed boot module', on_iso('boot/grub/x86_64-efi/tar.mod', ELF + b'mine'), "tar.mod .*not a file of grub2's packages")
+bad('a changed isolinux', on_iso('isolinux/isolinux.bin', BIOS + b'more'), "isolinux.bin .*not a file of syslinux's packages")
+bad('a changed font', on_iso('boot/grub/unicode.pf2', b'mine'), "unicode.pf2 .*not a file of grub2's packages")
+bad('another EFI loader', on_iso('EFI/boot/bootx64.efi', b'MZ mine'), "bootx64.efi .*not a file of shim-signed or shim's packages",
+    'efi.img has another EFI/boot/bootx64.efi', only=2)
+bad('another loader in the EFI partition', on_iso('boot/grub/efi.img', b'fat' + SHIM + b'MZ mine'), 'efi.img has another EFI/boot/grubx64.efi')
+bad('a changed package in pool/', on_iso('pool/main/s/shim/shim-signed_1.51_amd64.deb', deb(binary('shim-signed', '1.51+16.1-2', 'Source: shim-signed (1.51)\n'), {'/x': b'x'})),
+    'shim-signed 1.51.16.1-2 .*another file than the one Debian signed')
+# A cached package that isn't Debian's is as good as none.
+for what, change in (('gone', lambda w: w.cache.clear()),
+                     ('changed', lambda w: w.cache.update({name: deb(CACHE[name][0], {'/x': b'x'}) for name in CACHE}))):
+    world = World()
+    change(world)
+    if good(world.run(), f"live-build's cache {what}"):
+        if set(world.manifest['iso']['not_compared']) != {
+                'EFI/boot/bootia32.efi', 'boot/grub/efi.img', 'boot/grub/x86_64-efi/tar.mod', 'boot/grub/x86_64-efi/fs.lst', 'isolinux/isolinux.bin'}:
+            fail(f'cache {what}: {world.manifest["iso"]["not_compared"]}')
+        if 'no .deb of isolinux at hand: isolinux/isolinux.bin' not in world.out:
+            fail(f'cache {what}: files not compared must be mentioned')
+world = World()
+world.log += '[2027-01-15 10:03:00] lb binary_memtest \nUnpacking hello (1.0-1) ...\n[2027-01-15 10:03:00] lb binary_disk \n'
+world.log = world.log.replace('Unpacking hello (1.0-1) over (1.0-0) ...\n', '')
+if good(world.run(), 'a package for the memory test') and ('boot', 'hello') not in [(one['place'], one['name']) for one in world.manifest['packages']]:
+    fail('packages of binary_memtest must count')
 
 # The kernel.
 bad('another kernel', lambda w: w.iso.update({'live/vmlinuz': b'MZ other'}), "live/vmlinuz is not the system's own")
@@ -640,17 +803,74 @@ bad('a dirty checkout', lambda w: w.files.update({path: w.files[path].replace(BU
     'its checkout had changes')
 bad('no commit', put('/usr/share/vesper/image.json', b'{"build_id": "0.1-unknown"}'), 'no usable /usr/share/vesper/image.json')
 bad('os-release says something else', edit('/usr/lib/os-release', BUILD.encode(), b'0.1-other'), 'os-release has no BUILD_ID')
-bad('an old vesper-search', lambda w: w.replace(f'Vesper-Commit: {COMMIT}', 'Vesper-Commit: ' + 'e' * 40), 'was built from eeee', 'VESPER_DEB')
-bad('vesper-search from changed files', lambda w: w.replace(f'Vesper-Commit: {COMMIT}', f'Vesper-Commit: {COMMIT}-dirty'), '-dirty, the image from')
-bad('vesper-search without a commit', lambda w: w.replace(f'Vesper-Commit: {COMMIT}\n', ''), 'no Vesper-Commit field')
+
+
+# Vesper's own packages.
+def dist(old, new, name=None):
+    """Change the files whose name has old, to other bytes or to nothing."""
+    def change(world):
+        names = [one for one in world.dist if old in one]
+        assert names, old
+        for one in names:
+            world.dist.pop(one)
+            if new is not None:
+                world.dist[name or one] = new
+    return change
+
+
+def older(world):
+    world.dist.clear()
+    world.own('vesper-search', '0.2.0-1', {'vesper-search': {'/usr/bin/vesper-search': ELF + b'new'}}, installed=False)
+
+
+def swapped_program(world):
+    # The same version, built from something else.
+    world.dist.clear()
+    world.own('vesper-search', OWN_VERSION, {'vesper-search': {'/usr/bin/vesper-search': ELF + b'other', '/usr/share/vs/link': ('link', 'x')}}, installed=False)
+
+
+def themes(world):
+    world.own('vesper-themes', '2-1', {'vesper-icons': {'/usr/share/icons/v': b'v'}, 'vesper-cursors': {'/usr/share/icons/c': b'c'}},
+              'Built-Using: glue (= 3-1)\n')
+
+
+bad('another version than built', older, r'vesper-search 0\.1\.0-1\+deb13: not built with a source package in dist/ \(versions there: 0\.2\.0-1\)', 'make deb')
+bad('no build at all', lambda w: w.dist.clear(), 'versions there: none')
+bad('the same version from other source', swapped_program, r'installed from another \.deb.*1 files differ, for example /usr/bin/vesper-search')
+bad('another link in the package', lambda w: w.files.update({'/usr/share/vs/link': ('link', 'y')}), 'for example /usr/share/vs/link')
+bad('a missing archive', dist('.orig.', None), r'vesper-search_0\.1\.0\.orig\.tar\.xz is missing', only=1)
+bad('a changed archive', dist('.orig.', b'other'), r"orig\.tar\.xz isn't the file its checksum is for")
+bad('a changed .deb beside it', dist('.deb', DEBS['pool/main/s/shim/shim-signed_1.51_amd64.deb'], f'vesper-search_{OWN_VERSION}_amd64.deb'), 'versions there: none')
+bad('no .dsc', dist('.dsc', None), r'\.dsc is missing', '\\.dsc is for None', 'names no source archive', only=3)
+bad('our program overwritten', put('/usr/bin/vesper-search', ELF + b'mine'), r"differ from their package's own.*\n +/usr/bin/vesper-search")
+bad('one of several packages of ours differs', lambda w: (themes(w), w.files.update({'/usr/share/icons/c': b'x'}),
+                                                          w.files.update({'/var/lib/dpkg/info/vesper-cursors.md5sums': hashlib.md5(b'x').hexdigest().encode() + b'  usr/share/icons/c\n'})),
+    'vesper-cursors 2-1: installed from another .deb')
+bad('our package without its source package', lambda w: (themes(w), dist('vesper-themes', None)(w)), 'vesper-cursors 2-1: not built', 'vesper-icons 2-1: not built', only=2)
+world = World()
+themes(world)
+if good(world.run(), 'a second source package of ours'):
+    if [(one['name'], one['needed_by']) for one in world.manifest['own_sources']] != [
+            ('vesper-search', ['vesper-search']), ('vesper-themes', ['vesper-cursors', 'vesper-icons'])]:
+        fail(f'own sources: {world.manifest["own_sources"]}')
+    if 'vesper-icons' not in next(one for one in world.manifest['sources'] if one['name'] == 'glue')['needed_by']:
+        fail('Built-Using of our own package')
+world = World()
+world.iso['pool/main/v/v.deb'] = world.dist[f'vesper-search_{OWN_VERSION}_amd64.deb']
+good(world.run(), 'our package in pool/')
+bad('another build of ours in pool/', on_iso('pool/main/v/v.deb', deb(binary('vesper-search', OWN_VERSION), {'/x': b'x'})), 'v.deb is another file than in dist/')
+bad('a package called ours that is not', lambda w: w.package('vesper-extra', '1', {'/usr/bin/extra': ELF}), 'vesper-extra 1, needed by vesper-extra')
 
 
 def no_search(world):
     world.status = [one for one in world.status if 'vesper-search' not in one]
-    del world.files['/usr/bin/vesper-search']
+    del world.files['/usr/bin/vesper-search'], world.files['/usr/share/vs/link']
 
 
-bad('no vesper-search', no_search, 'vesper-search is not installed')
+world = World()
+no_search(world)
+if good(world.run(), 'an ISO without vesper-search') and not re.search("own packages this ISO doesn't have\n +vesper-search", world.out):
+    fail('a package of ours that is not in the ISO must be mentioned')
 
 # Files no package accounts for.
 bad('an unowned program', put('/opt/thing/run', ELF), r'PROBLEM 1: Compiled programs.*\n +/opt/thing/run \(')
@@ -664,13 +884,19 @@ world.files['/usr/lib/firmware/regulatory.db'] = ('link', '/etc/alternatives/reg
 world.files['/etc/alternatives/regulatory.db'] = ('link', '/lib/firmware/regulatory.db-debian')
 world.files['/usr/lib/firmware/nothing'] = ('link', 'gone')
 good(world.run(), "a link to a package's firmware")
-bad('a link to firmware kept elsewhere', lambda w: w.files.update({'/usr/lib/firmware/x.fw': ('link', '../../../opt/x.fw'), '/opt/x.fw': b'x'}), r'Firmware.*\n +/usr/lib/firmware/x\.fw')
+bad('a link to firmware kept elsewhere', lambda w: w.files.update({'/usr/lib/firmware/x.fw': ('link', '../../../var/x.fw'), '/var/x.fw': b'x'}), r'Firmware.*\n +/usr/lib/firmware/x\.fw')
 world = World()
 world.package('pyt', '1', {'/usr/lib/python3/a.py': b'pass\n'}, 'Source: hello (1.0-1)\n')
 world.files['/usr/lib/python3/__pycache__/a.cpython-313.opt-1.pyc'] = b'compiled'
 good(world.run(), "Python's compiled copy of a package's file")
 bad('compiled Python without its source', put('/usr/lib/python3/__pycache__/b.cpython-313.pyc', b'compiled'), 'b.cpython-313.pyc')
 bad('an unowned script', put('/usr/bin/fetch', b'#!/bin/sh\n'), r'Files in program folders.*\n +/usr/bin/fetch')
+for folder in ('/usr/sbin', '/usr/libexec', '/usr/games', '/opt/thing', '/srv', '/usr/lib64'):
+    bad(f'an unowned file in {folder}', put(folder + '/x.txt', b'x'), r'Files in program folders.*\n +' + folder + r'/x\.txt')
+bad('an unowned script elsewhere', put('/etc/cron.daily/mine', b'#!/bin/sh\n'), r'Files in program folders, and scripts.*\n +/etc/cron\.daily/mine')
+world = World()
+world.files['/var/lib/dpkg/info/hello.postinst'] = b'#!/bin/sh\n'
+good(world.run(), "a package's own installation script")
 bad('an unowned file in /usr/local', put('/usr/local/share/x', b'x'), '/usr/local/share/x')
 bad('* stays within a folder', put('/usr/lib/made/deeper/x.cache', b'x'), 'deeper/x.cache')
 bad('a file under an odd name', put('/usr/bin/odd "name\\\n\u00fc', b'x'), r'/usr/bin/odd "name\\')
@@ -687,6 +913,59 @@ good(world.run(), '** goes into folders')
 bad('an overwritten program', put('/usr/bin/hello', ELF + b'mine'), r"differ from their package's own.*\n +/usr/bin/hello \(hello 1\.0-1\)")
 bad('an overwritten library listed under /lib', put('/usr/lib/libfoo.so.1', ELF + b'mine'), r'/usr/lib/libfoo\.so\.1 \(libfoo1')
 bad('a program replaced by a link', put('/usr/bin/rusty', ('link', 'hello')), 'rusty .*no longer a plain file')
+bad('a program excused as changed', lambda w: (put('/usr/bin/hello', ELF + b'mine')(w), setattr(w, 'known', w.known + 'changed /usr/bin/hello our hook\n')),
+    r"differ from their package's own.*\n +/usr/bin/hello")
+
+
+def with_link(target, name='/usr/lib/libhello.so', more=''):
+    def change(world):
+        world.package('hello-dev', '1.0-1', {name: ('link', 'libhello.so.1'), '/usr/share/hello.txt': b'x'}, 'Source: hello\n')
+        world.files[name] = target
+        world.known += more
+    return change
+
+
+bad('a link replaced by a program', with_link(ELF + b'mine'), r"its checksums don't cover.*\n +/usr/lib/libhello\.so \(hello-dev 1\.0-1\)")
+bad('a link replaced by a file', with_link(b'text'), r"its checksums don't cover.*\n +/usr/lib/libhello\.so")
+bad('a link replaced by firmware', with_link(b'fw', '/usr/lib/firmware/x.fw'), r"its checksums don't cover.*\n +/usr/lib/firmware/x\.fw")
+bad('a replaced link excused', with_link(ELF + b'mine', more='changed /usr/lib/libhello.so our hook\n'), r"its checksums don't cover.*\n +/usr/lib/libhello\.so")
+for world, what in ((World(), 'a link as shipped'), (World(), 'a replaced link, on purpose')):
+    with_link(*((('link', 'libhello.so.1'),) if 'shipped' in what else (b'text', '/usr/lib/libhello.so', 'changed /usr/lib/libhello.so our hook\n')))(world)
+    good(world.run(), what)
+
+
+def setting(shipped, now):
+    def change(world):
+        digest = hashlib.md5(shipped).hexdigest()
+        world.package('conf', '1', {'/etc/conf': now, '/usr/share/conf.txt': b'x'}, f'Source: hello (1.0-1)\nConffiles:\n /etc/conf {digest}\n /etc/gone {digest} obsolete\n')
+    return change
+
+
+bad('a setting replaced by a program', setting(b'a=1', ELF), r"its checksums don't cover.*\n +/etc/conf \(conf 1\)")
+for what, change in (('a changed setting', setting(b'a=1', b'a=2')), ('a program shipped in /etc', setting(ELF, ELF))):
+    world = World()
+    change(world)
+    good(world.run(), what)
+bad('checksums deleted, program overwritten', lambda w: (w.files.pop('/var/lib/dpkg/info/hello.md5sums'), put('/usr/bin/hello', ELF + b'mine')(w)),
+    r'or their checksums, is missing.*\n +hello 1\.0-1: no checksums of its files')
+bad('checksums emptied', put('/var/lib/dpkg/info/hello.md5sums', b''), r'hello 1\.0-1: no checksums of its files')
+bad('one checksum deleted, program overwritten', lambda w: (put('/var/lib/dpkg/info/libfoo1:amd64.md5sums', b'0' * 32 + b'  usr/share/other\n')(w), put('/usr/lib/libfoo.so.1', ELF + b'mine')(w)),
+    r"its checksums don't cover.*\n +/usr/lib/libfoo\.so\.1")
+bad('all checksums gone', without('md5sums$'), 'hello 1.0-1: no checksums', 'vesper-search .*: no checksums', only=10)
+world = World()
+world.package('only-links', '1', {'/usr/share/only': ('link', 'x')}, 'Source: hello (1.0-1)\n')
+good(world.run(), 'a package of links has no checksums')
+# A package that diverts another's file keeps its own at that place.
+def diverter(world):
+    world.package('wrapper', '1', {'/usr/bin/hello': b'#!/bin/sh\nhello.real\n'}, 'Source: hello (1.0-1)\n')
+    world.files['/usr/bin/hello.real'] = ELF + b'hello'
+    world.files['/var/lib/dpkg/diversions'] += b'/usr/bin/hello\n/usr/bin/hello.real\nwrapper\n'
+
+
+world = World()
+diverter(world)
+good(world.run(), 'a diversion by a package')
+bad('the diverting package\'s file overwritten', lambda w: (diverter(w), put('/usr/bin/hello', b'#!/bin/sh\nmine\n')(w)), r'/usr/bin/hello \(wrapper 1\)')
 bad('a diverted file overwritten', put('/usr/lib/os-release.debian', b'NAME=Other\n'), r'/usr/lib/os-release\.debian \(base-files')
 world = World()
 world.files['/usr/sbin/bar'] = b'#!/bin/sh\nours\n'
@@ -715,14 +994,13 @@ def impossible(what, change, words):
     world = World()
     change(world)
     world.run()
-    if world.code != 2 or not re.search(words, world.out) or world.manifest:
+    if world.code != 2 or not re.search(words, world.out) or world.manifest or world.unowned:
         fail(f'{what}: exit status {world.code}\n{world.out}')
 
 
 impossible('an image cut short', lambda w: w.env.update(CUT='1'), 'ends in the middle of')
 impossible('no package database', lambda w: w.status.clear(), 'no package database')
 impossible('a broken .deb', on_iso('pool/main/x.deb', b'nonsense'), 'x.deb is not a Debian package')
-impossible('a Built-Using it cannot read', lambda w: w.replace('glue (= 3-1)', 'glue (>= 3)'), 'cannot read its Built-Using')
 impossible('no tools', lambda w: w.env.update(PATH='/nowhere'), 'xorriso is not installed')
 
 # The real lists: every line of the known files has a reason and parses, and the real pins hold.
@@ -746,11 +1024,9 @@ else
 fi
 REAL_PATH=$real_path PATH="$work/bin:$PATH" python3 -I "$work/test.py" "$work" "$PWD"
 
-# The .deb names its commit, and CI checks every ISO it builds.
-grep -q 'VESPER_COMMIT="\$\$(git .*describe --always --dirty --abbrev=40' Makefile ||
-	{ echo 'FAIL: make deb must pass the commit to tools/build-deb.sh' >&2; exit 1; }
-grep -q "printf 'Vesper-Commit: %s" tools/build-deb.sh ||
-	{ echo 'FAIL: tools/build-deb.sh must write Vesper-Commit' >&2; exit 1; }
+# CI checks every ISO it builds, with the source packages of the packages in it.
+grep -q 'pattern: "\*-source"' .github/workflows/build-iso.yml ||
+	{ echo "FAIL: CI must fetch the source packages of Vesper's own packages" >&2; exit 1; }
 awk '/^ *run: make iso / { iso = NR } /^ *run: make sources$/ { list = NR } /steps\.sources\.outcome != .success./ { gate = NR }
 	END { exit !(iso && list > iso && gate > list) }' .github/workflows/build-iso.yml ||
 	{ echo 'FAIL: CI must run make sources after make iso and fail on its result' >&2; exit 1; }

@@ -181,6 +181,12 @@ jobs:
         with:
           name: vesper-search-deb
           path: dist
+      # The source packages of Vesper's own packages, which make sources compares them with.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: "*-source"
+          merge-multiple: true
+          path: dist
 
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
@@ -206,7 +212,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: source-manifest
-          path: dist/MANIFEST.json
+          path: |
+            dist/MANIFEST.json
+            dist/unowned.txt
           if-no-files-found: ignore
 
       # Anyone with a GitHub account can download a public repository's artifacts, and an ISO

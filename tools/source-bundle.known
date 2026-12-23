@@ -1,10 +1,11 @@
 # What tools/source-bundle.py may find in an ISO without a source or a package of its own, and
-# why. Each line says KIND WHAT REASON. In WHAT, * stays within a folder and ** doesn't.
+# why. Each line says KIND WHAT REASON. In a made path, * stays within a folder and ** doesn't.
 #
 #   made       a file no package owns, in a program folder: a hook, or a package's installation
 #              script, makes it from things that do have a source
-#   changed    a package's file that one of our hooks changes on purpose
-#   no-source  a source package we owe no source for and can't list (none today)
+#   changed    a package's file that one of our hooks changes on purpose; its exact path
+#   no-source  a source package we owe no source for and can't list (none today); its exact
+#              name. The report names each one, also in its last line
 #
 # Files that are the same as in config/includes.chroot need no line. Compiled programs and
 # firmware can't be excused here. Add a line only once you know what makes the file, and say so.

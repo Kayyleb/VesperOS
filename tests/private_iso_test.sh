@@ -27,9 +27,9 @@ from pathlib import Path
 
 BY_HAND = "github.event_name == 'workflow_dispatch'"
 # vesper-search's package and its source package (.dsc, .tar.xz and what built them) are in dist/;
-# MANIFEST.json holds names, versions, sizes and checksums only (tools/source-bundle.py).
+# MANIFEST.json and unowned.txt hold names, versions and checksums only (tools/source-bundle.py).
 PLAIN = {'build.log', 'boot-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.xz',
-         'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json'}
+         'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
 HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
 HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
             'EmbarkStudios/cargo-deny-action'}
@@ -106,7 +106,7 @@ planted 'a plain ISO' 's/\*\.iso\.age/*.iso/'
 for path in . './**' '"**"' 'vesper-*' 'binary/' 'binary/live/filesystem.squashfs' '${{ github.workspace }}'; do
 	planted "path $path" "s|path: build\\.log|path: $path|"
 done
-planted 'everything beside the list of sources' 's|path: dist/MANIFEST\.json|path: dist/|'
+planted 'everything beside the list of sources' 's|^            dist/MANIFEST\.json|            dist/|'
 planted 'a list of paths' 's/path: build\.log/path: |\
             build.log\
             */'
