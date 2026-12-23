@@ -668,8 +668,13 @@ fn attaching_deletes_texts_and_rows_left_without_each_other() {
     };
     {
         let c = raw(&db);
-        c.execute("DELETE FROM texts WHERE rowid = ?1", [text_id(&c, no_text)])
-            .unwrap();
+        let id = text_id(&c, no_text);
+        c.execute(
+            "INSERT INTO texts(texts, rowid, text) VALUES ('delete', ?1, 'an okapi, lost')",
+            [id],
+        )
+        .unwrap();
+        c.execute("DELETE FROM bodies WHERE id = ?1", [id]).unwrap();
         c.execute("DELETE FROM docs WHERE entry = ?1", [no_row]).unwrap();
     }
     assert!(contains(&fs::read(&db).unwrap(), word));
@@ -683,13 +688,15 @@ fn attaching_deletes_texts_and_rows_left_without_each_other() {
     assert!(x.s.text_identity(empty).unwrap().is_some());
     assert_eq!(x.find("okapi"), ["kept.txt"]);
     let c = raw(&db);
-    assert_eq!(number(&c, "SELECT count(*) FROM texts"), 1);
+    assert_eq!(number(&c, "SELECT count(*) FROM bodies"), 1);
+    assert_eq!(number(&c, "SELECT count(*) FROM texts_docsize"), 1);
     assert_eq!(number(&c, "SELECT count(*) FROM docs"), 2);
     // A re-key does it too, even with nothing to re-key (an earlier one was stopped
     // before it had deleted every text).
     c.execute("DELETE FROM docs WHERE bytes > 0", []).unwrap();
     assert_eq!(x.s.rekey_content().unwrap(), content::Rekeyed::default());
-    assert_eq!(number(&c, "SELECT count(*) FROM texts"), 0);
+    assert_eq!(number(&c, "SELECT count(*) FROM bodies"), 0);
+    assert_eq!(number(&c, "SELECT count(*) FROM texts_docsize"), 0);
 }
 
 /// After deletes the file keeps its size; `release_free_pages` shortens it a bounded
@@ -1121,7 +1128,7 @@ fn a_rekey_leaves_the_texts_where_they_are_and_empties_the_queue() {
     }
     drop(s);
     let texts = |c: &rusqlite::Connection| -> Vec<(i64, String, i64)> {
-        c.prepare("SELECT t.rowid, t.text, d.ino FROM texts t JOIN docs d ON d.id = t.rowid ORDER BY 1")
+        c.prepare("SELECT b.id, b.text, d.ino FROM bodies b JOIN docs d ON d.id = b.id ORDER BY 1")
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
@@ -1311,7 +1318,7 @@ fn snippets_are_short_and_centred_on_the_first_match() {
     assert!(s.contains("Le RÉSUMÉ de la réunion"), "{s}");
     let s = snippet_of(&x, "mot documen");
     assert!(s.contains("mot mot"), "the first match, of either word: {s}");
-    // CJK: the zero-width spaces put in for the index never show.
+    // CJK: the pairs made for the index never show.
     x.doc("zh.txt", "北京是中华人民共和国的首都，也是政治中心。");
     let s = snippet_of(&x, "首都");
     assert_clean(&s);
