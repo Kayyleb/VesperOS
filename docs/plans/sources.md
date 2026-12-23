@@ -347,7 +347,8 @@ Small PRs, each useful alone. Tests are `tests/*.sh` with small made-up inputs (
 package database, fake `Sources`, a local folder as the server), so they run on macOS and
 Debian without network.
 
-1. **Test ISOs stop being public** (question 2). Ordinary runs build and boot the ISO but
+1. **Test ISOs stop being public** (question 2; agreed and built 2026-12-22, and the 45 ISOs
+   that were there are deleted). Ordinary runs build and boot the ISO but
    don't upload it. A run started by hand uploads it **encrypted** to the owner's public key
    (`age`); the workflow holds no secret, and the private key stays with the owner. The README
    no longer offers CI's ISOs. The owner deletes the ones already there. The `vesper-search`
