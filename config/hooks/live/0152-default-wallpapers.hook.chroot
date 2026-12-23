@@ -10,7 +10,10 @@ set -e
 root=${VESPER_ROOT:-}
 new=$root/usr/src/vesper/wallpapers
 all=$root/usr/share/wallpapers
-login=$root/usr/share/vesper/login-background
+# In the theme's own folder and named without one in theme.conf.user: System Settings' login
+# page writes it that way too. With a path, saving anything there deletes the picture's link
+# and the setting (sddm-kcm 6.3.6 compares the two names).
+login=$root/usr/share/sddm/themes/breeze/login-background
 
 fail() {
 	echo "0152-default-wallpapers: $*" >&2
@@ -39,8 +42,8 @@ dark=$(for file in "$all"/Vesper/contents/images_dark/*; do
 	basename "$file"
 done | sort -t x -k 1,1n | tail -n 1)
 [ -n "$dark" ] && [ -s "$all/Vesper/contents/images_dark/$dark" ] || fail 'the default has no dark picture'
-mkdir -p "$(dirname "$login")"
-ln -sfn "../wallpapers/Vesper/contents/images_dark/$dark" "$login"
+[ -d "$(dirname "$login")" ] || fail "no $(dirname "$login") (package sddm-theme-breeze)"
+ln -sfn "../../../wallpapers/Vesper/contents/images_dark/$dark" "$login"
 [ -s "$login" ] || fail "$login leads nowhere"
 
 # In the real image: Qt must be able to open every picture (a damaged one would be black).

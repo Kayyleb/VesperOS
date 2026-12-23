@@ -1,6 +1,6 @@
 # Vesper: the default dark wallpaper, because the greeter draws white text over the
-# background. A link that 0152-default-wallpapers.hook.chroot makes to the picture itself;
-# checked by 0160-login.hook.chroot.
+# background. A link in this folder that 0152-default-wallpapers.hook.chroot makes to the
+# picture itself; checked by 0160-login.hook.chroot.
 [General]
 type=image
-background=/usr/share/vesper/login-background
+background=login-background

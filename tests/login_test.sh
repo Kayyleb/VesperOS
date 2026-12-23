@@ -55,7 +55,8 @@ theme = read_ini(sys.argv[2])
 require(theme.get("General", "type", fallback="") == "image",
         "theme.conf.user must set [General] type=image")
 # The link 0152-default-wallpapers.hook.chroot makes (tests/default_wallpapers_test.sh).
-expected = "/usr/share/vesper/login-background"
+# A bare name: with a path, saving System Settings' login page would delete it.
+expected = "login-background"
 require(theme.get("General", "background", fallback="") == expected,
         f"theme.conf.user must set [General] background={expected}")
 print("PASS: theme.conf.user selects the default wallpaper's dark picture")
@@ -81,6 +82,7 @@ background=$(sed -n 's/^background=//p' "$includes/$theme_config")
 [ -n "$background" ] || fail 'theme.conf.user needs a background= line to build the fixture'
 
 base=$work/base
+case $background in /*) ;; *) background=/$theme_dir/$background ;; esac
 mkdir -p "$base/${sddm_config%/*}" "$base/etc/sddm.conf.d" "$base/$theme_dir" "${base}${background%/*}"
 cp "$includes/$sddm_config" "$base/$sddm_config"
 cp "$includes/$theme_config" "$base/$theme_config"
@@ -126,11 +128,18 @@ check_hook 'missing background setting fails and names the key' 'background='
 
 new_root missing-background
 rm "$root$background"
-check_hook 'missing background file fails and names the wallpaper path' "$background"
+check_hook 'missing background file fails and names it' login-background
+
+new_root absolute-background
+sed 's#^background=.*#background=/usr/share/pictures/a.png#' "$base/$theme_config" >"$root/$theme_config"
+check_hook 'missing background with a full path fails and names it' '/usr/share/pictures/a.png'
+mkdir -p "$root/usr/share/pictures"
+echo picture >"$root/usr/share/pictures/a.png"
+check_hook 'background with a full path succeeds'
 
 new_root empty-background
 : >"$root$background"
-check_hook 'empty background file fails and names the wallpaper path' "$background"
+check_hook 'empty background file fails and names it' login-background
 
 new_root later-drop-in
 printf '[Theme]\nCurrent=debian-breeze\n' >"$root/etc/sddm.conf.d/zz-other.conf"
