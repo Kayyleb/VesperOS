@@ -1,7 +1,9 @@
 //! content-bench: measures the content index (step 1a of the content-search plan) on a
 //! generated corpus. Not a test: `tools/content-bench.sh` runs it, in release mode.
 //!
-//!     content-bench DIR [--docs N] [--prefix N] [--seed N]
+//!     content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced]
+//!
+//! `--spaced` leaves Chinese, Japanese, Thai and Korean out.
 //!
 //! DIR must be an empty folder only the user can write to; the indexes are made there
 //! and left for inspection (the wrapper deletes them). Documents are generated, never
@@ -217,7 +219,7 @@ fn languages(rng: &mut Rng) -> Vec<Lang> {
 /// One generated document: its language and text of about `size` bytes.
 fn document(langs: &[Lang], seed: u64, i: usize, planted: &[(usize, &str)]) -> (usize, String) {
     let mut rng = Rng::new(seed ^ (i as u64).wrapping_mul(0xA24B_AED4_963E_E407));
-    let mut pick = rng.below(100) as u32;
+    let mut pick = rng.below(langs.iter().map(|l| l.share as usize).sum()) as u32;
     let lang = langs
         .iter()
         .position(|l| {
@@ -313,7 +315,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dir = PathBuf::from(
         args.get(1)
-            .expect("usage: content-bench DIR [--docs N] [--prefix N] [--seed N]"),
+            .expect("usage: content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced]"),
     );
     let opt = |name: &str| {
         args.iter()
@@ -327,7 +329,10 @@ fn main() {
 
     let mut rng = Rng::new(seed);
     let t0 = Instant::now();
-    let langs = languages(&mut rng);
+    let mut langs = languages(&mut rng);
+    if args.iter().any(|a| a == "--spaced") {
+        langs.truncate(7);
+    }
     eprintln!("vocabularies: {:.1} s", t0.elapsed().as_secs_f64());
 
     // Rare words: each planted in 3 documents; absent words: in none.
@@ -554,7 +559,8 @@ fn main() {
             } else {
                 content::match_expr(q).unwrap_or_default()
             };
-            counts.push(count(&s, &expr));
+            // Not searched: none.
+            counts.push(if expr.is_empty() { 0 } else { count(&s, &expr) });
             for r in 0..reps {
                 // Unlimited: the whole ranked read (what a 15 ms budget cuts short).
                 let t = Instant::now();

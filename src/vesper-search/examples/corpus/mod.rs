@@ -193,7 +193,8 @@ pub fn crowding(text: &str) -> [f64; 4] {
     [1, 10, 100, 1000].map(|k| n.iter().take(k).sum::<u64>() as f64 * 100.0 / all.max(1) as f64)
 }
 
-/// A piece of `n` letters (with their marks) from inside `text`, without punctuation.
+/// A piece of `n` letters (with their marks) from inside `text`, without punctuation, Latin
+/// words or numbers (cut in two, those aren't found by either index).
 pub fn piece(rng: &mut Rng, text: &str, n: usize) -> Option<String> {
     let mut at = rng.below(text.len());
     while !text.is_char_boundary(at) {
@@ -208,7 +209,7 @@ pub fn piece(rng: &mut Rng, text: &str, n: usize) -> Option<String> {
             }
         } else if have == n {
             return Some(out);
-        } else if c.is_alphanumeric() {
+        } else if c.is_alphanumeric() && !c.is_ascii() {
             out.push(c);
             have += 1;
         } else {
