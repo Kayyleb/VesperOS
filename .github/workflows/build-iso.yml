@@ -214,5 +214,8 @@ jobs:
       - name: Check what the initrd holds
         run: sh tests/boot/check-initrd.sh boot-shots/boot-profile.txt
 
+      - name: Check that the image names its commit
+        run: sh tests/boot/check-build-id.sh boot-shots/boot-profile.txt "$GITHUB_SHA"
+
       - name: Check the firewall and AppArmor in the booted image
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt

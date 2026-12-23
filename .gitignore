@@ -33,5 +33,8 @@ __pycache__/
 # Fluent icon theme archive, fetched by tools/fetch-fluent.sh for the image build
 /config/includes.chroot/usr/src/vesper/
 
+# Which commit the image is built from, written by tools/build-id.sh
+/config/includes.chroot/usr/share/vesper/image.json
+
 # tools/ai-bench.py output (results, raw logs, review sheet)
 /ai-bench-*/
