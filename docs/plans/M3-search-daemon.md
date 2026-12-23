@@ -328,7 +328,8 @@ chip groups for the launcher, which the owner asked about in M2.
     if the computer isn't left idle on AC (`Store::clean_names`, `Store::rewrite`):
     - **whole names** of a few deleted files, without their path, in unused space of pages
       that were split while the name was still there. Of 100,000 deleted names out of
-      500,000, 70 were still in the file;
+      500,000, 70 were still in the file. Newer SQLite no longer leaves them (none were found
+      with 3.55.0); trixie's 3.46.1 does;
     - pieces of up to three characters that serve FTS5 as page keys;
   - **the clean-up** has the writer merge the search index with FTS5's own `merge`, in small
     steps, and then write the whole file anew (`VACUUM`). It runs when the session is idle on
@@ -336,6 +337,8 @@ chip groups for the launcher, which the owner asked about in M2.
     minutes at most), only if a name was deleted or renamed, and at most once a week, counted
     from its start. An index from before this is cleaned once. Excluding a folder doesn't
     start one;
+    - once begun, the merge is also carried along by FTS5's automerge, a little with each name
+      stored, whether or not the computer is idle: also after the user is back;
     - names added meanwhile don't disturb the merge, and a cap on the work of one clean-up
       (about twice what it takes undisturbed) holds whatever happens;
     - `VACUUM` stops as soon as the user is back, the power goes or a command arrives, except
