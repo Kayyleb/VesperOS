@@ -37,10 +37,8 @@ QQC2.ApplicationWindow {
     property int pollInterval: 300
     property int retryInterval: 8000
 
-    // The last status line, and the run whose result was already handled (the file still
-    // holds it until the next run writes its first line).
-    property string run: ""
-    // vesper-browser passes the run an earlier window left in the file: "--stale=RUN".
+    // The run whose result was already handled: the file still holds it until the next run
+    // writes its first line. vesper-browser passes the run an earlier window left in the file: "--stale=RUN".
     property string handled: {
         const word = Array.prototype.slice.call(Qt.application.arguments).find(a => a.startsWith("--stale="));
         return word ? word.slice("--stale=".length) : "";
@@ -52,8 +50,9 @@ QQC2.ApplicationWindow {
     signal commandRun(string command)
     signal ready
 
+    // While a run is going, systemctl joins it instead of starting another, so its lines must
+    // still count: only a result marks a run as handled.
     function start() {
-        handled = run || handled;
         commandRun(startCommand);
         // The time makes each source name new: the engine runs a name once.
         launcher.connectSource(startCommand + " # " + Date.now());
@@ -71,15 +70,14 @@ QQC2.ApplicationWindow {
         const words = line.trim().split(" ");
         if (words.length < 2 || words[0] === handled)
             return;
-        run = words[0];
         const state = words[1];
         if (state === "failed") {
-            handled = run;
+            handled = words[0];
             problem = words[2] || "install";
             return;
         }
         if (state === "done") {
-            handled = run;
+            handled = words[0];
             problem = "";
             step = "done";
             percent = 100;
@@ -109,7 +107,7 @@ QQC2.ApplicationWindow {
             "": "Vesper is downloading Brave Origin straight from Brave, just this once. It opens by itself when it's done.",
             "offline": "Vesper downloads Brave Origin the first time you open it. This continues by itself once you're online.",
             "server": "Brave's server didn't answer as expected. If this network has a sign-in page, sign in first; otherwise try again in a few minutes.",
-            "space": "Brave Origin needs about 600 MB. Delete some files or empty the Trash, then try again.",
+            "space": "Brave Origin needs about 600 MB. Free up some space, then try again.",
             "denied": "Only someone using this computer directly can install the browser, or an administrator with: sudo apt install brave-origin"
         })[problem] ?? "Something went wrong while installing it. Trying again usually fixes this."
     readonly property string progressText: {

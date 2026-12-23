@@ -2,6 +2,9 @@
 // opening the browser the first time asks for no password. It takes no input and installs
 // that one package, from Brave's signed repository. Stopping it, or any other unit, still
 // needs an administrator.
+// This file and that service must always ship together: systemd asks polkit the same question
+// for a temporary unit someone makes up under this name, and refuses it only because the
+// name is taken.
 polkit.addRule(function (action, subject) {
     if (action.id === "org.freedesktop.systemd1.manage-units" &&
         action.lookup("unit") === "vesper-browser-install.service" &&

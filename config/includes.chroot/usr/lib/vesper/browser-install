@@ -103,6 +103,7 @@ for package in brave-origin brave-keyring; do
 	esac
 done
 [ -z "$(dpkg --audit 2>/dev/null)" ] || dpkg --configure -a
+VESPER_ROOT=$root sh "$root/usr/lib/vesper/browser-entry"
 
 if installed; then
 	say 'done'

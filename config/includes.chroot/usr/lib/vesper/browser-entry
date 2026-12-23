@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keeps one launcher entry for the browser. Vesper's stand-in (which installs Brave Origin)
+# and Brave's own have the same name, and the stand-in would hide Brave's. Run by apt after
+# every change (/etc/apt/apt.conf.d/90vesper-browser) and by browser-install, as root:
+#   Brave is installed                     the stand-in goes away
+#   Brave is not, nor any other browser    the stand-in comes back, so the dock's browser
+#                                          button and links keep working
+#   another browser took over              left as it is
+# "Another browser" is one from a package, which registers itself as x-www-browser.
+# Tests set VESPER_ROOT.
+root=${VESPER_ROOT:-}
+entry=$root/usr/local/share/applications/brave-origin.desktop
+copy=$root/usr/share/vesper/browser/brave-origin.desktop
+
+if [ -x "$root/usr/bin/brave-origin-stable" ]; then
+	rm -f "$entry"
+elif [ ! -e "$entry" ] && [ -f "$copy" ] &&
+	[ "$(readlink "$root/etc/alternatives/x-www-browser")" = /usr/local/bin/vesper-browser ]; then
+	cp "$copy" "$entry"
+fi
+exit 0

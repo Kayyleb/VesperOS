@@ -1,6 +1,8 @@
 [Unit]
 Description=Install Brave Origin, the first time the browser is opened
 # vesper-browser starts it; nothing does at boot. Offline, its window tries every few seconds.
+# Never remove or rename this without /usr/share/polkit-1/rules.d/50-vesper-browser.rules, which
+# lets people start a unit of this name without a password.
 StartLimitIntervalSec=0
 
 [Service]
