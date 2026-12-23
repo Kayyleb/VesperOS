@@ -324,6 +324,12 @@ Item {
                 return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
             }
 
+            // A color as it looks on the background, with its transparency.
+            function over(c, opacity) {
+                const o = c.a * opacity
+                return Qt.rgba(c.r * o + app.base.r * (1 - o), c.g * o + app.base.g * (1 - o), c.b * o + app.base.b * (1 - o), 1)
+            }
+
             function test_text_is_readable_in_light_and_dark() {
                 reset(modes.live, 4)
                 const before = app.base
@@ -333,15 +339,13 @@ Item {
                     app.base = background
                     compare(app.color.toString(), background)
                     for (const item of texts)
-                        verify(contrast(item.color, app.base) >= 4.5, item.text + " on " + background)
+                        verify(contrast(over(item.color, item.opacity), app.base) >= 4.5, item.text + " on " + background)
                     verify(contrast(button("heading").color, app.base) >= 7, "heading on " + background)
                     const quiet = button("pageButton1")
                     verify(contrast(quiet.contentItem.color, app.base) >= 7, "the alternative on " + background)
                     const dots = findAll(button("dots"), item => item.hasOwnProperty("radius"), [])
                     compare(dots.length, 2)
-                    const dot = dots[1], o = dot.opacity
-                    const seen = Qt.rgba(dot.color.r * o + app.base.r * (1 - o), dot.color.g * o + app.base.g * (1 - o),
-                                         dot.color.b * o + app.base.b * (1 - o), 1)
+                    const seen = over(dots[1].color, dots[1].opacity)
                     verify(contrast(seen, app.base) >= 3, "inactive dot on " + background + ": " + contrast(seen, app.base))
                 }
                 app.base = before
@@ -393,7 +397,8 @@ Item {
             }
 
             // Buttons, note and dots inside the window, and every word reachable by scrolling:
-            // the smallest screens, and the window's own minimum with a font twice the size.
+            // a small screen, the window's minimum (sizes are in units of the font's, so this is
+            // also what a large font leaves on a normal screen), and the usual size.
             function test_small_window_keeps_everything_inside() {
                 const unit = Kirigami.Units.gridUnit
                 for (const size of [[920, 410], [unit * 22, unit * 20], [unit * 34, unit * 28]]) {
@@ -427,6 +432,16 @@ Item {
                 app.height = unit * 20
                 settle()
                 verify(!button("picture").visible, "it gives way to the words in a low window")
+                // Too low even for the words: they scroll, all of them, and the buttons stay.
+                app.go("network")
+                app.width = unit * 22
+                app.height = unit * 13
+                settle()
+                const block = button("pageContent")
+                verify(block.height > flick.height, "this window is too low for the words")
+                verify(block.y >= 0 && block.y + block.height <= block.parent.height, "all of them can be scrolled to")
+                const main = button("pageButton0"), at = main.mapToItem(root(), 0, 0)
+                verify(at.y >= 0 && at.y + main.height <= root().height, "the main button still shows")
             }
 
             function test_installer_page() {
