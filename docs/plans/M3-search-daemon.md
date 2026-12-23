@@ -64,7 +64,10 @@ SQLite (decision 1), in WAL mode, written by one writer thread only; queries rea
 - The index marks itself with SQLite's `application_id`; any other file at the index
   path, even an empty one, is never opened, changed or deleted (step 1 review: `--db`
   pointed at a document used to replace it). FTS5's own `secure-delete` is on, so a
-  deleted name's terms leave the index at once.
+  deleted name's terms leave the index at once, except that a piece of it (three characters
+  at most) that began a page of the index can stay as the page's key until FTS5 next
+  merges that page (found in the review of PR #52; `clean_index` in `content.rs` is a
+  remedy for the text index, not yet used here).
 
 ### Ranking, in tiers
 
