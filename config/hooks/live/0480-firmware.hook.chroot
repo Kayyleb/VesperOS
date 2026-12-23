@@ -1,13 +1,14 @@
 #!/bin/sh
 # Check the image's firmware packages against the ones we chose
 # (config/package-lists/firmware.list.chroot, which says why): one more could be firmware we
-# may not give out, one fewer a laptop without Wi-Fi. Changes nothing.
+# may not give out, one fewer a laptop without Wi-Fi. Changes nothing. Runs after every hook
+# that installs or removes packages (tests/firmware_test.sh checks that).
 set -e
 # VESPER_ROOT (default empty) prefixes every path; tests use it, with a fake dpkg-query.
 root=${VESPER_ROOT:-}
 
 fail() {
-	echo "0105-firmware: $*" >&2
+	echo "0480-firmware: $*" >&2
 	exit 1
 }
 
@@ -35,4 +36,4 @@ done
 for dir in "$root"/usr/lib/firmware/b43* "$root"/lib/firmware/b43*; do
 	[ ! -e "$dir" ] || fail "$dir holds Broadcom firmware we may not give out"
 done
-echo "0105-firmware: $(printf '%s\n' "$there" | wc -l | tr -d ' ') packages, as chosen"
+echo "0480-firmware: $(printf '%s\n' "$there" | wc -l | tr -d ' ') packages, as chosen"
