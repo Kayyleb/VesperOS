@@ -4,8 +4,6 @@ live-config
 live-config-systemd
 systemd-sysv
 linux-image-amd64
-firmware-linux
-firmware-misc-nonfree
 network-manager
 sudo
 # Network time. Without it the clock is never corrected: a laptop whose hardware clock

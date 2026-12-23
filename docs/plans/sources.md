@@ -355,7 +355,7 @@ Debian without network.
    `.deb` artifact can stay: its source is the public repository at that commit.
    *Tests:* no step in any workflow uploads an unencrypted `.iso`; the ISO is encrypted
    before the upload step; a missing key fails the run.
-2. **Only firmware we chose.** `--firmware-chroot false` in `auto/config` and an explicit list
+2. **Only firmware we chose** (agreed and built 2026-12-22). `--firmware-chroot false` in `auto/config` and an explicit list
    in `config/package-lists`. Today's `firmware-linux` and `firmware-misc-nonfree` already
    bring graphics (AMD, Intel, NVIDIA), MediaTek and CPU microcode. To add, for Wi-Fi and
    Bluetooth: `firmware-iwlwifi`, `-realtek`, `-atheros`, `-brcm80211`, `-libertas`,
@@ -422,8 +422,9 @@ notices. The first public ISO waits for step 7.
    Other testers get release candidates that go through the same steps as a release. Until
    step 7 works, no ISO for anyone else.
 3. **Old Broadcom Wi-Fi cards** (`b43`, `b43legacy`). Recommended: leave their firmware out.
-   Those laptops need a cable or phone tethering once, then install
-   `firmware-b43-installer`, which downloads it for that user. Welcome or the docs can say so.
+   Those laptops (many up to about 2013) need a cable or phone tethering once, then install
+   `firmware-b43-installer` from `contrib`, which downloads it for that user. The README says
+   so, and the installer keeps `contrib` enabled for it (0400-installer hook).
 4. **The other firmware left out** (step 2: server cards, TV cards, laptop Wi-Fi from about
    2004). Recommended: yes; all of it stays installable from Debian.
 5. **How long to keep sources.** Recommended: as long as the ISO is offered plus three years,

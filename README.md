@@ -89,6 +89,13 @@ make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitH
 make deb      # build the vesper-search package (Rust; also: make rust-check)
 ```
 
+Wi-Fi works out of the box on most laptops. Many Broadcom Wi-Fi cards up to about 2013,
+including 2011 and 2012 MacBook Pros, use the `b43` driver and need firmware Vesper may not
+include: connect a cable or your phone's USB tethering once and run
+`sudo apt update && sudo apt install firmware-b43-installer`. Broadcom's BCM43142, BCM4352 and
+BCM4360 (about 2013 to 2015) have no working driver in the kernel; they need Debian's
+`broadcom-sta-dkms` from `non-free`, which Vesper doesn't enable.
+
 ## Installing beside another system
 
 Start the USB stick in UEFI mode (not "Legacy" or "CSM") so Vesper is added to the
