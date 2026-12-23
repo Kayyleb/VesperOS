@@ -171,10 +171,17 @@ locale=$cal/modules/locale.conf
 zone=$(sed -n 's/^region: "\(.*\)"$/\1/p' "$locale")/$(sed -n 's/^zone: "\(.*\)"$/\1/p' "$locale")
 awk -v z="$zone" '$3 == z { found = 1 } END { exit !found }' "$root/usr/share/zoneinfo/zone.tab" ||
 	fail "the zone $zone in $locale is not in zone.tab"
-# Nothing in the installer looks up where the computer is, or whether it is online, on a
-# server. (Debian's settings have neither; Calamares' own sample files do, but aren't shipped.)
-lookup=$(grep -rnE '^[[:space:]]*(geoip|internetCheckUrl):' "$cal" "$root/usr/share/calamares" 2>/dev/null || :)
-[ -z "$lookup" ] || fail "the installer would contact a server: $lookup"
+# Nothing in the installer looks up where the computer is on a server (a geoip: section, in
+# locale.conf or welcome.conf), or asks one whether it is online ("internet" among the
+# requirements welcome.conf checks: without an internetCheckUrl that asks example.com, and an
+# internetCheckUrl alone does nothing). Debian's settings have neither; Calamares' own sample
+# files have both, but aren't shipped.
+lookup=$(grep -rnE '^[[:space:]]*["'\'']?geoip["'\'']?[[:space:]]*:' "$cal" "$root/usr/share/calamares" 2>/dev/null || :)
+[ -z "$lookup" ] || fail "the installer would look up where the computer is: $lookup"
+online=$(find "$cal" "$root/usr/share/calamares" -name 'welcome*.conf' -exec awk '
+	{ line = $0; sub(/(^|[[:space:]])#.*/, "", line) }
+	line ~ /(^|[][:space:][,-])["'\'']?internet["'\'']?[[:space:]]*([],]|$)/ { print FILENAME ": " $0 }' {} + 2>/dev/null || :)
+[ -z "$online" ] || fail "the installer would ask a server whether the computer is online: $online"
 
 # calamares-sources-final (the sources-final step) writes the installed system's
 # /etc/apt/sources.list with main and non-free-firmware only. Keep contrib too, as in the

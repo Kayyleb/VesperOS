@@ -508,6 +508,14 @@ fallback_key_variant() {
     fi
 }
 
+unused_internet_url() {
+    target=$work/unused-internet-url
+    cp -R "$baseline" "$target"
+    printf '%s\n' '    internetCheckUrl: http://example.com' '    # - internet' '    note: "no internet needed"' \
+        >>"$target/etc/calamares/modules/welcome.conf"
+    run_hook "$target"
+}
+
 upstream_vesper_id() {
     target=$work/upstream-vesper
     cp -R "$baseline" "$target"
@@ -599,7 +607,14 @@ EOF
         geoip-shipped)
             mkdir -p "$target/usr/share/calamares/modules"
             printf 'geoip:\n    style: "json"\n' >"$target/usr/share/calamares/modules/locale.conf" ;;
-        internet-check) printf '    internetCheckUrl: http://example.com\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
+        geoip-quoted) printf '"geoip" :\n    style: "json"\n' >>"$target/etc/calamares/modules/locale.conf" ;;
+        internet) # Debian's list, with one entry more and no internetCheckUrl.
+            sed 's/^        - power$/&\
+        - internet/' "$target/etc/calamares/modules/welcome.conf" >"$work/welcome.edited"
+            mv "$work/welcome.edited" "$target/etc/calamares/modules/welcome.conf" ;;
+        internet-quoted) printf '    also:\n        -  "internet"  # comment\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
+        internet-inline) printf '    check: [ storage, internet, ram ]\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
+        internet-last) printf "    check: [storage,'internet']\\n" >>"$target/etc/calamares/modules/welcome.conf" ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         no-sources-step)
             sed '/^  - sources-final$/d' "$settings" >"$work/settings.edited"
@@ -828,9 +843,13 @@ run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-f
 run_case 'installer: requires locale.conf' reject_hook missing-locale-conf 'etc/calamares/modules/locale.conf'
 run_case 'installer: rejects a zone Calamares would replace with New York' reject_hook unknown-zone 'Atlantic/Helena in'
 run_case 'installer: rejects a locale.conf without a zone' reject_hook no-zone 'is not in zone.tab'
-for case in geoip geoip-welcome geoip-shipped internet-check; do
-    run_case "installer: rejects a lookup on a server ($case)" reject_hook "$case" 'the installer would contact a server'
+for case in geoip geoip-quoted geoip-welcome geoip-shipped; do
+    run_case "installer: rejects a location lookup ($case)" reject_hook "$case" 'the installer would look up where the computer is'
 done
+for case in internet internet-quoted internet-inline internet-last; do
+    run_case "installer: rejects a check whether it is online ($case)" reject_hook "$case" 'the installer would ask a server whether'
+done
+run_case 'installer: an internetCheckUrl nobody uses, or the word in a comment, is no reason to stop' unused_internet_url
 run_case 'installer: an installed system keeps contrib in its package sources' installed_sources
 run_case 'installer: requires the script that writes the package sources' reject_hook missing-helper "$sources" "$sources"
 run_case 'installer: rejects settings without the sources-final step' reject_hook no-sources-step "no single '  - sources-final' step"
