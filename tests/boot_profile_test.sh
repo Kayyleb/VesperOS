@@ -53,7 +53,7 @@ awk -v n="$now" -v d="$1" 'BEGIN { printf "%.2f 0.00\n", n + d }' >"$VESPER_ROOT
 SH
 cat >"$bin/pgrep" <<'SH'
 #!/bin/sh
-[ "$*" != '-x kdeconnectd' ] || exit 1
+[ "$*" != '-x kdeconnectd' ] || exit "$(cat "$FAKE_STATE/kdeconnectd" 2>/dev/null || echo 1)"
 if [ "$*" = '-u 1000 -af /welcome/Main[.]qml' ]; then
     [ ! -e "$FAKE_STATE/welcome" ] || echo '1234 qml6 /usr/share/vesper/welcome/Main.qml -- --live --installer --report-shown'
     exit 0
@@ -140,11 +140,19 @@ cat >"$bin/aa-enabled" <<'SH'
 echo Yes
 SH
 for ipt in iptables ip6tables; do
-    printf '#!/bin/sh\necho "$* (%s)"\n' "$ipt" >"$bin/$ipt"
+    # The rules ufw loads, as iptables -S INPUT prints them.
+    chain=ufw-before-input
+    [ "$ipt" = iptables ] || chain=ufw6-before-input
+    printf '#!/bin/sh\n[ "$*" = "-S INPUT" ] || exit 2\necho "-P INPUT DROP"\necho "-A INPUT -j %s"\n' "$chain" >"$bin/$ipt"
 done
+# ss: call N prints $state/ss.N if it is there, and ends with the status in $state/ss.N.exit.
 cat >"$bin/ss" <<'SH'
 #!/bin/sh
-echo "ss $*"
+[ "$*" = -Htulnp ] || { echo "ss $*" >>"$FAKE_STATE/unexpected"; exit 1; }
+echo call >>"$FAKE_STATE/ss.calls"
+n=$(grep -c . "$FAKE_STATE/ss.calls")
+cat "$FAKE_STATE/ss.$n" 2>/dev/null
+exit "$(cat "$FAKE_STATE/ss.$n.exit" 2>/dev/null || echo 0)"
 SH
 cat >"$bin/journalctl" <<'SH'
 #!/bin/sh
@@ -267,9 +275,11 @@ grep -Fxq 'Default: deny (incoming), allow (outgoing), disabled (routed)' "$repo
 [ "$(awk '/^== apparmor$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'lsm: Yes
 apparmor.service: inactive
 profiles: 2' ] || fail 'fw_cfg: AppArmor state missing or wrong'
-[ "$(awk '/^== firewall-rules$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'ipv4 -S INPUT (iptables)
-ipv6 -S INPUT (ip6tables)' ] || fail 'fw_cfg: the kernel rules are missing or wrong'
-[ "$(grep -Fxc 'ss -Htulnp' "$report")" -eq 2 ] || fail 'fw_cfg: listening sockets not sampled twice'
+[ "$(awk '/^== firewall-rules$/ { on = 1; next } /^== / { on = 0 } on' "$report")" = 'ipv4 -P INPUT DROP
+ipv4 -A INPUT -j ufw-before-input
+ipv6 -P INPUT DROP
+ipv6 -A INPUT -j ufw6-before-input' ] || fail 'fw_cfg: the kernel rules are missing or wrong'
+[ "$(grep -c . "$state/ss.calls")$(grep -Fxc 'ss: exit 0' "$report")" = 22 ] || fail 'fw_cfg: listening sockets not sampled twice'
 grep -Fxq 'not running' "$report" || fail "fw_cfg: KDE Connect's state is missing"
 [ "$(blob "$report" plot)" = '<svg>plot</svg>' ] || fail 'fw_cfg: plot blob does not decode'
 [ "$(blob "$report" journal)" = 'journal -b -o short-monotonic --no-pager' ] ||
@@ -336,3 +346,31 @@ if grep -q '^== user-' "$report"; then fail 'nouser: user sections without a use
 [ ! -e "$state/setpriv" ] || fail 'nouser: ran tools as a user'
 grep -Fxq '== blame' "$report" || fail 'nouser: no system blame'
 echo 'PASS: without a user session (uid 110 is a system user), only the system part is reported'
+
+# This report is what tests/boot/check-privacy.sh reads in CI: a quiet computer passes, and
+# one whose sockets or processes couldn't be looked at doesn't, whichever sample it was.
+check_case() { # NAME WANT(0 or 1): on the root and state prepared before
+    run_profile "$1"
+    got=0
+    sh tests/boot/check-privacy.sh "$root/run/vesper-boot-profile.txt" >"$work/out" 2>&1 || got=1
+    [ "$got" = "$2" ] || { cat "$work/out" >&2; fail "check-privacy on $1: $got, expected $2"; }
+}
+make_root quiet
+check_case quiet 0
+for n in 1 2; do
+    make_root "ss-status-$n"
+    echo 1 >"$state/ss.$n.exit"
+    check_case "ss-status-$n" 1
+    make_root "ss-error-$n" # what the real ss does without netlink: says so, and exits with 0
+    echo 'Cannot open netlink socket: Address family not supported by protocol' >"$state/ss.$n"
+    check_case "ss-error-$n" 1
+    make_root "ss-open-$n"
+    echo 'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=7,fd=3))' >"$state/ss.$n"
+    check_case "ss-open-$n" 1
+done
+for status in 0 2 3; do
+    make_root "pgrep-$status"
+    echo "$status" >"$state/kdeconnectd"
+    check_case "pgrep-$status" 1
+done
+echo 'PASS: check-privacy passes a quiet report from here, and fails one that could not be measured'

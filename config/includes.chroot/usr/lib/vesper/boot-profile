@@ -138,8 +138,20 @@ welcome_state() {
 }
 
 # KDE Connect starts only once its user allows it (/usr/lib/vesper/kdeconnect-daemon).
+# pgrep's 1 means nothing matched; anything above that it couldn't look.
 kdeconnect_state() {
-	if pgrep -x kdeconnectd >/dev/null; then echo running; else echo 'not running'; fi
+	pgrep -x kdeconnectd >/dev/null
+	case $? in
+	0) echo running ;;
+	1) echo 'not running' ;;
+	*) echo 'unknown: pgrep failed' ;;
+	esac
+}
+
+# The sockets that listen, then how ss ended: an empty list counts only after "ss: exit 0".
+listening() {
+	ss -Htulnp
+	echo "ss: exit $?"
 }
 
 # The kernel's own rules for incoming traffic, IPv4 then IPv6. `ufw status` reads its
@@ -280,7 +292,7 @@ trap 'rm -f "$marks" "$part"' 0
 	section firewall env LC_ALL=C ufw status verbose
 	section firewall-rules firewall_rules
 	section apparmor apparmor_state
-	section listening ss -Htulnp
+	section listening listening
 	section cpu-times cpu_times
 	blob plot systemd-analyze plot
 } >"$part"
@@ -294,7 +306,7 @@ ionice -c 3 -p "$$" >/dev/null 2>&1 || :
 {
 	printf '== vesper-boot-profile part 2\n'
 	awk -v u="$(up)" 'BEGIN { printf "uptime=%.3f\n", u }'
-	section listening-late ss -Htulnp
+	section listening-late listening
 	section kdeconnectd kdeconnect_state
 	section cpu-times cpu_times
 	if [ -n "$uid" ]; then
