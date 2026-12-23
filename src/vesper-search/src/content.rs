@@ -60,7 +60,8 @@ pub const SCHEMA_VERSION: i64 = 2;
 /// an index is made again, as one of another schema.
 const UNICODE: i64 = {
     let (a, b) = (char::UNICODE_VERSION, unicode_normalization::UNICODE_VERSION);
-    (((a.0 as i64) << 8 | a.1 as i64) << 16) | (b.0 as i64) << 8 | b.1 as i64
+    // Major and minor of each, two decimal digits apiece.
+    (a.0 as i64 * 100 + a.1 as i64) * 10_000 + b.0 as i64 * 100 + b.1 as i64
 };
 
 /// The content index's file name, beside `index.sqlite`.
@@ -385,9 +386,10 @@ fn units(text: &str) -> impl Iterator<Item = Unit> + '_ {
 /// Stored text ([`normalize`]d) as FTS5's tokenizer gets it: its words, and the letters of
 /// scripts written without spaces (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar) and
 /// Hangul as overlapping pairs, the last letter of a run alone: `東京都` is `東京 京都 都`.
-/// So any piece of two letters or more is a phrase of pairs, and one letter the start of a
-/// pair. Full-width Latin and half-width Katakana become ordinary letters. The tokenizer
-/// then folds case and removes Latin diacritics.
+/// So any piece of two letters or more is a phrase of pairs. After a word (`2026年度`) a
+/// run's first letter also stands alone, `2026 年 年度 度`, so that `2026年` is a phrase
+/// too, not the slow start of every pair with `年`. Full-width Latin and half-width Katakana
+/// become ordinary letters. The tokenizer then folds case and removes Latin diacritics.
 ///
 /// Prepared text rather than a tokenizer of our own: FTS5's tokenizer interface is C only
 /// (none in rusqlite), so it would be unsafe code reading untrusted text, and every program
@@ -396,15 +398,16 @@ fn index_text(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + body.len() / 4);
     let mut last: Option<Unit> = None;
     for u in units(body) {
+        let text = ordinary_width(&body[u.start..u.end]);
         if let Some(l) = last.filter(|l| l.letter) {
             out.push_str(&ordinary_width(&body[l.start..l.end]));
             if u.joined {
-                out.push_str(&ordinary_width(&body[u.start..u.end]));
+                out.push_str(&text);
             }
             out.push(' ');
         }
-        if !u.letter {
-            out.push_str(&ordinary_width(&body[u.start..u.end]));
+        if !u.letter || last.is_some_and(|l| !l.letter) {
+            out.push_str(&text);
             out.push(' ');
         }
         last = Some(u);
@@ -428,99 +431,87 @@ fn cut(text: &str, max: usize) -> &str {
 }
 
 /// The FTS5 expression for a query's name text, or None when it is too short for
-/// content search (fewer than 3 characters, or than 2 letters of a script indexed in
+/// content search (fewer than 3 characters, or 2 with a letter of a script indexed in
 /// pairs) or has no words. Each word (at most [`MAX_WORDS`]) is a quoted phrase of its
 /// parts, so `"`, `*`, `AND`, `NEAR` and the like are searched as text; the words are
 /// joined with AND, anywhere in the document. The last word is a prefix when its last
-/// part has [`PREFIX_MIN`] characters or more; a word that ends in one letter of a script
-/// indexed in pairs always is, since that letter starts a pair.
+/// part has [`PREFIX_MIN`] characters or more, or is a pair whose last letter may still
+/// get its marks (Thai and its like).
+///
+/// One letter alone of a script indexed in pairs is left out: it would be the start of
+/// every such pair, in nearly every document of its script, which takes longer than the
+/// whole budget. The next one typed makes it a pair.
 pub fn match_expr(text: &str) -> Option<String> {
     let expr: Vec<String> = query_words(text)?
         .iter()
-        .map(|w| {
-            let mut parts: Vec<String> = Vec::new();
-            for (i, u) in w.units.iter().enumerate() {
-                let next = w.units.get(i + 1).filter(|n| n.joined);
-                match next {
-                    Some(n) => parts.push(format!("{}{}", u.typed, n.typed)),
-                    // The pair before holds the query's last letter, and the document may
-                    // go on after it.
-                    None if u.joined && i + 1 == w.units.len() => {}
-                    None => parts.push(u.typed.clone()),
-                }
-            }
-            let star = if w.prefix { " *" } else { "" };
-            format!("{}{star}", phrase(&parts.join(" ")))
-        })
+        .map(|w| phrase(&w.typed) + if w.prefix { " *" } else { "" })
         .collect();
     Some(expr.join(" AND "))
 }
 
-/// A query word: its units, and whether the last is the start of one.
+/// A query word.
 #[derive(Debug)]
 struct Word {
-    units: Vec<QueryUnit>,
+    /// Its parts as [`index_text`] makes them, for FTS5.
+    typed: String,
+    /// Its units, folded, and whether each is joined to the one before, for the snippet
+    /// scan.
+    units: Vec<(String, bool)>,
+    /// Whether the last part is only the start of one.
     prefix: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct QueryUnit {
-    /// As typed, for FTS5, which folds it itself.
-    typed: String,
-    /// Folded, for the snippet scan.
-    text: String,
-    joined: bool,
-}
-
-/// A query's words (at most [`MAX_WORDS`]), each with a unit; None when the text is too
+/// A query's words (at most [`MAX_WORDS`]), each with a part; None when the text is too
 /// short or has none.
 fn query_words(text: &str) -> Option<Vec<Word>> {
     let normal = normalize(text.trim());
-    // Two letters indexed in pairs, or three characters of other words. One letter alone
-    // would be the start of every pair it begins, in nearly every document of its script.
-    let (mut letters, mut others) = (0, 0);
-    for u in units(&normal) {
-        if u.letter {
-            letters += 1;
-        } else {
-            others += normal[u.start..u.end].chars().count();
-        }
-    }
-    if letters < 2 && normal.chars().count() < 3 || letters == 1 && others == 0 {
+    if normal.chars().count() < 3 && !units(&normal).any(|u| u.letter) {
         return None;
     }
-    let mut words: Vec<Word> = normal
-        .split_whitespace()
-        .filter_map(|w| {
-            let mut last: Option<Unit> = None;
-            let units: Vec<QueryUnit> = units(w)
-                .map(|u| {
-                    last = Some(u);
-                    QueryUnit {
-                        typed: ordinary_width(&w[u.start..u.end]).into_owned(),
-                        text: fold_token(&w[u.start..u.end]),
-                        joined: u.joined,
-                    }
-                })
-                .collect();
-            let last = last?;
-            Some(Word {
-                units,
-                prefix: last.letter && !last.joined,
-            })
-        })
-        .take(MAX_WORDS)
-        .collect();
-    let last = words.last_mut()?;
-    if let Some(u) = last.units.last() {
-        // Being typed: a word may go on, and a letter may still get its marks.
-        let word = !u.text.chars().next().is_some_and(|c| spaceless(c) || hangul(c));
-        last.prefix |= if word {
-            u.text.chars().count() >= PREFIX_MIN
-        } else {
-            u.text.chars().next().is_some_and(marked)
+    // Whether the last word read is whole in the query, so the user may still be typing it.
+    let mut typing = false;
+    let mut words: Vec<Word> = Vec::new();
+    for w in normal.split_whitespace() {
+        let mut found: Vec<Unit> = units(w).collect();
+        let Some(&last) = found.last() else {
+            continue;
         };
+        typing = true;
+        let mut typed = index_text(w);
+        if last.letter {
+            // The document may go on after the query's last letter, which the pair before
+            // it holds, so it isn't alone there.
+            let end = typed.trim_end().rfind(' ').unwrap_or(0);
+            typed.truncate(end);
+            if !last.joined && found.iter().rev().nth(1).is_none_or(|b| b.letter) {
+                found.pop();
+                typing = false;
+            }
+        }
+        if words.len() == MAX_WORDS {
+            break;
+        }
+        if found.is_empty() {
+            continue;
+        }
+        words.push(Word {
+            typed: typed.trim_end().to_string(),
+            units: found
+                .iter()
+                .map(|u| (fold_token(&w[u.start..u.end]), u.joined))
+                .collect(),
+            prefix: false,
+        });
     }
+    let last = words.last_mut()?;
+    let (text, joined) = last.units.last()?;
+    let first = text.chars().next()?;
+    last.prefix = typing
+        && if spaceless(first) || hangul(first) {
+            *joined && marked(first)
+        } else {
+            text.chars().count() >= PREFIX_MIN
+        };
     Some(words)
 }
 
@@ -1389,14 +1380,14 @@ fn first_match(doc: &str, words: &[Word], until: Instant) -> Option<usize> {
             let Some(base) = recent.len().checked_sub(k) else {
                 continue;
             };
-            let found = w.units.iter().enumerate().all(|(j, q)| {
+            let found = w.units.iter().enumerate().all(|(j, (q, q_joined))| {
                 let (_, text, joined) = &recent[base + j];
                 // The first letter may follow another in the document.
-                (j == 0 || q.joined == *joined)
+                (j == 0 || q_joined == joined)
                     && if w.prefix && j + 1 == k {
-                        text.starts_with(q.text.as_str())
+                        text.starts_with(q.as_str())
                     } else {
-                        *text == q.text
+                        text == q
                     }
             });
             if found {
@@ -1544,13 +1535,13 @@ mod tests {
         assert_eq!(indexed("東"), "東");
         // Punctuation and spaces end a run; words of other scripts stay whole.
         assert_eq!(indexed("東京。都 市"), "東京 京 都 市");
-        assert_eq!(indexed("在Excel中用2026年"), "在 Excel 中用 用 2026 年");
+        assert_eq!(indexed("在Excel中用2026年"), "在 Excel 中 中用 用 2026 年 年");
         assert_eq!(indexed("state-of-the-art 2nd"), "state of the art 2nd");
         // Marks stay on their letter.
         assert_eq!(indexed("ที่นี่"), "ที่นี่ นี่");
         assert_eq!(indexed("か\u{3099}き"), "がき き");
         // Hangul, decomposed too.
-        assert_eq!(indexed("학교에서 2년"), "학교 교에 에서 서 2 년");
+        assert_eq!(indexed("학교에서 2년"), "학교 교에 에서 서 2 년 년");
         assert_eq!(indexed("\u{1112}\u{1161}\u{11A8}\u{1100}\u{116D}"), "학교 교");
     }
 
@@ -1569,7 +1560,10 @@ mod tests {
 
     #[test]
     fn other_widths_are_indexed_as_ordinary_letters() {
-        assert_eq!(indexed("ＡＢＣ１２ ﾌﾟﾘﾝﾀｰ ｶﾞ"), "ABC12 プリ リン ンタ ター ー ガ");
+        assert_eq!(
+            indexed("ＡＢＣ１２ ﾌﾟﾘﾝﾀｰ ｶﾞ"),
+            "ABC12 プ プリ リン ンタ ター ー ガ"
+        );
         // Only widths: what NFKC would also change stays.
         assert_eq!(indexed("ﬁle x² Ⅳ"), "ﬁle x² Ⅳ");
     }
@@ -1592,11 +1586,19 @@ mod tests {
         assert_eq!(match_expr("東京都").as_deref(), Some("\"東京 京都\""));
         // A run that ends inside the word ends in the document too.
         assert_eq!(match_expr("東京・大阪").as_deref(), Some("\"東京 京 大阪\""));
-        // One letter starts a pair, in any word; a pair may get more marks as it is typed.
+        // One letter after a word is a part of its own; alone it is left out until the next
+        // makes it a pair, and the word before it isn't a prefix.
+        assert_eq!(match_expr("Excel表").as_deref(), Some("\"Excel 表\""));
+        assert_eq!(match_expr("5月").as_deref(), Some("\"5 月\""));
         assert_eq!(
-            match_expr("Excel表 茶 東京").as_deref(),
-            Some("\"Excel 表\" * AND \"茶\" * AND \"東京\"")
+            match_expr("2026年5月1日").as_deref(),
+            Some("\"2026 年 年 5 月 月 1 日\"")
         );
+        assert_eq!(match_expr("茶 東京").as_deref(), Some("\"東京\""));
+        assert_eq!(match_expr("tax の").as_deref(), Some("\"tax\""));
+        assert_eq!(match_expr("東京・大").as_deref(), Some("\"東京 京\""));
+        assert_eq!(match_expr("茶 水"), None);
+        // A pair may get more marks as it is typed.
         assert_eq!(match_expr("รถไฟ").as_deref(), Some("\"รถ ถไ ไฟ\" *"));
         assert_eq!(match_expr("茶"), None);
         assert_eq!(match_expr("김치").as_deref(), Some("\"김치\""));

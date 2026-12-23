@@ -391,16 +391,25 @@ fn snippets_show_the_text_as_it_was_written() {
     }
 }
 
-/// One letter alone isn't searched: it would match nearly every document in its script.
-/// With a mark it is still one; in a longer query it is, as the start of a word.
+/// One letter alone isn't searched: it would match nearly every document in its script, and
+/// take longer than the whole budget. In a longer query it is left out until the next letter
+/// is typed. Right after a Latin word or a number it counts.
 #[test]
-fn one_character_isnt_searched() {
-    let x = index(&[("a", "茶と水"), ("b", "水だけ"), ("c", "กินน้ำ")]);
-    for q in ["茶", "가", "กิ", "น้", "กิ้"] {
+fn one_letter_alone_isnt_searched() {
+    let x = index(&[
+        ("a", "茶と水、2026年度の予算"),
+        ("b", "水だけ、2026 年 5 月"),
+        ("c", "กินน้ำ"),
+        ("d", "2025年 表"),
+    ]);
+    for q in ["茶", "가", "กิ", "น้", "กิ้", "茶 水", "茶。"] {
         assert_eq!(content::match_expr(q), None, "{q:?}");
     }
-    assert_eq!(x.names("茶 水"), ["a"]);
-    assert_eq!(x.names("水だ"), ["b"]);
+    assert_eq!(x.names("水だ 茶"), ["b"]);
+    assert_eq!(x.names("2026年"), ["a", "b"]);
+    assert_eq!(x.names("2026年度"), ["a"]);
+    assert_eq!(x.names("5月"), ["b"]);
+    assert_eq!(x.names("年度の"), ["a"]);
 }
 
 /// Taking a text out needs the same pairs that were put in: nothing is left in the file,
