@@ -2382,7 +2382,7 @@ class Bench:
             (shutil.which(n) for n in ("brave-origin", "brave-browser", "brave-browser-stable", "brave")
              if shutil.which(n)), None)
         if not brave:
-            base["reason"] = "Brave not found"
+            base["reason"] = "Brave not found (open the browser once to install it)"
             return
         rc, out = self.reg.run([brave, "--version"], timeout=20)
         if rc == 0:

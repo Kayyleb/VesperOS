@@ -63,7 +63,7 @@ today (`tools/build-deb.sh`, reproducible, network off):
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
-| `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate, Brave...). Carries the product release number | |
+| `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
 
 Every package declares the packages it really needs (`Depends`), so a new requirement
@@ -91,7 +91,7 @@ Rules:
 - **No file another package owns, and no editing other packages' files.**
   - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
     now, because apt needs both before it can resolve `brave-origin`. On the installed
-    disk the key must end up owned by `brave-keyring` (checked).
+    disk the key ends up owned by `brave-keyring` once the browser's first use installs it.
   - ufw: Debian's ufw already denies incoming; Vesper only enables it, by preseeding
     ufw's debconf question in the image before ufw is configured. A package's `postinst`
     would be too late for that.
