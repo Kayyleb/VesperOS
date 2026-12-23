@@ -40,19 +40,42 @@ def exif(turn):
     return b"Exif\0\0II*\0" + struct.pack("<IH", 8, 1) + entry + b"\0" * 4 + b"GPS 52.1 4.3"
 
 
+# A color profile with Apple's tag for the monitor's maker, model and serial number.
+monitor = bytes(128) + struct.pack(">I", 1) + b"mmod" + struct.pack(">II", 144, 8) + b"serial12"
+
 if kind == "png":
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 1, 0, 0, 0, 0))
     if "text" in extra:
         data += chunk(b"tEXt", b"Author\0Somebody Secret")
     if "exif" in extra:
         data += chunk(b"eXIf", exif(1)[6:])
+    if "turned" in extra:
+        data += chunk(b"eXIf", exif(6)[6:])
+    for name, body in ((b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0Somebody Secret"), (b"zTXt", b"a\0\0Secret"), (b"tIME", bytes(7))):
+        if name.decode() in extra:
+            data += chunk(name, body)
+    if "monitor" in extra:
+        data += chunk(b"iCCP", b"p\0\0" + zlib.compress(monitor))
     if "profile" in extra:
         data += chunk(b"iCCP", b"p\0\0" + zlib.compress(b"profile"))
     if "animation" in extra:
         data += chunk(b"acTL", bytes(8))
     data += chunk(b"IDAT", zlib.compress((b"\0" + bytes((width + 7) // 8)) * height)) + chunk(b"IEND", b"")
 else:
-    data = b"\xff\xd8" + part(0xE0, b"JFIF\0" + bytes(9))
+    small = b"\1\1Secret" if "thumbnail" in extra else b"\0\0"
+    data = b"\xff\xd8" + part(0xE0, b"JFIF\0" + bytes(7) + small)
+    if "jfxx" in extra:
+        data += part(0xE0, b"JFXX\0\x10Secret picture")
+    if "adobe" in extra:
+        data += part(0xEE, b"Adobe" + bytes(7))
+    if "iptc" in extra:
+        data += part(0xED, b"Photoshop 3.0\0Somebody Secret")
+    if "mpf" in extra:
+        data += part(0xE2, b"MPF\0Secret second picture")
+    if "monitor" in extra:
+        data += part(0xE2, b"ICC_PROFILE\0\1\1" + monitor)
+    if "upsidedown" in extra:
+        data += part(0xE1, exif(3))
     if "exif" in extra:
         data += part(0xE1, exif(1))
     if "turned" in extra:
@@ -62,7 +85,10 @@ else:
     if "profile" in extra:
         data += part(0xE2, b"ICC_PROFILE\0\1\1profile")
     data += part(0xC4, bytes(20)) + part(0xC2, struct.pack(">BHHB", 8, height, width, 1) + bytes(3))
-    data += part(0xDA, bytes(6)) + b"\x12\xff\x00\x34" + part(0xC4, bytes(20)) + part(0xDA, bytes(6)) + b"\x56\xff\xd9"
+    data += part(0xDA, bytes(6)) + b"\x12\xff\x00\x34\xff\xd3\x35" + part(0xC4, bytes(20))
+    if "late" in extra:  # after the first scan
+        data += part(0xE1, b"http://ns.adobe.com/xap/1.0/\0Somebody Secret")
+    data += part(0xDA, bytes(6)) + b"\x56\xff\xd9"
 if "trailing" in extra:
     data += b"Somebody Secret's second picture"
 if "cut" in extra:
@@ -123,7 +149,8 @@ for only in light dark; do
 		fail "only $only: both modes must use it"
 done
 
-for case in 'png text' 'png exif' 'png trailing' 'jpg exif' 'jpg comment' 'jpg trailing'; do
+for case in 'png text' 'png exif' 'png trailing' 'png iTXt' 'png zTXt' 'png tIME' 'jpg exif' 'jpg comment' \
+	'jpg trailing' 'jpg iptc' 'jpg mpf' 'jpg late' 'jpg thumbnail' 'jpg jfxx'; do
 	folder
 	# shellcheck disable=SC2086  # the format and what is hidden in it
 	set -- $case
@@ -137,6 +164,15 @@ for case in 'png text' 'png exif' 'png trailing' 'jpg exif' 'jpg comment' 'jpg t
 done
 
 folder; make_picture "$src/light.jpg" jpg 1920 1080 turned; refused 'a turned photo' 'stored turned'
+folder; make_picture "$src/light.jpg" jpg 1920 1080 upsidedown; refused 'an upside-down photo' 'stored turned'
+folder; make_picture "$src/light.png" png 1920 1080 turned; refused 'a turned PNG' 'stored turned'
+if run --clean; then fail '--clean accepted a turned PNG: it would stay turned'; fi
+folder; make_picture "$src/light.png" png 1920 1080 monitor; refused "a PNG with a monitor's profile" 'serial number'
+folder; make_picture "$src/light.jpg" jpg 1920 1080 monitor; refused "a JPG with a monitor's profile" 'serial number'
+folder; make_picture "$src/light.jpg" jpg 1920 1080 adobe; run || fail "Adobe's color note must stay: $(cat "$work/log")"
+grep -q -a Adobe "$out/Vesper/contents/images/1920x1080.jpg" || fail "Adobe's color note is gone"
+folder; printf '\377\330\377\300\000\003\010' >"$src/light.jpg"; refused 'a JPG with a broken size' 'cut off'
+folder; printf '\211PNG\r\n\032\n\000\000\000\001IHDRx\203\157\145\000' >"$src/light.png"; refused 'a PNG with a broken size' 'default-wallpapers: light.png'
 folder; make_picture "$src/light.png" png 1280 800; refused 'a small default' 'at least 1920 x 1080'
 folder; make_picture "$src/light.png" png 1920 1080 cut; refused 'a cut-off PNG' 'cut off'
 folder; make_picture "$src/light.jpg" jpg 1920 1080 cut; refused 'a cut-off JPG' 'cut off'
@@ -148,25 +184,75 @@ folder; make_picture "$src/a;b.png" png 10 10; refused 'a strange name' 'letters
 folder; make_picture "$src/light.png" png 1920 1080; make_picture "$src/light.jpg" jpg 1920 1080; refused 'two lights' 'keep one'
 folder; make_picture "$src/dark.png" png 1920 1080; python3 -c 'import sys; open(sys.argv[1], "ab").write(bytes(15000001))' "$src/dark.png"; refused 'a huge file' 'over 15 MB'
 
+# ---- --add, where macOS is ----
+if command -v sips >/dev/null 2>&1; then
+	cat >"$work/bands.py" <<'PY'
+"""bands.py write FILE: a 64x32 picture, left half red, right half blue.
+bands.py read BMP: the colors at the four corners, as letters."""
+import struct, sys, zlib
+if sys.argv[1] == "write":
+    row = b"\0" + b"\xff\0\0" * 32 + b"\0\0\xff" * 32
+    chunk = lambda n, b: struct.pack(">I", len(b)) + n + b + struct.pack(">I", zlib.crc32(n + b))
+    open(sys.argv[2], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 32, 8, 2, 0, 0, 0))
+                                  + chunk(b"IDAT", zlib.compress(row * 32)) + chunk(b"IEND", b""))
+else:
+    data = open(sys.argv[2], "rb").read()
+    start, = struct.unpack("<I", data[10:14])
+    width, height = struct.unpack("<ii", data[18:26])
+    bytes_each = struct.unpack("<H", data[28:30])[0] // 8
+    line = (width * bytes_each + 3) // 4 * 4
+    corner = lambda x, y: data[start + (y if height < 0 else abs(height) - 1 - y) * line + x * bytes_each:][:3]
+    x, y = width - 3, abs(height) - 3
+    print("".join("R" if c[2] > c[0] else "B" for c in (corner(2, 2), corner(x, 2), corner(2, y), corner(x, y))))
+PY
+	python3 -I "$work/bands.py" write "$work/bands.png"
+	sips -s format jpeg "$work/bands.png" --out "$work/bands.jpg" >/dev/null 2>&1
+	# What each orientation shows, as top-left, top-right, bottom-left, bottom-right.
+	for case in '1 RBRB' '3 BRBR' '6 RRBB' '8 BBRR'; do
+		set -- $case
+		python3 -I - "$work/bands.jpg" "$work/turned.jpg" "$1" <<'PY'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+exif = b"Exif\0\0II*\0" + struct.pack("<IHHHIHHI", 8, 1, 0x0112, 3, 1, int(sys.argv[3]), 0, 0)
+open(sys.argv[2], "wb").write(data[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + data[2:])
+PY
+		for format in jpeg heic; do
+			sips -s format $format "$work/turned.jpg" --out "$work/turned.$format" >/dev/null 2>&1 || continue
+			folder
+			python3 "$tool" --source "$src" --add "$work/turned.$format" --name "my photo" >"$work/log" 2>&1 ||
+				{ fail "--add ($format, orientation $1): $(cat "$work/log")"; continue; }
+			sips -s format bmp "$src/my photo.jpg" --out "$work/result.bmp" >/dev/null 2>&1
+			[ "$(python3 -I "$work/bands.py" read "$work/result.bmp")" = "$2" ] ||
+				fail "--add ($format, orientation $1) shows $(python3 -I "$work/bands.py" read "$work/result.bmp"), expected $2"
+			run --check || fail "--add ($format, orientation $1) left something wrong: $(cat "$work/log")"
+		done
+	done
+	if python3 "$tool" --source "$src" --add "$work/bands.png" --name "My-Photo" >"$work/log" 2>&1; then
+		fail '--add replaced a picture that is there'
+	fi
+else
+	echo 'SKIP: --add (it needs macOS)'
+fi
+
 # ---- the hook ----
 image() { # a new image root with the generated wallpaper
 	n=$((n + 1))
 	root=$work/root$n
-	mkdir -p "$root/usr/share/wallpapers" "$root/usr/src/vesper"
+	mkdir -p "$root/usr/share/wallpapers" "$root/usr/src/vesper" "$root/usr/share/sddm/themes/breeze"
 	cp -R config/includes.chroot/usr/share/wallpapers/Vesper "$root/usr/share/wallpapers/"
 	for svg in "$root"/usr/share/wallpapers/Vesper/contents/images*/*.svg; do
 		mv "$svg" "${svg%.svg}.png" # as the 0150 hook leaves them
 	done
 }
 install_them() { VESPER_ROOT="$root" sh "$hook" >"$work/log" 2>&1; }
-login() { (cd "$root/usr/share/vesper" && readlink login-background); }
+login() { readlink "$root/usr/share/sddm/themes/breeze/login-background"; }
 
 image
 mkdir "$root/usr/src/vesper/wallpapers"
 install_them || fail "hook, empty folder: $(cat "$work/log")"
 [ "$(ls "$root/usr/share/wallpapers")" = Vesper ] || fail 'hook, empty folder: the wallpapers changed'
-[ "$(login)" = ../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "hook, empty folder: login screen $(login)"
-[ -s "$root/usr/share/vesper/login-background" ] || fail 'hook, empty folder: the login link leads nowhere'
+[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "hook, empty folder: login screen $(login)"
+[ -s "$root/usr/share/sddm/themes/breeze/login-background" ] || fail 'hook, empty folder: the login link leads nowhere'
 
 folder
 make_picture "$src/light.jpg" jpg 3840 2160
@@ -177,7 +263,7 @@ out=$root/usr/src/vesper/wallpapers
 run || fail 'hook: cannot make packages'
 install_them || fail "hook, own pictures: $(cat "$work/log")"
 [ "$(ls "$root/usr/share/wallpapers" | tr '\n' ' ')" = 'Vesper Vesper-lake VesperMoon ' ] || fail "hook, own pictures: $(ls "$root/usr/share/wallpapers")"
-[ "$(login)" = ../wallpapers/Vesper/contents/images_dark/2560x1600.jpg ] || fail "hook, own pictures: login screen $(login)"
+[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/2560x1600.jpg ] || fail "hook, own pictures: login screen $(login)"
 cmp -s "$src/light.jpg" "$root/usr/share/wallpapers/Vesper/contents/images/3840x2160.jpg" || fail 'hook: the default is not the picture'
 python3 -I - "$root/usr/share/wallpapers/VesperMoon" <<'PY' || fail 'hook: the generated wallpaper'
 import json, pathlib, sys
@@ -189,6 +275,17 @@ PY
 before=$(cd "$root" && find . | sort)
 install_them || fail "hook, second run: $(cat "$work/log")"
 [ "$(cd "$root" && find . | sort)" = "$before" ] || fail 'hook, second run: something changed'
+
+# Two names must not collide, and sizes are numbers (3840 is more than 960).
+image
+mkdir -p "$root/usr/src/vesper/wallpapers/Vesper-lake/contents" "$root/usr/share/wallpapers/Vesper-lake"
+if install_them; then fail 'hook: replaced a wallpaper that is there'; fi
+grep -q 'named Vesper-lake already' "$work/log" || fail 'hook: must name the wallpaper that is there'
+image
+mkdir "$root/usr/src/vesper/wallpapers"
+echo small >"$root/usr/share/wallpapers/Vesper/contents/images_dark/960x540.png"
+install_them || fail "hook, sizes: $(cat "$work/log")"
+[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "hook, sizes: login screen $(login)"
 
 image
 if install_them; then fail 'hook: accepted a build without tools/default-wallpapers.py'; fi

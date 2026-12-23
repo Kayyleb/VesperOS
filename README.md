@@ -77,9 +77,9 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 ## Try it
 
 There is no download yet; the first public release will come with its complete source. Until
-then, build the ISO yourself (Docker, `curl`, Python 3 and about 15 GB of free disk; `make iso` first
-downloads the pinned Fluent icon theme with `tools/fetch-fluent.sh` and records the commit with
-`tools/build-id.sh`; a direct `lb build` needs both run first, too):
+then, build the ISO yourself (Docker, `curl`, Python 3 and about 15 GB of free disk;
+`make iso` first runs `tools/fetch-fluent.sh`, `tools/default-wallpapers.py` and `tools/build-id.sh`, which a
+direct `lb build` needs run first, too):
 
 ```sh
 make iso      # build vesper-*.iso, replacing the last one (10-40 minutes the first time)
