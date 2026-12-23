@@ -50,10 +50,10 @@ one-off migration tool that checks every file. Not worth it for a few testers. I
 
 ### 1. Vesper's parts become packages
 
-Built from this repo (no separate repos), each reproducible and with the network off, as
-`vesper-search` is today (`tools/build-deb.sh`). Unlike today's hand-assembled `.deb`, each has
-a `debian/` folder and is built with `dpkg-buildpackage`, so it comes with a source package
-to publish beside it (the GPL asks for it; `docs/plans/sources.md`):
+Built from this repo (no separate repos), each reproducible and with the network off, from a
+`debian/` folder with `dpkg-buildpackage`, so it comes with a source package to publish
+beside it (the GPL asks for it; `docs/plans/sources.md`). `vesper-search` is the first and the
+pattern for the rest ("How a package is made", below):
 
 | Package | Holds | Depends on (examples) |
 |---|---|---|
@@ -84,12 +84,33 @@ higher); pre-releases use `~rc1`. The release number ("Vesper 0.4") lives in
 `vesper-desktop` and a release manifest listing every package and version. Publishing
 different bytes under an existing package, version and architecture is refused.
 
+**How a package is made**, as `vesper-search` is (`src/vesper-search/debian`,
+`tools/build-deb.sh`, `make deb`):
+
+- **Format `3.0 (quilt)`:** an `.orig` archive with the program, a second one
+  (`.orig-vendor`) with the 38 crates, and a small `debian.tar.xz` with the packaging.
+  `3.0 (native)` would be one archive, but it allows no revision (`-1+deb13`) and would
+  repeat the 12 MB of crates for every change to the packaging.
+- **Versions** are Cargo's plus a revision: `0.1.0-1+deb13`, which apt sorts above the
+  images' earlier `0.1.0`. New code raises the version in `Cargo.toml`, `Cargo.lock` and
+  `debian/changelog`; a change only in `debian/` raises the revision and keeps the
+  `.orig` archives.
+- **Dates come from the changelog**, not the clock or the commit, and the build folder's
+  path is kept out of the program, so the same source gives the same bytes anywhere. CI
+  unpacks the finished source package, builds it again with the network off and compares.
+- **Licenses:** `debian/copyright` lists every crate. `make deb-copyright` writes it from the
+  crates after `Cargo.lock` changes, and the build fails if it is out of date. A license it
+  doesn't know, a changed license text or a library hidden inside a crate stops it, for a
+  person to look at.
+- **Few overrides:** debhelper does the rest. The one that matters: its scripts for user
+  services are left out, because they would turn the service on for everyone.
+- **lintian** runs on every build, and an error fails it. No overrides so far.
+
 Rules:
 - Programs move from `/usr/local/bin` to `/usr/bin` or `/usr/lib/vesper` (packages never
   own `/usr/local`).
 - Files go under `/usr` wherever the program reads them from there. `/etc` only for what
-  must be there, declared as conffiles (debhelper does that; the current `dpkg-deb --build`
-  script declares none).
+  must be there, declared as conffiles (debhelper does that; `vesper-search` has none).
 - **No file another package owns, and no editing other packages' files.**
   - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
     now, because apt needs both before it can resolve `brave-origin`. On the installed
@@ -270,8 +291,8 @@ point release could change it on installed machines.
 2. The owner decides hosting and the domain; the key is made (primary offline, signing
    subkey in the protected environment). First, because both are written into packages
    and installs.
-3. First move `vesper-search` to a `debian/` folder with a source package (step 8 of
-   `docs/plans/sources.md`); every later package follows that pattern. Then
+3. `vesper-search` has a `debian/` folder and a source package (done; step 8 of
+   `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent` and `vesper-theme` first,
    then `vesper-branding`, the launcher and Settings, then `vesper-defaults`. Each gets its

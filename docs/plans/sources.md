@@ -1,6 +1,7 @@
 # Plan: the matching source with every ISO
 
-Status: draft v2, reviewed 2026-12-22. Milestone 5. Nothing here is built.
+Status: draft v2, reviewed 2026-12-22. Milestone 5. Built so far: the source package of
+`vesper-search` (step 8).
 
 Vesper hands people other authors' programs in compiled form. Many are under the GPL,
 which then asks us for the exact source of what we handed over. This plan covers every
@@ -177,15 +178,16 @@ commands, because the first is cheap enough for every build and the second is no
    from them; `list` names it and looks in snapshot.debian.org's signed index for that hour.
 4. Writes `MANIFEST.json`: every binary package, its source, and each source file's size and
    SHA-256. **Fails** on a package with no source, unless it is on a short exceptions list
-   in the repository, each entry with its reason. `vesper-search` maps to the repository.
+   in the repository, each entry with its reason. `vesper-search` maps to its own source
+   package.
 5. **Checks the kernel on the ISO:** the kernel and initrd in `live/` must be byte for byte
    the files in the squashfs's `/boot`, and that kernel a package in the database.
    live-build copies them from there. Other boot files must be in known paths.
-6. **Checks `vesper-search`:** `tools/build-deb.sh` writes the commit into the `.deb`'s
-   control data (`Vesper-Commit`), and it must be the image's. A local build can pick up an
-   older `.deb` through `VESPER_DEB`; this catches it. Once Vesper's packages have source
-   packages (below), they are looked up like Debian's and the field goes: it would change a
-   package's bytes at every commit, which `updates.md` rules out.
+6. **Checks `vesper-search`** against the source package built with it (below): the version
+   must be the installed one, and the installed program must have the checksum recorded in
+   the `.deb` its `.changes` file names. A local build can pick up an older `.deb` through
+   `VESPER_DEB`; this catches it. The commit isn't written into the package: that would
+   change its bytes at every commit, which `updates.md` rules out.
 7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
    image of 621f101, 56,927 of 202,135 entries belong to no package, and eleven path rules
    explain all but 272. So `list` fails only on what could be a program or firmware, and
@@ -213,7 +215,7 @@ commands, because the first is cheap enough for every build and the second is no
 ```
 debian/       Debian source packages, one folder each
 vesper/       git archive of the exact commit
-crates/       vesper-search's crates, as crates.io serves them
+packages/     source packages of Vesper's own packages (vesper-search, with its crates)
 fluent/       the pinned icon archive
 build/        build.log, live-build's version, the builder image's digest
 MANIFEST.json
@@ -285,19 +287,18 @@ What the checks can't see: code built into a Debian package that Debian didn't r
   replaced under the same name.
 - **The Vesper repository** (`docs/plans/updates.md`) distributes `.deb` files, so each one
   needs its source in the same repository, as a Debian source package: `apt source
-  vesper-search` then works. This has to be settled **before** that plan's step 3 packages
-  anything, because today's `tools/build-deb.sh` puts the `.deb` together by hand
-  (`dpkg-deb --build`, no `debian/` folder), which can't make one. So:
+  vesper-search` then works. So:
   - Every Vesper package gets a `debian/` folder and is built with `dpkg-buildpackage`,
-    source and binary together, starting with `vesper-search`. One source package each,
-    since each has its own version.
+    source and binary together. One source package each, since each has its own version.
+    `vesper-search` is the first (done); how it is made, and why, is in `updates.md`, "How
+    a package is made".
   - `vesper-icons-fluent`: the pinned upstream archive, unchanged, is its `.orig.tar.gz`; our
     changes are in `debian/`. `vesper-search`: the vendored crates are a second `.orig`
     archive. Parts made from `design/tokens.json` carry it and the generators.
   - Publishing refuses a `.deb` without its source, and pruning keeps a source for three
     years after its `.deb` is gone. Only Vesper's packages, so a few MB.
-  - From then on the ISO's bundle holds these same source packages in place of `crates/` and
-    `fluent/`.
+  - The ISO's bundle holds these same source packages (`packages/`); Fluent's replaces
+    `fluent/` once it is one.
 - A package we rebuild from Debian with changes counts as ours: our changed source goes in.
 
 ## 4. Knowing which commit an ISO came from
@@ -384,8 +385,8 @@ Debian without network.
    source in two versions, a package only in `pool/`, a removed package still in the
    database (not counted), a missing source (fails), an exception. An unowned program, an
    unowned firmware file and an overwritten package file fail; an unowned cache file is only
-   reported. Another kernel or another `Vesper-Commit` fails. **The indexes are missing from
-   the image:** fails with its own message, naming the size trim that may have removed them
+   reported. Another kernel, or a `vesper-search` that isn't the one its source package
+   gives, fails. **The indexes are missing from the image:** fails with its own message, naming the size trim that may have removed them
    (they are big and look like waste). The first run on a real ISO makes the short list of
    known files, which needs a careful review.
 5. **`source-bundle.py pack`**, started by hand at first. *Tests:* two runs give identical
@@ -399,9 +400,10 @@ Debian without network.
    from the public address, weekly check, second copy. Needs the storage, the
    domain and the signing key (`updates.md`). *Tests:* against a local server: an upload cut
    short leaves no ISO without source; a missing source raises the alert.
-8. **Source packages for Vesper's own packages**, starting with `vesper-search`: before step 3
-   of `updates.md`, so nothing is packaged twice. It doesn't wait for steps 3 to 7 here.
-   *Tests:* `apt-get source` and a rebuild with the network off give the same `.deb`;
+8. **Source packages for Vesper's own packages**, starting with `vesper-search` (**done**):
+   before step 3 of `updates.md`, so nothing is packaged twice. It doesn't wait for steps 3
+   to 7 here. *Tests:* unpacking the source package and building it with the network off
+   gives the same `.deb` (`make deb-rebuild`, in CI on every push). To come with the others:
    Fluent's `.orig` is the pinned archive, by SHA-256; publishing a `.deb` without source is
    refused (with the repository, step 4 there).
 
@@ -466,6 +468,5 @@ crate sizes.
 - live-build's `--source` was read, not run.
 - The sizes come from an image that still had Brave and today's firmware; both change, so
   they will shrink a little.
-- dpkg keeps the extra `Vesper-Commit` field in its database (step 4).
 - The second partition behind the ISO works on a real stick, and the stick still starts
   (before any are sold).

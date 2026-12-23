@@ -300,11 +300,13 @@ config files.
   - the ISO job waits for the Rust job and installs the exact `.deb` it tested (from
     `config/packages.chroot/`).
   - (2c, as built) `make deb` builds a toolchain image (`tools/deb-build.Dockerfile`),
-    vendors with the network on (`build-deb.sh --vendor-only`), then builds with
-    `--network none`. CI's `deb` job runs the same command on the host, installs the
-    result in a fresh trixie container, and hands it to the ISO job. The notices are
-    `/usr/share/doc/vesper-search/copyright`: each crate linked into the binary, with its
-    own license files.
+    vendors with the network on (`build-deb.sh fetch`), then builds with
+    `--network none`: since Milestone 5 a proper Debian package with its source package
+    (`docs/plans/updates.md`, "How a package is made"). CI's `deb` job runs the
+    same command on the host, installs the result in a fresh trixie container, and hands it
+    to the ISO job. The notices are
+    `/usr/share/doc/vesper-search/copyright`: every crate of `Cargo.lock` with its copyright
+    and license.
 
 Once this pipeline exists, other compiled helpers cost much less. One example is fixed
 chip groups for the launcher, which the owner asked about in M2.
