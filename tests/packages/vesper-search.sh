@@ -1,6 +1,7 @@
 #!/bin/sh
 # vesper-search.sh FOLDER: install the vesper-search .deb in FOLDER and search a folder with
-# it. As root in a throwaway trixie container; CI's deb job runs it.
+# it. The build's .buildinfo must be there too. As root in a throwaway trixie container; CI's
+# deb job runs it.
 set -eu
 dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/vesper-search_*_"$(dpkg --print-architecture)".deb)
@@ -9,6 +10,11 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$deb" >/dev/null
 
 dpkg-deb -f "$deb" Depends | grep -F "libsqlite3-0 (>= 3.42.0)"
 dpkg-deb -f "$deb" Depends | grep -F libdbus-1-3
+# Rust's standard library is in the program. Its source must be named, in the version that
+# dpkg's own record of the build says was installed there.
+std=$(sed -n 's/^ libstd-rust-dev (= \([^)]*\)),*$/\1/p' "${deb%.deb}.buildinfo" | sed 's/+b[0-9]*$//')
+test -n "$std"
+dpkg-deb -f "$deb" Static-Built-Using | grep -Fx "rustc (= $std)"
 grep -Fx X-KDE-PluginInfo-EnabledByDefault=false /usr/share/krunner/dbusplugins/vesper-search.desktop
 test -f /usr/lib/systemd/user/vesper-search.service
 # Newer than the 0.1.0 of earlier images; no conffiles or maintainer scripts, and the service

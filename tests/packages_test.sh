@@ -99,7 +99,9 @@ assert "rm -f dist/${p}_* dist/$p-dbgsym_*;" in plan, "old packages would stay"
 # All packages' files are checked before anything slow.
 assert plan.index("\tsh tools/build-deb.sh files $p dist;") < plan.index("docker "), plan
 assert plan.count("build-deb.sh files") == 1 and plan.index("docker build") < plan.index("build-deb.sh fetch $p dist")
-assert '-e ORIG_DIR=""' in plan, "make deb ORIG_DIR=... would do nothing"
+assert '-e ORIG_DIR=""' in plan
+assert re.search(r'^\s*docker run .* -e ORIG_DIR="published" .*/build-deb.sh fetch ', make("deb", "ORIG_DIR=published"),
+                 re.M), "make deb ORIG_DIR=... does nothing"
 steps = {m.group(2): "--network none" in m.group(1)
          for m in re.finditer(r"^\s*docker run (.*) sh tools/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
 assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
