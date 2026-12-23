@@ -83,6 +83,7 @@ downloads the pinned Fluent icon theme with `tools/fetch-fluent.sh` and records 
 ```sh
 make iso      # build vesper-*.iso, replacing the last one (10-40 minutes the first time)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
+make sources  # find the exact source of every program in the newest ISO (also in CI)
 make test     # run the tests (also: make lint)
 make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitHub
 make deb      # build the vesper-search package (Rust; also: make rust-check)

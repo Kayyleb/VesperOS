@@ -1,6 +1,6 @@
 # Plan: the matching source with every ISO
 
-Status: draft v2, reviewed 2026-12-22. Milestone 5. Nothing here is built.
+Status: draft v2, reviewed 2026-12-22. Milestone 5. Steps 1 to 4 are built (section 6).
 
 Vesper hands people other authors' programs in compiled form. Many are under the GPL,
 which then asks us for the exact source of what we handed over. This plan covers every
@@ -174,7 +174,9 @@ commands, because the first is cheap enough for every build and the second is no
    container. So this works offline, and an update released after the build changes nothing.
    One gap: packages go in a few minutes before those indexes, and `pool/` and the boot
    files' packages a few minutes after. If an update lands in between, a version is missing
-   from them; `list` names it and looks in snapshot.debian.org's signed index for that hour.
+   from them; `list` then looks in the signed lists on Debian's servers (an update minutes old
+   isn't on snapshot yet), and after that on snapshot.debian.org, at the time it first saw the
+   package.
 4. Writes `MANIFEST.json`: every binary package, its source, and each source file's size and
    SHA-256. **Fails** on a package with no source, unless it is on a short exceptions list
    in the repository, each entry with its reason. `vesper-search` maps to the repository.
@@ -383,7 +385,24 @@ Debian without network.
    `BUILD_ID`, `image.json`, `-dirty`. *Tests:* clean, dirty and
    not-a-git-checkout; the values agree; no host name, user name or path in the file. The
    boot test reads it from the running system.
-4. **`source-bundle.py list`**, run in CI on each ISO. *Tests:* source name and version
+4. **`source-bundle.py list`**, run in CI on each ISO (built 2026-12-22; `make sources`). What
+   it finds goes to `dist/MANIFEST.json`, which CI keeps, and all problems are printed at
+   once. Files known to be harmless are in `tools/source-bundle.known`, each with its reason;
+   **the first run on a real ISO still has to finish that list.** Where building it differed
+   from the plan:
+   - The system is read through a pipe (`unsquashfs -pf -`), every file once, without unpacking
+     it. A 4.9 GB test system (a Debian desktop on ARM, 1,474 packages) took 32 seconds.
+   - No checksum differed there, and the only unowned files in program folders were
+     the kernel's and libraries' indexes and Python's compiled copies. Those copies pass only beside a
+     package's own `.py` file.
+   - Links in `/usr/lib/firmware` to a package's file are fine: `regulatory.db` is one.
+   - Boot files: the packages come from `build.log`, their sources from the signed `Packages`
+     lists. All 14 in a real log have one.
+   - dpkg does keep `Vesper-Commit` in its database.
+   - Crates have a checksum in the manifest but no size: `Cargo.lock` doesn't have it.
+   - An unowned program can't be put on the list of known files at all.
+
+   *Tests:* source name and version
    differing from the package's, versions with epochs and `+b1`, `Built-Using`, the same
    source in two versions, a package only in `pool/`, a removed package still in the
    database (not counted), a missing source (fails), an exception. An unowned program, an
@@ -461,16 +480,14 @@ crate sizes.
 
 **Assumed, to check in the step that needs it:**
 
-- `list` takes about a minute, and the package database can be read from the ISO without
-  unpacking it all (step 4).
-- The boot files' packages can always be read from `build.log`. It worked for this plan
-  (step 4).
+- `list` takes about a minute on a real ISO in CI (step 4; half a minute on a test system).
+- The boot files' packages can always be read from `build.log`. It worked for the one real log
+  tried (step 4).
 - `apt-get source` can fetch about 1,070 in one run on a GitHub runner, within its disk and
   time (step 5).
 - The bundle is really enough to rebuild from: no package was rebuilt for this plan (step 7).
 - live-build's `--source` was read, not run.
 - The sizes come from an image that still had Brave and today's firmware; both change, so
   they will shrink a little.
-- dpkg keeps the extra `Vesper-Commit` field in its database (step 4).
 - The second partition behind the ISO works on a real stick, and the stick still starts
   (before any are sold).
