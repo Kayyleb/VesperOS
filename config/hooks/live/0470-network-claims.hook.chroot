@@ -6,9 +6,15 @@
 # looked at what it does. All unknown ones are printed at once. Looked at:
 #   - systemd units of every type that a .wants, .requires or .upholds folder or a drop-in
 #     (.d/*.conf) starts, for the system and for users, new users' home folder included;
-#   - /etc/xdg/autostart, /etc/cron.* and /etc/crontab, and init scripts without a unit.
+#   - /etc/xdg/autostart, /etc/cron.* and /etc/crontab, and init scripts without a unit;
+#   - scripts run when a network connects or disconnects: NetworkManager's dispatcher.d and
+#     ifupdown's /etc/network/if-*.d;
+#   - scripts run at login or logout: Plasma's env and shutdown folders, /etc/X11/Xsession.d and
+#     /etc/profile.d (SDDM reads it for Wayland sessions too, and so does every login shell).
 # Not looked at: what these start in turn (a unit's own Wants=, D-Bus services, KDE's
-# background modules), except for the settings checked further down.
+# background modules), except for the settings checked further down; systemd's generators;
+# the hooks of pppd and of DHCP clients (/etc/ppp, /etc/dhcp, dhcpcd); and files that one
+# program reads for itself (/etc/profile, /etc/bash.bashrc, SDDM's own session scripts).
 # Changes nothing; idempotent.
 #
 # VESPER_ROOT (default empty) prefixes every path; tests use it, with a fake dpkg-query and
@@ -85,6 +91,17 @@ local autostart xdg-user-dirs.desktop - folder names
 
 local cron cron.daily/apt-compat - what the apt timers do, without systemd
 local cron cron.d/e2scrub_all cron.daily/dpkg cron.daily/logrotate cron.daily/man-db cron.weekly/man-db - housekeeping
+
+local connect network/if-pre-up.d/wpasupplicant network/if-up.d/wpasupplicant network/if-down.d/wpasupplicant network/if-post-down.d/wpasupplicant - Wi-Fi for connections set up in /etc/network/interfaces
+local connect network/if-up.d/resolved network/if-down.d/resolved - hands such a connection's DNS servers to systemd-resolved, if that is on
+
+local login X11/Xsession.d/20dbus_xdg-runtime X11/Xsession.d/20x11-common_process-args X11/Xsession.d/30x11-common_xresources X11/Xsession.d/35x11-common_xhost-local - X11 sessions
+local login X11/Xsession.d/40x11-common_xsessionrc X11/Xsession.d/50x11-common_determine-startup X11/Xsession.d/99x11-common_start - X11 sessions
+local login X11/Xsession.d/90gpg-agent X11/Xsession.d/90x11-common_ssh-agent - keys
+local login X11/Xsession.d/90qt-a11y X11/Xsession.d/90xbrlapi - accessibility; xbrlapi talks to a braille display's service on this computer
+local login X11/Xsession.d/20vdpau-va-gl - video decoding (all of it commented out)
+local login X11/Xsession.d/20flatpak profile.d/flatpak.sh profile.d/flatpak.csh - where Flatpak apps' launchers are (flatpak --installations reads local settings)
+local login profile.d/70-systemd-shell-extra.sh profile.d/bash_completion.sh - the shell's prompt and completion
 LIST
 }
 list=$(known)
@@ -131,6 +148,26 @@ found=$(
 	for job in "$root"/var/spool/cron/crontabs/*; do
 		[ ! -e "$job" ] || printf 'cron crontabs/%s\n' "${job##*/}"
 	done
+	# scripts SCOPE FOLDER...: every file in these folders and below them, named from /etc or
+	# /usr/lib (NetworkManager reads both). Links count even when they lead nowhere.
+	scripts() {
+		scope=$1
+		shift
+		for dir in "$@"; do
+			[ ! -d "$root/$dir" ] || find "$root/$dir/" ! -type d | while IFS= read -r script; do
+				script=${script#"$root/$dir/"}
+				name=${dir#etc/}
+				name=${name#usr/lib/}
+				name=${name#xdg/}
+				printf '%s %s/%s\n' "$scope" "$name" "${script#/}"
+			done
+		done
+	}
+	scripts connect etc/NetworkManager/dispatcher.d usr/lib/NetworkManager/dispatcher.d \
+		etc/network/if-pre-up.d etc/network/if-up.d etc/network/if-down.d etc/network/if-post-down.d
+	scripts login etc/xdg/plasma-workspace/env etc/xdg/plasma-workspace/shutdown \
+		etc/skel/.config/plasma-workspace/env etc/skel/.config/plasma-workspace/shutdown \
+		etc/X11/Xsession.d etc/profile.d
 	# /etc/crontab: as Debian ships it, it only runs the folders above.
 	[ ! -f "$root/etc/crontab" ] || ! grep -E '^[[:space:]]*[0-9*@]' "$root/etc/crontab" |
 		grep -qvE 'run-parts --report /etc/cron\.(hourly|daily|weekly|monthly|yearly)' || echo 'cron crontab'

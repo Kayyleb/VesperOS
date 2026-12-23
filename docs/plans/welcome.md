@@ -209,14 +209,16 @@ The rows are one list, `claims` in `Privacy.qml`. They are kept true three ways:
 - **Build hook** (`0470-network-claims`, a hook of its own), the main one: everything the
   image starts at boot, at login or on a schedule must be on an allowlist: units of every type
   that a `.wants`, `.requires` or `.upholds` folder or a drop-in starts (system and user, new
-  users' home included), autostart entries, cron jobs, and init scripts without a unit. Each
-  is marked "contacts no server", "only after the user asked", or tied to a row of `claims`
-  (`claim:updates` and `claim:clock` so far; step 3b names its rows the same, and checks that).
-  A package that brings a new one fails the build until someone looks at it. It doesn't follow
-  what those start in turn (a unit's own `Wants=`, D-Bus services, kded's modules). Also: the
-  connectivity package and `popularity-contest` are absent, apt downloads nothing by itself,
-  and KDE's usage data, automatic crash reports and time zone lookup (kded's `geotimezoned`,
-  which asks `geoip.kde.org`) are left at their default (off).
+  users' home included), autostart entries, cron jobs, init scripts without a unit, and the
+  scripts run when a network connects (NetworkManager's dispatcher, ifupdown) or at login
+  (Plasma's env and shutdown folders, `Xsession.d`, `profile.d`). Each is marked "contacts no
+  server", "only after the user asked", or tied to a row of `claims` (`claim:updates` and
+  `claim:clock` so far; step 3b names its rows the same, and checks that). A package that
+  brings a new one fails the build until someone looks at it. It doesn't follow what those
+  start in turn (a unit's own `Wants=`, D-Bus services, kded's modules). Also: the connectivity
+  package and `popularity-contest` are absent, apt downloads nothing by itself, and KDE's usage
+  data, automatic crash reports and time zone lookup (kded's `geotimezoned`, which asks
+  `geoip.kde.org`) are left at their default (off).
 - **Runtime, in the boot test:** the firewall's live rules, AppArmor and listening sockets
   (`tests/boot/check-privacy.sh`, PRs #39 and #45, done).
 - **Network capture**, on an installed disk (the updates plan's gate), not the live ISO:
