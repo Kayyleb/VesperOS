@@ -148,6 +148,38 @@ version=$(sed -n '1s/^vesper-icons-fluent (\(.*\)-[0-9]*+deb13) .*/\1/p' "$debia
 [ -n "$version" ] && [ "$(printf %s "$tag" | tr - .)" = "$version" ] ||
     fail "the package is version '$version', the pinned release '$tag'"
 
+# tools/build-deb.sh makes that archive the package's .orig, or takes the published one.
+deb=$work/deb
+mkdir -p "$deb/tools" "$deb/src/vesper-icons-fluent" "$work/published"
+cp "$repo/tools/build-deb.sh" "$deb/tools/"
+cp fetch-fixture.sh "$deb/tools/fetch-fluent.sh"
+cp -R "$debian" "$deb/src/vesper-icons-fluent/"
+# On macOS there is no sha256sum.
+command -v sha256sum >/dev/null 2>&1 || printf '#!/bin/sh\nshasum -a 256 "$@"\n' > bin/sha256sum
+[ ! -e bin/sha256sum ] || chmod +x bin/sha256sum
+build_deb() { sh "$deb/tools/build-deb.sh" "$1" vesper-icons-fluent "$work/dist" >"$work/deb.log" 2>&1; }
+orig=vesper-icons-fluent_$version.orig.tar.gz
+export CURL_ARGS="$work/deb.curl" CURL_STATUS=0
+build_deb fetch || { cat "$work/deb.log" >&2; fail 'build-deb.sh fetch'; }
+cmp archive "dist/$orig" || fail "the .orig isn't upstream's archive as it is"
+cp archive "published/$orig"
+printf 'Checksums-Sha256:\n %s 1 %s\nFiles:\n' "$fixture_sha" "$orig" > "published/vesper-icons-fluent_$version-1+deb13.dsc"
+rm "$CURL_ARGS" "dist/$orig"
+export ORIG_DIR="$work/published"
+build_deb fetch || { cat "$work/deb.log" >&2; fail 'build-deb.sh fetch with ORIG_DIR'; }
+cmp archive "dist/$orig" && [ ! -e "$CURL_ARGS" ] || fail 'ORIG_DIR: must use the published archive, without a download'
+echo other > "published/$orig"
+if build_deb fetch; then fail 'ORIG_DIR: accepted an archive its .dsc does not name'; fi
+grep -q 'is not the one its .dsc names' "$work/deb.log" || fail 'ORIG_DIR: wrong message'
+printf 'Checksums-Sha256:\n %s 1 %s\nFiles:\n' "$(sha256 "published/$orig")" "$orig" > "published/vesper-icons-fluent_$version-1+deb13.dsc"
+if build_deb fetch; then fail 'ORIG_DIR: accepted a published archive other than the pinned one'; fi
+grep -q 'published with other contents' "$work/deb.log" || fail 'ORIG_DIR: wrong message for another pin'
+unset ORIG_DIR
+sed 's/^TAG=.*/TAG=2026-09-01/' fetch-fixture.sh > "$deb/tools/fetch-fluent.sh"
+if build_deb fetch; then fail 'accepted a new pin under the old version'; fi
+grep -q "tools/fetch-fluent.sh '2026-09-01'" "$work/deb.log" || fail 'a new pin: wrong message'
+echo 'PASS: the archive becomes the .orig'
+
 # The patches: Breeze's icons as the fallback in the matching brightness, and no icon index
 # made during the build. Whether they still apply shows in the real build.
 grep -Eqx '\+ *local inherits="breeze"' "$debian/patches/inherit-breeze.patch" &&
