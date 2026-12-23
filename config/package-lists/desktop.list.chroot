@@ -52,6 +52,12 @@ qml6-module-qtcore
 qml6-module-org-kde-coreaddons
 qml6-module-org-kde-kirigamiaddons-components
 
+# Screen reader (Meta+Alt+S): Orca, and a voice for it. The 0480 hook checks that it speaks.
+# About 97 MB installed, 20 MB as packages: mostly speech-dispatcher and its voices.
+orca
+speech-dispatcher
+speech-dispatcher-espeak-ng
+
 # Fonts and icons
 fonts-inter
 fonts-noto

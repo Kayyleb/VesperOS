@@ -131,11 +131,12 @@ QQC2.ApplicationWindow {
         const settings = { text: "Wi-Fi & Network settings", command: "kcmshell6 kcm_networkmanagement" };
         if (id === "live") {
             const pitch = "You're running Vesper from the USB stick. Try it as long as you like, or install it on this computer.";
+            const reader = "Screen reader: press Meta+Alt+S to turn it on or off.";
             if (installerAvailable)
-                return { title: "Welcome to Vesper", paragraphs: [pitch],
+                return { title: "Welcome to Vesper", paragraphs: [pitch, reader],
                          buttons: [{ text: "Install Vesper", command: "kioclient exec /usr/share/applications/calamares-install-debian.desktop" },
                                    { text: "Keep trying", command: "next" }] };
-            return { title: "Welcome to Vesper", paragraphs: [pitch, "The installer wasn't found in this session, so it can't be installed from here."],
+            return { title: "Welcome to Vesper", paragraphs: [pitch, "The installer wasn't found in this session, so it can't be installed from here.", reader],
                      buttons: [{ text: "Keep trying", command: "next" }] };
         }
         if (id === "network") {

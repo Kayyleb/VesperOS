@@ -375,6 +375,15 @@ Item {
                 compare(ran.count, 1, "Keep trying runs no command")
             }
 
+            function test_live_page_names_the_screen_reader_keys() {
+                for (const mode of [modes.live, modes.liveNoInstaller]) {
+                    reset(mode, 4)
+                    verify(app.page.paragraphs.join(" ").indexOf("Screen reader: press Meta+Alt+S") >= 0, mode)
+                    // Read out with the heading, which has the focus at login.
+                    verify(app.heading.Accessible.description.indexOf("Meta+Alt+S") >= 0, mode)
+                }
+            }
+
             function test_no_installer_launcher() {
                 reset(modes.liveNoInstaller, 4)
                 compare(button("pageButton0").text, "Keep trying")
