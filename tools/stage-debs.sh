@@ -13,6 +13,10 @@ die() {
 [ $# = 1 ] || { echo "usage: stage-debs.sh FOLDER" >&2; exit 2; }
 from=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
+# Older builds put the icon archive and the wallpapers here; leftovers would go into the image.
+rm -f config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz \
+	config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256
+rm -rf config/includes.chroot/usr/src/vesper/wallpapers
 mkdir -p config/packages.chroot
 rm -f config/packages.chroot/vesper-*.deb
 for changelog in src/*/debian/changelog; do

@@ -182,9 +182,19 @@ echo 'PASS: the archive becomes the .orig'
 
 # The patches: Breeze's icons as the fallback in the matching brightness, and no icon index
 # made during the build. Whether they still apply shows in the real build.
-grep -Eqx '\+ *local inherits="breeze"' "$debian/patches/inherit-breeze.patch" &&
-    grep -Eqx '\+ *\[ "\$\{bright\}" = "dark" \] && inherits="breeze-dark"' "$debian/patches/inherit-breeze.patch" ||
-    fail 'inherit-breeze.patch must set breeze, and breeze-dark for the dark theme'
+# What it adds runs here, on a small index.theme (macOS' sed -i differs, so it gets its own).
+{
+    printf 'in_place() { sed "$1" "$2" > "$2.new" && mv "$2.new" "$2"; }\nadded() {\n'
+    sed -n -e 's/^+ *sed -i /in_place /' -e 's/^+\([^+]\)/\1/p' -e 's/^in_place /&/p' "$debian/patches/inherit-breeze.patch"
+    printf '}\nbright=$1\nTMP_DIR=$2\nadded\n'
+} > inherit.bash
+mkdir inherit
+for case in ':breeze' 'light:breeze' 'dark:breeze-dark'; do
+    printf 'Name=Fluent\nInherits=hicolor\nExample=folder\n' > inherit/index.theme
+    bash -eu inherit.bash "${case%:*}" inherit || fail "inherit-breeze.patch fails for '${case%:*}'"
+    [ "$(cat inherit/index.theme)" = "$(printf 'Name=Fluent\nInherits=%s,hicolor\nExample=folder' "${case#*:}")" ] ||
+        fail "inherit-breeze.patch, '${case%:*}': $(grep Inherits inherit/index.theme)"
+done
 grep -q '^-  gtk-update-icon-cache ' "$debian/patches/no-icon-cache.patch" ||
     fail 'no-icon-cache.patch must take the icon index out of the build'
 
@@ -221,7 +231,9 @@ SH
 chmod +x "$work/bin/update-icon-caches"
 export CACHES="$work/caches"
 themes='/usr/share/icons/Fluent /usr/share/icons/Fluent-dark /usr/share/icons/Fluent-light'
-for call in 'postinst configure yes' 'postinst abort-upgrade no' 'postrm remove yes' 'postrm upgrade no' 'postrm purge no'; do
+grep -qx 'interest-noawait /usr/sbin/update-icon-caches' "$debian/triggers" ||
+    fail "the index must be made when GTK's tool comes after the icons"
+for call in 'postinst configure yes' 'postinst triggered yes' 'postinst abort-upgrade no' 'postrm remove yes' 'postrm upgrade no' 'postrm purge no'; do
     # shellcheck disable=SC2086 # three words
     set -- $call
     : > "$CACHES"

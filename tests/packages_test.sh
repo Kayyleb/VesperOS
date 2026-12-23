@@ -137,7 +137,7 @@ for script in [*Path("src").glob("*/*.sh"), *Path("src").glob("*/debian/post*")]
 
 # The image checks that each is installed, unchanged.
 hook = Path("config/hooks/live/0970-vesper-packages.hook.chroot").read_text()
-listed = re.search(r"^for package in (.*); do$", hook, re.M).group(1).split()
+listed = re.search(r"^packages=\$\{VESPER_PACKAGES:-(.*)\}$", hook, re.M).group(1).split()
 assert sorted(listed) == packages, f"the 0970 hook checks {listed}"
 PY
 echo 'PASS: package files, Makefile and CI agree'
@@ -301,9 +301,14 @@ echo symbols >"$debs/vesper-a-dbgsym_2.0-1+deb13_amd64.deb"
 echo old >"$debs/vesper-b_1.0-1+deb13_all.deb"
 echo older >"$tree/config/packages.chroot/vesper-a_0.9-1+deb13_amd64.deb"
 echo own >"$tree/config/packages.chroot/other_1_amd64.deb"
+# What builds before the icon package left in the folder that is copied into the image.
+left=$tree/config/includes.chroot/usr/src/vesper
+mkdir -p "$left/wallpapers/Vesper"
+touch "$left/fluent-icon-theme.tar.gz" "$left/fluent-icon-theme.sha256" "$left/own"
 refuses "an older package" "0 .debs of vesper-b 2.0-1+deb13"
 echo b >"$debs/vesper-b_2.0-1+deb13_all.deb"
 stage || { cat "$work/log" >&2; fail stage-debs; }
+[ "$(ls "$left")" = own ] || fail "stage-debs must remove the old icon archive, and only that: $(ls "$left")"
 [ "$(staged | tr '\n' ' ')" = 'other_1_amd64.deb vesper-a_2.0-1+deb13_amd64.deb vesper-b_2.0-1+deb13_all.deb ' ] ||
     fail "staged: $(staged)"
 echo b >"$debs/vesper-b_2.0-1+deb13_amd64.deb"
@@ -311,7 +316,7 @@ refuses "two of a package" "2 .debs of vesper-b"
 if sh "$tree/tools/stage-debs.sh" "$work/nowhere" >/dev/null 2>&1; then fail "stage-debs accepted a missing folder"; fi
 echo 'PASS: stage-debs.sh'
 
-# The 0970 hook, with a stand-in for dpkg.
+# The 0970 hook, with stand-ins for dpkg on an image with every package in it.
 mkdir "$work/bin"
 cat >"$work/bin/dpkg-query" <<'FAKE'
 #!/bin/sh
@@ -325,10 +330,39 @@ cat >"$work/bin/dpkg" <<'FAKE'
 [ "$2" != "$CHANGED" ] || { echo "??5?????? /usr/share/x"; exit "$STATUS"; }
 [ "$2" != "$BROKEN" ] || exit 2
 FAKE
+cat >"$work/bin/dpkg-deb" <<'FAKE'
+#!/bin/sh
+[ "$1" = -x ] || exit 2
+cp -R "$(cat "$2")" "$3"
+FAKE
 chmod +x "$work/bin/"*
-hook() { env PATH="$work/bin:$PATH" MISSING= CHANGED= BROKEN= STATUS=0 "$@" \
+image=$work/image
+mkdir -p "$image/packages" "$work/payload"
+for package in src/*/debian; do
+    package=${package#src/}
+    package=${package%/debian}
+    payload=$work/payload/$package/usr/share/$package
+    mkdir -p "$payload/real folder"
+    echo icon >"$payload/real folder/icon"
+    ln -s "real folder" "$payload/linked"
+    ln -s icon "$payload/real folder/other name"
+    echo "$work/payload/$package" >"$image/packages/${package}_1_all.deb"
+    cp -R "$work/payload/$package/." "$image/"
+done
+for theme in Fluent Fluent-dark Fluent-light; do
+    mkdir -p "$image/usr/share/icons/$theme"
+    touch -t 202601010000 "$image/usr/share/icons/$theme"
+    echo index >"$work/index"
+    cp "$work/index" "$image/usr/share/icons/$theme/icon-theme.cache"
+    touch -t 202601010000 "$image/usr/share/icons/$theme"
+done
+hook() { env PATH="$work/bin:$PATH" VESPER_ROOT="$image" MISSING= CHANGED= BROKEN= STATUS=0 "$@" \
     sh config/hooks/live/0970-vesper-packages.hook.chroot >"$work/log" 2>&1; }
 hook || { cat "$work/log" >&2; fail "the hook refuses a good image"; }
+notices() { # WHAT MESSAGE
+    if hook; then fail "the hook accepts $1"; fi
+    grep -Fq "$2" "$work/log" || { cat "$work/log" >&2; fail "the hook: wrong message for $1"; }
+}
 for package in src/*/debian; do
     package=${package#src/}
     package=${package%/debian}
@@ -338,5 +372,30 @@ for package in src/*/debian; do
         grep -Fq /usr/share/x "$work/log" || fail "the hook doesn't name the changed file"
     done
     if hook BROKEN="$package"; then fail "the hook accepts a failing dpkg"; fi
+
+    # Links and folders, which dpkg --verify doesn't look at.
+    there=$image/usr/share/$package
+    ln -sfn elsewhere "$there/real folder/other name"
+    notices "a link of $package to another file" elsewhere
+    rm "$there/real folder/other name" && echo file >"$there/real folder/other name"
+    notices "a file in place of a link of $package" "/usr/share/$package/real folder/other name is not a link now"
+    rm "$there/real folder/other name"
+    notices "a missing link of $package" "is not a link now"
+    ln -s icon "$there/real folder/other name"
+    rm "$there/linked" && mkdir "$there/linked"
+    notices "a folder in place of a link of $package" "/usr/share/$package/linked is not a link now"
+    rmdir "$there/linked" && ln -s "real folder" "$there/linked"
+    mv "$there/real folder" "$there/moved" && ln -s moved "$there/real folder"
+    notices "a link in place of a folder of $package" "/usr/share/$package/real folder is not a folder now"
+    rm "$there/real folder" && mv "$there/moved" "$there/real folder"
+    mv "$image/packages/${package}_1_all.deb" "$work/kept.deb"
+    notices "an image without the .deb of $package to compare with" "doesn't hold one .deb of $package"
+    mv "$work/kept.deb" "$image/packages/${package}_1_all.deb"
+    hook || { cat "$work/log" >&2; fail "the hook, everything of $package put back"; }
 done
+mv "$image/usr/share/icons/Fluent-dark/icon-theme.cache" "$work/kept"
+notices "icons without GTK's index" "in $image/usr/share/icons/Fluent-dark"
+touch -t 202501010000 "$work/kept"
+mv "$work/kept" "$image/usr/share/icons/Fluent-dark/icon-theme.cache"
+notices "an index older than its icons" "in $image/usr/share/icons/Fluent-dark"
 echo 'PASS: the image check'
