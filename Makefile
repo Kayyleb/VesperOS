@@ -19,6 +19,7 @@ iso:
 	mkdir -p config/packages.chroot && rm -f config/packages.chroot/vesper-search_*.deb
 	deb="$(VESPER_DEB)"; cp "$${deb:-$$(ls dist/vesper-search_*_amd64.deb)}" config/packages.chroot/
 	sh tools/fetch-fluent.sh
+	python3 tools/default-wallpapers.py
 	sh tools/build-id.sh
 	docker run --rm --platform=linux/amd64 --privileged -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		apt-get update && \
