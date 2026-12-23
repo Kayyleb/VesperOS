@@ -224,7 +224,8 @@ off: the extraction thread stops and kills any worker, the readers and the write
   per document means every word of a query can be anywhere in it. A text is taken out with
   FTS5's `'delete'` command, which needs the same words that were put in, so what splits
   them is fixed by the schema version and the Unicode versions kept in `meta`; an index
-  with others is made again. (`contentless_delete` tables can't take `secure-delete`, per
+  with others is made again. `secure-delete` leaves some deleted words as page keys, which
+  `Store::clean_index` removes (below, "Kept current"). (`contentless_delete` tables can't take `secure-delete`, per
   the FTS5 docs.)
 - `pending(id, mtime)`: files waiting for extraction, newest first.
 
@@ -255,7 +256,13 @@ text at the default and reports `full`.
 
 **Kept current** (each change below removes the text in the same writer batch as the
 event or the policy change, and a test checks the file's bytes and its WAL after the
-checkpoint):
+checkpoint). One trace outlives that: a deleted word that began a page of the index stays
+as the page's key, whole or its first letters. `Store::clean_index` merges the index in
+small steps until none is left (6.6 s and up to 3 GiB of writing for a file of 1 GiB, about
+3 ms a step). Step 2a runs it when the queue is empty and the session is idle on AC, at most once a day; and at once, on any
+power, after the user narrows what is read (a group, a folder, a lower budget). The Settings
+text doesn't promise more than that. The changes:
+
 
 - A file's identity is `dev`, `ino`, `size`, `mtime_ns` and `ctime_ns`, from `lstat`
   (M3's `entries.mtime` is whole seconds, too coarse: an edit within a second at the same
@@ -501,7 +508,7 @@ Every step's PR updates the README for what it ships, and only that.
 2. **In the daemon and the image, off.**
    - **2a.** The extraction thread and queue, results through the writer, AC and idle,
      `ctl content now`, deletes on change, narrowing and rename, the start-up `lstat`
-     check, re-extraction on a version change, a fixed cap at the default; the two socket
+     check, the index clean-up after deletes (above), re-extraction on a version change, a fixed cap at the default; the two socket
      and template units; `org.vesper.Search1` additions; the sandboxed-caller check;
      `ctl content`; `vesper-file-search baloo` turning content off; `CACHEDIR.TAG`.
      Content is off in the ISO.

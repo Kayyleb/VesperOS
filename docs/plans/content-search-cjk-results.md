@@ -162,17 +162,57 @@ the same too; a rare word takes 0.25 ms instead of 0.16, since the shared index 
   are cut from the text as it was written. To take a text out, FTS5 must get the same words
   again; so an index made with another schema or other Unicode versions is made again, and
   so is one with words whose text is lost.
+- **Variation selectors are dropped** from the index and queries (`葛󠄀飾区` is `葛飾区`), not
+  from the stored text.
+- **What a word is, is decided once,** by our own rule: letters, numbers, marks. FTS5 also
+  keeps characters newer than its Unicode tables in words, most emoji among them, so
+  `hello🤖` was one word to it. It now gets text untouched only if both rules agree on it.
+- **A query is searched by its first 24 parts** (letters, or words of other scripts). FTS5
+  opens a list for each before the time limit is first looked at. On 300 hostile documents
+  of 1 MiB (one letter repeated, two at random and the like), 255 letters took 303 ms and 50
+  took 50 ms; now none takes more than about 32.
 - **Marks stay on their letter** (Thai vowels and tones). The last pair of a Thai, Lao, Khmer
   or Myanmar query is a prefix, so a word is found before its last mark is typed.
 - **A run goes on over one line end** and over characters without width, since lines are cut
   inside words; not over spaces, punctuation or, in Korean, a line end.
 - **One letter alone** in a longer query (`東京 の`) is left out until the next one is typed.
   The first letter after a word or number is also indexed alone, so `2026年` is fast.
+  In Thai and its like that letter waits for the next one (`5ก` searches `5`), since its marks
+  may still be coming.
 - **Widths:** full-width Latin and half-width Katakana become ordinary letters, in the index
   only. Nothing else of NFKC, so the question about PDFs (ligatures, soft hyphens) in
   step 1a's results stays open.
 - **Hangul in pairs too**, so nouns are found inside compounds and before endings.
 - No new crates.
+
+## Traces of deleted words
+
+FTS5's `secure-delete` takes a deleted text's words out of the index's pages, but a word that
+began a page stays as the page's key in `texts_idx`, whole or its first letters. The review
+of PR #52 found this; step 1a's index had it too. In an index of 1 GiB (4,000 documents, 400
+of them deleted), 11 of about 101,000 keys began no word that was still there, such as
+`viplun` and `στουσκε`.
+
+Only writing a page again gives it a new key. `Store::clean_index` has FTS5's own `merge`
+do that, in small steps, until the index is one segment; `meta` keeps whether it is owed, so
+it survives a restart. No key of a deleted word is left then, in the tables or the raw file,
+and FTS5's integrity check passes (a test with 400 documents).
+
+| Cleaning an index of 1 GiB | |
+|---|---|
+| Whole | 6.6 s, in 1,361 steps of 64 pages |
+| One step, median / p95 / longest | 3 / 11 / 42 ms |
+| Written to the WAL | 1.4 GiB, and up to as much again to the file |
+| Size of the file | the same before and after |
+
+So a deleted text is gone at once, and the last traces of its words when a clean-up has
+finished: a few seconds of idle time and up to 3 GiB of writing, not worth it after each
+delete. When to run it is step 2a's work, and nothing calls it yet. Editing the keys by hand would be faster, but means
+writing FTS5's private tables; it wasn't tried.
+
+**The file-name index has the same gap:** pieces of deleted names, at most three letters
+each (18 of 572 keys in a test with 4,000 of 40,000 generated names deleted). It isn't
+changed here.
 
 ## Limits
 
@@ -183,10 +223,12 @@ the same too; a rare word takes 0.25 ms instead of 0.16, since the shared index 
   trixie's SQLite 3.46.1 weren't permitted in this session.
 - **Speed was not measured on trixie,** nor on amd64, slow cores or a cold cache. All the
   crate's tests pass there (arm64 VM, SQLite 3.46.1, Rust 1.85.1), the one for deleted text
-  leaving nothing in the file included.
-- **Deleting is slow in a large index**, before and now: about 0.3 s per text then, 0.4 s
-  now, at 1.4 GiB of text. Step 2a should measure it with many changed files, and step 2b's
-  eviction depends on it.
+  leaving nothing in the file included. The changes made after the review of PR #52
+  (traces of deleted words, variation selectors, emoji, long queries) haven't been run there
+  yet.
+- **Deleting is slow in a large index**, before and now: with 1.4 GiB of text about 0.3 s
+  per text then and 0.4 s now, and in a file of 1 GiB 0.6 s. Step 2a should measure it with
+  many changed files, and step 2b's eviction depends on it.
 - **No longer found:** a word written with spaces between its letters (`東　京`), which
   the old index found because it ignored spaces and punctuation.
 - **Not matched:** simplified with traditional characters, Hiragana with Katakana, a Korean
