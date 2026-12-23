@@ -1,0 +1,107 @@
+#!/bin/sh
+# What starts by itself, and what of that uses the network. Welcome's privacy page
+# (docs/plans/welcome.md) tells people what goes to the network without them asking; this
+# keeps it true. Every timer that is enabled and every program that starts at login must be
+# in the list below, so a package that brings a new one fails the build until someone has
+# looked at what it does. Also checked: settings that would add a request the page doesn't
+# mention. Changes nothing; idempotent.
+#
+# VESPER_ROOT (default empty) prefixes every path; tests use it, with a fake dpkg-query.
+set -e
+
+root=${VESPER_ROOT:-}
+failed=
+bad() {
+	echo "0470-network-claims: $*" >&2
+	failed=1
+}
+
+# KIND  NAME  what it does. The kinds:
+#   local    stays on this computer
+#   asked    uses the network only after the user has turned that on or agreed to it
+#   claim:X  uses the network by itself: row X of the privacy page
+list=$(cat <<'LIST'
+local system/apt-daily.timer downloads nothing: APT::Periodic is off (checked below)
+local system/apt-daily-upgrade.timer the same
+local system/dpkg-db-backup.timer copies dpkg's database
+local system/e2scrub_all.timer checks ext4 on LVM
+local system/fstrim.timer tells SSDs which blocks are free
+local system/logrotate.timer log files
+local system/man-db.timer index of the manual pages
+local system/snapper-boot.timer btrfs snapshots
+local system/snapper-cleanup.timer btrfs snapshots
+local system/snapper-timeline.timer btrfs snapshots
+local system/systemd-tmpfiles-clean.timer temporary files
+local user/drkonqi-coredump-cleanup.timer old crash data
+asked user/drkonqi-sentry-postman.timer crash reports to KDE, once the user has sent one or turned automatic reports on (off by default, checked below)
+local autostart/at-spi-dbus-bus.desktop accessibility bus
+local autostart/baloo_file.desktop KDE's file index
+local autostart/calamares-desktop-icon.desktop the live session's "Install Vesper" icon
+local autostart/gmenudbusmenuproxy.desktop menus of GTK apps
+local autostart/kaccess.desktop accessibility keys; starts the screen reader
+local autostart/kglobalacceld.desktop keyboard shortcuts
+local autostart/kup-daemon.desktop backups, off until set up
+claim:updates autostart/org.kde.discover.notifier.desktop looks for updates: Debian, Brave, Flathub
+asked autostart/org.kde.kdeconnect.daemon.desktop KDE Connect, through /usr/lib/vesper/kdeconnect-daemon
+local autostart/org.kde.plasma-fallback-session-restore.desktop reopens the last session's windows
+local autostart/org.kde.plasmashell.desktop the desktop
+local autostart/org.kde.xwaylandvideobridge.desktop screen sharing for X11 apps
+local autostart/org.vesper.welcome.qml.desktop Welcome to Vesper
+local autostart/orca-autostart.desktop the screen reader in other desktops (OnlyShowIn has no KDE)
+local autostart/pam_kwallet_init.desktop password wallet
+local autostart/polkit-kde-authentication-agent-1.desktop password prompts
+local autostart/powerdevil.desktop power management
+local autostart/xdg-user-dirs.desktop folder names
+local autostart/xembedsniproxy.desktop tray icons of older apps
+LIST
+)
+
+# Enabled timers: linked from a target's .wants (or .requires, .upholds) folder and not
+# masked. Then the programs started at login, for everyone and for new users.
+found=$(
+	for scope in system user; do
+		for dir in etc usr/lib usr/local/lib; do
+			for link in "$root/$dir/systemd/$scope"/*.wants/*.timer "$root/$dir/systemd/$scope"/*.requires/*.timer \
+				"$root/$dir/systemd/$scope"/*.upholds/*.timer; do
+				[ -e "$link" ] || [ -L "$link" ] || continue
+				name=${link##*/}
+				[ "$(readlink "$root/etc/systemd/$scope/$name" 2>/dev/null)" != /dev/null ] || continue
+				echo "$scope/$name"
+			done
+		done
+	done
+	for entry in "$root"/etc/xdg/autostart/*.desktop "$root"/etc/skel/.config/autostart/*.desktop; do
+		[ ! -e "$entry" ] || echo "autostart/${entry##*/}"
+	done
+)
+found=$(printf '%s\n' "$found" | sort -u)
+[ -n "$found" ] || bad 'found no timers and no autostart entries: is this the image?'
+for name in $found; do
+	printf '%s\n' "$list" | awk -v n="$name" '$2 == n { ok = 1 } END { exit !ok }' ||
+		bad "$name starts by itself and is not in this hook's list: find out whether it uses the network, then add it (and a row to the privacy page if it does)"
+done
+# A row of the privacy page with nothing behind it is wrong too.
+for name in $(printf '%s\n' "$list" | awk '$1 ~ /^claim:/ { print $2 }'); do
+	printf '%s\n' "$found" | grep -qxF "$name" || bad "$name is a row of the privacy page, but the image doesn't have it"
+done
+
+# apt's own daily download and upgrade, which its timers run when these are set.
+periodic=$(grep -rhE '^[[:space:]]*APT::Periodic::[A-Za-z-]+[[:space:]]+"?[^"0;]' "$root/etc/apt/apt.conf.d" "$root/etc/apt/apt.conf" 2>/dev/null || :)
+[ -z "$periodic" ] || bad "apt downloads by itself: $periodic"
+
+# NetworkManager's connectivity check: a request to a server at every connection.
+status=$(dpkg-query ${root:+--root="$root"} -W -f='${db:Status-Status}' network-manager-config-connectivity-debian 2>/dev/null) || :
+[ "$status" != installed ] || bad 'network-manager-config-connectivity-debian is installed'
+for conf in "$root/etc/NetworkManager/NetworkManager.conf" "$root"/etc/NetworkManager/conf.d/*.conf "$root"/usr/lib/NetworkManager/conf.d/*.conf; do
+	[ -f "$conf" ] || continue
+	! awk '/^[[:space:]]*\[/ { on = ($0 ~ /^[[:space:]]*\[connectivity\]/) } on && /^[[:space:]]*uri[[:space:]]*=[[:space:]]*[^[:space:]]/ { hit = 1 } END { exit !hit }' "$conf" ||
+		bad "$conf turns on NetworkManager's connectivity check"
+done
+
+# KDE's usage data (KUserFeedback) and automatic crash reports are off by default: nothing
+# in the image may turn them on.
+on=$(grep -rnE '^[[:space:]]*(FeedbackLevel=[^0]|Sentry=(true|1|on|yes))' "$root/etc/xdg" "$root/etc/skel" 2>/dev/null || :)
+[ -z "$on" ] || bad "usage data or automatic crash reports are turned on: $on"
+
+[ -z "$failed" ] || exit 1
+echo "0470-network-claims: $(printf '%s\n' "$found" | wc -l | tr -d ' ') timers and autostart entries, all known"
