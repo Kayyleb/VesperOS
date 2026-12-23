@@ -116,23 +116,27 @@ frame("dark-desktop", 0, 0, 400, (45, 50, 80))
 
 # Welcome's window. Only the middle of the frame counts (rows 10-29, columns 25-74, 1000
 # pixels): the edges change completely in each of these. welcome-live has nothing in the
-# middle; the next page changes exactly 1% of it, a moved focus ring one pixel less; the
-# installer exactly 5%.
-def middle(name, count, edge):
+# middle; the next page changes exactly 1% of it, a moved focus ring one pixel less. The strip
+# beside Welcome is rows 4-33, columns 11-23 (390 pixels): the installer changes just over 25%
+# of it (98), and exactly 1% of the middle.
+def middle(name, count, edge, beside=None):
     rows = bytearray()
     for y in range(40):
         rows += b"\0"
         for x in range(100):
             inside = 10 <= y < 30 and 25 <= x < 75
             on = ((y - 10) * 50 + x - 25) < count if inside else edge
+            if beside is not None and 4 <= y < 34 and 11 <= x < 24:
+                on = ((y - 4) * 13 + x - 11) < beside
             rows += bytes(target) if on else bytes(3)
     png(f"{name}.png", 100, 40, 8, 2, bytes(rows))
 
 middle("welcome-live", 0, False)
 middle("welcome-focus", 9, True)
 middle("welcome-next", 10, True)
-middle("installer-behind", 49, True)
-middle("installer", 50, True)
+middle("installer-behind", 9, True, 390)
+middle("installer-thin", 1000, True, 97)
+middle("installer", 10, True, 98)
 PY
 
 fraction() {
@@ -243,11 +247,12 @@ for case in '2-0 6-4 0.0' 'desktop desktop 0.0' 'dark desktop 0.6975' 'desktop d
         exit 1
     fi
 done
-for case in 'welcome-focus 0.009' 'welcome-next 0.01' 'installer 0.05'; do
+for case in '--middle welcome-focus 9 1000' '--middle welcome-next 10 1000' '--middle installer 10 1000' \
+    '--beside installer 98 390' '--beside installer-thin 97 390' '--beside welcome-live 0 390'; do
     set -- $case
-    actual=$(python3 -I tests/boot/frame_color.py --diff "$work/welcome-live.png" "$work/$1.png" --middle)
-    LC_ALL=C awk -v f="$actual" -v expected="$2" 'BEGIN { exit !(f + 0 == expected + 0) }' ||
-        { echo "FAIL: --diff --middle for $1 reported $actual, expected $2" >&2; exit 1; }
+    actual=$(python3 -I tests/boot/frame_color.py --diff "$work/welcome-live.png" "$work/$2.png" "$1")
+    LC_ALL=C awk -v f="$actual" -v n="$3" -v of="$4" 'BEGIN { d = f * of - n; exit !(d < 0.001 && d > -0.001) }' ||
+        { echo "FAIL: --diff $1 for $2 reported $actual, expected $3/$4" >&2; exit 1; }
 done
 if python3 -I tests/boot/frame_color.py --diff "$work/dark.png" "$work/dark.png" --center >"$work/out" 2>&1; then
     echo 'FAIL: --diff accepted an unknown option' >&2
@@ -561,6 +566,8 @@ class Welcome:
             action = order[self.focus]
             if action == "install":
                 self.start_installer(now)
+            elif action == "try" and launcher_failure == "try-broken":
+                pass
             elif action in ("try", "next", "back"):
                 assert action != "back" or self.page == 1, "Skip pressed"
                 self.page, self.focus = 1 - self.page, 0
@@ -569,8 +576,8 @@ class Welcome:
 
     def frame(self, now):
         if calamares.exists():
-            if launcher_failure == "installer-behind":
-                return "installer-behind"
+            if launcher_failure in ("installer-behind", "installer-thin"):
+                return launcher_failure
             return "installer" if now - self.opened_at >= 3 else "welcome-focus"
         if self.page == 1:
             return "welcome-next"
@@ -999,7 +1006,9 @@ welcome_case welcome-mode 1 '^Welcome did not open with the live pages and the i
 welcome_case welcome-no-focus 1 '^Welcome does not have the keyboard at login'
 welcome_case second-window 1 '^starting Welcome again did not leave exactly one window'
 welcome_case no-installer 1 '^Install Vesper in Welcome did not start the installer'
-welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.049 of the middle$'
+welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.009 of the middle: it is behind Welcome$'
+welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.2487[0-9]* beside Welcome, less than '
+welcome_case try-broken 1 '^Welcome did not close with Keep trying and Finish'
 welcome_case installer-stays 1 '^the installer did not end'
 welcome_case welcome-stays 1 '^Welcome did not close with Keep trying and Finish'
 (launcher_failure=retry boot_case 'guest checks succeed on retry' desktop desktop 0 "${light_pass}$")

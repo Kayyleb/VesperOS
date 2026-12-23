@@ -10,7 +10,7 @@
 # and in which mode. Alt+Right and Alt+Left must turn its page (keys reach it at login). One
 # KRunner command arms an observer for the installer and starts Welcome again, which must not
 # open a second window. Tab and Enter on "Install Vesper" must start calamares and show it
-# over Welcome (the middle of the screen changes). The guest ends calamares and waits until
+# over Welcome (the screen changes beside Welcome and where Welcome is). The guest ends calamares and waits until
 # vesper-install has cleaned up; then Tab and Enter on "Keep trying", three Tabs and Enter on
 # "Finish" must close Welcome, and only then is baseline.png taken: the empty desktop.
 # With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
@@ -372,13 +372,21 @@ guest_confirms() {
     wait_probe_marker "$2"
 }
 
-# Whether the middle of the screen in frame $1 differs from Welcome's first page
-# (welcome-live.png) in at least $2 of its pixels. On a 1280x800 screen the next page changes
-# 4%, the installer 12%, and the empty desktop 36%.
-middle_changed() {
-    middle_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/welcome-live.png \
-        "artifacts/$1" --middle) || fail "cannot compare $1 and welcome-live.png"
-    LC_ALL=C awk -v f="$middle_change" -v min="$2" 'BEGIN { exit !(f >= min) }'
+# Whether part of the screen in frame $1 differs from Welcome's first page (welcome-live.png)
+# in at least $3 of its pixels: --middle, where Welcome is, or --beside, left of it
+# (frame_color.py). Measured in CI, 1280x800: the next page changes 4.8% of the middle and
+# nothing beside it; the installer, which is wider, 6.4% and 40%; the empty desktop 10% beside
+# it, where Welcome's shadow was.
+area_changed() {
+    area_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/welcome-live.png \
+        "artifacts/$1" "$2") || fail "cannot compare $1 and welcome-live.png"
+    LC_ALL=C awk -v f="$area_change" -v min="$3" 'BEGIN { exit !(f >= min) }'
+}
+
+# The installer is there (beside Welcome) and above Welcome (in the middle).
+installer_shown() {
+    area_changed welcome-installer.png --beside 0.25 || { where='beside Welcome, less than the 25% its step list changes'; return 1; }
+    area_changed welcome-installer.png --middle 0.01 || { where='of the middle: it is behind Welcome'; return 1; }
 }
 
 # Press $1 (Alt+Right or Alt+Left) until frame $2 shows Welcome's $3 page: next or first.
@@ -389,7 +397,7 @@ turn_page() {
         monitor "sendkey $1" || fail 'sendkey failed'
         ui_sleep 2
         capture "$2" 0
-        if middle_changed "$2" 0.01; then page=next; else page=first; fi
+        if area_changed "$2" --middle 0.01; then page=next; else page=first; fi
         [ "$page" != "$3" ] || return 0
     done
     return 1
@@ -441,9 +449,9 @@ check_welcome() {
         fi
     done
     waited=0
-    until capture welcome-installer.png 0; [ -n "$started" ] && middle_changed welcome-installer.png 0.05; do
+    until capture welcome-installer.png 0; [ -n "$started" ] && installer_shown; do
         [ -n "$started" ] || fail 'Install Vesper in Welcome did not start the installer (welcome-installer.png)'
-        [ "$waited" -lt 40 ] || fail "the installer did not show over Welcome within 40s: welcome-installer.png differs from welcome-live.png in $middle_change of the middle"
+        [ "$waited" -lt 40 ] || fail "the installer did not show over Welcome within 40s: welcome-installer.png differs from welcome-live.png in $area_change $where"
         ui_sleep 1
         waited=$((waited + 1))
     done
@@ -455,17 +463,17 @@ check_welcome() {
     for attempt in 1 2; do
         if [ "$attempt" = 1 ]; then
             press_keys tab ret  # From "Install Vesper" to "Keep trying".
-            ui_sleep 2
-            capture welcome-tried.png 0
-            middle_changed welcome-tried.png 0.01 || continue
         else
             # A lost key may have opened the installer again or the network settings.
             echo '::warning::closing Welcome needed a second try (welcome-tried.png)'
             run_in_guest 'sudo -n pkill -x calamares; pkill -x kcmshell6; vesper-welcome'
             ui_sleep 3
-            press_keys alt-left alt-right
-            ui_sleep 2
+            # From the first page's heading, the same button again.
+            press_keys alt-right alt-left tab tab ret
         fi
+        ui_sleep 2
+        capture welcome-tried.png 0
+        area_changed welcome-tried.png --middle 0.01 || continue  # "Keep trying" didn't move on.
         press_keys tab tab tab ret  # Settings button, Back, "Finish".
         ui_sleep 2
         run_in_guest "flock -w 5 $welcome_lock true && echo finished-$nonce | sudo -n tee /dev/ttyS1"
