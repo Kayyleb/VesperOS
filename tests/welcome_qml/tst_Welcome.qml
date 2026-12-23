@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.networkmanagement as PlasmaNM
+import "Schemes.js" as Schemes // Made by tests/welcome_qml_test.sh from the shipped color schemes.
 
 // Welcome's window with a fake plasma-nm (tests/welcome_qml/fake): page lists, footer, keys,
 // focus, names and the smallest window. Every test starts from reset().
@@ -28,6 +29,19 @@ Item {
                 first: [],
                 reopened: ["--reopened"]
             })
+
+            property font usualFont
+            property color usualBase
+            function initTestCase() {
+                usualFont = app.textFont
+                usualBase = app.base
+            }
+
+            // Also after a failure, so one test's font or colors don't fail the next.
+            function cleanup() {
+                app.textFont = usualFont
+                app.base = usualBase
+            }
 
             function reset(argumentsList, connectivity) {
                 PlasmaNM.FakeState.connectivity = connectivity === undefined ? 4 : connectivity
@@ -351,10 +365,57 @@ Item {
                 app.base = before
                 // The main button takes its colors from the scheme; it must not look like the other.
                 const main = button("pageButton0")
-                // (tools/gen/colorschemes.py holds this pair at 4.5:1; the test's own style doesn't.)
+                // (Whether this pair is readable is the next test's: the test's own style isn't Vesper's.)
                 compare(main.contentItem.color.toString(), Kirigami.Theme.highlightedTextColor.toString())
                 compare(main.background.color.toString(), Kirigami.Theme.highlightColor.toString())
                 compare(button("pageButton1").background.color.a, 0, "the alternative has no fill")
+            }
+
+            // tools/gen/colorschemes.py holds the text at 4.5:1 on the scheme's own fill only. The
+            // shades under the pointer and while pressed are Welcome's, so they are checked here,
+            // in all ten schemes and as they look on the window.
+            function test_main_button_is_readable_in_every_scheme() {
+                reset(modes.live, 4)
+                const before = app.base
+                compare(Schemes.list.length, 10)
+                compare(new Set(Schemes.list.map(s => s.fill + s.window)).size, 10, "ten different ones")
+                const main = button("pageButton0"), label = main.contentItem, fill = main.background
+                main.hoverEnabled = true // As on a desktop; the test's platform has it off.
+                for (const scheme of Schemes.list) {
+                    app.base = scheme.window
+                    main.fill = scheme.fill
+                    main.fillText = scheme.text
+                    const looks = state => {
+                        const under = over(fill.color, fill.opacity * main.opacity)
+                        const o = label.color.a * label.opacity * main.opacity, c = label.color
+                        const text = Qt.rgba(c.r * o + under.r * (1 - o), c.g * o + under.g * (1 - o), c.b * o + under.b * (1 - o), 1)
+                        const ratio = contrast(text, under)
+                        verify(ratio >= 4.5, scheme.name + ", " + state + ": " + ratio.toFixed(2) + ":1 on " + under)
+                        return under
+                    }
+                    mouseMove(root(), 1, 1)
+                    tryVerify(() => !main.hovered)
+                    const normal = looks("normal")
+                    compare(normal.toString(), Qt.color(scheme.fill).toString(), scheme.name + ": the scheme's accent")
+                    mouseMove(main, main.width / 2, main.height / 2)
+                    tryVerify(() => main.hovered)
+                    const hovered = looks("hover")
+                    mousePress(main)
+                    verify(main.down)
+                    const pressed = looks("pressed")
+                    // Let go outside the button, so nothing is run.
+                    mouseMove(root(), 1, 1)
+                    mouseRelease(root(), 1, 1)
+                    const differs = (a, b) => Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b)) >= 0.03
+                    verify(differs(normal, hovered) && differs(hovered, pressed), scheme.name + ": each state shows: " + [normal, hovered, pressed])
+                }
+                compare(ran.count, 0)
+                app.base = before
+                // New buttons, with the theme's own colors again.
+                app.go("network")
+                app.go("live")
+                settle()
+                compare(button("pageButton0").fill.toString(), Kirigami.Theme.highlightColor.toString())
             }
 
             function test_keyboard_focus_shows() {
@@ -451,6 +512,61 @@ Item {
                 const main = button("pageButton0"), at = main.mapToItem(root(), 0, 0)
                 verify(at.y >= 0 && at.y + main.height <= root().height, "the main button still shows")
                 app.textFont = usual
+            }
+
+            // A page that was scrolled doesn't leave the next one scrolled: its heading has the
+            // focus and must be in view.
+            function test_every_page_starts_at_the_top() {
+                const usual = app.textFont
+                app.textFont = Qt.font({ family: usual.family, pointSize: usual.pointSize * 1.6 })
+                reset(modes.reopened, 1)
+                app.width = app.unit * 22
+                app.height = app.unit * 11
+                settle()
+                const flick = button("pageContent").parent.parent.parent
+                const turns = [() => app.next(), () => app.next(), () => app.back(), () => app.back()]
+                for (const turn of turns) {
+                    const room = flick.contentHeight - flick.height
+                    verify(room > 20, app.currentId + " has to scroll here: " + room)
+                    flick.contentY = room
+                    settle()
+                    verify(flick.contentY > 20)
+                    turn()
+                    settle()
+                    compare(flick.contentY, 0, app.currentId + " starts at its top")
+                    verify(app.heading.activeFocus)
+                    verify(app.heading.mapToItem(flick, 0, 0).y >= 0, app.currentId + ": the heading shows")
+                }
+                app.textFont = usual
+            }
+
+            // Longer labels (translations): the buttons stay in the window and the words end in
+            // an ellipsis; a screen reader still gets them all.
+            function test_long_labels_stay_inside() {
+                const label = "Seventy characters of label, as a translation into German might need.."
+                compare(label.length, 70)
+                reset(modes.live, 1)
+                for (const width of [app.unit * 22, app.unit * 34]) {
+                    for (const name of ["pageButton0", "pageButton1"]) {
+                        app.width = width
+                        app.height = app.unit * 28
+                        app.go("network")
+                        app.go("live")
+                        settle()
+                        const other = button(name === "pageButton0" ? "pageButton1" : "pageButton0"), b = button(name)
+                        b.text = label
+                        settle()
+                        const x = b.mapToItem(root(), 0, 0).x, where = name + " at " + width + ": "
+                        verify(x > 4 && x + b.width < root().width - 4, where + "inside, its focus ring too: " + x + " + " + b.width)
+                        verify(Math.abs(x + b.width / 2 - root().width / 2) <= 1, where + "centered")
+                        compare(other.width, b.width, where + "both as wide")
+                        verify(b.contentItem.width <= b.width, where + "the label is inside the button")
+                        compare(b.contentItem.truncated, b.contentItem.implicitWidth > b.contentItem.width + 1, where + "cut only if it must be")
+                        if (width === app.unit * 22)
+                            verify(b.contentItem.truncated, where + "too long for this window")
+                        compare(b.Accessible.name, label)
+                    }
+                }
             }
 
             function test_installer_page() {

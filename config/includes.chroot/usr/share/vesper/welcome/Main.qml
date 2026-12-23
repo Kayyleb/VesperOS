@@ -114,6 +114,7 @@ QQC2.ApplicationWindow {
 
     function go(id) {
         currentId = id;
+        scroll.contentItem.contentY = 0; // Every page starts at its top.
         Qt.callLater(focusHeading);
     }
 
@@ -241,6 +242,9 @@ QQC2.ApplicationWindow {
                 id: scroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                // Its height is what the buttons leave, never its content's: without this the
+                // two depend on each other (a binding loop).
+                implicitHeight: 0
                 contentWidth: availableWidth
                 contentHeight: Math.max(availableHeight, block.implicitHeight + 2 * block.margin)
 
@@ -317,7 +321,10 @@ QQC2.ApplicationWindow {
 
             ColumnLayout {
                 objectName: "actions"
+                // As wide as the longest label, but inside the window: a longer one is cut
+                // off with an ellipsis.
                 Layout.fillWidth: false
+                Layout.maximumWidth: view.width - 2 * Kirigami.Units.gridUnit
                 Layout.alignment: Qt.AlignHCenter
                 Layout.topMargin: Kirigami.Units.smallSpacing
                 spacing: Kirigami.Units.smallSpacing
@@ -393,12 +400,21 @@ QQC2.ApplicationWindow {
     component PageButton: QQC2.Button {
         id: button
         property bool main: false
+        // From the color scheme, which keeps the text at 4.5:1 or more on the fill (tests set
+        // them).
+        property color fill: Kirigami.Theme.highlightColor
+        property color fillText: Kirigami.Theme.highlightedTextColor
+        // The fill under the pointer and while pressed: another shade, opaque, that keeps the
+        // text at 4.5:1 too. Darker, but lighter where the fill is too dark for that to show.
+        function shade(by) {
+            return fill.hslLightness < 0.3 ? Qt.lighter(fill, 1 + 2 * by) : Qt.darker(fill, 1 + by);
+        }
         Accessible.name: text
         horizontalPadding: Kirigami.Units.gridUnit
         verticalPadding: Kirigami.Units.gridUnit * (main ? 0.6 : 0.35)
         contentItem: QQC2.Label {
             text: button.text
-            color: button.main ? Kirigami.Theme.highlightedTextColor : tokens.text
+            color: button.main ? button.fillText : tokens.text
             font.pointSize: root.textFont.pointSize * (button.main ? 1.1 : 1)
             font.weight: button.main ? Font.DemiBold : Font.Normal
             horizontalAlignment: Text.AlignHCenter
@@ -407,8 +423,8 @@ QQC2.ApplicationWindow {
         }
         background: Rectangle {
             radius: Math.min(tokens.buttonRadius, height / 2)
-            color: button.main ? Kirigami.Theme.highlightColor : button.hovered || button.down ? tokens.hover : "transparent"
-            opacity: button.main && button.down ? 0.8 : button.main && button.hovered ? 0.9 : 1
+            color: button.main ? (button.down ? button.shade(0.3) : button.hovered ? button.shade(0.15) : button.fill)
+                               : button.hovered || button.down ? tokens.hover : "transparent"
             // Keyboard focus: a ring around the button, clear of its fill.
             Rectangle {
                 anchors.fill: parent
