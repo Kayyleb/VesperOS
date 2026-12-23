@@ -179,14 +179,18 @@ sh "$tool" encrypt vesper.iso || fail 'encrypt'
 ! grep -q 'really an ISO' vesper.iso.age || fail 'the encrypted ISO holds the plain one'
 mv vesper.iso.age "$FAKE_GH/"
 echo 4242 >"$FAKE_GH/newest"
-[ "$(sh "$tool" get 2>/dev/null)" = vesper-test-4242.iso ] || fail 'get must name the ISO after its run'
-cmp -s vesper.iso vesper-test-4242.iso || fail 'the fetched ISO must be the one encrypted'
+fetched=$(sh "$tool" get 2>/dev/null) || fail 'get'
+[ "$fetched" = test-4242.iso ] || fail 'get must name the ISO after its run'
+cmp -s vesper.iso test-4242.iso || fail 'the fetched ISO must be the one encrypted'
+# live-build's clean, which make iso runs, removes NAME*.iso.
+name=$(sed -n 's/.*--image-name "\(.*\)".*/\1/p' "$repo/auto/config")
+case $fetched in "${name:?}"*) fail 'the next make iso would remove the fetched ISO' ;; esac
 grep -q -- '--event workflow_dispatch' "$FAKE_GH/calls" || fail 'get must look only at builds started by hand'
 sh "$tool" get 77 >/dev/null 2>&1 || fail 'get RUN'
 grep -q '^run download 77 ' "$FAKE_GH/calls" || fail 'get RUN must fetch that run'
 
 # Another key, no build, no file: an explanation, and nothing left behind.
-rm -f vesper-test-*.iso
+rm -f test-*.iso
 for case in key build file; do
 	cp "$VESPER_TEST_ISO_KEY" "$work/key.kept"
 	case $case in
