@@ -32,6 +32,10 @@ You can also put a finished JPG or PNG here by hand. Then run
 - **Privacy:** photos hold where and when they were taken. This repository is public, and what
   is pushed stays in its history for good, even if it is removed later. So don't upload photos
   through GitHub's web page; that skips the clean-up.
+- **Colors:** sRGB or Display P3. A picture says how its colors are meant in a color profile, and
+  that can name your monitor. `--clean` swaps it for a neutral one of the same colors, and any
+  other kind is refused. `--add` converts the colors for you; without a Mac, convert the picture
+  to sRGB in a photo program (in GIMP: Image, Color Management) and save it again.
 - **Size:** 3840 x 2160 is best; a default must be at least 1920 x 1080. At most 15 MB each.
   Pictures are scaled to fill the screen, so edges can be cut off on other shapes.
 - **Rights:** Vesper is public and may be sold, so only add pictures you made or may give out

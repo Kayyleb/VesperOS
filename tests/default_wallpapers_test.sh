@@ -22,8 +22,11 @@ python3 "$tool" --check || fail 'default-wallpapers/ holds a picture that cannot
 # ---- the tool ----
 cat >"$work/make.py" <<'PY'
 """make.py FILE KIND WIDTH HEIGHT [EXTRA...]: a small but well-formed picture."""
-import struct, sys, zlib
+import importlib.util, struct, sys, zlib
 path, kind, width, height, *extra = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("tool", "tools/default-wallpapers.py")
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
 width, height = int(width), int(height)
 
 
@@ -40,8 +43,34 @@ def exif(turn):
     return b"Exif\0\0II*\0" + struct.pack("<IH", 8, 1) + entry + b"\0" * 4 + b"GPS 52.1 4.3"
 
 
-# A color profile with Apple's tag for the monitor's maker, model and serial number.
-monitor = bytes(128) + struct.pack(">I", 1) + b"mmod" + struct.pack(">II", 144, 8) + b"serial12"
+def icc(red, green, blue, curve):
+    """A color profile as other programs write them: free text, and Apple's tag for the
+    monitor's maker, model and serial number."""
+    xyz = lambda values: b"XYZ " + bytes(4) + struct.pack(">3i", *(round(v * 65536) for v in values))
+    points = b"curv" + struct.pack(">II", 0, 1024) + struct.pack(">1024H", *(round(curve(n / 1023) * 65535) for n in range(1024)))
+    tags = {b"desc": b"desc" + bytes(4) + struct.pack(">I", 38) + b"Somebody Secret's calibrated display\0\0", b"rXYZ": xyz(red),
+            b"mmod": b"mmod" + bytes(4) + b"Secret serial12", b"gXYZ": xyz(green), b"bXYZ": xyz(blue),
+            b"rTRC": points, b"gTRC": points, b"bTRC": points}
+    table, body, at = b"", b"", 132 + 12 * len(tags)
+    for name, data in tags.items():
+        data += bytes(-len(data) % 4)
+        table += name + struct.pack(">II", at + len(body), len(data))
+        body += data
+    head = struct.pack(">I4sI", at + len(body), b"appl", 0x02100000) + b"mntrRGB XYZ " + bytes(12) + b"acspAPPL"
+    return head.ljust(128, b"\0") + struct.pack(">I", len(tags)) + table + body
+
+
+srgb = lambda x: x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+# sRGB's numbers as HP's profile (the one in most programs) has them, Display P3's, and a
+# monitor's own: nearly sRGB, but not quite.
+hp = (0.43607, 0.22249, 0.01392), (0.38515, 0.71687, 0.09708), (0.14307, 0.06061, 0.7141)
+p3 = (0.51512, 0.2412, -0.00105), (0.29198, 0.69225, 0.04189), (0.1571, 0.06657, 0.78407)
+profiles = {
+    "profile": tool.own_profile("sRGB"), "wideprofile": tool.own_profile("Display P3"),
+    "theirs": icc(*hp, srgb), "wide": icc(*p3, srgb),
+    "monitor": icc((0.4461, 0.2275, 0.0139), *hp[1:], srgb), "dull": icc(*hp, lambda x: x ** 1.8),
+    "nonsense": b"profile",
+}
 
 if kind == "png":
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 1, 0, 0, 0, 0))
@@ -54,10 +83,15 @@ if kind == "png":
     for name, body in ((b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0Somebody Secret"), (b"zTXt", b"a\0\0Secret"), (b"tIME", bytes(7))):
         if name.decode() in extra:
             data += chunk(name, body)
-    if "monitor" in extra:
-        data += chunk(b"iCCP", b"p\0\0" + zlib.compress(monitor))
-    if "profile" in extra:
-        data += chunk(b"iCCP", b"p\0\0" + zlib.compress(b"profile"))
+    for name, profile in profiles.items():
+        if name in extra:
+            data += chunk(b"iCCP", b"ICC profile\0\0" + zlib.compress(profile, 9))
+    if "named" in extra:
+        data += chunk(b"iCCP", b"Somebody Secret's display\0\0" + zlib.compress(profiles["profile"], 9))
+    if "bomb" in extra:
+        data += chunk(b"iCCP", b"p\0\0" + zlib.compress(profiles["profile"] + bytes(50_000_000)))
+    if "unfinished" in extra:
+        data += chunk(b"iCCP", b"p\0\0" + zlib.compress(profiles["profile"])[:-20])
     if "animation" in extra:
         data += chunk(b"acTL", bytes(8))
     data += chunk(b"IDAT", zlib.compress((b"\0" + bytes((width + 7) // 8)) * height)) + chunk(b"IEND", b"")
@@ -72,8 +106,6 @@ else:
         data += part(0xED, b"Photoshop 3.0\0Somebody Secret")
     if "mpf" in extra:
         data += part(0xE2, b"MPF\0Secret second picture")
-    if "monitor" in extra:
-        data += part(0xE2, b"ICC_PROFILE\0\1\1" + monitor)
     if "upsidedown" in extra:
         data += part(0xE1, exif(3))
     if "exif" in extra:
@@ -82,8 +114,14 @@ else:
         data += part(0xE1, exif(6))
     if "comment" in extra:
         data += part(0xFE, b"taken by Somebody Secret")
-    if "profile" in extra:
-        data += part(0xE2, b"ICC_PROFILE\0\1\1profile")
+    for name, profile in profiles.items():
+        if name in extra:
+            data += part(0xE2, b"ICC_PROFILE\0\1\1" + profile)
+    if "pieces" in extra:  # numbered, and not in order
+        data += part(0xE2, b"ICC_PROFILE\0\2\2" + profiles["theirs"][400:])
+        data += part(0xE2, b"ICC_PROFILE\0\1\2" + profiles["theirs"][:400])
+    if "again" in extra:
+        data += part(0xE2, b"ICC_PROFILE\0\1\1Secret") * 2
     data += part(0xC4, bytes(20)) + part(0xC2, struct.pack(">BHHB", 8, height, width, 1) + bytes(3))
     data += part(0xDA, bytes(6)) + b"\x12\xff\x00\x34\xff\xd3\x35" + part(0xC4, bytes(20))
     if "late" in extra:  # after the first scan
@@ -124,7 +162,7 @@ make_picture "$src/Light.JPG" jpg 3840 2160 profile
 make_picture "$src/dark.png" png 1920 1200 profile
 make_picture "$src/misty-lake 2.jpeg" jpg 800 600
 run || fail "a full folder: $(cat "$work/log")"
-want='./Vesper-misty-lake-2/contents/images/800x600.jpg ./Vesper-misty-lake-2/metadata.json ./Vesper/contents/images/3840x2160.jpg ./Vesper/contents/images_dark/1920x1200.png ./Vesper/metadata.json '
+want='./.made-by-default-wallpapers ./Vesper-misty-lake-2/contents/images/800x600.jpg ./Vesper-misty-lake-2/metadata.json ./Vesper/contents/images/3840x2160.jpg ./Vesper/contents/images_dark/1920x1200.png ./Vesper/metadata.json '
 [ "$(files)" = "$want" ] || fail "a full folder: got $(files)"
 cmp -s "$src/Light.JPG" "$out/Vesper/contents/images/3840x2160.jpg" || fail 'a clean picture must be copied as it is'
 python3 -I - "$out" <<'PY' || fail 'metadata.json'
@@ -138,8 +176,20 @@ mv "$src/misty-lake 2.jpeg" "$work/"
 run || fail 'second run'
 [ ! -e "$out/Vesper-misty-lake-2" ] || fail 'a removed picture is still there'
 mkdir "$out/somebody"
-if run; then fail 'must not empty a folder it did not make'; fi
-[ -d "$out/somebody" ] && [ -d "$out/Vesper" ] || fail 'emptied a folder it did not make'
+if run; then fail 'must not empty a folder with something else in it'; fi
+[ -d "$out/somebody" ] && [ -d "$out/Vesper" ] || fail 'emptied a folder with something else in it'
+rmdir "$out/somebody"
+run || fail "after the other thing is gone: $(cat "$work/log")"
+# Somebody's own wallpapers look just like ours, down to metadata.json and the name.
+for theirs in Mountain Vesper; do
+	folder
+	make_picture "$src/light.png" png 1920 1080
+	mkdir -p "$out/$theirs/contents"
+	echo '{}' >"$out/$theirs/metadata.json"
+	if run; then fail "deleted somebody's wallpapers ($theirs)"; fi
+	grep -q "didn't make ($theirs)" "$work/log" || fail "somebody's wallpapers: must name $theirs: $(cat "$work/log")"
+	[ "$(files)" = "./$theirs/metadata.json " ] || fail "changed somebody's wallpapers ($theirs): $(files)"
+done
 
 for only in light dark; do
 	folder
@@ -163,12 +213,59 @@ for case in 'png text' 'png exif' 'png trailing' 'png iTXt' 'png zTXt' 'png tIME
 	cmp -s "$work/plain" "$src/light.$1" || fail "--clean ($case) changed the picture itself or its color profile"
 done
 
+# A color profile's notes and name can say whose screen it is: ours takes its place, for the
+# same colors. The numbers of a monitor's own are as telling, so those are refused.
+for case in 'png theirs profile' 'png wide wideprofile' 'png named profile' 'jpg theirs profile' 'jpg wide wideprofile' 'jpg pieces profile'; do
+	# shellcheck disable=SC2086  # the format, the profile, and which of ours it becomes
+	set -- $case
+	folder
+	make_picture "$src/light.$1" "$1" 1920 1080 "$2"
+	grep -q -a Secret "$src/light.$1" || [ "$1" = png ] || fail "$case: nothing to find"
+	refused "a profile with notes ($case)" 'notes in its color profile'
+	run --clean || fail "--clean ($case): $(cat "$work/log")"
+	make_picture "$work/plain" "$1" 1920 1080 "$3"
+	cmp -s "$work/plain" "$src/light.$1" || fail "--clean ($case) did not put our own profile in its place"
+	run --check && run || fail "after --clean ($case): $(cat "$work/log")"
+	cmp -s "$work/plain" "$out/Vesper/contents/images/1920x1080.$1" || fail "$case: the package holds something else"
+done
+for format in png jpg; do
+	for profile in monitor dull nonsense; do
+		folder
+		make_picture "$src/light.$format" "$format" 1920 1080 "$profile"
+		refused "a $format with a $profile profile" 'not sRGB or Display P3'
+		if run --clean; then fail "--clean accepted a $format with a $profile profile"; fi
+	done
+done
+folder; make_picture "$src/light.jpg" jpg 1920 1080 again; refused 'a JPG with two first pieces' 'damaged'
+folder; make_picture "$src/light.png" png 1920 1080 unfinished; refused 'a PNG with a cut-off profile' 'damaged'
+folder; make_picture "$src/light.png" png 1920 1080 bomb; refused 'a PNG with an enormous profile' 'not sRGB or Display P3'
+# Profiles as other programs really ship them, where this computer has them, and that an
+# enormous one is never unpacked whole.
+python3 -I - <<'PY' || fail 'color profiles'
+import importlib.util, pathlib, tracemalloc, zlib
+spec = importlib.util.spec_from_file_location("tool", "tools/default-wallpapers.py")
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+for folder in ("/System/Library/ColorSync/Profiles", "/usr/share/color/icc", "/usr/share/color/icc/colord", "/usr/share/color/icc/ghostscript"):
+    for file, space in (("sRGB Profile.icc", "sRGB"), ("sRGB.icc", "sRGB"), ("srgb.icc", "sRGB"), ("Display P3.icc", "Display P3"),
+                        ("AdobeRGB1998.icc", None), ("ITU-709.icc", None), ("Rec709.icc", None)):
+        path = pathlib.Path(folder, file)
+        if path.is_file():
+            try:
+                got = tool.standard_profile(path.read_bytes())
+            except tool.Bad:
+                got = None
+            assert got == (space and tool.own_profile(space)), path
+packed = b"p\0\0" + zlib.compress(bytes(100_000_000))
+tracemalloc.start()
+tool.unpack(packed)
+assert tracemalloc.get_traced_memory()[1] < 5_000_000, tracemalloc.get_traced_memory()
+PY
+
 folder; make_picture "$src/light.jpg" jpg 1920 1080 turned; refused 'a turned photo' 'stored turned'
 folder; make_picture "$src/light.jpg" jpg 1920 1080 upsidedown; refused 'an upside-down photo' 'stored turned'
 folder; make_picture "$src/light.png" png 1920 1080 turned; refused 'a turned PNG' 'stored turned'
 if run --clean; then fail '--clean accepted a turned PNG: it would stay turned'; fi
-folder; make_picture "$src/light.png" png 1920 1080 monitor; refused "a PNG with a monitor's profile" 'serial number'
-folder; make_picture "$src/light.jpg" jpg 1920 1080 monitor; refused "a JPG with a monitor's profile" 'serial number'
 folder; make_picture "$src/light.jpg" jpg 1920 1080 adobe; run || fail "Adobe's color note must stay: $(cat "$work/log")"
 grep -q -a Adobe "$out/Vesper/contents/images/1920x1080.jpg" || fail "Adobe's color note is gone"
 folder; printf '\377\330\377\300\000\003\010' >"$src/light.jpg"; refused 'a JPG with a broken size' 'cut off'
@@ -293,8 +390,9 @@ grep -q 'make iso runs' "$work/log" || fail 'hook: must say what is missing'
 
 # ---- the wiring ----
 awk '/^iso:/ { on = 1; next } /^[^[:space:]#]/ { on = 0 }
-	on && /default-wallpapers\.py$/ { made = 1 }
-	on && /build-id\.sh$/ { exit !made }' Makefile || fail 'make iso must run default-wallpapers.py before build-id.sh'
+	on && /^\tpython3 tools\/default-wallpapers\.py$/ { made = NR }
+	on && /^\tsh tools\/build-id\.sh$/ { named = NR }
+	END { exit !(made && named && made < named) }' Makefile || fail 'make iso must run default-wallpapers.py before build-id.sh'
 for later in 0155 0160; do
 	[ -e "$(echo config/hooks/live/$later-*)" ] || fail "no $later hook: check the order again"
 done
