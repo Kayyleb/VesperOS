@@ -34,7 +34,8 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
   text color falls under 4.5:1 contrast against its background.
 - `tools/gen/wallpaper.py` writes the `Vesper` wallpaper package as SVGs, one per screen
-  size for light and dark; the image build renders them to PNG.
+  size for light and dark; the image build renders them to PNG. Pictures in
+  `default-wallpapers/` take its place as the default (see the README there).
 - `tools/gen/lookandfeel.py` writes the Vesper Light and Vesper Dark global themes and
   their desktop layout (top bar and dock).
 - `tools/gen/installer.py` writes the installer (Calamares) branding: sidebar colors,
