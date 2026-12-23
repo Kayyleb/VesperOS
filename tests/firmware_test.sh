@@ -1,9 +1,9 @@
 #!/bin/sh
-# The image's firmware: chosen by a list, not by live-build, and the 0105 hook fails the build
+# The image's firmware: chosen by a list, not by live-build, and the 0480 hook fails the build
 # on anything more or less. Fake dpkg-query; writes only to a temporary directory.
 set -eu
 cd "$(dirname "$0")/.."
-hook=config/hooks/live/0105-firmware.hook.chroot
+hook=config/hooks/live/0480-firmware.hook.chroot
 list=config/package-lists/firmware.list.chroot
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -23,6 +23,18 @@ for package in firmware-b43-installer firmware-b43legacy-installer firmware-marv
 	! grep -rh '^[a-z]' config/package-lists | grep -qx -- "$package" || fail "$package is in a package list"
 done
 grep -qx 'Pin-Priority: -1' config/apt/preferences || fail 'the block must refuse the packages, not only prefer others'
+grep -qx 'Pin: release \*' config/apt/preferences || fail 'the block must cover every package source'
+
+# The check runs after the last hook that can change the packages.
+after=
+for other in config/hooks/live/*.hook.chroot; do
+	if [ "$other" = "$hook" ]; then
+		after=yes
+	elif [ -n "$after" ] && grep -Eq '^[^#]*(apt|apt-get|aptitude|dpkg)[[:space:]]' "$other"; then
+		fail "$other may change the packages after the firmware check"
+	fi
+done
+[ -n "$after" ] || fail "no $hook"
 
 # Every listed package is one the hook wants.
 wanted=$(sed -n "/^wanted='/,/'\$/p" "$hook" | sed "s/^wanted=//; s/'//g" | tr ' ' '\n' | sed '/^$/d')
@@ -30,10 +42,19 @@ for package in $(grep '^[a-z]' "$list"); do
 	printf '%s\n' "$wanted" | grep -qx -- "$package" || fail "the hook doesn't check for $package"
 done
 
-# A fake dpkg-query with the real one's patterns and format.
+# A fake dpkg-query that answers only the exact question: this image, status and name, all
+# three patterns. The hook hides dpkg-query's errors, so a wrong question is noted in a file.
 mkdir "$work/bin"
 cat >"$work/bin/dpkg-query" <<'FAKE'
 #!/bin/sh
+root=none
+[ "${1#--root=}" = "$1" ] || { root=${1#--root=}; shift; }
+printf '%s\n' "$@" >"$FAKE_PACKAGES.asked"
+printf '%s\n' -W '-f=${db:Status-Status} ${Package}\n' 'firmware-*' '*-firmware*' '*-microcode' |
+	cmp -s - "$FAKE_PACKAGES.asked" && [ "$root" = "$FAKE_ROOT" ] || {
+	printf '%s\n' "root $root: $*" >>"$FAKE_PACKAGES.wrong"
+	exit 2
+}
 grep -E ' (firmware-.*|.*-firmware.*|.*-microcode)$' "$FAKE_PACKAGES"
 FAKE
 chmod +x "$work/bin/dpkg-query"
@@ -47,7 +68,7 @@ reset() { # a fresh image with exactly the chosen firmware
 }
 run() {
 	status=0
-	PATH="$work/bin:$PATH" VESPER_ROOT="$root" sh "$hook" >"$work/out" 2>&1 || status=$?
+	FAKE_ROOT="$root" PATH="$work/bin:$PATH" VESPER_ROOT="$root" sh "$hook" >"$work/out" 2>&1 || status=$?
 }
 refused() { # WHAT TEXT
 	run
@@ -73,8 +94,13 @@ done
 for dir in b43 b43legacy; do
 	reset
 	mkdir "$root/usr/lib/firmware/$dir"
-	refused "files in $dir" 'Broadcom firmware'
+	refused "files in $dir" "/usr/lib/firmware/$dir holds Broadcom firmware"
+	# Where /lib is a folder of its own.
+	reset
+	mkdir -p "$root/lib/firmware/$dir"
+	refused "files in /lib's $dir" "$root/lib/firmware/$dir holds Broadcom firmware"
 done
+[ ! -e "$FAKE_PACKAGES.wrong" ] || fail "the hook asks dpkg-query something else: $(sort -u "$FAKE_PACKAGES.wrong")"
 
 [ "$failures" = 0 ] || exit 1
 echo 'firmware_test: ok'

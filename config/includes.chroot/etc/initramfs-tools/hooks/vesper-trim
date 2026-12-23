@@ -3,10 +3,12 @@
 # copies every network driver into the initrd (for booting over the network), and with
 # them their firmware: about 34 MB uncompressed for these five families
 # (docs/plans/speed.md), about 6 MB compressed to read on every boot. Nothing Vesper boots
-# from needs them before the root filesystem is mounted; the drivers and firmware stay in
-# the root filesystem and load from there as usual. Modules that depend on a removed one
-# (their storage and RDMA offload drivers) go too, so nothing in the initrd is left with a
-# missing dependency. Runs inside mkinitramfs after the first module copy; it also edits
+# from needs them before the root filesystem is mounted; the drivers stay in the root
+# filesystem and load from there as usual. So does Chelsio's firmware; the image doesn't have
+# the others' (netronome, liquidio, bnx2x, qed: config/package-lists/firmware.list.chroot
+# leaves them out), so those cards also need their firmware package from Debian. Modules that
+# depend on a removed one (their storage and RDMA offload drivers) go too, so nothing in the
+# initrd is left with a missing dependency. Runs inside mkinitramfs after the first module copy; it also edits
 # mkinitramfs's queue of modules still to copy (see below).
 #
 # This only saves time, so it must never cost anyone an initrd: a failing hook stops
