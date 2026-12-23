@@ -878,10 +878,11 @@ impl Store {
     /// word that began it, or as many letters as tell it from the one before) in
     /// `texts_idx`. Only writing the page again makes a new key, so this merges the whole
     /// index into one segment with FTS5's own `merge`, about `pages` pages of 4 KiB per step.
-    /// For an index of 1 GiB that is about 10 s of work and as much writing as the index is
-    /// large, twice (`docs/plans/content-search-cjk-results.md`), so run it when idle, after
-    /// many deletes rather than each, and with no texts waiting: one stored or deleted
-    /// halfway makes it start again. A crash halfway loses nothing; the next call begins again.
+    /// For a file of 1 GiB that is under 10 s of work, and 1.4 GiB written to the WAL and up
+    /// to as much again to the file (`docs/plans/content-search-cjk-results.md`). So run it
+    /// when idle, after many deletes rather than each, and with no texts waiting: one stored
+    /// or deleted halfway makes it start again. A crash halfway loses nothing; the next call
+    /// begins again.
     pub fn clean_index(&self, pages: u32) -> Result<bool> {
         self.atomic(|| {
             let stale = content_meta(&self.conn, "stale")?.unwrap_or(0);
@@ -1857,13 +1858,10 @@ mod tests {
             match_expr(&format!("{} more", han(MAX_PARTS))),
             match_expr(&han(MAX_PARTS))
         );
-        assert_eq!(parts(&vec!["中文"; MAX_WORDS].join(" ")), MAX_WORDS);
+        assert_eq!(parts(&["中文"; MAX_WORDS].join(" ")), MAX_WORDS);
         // Words of other scripts joined by punctuation too; the cut one isn't a prefix.
-        let long = vec!["word"; 100].join("-");
-        assert_eq!(
-            match_expr(&long).unwrap(),
-            phrase(&vec!["word"; MAX_PARTS].join("-"))
-        );
+        let long = ["word"; 100].join("-");
+        assert_eq!(match_expr(&long).unwrap(), phrase(&["word"; MAX_PARTS].join("-")));
     }
 
     #[test]

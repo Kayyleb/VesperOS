@@ -1190,7 +1190,8 @@ impl Store {
 
     /// Moves everything from the WAL into the database and empties the WAL, so deleted
     /// rows leave no copy there (secure_delete has zeroed them in the database, and
-    /// FTS5's secure-delete removed their terms). Both indexes, each by name, when the
+    /// FTS5's secure-delete removed their terms, all but some page keys: see
+    /// `Store::clean_index`). Both indexes, each by name, when the
     /// content index is attached. Returns false if a reader kept either from finishing
     /// after a few tries; `open` tries again next time.
     pub fn checkpoint(&self) -> Result<bool> {
