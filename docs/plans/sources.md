@@ -460,7 +460,7 @@ crate sizes.
   unpacking it all (step 4).
 - The boot files' packages can always be read from `build.log`. It worked for this plan
   (step 4).
-- `apt-get source` can fetch all 1,051 in one run on a GitHub runner, within its disk and
+- `apt-get source` can fetch about 1,070 in one run on a GitHub runner, within its disk and
   time (step 5).
 - The bundle is really enough to rebuild from: no package was rebuilt for this plan (step 7).
 - live-build's `--source` was read, not run.
