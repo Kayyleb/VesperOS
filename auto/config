@@ -10,7 +10,7 @@ lb config noauto \
 	--updates true \
 	--backports true \
 	--linux-flavours amd64 \
-	--firmware-chroot true \
+	--firmware-chroot false \
 	--debian-installer none \
 	--bootloaders "grub-efi,syslinux" \
 	--bootappend-live "boot=live components hostname=vesper quiet loglevel=3 splash" \
