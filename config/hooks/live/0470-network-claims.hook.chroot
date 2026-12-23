@@ -1,0 +1,206 @@
+#!/bin/sh
+# What starts by itself, and what of that uses the network. Welcome's privacy page
+# (docs/plans/welcome.md) tells people what goes to the network without them asking; this
+# keeps it true. Everything the image starts at boot, at login or on a schedule must be in
+# the list below, so a package that brings something new fails the build until someone has
+# looked at what it does. All unknown ones are printed at once. Looked at:
+#   - systemd units of every type that a .wants, .requires or .upholds folder or a drop-in
+#     (.d/*.conf) starts, for the system and for users, new users' home folder included;
+#   - /etc/xdg/autostart, /etc/cron.* and /etc/crontab, and init scripts without a unit.
+# Not looked at: what these start in turn (a unit's own Wants=, D-Bus services, KDE's
+# background modules), except for the settings checked further down.
+# Changes nothing; idempotent.
+#
+# VESPER_ROOT (default empty) prefixes every path; tests use it, with a fake dpkg-query and
+# apt-config.
+set -e
+
+root=${VESPER_ROOT:-}
+failed=
+bad() {
+	echo "0470-network-claims: $*" >&2
+	failed=1
+}
+
+# KIND SCOPE NAME... - what it does. The kinds:
+#   local    contacts no server (it stays on this computer, or on the network or device the
+#            user connects)
+#   asked    contacts a server only after the user has turned that on or asked for it
+#   claim:X  contacts a server by itself: row X of the privacy page
+# A name that isn't in the image does no harm here, except a claim's: its row would be wrong.
+known() {
+	cat <<'LIST'
+claim:clock system systemd-timesyncd.service - sets the clock, from Debian's NTP pool
+claim:updates autostart org.kde.discover.notifier.desktop - looks for updates: Debian, Brave, Flathub
+asked autostart org.kde.kdeconnect.daemon.desktop - KDE Connect, through /usr/lib/vesper/kdeconnect-daemon
+asked user drkonqi-sentry-postman.timer drkonqi-sentry-postman.path - crash reports to KDE, once the user has sent one or turned automatic reports on (off by default, checked below)
+asked user dirmngr.socket - GnuPG's lookups of keys, when a program asks for one
+
+local system NetworkManager.service NetworkManager-wait-online.service wpa_supplicant.service networking.service ModemManager.service - the network connections themselves; no check whether they reach the internet (below)
+local system bluetooth.service - Bluetooth devices
+local system ufw.service apparmor.service - firewall and AppArmor
+local system apt-daily.timer apt-daily-upgrade.timer - download nothing: APT::Periodic is off (checked below)
+local system packagekit-offline-update.service - installs updates that Discover has already downloaded
+local system dpkg-db-backup.timer logrotate.timer man-db.timer systemd-tmpfiles-clean.timer - housekeeping
+local system e2scrub_all.timer e2scrub_reap.service fstrim.timer smartmontools.service - disks
+local system snapper-boot.timer snapper-cleanup.timer snapper-timeline.timer snapperd.service - btrfs snapshots
+local system cron.service - runs the cron entries below
+local system accounts-daemon.service dbus.service dbus.socket power-profiles-daemon.service switcheroo-control.service udisks2.service - desktop services
+local system uuidd.socket systemd-oomd.service systemd-oomd.socket zramswap.service grub-common.service - system services
+local system console-setup.service keyboard-setup.service getty@tty1.service getty-static.service - the text console
+local system live-config.service vesper-boot-profile.service - the live session's setup, and the boot test's report (only when asked for)
+local system drkonqi-coredump-processor@.service systemd-coredump.socket - crash data, kept here
+# systemd's own
+local system kmod-static-nodes.service ldconfig.service systemd-ask-password-console.path systemd-ask-password-wall.path systemd-battery-check.service - systemd
+local system systemd-binfmt.service systemd-bsod.service systemd-creds.socket systemd-firstboot.service systemd-hibernate-clear.service - systemd
+local system systemd-hostnamed.socket systemd-hwdb-update.service systemd-initctl.socket systemd-journal-catalog-update.service - systemd
+local system systemd-journal-flush.service systemd-journald-dev-log.socket systemd-journald.service systemd-journald.socket systemd-logind.service - systemd
+local system systemd-machine-id-commit.service systemd-modules-load.service systemd-pcrextend.socket systemd-pcrlock.socket systemd-pcrmachine.service - systemd
+local system systemd-pcrphase-initrd.service systemd-pcrphase-sysinit.service systemd-pcrphase.service systemd-pstore.service - systemd
+local system systemd-random-seed.service systemd-sysctl.service systemd-sysext.socket systemd-sysusers.service - systemd
+local system systemd-tmpfiles-setup-dev-early.service systemd-tmpfiles-setup-dev.service systemd-tmpfiles-setup.service - systemd
+local system systemd-tpm2-setup-early.service systemd-tpm2-setup.service systemd-udev-trigger.service systemd-udevd.service - systemd
+local system systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-update-done.service systemd-user-sessions.service - systemd
+local system dev-hugepages.mount dev-mqueue.mount proc-sys-fs-binfmt_misc.automount run-lock.mount sys-fs-fuse-connections.mount - the kernel's own file systems
+local system sys-kernel-config.mount sys-kernel-debug.mount sys-kernel-tracing.mount tmp.mount - the kernel's own file systems
+
+local user drkonqi-coredump-cleanup.service drkonqi-coredump-cleanup.timer drkonqi-coredump-launcher.socket drkonqi-coredump-pickup.service - crash data, kept here
+local user dbus.socket kde-baloo.service plasma-ksmserver.service plasma-plasmashell.service xdg-desktop-portal-rewrite-launchers.service - the desktop
+local user pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service filter-chain.service - sound
+local user mpris-proxy.service - media keys of Bluetooth devices
+local user speech-dispatcher.socket - the screen reader's voice
+local user gpg-agent.socket gpg-agent-browser.socket gpg-agent-extra.socket gpg-agent-ssh.socket keyboxd.socket ssh-agent.service ssh-agent.socket - keys
+local user pk-debconf-helper.socket - questions packages ask while they are installed
+
+local autostart at-spi-dbus-bus.desktop kaccess.desktop - accessibility; kaccess starts the screen reader
+local autostart orca-autostart.desktop - the screen reader in other desktops (OnlyShowIn has no KDE)
+local autostart org.vesper.welcome.qml.desktop - Welcome to Vesper
+local autostart calamares-desktop-icon.desktop - the live session's "Install Vesper" icon
+local autostart baloo_file.desktop - KDE's file index
+local autostart kup-daemon.desktop - backups, off until set up
+local autostart org.kde.plasmashell.desktop org.kde.plasma-fallback-session-restore.desktop kglobalacceld.desktop powerdevil.desktop - the desktop
+local autostart gmenudbusmenuproxy.desktop xembedsniproxy.desktop org.kde.xwaylandvideobridge.desktop - helpers for GTK and X11 apps
+local autostart pam_kwallet_init.desktop polkit-kde-authentication-agent-1.desktop - passwords
+local autostart xdg-user-dirs.desktop - folder names
+
+local cron cron.daily/apt-compat - what the apt timers do, without systemd
+local cron cron.d/e2scrub_all cron.daily/dpkg cron.daily/logrotate cron.daily/man-db cron.weekly/man-db - housekeeping
+LIST
+}
+list=$(known)
+
+# masked SCOPE NAME: the unit is linked to /dev/null, so nothing can start it.
+masked() {
+	unit=$root/etc/systemd/$1/$2
+	[ -e "$unit" ] || [ -L "$unit" ] || unit=$root/usr/lib/systemd/$1/$2
+	[ "$(readlink "$unit" 2>/dev/null)" = /dev/null ]
+}
+
+# units SCOPE FOLDER...: what the units in these folders start.
+units() {
+	scope=$1
+	shift
+	for dir in "$@"; do
+		dir=$root/$dir
+		{
+			for link in "$dir"/*.wants/* "$dir"/*.requires/* "$dir"/*.upholds/*; do
+				if [ -e "$link" ] || [ -L "$link" ]; then printf '%s\n' "${link##*/}"; fi
+			done
+			for conf in "$dir"/*.d/*.conf; do
+				[ ! -f "$conf" ] || awk '/^[[:space:]]*(Wants|Requires|Upholds|BindsTo)[[:space:]]*=/ {
+					sub(/^[^=]*=/, ""); for (i = 1; i <= NF; i++) print $i }' "$conf"
+			done
+		} | while IFS= read -r name; do
+			# Targets and slices run nothing; what they start is found in their own folders.
+			case $name in *.target | *.slice) continue ;; esac
+			masked "$scope" "$name" || printf '%s %s\n' "$scope" "$name"
+		done
+	done
+}
+
+found=$(
+	units system etc/systemd/system usr/lib/systemd/system usr/local/lib/systemd/system
+	units user etc/systemd/user usr/lib/systemd/user usr/local/lib/systemd/user etc/xdg/systemd/user \
+		usr/share/systemd/user usr/local/share/systemd/user etc/skel/.config/systemd/user etc/skel/.local/share/systemd/user
+	for entry in "$root"/etc/xdg/autostart/*.desktop "$root"/etc/skel/.config/autostart/*.desktop; do
+		[ ! -e "$entry" ] || printf 'autostart %s\n' "${entry##*/}"
+	done
+	for job in "$root"/etc/cron.*/*; do
+		[ ! -e "$job" ] || printf 'cron %s\n' "${job#"$root/etc/"}"
+	done
+	for job in "$root"/var/spool/cron/crontabs/*; do
+		[ ! -e "$job" ] || printf 'cron crontabs/%s\n' "${job##*/}"
+	done
+	# /etc/crontab: as Debian ships it, it only runs the folders above.
+	[ ! -f "$root/etc/crontab" ] || ! grep -E '^[[:space:]]*[0-9*@]' "$root/etc/crontab" |
+		grep -qvE 'run-parts --report /etc/cron\.(hourly|daily|weekly|monthly|yearly)' || echo 'cron crontab'
+	for script in "$root"/etc/rc[S2345].d/S??*; do
+		[ -e "$script" ] || [ -L "$script" ] || continue
+		name=${script##*/S??}
+		for unit in "$root/etc/systemd/system/$name.service" "$root/usr/lib/systemd/system/$name.service"; do
+			if [ -e "$unit" ] || [ -L "$unit" ]; then continue 2; fi
+		done
+		printf 'init %s\n' "$name"
+	done
+)
+found=$(printf '%s\n' "$found" | LC_ALL=C sort -u)
+[ -n "$found" ] || bad 'found nothing that starts by itself: is this the image?'
+
+# compare: the list and then what was found, on standard input, separated by a line "--".
+# Prints "unknown SCOPE NAME" and "missing KIND SCOPE NAME" (a claim that isn't there).
+result=$(printf '%s\n--\n%s\n' "$list" "$found" | awk '
+	!two && $0 == "--" { two = 1; next }
+	!two && (/^#/ || !NF) { next }
+	!two { for (i = 3; i <= NF && $i != "-"; i++) { known[$2 " " $i] = 1; if ($1 ~ /^claim:/) claim[$2 " " $i] = $1 } next }
+	NF { have[$0] = 1; if (!($0 in known)) print "unknown " $0 }
+	END { for (c in claim) if (!(c in have)) print "missing " claim[c] " " c }')
+unknown=$(printf '%s\n' "$result" | sed -n 's/^unknown /  /p')
+[ -z "$unknown" ] || bad "these start by themselves and are not in this hook's list. Find out whether each uses the network, then add it (and a row to the privacy page if it does):
+$unknown"
+missing=$(printf '%s\n' "$result" | sed -n 's/^missing /  /p')
+[ -z "$missing" ] || bad "rows of the privacy page with nothing behind them in the image:
+$missing"
+
+# apt's own daily download and upgrade, which its timers run when these are set. Asked of apt
+# itself, which knows every way to write them.
+if ! dump=$(apt-config dump) || [ -z "$dump" ]; then
+	bad 'apt-config dump failed'
+fi
+periodic=$(printf '%s\n' "$dump" | grep -iE '^APT::Periodic::(Update-Package-Lists|Download-Upgradeable-Packages|Unattended-Upgrade) ' | grep -vE ' "0*";$' || :)
+[ -z "$periodic" ] || bad "apt downloads by itself: $periodic"
+
+# NetworkManager's connectivity check: a request to a server at every connection.
+status=$(dpkg-query ${root:+--root="$root"} -W -f='${db:Status-Status}' network-manager-config-connectivity-debian 2>/dev/null) || :
+[ "$status" != installed ] || bad 'network-manager-config-connectivity-debian is installed'
+for conf in "$root/etc/NetworkManager/NetworkManager.conf" "$root"/etc/NetworkManager/conf.d/*.conf "$root"/usr/lib/NetworkManager/conf.d/*.conf; do
+	[ -f "$conf" ] || continue
+	! awk '/^[[:space:]]*\[/ { on = ($0 ~ /^[[:space:]]*\[connectivity\]/) } on && /^[[:space:]]*uri[[:space:]]*=[[:space:]]*[^[:space:]]/ { hit = 1 } END { exit !hit }' "$conf" ||
+		bad "$conf turns on NetworkManager's connectivity check"
+done
+
+# KDE settings that are off by default and would contact a server: usage data (KUserFeedback),
+# automatic crash reports (DrKonqi), and the time zone from geoip.kde.org at every new
+# connection (kded's geotimezoned; kded6 still reads kded5rc). KDE takes any value but
+# false, no, off and 0 as on, and a key may carry flags: Sentry[$i]=true.
+on=
+for dir in "$root/etc/xdg" "$root/etc/skel"; do
+	[ -d "$dir" ] || continue
+	on=$on$(find "$dir" -type f -exec awk '
+		FNR == 1 { group = "" }
+		/^[[:space:]]*\[/ { group = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", group); next }
+		{
+			at = index($0, "=")
+			if (!at) next
+			key = substr($0, 1, at - 1); value = tolower(substr($0, at + 1))
+			sub(/\[.*/, "", key)
+			gsub(/[[:space:]]/, "", key); gsub(/[[:space:]]/, "", value)
+			if (value ~ /^(false|no|off|0)$/) next
+			if (key == "FeedbackLevel" || key == "Sentry" || (key == "autoload" && index(group, "[Module-geotimezoned]") == 1))
+				print "  " FILENAME ": " group " " $0
+		}' {} +)
+done
+[ -z "$on" ] || bad "KDE's usage data, automatic crash reports or time zone lookup is turned on:
+$on"
+
+[ -z "$failed" ] || exit 1
+echo "0470-network-claims: $(printf '%s\n' "$found" | wc -l | tr -d ' ') things start by themselves, all known"

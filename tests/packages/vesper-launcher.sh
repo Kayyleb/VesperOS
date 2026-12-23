@@ -47,6 +47,8 @@ VESPER_ROOT=/. sh "$hook" || fail 'the package does not bring what the launcher 
 install qml-qt6
 sh "$hook" || fail 'the launcher does not load'
 
+sh "$(dirname "$0")/upgrade.sh" "$deb"
+
 apt-get purge -y -qq vesper-launcher </dev/null >/dev/null 2>&1
 left=$(find /usr/share/plasma -iname '*vesper*')
 [ -z "$left" ] || fail "left behind after removal: $left"

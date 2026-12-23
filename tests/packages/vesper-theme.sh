@@ -68,7 +68,7 @@ greeter
 grep -q 'Cannot open: file://.*/themes/vesper/mine.png' "$work/log" || fail "the user's login background is ignored"
 
 # A new version keeps that choice.
-install --reinstall "$deb"
+sh "$(dirname "$0")/upgrade.sh" "$deb"
 grep -qx background=mine.png $vesper/theme.conf.user || fail "an update removed the user's login background"
 rm $vesper/theme.conf.user
 

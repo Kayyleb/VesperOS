@@ -56,7 +56,7 @@ run:
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
 	sh tools/run-iso.sh "$(ISO)"
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/installer/* config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window src/vesper-branding/usr/lib/vesper/* $(wildcard src/*/debian/preinst src/*/debian/postinst src/*/debian/prerm src/*/debian/postrm) tools/*.sh $(wildcard tests/*.sh tests/boot/*.sh tests/packages/*.sh)
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/installer/* config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window src/vesper-branding/usr/lib/vesper/* tools/*.sh $(wildcard src/*/*.sh src/*/debian/preinst src/*/debian/postinst src/*/debian/prerm src/*/debian/postrm tests/*.sh tests/boot/*.sh tests/packages/*.sh)
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:
@@ -72,16 +72,21 @@ test:
 # source package in a trixie container, into dist/. What a package needs is downloaded first
 # (vesper-search's crates, Fluent's archive); the build runs with the network off. One
 # package only: make deb PACKAGES=vesper-search
+# What a person can get wrong (a picture git doesn't know) is checked for all of them first,
+# before anything slow.
 PACKAGES ?= $(patsubst src/%/debian/changelog,%,$(wildcard src/*/debian/changelog))
 DEB_RUN = docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work
 DEB_IMAGE = vesper-deb-build
 # For a new Debian revision of a published version: the folder (in this one) with that
 # version's .dsc and .orig archives, which are then used as they are. With PACKAGES.
 ORIG_DIR ?=
-deb: deb-image
+deb:
+	set -e; for p in $(PACKAGES); do \
+		sh tools/build-deb.sh files $$p dist; \
+	done
+	$(MAKE) deb-image
 	set -e; for p in $(PACKAGES); do \
 		rm -f dist/$${p}_* dist/$$p-dbgsym_*; \
-		sh tools/build-deb.sh files $$p dist; \
 		$(DEB_RUN) -e ORIG_DIR="$(ORIG_DIR)" $(DEB_IMAGE) sh tools/build-deb.sh fetch $$p dist; \
 		$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build-deb.sh build $$p dist; \
 	done

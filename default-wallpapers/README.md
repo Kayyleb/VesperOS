@@ -16,25 +16,50 @@ offered as "Vesper Moon".
 
 In a terminal, in the project folder:
 
-```sh
-python3 tools/default-wallpapers.py --add ~/Pictures/lake.heic --name light
-```
+1. Copy the photo in. Use `dark` or any other name in place of `light`:
 
-This copies any photo your Mac can open, iPhone HEIC files too. The copy is upright, the
-right size, in standard colors, and holds nothing hidden. Your original isn't touched. Use
-`dark` or any other name in place of `light`.
+   ```sh
+   python3 tools/default-wallpapers.py --add ~/Pictures/lake.heic --name light
+   ```
 
-You can also put a finished JPG or PNG here by hand. Then run
-`python3 tools/default-wallpapers.py --clean` **before you commit it**.
+   This takes any photo your Mac can open, iPhone HEIC files too. The copy is upright, the
+   right size, in standard colors, and holds nothing hidden. Your original isn't touched.
+
+2. Tell git about it. Step 1 ends with this command, ready to copy; without it `make iso`
+   stops and shows it again:
+
+   ```sh
+   git add "default-wallpapers/light.jpg"
+   ```
+
+3. Give the look a new version, so installed systems get the picture too. Once is enough for
+   several pictures:
+
+   ```sh
+   sh tools/new-version.sh vesper-theme "New default wallpapers"
+   ```
+
+   This writes an entry at the top of `src/vesper-theme/debian/changelog`: version
+   `0.1.0-1+deb13` becomes `0.1.1-1+deb13`. (For a picture the part before the dash must go up,
+   not only the `-1` after it.) GitHub shows a yellow warning if you forget it.
+
+4. Commit both:
+
+   ```sh
+   git commit -m "New default wallpapers" default-wallpapers src/vesper-theme
+   ```
+
+You can also put a finished JPG or PNG here by hand instead of step 1. Then run
+`python3 tools/default-wallpapers.py --clean` **before step 2**.
+
+To take a picture away or swap it, delete the old file, then go on with step 3 (or step 1 for
+the new one).
 
 ## Good to know
 
 - **Privacy:** photos hold where and when they were taken. This repository is public, and what
   is pushed stays in its history for good, even if it is removed later. So don't upload photos
   through GitHub's web page; that skips the clean-up.
-- **Commit it:** the ISO gets the pictures through the `vesper-theme` package, which takes only
-  files git knows. A new or changed picture also needs a new version at the top of
-  `src/vesper-theme/debian/changelog`, or installed systems won't get it.
 - **Size:** 3840 x 2160 is best; a default must be at least 1920 x 1080. At most 15 MB each.
   Pictures are scaled to fill the screen, so edges can be cut off on other shapes.
 - **Rights:** Vesper is public and may be sold, so only add pictures you made or may give out

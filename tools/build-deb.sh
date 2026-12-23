@@ -7,7 +7,8 @@
 #   outside    print what goes into the .orig archive from outside src/PACKAGE
 #   files      list in OUTDIR/PACKAGE.files what may go into the source package: what git
 #              tracks (in an unpacked archive without .git: everything but hidden files and
-#              target/). Stops on a file git doesn't know, so a private note is never packed
+#              target/). Stops on a file git doesn't know, so a private note is never packed,
+#              and leaves out one that was deleted
 #   fetch      write the source package's .orig archives: the package's files with what
 #              makes them (design/tokens.json, the generators, default-wallpapers/).
 #              vesper-search: also the crates of Cargo.lock, downloaded. vesper-icons-fluent:
@@ -139,23 +140,36 @@ vendor_crates() {
 
 case $step in
 files)
+	# Bad pictures first: one with a place and time in it must be cleaned before git add.
+	[ "$package" != vesper-theme ] || python3 "$root/tools/default-wallpapers.py" --check
 	if [ -e "$root/.git" ]; then
 		# shellcheck disable=SC2086 # one word per path
 		git -C "$root" -c core.quotePath=false ls-files --others --exclude-standard -- \
 			$outside "src/$package" >"$work/strays"
 		if [ -s "$work/strays" ]; then
-			cat "$work/strays" >&2
-			die "git doesn't track the files above; git add them, or move them away"
+			{
+				echo "These files are new, and git doesn't know them yet. If they belong in Vesper, run:"
+				echo
+				sed 's/.*/    git add "&"/' "$work/strays"
+				echo
+				echo 'and start again. If not, move them out of the project folder.'
+			} >&2
+			exit 1
 		fi
 		# shellcheck disable=SC2086
-		git -C "$root" -c core.quotePath=false ls-files -- $outside "src/$package" >"$work/list"
+		git -C "$root" -c core.quotePath=false ls-files -- $outside "src/$package" >"$work/tracked"
+		while IFS= read -r file; do
+			if [ -e "$root/$file" ]; then
+				printf '%s\n' "$file"
+			else
+				echo "build-deb: $file was deleted, so $package is built without it" >&2
+			fi
+		done <"$work/tracked" >"$work/list"
 	else
 		# shellcheck disable=SC2086
 		(cd "$root" && find $outside "src/$package" \( -name '.*' -o -path "src/$package/target" \) \
 			-prune -o -type f -print) >"$work/list"
 	fi
-	# Bad pictures are named here already, before the container starts.
-	[ "$package" != vesper-theme ] || python3 "$root/tools/default-wallpapers.py" --check
 	cp "$work/list" "$out/$package.files"
 	;;
 copyright)
@@ -210,10 +224,17 @@ build)
 	chmod 755 "$tree/debian/rules"
 	(cd "$tree" && dpkg-buildpackage -us -uc)
 	lintian --fail-on error --tag-display-limit 0 "$work"/*.changes
-	(cd "$root/config/includes.chroot" && find . ! -type d) | LC_ALL=C sort >"$work/includes"
+	(cd "$root/config/includes.chroot" && find . ! -type d) >"$work/includes"
 	for deb in "$work"/*.deb; do
-		dpkg-deb --fsys-tarfile "$deb" >"$work/payload.tar"
-		tar -tf "$work/payload.tar" | LC_ALL=C sort | LC_ALL=C comm -12 "$work/includes" - >"$work/both"
+		# Unpacked, so that a path through a link to a folder finds the file behind it, as the
+		# copy into the image does.
+		payload=$work/payload-${deb##*/}
+		dpkg-deb -x "$deb" "$payload"
+		absolute=$(find "$payload" -type l -lname '/*' | head -n 3)
+		[ -z "$absolute" ] || die "links in packages must be relative: $absolute"
+		while IFS= read -r file; do
+			if [ -e "$payload/$file" ] || [ -L "$payload/$file" ]; then printf '%s\n' "$file"; fi
+		done <"$work/includes" >"$work/both"
 		if [ -s "$work/both" ]; then
 			cat "$work/both" >&2
 			die "config/includes.chroot would overwrite the files above of ${deb##*/}"

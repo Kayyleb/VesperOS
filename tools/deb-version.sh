@@ -1,7 +1,8 @@
 #!/bin/sh
 # deb-version.sh BASE: fail if this commit changes one of Vesper's Debian packages
 # (src/PACKAGE/debian) without giving it a new version. Compared with where the branch left
-# BASE, so one new version is enough for a whole pull request. CI runs it with origin/main.
+# BASE, so one new version is enough for a whole pull request. CI runs it with origin/main, and
+# after a push to main with the commit main was at before.
 #
 # Changed code (what goes into the .orig archives) needs a new upstream version in
 # debian/changelog, and for vesper-search in Cargo.toml and Cargo.lock too; a change only in
@@ -38,7 +39,12 @@ check() {
 	new=$(versions HEAD "$package" | head -n 1)
 	if [ -n "$code" ] && printf '%s\n' "$old" | sed 's/-[^-]*$//' | grep -Fqx "${new%-*}"; then
 		printf '%s\n' "$code" >&2
-		echo "deb-version: the files above changed; $package $new needs a new version in debian/changelog (vesper-search: Cargo.toml and Cargo.lock too)" >&2
+		echo "deb-version: the files above changed; $package $new needs a new version in debian/changelog" >&2
+		case $package in
+		vesper-search) echo 'deb-version: in Cargo.toml and Cargo.lock too' >&2 ;;
+		vesper-icons-fluent) ;;
+		*) echo "deb-version: this writes it: sh tools/new-version.sh $package \"What changed\"" >&2 ;;
+		esac
 		status=1
 	elif [ -n "$packaging" ] && printf '%s\n' "$old" | grep -Fqx "$new"; then
 		printf '%s\n' "$packaging" >&2

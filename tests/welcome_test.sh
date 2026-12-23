@@ -9,6 +9,8 @@ repo=$(pwd)
 cmd=$repo/config/includes.chroot/usr/local/bin/vesper-welcome
 share=$repo/config/includes.chroot/usr/share
 entry=$share/applications/org.vesper.welcome.qml.desktop
+autostart=$repo/config/includes.chroot/etc/xdg/autostart/org.vesper.welcome.qml.desktop
+lib=$repo/config/includes.chroot/usr/lib/vesper
 qml=$share/vesper/welcome/Main.qml
 
 work=$(mktemp -d)
@@ -45,7 +47,10 @@ cat >"$bin/kwriteconfig6" <<'FAKE'
 #!/bin/sh
 # kwriteconfig6 --file F --group G --key K V
 echo "kwriteconfig6 $*" >>"$FAKE_LOG"
-printf '[%s]\n%s=%s\n' "$4" "$6" "$7" >"$2"
+# Other keys stay, as with the real one (which keeps them sorted).
+{ [ ! -f "$2" ] || grep -v -e '^\[' -e "^$6=" "$2"; echo "$6=$7"; } >"$2.new"
+{ echo "[$4]"; cat "$2.new"; } >"$2"
+rm -f "$2.new"
 FAKE
 cat >"$bin/flock" <<'FAKE'
 #!/bin/sh
@@ -82,7 +87,7 @@ run() {
 	fi
 	env -i PATH="$bin" HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run" \
 		FAKE_LOG="$log" FAKE_SCRIPT="$work/raise.js" FAKE_LOCKED="$locked" FAKE_QML_STATUS="${qml_status:-0}" \
-		VESPER_QML=/fake/Main.qml VESPER_APPS="$work/apps" \
+		VESPER_QML=/fake/Main.qml VESPER_APPS="$work/apps" VESPER_LIB="$lib" \
 		sh -c 'export "$1"; shift; exec sh "$0" "$@"' "$cmd" "$@" >"$work/out" 2>&1 || status=$?
 }
 calls() { grep -c "^$1 " "$log" || :; }
@@ -136,29 +141,51 @@ same "$(calls qml6)" 1 "no arguments with Shown=1 still opens the window"
 cmp -s "$rc" "$work/rc.before" || fail "no arguments changed the seen file"
 same "$(calls kwriteconfig6)" 0 "no arguments with Shown=1: kwriteconfig6 calls"
 
-# ---- --autostart: once per user ----
+# ---- --autostart: once per user, in the live session only ----
+# On an installed system it exits at once: no window, no lock, nothing recorded.
 VESPER_CMDLINE="quiet"
 rm -f "$rc"
+run --autostart
+same "$status" 0 "autostart on an installed system: status"
+same "$(cat "$log")" "" "autostart on an installed system does nothing"
+[ ! -e "$rc" ] || fail "autostart on an installed system recorded something"
+
+VESPER_CMDLINE="boot=live"
+record() { printf 'kwriteconfig6 --file %s --group General --key %s 1' "$rc" "$1"; }
 run --autostart
 same "$status" 0 "autostart first time: status"
-same "$(calls kwriteconfig6)" 1 "autostart first time: kwriteconfig6 calls"
-same "$(grep '^kwriteconfig6 ' "$log")" "kwriteconfig6 --file $rc --group General --key Shown 1" "autostart records Shown=1"
-same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login" "autostart opens the first-login pages without --reopened"
-# Marked before the window opens.
+same "$(grep '^kwriteconfig6 ' "$log")" "$(record Tried)" "the first start records the try, not that it was seen"
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --live --report-shown" "autostart opens the live pages, without --reopened"
 first=$(grep -n '^kwriteconfig6 ' "$log" | sed 's/:.*//')
 second=$(grep -n '^qml6 ' "$log" | sed 's/:.*//')
-[ "$first" -lt "$second" ] || fail "seen was not written before the window opened"
+[ "$first" -lt "$second" ] || fail "the try was not recorded before the window opened"
+# The window reports its first frame: --shown records it and opens nothing.
+run --shown
+same "$status" 0 "--shown: status"
+same "$(grep -v '^kwriteconfig6 ' "$log" || :)" "" "--shown only records"
+same "$(grep '^kwriteconfig6 ' "$log")" "$(record Shown)" "--shown records Shown=1"
+cp "$rc" "$work/rc.before"
 run --autostart
-same "$status" 0 "autostart second time: status"
-same "$(calls qml6)" 0 "autostart second time opens nothing"
-same "$(calls kwriteconfig6)" 0 "autostart second time writes nothing"
-same "$(calls flock)" 0 "autostart second time takes no lock"
-# --autostart in the live session.
-rm -f "$rc"
-VESPER_CMDLINE="boot=live"
-run --autostart
-same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --live" "autostart in the live session"
-VESPER_CMDLINE="quiet"
+same "$status" 0 "autostart once seen: status"
+same "$(cat "$log")" "" "autostart once seen does nothing"
+cmp -s "$rc" "$work/rc.before" || fail "autostart once seen changed the file"
+
+# Logging out with Welcome open: it was seen, so the next login doesn't open it (above), and
+# the ended command must not have undone that. One that never got a frame is tried once more.
+for ending in 0 1; do
+	rm -f "$rc"
+	qml_status=$ending
+	run --autostart
+	same "$status" "$ending" "a window that ends without a frame (status $ending)"
+	same "$(calls qml6)" 1 "first try opens"
+	run --autostart
+	same "$(calls qml6)" 1 "second try opens"
+	same "$(grep '^kwriteconfig6 ' "$log")" "$(record Shown)" "the second try is the last"
+	run --autostart
+	same "$(cat "$log")" "" "there is no third try"
+done
+qml_status=
+
 # Other contents of the file don't count as seen.
 for content in '[General]
 Shown=0' '[Other]
@@ -167,10 +194,12 @@ Shown=10' ''; do
 	printf '%s\n' "$content" >"$rc"
 	run --autostart
 	same "$(calls qml6)" 1 "autostart with seen file [$content] opens"
+	same "$(grep '^kwriteconfig6 ' "$log")" "$(record Tried)" "autostart with seen file [$content] is a first try"
 done
-# Reopening by hand doesn't show up as seen for autostart.
+# Reopening by hand doesn't count as seen for autostart.
 rm -f "$rc"
 run
+same "$(grep -c -e --report-shown "$log" || :)" 0 "a manual start asks for no report"
 run --autostart
 same "$(calls qml6)" 1 "autostart after a manual start still opens"
 # Recording it can fail (a full or read-only home): the window opens all the same.
@@ -188,9 +217,13 @@ rm -f "$rc" "$bin/kwriteconfig6"
 run --autostart
 same "$(calls qml6)" 1 "autostart without kwriteconfig6 opens"
 same "$(cat "$rc")" "[General]
-Shown=1" "fallback seen file"
+Tried=1" "fallback: the try"
+run --shown
+same "$(cat "$rc")" "[General]
+Shown=1" "fallback: seen"
 run --autostart
 same "$(calls qml6)" 0 "autostart without kwriteconfig6 sees its own file"
+VESPER_CMDLINE="quiet"
 
 # ---- one window at a time ----
 rm -f "$rc"
@@ -200,10 +233,10 @@ locked=
 same "$status" 0 "second start: status"
 same "$(calls qml6)" 0 "second start opens no second window"
 same "$(grep '^flock ' "$log")" "flock -n 9" "second start: lock attempt"
-loads=$(grep '^dbus-send .*org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript' "$log" | grep -c 'string:vesper-welcome-raise' || :)
+loads=$(grep '^dbus-send .*org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript' "$log" | grep -c 'string:vesper-raise-org.vesper.welcome.qml' || :)
 same "$loads" 1 "second start loads one KWin script"
 same "$(grep -c 'dbus-send .*/Scripting/Script7 org.kde.kwin.Script.run' "$log" || :)" 1 "second start runs the loaded script (id 7)"
-same "$(grep -c 'org.kde.kwin.Scripting.unloadScript string:vesper-welcome-raise' "$log" || :)" 2 "second start unloads a stale script, then its own"
+same "$(grep -c 'org.kde.kwin.Scripting.unloadScript string:vesper-raise-org.vesper.welcome.qml' "$log" || :)" 2 "second start unloads a stale script, then its own"
 same "$(grep '^dbus-send' "$log" | sed 's/.*org\.kde\.kwin\.//; s/ .*//' | tr '\n' ' ')" \
 	"Scripting.unloadScript Scripting.loadScript Script.run Scripting.unloadScript " "raise: order of KWin calls"
 same "$(grep '^dbus-send' "$log" | grep -vc -- '--print-reply' || :)" 0 "raise: every KWin call waits for its reply"
@@ -212,9 +245,12 @@ grep -q 'workspace.activeWindow = w' "$work/raise.js" || fail "the script doesn'
 same "$(ls "$work/run" | tr '\n' ' ')" "vesper-welcome.lock " "only the lock stays in the runtime dir"
 same "$(calls kwriteconfig6)" 0 "second start records nothing"
 # An autostart that finds the window open (and Shown unset) doesn't record it either.
+VESPER_CMDLINE="boot=live"
 locked=1
 run --autostart
 locked=
+VESPER_CMDLINE="quiet"
+same "$(calls flock)" 1 "locked autostart tried the lock"
 same "$(calls kwriteconfig6)" 0 "locked autostart records nothing"
 same "$(calls qml6)" 0 "locked autostart opens nothing"
 # The first start takes the lock without raising anything.
@@ -298,11 +334,19 @@ show_line=$(grep -n 'root.visible = true;' "$qml" | sed 's/:.*//')
 	fail "Main.qml must hide the window, then set the domain, then show it"
 same "$(grep -c 'visible: true' "$qml")" 0 "the window is never made visible early"
 
-# ---- nothing starts it yet ----
-[ ! -e "$repo/config/includes.chroot/etc/xdg/autostart/vesper-welcome.desktop" ] || fail "Welcome must not autostart in step 1"
-if grep -rn 'vesper-welcome' "$repo/config/includes.chroot/etc" "$repo/config/hooks" 2>/dev/null | grep -qv '0450-vesper-welcome'; then
-	fail "something outside the build hook already refers to vesper-welcome"
-fi
+# ---- the autostart entry ----
+# It must carry the app id's name too: Plasma leaves apps with such an entry out when it
+# reopens the last session's windows, so logging out with Welcome open doesn't bring it back.
+[ -f "$autostart" ] || fail "no autostart entry named after the app id"
+same "$(basename "$autostart")" "$(basename "$entry")" "autostart entry name"
+akey() { sed -n "s/^$1=//p" "$autostart"; }
+same "$(sed -n '1p' "$autostart")" "[Desktop Entry]" "autostart header"
+same "$(akey Type)" Application "autostart Type"
+same "$(akey Exec)" "vesper-welcome --autostart" "autostart Exec"
+same "$(akey OnlyShowIn)" "KDE;" "autostart OnlyShowIn"
+if grep -q '^Hidden=\|^NotShowIn=\|^X-KDE-autostart-condition=\|^AutostartCondition=' "$autostart"; then fail "the autostart entry is switched off"; fi
+# One entry only: a second one would open it again.
+same "$(grep -l vesper-welcome "$repo"/config/includes.chroot/etc/xdg/autostart/* | wc -l | tr -d ' ')" 1 "autostart entries that run Welcome"
 
 # ---- the command itself ----
 [ -x "$cmd" ] || fail "vesper-welcome is not executable"
@@ -314,12 +358,17 @@ sh -n "$cmd" || fail "vesper-welcome has a syntax error"
 hook=$repo/config/hooks/live/0450-vesper-welcome.hook.chroot
 image=$work/image
 qt=usr/lib/x86_64-linux-gnu/qt6
-mkdir -p "$image/usr/share/vesper/welcome" "$image/usr/share/applications" "$image/usr/local/bin" "$image/usr/bin"
+mkdir -p "$image/usr/share/vesper/welcome" "$image/usr/share/applications" "$image/usr/local/bin" "$image/usr/bin" \
+	"$image/etc/xdg/autostart" "$image/usr/lib/vesper"
 cp "$share"/vesper/welcome/*.qml "$image/usr/share/vesper/welcome/"
 cp "$entry" "$image/usr/share/applications/"
+cp "$autostart" "$image/etc/xdg/autostart/"
+cp "$lib/raise-window" "$image/usr/lib/vesper/"
+installer=usr/share/applications/calamares-install-debian.desktop
+printf '[Desktop Entry]\nType=Application\nName=Install Vesper\nExec=vesper-install\n' >"$image/$installer"
 cp "$cmd" "$image/usr/local/bin/vesper-welcome"
-printf '#!/bin/sh\n' >"$image/usr/local/bin/vesper-settings"
-chmod +x "$image/usr/local/bin/vesper-welcome" "$image/usr/local/bin/vesper-settings"
+for prog in vesper-settings vesper-install; do printf '#!/bin/sh\n' >"$image/usr/local/bin/$prog"; done
+chmod +x "$image"/usr/local/bin/* "$image/usr/lib/vesper/raise-window"
 for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	printf '#!/bin/sh\n: >"$HOOK_QML_CALLED"\nexit 1\n' >"$image/usr/bin/$prog"
 	chmod +x "$image/usr/bin/$prog"
@@ -342,7 +391,7 @@ hook() {
 	[ "$before" = "$(snapshot)" ] || fail "the hook changed the image tree"
 	if [ -z "${1:-}" ]; then
 		[ "$hstatus" -eq 0 ] || fail "the hook failed on a complete image: $(cat "$work/hook.out")"
-		grep -q 'window and programs found' "$work/hook.out" || fail "the hook's success line is missing"
+		grep -q 'window, installer and programs found' "$work/hook.out" || fail "the hook's success line is missing"
 	else
 		[ "$hstatus" -ne 0 ] || fail "the hook accepted an image without: $1"
 		grep -qF -- "$1" "$work/hook.out" || fail "the hook's message lacks [$1]: $(cat "$work/hook.out")"
@@ -351,7 +400,8 @@ hook() {
 hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
 	usr/share/vesper/welcome/NetworkProbe.qml usr/share/applications/org.vesper.welcome.qml.desktop \
-	usr/local/bin/vesper-welcome usr/local/bin/vesper-settings usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
+	usr/local/bin/vesper-welcome usr/local/bin/vesper-settings usr/local/bin/vesper-install \
+	"$installer" etc/xdg/autostart/org.vesper.welcome.qml.desktop usr/lib/vesper/raise-window usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
 	usr/bin/kwriteconfig6 usr/bin/kcmshell6 usr/bin/kioclient \
 	"$qt/qml/QtQuick/Controls" "$qt/qml/QtQuick/Layouts" "$qt/qml/QtQuick/Window" "$qt/qml/org/kde/kirigami" \
 	"$qt/qml/org/kde/plasma/plasma5support" "$qt/qml/org/kde/plasma/networkmanagement" \
@@ -364,6 +414,21 @@ done
 chmod -x "$image/usr/local/bin/vesper-welcome"
 hook vesper-welcome
 chmod +x "$image/usr/local/bin/vesper-welcome"
+# The launcher must be Vesper's (0400-installer), the page must open that launcher, and the
+# autostart entry must run --autostart.
+printf '[Desktop Entry]\nExec=calamares-install-debian\n' >"$work/other"
+swap() {
+	cp "$image/$1" "$work/kept"
+	cat "$2" >"$image/$1"
+	hook "$3"
+	cat "$work/kept" >"$image/$1"
+}
+swap "$installer" "$work/other" "does not run vesper-install"
+sed 's/ --autostart$//' "$autostart" >"$work/other"
+swap etc/xdg/autostart/org.vesper.welcome.qml.desktop "$work/other" "does not run vesper-welcome --autostart"
+sed 's/calamares-install-debian/other-installer/' "$qml" >"$work/other"
+swap usr/share/vesper/welcome/Main.qml "$work/other" "does not open"
+hook
 # The desktop file must carry the app id the window's domain gives.
 sed 's/welcome\.vesper\.org/example.vesper.org/' "$qml" >"$image/usr/share/vesper/welcome/Main.qml"
 hook "app id is org.vesper.example.qml"

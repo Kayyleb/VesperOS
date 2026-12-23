@@ -8,15 +8,17 @@ icons=/usr/share/icons
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-# With GTK's tool, as in the image, so the package's scripts have something to do.
-apt-get install -y -qq --no-install-recommends gtk-update-icon-cache >/dev/null
-
 # What earlier images had in place without a package. dpkg takes it over without a question.
 mkdir -p $icons/Fluent $icons/.Fluent-base/scalable
 echo old >$icons/Fluent/index.theme
 ln -s ../.Fluent-base/scalable $icons/Fluent/scalable
 apt-get install -y -qq --no-install-recommends "$deb" </dev/null >/dev/null
 [ -z "$(dpkg --verify vesper-icons-fluent)" ] || fail "files differ from the package's"
+# GTK's tool can come after the icons: they get their index then.
+if [ ! -x /usr/sbin/update-icon-caches ]; then
+	[ ! -e $icons/Fluent/icon-theme.cache ] || fail 'an icon index without the tool that makes it'
+	apt-get install -y -qq --no-install-recommends gtk-update-icon-cache </dev/null >/dev/null
+fi
 
 # Only icons and documents, no conffiles, and links that stay inside the package.
 bad=$(dpkg-deb --fsys-tarfile "$deb" | tar -t | grep -v -e '/$' -e "^\.$icons/\.\?Fluent" -e '^./usr/share/doc/vesper-icons-fluent/' || :)
@@ -47,7 +49,21 @@ grep -q 'Vince Liuice' $doc/AUTHORS || fail "Fluent's credits are missing"
 if [ -f $doc/COPYING ]; then cat $doc/COPYING; else zcat $doc/COPYING.gz; fi | grep -q 'Version 3, 29 June 2007' ||
 	fail "Fluent's license is missing"
 
-apt-get install -y -qq --reinstall "$deb" </dev/null >/dev/null
+sh "$(dirname "$0")/upgrade.sh" "$deb"
+# The upgrade test must notice a folder that should have become a link.
+work=$(mktemp -d)
+dpkg-deb -R "$deb" "$work/old"
+sed -i 's/^Version: .*/Version: 0~older/' "$work/old/DEBIAN/control"
+rm "$work/old$icons/Fluent/scalable"
+mkdir -p "$work/old$icons/Fluent/scalable/apps"
+echo old >"$work/old$icons/Fluent/scalable/apps/old.svg"
+dpkg-deb -b --root-owner-group "$work/old" "$work/old.deb" >/dev/null
+apt-get purge -y -qq vesper-icons-fluent </dev/null >/dev/null 2>&1
+if sh "$(dirname "$0")/upgrade.sh" "$deb" "$work/old.deb" >"$work/log" 2>&1; then
+	fail 'the upgrade test accepts a folder in place of a link'
+fi
+grep -q 'link /usr/share/icons/Fluent/scalable is not a link now' "$work/log" || { cat "$work/log" >&2; fail 'the upgrade test: wrong reason'; }
+rm -r "$work"
 apt-get purge -y -qq vesper-icons-fluent </dev/null >/dev/null 2>&1
 left=$(find $icons -name '*Fluent*')
 [ -z "$left" ] || fail "left behind after removal: $left"
