@@ -51,7 +51,7 @@ gen_colors() {
 gen_logo() {
     output=$1
     shift
-    python3 -I -B tools/gen/logo.py --out "$output/design" --icons "$output/icons" "$@"
+    python3 -I -B tools/gen/logo.py --out "$output/design" --icons "$output/icons" --welcome "$output/welcome" "$@"
 }
 
 gen_wallpaper() {
@@ -133,8 +133,9 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 files = {'design/vesper-light.svg', 'design/vesper-dark.svg',
-         'design/vesper-icon.svg', 'icons/vesper.svg', 'icons/vesper-welcome.svg'}
-expected = files | {'design', 'icons'}
+         'design/vesper-icon.svg', 'icons/vesper.svg', 'icons/vesper-welcome.svg',
+         'welcome/mark-light.svg', 'welcome/mark-dark.svg'}
+expected = files | {'design', 'icons', 'welcome'}
 actual = {path.relative_to(out).as_posix() for path in out.rglob('*')}
 assert actual == expected, f'missing {sorted(expected - actual)}, extra {sorted(actual - expected)}'
 assert all((out / path).is_file() for path in files), 'expected SVG files'
@@ -145,6 +146,7 @@ logo_committed() {
     compare_outputs "$1" "$committed_logo"
     compare_outputs "$2" "$committed_icons" 'vesper.svg'
     compare_outputs "$2" "$committed_icons" 'vesper-welcome.svg'
+    compare_outputs "$3" "$share/vesper/welcome" 'mark-*.svg'
 }
 
 check_logo_svg() {
@@ -170,6 +172,8 @@ def tags(parent):
 for name, mode, pixels in (
     ('design/vesper-light.svg', 'light', None),
     ('design/vesper-dark.svg', 'dark', None),
+    ('welcome/mark-light.svg', 'light', None),
+    ('welcome/mark-dark.svg', 'dark', None),
     ('design/vesper-icon.svg', 'tile', 256),
     ('icons/vesper.svg', 'tile', 128),
     ('icons/vesper-welcome.svg', 'welcome_tile', 128),
@@ -345,8 +349,9 @@ PY
     done
     [ "$(grep -c 'needs 3\.0:1' "$work/logo.stderr")" -eq "$#" ]
 
-    mkdir -p "$work/logo-seeded-reference/design" "$work/logo-seeded-reference/icons"
-    for file in design/vesper-light.svg design/vesper-dark.svg design/vesper-icon.svg icons/vesper.svg icons/other.svg; do
+    mkdir -p "$work/logo-seeded-reference/design" "$work/logo-seeded-reference/icons" "$work/logo-seeded-reference/welcome"
+    for file in design/vesper-light.svg design/vesper-dark.svg design/vesper-icon.svg icons/vesper.svg icons/other.svg \
+        welcome/mark-light.svg welcome/mark-dark.svg; do
         printf 'existing %s\000\377\n' "$file" >"$work/logo-seeded-reference/$file"
     done
     cp -R "$work/logo-seeded-reference" "$work/logo-seeded"
@@ -1768,14 +1773,14 @@ make_gen_outputs() {
         cat "$work/make-gen.log" "$work/make-gen.stderr"
         return 1
     }
-    logo_committed "$staging/$committed_logo" "$staging/$committed_icons"
+    logo_committed "$staging/$committed_logo" "$staging/$committed_icons" "$staging/$share/vesper/welcome"
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
     compare_outputs "$staging/$committed_plasmatheme" "$committed_plasmatheme"
     bootsplash_committed "$staging/$committed_bootloaders"
 }
 
 python39_generators() {
-    /usr/bin/python3 -I -B tools/gen/logo.py --out "$work/py39-logo" --icons "$work/py39-icons"
+    /usr/bin/python3 -I -B tools/gen/logo.py --out "$work/py39-logo" --icons "$work/py39-icons" --welcome "$work/py39-welcome"
     /usr/bin/python3 tools/gen/colorschemes.py --out "$work/py39-colors"
     /usr/bin/python3 tools/gen/wallpaper.py --out "$work/py39-wallpapers"
     /usr/bin/python3 tools/gen/lookandfeel.py --out "$work/py39-look-and-feel"
@@ -1785,7 +1790,7 @@ python39_generators() {
     compare_outputs "$work/py39-colors" "$share/color-schemes" 'Vesper*.colors'
     compare_outputs "$work/py39-wallpapers" "$share/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
-    logo_committed "$work/py39-logo" "$work/py39-icons"
+    logo_committed "$work/py39-logo" "$work/py39-icons" "$work/py39-welcome"
     installer_committed "$work/py39-branding" "$work/py39-icons"
     compare_outputs "$work/py39-plasma-theme" "$committed_plasmatheme"
     bootsplash_committed "$work/py39-bootsplash"
@@ -1911,8 +1916,8 @@ hook_space_in_name() {
 
 # Collect failures across cases while keeping errexit enabled inside each case.
 set +e
-run_case 'logo: generates exactly five named SVGs' logo_generate
-run_case 'logo: matches the committed design and hicolor SVGs' logo_committed "$logo/design" "$logo/icons"
+run_case 'logo: generates exactly seven named SVGs' logo_generate
+run_case 'logo: matches the committed design and hicolor SVGs' logo_committed "$logo/design" "$logo/icons" "$logo/welcome"
 run_case 'logo: SVG geometry, stroke, title and token colors' check_logo_svg "$logo" "$tokens"
 run_case 'logo: responds to changed tokens and allows low-contrast stars' logo_changed_tokens
 run_case 'logo: deterministic across output directories' logo_deterministic

@@ -149,7 +149,8 @@ QQC2.ApplicationWindow {
             run(command);
     }
 
-    // What each page says. lines: at most two. note: small print. buttons: the main one, then
+    // What each page says. icon: a theme icon, or "vesper" for the logo without its tile (the
+    // mark-light.svg or mark-dark.svg here). lines: at most two. note: small print. buttons: the main one, then
     // at most one alternative.
     function content(id) {
         const settings = { text: "Wi-Fi & Network settings", command: "kcmshell6 kcm_networkmanagement" };
@@ -264,9 +265,9 @@ QQC2.ApplicationWindow {
                         width: Math.min(parent.width - root.unit * 2, root.unit * 27)
                         spacing: Kirigami.Units.largeSpacing
 
-                        Kirigami.Icon {
+                        Item {
                             objectName: "picture"
-                            source: root.page.icon
+                            readonly property bool logo: root.page.icon === "vesper"
                             // Only when it and the words fit; the words don't depend on it.
                             visible: scroll.height >= texts.implicitHeight + Layout.preferredHeight + Layout.bottomMargin
                                                       + block.spacing + 2 * block.margin
@@ -275,6 +276,26 @@ QQC2.ApplicationWindow {
                             Layout.preferredHeight: root.unit * 5
                             Layout.bottomMargin: Kirigami.Units.largeSpacing
                             Accessible.ignored: true
+                            Kirigami.Icon {
+                                objectName: "pictureIcon"
+                                anchors.fill: parent
+                                visible: !parent.logo
+                                source: parent.logo ? "" : root.page.icon
+                                Accessible.ignored: true
+                            }
+                            // As high as the icons, a little wider. Drawn from the SVG at the
+                            // screen's own resolution, so it is sharp at any scale.
+                            Image {
+                                objectName: "pictureLogo"
+                                anchors.centerIn: parent
+                                visible: parent.logo
+                                source: tokens.dark ? "mark-dark.svg" : "mark-light.svg"
+                                height: parent.height
+                                width: implicitHeight > 0 ? height * implicitWidth / implicitHeight : height
+                                sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
+                                fillMode: Image.PreserveAspectFit
+                                Accessible.ignored: true
+                            }
                         }
 
                         ColumnLayout {

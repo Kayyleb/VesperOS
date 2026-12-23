@@ -415,7 +415,52 @@ Item {
                 app.go("network")
                 app.go("live")
                 settle()
-                compare(button("pageButton0").fill.toString(), Kirigami.Theme.highlightColor.toString())
+                compare(button("pageButton0").fill.toString(), app.contentItem.Kirigami.Theme.highlightColor.toString())
+            }
+
+            // Vesper's pages show the mark alone, in the colors for the background, with nothing
+            // behind it; the others show an icon. Screen readers pass over both.
+            function test_logo_follows_light_and_dark() {
+                reset(modes.reopened, 1)
+                app.width = app.unit * 34
+                app.height = app.unit * 28
+                const colors = { "#fafafb": ["mark-light.svg", "#4e3d7e"], "#1c1d21": ["mark-dark.svg", "#cbbef7"] }
+                const picture = button("picture"), logo = button("pictureLogo"), icon = button("pictureIcon")
+                for (const item of [picture, logo, icon])
+                    verify(item.Accessible.ignored, item.objectName)
+                for (const background of ["#fafafb", "#1c1d21", "#fafafb"]) {
+                    app.base = background
+                    settle()
+                    verify(picture.visible && logo.visible && !icon.visible, background)
+                    compare(String(logo.source).split("/").pop(), colors[background][0])
+                    compare(logo.status, Image.Ready)
+                    fuzzyCompare(logo.paintedWidth / logo.paintedHeight, 122 / 108, 0.02, "its shape")
+                    compare(logo.height, picture.height)
+                    verify(logo.implicitHeight >= logo.height, "sharp: drawn at " + logo.implicitHeight + " for " + logo.height)
+                    const shot = grabImage(root()), at = logo.mapToItem(root(), 0, 0)
+                    const pixel = (x, y) => shot.pixel(Math.floor(at.x + x), Math.floor(at.y + y)).toString()
+                    let mark = 0
+                    for (let x = 0; x < logo.width; x++)
+                        for (let y = 0; y < logo.height; y++)
+                            if (pixel(x, y) === colors[background][1])
+                                mark++
+                    const share = mark / (logo.width * logo.height)
+                    verify(share > 0.04 && share < 0.2, background + ": the mark's color covers " + share)
+                    for (const x of [1, logo.width - 2])
+                        for (const y of [1, logo.height - 2])
+                            compare(pixel(x, y), background, "nothing behind it")
+                }
+                for (const id of ["network", "tour"]) {
+                    app.go(id)
+                    settle()
+                    verify(!logo.visible && icon.visible, id)
+                    compare(icon.source, app.page.icon)
+                }
+                reset(modes.live, 1)
+                app.width = app.unit * 34
+                app.height = app.unit * 28
+                settle()
+                verify(logo.visible && !icon.visible, "the live session's first page too")
             }
 
             function test_keyboard_focus_shows() {

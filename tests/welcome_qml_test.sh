@@ -36,8 +36,8 @@ mkdir -p "$HOME" "$TMPDIR" "$work/with" "$work/without" "$work/bin"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 app=config/includes.chroot/usr/share/vesper/welcome
 # Welcome's own files beside each suite, as in the image.
-cp "$app"/*.qml "$work/with/"
-cp "$app"/*.qml "$work/without/"
+cp "$app"/*.qml "$app"/*.svg "$work/with/"
+cp "$app"/*.qml "$app"/*.svg "$work/without/"
 cp tests/welcome_qml/tst_Welcome.qml "$work/with/"
 cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
 # The main button's colors in each color scheme we ship: its window, fill and text.

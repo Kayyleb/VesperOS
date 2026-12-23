@@ -29,7 +29,7 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 
 - `tools/gen/logo.py` writes the logo (below): the mark for light and dark backgrounds and
   the app icon, in `design/logo/` and as the `vesper` icon (os-release `LOGO`, the dock's
-  launcher button). The other generators draw the mark from the same tokens.
+  launcher button), and the marks again beside Welcome's window. The other generators draw the mark from the same tokens.
 - `tools/gen/colorschemes.py` writes ten Plasma color schemes,
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
   text color falls under 4.5:1 contrast against its background.
@@ -63,10 +63,10 @@ bar. The owner's design, subject to change.
 
 | Where | Square root | Star | Background |
 |---|---|---|---|
-| Light backgrounds (`design/logo/vesper-light.svg`) | `#4e3d7e` | `#a08be8` | none |
-| Dark backgrounds (`design/logo/vesper-dark.svg`, boot splash) | `#cbbef7` | `#a08be8` | none |
+| Light backgrounds (`design/logo/vesper-light.svg`; Welcome's first page) | `#4e3d7e` | `#a08be8` | none |
+| Dark backgrounds (`design/logo/vesper-dark.svg`; Welcome's first page, boot splash) | `#cbbef7` | `#a08be8` | none |
 | App icon (`design/logo/vesper-icon.svg`, `vesper`; dock, About this System) | `#cbbef7` | `#e4dcff` | `#4e3d7e` rounded tile |
-| Welcome's icon (`vesper-welcome`) | `#4e3d7e` | `#a08be8` | `#e4dcff` rounded tile |
+| Welcome's icon (`vesper-welcome`; dock, title bar) | `#4e3d7e` | `#a08be8` | `#e4dcff` rounded tile |
 
 The installer's icon (`vesper-installer`) is the app icon with a badge: an arrow onto a line.
 They keep the launcher, Welcome and the installer apart in the dock.
