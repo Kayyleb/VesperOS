@@ -43,7 +43,6 @@ Item {
             function init() {
                 app.statusFile = "/nonexistent";
                 wait(100);
-                app.run = "";
                 app.handled = "";
                 app.problem = "";
                 app.step = "prepare";
@@ -131,6 +130,37 @@ Item {
                 const count = commands.count;
                 wait(700);
                 compare(commands.count, count, "it must stop trying once it works");
+            }
+
+            // Try Again pressed while a run started by the timer is still going: systemctl joins
+            // that run, so what it says must count.
+            function test_try_again_during_a_run_data() {
+                return [
+                    { tag: "fails again", line: "r2 failed offline", problem: "offline", opened: false },
+                    { tag: "works", line: "r2 done", problem: "", opened: true }
+                ];
+            }
+            function test_try_again_during_a_run(row) {
+                app.take("r1 failed offline");
+                app.take("r2 prepare");
+                app.retry();
+                app.take("r2 prepare");
+                compare(app.problem, "");
+                app.take(row.line);
+                compare(app.problem, row.problem);
+                compare(app.opened, row.opened);
+            }
+
+            // The timer comes round while a slow run is still going, which then succeeds.
+            function test_timer_during_a_slow_run() {
+                app.take("r1 failed offline");
+                app.take("r2 prepare");
+                app.start();
+                app.take("r2 download 5");
+                compare(app.problem, "");
+                compare(app.percent, 5);
+                app.take("r2 done");
+                verify(app.opened);
             }
 
             // Other problems wait for the button.

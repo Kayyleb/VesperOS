@@ -46,6 +46,8 @@ cat >"$bin/apt-get" <<'FAKE'
 action=
 for a in "$@"; do case $a in update) action=update ;; install) action=${action:-install} ;; --download-only) action=download ;; esac; done
 echo "$action $*" >>"$FAKE/calls"
+# As the real one: progress on descriptor 3 only when asked for.
+case " $* " in *' APT::Status-Fd=3 '*) ;; *) exec 3>/dev/null ;; esac
 step=$(sed -n 1p "$FAKE/plan"); sed 1d "$FAKE/plan" >"$FAKE/plan.new"; mv "$FAKE/plan.new" "$FAKE/plan"
 if [ "$action" = update ]; then
 	echo 'dlstatus:1:50.0:Retrieving file 1 of 1' >&3
@@ -93,7 +95,9 @@ setup() {
 	FAKE=$work/$1
 	root=$FAKE/root
 	shift
-	mkdir -p "$FAKE/run" "$root/usr/share/keyrings" "$root/usr/share/vesper/browser" "$root/var/cache/apt/archives"
+	mkdir -p "$FAKE/run" "$root/usr/share/keyrings" "$root/usr/share/vesper/browser" "$root/var/cache/apt/archives" \
+		"$root/usr/lib/vesper" "$root/usr/local/share/applications" "$root/etc/alternatives"
+	cp "$inc/usr/lib/vesper/browser-entry" "$root/usr/lib/vesper/"
 	echo key >"$root/usr/share/keyrings/brave-browser-archive-keyring.gpg"
 	echo key >"$root/usr/share/vesper/browser/brave-browser-archive-keyring.gpg"
 	: >"$FAKE/calls"
@@ -122,9 +126,12 @@ same "$(cat "$FAKE/seen.install")" 'run1 install 61' 'fresh install: install pro
 grep '^update' "$FAKE/calls" | grep -q "Dir::Etc::SourceList=$root/etc/apt/sources.list.d/brave-browser-release.sources" ||
 	fail 'fresh install: must read only the list from Brave'
 grep '^update' "$FAKE/calls" | grep -q 'APT::Update::Error-Mode=any' || fail 'fresh install: a failed update must count'
+grep '^update' "$FAKE/calls" | grep -q 'Dir::Etc::SourceParts=/dev/null' || fail 'fresh install: the first update must leave out the other lists'
 for step in download install; do
 	grep "^$step" "$FAKE/calls" | grep -q ' brave-origin$' || fail "fresh install: $step must name brave-origin and nothing after it"
+	grep "^$step" "$FAKE/calls" | grep -q -- ' --no-install-recommends ' || fail "fresh install: $step must not bring recommended packages"
 done
+grep '^install' "$FAKE/calls" | grep -q -- ' --no-download ' || fail 'fresh install: the install step must use what was downloaded'
 ! grep -Eiq 'allow-(unauthenticated|insecure)|force-yes|trusted=yes' "$FAKE/calls" "$installer" || fail 'signature checks must stay on'
 [ ! -e "$root/var/cache/apt/archives/brave-origin_1_amd64.deb" ] || fail "fresh install: Brave's download is left behind"
 [ -e "$root/var/cache/apt/archives/other_1_amd64.deb" ] || fail 'fresh install: deleted another package'
@@ -159,6 +166,7 @@ same "$(state)|$status" 'run1 failed install|1' 'dpkg fails'
 setup locked lock lock ok
 run_installer
 same "$(state)|$(actions)" 'run1 done|update update update download install ' 'waits for the lock'
+same "$(cat "$FAKE/seen.update")" 'run1 wait' 'waits for the lock: the window is told'
 
 setup nokey
 rm "$root/usr/share/keyrings/brave-browser-archive-keyring.gpg"
@@ -250,6 +258,11 @@ echo 'thisrun install 50' >"$FAKE/run/status"
 open
 same "$(head -n 1 "$FAKE/ran")" 'window /w/Main.qml -- --stale= xhr=1' 'half installed: shows the window, with the running progress'
 
+command_case linebreak
+open 'https://a.example/x
+--gpu-launcher=calc' https://b.example/
+same "$(tail -n 1 "$FAKE/ran")" 'brave [https://b.example/]' 'a link with a line break must not become an option'
+
 command_case second
 : >"$FAKE/locked"
 open https://c.example/
@@ -268,26 +281,51 @@ done
 domain=$(sed -n 's/.*Qt\.application\.domain = "\(.*\)";/\1/p' "$inc/usr/share/vesper/browser/Main.qml")
 same "$domain" browser.vesper.org 'the window: domain'
 [ -f "$inc/usr/share/applications/org.vesper.browser.qml.desktop" ] || fail 'the window has no desktop file'
-unit=vesper-browser-install.service
+unit="vesper-browser-install.service"
 for file in usr/share/vesper/browser/Main.qml usr/local/bin/vesper-browser usr/share/polkit-1/rules.d/50-vesper-browser.rules; do
 	grep -q "$unit" "$inc/$file" || fail "$file must name $unit"
 done
 grep -qx 'ExecStart=/usr/lib/vesper/browser-install' "$inc/usr/lib/systemd/system/$unit" || fail "$unit must run the installer with no arguments"
 ! grep -q '^\[Install\]' "$inc/usr/lib/systemd/system/$unit" || fail "$unit must not be startable at boot"
+for line in 'ExecStopPost=/usr/lib/vesper/browser-install --stopped' 'RuntimeDirectory=vesper-browser' \
+	'RuntimeDirectoryPreserve=yes' 'StartLimitIntervalSec=0' 'Type=oneshot'; do
+	grep -qx -- "$line" "$inc/usr/lib/systemd/system/$unit" || fail "$unit must have $line"
+done
+# The rule is safe only while a unit of that name exists: the build must check for both.
+for file in "/usr/lib/systemd/system/$unit" /usr/share/polkit-1/rules.d/50-vesper-browser.rules; do
+	has "$file" "must check that $file is in the image"
+done
 
-# The apt hook: gone once Brave is there, kept until then.
-post=$(sed -n 's/^DPkg::Post-Invoke { "\(.*\)"; };$/\1/p' "$inc/etc/apt/apt.conf.d/90vesper-browser")
-[ -n "$post" ] || fail 'no DPkg::Post-Invoke command'
-fake=$work/post
-mkdir -p "$fake/usr/bin" "$fake/usr/local/share/applications"
-post=$(printf '%s\n' "$post" | sed "s# /usr/# $fake/usr/#g")
-: >"$fake/usr/local/share/applications/brave-origin.desktop"
-sh -c "$post" || fail 'the apt hook fails without Brave'
-[ -e "$fake/usr/local/share/applications/brave-origin.desktop" ] || fail 'the apt hook removes the entry before Brave is installed'
-: >"$fake/usr/bin/brave-origin-stable"
-chmod +x "$fake/usr/bin/brave-origin-stable"
-sh -c "$post" || fail 'the apt hook fails with Brave'
-[ ! -e "$fake/usr/local/share/applications/brave-origin.desktop" ] || fail 'the apt hook keeps the entry after Brave is installed'
+# The launcher entry: gone once Brave is there; back when no browser is left.
+grep -qF 'DPkg::Post-Invoke { "[ ! -x /usr/lib/vesper/browser-entry ] || /usr/lib/vesper/browser-entry || true"; };' \
+	"$inc/etc/apt/apt.conf.d/90vesper-browser" || fail 'apt must run browser-entry after every change'
+entry_case() { # NAME BRAVE(yes/no) ENTRY(yes/no) X-WWW-BROWSER WANT(yes/no)
+	setup "entry-$1"
+	ours=$root/usr/local/share/applications/brave-origin.desktop
+	echo stand-in >"$root/usr/share/vesper/browser/brave-origin.desktop"
+	mkdir -p "$root/usr/bin"
+	if [ "$2" = yes ]; then : >"$root/usr/bin/brave-origin-stable"; chmod +x "$root/usr/bin/brave-origin-stable"; fi
+	if [ "$3" = yes ]; then echo stand-in >"$ours"; fi
+	[ -z "$4" ] || ln -s "$4" "$root/etc/alternatives/x-www-browser"
+	VESPER_ROOT="$root" sh "$inc/usr/lib/vesper/browser-entry" 2>/dev/null || fail "browser-entry fails ($1)"
+	if [ -e "$ours" ]; then got=yes; else got=no; fi
+	same "$got" "$5" "launcher entry ($1)"
+}
+vesper=/usr/local/bin/vesper-browser
+entry_case fresh no yes $vesper yes
+entry_case installed yes yes /usr/bin/brave-origin-stable no
+entry_case still-installed yes no /usr/bin/brave-origin-stable no
+entry_case removed no no $vesper yes
+entry_case other-browser no no /usr/bin/firefox-esr no
+entry_case during-the-build no no '' no
+
+# A failed install took the entry away; the next run, still without Brave, brings it back.
+setup repaired offline
+echo stand-in >"$root/usr/share/vesper/browser/brave-origin.desktop"
+ln -s $vesper "$root/etc/alternatives/x-www-browser"
+echo half-installed >"$FAKE/brave-origin.state"
+run_installer
+[ -e "$root/usr/local/share/applications/brave-origin.desktop" ] || fail 'the launcher entry must come back after a failed install'
 
 # ---- the permission: that unit, starting it, someone at the computer; nothing else ----
 if command -v node >/dev/null 2>&1; then
