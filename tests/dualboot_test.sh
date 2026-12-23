@@ -17,6 +17,10 @@ export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
 export PATH="$work/bin:$PATH" TMPDIR="$work/tmp" VESPER_LIVE_MEDIUM="$work/live medium"
 export VESPER_ROOT="$work/installed root"
 export calls="$work/calls" disks="$work/disks"
+export VESPER_LOCALE_CONF="$work/locale.conf" VESPER_ZONE_TAB="$work/zone.tab" live_zone=Etc/UTC tee_status=0
+shipped_locale=$includes/etc/calamares/modules/locale.conf
+cp "$shipped_locale" "$VESPER_LOCALE_CONF"
+printf '# tz database timezones\nSH\t-1555-00542\tAtlantic/St_Helena\nDE\t+5230+01322\tEurope/Berlin\tmost of Germany\nAR\t-3436-05827\tAmerica/Argentina/Buenos_Aires\tBuenos Aires (BA, CF)\n' >"$VESPER_ZONE_TAB"
 mkdir bin "$TMPDIR" "$VESPER_LIVE_MEDIUM"
 
 # Record argument boundaries, including the launcher's multi-line dialog and
@@ -59,7 +63,17 @@ case $tool in
     sudo)
         [ "${1:-}" = -n ] || bad_call "$@"
         shift
-        case $1 in mount|umount) exec "$@" ;; *) bad_call "$@" ;; esac ;;
+        # Besides mounts, only locale.conf is written, whole and then moved into place.
+        case $1:$# in
+            mount:*|umount:*) exec "$@" ;;
+            tee:2) [ "$2" = "$VESPER_LOCALE_CONF.new" ] && [ "$tee_status" = 0 ] || exit 1; exec "$@" ;;
+            mv:3) [ "$2 $3" = "$VESPER_LOCALE_CONF.new $VESPER_LOCALE_CONF" ] || bad_call "$@"; exec "$@" ;;
+            *) bad_call "$@" ;;
+        esac ;;
+    timedatectl)
+        [ "$*" = 'show --property=Timezone --value' ] || bad_call "$@"
+        [ -n "$live_zone" ] || exit 1
+        printf '%s\n' "$live_zone" ;;
     mount)
         opts= fs=
         while getopts 'o:t:' flag; do
@@ -100,6 +114,7 @@ case $tool in
         done
         exit "$dialog_status" ;;
     calamares-install-debian)
+        cp "$VESPER_LOCALE_CONF" "$calls/locale.seen" 2>/dev/null || :  # What the installer would read.
         printf '%s\n' "${VESPER_INSTALL_LOCKED-unset}" >"$calls/calamares.env"
         if [ -n "${contending_launcher:-}" ]; then
             # Start a second copy while this installer is still running.
@@ -115,7 +130,7 @@ case $tool in
 esac
 SH
 chmod +x bin/stub
-for tool in lsblk findmnt sudo mount umount kdialog calamares-install-debian grub-install debconf-set-selections; do
+for tool in lsblk findmnt sudo timedatectl mount umount kdialog calamares-install-debian grub-install debconf-set-selections; do
     ln -s stub "bin/$tool"
 done
 
@@ -287,6 +302,41 @@ launch continue /dev/sda1 /dev/sda2
 found_debian /dev/sda1
 if grep -Fq /dev/sda2 "$calls/message"; then fail 'dialog named clean ESP'; fi
 echo 'PASS: launcher disk selection, read-only mounts, warning, Continue, Cancel and cleanup'
+
+cmp -s "$shipped_locale" "$VESPER_LOCALE_CONF" || fail 'locale.conf changed although the live session is on UTC'
+
+# A time zone set in the live session: the installer starts on it.
+zone_case() {  # LIVE-ZONE REGION ZONE: what the installer reads.
+    new_launcher_case "live time zone [$1]"
+    live_zone=$1
+    launch silent
+    [ "$(sed -n 's/^region: //p; s/^zone: //p' "$calls/locale.seen" | tr '\n' ' ')" = "\"$2\" \"$3\" " ] ||
+        fail "the installer reads $(sed -n '/^region:/p; /^zone:/p' "$calls/locale.seen")"
+    # Nothing else in the file changes.
+    grep -vE '^(region|zone):' "$shipped_locale" >expected
+    grep -vE '^(region|zone):' "$calls/locale.seen" | diff -u expected - || fail 'other lines of locale.conf changed'
+    [ ! -e "$VESPER_LOCALE_CONF.new" ] || fail 'left locale.conf.new behind'
+}
+zone_case Europe/Berlin Europe Berlin
+zone_case America/Argentina/Buenos_Aires America Argentina/Buenos_Aires
+zone_case Atlantic/St_Helena Atlantic St_Helena
+if grep -q tee "$calls/sudo" 2>/dev/null; then
+    zone_case Atlantic/St_Helena Atlantic St_Helena
+    ! grep -q tee "$calls/sudo" 2>/dev/null || fail 'wrote a locale.conf that was already right'
+fi
+# Not a zone Calamares knows: it stays where it was.
+for zone in Etc/UTC UTC Europe Europe/Atlantis timezones 'Europe/Berlin"' '' '$(touch hacked)/x'; do
+    zone_case "$zone" Atlantic St_Helena
+done
+[ ! -e hacked ] || fail 'ran the zone as a command'
+tee_status=1
+zone_case Europe/Berlin Atlantic St_Helena
+tee_status=0
+mv "$VESPER_ZONE_TAB" "$VESPER_ZONE_TAB.away"
+zone_case Europe/Berlin Atlantic St_Helena
+mv "$VESPER_ZONE_TAB.away" "$VESPER_ZONE_TAB"
+live_zone=Etc/UTC
+echo "PASS: the live session's time zone is where the installer starts, if Calamares knows it"
 
 runtime_dir="$work/runtime dir"
 mkdir "$runtime_dir"

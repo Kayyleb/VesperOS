@@ -1,0 +1,44 @@
+#!/bin/sh
+# The screen reader: Orca, with espeak-ng's voices through speech-dispatcher. Meta+Alt+S
+# turns it on and off in Plasma (kaccess starts Orca), in the live session too. Checked here:
+# the parts are there, and in the real image the voice really speaks (sound comes out of
+# speech-dispatcher's module, which needs no sound card). Changes nothing; idempotent.
+set -e
+
+# VESPER_ROOT (default empty) prefixes every path; tests use it.
+root=${VESPER_ROOT:-}
+module=/usr/lib/speech-dispatcher-modules/sd_espeak-ng
+conf=/etc/speech-dispatcher/modules/espeak-ng.conf
+
+fail() {
+	echo "0480-screen-reader: $*" >&2
+	exit 1
+}
+
+for prog in /usr/bin/orca /usr/bin/kaccess /usr/bin/speech-dispatcher "$module"; do
+	[ -x "$root$prog" ] || fail "missing $prog"
+done
+for f in "$conf" /etc/xdg/autostart/kaccess.desktop /etc/xdg/autostart/at-spi-dbus-bus.desktop; do
+	[ -f "$root$f" ] || fail "missing $f"
+done
+
+# speak LANGUAGE TEXT: speech-dispatcher's side of the conversation with a voice module.
+speak() {
+	printf 'INIT\nAUDIO\naudio_output_method=server\n.\nSET\nlanguage=%s\nvoice=male1\nsynthesis_voice=NULL\n' "$1"
+	printf 'rate=0\npitch=0\npitch_range=0\nvolume=100\npunctuation_mode=none\nspelling_mode=off\ncap_let_recogn=none\n.\n'
+	printf 'SPEAK\n<speak>%s</speak>\n.\n' "$2"
+	sleep "${VESPER_SPEECH_WAIT:-3}"
+	echo QUIT
+}
+# VESPER_SPEECH_MODULE lets tests put a stand-in here.
+if [ -z "$root" ] || [ -n "${VESPER_SPEECH_MODULE:-}" ]; then
+	out=$(mktemp)
+	trap 'rm -f "$out"' EXIT
+	speak en 'Welcome to Vesper' | timeout 60 "${VESPER_SPEECH_MODULE:-$module}" "$root$conf" >"$out" 2>/dev/null ||
+		fail 'the voice module stopped with an error'
+	# 16-bit samples, sent as they are: silence would be all zero bytes. A second of speech is
+	# tens of thousands of others.
+	LC_ALL=C grep -aq '^705-AUDIO' "$out" || fail 'the voice module sent no sound'
+	[ "$(LC_ALL=C tr -d '\000' <"$out" | wc -c)" -ge 10000 ] || fail 'the voice module sent only silence'
+fi
+echo '0480-screen-reader: Orca and its voice are there'

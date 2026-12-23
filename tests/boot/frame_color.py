@@ -3,9 +3,12 @@
 Usage: frame_color.py FRAME.png '#rrggbb' [FIRST_ROW END_ROW]
 With rows, only pixel rows FIRST_ROW <= y < END_ROW are counted.
 
-       frame_color.py --diff A.png B.png
+       frame_color.py --diff A.png B.png [--middle | --beside]
 prints the fraction of pixels that differ by more than 24 in any RGB channel between
-two frames of the same size.
+two frames of the same size. With --middle, only the middle half of the width and of the
+height counts: where a window opens, without the panels and their clock. With --beside,
+only a strip left of the middle counts (11% to 24% of the width, 12% to 86% of the height):
+on a 1280x800 screen Welcome doesn't reach it, and the installer's step list fills it.
 """
 
 import re
@@ -103,15 +106,23 @@ def pixel_rows(path):
         previous = row
 
 
-def diff_fraction(first, second):
+def diff_fraction(first, second, area=None):
     rows_a, rows_b = pixel_rows(first), pixel_rows(second)
     size = next(rows_a)
     if next(rows_b) != size:
         raise ValueError("frames differ in size")
+    width, height = size
+    left, right, top, bottom = 0, width, 0, height
+    if area == "--middle":
+        left, right, top, bottom = width // 4, width - width // 4, height // 4, height - height // 4
+    elif area == "--beside":
+        left, right, top, bottom = (width * 11 // 100, width * 24 // 100, height * 12 // 100, height * 86 // 100)
     changed = 0
-    for row_a, row_b in zip(rows_a, rows_b):
-        changed += sum(max(abs(a - b) for a, b in zip(pa, pb)) > 24 for pa, pb in zip(row_a, row_b))
-    return changed / (size[0] * size[1])
+    for y, (row_a, row_b) in enumerate(zip(rows_a, rows_b)):
+        if top <= y < bottom:
+            changed += sum(max(abs(a - b) for a, b in zip(pa, pb)) > 24
+                           for pa, pb in zip(row_a[left:right], row_b[left:right]))
+    return changed / ((right - left) * (bottom - top))
 
 
 def color_fraction(path, color, rows=None):
@@ -146,9 +157,9 @@ def color_fraction(path, color, rows=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--diff":
+    if sys.argv[1:2] == ["--diff"] and (len(sys.argv) == 4 or sys.argv[4:] in (["--middle"], ["--beside"])):
         try:
-            print(diff_fraction(Path(sys.argv[2]), Path(sys.argv[3])))
+            print(diff_fraction(Path(sys.argv[2]), Path(sys.argv[3]), area=sys.argv[4] if len(sys.argv) == 5 else None))
         except (OSError, ValueError, zlib.error) as error:
             sys.exit(f"{sys.argv[2]} vs {sys.argv[3]}: {error}")
         sys.exit(0)
