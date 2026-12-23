@@ -2,7 +2,9 @@
 
 Status: draft v3, 2026-12-22. v2 took up a critique of v1 (18 findings); v3 takes up an
 independent review of v2 and what step 1a measured (PR #43,
-`docs/plans/content-search-1a-results.md`). Codex was at its usage limit for all three. Library facts were checked on
+`docs/plans/content-search-1a-results.md`), and since then the owner's decisions of
+2026-12-22 and the test of pairs of letters
+(`docs/plans/content-search-cjk-results.md`). Codex was at its usage limit for all of it. Library facts were checked on
 crates.io, RustSec, sqlite.org, packages.debian.org, Debian's kernel config and KRunner
 6.13's source on that date (see "Checked, and not checked" at the end).
 
@@ -245,8 +247,8 @@ agree, the lesson of M3's "one case folding"):
    `M*` in its categories keeps Devanagari and other combining marks inside words. No
    stemming (Porter is English only).
 
-**Size:** 1 MiB of text per file. 1a measured about 1.8 bytes of file per byte of text, so
-the default budget of 1 GiB of file holds about 570 MiB of text. The budget counts the
+**Size:** 1 MiB of text per file. Measured at 1.74 bytes of file per byte of text (1.81
+before pairs), so the default budget of 1 GiB of file holds about 590 MiB of text. The budget counts the
 file. Eviction is step 2b: evicted text is given back to the disk with
 `incremental_vacuum`, a bounded number of pages per batch. Until then step 2a stops adding
 text at the default and reports `full`.
