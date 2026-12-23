@@ -1,0 +1,4 @@
+# About This System shows the build after the version: BUILD_ID in os-release, which names
+# the commit the image was built from (tools/build-id.sh). KInfoCenter hides it otherwise.
+[General]
+ShowBuild=true

@@ -355,7 +355,7 @@ divert.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >>"$DIVERT_LOG"\n')
 divert.chmod(0o755)
 env = dict(os.environ, PATH=str(stubs) + os.pathsep + os.environ['PATH'])
 
-for case in ('valid', 'missing-icon', 'missing-logo-line'):
+for case in ('valid', 'missing-icon', 'missing-logo-line', 'missing-build-id', 'empty-build-id'):
     root = work / ('branding root ' + case)
     (root / 'etc').mkdir(parents=True)
     (root / 'usr/lib').mkdir(parents=True)
@@ -366,13 +366,23 @@ for case in ('valid', 'missing-icon', 'missing-logo-line'):
     if case == 'missing-logo-line':
         script = work / 'branding-without-logo.hook.chroot'
         script.write_text(hook.read_text().replace('\nLOGO=vesper\n', '\n'))
+    build_id = '0.1-20260101-g0123456789ab-dirty'
+    if case != 'missing-build-id':
+        image = root / 'usr/share/vesper/image.json'
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_text('{"version": "0.1", "build_id": "%s", "commit": "x"}\n'
+                         % ('' if case == 'empty-build-id' else build_id))
     divert_log = root / 'divert.log'
     result = subprocess.run(['sh', str(script)], text=True, capture_output=True,
                             env=dict(env, VESPER_ROOT=str(root), DIVERT_LOG=str(divert_log)))
     assert result.returncode == (0 if case == 'valid' else 1), (case, result)
     args = divert_log.read_text().splitlines()
     assert args[:2] == ['--root', str(root)], (case, args)
+    if case.endswith('build-id'):
+        assert 'no build_id' in result.stderr, (case, result)
+        continue
     release = (root / 'etc/os-release').read_text().splitlines()
+    assert [line for line in release if line.startswith('BUILD_ID=')] == [f'BUILD_ID="{build_id}"'], (case, release)
     lines = [line for line in release if line.startswith('LOGO=')]
     assert lines == ([] if case == 'missing-logo-line' else ['LOGO=vesper']), (case, lines)
     assert (root / 'etc/hostname').exists() == (case == 'valid'), case

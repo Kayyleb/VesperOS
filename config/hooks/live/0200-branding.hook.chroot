@@ -22,6 +22,12 @@ LOGO=vesper
 HOME_URL="https://example.invalid/vesper"
 VERSION_CODENAME=trixie
 EOF
+
+# BUILD_ID says which commit this image was built from (tools/build-id.sh writes image.json).
+image=$root/usr/share/vesper/image.json
+id=$(sed -n 's/.*"build_id": "\([0-9A-Za-z.~+-]*\)".*/\1/p' "$image" 2>/dev/null) || true
+[ -n "$id" ] || { echo "0200-branding: no build_id in $image (make iso runs tools/build-id.sh)" >&2; exit 1; }
+printf 'BUILD_ID="%s"\n' "$id" >>"$root/usr/lib/os-release"
 ln -sf ../usr/lib/os-release "$root/etc/os-release"
 
 # Fail the build here, not at first boot, if something replaced it.
