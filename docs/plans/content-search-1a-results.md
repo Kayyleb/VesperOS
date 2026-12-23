@@ -1,5 +1,9 @@
 # Content search, step 1a: measurement results
 
+**Since then:** Chinese, Japanese, Thai and Korean are indexed in pairs of letters and the
+text is stored apart from the index, so the figures for size and for those languages below
+are out of date; `docs/plans/content-search-cjk-results.md` has the new ones.
+
 The measurement step 1a of `docs/plans/content-search.md` asks for. It decides the prefix
 rule and checks the 1 GiB budget. Run on 2026-12-21 on the trixie dev VM (arm64, 4
 vCPUs, 4 GB, Debian's SQLite 3.46.1, Rust 1.85.1), with
