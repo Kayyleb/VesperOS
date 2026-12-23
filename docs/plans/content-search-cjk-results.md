@@ -181,8 +181,9 @@ the same too; a rare word takes 0.25 ms instead of 0.16, since the shared index 
   no topics or names, and its rare words are random, which makes more different pairs than
   real text has. Real text wasn't used: a run on public Wikipedia text and a build of
   trixie's SQLite 3.46.1 weren't permitted in this session.
-- **Not run on trixie:** SQLite 3.46.1 (secure delete on a contentless table was checked only
-  with 3.54.0), amd64, slow cores, a cold cache.
+- **Speed was not measured on trixie,** nor on amd64, slow cores or a cold cache. All the
+  crate's tests pass there (arm64 VM, SQLite 3.46.1, Rust 1.85.1), the one for deleted text
+  leaving nothing in the file included.
 - **Deleting is slow in a large index**, before and now: about 0.3 s per text then, 0.4 s
   now, at 1.4 GiB of text. Step 2a should measure it with many changed files, and step 2b's
   eviction depends on it.
