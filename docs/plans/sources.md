@@ -1,6 +1,6 @@
 # Plan: the matching source with every ISO
 
-Status: draft v1, 2026-12-22, not yet reviewed. Milestone 5. Nothing here is built.
+Status: draft v2, reviewed 2026-12-22. Milestone 5. Nothing here is built.
 
 Vesper hands people other authors' programs in compiled form. Many are under the GPL,
 which then asks us for the exact source of what we handed over. This plan covers every
@@ -10,7 +10,7 @@ It assumes Brave is no longer in the image (owner, 2026-12-22: it installs on fi
 Brave distributes it, not us), and that ISOs come from the project's own storage under its
 own domain.
 
-"Checked" below means read in the source named, or measured. "Assumed" means not tried yet.
+"Checked" means read in the source named, or measured. "Assumed" means not tried yet.
 
 ## Short version
 
@@ -24,12 +24,15 @@ own domain.
 
 Three things need fixing before the first public ISO, whatever else is decided:
 
-1. **CI's ISOs are already public.** The README invites people to download them from the
-   workflow runs, and any GitHub account can. No Debian source goes with them.
+1. **CI's ISOs are already public.** The repository is public, so anyone with a GitHub
+   account can download every run's ISO, also from a run started by hand, and the README
+   invites them to. No Debian source goes with them. On 2026-12-22 there were 41 (checked).
 2. **The image holds Broadcom Wi-Fi firmware that Debian itself won't ship** (checked in the
    build log). `firmware-b43-installer` and `firmware-b43legacy-installer` download it from
    the internet while the image is built and unpack it into the image. Debian ships only
-   the downloader, "due to its license" (Debian wiki, bcm43xx).
+   the downloader, "due to its license" (Debian wiki, bcm43xx). Nobody chose these
+   packages: `--firmware-chroot true` in `auto/config` makes live-build install every
+   package with a file in `lib/firmware`.
 3. **No image records its commit**, so an ISO can't be matched to its source at all.
 
 ## 1. What has to be offered
@@ -62,9 +65,10 @@ What the licenses say (checked in their text):
 
 Not needed:
 
-- **Firmware, microcode:** there is no source to give; most of their licenses only ask to
-  be kept with the files (the stricter ones are under "For a lawyer"). Debian's source packages for them are included anyway: simpler than
-  exceptions, and some may hold a free part. One exception, see question 4.
+- **Closed firmware and microcode:** there is no source to give; most of their licenses only
+  ask to be kept with the files. Debian's source packages for them are included anyway,
+  simpler than exceptions. A few are free software with real source, such as
+  `firmware-ath9k-htc` and `firmware-carl9170` for Wi-Fi sticks; that source is owed.
 - **Brave, and apps installed from Flathub or apt later:** those servers distribute them.
 - **Debian updates on installed systems:** Debian distributes those.
 - **A bit-for-bit rebuild.** FAQ, MustSourceBuildToMatchExactHashOfBinary: not required.
@@ -95,9 +99,16 @@ both licenses, free and paid. People don't have to take the source, only be able
 - **If Vesper is sold:** the source stays a public, free download without an account. That is
   more than the GPL asks (it could sit behind the same purchase) but can't be got wrong.
   Buyers may still pass on the ISO; the GPL doesn't allow forbidding that.
-- **USB sticks and laptops:** put the source tar on the same stick or disk. ISO plus source
-  is about 9 GB, so a 16 GB stick holds both. That is GPL-2 3(a) and GPL-3 6(a), and no
-  three-year offer is needed.
+- **USB sticks and laptops:** put the source on the same stick or disk. That is GPL-2 3(a)
+  and GPL-3 6(a), and no three-year offer is needed. ISO plus source is about 9 GB, so a
+  16 GB stick holds both, but not by copying two files: a written ISO takes over the
+  stick's partition table, and FAT32 can't hold a file over 4 GB. The way: write the ISO,
+  add a partition in the free space behind it, format it ext4 and copy the tar there (the
+  live-build manual describes this under "Using the space left on a USB stick"). Vesper
+  opens it; Windows may not show it, so the notice says so. To try on a real stick,
+  UEFI and BIOS. The simple fallback is a second stick in the same package.
+- **Mirrors and torrents:** whoever offers the ISO offers the source beside it. No mirror or
+  torrent of an ISO without its source tar.
 
 **Why not just link to Debian.** It is the tempting shortcut, and Debian says plainly that it
 isn't enough: "Pointing them only to an FTP server from a third party (i.e. the Debian
