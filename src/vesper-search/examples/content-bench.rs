@@ -800,7 +800,7 @@ fn clean(out: &mut String, s: &Store, dir: &Path) {
     let mut steps = Vec::new();
     loop {
         let t = Instant::now();
-        let more = s.clean_index(64).unwrap();
+        let more = s.clean_index(64).unwrap() == store::Cleaning::More;
         steps.push(t.elapsed());
         if !more {
             break;
