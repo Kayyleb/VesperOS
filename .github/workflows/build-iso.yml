@@ -30,7 +30,9 @@ jobs:
       # Only a warning until the first package is published: nobody can have an older one with
       # the same number yet. Then drop the "|| echo" (docs/plans/updates.md).
       - name: Has a changed package a new version?
-        run: sh tools/deb-version.sh origin/main || echo "::warning::a package changed without a new version"
+        env: # on main itself: what this push added
+          BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
+        run: sh tools/deb-version.sh "$BASE" || echo "::warning::a package changed without a new version"
       - name: Generated files match design/tokens.json
         run: |
           make gen

@@ -20,6 +20,8 @@ grep -Fx SystemdService=vesper-search.service /usr/share/dbus-1/services/org.ves
 grep -q '^License: GPL-3.0-or-later' /usr/share/doc/vesper-search/copyright
 grep -q '^Files: vendor/rusqlite-' /usr/share/doc/vesper-search/copyright
 
+sh "$(dirname "$0")/upgrade.sh" "$deb"
+
 home=$(mktemp -d)
 mkdir "$home/Docs"
 touch "$home/Docs/Smoke Test.txt"
