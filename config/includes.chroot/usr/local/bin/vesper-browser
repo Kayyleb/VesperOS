@@ -1,0 +1,58 @@
+#!/bin/sh
+# vesper-browser [URL...]: open Brave Origin, Vesper's browser. It isn't in the image, so the
+# first time this installs it (vesper-browser-install.service; no password, nothing to
+# choose), shows the progress in a small window (/usr/share/vesper/browser/Main.qml), and
+# then opens it with the links it was given.
+#
+# Closing the window doesn't stop the installation; Brave just doesn't open by itself then.
+# Opened again meanwhile, it adds its links to the ones waiting and raises the window.
+#
+# Tests set VESPER_BRAVE, VESPER_QML, VESPER_STATUS and VESPER_LIB.
+set -u
+
+brave=${VESPER_BRAVE:-/usr/bin/brave-origin-stable}
+qml=${VESPER_QML:-/usr/share/vesper/browser/Main.qml}
+status=${VESPER_STATUS:-/run/vesper-browser/status}
+lib=${VESPER_LIB:-/usr/lib/vesper}
+unit=vesper-browser-install.service
+
+installing() {
+	case $(systemctl show --property=ActiveState --value "$unit" 2>/dev/null) in
+	activating | deactivating) return 0 ;;
+	esac
+	return 1
+}
+
+# The program is there before the package is fully set up, so an installation that is still
+# running counts as not installed.
+if [ -x "$brave" ] && ! installing; then
+	exec "$brave" "$@"
+fi
+
+[ -n "${XDG_RUNTIME_DIR:-}" ] || { echo 'vesper-browser: XDG_RUNTIME_DIR is not set' >&2; exit 1; }
+links=$XDG_RUNTIME_DIR/vesper-browser.links
+
+# One window at a time: this shell holds the lock on descriptor 9 until the window closes.
+exec 9>>"$XDG_RUNTIME_DIR/vesper-browser.lock"
+if ! flock -n 9; then
+	[ "$#" = 0 ] || printf '%s\n' "$@" >>"$links"
+	"$lib/raise-window" org.vesper.browser.qml
+	exit 0
+fi
+: >"$links"
+[ "$#" = 0 ] || printf '%s\n' "$@" >>"$links"
+
+# The window reads the service's status file. 10: Brave is ready. Anything else: it was closed.
+# It is told which run's result is old news, so it doesn't show last time's error.
+stale=
+installing || stale=$(cut -d ' ' -f 1 "$status" 2>/dev/null)
+QML_XHR_ALLOW_FILE_READ=1 qml6 "$qml" -- "--stale=$stale" 9>&-
+[ "$?" = 10 ] || exit 0
+[ -x "$brave" ] || { echo "vesper-browser: $brave is missing" >&2; exit 1; }
+
+set --
+while IFS= read -r link; do
+	set -- "$@" "$link"
+done <"$links"
+rm -f "$links"
+exec "$brave" "$@" 9>&-

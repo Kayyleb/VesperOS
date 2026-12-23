@@ -1,0 +1,3 @@
+// Once Brave Origin is installed (by vesper-browser, Discover or apt), its own launcher entry
+// replaces Vesper's, which has the same name and would hide it.
+DPkg::Post-Invoke { "[ ! -x /usr/bin/brave-origin-stable ] || rm -f /usr/local/share/applications/brave-origin.desktop || true"; };
