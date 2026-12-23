@@ -72,6 +72,12 @@ for package in packages:
     builds = (builds - {"debhelper-compat"}) | {"debhelper", "build-essential", "lintian"}
     check(builds <= image, f"not in tools/deb-build.Dockerfile: {builds - image}")
 
+    # What it can't work without and no tool would notice.
+    needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
+             "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
+    depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
+    check(needs <= depends, f"Depends lacks {needs - depends}")
+
     # Every patch is used and says what it is for.
     patches = debian / "patches"
     if patches.is_dir():
@@ -90,7 +96,9 @@ def make(*args):
 plan = make("deb", "deb-rebuild", "deb-copyright")
 assert f"for p in {' '.join(packages)}; do" in plan, "make deb builds other packages than src/*/debian"
 assert "rm -f dist/${p}_* dist/$p-dbgsym_*;" in plan, "old packages would stay"
-assert plan.index("\tsh tools/build-deb.sh files $p dist;") < plan.index("build-deb.sh fetch $p dist")
+# All packages' files are checked before anything slow.
+assert plan.index("\tsh tools/build-deb.sh files $p dist;") < plan.index("docker "), plan
+assert plan.count("build-deb.sh files") == 1 and plan.index("docker build") < plan.index("build-deb.sh fetch $p dist")
 assert '-e ORIG_DIR=""' in plan, "make deb ORIG_DIR=... would do nothing"
 steps = {m.group(2): "--network none" in m.group(1)
          for m in re.finditer(r"^\s*docker run (.*) sh tools/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
@@ -120,7 +128,12 @@ assert re.search(r"^    needs: \[.*\bdeb\b.*\]$", build, re.M)
 assert 'pattern: "*-deb"\n          merge-multiple: true\n          path: dist\n' in build
 assert "run: make iso VESPER_DEBS=dist\n" in build
 check = re.search(r"^  check:\n(.*?)^  \S", workflow, re.M | re.S).group(1)
-assert "fetch-depth: 0 " in check and "run: sh tools/deb-version.sh origin/main ||" in check
+assert "fetch-depth: 0 " in check and 'run: sh tools/deb-version.sh "$BASE" ||' in check
+assert "BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}\n" in check
+# make lint reads the packages' scripts too.
+lint = subprocess.run(["make", "-n", "lint"], text=True, capture_output=True, check=True).stdout
+for script in [*Path("src").glob("*/*.sh"), *Path("src").glob("*/debian/post*")]:
+    assert f" {script} " in lint, f"make lint leaves out {script}"
 
 # The image checks that each is installed, unchanged.
 hook = Path("config/hooks/live/0970-vesper-packages.hook.chroot").read_text()
@@ -162,14 +175,36 @@ for script in sorted(runs):
         needs = f"tools/gen/{module}.py"
         assert not Path(needs).is_file() or needs in files, f"the source package leaves out {needs}"
 PY
-echo picture >"$theme/default-wallpapers/light.png"
-if deb files; then fail "a picture git doesn't track: must stop, not be left out in silence"; fi
-grep -Fqx default-wallpapers/light.png "$work/log" || fail "must name the picture git doesn't track"
-git -C "$theme" add -A
-if deb files; then fail "a file that is no picture: must stop before the container starts"; fi
-grep -q 'light.png: it is not a JPG or PNG' "$work/log" || fail "must say what is wrong with the picture"
-rm "$theme/default-wallpapers/light.png"
-git -C "$theme" add -A
+picture() { # FILE [hidden]: a 1x1 PNG, with a comment in it if asked
+    python3 -I - "$@" <<'PY'
+import struct, sys, zlib
+chunk = lambda name, body: struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+data += chunk(b"tEXt", b"Author\0Somebody") if "hidden" in sys.argv else b""
+open(sys.argv[1], "wb").write(data + chunk(b"IDAT", zlib.compress(b"\0\0")) + chunk(b"IEND", b""))
+PY
+}
+lake="$theme/default-wallpapers/misty lake.png"
+picture "$lake"
+if deb files; then fail "a picture git doesn't know: must stop, not be left out in silence"; fi
+grep -Fqx '    git add "default-wallpapers/misty lake.png"' "$work/log" || { cat "$work/log" >&2; fail "must show the command to run"; }
+(cd "$theme" && eval "$(grep 'git add' "$work/log")") || fail "the command it shows doesn't work"
+deb files || { cat "$work/log" >&2; fail "a picture that was added"; }
+grep -Fqx 'default-wallpapers/misty lake.png' "$work/out/vesper-theme.files" || fail "an added picture is left out"
+# Deleted, or swapped for another kind of file, without telling git.
+mv "$lake" "$work/lake.png"
+picture "$theme/default-wallpapers/pond.png" && git -C "$theme" add default-wallpapers/pond.png
+deb files || { cat "$work/log" >&2; fail "a deleted picture"; }
+grep -Fq 'misty lake.png was deleted' "$work/log" || fail "must say that the deleted picture is left out"
+if grep -F lake "$work/out/vesper-theme.files"; then fail "lists a deleted picture"; fi
+git -C "$theme" rm -q --cached "default-wallpapers/misty lake.png" default-wallpapers/pond.png
+rm "$theme/default-wallpapers/pond.png"
+# What is wrong with a picture comes before the advice to add it: it may hold a place and time.
+picture "$lake" hidden
+if deb files; then fail "a picture with hidden data: must stop"; fi
+grep -q 'misty lake.png holds hidden data' "$work/log" || fail "must say what is wrong with the picture"
+if grep -q 'git add' "$work/log"; then fail "must not advise to add a picture with hidden data"; fi
+rm "$lake"
 # What goes into the .orig, with stand-ins: only the list of files is of interest.
 mkdir "$work/fakes"
 real_tar=$(command -v tar)
@@ -185,7 +220,64 @@ deb files || fail "build-deb.sh files again"
 tar -tf "$work/out/vesper-theme_"*.orig.tar.xz | sed -e '/\/$/d' -e 's|^[^/]*/||' | LC_ALL=C sort >"$work/orig"
 sed -e '/^src\/vesper-theme\/debian\//d' -e 's|^src/vesper-theme/||' "$work/out/vesper-theme.files" |
     LC_ALL=C sort | diff - "$work/orig" || fail "what the .orig holds"
+# debian/rules checks that this source makes the files in usr/: each kind, changed, stops it.
+mkdir "$work/source"
+tar -C "$work/source" -xf "$work/out/vesper-theme_"*.orig.tar.xz
+built=$(echo "$work/source"/*)
+cp -R src/vesper-theme/debian "$built/"
+rules() { (cd "$built" && make -f debian/rules override_dh_auto_build) >"$work/log" 2>&1; }
+rules || { cat "$work/log" >&2; fail "debian/rules: the files in usr/ aren't the ones the source makes"; }
+for file in color-schemes/VesperDarkBlue.colors plasma/desktoptheme/Vesper/plasmarc \
+    plasma/look-and-feel/org.vesper.desktop/contents/defaults wallpapers/Vesper/metadata.json; do
+    cp "$built/usr/share/$file" "$work/kept"
+    echo changed >>"$built/usr/share/$file"
+    if rules; then fail "debian/rules accepts a $file that the source doesn't make"; fi
+    cp "$work/kept" "$built/usr/share/$file"
+done
+rules || fail "debian/rules, after putting the files back"
 echo 'PASS: the theme package'\''s source'
+
+# tools/new-version.sh, on the copy.
+cp tools/new-version.sh "$theme/tools/"
+changelog=$theme/src/vesper-theme/debian/changelog
+printf 'vesper-theme (0.3.9-2+deb13) trixie; urgency=medium\n\n  * x\n\n -- Vesper <vesper@example.invalid>  Wed, 23 Dec 2026 00:00:00 +0000\n' >"$changelog"
+cp "$changelog" "$work/before"
+version() { sh "$theme/tools/new-version.sh" "$@" >"$work/log" 2>&1; }
+version vesper-theme "New default wallpapers: the lake at dawn and the same lake at night, seen from the hut & the \\ 100% bridge" ||
+    { cat "$work/log" >&2; fail "new-version.sh"; }
+grep -q '0\.3\.10-1+deb13' "$work/log" || fail "new-version.sh must name the new version"
+python3 -I - "$changelog" "$work/before" <<'PY' || fail "the entry new-version.sh writes"
+import re, sys
+from email.utils import parsedate_to_datetime
+new, before = (open(path).read() for path in sys.argv[1:])
+assert new.endswith("\n\n" + before), new
+entry = new[:-len(before)]
+match = re.fullmatch(r"vesper-theme \(0\.3\.10-1\+deb13\) trixie; urgency=medium\n\n  \* (\S.*\n(?:    \S.*\n)*)\n"
+                     r" -- Vesper <vesper@example\.invalid>  (\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d \+0000)\n\n", entry)
+assert match, entry
+assert " ".join(match[1].split()) == ("New default wallpapers: the lake at dawn and the same lake at night, "
+                                      "seen from the hut & the \\ 100% bridge"), match[1]
+assert max(map(len, entry.splitlines())) <= 80 and not re.search(r" $", entry, re.M), entry
+parsedate_to_datetime(match[2])
+PY
+if command -v dpkg-parsechangelog >/dev/null 2>&1; then
+    [ "$(dpkg-parsechangelog -l "$changelog" -S Version 2>&1)" = '0.3.10-1+deb13' ] || fail "dpkg can't read the entry"
+fi
+cp "$changelog" "$work/before"
+for case in 'nothing-here|text' 'vesper-theme| ' '|text'; do
+    if version "${case%|*}" "${case#*|}"; then fail "new-version.sh accepted '$case'"; fi
+done
+if version vesper-theme; then fail "new-version.sh accepted a missing text"; fi
+cmp -s "$changelog" "$work/before" || fail "new-version.sh changed the file and failed"
+for package in vesper-search vesper-icons-fluent; do
+    mkdir -p "$theme/src/$package/debian"
+    cp "src/$package/debian/changelog" "$theme/src/$package/debian/"
+    if version $package text; then fail "new-version.sh accepted $package, whose version is elsewhere too"; fi
+    cmp -s "src/$package/debian/changelog" "$theme/src/$package/debian/changelog" || fail "new-version.sh changed $package"
+done
+sed '1s/0\.3\.10-1/0.4.0~rc1-1/' "$work/before" >"$changelog"
+if version vesper-theme text; then fail "new-version.sh accepted a pre-release"; fi
+echo 'PASS: new-version.sh'
 
 # tools/stage-debs.sh in a small tree.
 tree=$work/tree

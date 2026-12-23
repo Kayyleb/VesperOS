@@ -101,7 +101,7 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   package: their hashes must be the ones in its `.dsc`, and they must hold what the
   checkout does, or the build stops and asks for a new version.
 - **Raising the version is checked three times.** On every push CI compares the branch with
-  where it left `main` (`tools/deb-version.sh`): changed code needs a new version, changed
+  where it left `main` (`tools/deb-version.sh`; on `main`, with what it was before the push): changed code needs a new version, changed
   packaging a new revision, one per pull request (only a warning until the first package
   is published). `ORIG_DIR` catches it when building.
   Publishing refuses different bytes under an existing version (step 4 of the order of
@@ -112,7 +112,14 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   Vesper's patches or its extra icon a new revision.
 - **`vesper-theme`'s source** also holds `design/tokens.json`, the generators and
   `default-wallpapers/`, which its files are made from; the build checks that they agree. So
-  a new color or picture needs a new version of it.
+  a new color or picture needs a new version of it (`sh tools/new-version.sh vesper-theme
+  "What changed"` writes the entry).
+- **A newer Breeze** could need a file that the `vesper` login theme doesn't link to. There is
+  no upper version limit on `sddm-theme-breeze` for that: apt would then hold Plasma back, or
+  remove `vesper-theme` and with it the whole look. Without the file, SDDM shows its plain
+  built-in login screen and people can still log in (tried). Trixie keeps Plasma 6.3, and
+  `tests/packages/vesper-theme.sh`, which compares the theme with Breeze's real files, fails
+  before a rebuild for a newer Plasma (backports, Debian 14) is published.
 - **What goes in:** only files git tracks; an unknown file in the folder stops the build,
   so a private note is never published. The crates are downloaded for every build and
   checked against `Cargo.lock`.
@@ -296,9 +303,10 @@ Every release, in CI:
    installed-disk fixture kept (CI artifacts expire after days), the first one before the
    second release needs it.
 
-Weekly, without a release: the launcher and Settings checks (`0430`, `0420`) run against
-current trixie, because the launcher uses Plasma's private `kicker` module and a Debian
-point release could change it on installed machines.
+Weekly, without a release: the launcher and Settings checks (`0430`, `0420`) and
+`tests/packages/vesper-theme.sh` run against current trixie, because the launcher uses
+Plasma's private `kicker` module and the login screen Breeze's files, and a Debian point
+release could change them on installed machines.
 
 ### 6. Debian releases
 

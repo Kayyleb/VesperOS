@@ -255,11 +255,18 @@ works files "a clean checkout"
     grep -v -e /target/ -e '\.log$' -e DS_Store | LC_ALL=C sort >"$work/want"
 LC_ALL=C sort "$out/vesper-search.files" | diff -u "$work/want" - || fail "the file list"
 echo secret >"$crate/my-notes.txt"
-refuses files "a file git doesn't know" src/vesper-search/my-notes.txt
+refuses files "a file git doesn't know" '    git add "src/vesper-search/my-notes.txt"'
 rm "$crate/my-notes.txt"
 echo secret >"$crate/debian/notes"
 refuses files "a file git doesn't know in debian/" src/vesper-search/debian/notes
 rm "$crate/debian/notes"
+# A deleted file is left out, and named.
+mv "$crate/src/main.rs" "$work/main.rs"
+works files "a deleted file"
+grep -Fq 'src/vesper-search/src/main.rs was deleted' "$work/log" || fail "files: must name the deleted file"
+if grep -F main.rs "$out/vesper-search.files"; then fail "files: lists a deleted file"; fi
+works fetch "a deleted file"
+mv "$work/main.rs" "$crate/src/"
 mv "$tree/.git" "$work/git"
 echo 'gitdir: /nonexistent' >"$tree/.git"
 refuses files "a checkout git can't read" ""

@@ -69,6 +69,12 @@ refuses "a changed LICENSE, which is in the .orig" "needs a new version"
 
 # main moves on; a branch without changes of its own still passes.
 g checkout -q main && g merge -q code
+# On main itself CI names the commit main was at before the push.
+before=$(g rev-parse HEAD)
+echo direct >"$crate/src/main.rs" && commit direct
+passes "main compared with itself, which can't see it"
+if sh "$repo/tools/deb-version.sh" "$before" >"$work/log" 2>&1; then fail "accepted a commit made on main without a new version"; fi
+g reset -q --hard "$before"
 g checkout -q other
 passes "a branch from before main's new version"
 
