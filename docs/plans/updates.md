@@ -102,7 +102,8 @@ different bytes under an existing package, version and architecture is refused.
   checkout does, or the build stops and asks for a new version.
 - **Raising the version is checked three times.** On every push CI compares the branch with
   where it left `main` (`tools/deb-version.sh`): changed code needs a new version, changed
-  packaging a new revision, one per pull request. `ORIG_DIR` catches it when building.
+  packaging a new revision, one per pull request (only a warning until the first package
+  is published). `ORIG_DIR` catches it when building.
   Publishing refuses different bytes under an existing version (step 4 of the order of
   work, not built yet); only that also sees a change that comes from the tools, such as a
   newer compiler.

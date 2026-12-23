@@ -135,7 +135,7 @@ assert 'make iso VESPER_DEB="$(ls dist/vesper-search_*_amd64.deb)"' in workflow
 assert "path: dist/*.deb\n" in job
 assert "vesper-search*_amd64.deb" not in workflow + Path("Makefile").read_text()
 check = re.search(r"^  check:\n(.*?)^  \S", workflow, re.M | re.S).group(1)
-assert "fetch-depth: 0 " in check and "run: sh tools/deb-version.sh origin/main\n" in check
+assert "fetch-depth: 0 " in check and "run: sh tools/deb-version.sh origin/main ||" in check
 PY
 echo 'PASS: versions, package files, licenses, Makefile and CI agree'
 
