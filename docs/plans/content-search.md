@@ -45,7 +45,7 @@ users ask for legacy `.doc`, MOBI or FB2.
 
 | Group (policy name) | Types | How | Step |
 |---|---|---|---|
-| `text` | `text/plain` and its subclasses in shared-mime-info (Markdown, source code, shell, JSON, YAML, TOML, CSV, ...), minus HTML, SVG, XML and RTF, and minus mail, calendars and contacts (`.eml .mbox .ics .vcf`, which shared-mime-info also counts as plain text; to confirm, below) | UTF-8 (BOM stripped), UTF-16 with a BOM; anything else is skipped | 1b |
+| `text` | `text/plain` and its subclasses in shared-mime-info (Markdown, source code, shell, JSON, YAML, TOML, CSV, ...), minus HTML, SVG, XML and RTF, and minus mail, calendars and contacts (`.eml .mbox .ics .vcf` and the like, which shared-mime-info also counts as plain text; the owner's decision, below) | UTF-8 (BOM stripped), UTF-16 with a BOM; anything else is skipped | 1b |
 | `office` | ODF text, spreadsheet, presentation (`.odt .ods .odp .fodt`); OOXML (`.docx .xlsx .pptx`) | own ZIP reader + `quick-xml` | 4 |
 | `ebook` | EPUB 2 and 3 | own ZIP reader, `container.xml` to the OPF spine, XHTML through `quick-xml` | 4 or later |
 | `html` | `.html .htm` | own small stripper (below), not an XML parser | 4 or later |
@@ -352,10 +352,10 @@ checkpoint):
     variables set in shell start-up files. So folders are also recognised by what they
     hold: a folder with `.gpg-id` (pass), `pubring.kbx`, `trustdb.gpg` or
     `private-keys-v1.d` is never read, nor anything below it;
-  - every mount M3 skips (Plasma Vaults, network shares), and, until the owner decides
-    otherwise (below), anything on a filesystem other than home's own. An unlocked LUKS or
-    VeraCrypt drive looks like any ext4 disk, and its text would land in
-    `~/.local/state`, perhaps on a disk that isn't encrypted;
+  - every mount M3 skips (Plasma Vaults, network shares), and anything on another drive:
+    USB sticks, external and second drives, so any filesystem other than home's own (the
+    owner's decision). An unlocked LUKS or VeraCrypt drive looks like any ext4 disk, and
+    its text would land in `~/.local/state`, perhaps on a disk that isn't encrypted;
   - by name (case-insensitive, `-`, `_` and spaces counted alike): `id_rsa`, `id_dsa`,
     `id_ecdsa`, `id_ed25519` and other `id_*` without `.pub`; `*.pem *.key *.p12 *.pfx
     *.kdbx *.kdb *.gpg *.pgp *.asc *.age *.ovpn`; `credentials`, `known_hosts`,
@@ -410,19 +410,21 @@ checkpoint):
 
 - **Policy file** (`search.conf`; older builds already ignore unknown keys):
   `content=true|false`, `content_types=text,office,ebook,html,pdf`, `content_exclude=PATH`
-  (repeatable, escaped as `exclude`), `content_max_mb=1024`.
+  (repeatable, escaped as `exclude`), `content_max_mb=1024`, `content_snippets=true|false`
+  (show the matching text in results, default true).
 - **`org.vesper.Search1`** (methods added, none changed):
   - `Policy()` gains `content`, `contentTypes` (`as`), `contentExcludes` (`as`),
-    `contentMaxMb` (`u`).
+    `contentMaxMb` (`u`), `contentSnippets` (`b`).
   - `Status()` gains `content` (`off`, `waiting`, `reading`, `current`, `full`, `paused`,
     `deleting`, `error`), `content_docs`, `content_pending`, `content_failed`,
     `content_bytes`, `content_max_bytes`, and `content_reason` (for example "PDF needs
     Landlock").
   - `SetContent(b)`, `SetContentTypes(as)`, `AddContentExclude(s)`,
-    `RemoveContentExclude(s)`, `SetContentMaxMb(u)`, `ReadContentNow()`. They follow the
+    `RemoveContentExclude(s)`, `SetContentMaxMb(u)`, `SetContentSnippets(b)`, `ReadContentNow()`. They follow the
     M3 path rules and error names, with no path or text in error messages, and refuse
     sandboxed callers as above.
-- **KRunner (`Match`):** content results as above; `subtext` is `“snippet” · ~/Folder`
+- **KRunner (`Match`):** content results as above; `subtext` is `“snippet” · ~/Folder`, or
+  the folder alone when the user hides the matching text (`content_snippets=false`)
   (KRunner 6.13 reads only `urls`, `category`, `subtext`, `multiline`, `actions` and
   `icon-data` from a D-Bus match). Ids, `Run` and "Open Containing Folder" are unchanged.
 - **Launcher:** no change planned. Its second line elides in the middle (right for paths).
@@ -551,7 +553,8 @@ Every step's PR updates the README for what it ships, and only that.
    exports or tokens, but it can't recognise every secret: skip folders that hold them. It
    reads only while the computer is plugged in and you're away. Nothing leaves this
    computer, but a backup of your home folder may include the copy. If your disk isn't encrypted, the copy is as readable as the files."
-   A "Show text in results" switch (on; to confirm with the owner), file-type checkboxes, "Folders whose text isn't read", status ("Reading documents, N
+   A "Show matching text in results" switch, on by default: off, results show file names only
+   and no text is read for them. File-type checkboxes, "Folders whose text isn't read", status ("Reading documents, N
    waiting", "Waiting until you're away", "N documents, X MB of Y", "Full: the oldest
    documents' text makes room", the `content_reason`), a turn-off confirmation with
    Retry, and the Baloo switch's note. Tests: the QML harness of M3 step 3a (each call and
@@ -589,19 +592,21 @@ the Baloo switch deletes the text index; sandboxed apps keep name results but ge
 document text. Implementation may start before Codex critiques this plan; Codex reviews
 plan and code when it can.
 
+Decided on 2026-12-22:
+
+- **Other drives aren't read:** no text from files on USB sticks, external or second
+  drives. Their file names can still be found as M3 does.
+- **Mail and calendar files aren't read** (`.eml`, `.mbox`, `.ics` and the like, contacts
+  included).
+- **Results show the matching text by default,** and Settings gets a switch that hides it,
+  so that only file names show.
+- **Chinese, Japanese and Thai:** pairs of letters were to be tested before more of
+  document search is built. Done: they are what the index uses now
+  (`docs/plans/content-search-cjk-results.md`).
+
 ## To confirm with the owner
 
-1. **Chinese, Japanese and Thai.** Accept in the first version that rare phrases in these
-   scripts often find nothing, or store pairs of characters from the start (more disk
-   space)? Changing later means reading every document again, so decide before step 2a.
-   Recommended: measure pairs first, and use them if the index grows by less than about
-   half.
-2. **Other drives.** Text only from home's own disk (recommended), or also from added
-   folders on other drives, which copies text from an encrypted drive to this one?
-3. **A "Show text in results" switch**, for people who share their screen: any three letters
-   typed can put private text on it. Recommended: yes, on by default.
-4. **Mail, calendars and contacts** saved as files: left out (recommended), or searched as
-   text?
+Nothing open.
 
 ## Checked, and not checked
 
