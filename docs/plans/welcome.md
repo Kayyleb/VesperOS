@@ -275,12 +275,12 @@ the page says "connected to a network", never "online".
 - **Light and dark:** follows the color scheme, including a change made on the Look page.
 - **Motion:** only Kirigami's durations, so turning animations off in Plasma turns them
   off here.
-- **Size:** 34 by 28 grid units, clamped to 90% of `Screen.desktopAvailableWidth` and
+- **Size:** 34 by 28 grid units (or lines of text, once the font is larger than those), clamped to 90% of `Screen.desktopAvailableWidth` and
   `Screen.desktopAvailableHeight`; at least 22 by 20. On 1280x720 at 125% (1024x576
   logical, less the top bar and dock) the window is about 610 by 410. The words scroll when
   they don't fit, and the picture gives way to them; the buttons, Back and the dots are outside
-  what scrolls. A QML test loads every page at three sizes, the minimum among them, and checks
-  that they stay inside the window.
+  what scrolls. A QML test loads every page at three sizes, the minimum among them, and checks,
+  with the usual font and a large one, that they stay inside the window.
 - **Icon:** Welcome has its own (the logo's tile with its colors the other way round), and the
   installer's carries a badge, so the dock doesn't show the launcher's icon three times.
 

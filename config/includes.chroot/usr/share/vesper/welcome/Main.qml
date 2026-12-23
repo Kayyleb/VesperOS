@@ -33,12 +33,22 @@ QQC2.ApplicationWindow {
     }
 
     title: "Welcome to Vesper"
-    // 34 by 28 grid units, which the pages fill, at most 90% of the usable screen, at least
-    // 22 by 20. The same for every page, so the window doesn't jump.
-    minimumWidth: Kirigami.Units.gridUnit * 22
-    minimumHeight: Kirigami.Units.gridUnit * 20
-    width: fit(Kirigami.Units.gridUnit * 34, minimumWidth, Screen.desktopAvailableWidth)
-    height: fit(Kirigami.Units.gridUnit * 28, minimumHeight, Screen.desktopAvailableHeight)
+    // Sizes are in grid units, or in lines of text once the font is larger than those (a grid
+    // unit doesn't follow the font).
+    property font textFont: Kirigami.Theme.defaultFont // Tests change it.
+    font: textFont
+    readonly property int unit: Math.max(Kirigami.Units.gridUnit, Math.ceil(metrics.height))
+    FontMetrics {
+        id: metrics
+        font: root.textFont
+    }
+
+    // 34 by 28 units, which the pages fill, at most 90% of the usable screen, at least 22 by
+    // 20. The same for every page, so the window doesn't jump.
+    minimumWidth: Math.min(unit * 22, Screen.desktopAvailableWidth)
+    minimumHeight: Math.min(unit * 20, Screen.desktopAvailableHeight)
+    width: fit(unit * 34, minimumWidth, Screen.desktopAvailableWidth)
+    height: fit(unit * 28, minimumHeight, Screen.desktopAvailableHeight)
 
     // The size wanted, cut to 90% of the usable screen, but never under the minimum.
     function fit(wanted, minimum, available) {
@@ -244,53 +254,61 @@ QQC2.ApplicationWindow {
                         readonly property int margin: Kirigami.Units.gridUnit
                         anchors.centerIn: parent
                         // Short lines are easier to read; the page's own content may be wider.
-                        width: Math.min(parent.width - 2 * Kirigami.Units.gridUnit * 1.5, Kirigami.Units.gridUnit * 27)
+                        width: Math.min(parent.width - root.unit * 2, root.unit * 27)
                         spacing: Kirigami.Units.largeSpacing
 
                         Kirigami.Icon {
                             objectName: "picture"
                             source: root.page.icon
-                            visible: root.height >= Kirigami.Units.gridUnit * 25
+                            // Only when it and the words fit; the words don't depend on it.
+                            visible: scroll.height >= texts.implicitHeight + Layout.preferredHeight + Layout.bottomMargin
+                                                      + block.spacing + 2 * block.margin
                             Layout.alignment: Qt.AlignHCenter
-                            Layout.preferredWidth: Kirigami.Units.gridUnit * 5
-                            Layout.preferredHeight: Kirigami.Units.gridUnit * 5
+                            Layout.preferredWidth: root.unit * 5
+                            Layout.preferredHeight: root.unit * 5
                             Layout.bottomMargin: Kirigami.Units.largeSpacing
                             Accessible.ignored: true
                         }
 
-                        Kirigami.Heading {
-                            id: headingItem
-                            objectName: "heading"
-                            level: 1
-                            text: root.page.title
-                            color: tokens.text
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 2.2
-                            font.weight: Font.DemiBold
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
+                        ColumnLayout {
+                            id: texts
+                            spacing: Kirigami.Units.largeSpacing
                             Layout.fillWidth: true
-                            Accessible.role: Accessible.Heading
-                            Accessible.name: text
-                            // Focus goes here on each page and never to the lines, so a screen
-                            // reader gets them with the heading.
-                            Accessible.description: root.page.lines.concat(root.page.note || []).join(" ")
-                            Component.onCompleted: root.heading = headingItem
-                        }
 
-                        Repeater {
-                            model: root.page.lines
-                            QQC2.Label {
-                                objectName: "line"
-                                required property string modelData
-                                required property int index
-                                text: modelData
-                                color: index === 0 ? tokens.text : tokens.sub
-                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
+                            Kirigami.Heading {
+                                id: headingItem
+                                objectName: "heading"
+                                level: 1
+                                text: root.page.title
+                                color: tokens.text
+                                font.pointSize: root.textFont.pointSize * 2.2
+                                font.weight: Font.DemiBold
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.Wrap
                                 Layout.fillWidth: true
-                                Accessible.role: Accessible.StaticText
+                                Accessible.role: Accessible.Heading
                                 Accessible.name: text
+                                // Focus goes here on each page and never to the lines, so a screen
+                                // reader gets them with the heading.
+                                Accessible.description: root.page.lines.concat(root.page.note || []).join(" ")
+                                Component.onCompleted: root.heading = headingItem
+                            }
+
+                            Repeater {
+                                model: root.page.lines
+                                QQC2.Label {
+                                    objectName: "line"
+                                    required property string modelData
+                                    required property int index
+                                    text: modelData
+                                    color: index === 0 ? tokens.text : tokens.sub
+                                    font.pointSize: root.textFont.pointSize * 1.1
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: text
+                                }
                             }
                         }
                     }
@@ -312,7 +330,7 @@ QQC2.ApplicationWindow {
                         main: index === 0
                         text: modelData.text
                         Layout.fillWidth: true
-                        Layout.minimumWidth: Kirigami.Units.gridUnit * 14
+                        Layout.minimumWidth: root.unit * 14
                         onClicked: root.act(modelData.command)
                     }
                 }
@@ -324,7 +342,7 @@ QQC2.ApplicationWindow {
                 // every page.
                 text: root.page.note || " "
                 color: tokens.sub
-                font: Kirigami.Theme.smallFont
+                font.pointSize: root.textFont.pointSize * 0.85
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
@@ -337,7 +355,7 @@ QQC2.ApplicationWindow {
             Item {
                 objectName: "footer"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 3
+                Layout.preferredHeight: root.unit * 3
                 PageButton {
                     objectName: "backButton"
                     visible: !root.first
@@ -381,7 +399,7 @@ QQC2.ApplicationWindow {
         contentItem: QQC2.Label {
             text: button.text
             color: button.main ? Kirigami.Theme.highlightedTextColor : tokens.text
-            font.pointSize: Kirigami.Theme.defaultFont.pointSize * (button.main ? 1.1 : 1)
+            font.pointSize: root.textFont.pointSize * (button.main ? 1.1 : 1)
             font.weight: button.main ? Font.DemiBold : Font.Normal
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter

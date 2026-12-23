@@ -397,10 +397,18 @@ Item {
             }
 
             // Buttons, note and dots inside the window, and every word reachable by scrolling:
-            // a small screen, the window's minimum (sizes are in units of the font's, so this is
-            // also what a large font leaves on a normal screen), and the usual size.
-            function test_small_window_keeps_everything_inside() {
-                const unit = Kirigami.Units.gridUnit
+            // a small screen, the window's minimum, and the usual size, each also with a font
+            // 1.6 times the size.
+            function test_small_window_keeps_everything_inside_data() {
+                return [{ tag: "usual font", scale: 1 }, { tag: "large font", scale: 1.6 }]
+            }
+
+            function test_small_window_keeps_everything_inside(data) {
+                const usual = app.textFont, usualUnit = app.unit
+                app.textFont = Qt.font({ family: usual.family, pointSize: usual.pointSize * data.scale })
+                if (data.scale > 1)
+                    verify(app.unit > usualUnit * 1.2, "the window's sizes follow the font: " + app.unit)
+                const unit = app.unit
                 for (const size of [[920, 410], [unit * 22, unit * 20], [unit * 34, unit * 28]]) {
                     for (const setup of [modes.live, modes.liveNoInstaller, modes.first, modes.reopened]) {
                         reset(setup, 1)
@@ -442,6 +450,7 @@ Item {
                 verify(block.y >= 0 && block.y + block.height <= block.parent.height, "all of them can be scrolled to")
                 const main = button("pageButton0"), at = main.mapToItem(root(), 0, 0)
                 verify(at.y >= 0 && at.y + main.height <= root().height, "the main button still shows")
+                app.textFont = usual
             }
 
             function test_installer_page() {

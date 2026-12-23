@@ -44,12 +44,13 @@ Item {
             }
 
             function test_default_size() {
-                const unit = Kirigami.Units.gridUnit
-                compare(app.minimumWidth, unit * 22)
-                compare(app.minimumHeight, unit * 20)
+                const unit = app.unit
+                verify(unit >= Kirigami.Units.gridUnit)
+                compare(app.minimumWidth, Math.min(unit * 22, Screen.desktopAvailableWidth))
+                compare(app.minimumHeight, Math.min(unit * 20, Screen.desktopAvailableHeight))
                 // 34 by 28 grid units, at most 90% of the usable screen, never under the minimum.
-                const wantWidth = app.fit(unit * 34, unit * 22, Screen.desktopAvailableWidth)
-                const wantHeight = app.fit(unit * 28, unit * 20, Screen.desktopAvailableHeight)
+                const wantWidth = app.fit(unit * 34, app.minimumWidth, Screen.desktopAvailableWidth)
+                const wantHeight = app.fit(unit * 28, app.minimumHeight, Screen.desktopAvailableHeight)
                 compare(app.width, wantWidth)
                 compare(app.height, wantHeight)
                 verify(app.width <= unit * 34 && app.height <= unit * 28, "never bigger than 34 by 28 grid units")
