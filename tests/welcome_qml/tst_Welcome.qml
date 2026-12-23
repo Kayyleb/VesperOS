@@ -205,6 +205,49 @@ Item {
                 compare(app.heading.text, "Welcome to Vesper")
             }
 
+            // Started at login: "seen" is recorded at the window's first frame, once. Without
+            // --report-shown, never.
+            function test_reports_its_first_frame_once() {
+                reset(modes.live, 4)
+                app.requestUpdate()
+                settle()
+                compare(ran.count, 0, "started by hand: nothing recorded")
+                compare(app.reported, false)
+                app.argv = ["qml6", "Main.qml", "--live", "--report-shown"]
+                compare(ran.count, 0, "not before a frame is drawn")
+                app.requestUpdate()
+                tryCompare(ran, "count", 1, 5000, "recorded at a frame")
+                compare(ran.signalArguments[0][0], "vesper-welcome --shown")
+                app.go("network")
+                app.requestUpdate()
+                settle()
+                compare(ran.count, 1, "once")
+                app.reported = false
+            }
+
+            // The boot test (tests/boot/boot-smoke.sh) presses these keys blind.
+            function test_tab_order_on_the_live_pages() {
+                reset(modes.live, 1)
+                tryVerify(() => app.heading.activeFocus)
+                for (const name of ["pageButton0", "pageButton1", "backButton", "nextButton"]) {
+                    keyClick(Qt.Key_Tab)
+                    compare(app.activeFocusItem.objectName, name, "live page")
+                }
+                // Alt+Left and Alt+Right start over from the heading, wherever the focus was.
+                keyClick(Qt.Key_Left, Qt.AltModifier)
+                compare(app.currentId, "live")
+                keyClick(Qt.Key_Right, Qt.AltModifier)
+                compare(app.currentId, "network")
+                tryVerify(() => app.heading.activeFocus)
+                for (const name of ["pageButton0", "backButton", "nextButton"]) {
+                    keyClick(Qt.Key_Tab)
+                    compare(app.activeFocusItem.objectName, name, "network page")
+                }
+                keyClick(Qt.Key_Return)
+                verify(!app.visible, "Finish closes the window")
+                app.visible = true
+            }
+
             function test_tab_reaches_the_buttons() {
                 reset(modes.live, 4)
                 tryVerify(() => app.heading.activeFocus)
