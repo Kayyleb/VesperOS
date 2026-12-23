@@ -113,6 +113,30 @@ frame("diff-25", 400, 2400, 1200, (0, 25, 0))
 # Each colored pixel is at the tolerance boundary for the test color #27384A.
 frame("dark-pending", 0, 0, 399, (45, 50, 80))
 frame("dark-desktop", 0, 0, 400, (45, 50, 80))
+
+# Welcome's window. Only the middle of the frame counts (rows 10-29, columns 25-74, 1000
+# pixels): the edges change completely in each of these. welcome-live has nothing in the
+# middle; the next page changes exactly 1% of it, a moved focus ring one pixel less. The strip
+# beside Welcome is rows 4-33, columns 11-23 (390 pixels): the installer changes just over 25%
+# of it (98), and exactly 1% of the middle.
+def middle(name, count, edge, beside=None):
+    rows = bytearray()
+    for y in range(40):
+        rows += b"\0"
+        for x in range(100):
+            inside = 10 <= y < 30 and 25 <= x < 75
+            on = ((y - 10) * 50 + x - 25) < count if inside else edge
+            if beside is not None and 4 <= y < 34 and 11 <= x < 24:
+                on = ((y - 4) * 13 + x - 11) < beside
+            rows += bytes(target) if on else bytes(3)
+    png(f"{name}.png", 100, 40, 8, 2, bytes(rows))
+
+middle("welcome-live", 0, False)
+middle("welcome-focus", 9, True)
+middle("welcome-next", 10, True)
+middle("installer-behind", 9, True, 390)
+middle("installer-thin", 1000, True, 97)
+middle("installer", 10, True, 98)
 PY
 
 fraction() {
@@ -223,6 +247,17 @@ for case in '2-0 6-4 0.0' 'desktop desktop 0.0' 'dark desktop 0.6975' 'desktop d
         exit 1
     fi
 done
+for case in '--middle welcome-focus 9 1000' '--middle welcome-next 10 1000' '--middle installer 10 1000' \
+    '--beside installer 98 390' '--beside installer-thin 97 390' '--beside welcome-live 0 390'; do
+    set -- $case
+    actual=$(python3 -I tests/boot/frame_color.py --diff "$work/welcome-live.png" "$work/$2.png" "$1")
+    LC_ALL=C awk -v f="$actual" -v n="$3" -v of="$4" 'BEGIN { d = f * of - n; exit !(d < 0.001 && d > -0.001) }' ||
+        { echo "FAIL: --diff $1 for $2 reported $actual, expected $3/$4" >&2; exit 1; }
+done
+if python3 -I tests/boot/frame_color.py --diff "$work/dark.png" "$work/dark.png" --center >"$work/out" 2>&1; then
+    echo 'FAIL: --diff accepted an unknown option' >&2
+    exit 1
+fi
 if diff_of desktop 2-0 >"$work/out" 2>"$work/error" ||
     ! grep -q 'frames differ in size' "$work/error"; then
     echo 'FAIL: --diff accepted frames of different sizes' >&2
@@ -322,13 +357,19 @@ from pathlib import Path
 fixtures = Path(os.environ["BOOT_TEST_WORK"])
 (fixtures / "qemu-args").write_text("\n".join(sys.argv[1:]) + "\n")
 # The boot report as a real UART delivers it: CRLF line endings.
-report = ["== vesper-boot-profile part 1", "== marks", "12.00 profile started"]
+launcher_failure = os.environ["BOOT_TEST_LAUNCHER_FAILURE"]
+mode = "--first-login" if launcher_failure == "welcome-mode" else "--live --installer --report-shown"
+report = ["== vesper-boot-profile part 1", "== marks", "12.00 profile started", "== welcome",
+          f"welcome: qml6 /usr/share/vesper/welcome/Main.qml -- {mode}",
+          "welcome: not shown" if launcher_failure == "welcome-not-shown" else "welcome: shown"]
 if os.environ["BOOT_TEST_PROFILE"] != "partial":
     report.append("== vesper-boot-profile done")
 Path("artifacts/boot-profile.txt").write_bytes("".join(line + "\r\n" for line in report).encode())
-frames = iter(("dark", os.environ["BOOT_TEST_AT_30"], os.environ["BOOT_TEST_FINAL"]))
+# The harness's own frames before it turns to Welcome: a long run starts at the first light one.
+frames = ["dark", os.environ["BOOT_TEST_AT_30"]]
+if int(os.environ["BOOT_TEST_SECONDS"]) < 420:
+    frames.append(os.environ["BOOT_TEST_FINAL"])
 dark_on = int(os.environ["BOOT_TEST_DARK_ON"])
-launcher_failure = os.environ["BOOT_TEST_LAUNCHER_FAILURE"]
 suffix = "threshold" if os.environ["BOOT_TEST_FINAL"] == "at-threshold" else "desktop"
 phase = None
 opens = 0
@@ -359,18 +400,43 @@ def set_choice(value):
 
 
 set_choice(choice)
+# Welcome and the installer: a file each while they are open, as their locks in the real guest.
+welcome_open, calamares = Path("welcome-open"), Path("calamares-running")
+welcome_open.touch()
+for lock in ("vesper-install", "vesper-welcome"):
+    (runtime / f"{lock}.lock").touch()
 for program, body in {
     "vesper-settings": """
         [ "$BOOT_TEST_LAUNCHER_FAILURE" != no-page ] || exit 0
         until [ -e page-opened ]; do sleep 1; done
         touch guest-run/1000/vesper-file-search.lock""",
     "sleep": 'exec /bin/sleep 0.02',
-    "timeout": """[ "$BOOT_TEST_LAUNCHER_FAILURE" != no-page ] || exit 1
+    "vesper-welcome": "[ $# = 0 ] && touch welcome-open",
+    "pgrep": """
+        case "$*" in
+            '-x calamares') [ -e calamares-running ] ;;
+            '-xc qml6') if [ "$BOOT_TEST_LAUNCHER_FAILURE" = second-window ]; then echo 2; else echo 1; fi ;;
+            *) exit 2 ;;
+        esac""",
+    "pkill": """
+        case "$*" in
+            '-x calamares') [ -e calamares-running ] && { [ "$BOOT_TEST_LAUNCHER_FAILURE" = installer-stays ] || rm calamares-running; } ;;
+            '-x kcmshell6') exit 1 ;;
+            *) exit 2 ;;
+        esac""",
+    "timeout": """
+        case "$BOOT_TEST_LAUNCHER_FAILURE $*" in 'no-page '*vesper-file-search*|'no-installer '*) exit 1 ;; esac
         # The real limit, capped at 60 s: opening Settings and typing in it can take more
         # than 15 s on a slow runner, and the page marker's wait must outlast that.
         exec "$BOOT_TEST_PYTHON" -I -c 'import subprocess, sys
 sys.exit(subprocess.run(sys.argv[2:], timeout=min(float(sys.argv[1]), 60)).returncode)' "$@" """,
-    "flock": '[ "$*" = "-s guest-run/1000/vesper-file-search.lock true" ] && [ -f "$2" ]',
+    "flock": """
+        case "$*" in
+            '-s guest-run/1000/vesper-file-search.lock true') [ -f "$2" ] ;;
+            '-w 10 guest-run/1000/vesper-install.lock true') [ ! -e calamares-running ] ;;
+            '-w 5 guest-run/1000/vesper-welcome.lock true') [ ! -e welcome-open ] ;;
+            *) exit 2 ;;
+        esac""",
     "vesper-file-search": '[ "$#" = 0 ] && echo "$CHOICE"',
     "systemctl": """
         case "$*" in
@@ -385,12 +451,27 @@ sys.exit(subprocess.run(sys.argv[2:], timeout=min(float(sys.argv[1]), 60)).retur
         esac""",
     "vesper-search": '[ "$BOOT_TEST_LAUNCHER_FAILURE" = missing-result ] || echo "stub-index $*"',
     "journalctl": 'echo "stub-journal $*"',
-    "sudo": '[ "$*" = "-n tee /dev/ttyS1" ] && cat >>probe.log'
+    "sudo": """
+        case "$*" in
+            '-n tee /dev/ttyS1') cat >>probe.log ;;
+            '-n pkill -x calamares') pkill -x calamares ;;
+            *) exit 2 ;;
+        esac"""
 }.items():
     executable = guest_bin / program
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
 guest_env = dict(os.environ, HOME=str(home), PATH=str(guest_bin) + ":/usr/bin:/bin")
+
+
+def character(key):
+    chars = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
+             "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
+             "shift-7": "&", "shift-backslash": "|", "semicolon": ";", "equal": "=",
+             "shift-8": "*", "shift-9": "(", "shift-0": ")", "shift-apostrophe": '"'}
+    char = chars.get(key, key.removeprefix("shift-").upper() if key.startswith("shift-") else key)
+    assert len(char) == 1, key
+    return char
 
 
 def guest_command(text):
@@ -407,8 +488,103 @@ def run_guest(text, ready=True):
     return subprocess.run(guest_command(text), env=env).returncode
 
 
-def markers():
+def lines():
     return Path("probe.log").read_text().splitlines()
+
+
+def markers():  # Those of the later checks.
+    return [m for m in lines() if m.split("-")[0] not in ("single", "installer", "ended", "finished")]
+
+
+class Welcome:
+    """The window as the QML tests describe it: its pages, Tab order and buttons."""
+
+    order = (("heading", "install", "try", "back", "next"), ("heading", "settings", "back", "finish"))
+    lost = {"welcome-lost-key": ("alt-right", 1), "install-lost": ("ret", 1), "try-lost": ("tab", 2),
+            "finish-lost": ("tab", 4)}
+
+    def __init__(self):
+        self.page = self.focus = 0
+        self.typing = None
+        self.opened_at = 0
+        self.seen = {}
+
+    def open(self):
+        return welcome_open.exists() or calamares.exists()
+
+    def done(self):  # The guest has confirmed that it is closed: the later checks begin.
+        return any(m.startswith("finished-") for m in lines())
+
+    def guest(self):
+        was_open = welcome_open.exists()
+        status = subprocess.run(guest_command(self.typing), env=guest_env).returncode
+        if welcome_open.exists() and not was_open:
+            self.page = self.focus = 0
+        self.typing = None
+        return status
+
+    def start_installer(self, now):
+        if launcher_failure == "no-installer" or calamares.exists():
+            return
+        calamares.touch()
+        self.opened_at = now
+        # The observer is real processes, the harness's wait runs on the fake clock.
+        deadline = time.monotonic() + 20
+        while not any(m.startswith("installer-") for m in lines()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    def key(self, key, now, typed):
+        with (fixtures / "welcome-keys").open("a") as log:
+            print(key if not typed else "typed", file=log)
+        if key == "alt-f2":
+            self.typing, self.krunner_at = "", now
+            return
+        if self.typing is not None:
+            if typed:
+                self.typing += typed
+                self.typed_at = now
+            elif key == "ctrl-a":
+                assert now - self.krunner_at >= 2
+                self.typing = ""
+            else:
+                assert key == "ret" and now - self.typed_at >= 1, key
+                self.guest()
+            return
+        assert not typed, key
+        self.seen[key] = self.seen.get(key, 0) + 1
+        if launcher_failure == "welcome-no-focus" or self.lost.get(launcher_failure) == (key, self.seen[key]):
+            return
+        if calamares.exists():
+            return  # The installer has the keyboard.
+        order = self.order[self.page]
+        if key in ("alt-left", "alt-right"):
+            self.page, self.focus = int(key == "alt-right"), 0
+        elif key == "tab":
+            self.focus = self.focus % (len(order) - 1) + 1
+        else:
+            assert key == "ret", key
+            action = order[self.focus]
+            if action == "install":
+                self.start_installer(now)
+            elif action == "try" and launcher_failure == "try-broken":
+                pass
+            elif action in ("try", "next", "back"):
+                assert action != "back" or self.page == 1, "Skip pressed"
+                self.page, self.focus = 1 - self.page, 0
+            elif action == "finish" and launcher_failure != "welcome-stays":
+                welcome_open.unlink()
+
+    def frame(self, now):
+        if calamares.exists():
+            if launcher_failure in ("installer-behind", "installer-thin"):
+                return launcher_failure
+            return "installer" if now - self.opened_at >= 3 else "welcome-focus"
+        if self.page == 1:
+            return "welcome-next"
+        return "welcome-focus" if self.seen else "welcome-live"
+
+
+welcome = Welcome()
 
 
 prompt = b"\r\n(qemu) "
@@ -421,6 +597,12 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
             (fixtures / "quit-at").write_text((fixtures / "clock").read_text())
             break
         now = int((fixtures / "clock").read_text())
+        if command.startswith(b"sendkey ") and not welcome.done():
+            key = command.split()[1].decode()
+            typed_key = len(command.split()) == 3
+            welcome.key(key, now, character(key) if typed_key else "")
+            conn.sendall(prompt)
+            continue
         if command.startswith(b"sendkey "):
             key = command.split()[1].decode()
             if phase == "after" and key == "alt-f2" and probe_phase in (None, "editor-closed"):
@@ -431,13 +613,7 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
             if probe_phase and probe_phase not in ("done", "restored"):
                 if len(command.split()) == 3:
                     assert command.split()[2] == b"20"
-                    chars = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
-                             "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
-                             "shift-7": "&", "shift-backslash": "|", "semicolon": ";", "equal": "=",
-                             "shift-8": "*", "shift-9": "(", "shift-0": ")", "shift-apostrophe": '"'}
-                    char = chars.get(key, key.removeprefix("shift-").upper() if key.startswith("shift-") else key)
-                    assert len(char) == 1
-                    probe_text += char
+                    probe_text += character(key)
                     last_typed = now
                 # Not opened, or the edit wasn't confirmed: all of it once more.
                 elif key == "esc" and probe_phase in ("search", "editor", "verified") and tries == 1:
@@ -583,7 +759,11 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                 attempt += 1
                 submitted = int((fixtures / "clock").read_text())
         elif command == b"screendump frame.png -f png":
-            if probe_phase == "restored":
+            if frames:
+                frame = frames.pop(0)
+            elif welcome.open():
+                frame = welcome.frame(now)
+            elif probe_phase == "restored":
                 frame = os.environ["BOOT_TEST_FINAL"]
             elif probe_phase in ("settings", "file-page", "switched"):
                 frame = "konsole"
@@ -612,7 +792,9 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                 restored = now - pressed >= 3 and launcher_failure != phase
                 frame = ("recovered-" if restored else "partial-") + suffix
             else:
-                frame = next(frames)
+                # The empty desktop once Welcome is closed.
+                (fixtures / "desktop-at").write_text(str(now))
+                frame = os.environ["BOOT_TEST_FINAL"]
             shutil.copyfile(fixtures / f"{frame}.png", "frame.png")
         else:
             raise ValueError(f"unexpected HMP command: {command!r}")
@@ -644,10 +826,12 @@ boot_case() {
     rm -f "$work/switch-back-confirmed"
     echo 0 >"$work/clock"
     : >"$work/keys"
+    : >"$work/welcome-keys"
+    rm -f "$work/desktop-at"
     : >"$work/polls"
     PATH="$work/bin:$PATH" OVMF_DIR="$ovmf" \
         BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
-        BOOT_TEST_LAUNCHER_FAILURE="${launcher_failure:-}" \
+        BOOT_TEST_LAUNCHER_FAILURE="${launcher_failure:-}" BOOT_TEST_SECONDS="${boot_seconds:-31}" \
         BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" BOOT_TEST_PROFILE="${profile:-full}" \
         "$BOOT_TEST_PYTHON" -I "$work/hmp.py" launch \
         sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" "${boot_seconds:-31}" '#eceef1' "$@" \
@@ -706,7 +890,7 @@ boot_case() {
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
             if [ "${launcher_failure:-}" = open ]; then
                 cmp "$work/half-$suffix.png" "$output/launcher.png"
-                [ "$(cat "$work/clock")" -eq $((31 + 30)) ]
+                [ "$(cat "$work/clock")" -eq $(($(cat "$work/desktop-at") + 30)) ]
                 [ ! -e "$output/launcher-search.png" ]
                 [ ! -e "$output/launcher-closed.png" ]
             elif [ "${launcher_failure:-}" = search ] || [ "${launcher_failure:-}" = small ] ||
@@ -726,7 +910,7 @@ boot_case() {
                 printf 'sendkey %s\n' k o n s o l e esc >>"$work/keys.expected"
                 if [ "${launcher_failure:-}" = closed ]; then
                     cmp "$work/partial-$suffix.png" "$output/launcher-closed.png"
-                    [ "$(cat "$work/clock")" -eq $((31 + 2 + 8 + 20)) ]
+                    [ "$(cat "$work/clock")" -eq $(($(cat "$work/desktop-at") + 2 + 8 + 20)) ]
                 else
                     cmp "$work/recovered-$suffix.png" "$output/launcher-closed.png"
                     check_launch
@@ -738,26 +922,27 @@ boot_case() {
     fi
 }
 
-# The first Esc recovery finishes at 31 + 2 + 8 + 3 = 44 on the fake clock.
+# The first Esc recovery finishes 2 + 8 + 3 = 13 s after the empty desktop appears.
 check_launch() {
+    recovered_at=$(($(cat "$work/desktop-at") + 13))
     printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
     if [ "${launcher_failure:-}" = reopen ]; then
         cmp "$work/half-$suffix.png" "$output/launcher-reopened.png"
-        [ "$(cat "$work/clock")" -eq $((44 + 30)) ]
+        [ "$(cat "$work/clock")" -eq $((recovered_at + 30)) ]
         return
     fi
     cmp "$work/dim-$suffix.png" "$output/launcher-reopened.png"
     printf 'sendkey %s\n' k o n s o l e ret >>"$work/keys.expected"
     if [ "${launcher_failure:-}" = launch ]; then
         cmp "$work/konsole-pending.png" "$output/launcher-launched.png"
-        [ "$(cat "$work/clock")" -eq $((44 + 2 + 8 + 30)) ]
+        [ "$(cat "$work/clock")" -eq $((recovered_at + 2 + 8 + 30)) ]
         return
     fi
     cmp "$work/konsole.png" "$output/launcher-launched.png"
     printf 'sendkey %s\n' e x i t ret >>"$work/keys.expected"
     if [ "${launcher_failure:-}" = after ]; then
         cmp "$work/partial-$suffix.png" "$output/launcher-after.png"
-        [ "$(cat "$work/clock")" -eq $((44 + 2 + 8 + 4 + 20)) ]
+        [ "$(cat "$work/clock")" -eq $((recovered_at + 2 + 8 + 4 + 20)) ]
     else
         cmp "$work/recovered-$suffix.png" "$output/launcher-after.png"
     fi
@@ -794,10 +979,38 @@ check_switch() {
     printf 'PASS: %s\n' "$name"
 }
 
-light_pass='^pass, desktop reached at 30s and still showing at the end, launcher opened after 2s and closed after 3s, Konsole launched after 4s, indexed file opened and saved, switched in Settings and back'
+light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, indexed file opened and saved, switched in Settings and back'
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
 if grep -q 'second try' "$work/out"; then echo 'FAIL: a clean run warns about a second try' >&2; exit 1; fi
+# The keys Welcome got, without the KRunner commands: the order the QML tests fix.
+awk '$0 == "alt-f2" { typing = 1 } !typing { print } typing && $0 == "ret" { typing = 0 }' "$work/welcome-keys" >"$work/pressed"
+printf '%s\n' alt-right alt-left tab ret tab ret tab tab tab ret | diff -u - "$work/pressed"
+
+# Welcome: each lost key is made up for, with a warning where a step was repeated.
+welcome_case() {
+    failure=$1
+    shift
+    (launcher_failure=$failure boot_case "$failure" desktop desktop "$@")
+}
+warned() { grep -q "^::warning::$1 needed a second try" "$work/out" || { echo "FAIL: no warning: $1" >&2; exit 1; }; }
+welcome_case welcome-lost-key 0 "${light_pass}$"
+welcome_case install-lost 0 "${light_pass}$"
+warned 'Install Vesper'
+welcome_case try-lost 0 "${light_pass}$"
+warned 'closing Welcome'
+welcome_case finish-lost 0 "${light_pass}$"
+warned 'closing Welcome'
+welcome_case welcome-not-shown 1 '^Welcome did not open at login within 90s'
+welcome_case welcome-mode 1 '^Welcome did not open with the live pages and the installer'
+welcome_case welcome-no-focus 1 '^Welcome does not have the keyboard at login'
+welcome_case second-window 1 '^starting Welcome again did not leave exactly one window'
+welcome_case no-installer 1 '^Install Vesper in Welcome did not start the installer'
+welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.009 of the middle: it is behind Welcome$'
+welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.2487[0-9]* beside Welcome, less than '
+welcome_case try-broken 1 '^Welcome did not close with Keep trying and Finish'
+welcome_case installer-stays 1 '^the installer did not end'
+welcome_case welcome-stays 1 '^Welcome did not close with Keep trying and Finish'
 (launcher_failure=retry boot_case 'guest checks succeed on retry' desktop desktop 0 "${light_pass}$")
 (launcher_failure=lost-keys boot_case 'keys lost in the edit, all of it again' desktop desktop 0 "${light_pass}$"
  grep -q '^::warning::the file check needed a second try' "$work/out"

@@ -5,7 +5,8 @@
 //
 // Run by Qt's qml runtime through /usr/local/bin/vesper-welcome, which passes the mode:
 //   --live | (nothing: first login), --reopened (started by hand: every page is shown),
-//   --installer (the installer's launcher exists on this system).
+//   --installer (the installer's launcher exists on this system), --report-shown (started at
+//   login: record that it was seen once it is on screen).
 // Commands are fixed strings below, run by Plasma's "executable" engine; nothing typed
 // reaches them. Nothing is fetched from the network. The files this needs are checked at
 // build time (config/hooks/live/0450-vesper-welcome.hook.chroot).
@@ -52,6 +53,17 @@ QQC2.ApplicationWindow {
     readonly property string mode: words.indexOf("--live") >= 0 ? "live" : "first-login"
     readonly property bool reopened: words.indexOf("--reopened") >= 0
     readonly property bool installerAvailable: words.indexOf("--installer") >= 0
+
+    // The window has drawn a frame: only now has anyone seen it. Until this is recorded, the
+    // next login tries again.
+    readonly property bool reportShown: words.indexOf("--report-shown") >= 0
+    property bool reported: false
+    onFrameSwapped: {
+        if (reportShown && !reported) {
+            reported = true;
+            run("vesper-welcome --shown");
+        }
+    }
 
     // plasma-nm's NetworkStatus.connectivity, which is NetworkManager's value (checked
     // against plasma-nm 6.3.4 in trixie): 0 Unknown, 1 None, 2 Portal, 3 Limited, 4 Full.
@@ -187,97 +199,107 @@ QQC2.ApplicationWindow {
         implicitWidth: 0
         implicitHeight: 0
 
-        footer: QQC2.ToolBar {
-            objectName: "footer"
-            contentItem: RowLayout {
-                PageButton {
-                    objectName: "backButton"
-                    text: root.first ? "Skip" : "Back"
-                    onClicked: root.first ? root.close() : root.back()
-                }
-                Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Kirigami.Units.gridUnit
-                    Row {
-                        objectName: "dots"
-                        anchors.centerIn: parent
+        // Tab follows this order: the heading, the page's buttons, then the footer. (As the
+        // Page's own footer it would come first, and Tab would offer Skip before anything.)
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            QQC2.ScrollView {
+                id: scroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                padding: Kirigami.Units.gridUnit * 1.5
+                contentWidth: availableWidth
+
+                ColumnLayout {
+                    objectName: "pageContent"
+                    width: scroll.availableWidth
+                    spacing: Kirigami.Units.largeSpacing
+
+                    Kirigami.Heading {
+                        id: headingItem
+                        objectName: "heading"
+                        level: 1
+                        text: root.page.title
+                        color: tokens.text
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                        // Focus goes here on each page and never to the paragraphs, so a screen
+                        // reader gets them with the heading.
+                        Accessible.description: root.page.paragraphs.join(" ")
+                        Component.onCompleted: root.heading = headingItem
+                    }
+
+                    Repeater {
+                        model: root.page.paragraphs
+                        QQC2.Label {
+                            objectName: "paragraph"
+                            required property string modelData
+                            text: modelData
+                            color: tokens.text
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
+                        }
+                    }
+
+                    RowLayout {
                         spacing: Kirigami.Units.smallSpacing
-                        Accessible.role: Accessible.Indicator
-                        Accessible.name: "Page " + (root.index + 1) + " of " + root.pages.length
                         Repeater {
-                            model: root.pages.length
-                            Rectangle {
+                            model: root.page.buttons
+                            PageButton {
+                                required property var modelData
                                 required property int index
-                                width: index === root.index ? Kirigami.Units.gridUnit * 1.2 : Kirigami.Units.gridUnit * 0.5
-                                height: Kirigami.Units.gridUnit * 0.5
-                                radius: height / 2
-                                color: index === root.index ? Kirigami.Theme.highlightColor : tokens.sub
-                                opacity: index === root.index ? 1 : 0.7
+                                objectName: "pageButton" + index
+                                text: modelData.text
+                                onClicked: modelData.command === "next" ? root.next() : root.run(modelData.command)
                             }
                         }
                     }
                 }
-                PageButton {
-                    objectName: "nextButton"
-                    text: root.last ? "Finish" : "Next"
-                    highlighted: true
-                    onClicked: root.last ? root.close() : root.next()
-                }
             }
-        }
 
-        QQC2.ScrollView {
-            id: scroll
-            anchors.fill: parent
-            padding: Kirigami.Units.gridUnit * 1.5
-            contentWidth: availableWidth
-
-            ColumnLayout {
-                objectName: "pageContent"
-                width: scroll.availableWidth
-                spacing: Kirigami.Units.largeSpacing
-
-                Kirigami.Heading {
-                    id: headingItem
-                    objectName: "heading"
-                    level: 1
-                    text: root.page.title
-                    color: tokens.text
-                    wrapMode: Text.Wrap
-                    Layout.fillWidth: true
-                    Accessible.role: Accessible.Heading
-                    Accessible.name: text
-                    // Focus goes here on each page and never to the paragraphs, so a screen
-                    // reader gets them with the heading.
-                    Accessible.description: root.page.paragraphs.join(" ")
-                    Component.onCompleted: root.heading = headingItem
-                }
-
-                Repeater {
-                    model: root.page.paragraphs
-                    QQC2.Label {
-                        objectName: "paragraph"
-                        required property string modelData
-                        text: modelData
-                        color: tokens.text
-                        wrapMode: Text.Wrap
-                        Layout.fillWidth: true
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: text
+            QQC2.ToolBar {
+                objectName: "footer"
+                position: QQC2.ToolBar.Footer
+                Layout.fillWidth: true
+                contentItem: RowLayout {
+                    PageButton {
+                        objectName: "backButton"
+                        text: root.first ? "Skip" : "Back"
+                        onClicked: root.first ? root.close() : root.back()
                     }
-                }
-
-                RowLayout {
-                    spacing: Kirigami.Units.smallSpacing
-                    Repeater {
-                        model: root.page.buttons
-                        PageButton {
-                            required property var modelData
-                            required property int index
-                            objectName: "pageButton" + index
-                            text: modelData.text
-                            onClicked: modelData.command === "next" ? root.next() : root.run(modelData.command)
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Kirigami.Units.gridUnit
+                        Row {
+                            objectName: "dots"
+                            anchors.centerIn: parent
+                            spacing: Kirigami.Units.smallSpacing
+                            Accessible.role: Accessible.Indicator
+                            Accessible.name: "Page " + (root.index + 1) + " of " + root.pages.length
+                            Repeater {
+                                model: root.pages.length
+                                Rectangle {
+                                    required property int index
+                                    width: index === root.index ? Kirigami.Units.gridUnit * 1.2 : Kirigami.Units.gridUnit * 0.5
+                                    height: Kirigami.Units.gridUnit * 0.5
+                                    radius: height / 2
+                                    color: index === root.index ? Kirigami.Theme.highlightColor : tokens.sub
+                                    opacity: index === root.index ? 1 : 0.7
+                                }
+                            }
                         }
+                    }
+                    PageButton {
+                        objectName: "nextButton"
+                        text: root.last ? "Finish" : "Next"
+                        highlighted: true
+                        onClicked: root.last ? root.close() : root.next()
                     }
                 }
             }

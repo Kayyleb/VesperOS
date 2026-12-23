@@ -54,9 +54,9 @@ called **Vesper**.
   time you open it, with no password; that takes an internet connection), Marknote for notes,
   Dolphin (hidden files shown), Konsole, Haruna for video, Elisa for music, and Discover
   with Flathub. Links between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
-- **Welcome (in progress):** "Welcome to Vesper" in the launcher opens a short set of pages
-  (the live session's, with the installer; a first login's, with the network and a tour of
-  the desktop). Nothing opens it by itself yet.
+- **Welcome (in progress):** the live session opens "Welcome to Vesper" at login: install
+  Vesper or keep trying it, the network, and what works without one. The launcher opens it
+  again. An installed system has only a short tour so far, opened from the launcher.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, and nothing
   listening on the network by default (both checked in CI's boot). KDE Connect stays off
   until you open it and allow it; that opens its ports to local networks only, and its
