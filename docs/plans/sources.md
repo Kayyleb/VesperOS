@@ -154,7 +154,7 @@ commands, because the first is cheap enough for every build and the second is no
    of every `.deb` in `pool/`, and the packages live-build unpacked for the boot files
    (from `build.log`; the ISO doesn't record them).
 2. Turns each into source name and version. They often differ from the package's own: 1,453
-   of 1,778 installed packages have another source name and 238 another version (checked).
+   of 1,775 installed packages have another source name and 238 another version (checked).
    The `Source` field gives both. Adds `Built-Using` and `Static-Built-Using`.
 3. Looks each one up in Debian's signed `Sources` indexes (trixie, updates, security,
    backports) and writes `MANIFEST.json`: every binary package, its source, and each source
@@ -293,3 +293,94 @@ Each package's license is in /usr/share/doc/<package>/copyright.
   three-year duty.
 - The existing `/usr/share/doc/vesper/copyright` points to it. A link in Settings can come
   later; the license doesn't need it.
+
+## 6. Order of work
+
+Small PRs, each useful alone. Tests are `tests/*.sh` with small made-up inputs (a fake
+package database, fake `Sources`, a local folder as the server), so they run on macOS and
+Debian without network.
+
+1. **No firmware we may not ship.** Remove the two Broadcom installers and what they
+   unpacked (question 3), and Tesla 535's firmware if the owner agrees (question 4).
+   *Tests:* the hook on a fake root removes the files and fails if any stay. The CI boot test
+   checks the real image.
+2. **CI's ISOs** (question 2): README wording, and when the workflow uploads an ISO.
+   *Tests:* the workflow uploads one only when asked.
+3. **Build identity:** `BUILD_ID`, `image.json`, `-dirty`. *Tests:* clean, dirty and
+   not-a-git-checkout; the values agree; no host name, user name or path in the file. The
+   boot test reads it from the running system.
+4. **`source-bundle.py list`**, run in CI on each ISO. *Tests:* source name and version
+   differing from the package's, versions with epochs and `+b1`, `Built-Using`, the same
+   source in two versions, a package only in `pool/`, a removed package still in the
+   database (not counted), a missing source (fails), an exception, an unexplained file (fails).
+   Its first run on a real ISO makes the starting list of files that packages' own scripts
+   create; that list needs a careful review.
+5. **`source-bundle.py pack`**, started by hand at first. *Tests:* two runs give identical
+   tars; a changed, missing or extra file fails; the snapshot fallback; the tar has the
+   exact commit. One real run gives the true size and time.
+6. **Notices:** `SOURCE.txt`, `/usr/share/doc/vesper/SOURCE`, the website's download row.
+   *Tests:* version, `BUILD_ID` and address match the release; no unfilled `<...>` left; the
+   website can't list an ISO without its source link.
+7. **Release workflow:** build, `list`, boot test, `pack`, rebuild test, upload in the order
+   above, compare from the public address, weekly check, second copy. Needs the storage, the
+   domain and the signing key (`updates.md`). *Tests:* against a local server: an upload cut
+   short leaves no ISO without source; a missing source raises the alert.
+8. **Sources in the Vesper repository**, with step 4 of `updates.md`.
+
+Steps 1 to 6 don't depend on the storage or the domain, apart from the address in the
+notices. The first public ISO waits for step 7.
+
+## 7. Questions for the owner
+
+1. **Source on the same storage and domain as the ISOs?** Recommended: yes, for GPL-2's
+   "same place". Splitting them saves nothing.
+2. **CI's ISOs.** Recommended: stop offering them in the README, and upload the ISO only from
+   runs started by hand for the owner's own testing, deleted afterwards. Testers get release
+   candidates that go through the same steps as a release. Until step 7 works, no ISO for
+   anyone else.
+3. **Old Broadcom Wi-Fi cards** (`b43`, `b43legacy`). Recommended: leave their firmware out.
+   Those laptops need a cable or phone tethering once, then install
+   `firmware-b43-installer`, which downloads it for that user. Welcome or the docs can say so.
+4. **NVIDIA Tesla 535 firmware.** It is for NVIDIA's own driver, which Vesper doesn't ship;
+   live-build adds every firmware package it finds. Recommended: leave the package out of the
+   image: 39 MB less to download and 0.61 GB less source. First check on an NVIDIA machine
+   that the open driver doesn't use it (assumed). If it stays, list it as an exception
+   instead of publishing NVIDIA's whole driver.
+5. **How long to keep sources.** Recommended: as long as the ISO is offered plus three years,
+   with a second copy elsewhere.
+6. **USB sticks or laptops, if sold.** Recommended: put the source on them, and make no
+   written offer.
+7. **Preinstalled Marknote from Flathub.** It adds the runtime-source work in section 1.
+   Recommended: don't preinstall it until that is solved; Debian's Marknote is covered.
+
+### For a lawyer, before anything is sold
+
+- The terms of sale: they must not limit the buyer's GPL rights (copying, changing, passing
+  on). How the name and logo stay protected next to that.
+- Whether non-free firmware may be sold with a product, above all `firmware-ipw2x00` and
+  `firmware-ivtv`, whose license live-build accepts automatically during the build.
+- Hardware with Vesper installed: GPL-3 section 6 then also asks for "Installation
+  Information" for consumer products, which touches Secure Boot.
+- Whether the ISOs CI has already made available need any follow-up. They expire after 3
+  days.
+- The notice's wording, the three years, and any extra rules where Vesper is sold.
+
+## 8. What is confirmed and what isn't
+
+**Confirmed (read or measured 2026-12-22):** the GPL texts and FAQ quotes; Debian's vendor
+page; live-build's code as described; the package count and sizes; the Broadcom download in
+the build log; Debian's and Tails' practice; Flathub's missing runtime sources for the
+branches named; Fluent and crate sizes.
+
+**Assumed, to check in the step that needs it:**
+
+- `list` takes about a minute, and the package database can be read from the ISO without
+  unpacking it all (step 4).
+- The boot files' packages can always be read from `build.log`. It worked for this plan
+  (step 4).
+- `apt-get source` can fetch all 1,051 in one run on a GitHub runner, within its disk and
+  time (step 5).
+- The bundle is really enough to rebuild from: no package was rebuilt for this plan (step 7).
+- live-build's `--source` was read, not run.
+- The sizes come from an image that still had Brave; removing it may change a few
+  dependencies.
