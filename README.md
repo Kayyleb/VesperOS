@@ -50,9 +50,10 @@ called **Vesper**.
   actions. With no query it shows an app grid with category chips. It keeps no search history. Files are
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search,
   Baloo Settings.
-- **Apps:** Brave Origin as the only browser, Marknote for notes, Dolphin (hidden files
-  shown), Konsole, Haruna for video, Elisa for music, and Discover with Flathub. Links
-  between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
+- **Apps:** Brave Origin as the only browser (downloaded from Brave and installed the first
+  time you open it, with no password; that takes an internet connection), Marknote for notes,
+  Dolphin (hidden files shown), Konsole, Haruna for video, Elisa for music, and Discover
+  with Flathub. Links between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
 - **Welcome (in progress):** "Welcome to Vesper" in the launcher opens a short set of pages
   (the live session's, with the installer; a first login's, with the network and a tour of
   the desktop). Nothing opens it by itself yet.
@@ -130,8 +131,9 @@ Vesper's own code and artwork are free software under the GNU General Public Lic
 version 3 or (at your option) any later version (`GPL-3.0-or-later`); the full text is in
 [LICENSE](LICENSE). It comes with no warranty.
 
-- Debian, KDE Plasma, the Fluent icons, Brave and everything else in the image keep their
-  own licenses. The boot menu files in `config/bootloaders/` start from live-build's
+- Debian, KDE Plasma, the Fluent icons and everything else in the image keep their own
+  licenses. Brave isn't in the image; its icon is redrawn here, and the lion is Brave's
+  trademark. The boot menu files in `config/bootloaders/` start from live-build's
   templates, also GPL-3.0-or-later.
 - The license covers the code and artwork, not the right to use the Vesper name or logo as
   the brand of another product.

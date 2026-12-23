@@ -47,7 +47,8 @@ Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
 - [ ] Matching source published with every ISO (the GPL asks for it): Debian's source packages
       in the exact versions, Fluent, vesper-search's crates and the Vesper commit, which the
       image should record (plan, draft: `docs/plans/sources.md`)
-- [ ] Permission to ship Brave Origin inside the ISO, or install it on first use instead
+- [x] Brave Origin isn't in the ISO (its terms don't clearly allow that): it installs from
+      Brave's own repository the first time the browser is opened
 - [ ] Docs site, issue templates, contribution guide (project page, issue forms and
       `CONTRIBUTING.md` done; user docs to come)
 - [ ] "Welcome to Vesper" app for first login and the live session: Vesper's own, after the

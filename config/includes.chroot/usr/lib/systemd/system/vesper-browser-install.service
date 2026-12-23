@@ -1,0 +1,16 @@
+[Unit]
+Description=Install Brave Origin, the first time the browser is opened
+# vesper-browser starts it; nothing does at boot. Offline, its window tries every few seconds.
+# Never remove or rename this without /usr/share/polkit-1/rules.d/50-vesper-browser.rules, which
+# lets people start a unit of this name without a password.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/vesper/browser-install
+# Writes "failed" if it ended without saying how (killed, out of memory).
+ExecStopPost=/usr/lib/vesper/browser-install --stopped
+# /run/vesper-browser/status, which the window reads. Kept, so it can read the last one.
+RuntimeDirectory=vesper-browser
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes

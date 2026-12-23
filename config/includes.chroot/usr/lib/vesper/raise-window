@@ -1,0 +1,30 @@
+#!/bin/sh
+# raise-window APP_ID: ask KWin to activate the open window with this Wayland app id. A
+# program can't do that for another one on Wayland; a KWin script can. Does nothing if there
+# is no such window or no KWin.
+set -u
+
+app=${1:?usage: raise-window APP_ID}
+case $app in *[!A-Za-z0-9._-]*) echo "raise-window: bad app id: $app" >&2; exit 2 ;; esac
+name=vesper-raise-$app
+# In the user's own runtime dir: in a shared /tmp another user could swap the script.
+script=${XDG_RUNTIME_DIR:?not set}/$name.js
+cat >"$script" <<JS
+for (const w of workspace.windowList()) {
+    if (w.resourceClass === "$app") {
+        workspace.activeWindow = w;
+    }
+}
+JS
+kwin() { dbus-send --session --print-reply --dest=org.kde.KWin "$@" 2>/dev/null; }
+# A script of this name left loaded by an earlier failure would make loadScript refuse.
+kwin /Scripting org.kde.kwin.Scripting.unloadScript "string:$name" >/dev/null
+id=$(kwin /Scripting org.kde.kwin.Scripting.loadScript "string:$script" "string:$name" |
+	sed -n 's/.*int32 \([0-9][0-9]*\).*/\1/p')
+if [ -n "$id" ]; then
+	# --print-reply waits until KWin has run it, before it is unloaded and deleted.
+	kwin "/Scripting/Script$id" org.kde.kwin.Script.run >/dev/null
+	kwin /Scripting org.kde.kwin.Scripting.unloadScript "string:$name" >/dev/null
+fi
+rm -f "$script"
+exit 0

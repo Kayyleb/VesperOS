@@ -186,7 +186,8 @@ announce the computer on every network at login; from PR #45 it is off until its
 allows it, so step 3 needs that PR, and "the firewall blocks incoming connections" gets
 "except KDE Connect's, if you allowed it".
 
-And when the user asks: Brave (its own services, as Brave documents them), Discover when
+And when the user asks: Brave (its download from Brave's apt repository the first time the
+browser is opened, then its own services, as Brave documents them), Discover when
 browsing, any link they open. There is no connectivity check: Debian's
 `network-manager-config-connectivity-debian` is a separate package that Vesper doesn't
 install, and the build fails if it or any NetworkManager `[connectivity]` URI is present.
