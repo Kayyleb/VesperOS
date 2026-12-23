@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installer branding: Calamares shows Vesper, the launcher says "Install Vesper".
 #
-# calamares-settings-debian ships Debian's installer config in /etc/calamares and
-# the launcher in /usr/share/applications. This hook edits those files in place
+# calamares-settings-debian ships Debian's installer config in /etc/calamares, the
+# launcher in /usr/share/applications and helper scripts in /usr/share/calamares. This hook edits those files in place
 # rather than replacing them, so Debian's install steps stay as they are. The live
 # image is never upgraded, and the installer removes calamares-settings-debian from
 # installed systems, so dpkg never has to merge these edits.
@@ -19,6 +19,7 @@ root=${VESPER_ROOT:-}
 cal=$root/etc/calamares
 brand=$cal/branding/vesper
 launcher=$root/usr/share/applications/calamares-install-debian.desktop
+sources=$root/usr/share/calamares/helpers/calamares-sources-final
 
 fail() {
 	echo "installer: $*" >&2
@@ -35,7 +36,7 @@ edit() {
 }
 
 for f in "$cal/settings.conf" "$cal/modules/bootloader.conf" "$cal/modules/welcome.conf" \
-	"$launcher" "$brand/branding.desc" "$brand/show.qml"; do
+	"$launcher" "$sources" "$brand/branding.desc" "$brand/show.qml"; do
 	[ -f "$f" ] || fail "missing $f"
 done
 
@@ -162,6 +163,23 @@ for key in showSupportUrl showKnownIssuesUrl showReleaseNotesUrl; do
 	edit "$welcome" "s/^\($key:[[:space:]]*\)true[[:space:]]*$/\1false/"
 	grep -q "^$key:[[:space:]]*false[[:space:]]*$" "$welcome" || fail "$key not false in $welcome"
 done
+
+# calamares-sources-final (the sources-final step) writes the installed system's
+# /etc/apt/sources.list with main and non-free-firmware only. Keep contrib too, as in the
+# live system: firmware-b43-installer (README, Broadcom Wi-Fi) is there. Debian 13.0.13
+# writes a deb and a deb-src line for each of four suites; anything else needs a new look.
+edit "$sources" -E 's/^(deb(-src)? .*) main non-free-firmware$/\1 main contrib non-free-firmware/'
+[ "$(grep -c '^  - sources-final$' "$settings")" -eq 1 ] || fail "no single '  - sources-final' step in $settings"
+[ "$(grep -c '> $CHROOT/etc/apt/sources.list$' "$sources")" -eq 1 ] ||
+	fail "$sources doesn't write etc/apt/sources.list once"
+for type in deb deb-src; do
+	for suite in '' -updates -security -backports; do
+		[ "$(grep -cE "^$type http://[^ ]+ \\\$RELEASE$suite main contrib non-free-firmware\$" "$sources")" -eq 1 ] ||
+			fail "no single $type line with contrib for trixie$suite in $sources"
+	done
+done
+[ "$(grep -cE '^[[:space:]]*deb' "$sources")" -eq 8 ] || fail "not eight package sources in $sources"
+[ -x "$sources" ] || fail "$sources is not executable"
 
 # Launcher (menu entry, and the desktop icon add-calamares-desktop-icon copies from it).
 edit "$launcher" \

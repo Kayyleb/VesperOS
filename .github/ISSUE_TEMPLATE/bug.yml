@@ -29,7 +29,7 @@ body:
     id: build
     attributes:
       label: Which build
-      description: The link to the Build ISO run you downloaded it from, or the commit you built (`git rev-parse --short HEAD`). Not sure? Write the day you downloaded or built it.
+      description: Run `grep BUILD_ID /etc/os-release` in Konsole and paste the line. An older build without it? Write the day you built it.
     validations:
       required: true
   - type: dropdown
