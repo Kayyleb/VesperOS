@@ -27,3 +27,5 @@ made     /usr/lib/*/gtk-3.0/*/immodules.cache  GTK's index of installed input me
 made     /usr/lib/*/graphviz/config6a  "dot -c" lists graphviz's own plugins, when libgvc6 is installed
 made     /usr/lib/*/vlc/plugins/plugins.dat  vlc-cache-gen's index of VLC's own plugins
 made     /usr/local/share/applications/mimeinfo.cache  update-desktop-database, from the launcher entries we put there
+made     /etc/ufw/after.init  ufw's installation script copies it from /usr/share/ufw
+made     /etc/ufw/before.init  ufw's installation script copies it from /usr/share/ufw
