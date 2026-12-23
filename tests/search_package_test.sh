@@ -293,7 +293,27 @@ grep -Fq 'src/vesper-search/src/main.rs was deleted' "$work/log" || fail "files:
 if grep -F main.rs "$out/vesper-search.files"; then fail "files: lists a deleted file"; fi
 works fetch "a deleted file"
 mv "$work/main.rs" "$crate/src/"
+# A link, tracked or not in git at all, isn't followed: its target may be anything on this computer.
+echo secret >"$work/private"
+linked() { # WHERE TARGET
+    ln -s "$2" "$crate/$1"
+    [ ! -e "$tree/.git" ] || git -C "$tree" add -A
+    refuses files "a link ($1 to $2)" "src/vesper-search/$1 is a symbolic link"
+    rm "$crate/$1"
+    [ ! -e "$tree/.git" ] || git -C "$tree" add -A
+}
+linked src/outside.rs "$work/private"
+linked src/inside.rs main.rs
+linked src/dangling.rs nowhere
+linked debian/README ../../../LICENSE
+works files "a checkout without links"
+mv "$crate/src/main.rs" "$work/main.rs"
+ln -s "$work/private" "$crate/src/main.rs"
+refuses fetch "a file that became a link after files ran" "src/main.rs is a symbolic link"
+rm "$crate/src/main.rs"
+mv "$work/main.rs" "$crate/src/"
 mv "$tree/.git" "$work/git"
+linked src/outside.rs "$work/private"
 echo 'gitdir: /nonexistent' >"$tree/.git"
 refuses files "a checkout git can't read" ""
 rm "$tree/.git" "$crate/build.log"

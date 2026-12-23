@@ -8,8 +8,8 @@
 #   outside    print what goes into the .orig archive from outside src/PACKAGE
 #   files      list in OUTDIR/PACKAGE.files what may go into the source package: what git
 #              tracks (in an unpacked archive without .git: everything but hidden files and
-#              target/). Stops on a file git doesn't know, so a private note is never packed,
-#              and leaves out one that was deleted
+#              target/). Stops on a file git doesn't know and on a symbolic link, so a private
+#              file is never packed, and leaves out one that was deleted
 #   fetch      write the source package's .orig archives. vesper-theme: its files with what
 #              makes them (design/tokens.json, the generators, default-wallpapers/).
 #              vesper-search: the program, and the crates of Cargo.lock, downloaded. vesper-icons-fluent: upstream's own archive,
@@ -81,6 +81,11 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 umask 022
 
+# A link is refused, not followed: what it points to may be a private file of this computer's.
+plain() {
+	[ ! -L "$root/$1" ] || die "$1 is a symbolic link; put the file itself there (debian/links makes links in a package)"
+}
+
 # copy_files FROM TO: the listed files below FROM (a path in the repository) into TO. With .
 # as FROM, all of them but debian/: what src/PACKAGE holds, and the rest at its usual path.
 copy_files() {
@@ -93,6 +98,7 @@ copy_files() {
 		"$1:$1/"*) to=$2/${file#"$1"/} ;;
 		*) continue ;;
 		esac
+		plain "$file"
 		mkdir -p "$(dirname "$to")"
 		cp "$root/$file" "$to"
 	done <"$out/$package.files"
@@ -155,7 +161,7 @@ files)
 		# shellcheck disable=SC2086
 		git -C "$root" -c core.quotePath=false ls-files -- $outside "src/$package" >"$work/tracked"
 		while IFS= read -r file; do
-			if [ -e "$root/$file" ]; then
+			if [ -e "$root/$file" ] || [ -L "$root/$file" ]; then
 				printf '%s\n' "$file"
 			else
 				echo "build-deb: $file was deleted, so $package is built without it" >&2
@@ -164,8 +170,9 @@ files)
 	else
 		# shellcheck disable=SC2086
 		(cd "$root" && find $outside "src/$package" \( -name '.*' -o -path "src/$package/target" \) \
-			-prune -o -type f -print) >"$work/list"
+			-prune -o \( -type f -o -type l \) -print) >"$work/list"
 	fi
+	while IFS= read -r file; do plain "$file"; done <"$work/list"
 	cp "$work/list" "$out/$package.files"
 	;;
 copyright)
