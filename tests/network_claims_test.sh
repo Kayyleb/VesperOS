@@ -53,7 +53,7 @@ printf '[main]\nplugins=ifupdown,keyfile\n\n[connectivity]\n#uri=http://example.
 	>"$good/etc/NetworkManager/NetworkManager.conf"
 printf '[Global]\nFeedbackLevel=0\n' >"$good/etc/xdg/PlasmaUserFeedback"
 printf '[DrKonqi]\nSentry=false\n#Sentry=true\n' >"$good/etc/xdg/drkonqirc"
-printf '[Module-geotimezoned]\nautoload=no\n[Module-appmenu]\nautoload=true\n' >"$good/etc/xdg/kded5rc"
+printf '[Module-geotimezoned]\nautoload=No\n[Module-appmenu]\nautoload=true\n' >"$good/etc/xdg/kded5rc"
 cat >"$work/apt.good" <<'EOF'
 APT "";
 APT::Periodic "";
