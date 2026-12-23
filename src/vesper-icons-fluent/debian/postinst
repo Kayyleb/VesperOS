@@ -1,0 +1,10 @@
+#!/bin/sh
+# GTK's index of the icons, for GTK apps. dh_icons would write this, but it doesn't see
+# icons that are behind links, as all of Fluent's are.
+set -e
+
+if [ "$1" = configure ] && command -v update-icon-caches >/dev/null; then
+	update-icon-caches /usr/share/icons/Fluent /usr/share/icons/Fluent-dark /usr/share/icons/Fluent-light
+fi
+
+#DEBHELPER#
