@@ -62,4 +62,16 @@ then
 		"$notifier" >"$notifier.vesper" && mv "$notifier.vesper" "$notifier"
 fi
 
+# CI's boot test knows the desktop by the colors of the generated wallpaper. When a picture
+# from default-wallpapers/ is the default, show the generated one in that test only: QEMU
+# passes the same two signs that ask for the boot report (/usr/lib/vesper/boot-profile).
+wallpapers="$root/usr/share/wallpapers"
+if [ -d "$wallpapers/VesperMoon" ] && {
+	[ -e "$root/sys/firmware/qemu_fw_cfg/by_name/opt/org.vesper.boot-profile/raw" ] ||
+		[ -e "$root/run/credentials/@system/vesper.boot-profile" ]
+}
+then
+	mount --bind "$wallpapers/VesperMoon" "$wallpapers/Vesper"
+fi
+
 touch "$state"

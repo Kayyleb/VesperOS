@@ -17,6 +17,13 @@
 /chroot.files
 /binary.modified_timestamps
 /auto/.*
+# Only finished pictures go into this public folder: no HEIC originals, no RAW files.
+/default-wallpapers/*
+!/default-wallpapers/*.jpg
+!/default-wallpapers/*.jpeg
+!/default-wallpapers/*.png
+!/default-wallpapers/README.md
+
 *.iso
 *.iso.age
 /test-iso.*/
