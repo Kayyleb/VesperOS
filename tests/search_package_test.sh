@@ -326,6 +326,7 @@ grep -q '^lintian --fail-on error .*/vesper-search_0.2.0-2+deb13_arm64.changes$'
 grep -v -e '^drwxr-xr-x debian$' -e '^drwxr-xr-x debian/source$' -e '^-rwxr-xr-x debian/rules$' \
     -e '^-rw-r--r-- debian/' "$MODES" >"$work/odd" || :
 [ ! -s "$work/odd" ] || { cat "$work/odd" >&2; fail "modes in debian/"; }
+grep -Fqx -- '-rwxr-xr-x debian/rules' "$MODES" || fail "debian/rules is not executable in the build"
 if grep DS_Store "$MODES"; then fail "a hidden file in debian/"; fi
 for file in "vesper-search_0.2.0-2+deb13_arm64.deb" "vesper-search-dbgsym_0.2.0-2+deb13_arm64.deb" \
     "vesper-search_0.2.0-2+deb13.dsc" "vesper-search_0.2.0-2+deb13_arm64.changes"; do
