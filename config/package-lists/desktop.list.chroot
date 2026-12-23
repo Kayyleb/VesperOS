@@ -36,11 +36,13 @@ qml6-module-org-kde-plasma-plasma5support
 
 # Welcome to Vesper (/usr/share/vesper/welcome/Main.qml): the window's own QML modules (its
 # plasma-nm module, org.kde.plasma.networkmanagement, comes with plasma-nm above), and
-# kioclient and kcmshell6 for its buttons (kde-cli-tools; trixie's kioclient has no 6).
+# kioclient (kde-cli-tools; trixie's has no 6) and kcmshell6 (libkf6kcmutils-bin) for its
+# buttons.
 qml-qt6
 qml6-module-qtquick
 qml6-module-qtquick-window
 kde-cli-tools
+libkf6kcmutils-bin
 
 # Vesper launcher (org.vesper.launcher): QML modules beyond Plasma's own; Plasma's
 # app and KRunner models (org.kde.plasma.private.kicker) come with plasma-workspace.
@@ -49,6 +51,12 @@ qml-qt6
 qml6-module-qtcore
 qml6-module-org-kde-coreaddons
 qml6-module-org-kde-kirigamiaddons-components
+
+# Screen reader (Meta+Alt+S): Orca, and a voice for it. The 0480 hook checks that it speaks.
+# About 97 MB installed, 20 MB as packages: mostly speech-dispatcher and its voices.
+orca
+speech-dispatcher
+speech-dispatcher-espeak-ng
 
 # Fonts and icons
 fonts-inter
