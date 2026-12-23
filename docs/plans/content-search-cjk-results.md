@@ -148,7 +148,9 @@ Search plus snippets within 30 ms: 8.1 / 28.5 ms, was 14.4 / 30.1, and every res
 snippet (was 90%).
 
 **Latin, Cyrillic, Greek and Devanagari are unchanged.** Text without any letter indexed in
-pairs goes to FTS5 exactly as before. On 1,500 documents in those scripts only (223 MiB),
+pairs goes to FTS5 as it is. The exception is text with a character the two rules for words
+(below) don't agree on or that is dropped, such as an emoji or a variation selector: it is
+split by ours first, and stored in 27 instead of 22 ms per MiB. On 1,500 documents in those scripts only (223 MiB),
 old and new twice each: 383 MiB of file each time, 34.1 and 34.2 MiB/s before, 33.7 and 33.6
 after, and the same query times within 0.05 ms. In the mixed corpus their queries take about
 the same too; a rare word takes 0.25 ms instead of 0.16, since the shared index is larger.
@@ -169,8 +171,10 @@ the same too; a rare word takes 0.25 ms instead of 0.16, since the shared index 
   `hello🤖` was one word to it. It now gets text untouched only if both rules agree on it.
 - **A query is searched by its first 24 parts** (letters, or words of other scripts). FTS5
   opens a list for each before the time limit is first looked at. On 300 hostile documents
-  of 1 MiB (one letter repeated, two at random and the like), 255 letters took 303 ms and 50
-  took 50 ms; now none takes more than about 32.
+  of 1 MiB (one letter repeated, two at random and the like), 255 letters took 303 ms. Now the
+  worst is about 50 ms, 24 letters or more on documents of `あ` alone, over the 30 ms limit;
+  other such text stays near 30. A cap of 16 saved 5 ms there, too little to cut real
+  queries shorter for.
 - **Marks stay on their letter** (Thai vowels and tones). The last pair of a Thai, Lao, Khmer
   or Myanmar query is a prefix, so a word is found before its last mark is typed.
 - **A run goes on over one line end** and over characters without width, since lines are cut
@@ -205,9 +209,14 @@ and FTS5's integrity check passes (a test with 400 documents).
 | Written to the WAL | 1.4 GiB, and up to as much again to the file |
 | Size of the file | the same before and after |
 
+A step is bounded in pages, but it always finishes the word it is at. A word with a huge list
+of places makes a long one: with 150 documents of one repeated letter, one step took 387 ms
+and left a WAL of 99 MiB. Ordinary text has no such word; hostile text can.
+
 So a deleted text is gone at once, and the last traces of its words when a clean-up has
 finished: a few seconds of idle time and up to 3 GiB of writing, not worth it after each
-delete. When to run it is step 2a's work, and nothing calls it yet. Editing the keys by hand would be faster, but means
+delete. Step 2a runs it at most once a week (`docs/plans/content-search.md`, "Kept
+current"); nothing calls it yet. Editing the keys by hand would be faster, but means
 writing FTS5's private tables; it wasn't tried.
 
 **The file-name index has the same gap:** pieces of deleted names, at most three letters
@@ -222,10 +231,8 @@ changed here.
   real text has. Real text wasn't used: a run on public Wikipedia text and a build of
   trixie's SQLite 3.46.1 weren't permitted in this session.
 - **Speed was not measured on trixie,** nor on amd64, slow cores or a cold cache. All the
-  crate's tests pass there (arm64 VM, SQLite 3.46.1, Rust 1.85.1), the one for deleted text
-  leaving nothing in the file included. The changes made after the review of PR #52
-  (traces of deleted words, variation selectors, emoji, long queries) haven't been run there
-  yet.
+  crate's tests pass there (arm64 VM, SQLite 3.46.1, Rust 1.85.1), those for deleted text and
+  the clean-up of the index included.
 - **Deleting is slow in a large index**, before and now: with 1.4 GiB of text about 0.3 s
   per text then and 0.4 s now, and in a file of 1 GiB 0.6 s. Step 2a should measure it with
   many changed files, and step 2b's eviction depends on it.

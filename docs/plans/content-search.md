@@ -257,12 +257,23 @@ text at the default and reports `full`.
 **Kept current** (each change below removes the text in the same writer batch as the
 event or the policy change, and a test checks the file's bytes and its WAL after the
 checkpoint). One trace outlives that: a deleted word that began a page of the index stays
-as the page's key, whole or its first letters. `Store::clean_index` merges the index in
-small steps until none is left (6.6 s and up to 3 GiB of writing for a file of 1 GiB, about
-3 ms a step). Step 2a runs it when the queue is empty and the session is idle on AC, at most once a day; and at once, on any
-power, after the user narrows what is read (a group, a folder, a lower budget). The Settings
-text doesn't promise more than that. The changes:
+as the page's key, whole or its first letters, until `Store::clean_index` has merged the
+index, in small steps (6.6 s and up to 3 GiB of writing for a file of 1 GiB, about 3 ms a
+step; longer if one word has a huge list of places). Step 2a runs it:
 
+- when the session is idle on AC and the queue is empty, only if a text was deleted since
+  the last time, and at most once a week, counted from when a clean-up starts (so one that
+  is interrupted over and over doesn't begin again every day). Editing a file counts as a
+  delete, so there is nearly always something to clean;
+- once, on any power, when the user narrows what is read (a group, a folder, a lower budget)
+  or clears the index: after all its deletes are done, with extraction paused meanwhile.
+
+**This is a trade-off for privacy that the owner can change:** up to a week in which a few
+deleted words, without their text or their file, can still be read out of the index file by
+someone who has it, against the writing an SSD wears with. The Settings text doesn't promise
+more than that.
+
+What removes a text:
 
 - A file's identity is `dev`, `ino`, `size`, `mtime_ns` and `ctime_ns`, from `lstat`
   (M3's `entries.mtime` is whole seconds, too coarse: an edit within a second at the same
@@ -306,7 +317,8 @@ text doesn't promise more than that. The changes:
 - Content is searched when the name text (after filters) has 3 or more characters, or 2
   if it holds a letter from the scripts in step 2 above. One such letter alone isn't
   searched, and in a longer query is left out until the next is typed: every pair it
-  starts would have to be read, 11 to 72 ms at the median. At most 8 words. Each word is
+  starts would have to be read, 11 to 72 ms at the median. At most 8 words, and
+  24 parts (such letters, or words) over all of them; the rest is ignored. Each word is
   a quoted phrase, joined with AND. The last word is a prefix from 3
   characters, with `prefix='3'` in the FTS5 table (1a: 8% more disk space).
 - Filters go into the SQL, joined to `main.entries` (`ext:` on `e.ext`, `type:` on
