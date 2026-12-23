@@ -87,6 +87,17 @@ for package in packages:
             check(not Path(needs).is_file() or needs in outside, f"the source package leaves out {needs}")
     made[package] = len(scripts)
 
+    # Every QML module it imports is one it depends on. Debian names their packages after them;
+    # Plasma's own are in plasma-workspace. Another package may bring one today and not tomorrow.
+    depends = re.search(r"^Depends:\n((?: .*\n)+)", re.sub(r"^#.*\n", "", control, flags=re.M), re.M).group(1)
+    depends = {item.split()[0] for item in depends.split(",") if item.strip()}
+    for source in debian.parent.glob("usr/**/*.qml"):
+        for module in re.findall(r"^\s*import\s+([A-Za-z][\w.]*)", source.read_text(encoding="utf-8"), re.M):
+            needs = "qml6-module-" + module.lower().replace(".", "-")
+            if module.startswith("org.kde.plasma.") and module != "org.kde.plasma.plasma5support":
+                needs = "plasma-workspace"
+            check(needs in depends, f"{source.name} imports {module}, but the package doesn't depend on {needs}")
+
     # The project's address only, never one of our people's.
     for path in debian.rglob("*"):
         if path.is_file() and not (package == "vesper-search" and path.name == "copyright"):
