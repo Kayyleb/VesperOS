@@ -255,6 +255,10 @@ fn document(langs: &[Lang], seed: u64, i: usize, planted: &[(usize, &str)]) -> (
                 text.push(if l.name == "Thai" { ' ' } else { '、' });
             }
             text.push_str(word);
+            // Numbers and Latin names among the letters, with nothing between.
+            if l.script == Script::Joined && rng.below(25) == 0 {
+                text.push_str(["2026", "5", "10", "PDF", "Excel", "USB", "Linux"][rng.below(7)]);
+            }
         }
         text.push_str(l.end);
         text.push(if rng.below(6) == 0 { '\n' } else { ' ' });
@@ -519,6 +523,11 @@ fn main() {
         ("4-character prefix (last word)", prefix4, false),
         ("two words", two, false),
         ("Chinese, common words of 2 letters", cjk_common, false),
+        (
+            "Chinese, a number or Latin word and a letter",
+            ["2026年", "Excel的", "PDF文", "5月"].map(String::from).to_vec(),
+            false,
+        ),
         ("Chinese, 2 letters", cjk2.clone(), false),
         ("Chinese, 4 letters", pieces(7, 4), false),
         ("Chinese, 8 letters", pieces(7, 8), false),
