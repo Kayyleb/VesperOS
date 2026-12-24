@@ -124,6 +124,9 @@ computer's boot menu next to the other system.
   512 MiB FAT32 partition with mount point `/boot/efi` and the `boot` flag, and leave the
   existing EFI partition unmounted and unformatted.
 - Pick which system to start from the computer's boot menu (often F12, F11 or Esc).
+- A few computers ignore that menu's entries and only start the fallback files on an EFI
+  partition. If those belong to the other system, Vesper leaves them alone and can't start
+  there; giving Vesper its own EFI partition, as described for Debian, avoids this.
 
 <p>
   <img src="docs/screenshots/install-dualboot-warning.png" alt="Install Vesper warns that an EFI partition has a Debian boot loader" width="40%">
