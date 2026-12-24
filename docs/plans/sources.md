@@ -421,14 +421,14 @@ Debian without network.
    three. Where building it differed from the plan:
    - The system is read through a pipe (`unsquashfs -pf -`), every file once, without unpacking
      it.
-   - Python's compiled copies pass only beside a package's own `.py` file.
+   - Python's compiled copies (`.pyc`) that no package owns are reported; the image has none.
    - Links in `/usr/lib/firmware` to a package's file are fine: `regulatory.db` is one.
    - Boot files: the packages come from `build.log`, their sources from the signed `Packages`
      lists. All 14 in a real log have one.
    - Codex's review (2026-12-23) got a clean report for a rebuilt Debian package, an extra
      program in our own package and one in the initrd, because the image's own database was
      believed. Hence the comparison with the `.deb`s. A test system of 1,131 packages took 78
-     seconds, 163 of the `.deb`s fetched, with no false alarm.
+     seconds, with part of the `.deb`s fetched, and no false alarm.
    - Questions to Debian's servers may take five minutes in all, and a server that times out
      isn't asked again, so that the report always comes.
    - Crates have a checksum in the manifest but no size: `Cargo.lock` doesn't have it.
