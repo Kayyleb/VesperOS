@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+export PYTHONDONTWRITEBYTECODE := 1
+share = debian/vesper-theme/usr/share
+# What tools/gen makes from design/tokens.json, below usr/share, and the script that does.
+generated = color-schemes:colorschemes plasma/desktoptheme/Vesper:plasmatheme \
+	plasma/look-and-feel:lookandfeel wallpapers/Vesper:wallpaper
+
+%:
+	dh $@
+
+# The files in usr/ are the ones this source makes.
+override_dh_auto_build:
+	set -e; for pair in $(generated); do \
+		python3 tools/gen/$${pair#*:}.py --out debian/generated/$${pair%:*}; \
+		diff -r debian/generated/$${pair%:*} usr/share/$${pair%:*}; \
+	done
+
+execute_after_dh_install:
+	python3 tools/default-wallpapers.py --source default-wallpapers --out debian/pictures
+	sh wallpapers.sh $(share) debian/pictures
+	sh check-pictures.sh $(share)

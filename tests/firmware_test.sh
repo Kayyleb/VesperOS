@@ -25,12 +25,12 @@ done
 grep -qx 'Pin-Priority: -1' config/apt/preferences || fail 'the block must refuse the packages, not only prefer others'
 grep -qx 'Pin: release \*' config/apt/preferences || fail 'the block must cover every package source'
 
-# The check runs after the last hook that can change the packages.
+# The check runs after the last hook that can change the packages (dpkg --verify only looks).
 after=
 for other in config/hooks/live/*.hook.chroot; do
 	if [ "$other" = "$hook" ]; then
 		after=yes
-	elif [ -n "$after" ] && grep -Eq '^[^#]*(apt|apt-get|aptitude|dpkg)[[:space:]]' "$other"; then
+	elif [ -n "$after" ] && sed 's/dpkg --verify//g' "$other" | grep -Eq '^[^#]*(apt|apt-get|aptitude|dpkg)[[:space:]]'; then
 		fail "$other may change the packages after the firmware check"
 	fi
 done

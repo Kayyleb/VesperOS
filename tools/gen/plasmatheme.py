@@ -3,7 +3,7 @@
 
 Usage: python3 tools/gen/plasmatheme.py [--tokens FILE] [--out DIR]
 
-Writes DIR (/usr/share/plasma/desktoptheme/Vesper in the image):
+Writes DIR (/usr/share/plasma/desktoptheme/Vesper in the vesper-theme package):
   metadata.json, plasmarc
   widgets/panel-background.svg        translucent panels (the dock and top bar)
   solid/widgets/panel-background.svg  the same frames, opaque (Plasma uses it while a
@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tokens as T  # noqa: E402
 from wallpaper import num as n  # noqa: E402
 
-OUT = os.path.join(T.ROOT, "config", "includes.chroot", "usr", "share", "plasma", "desktoptheme",
+OUT = os.path.join(T.ROOT, "src", "vesper-theme", "usr", "share", "plasma", "desktoptheme",
                    "Vesper")
 
 SIDE = 32        # length of the stretchable edge and center pieces in the SVG (any value works)
