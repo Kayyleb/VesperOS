@@ -267,7 +267,7 @@ def lists(sources, binaries, suites=None, other=None, icons=False):
                    'main/binary-amd64/Packages': '\n'.join(binaries.get(suite, []))}
         if suite == 'trixie' and other:
             for component, packages in other.items():
-                content[f'{component}/source/Sources'] = '\n'.join(source(*one) for one in OTHER_SOURCES[component])
+                content[f'{component}/source/Sources'] = '\n'.join(source(*one) for one in OTHER_SOURCES[component] if packages)
                 content[f'{component}/binary-amd64/Packages'] = '\n'.join(packages)
             content |= {'main/i18n/Translation-en': 'Package: hello\n', 'main/dep11/Components-amd64.yml.gz': gzip.compress(b'apps', mtime=0)}
         if suite == 'trixie' and icons:

@@ -342,6 +342,14 @@ if good(world.run(), "an update found on Debian's servers"):
         fail(f'where they were found: {found}')
     if not re.search(r'released during the build.*\n.*grub-late 5-1', world.out):
         fail('sources from outside the image must be mentioned')
+# In the other parts of Debian too.
+for component, name in (('contrib', 'contributed'), ('non-free-firmware', 'blobs')):
+    world = World()
+    world.files.update(in_image(lists(world.sources, world.binaries, other=dict(world.other, **{component: []}))))
+    world.server = served(lists(world.sources, world.binaries, ['trixie'], other=world.other), '/debian')
+    if good(world.run(), f'an update of {component} on the servers'):
+        if {one['name']: one['list'] for one in world.manifest['sources']}[name] != world.url + '/debian':
+            fail(f'{name} must be found in {component} on the servers')
 # Gone from the servers already, but on snapshot: at the time it first saw the files.
 world = World()
 newer(world)
@@ -993,6 +1001,30 @@ bad('a file moved by nobody we know', lambda w: (diverter(w), w.files.update({'/
 bad('a file moved by a package that does not', lambda w: w.files.update({
     '/var/lib/dpkg/diversions': w.files['/var/lib/dpkg/diversions'] + b'/usr/bin/rusty\n/usr/bin/rusty.old\nhello\n', '/usr/bin/rusty.old': w.files.pop('/usr/bin/rusty')}),
     MOVED + '/usr/bin/rusty is moved to /usr/bin/rusty.old by hello')
+
+
+def moved(path, target, by):
+    """The database says a package's script moved this file, and it is there."""
+    def change(world):
+        diverter(world)
+        world.files[target] = world.files.pop(path)
+        world.files['/var/lib/dpkg/diversions'] += f'{path}\n{target}\n{by}\n'.encode()
+    return change
+
+
+# The package's script moves a file, but not this one, or not to there.
+bad('a file its script does not name', moved('/usr/sbin/bar', '/usr/sbin/bar.real', 'wrapper'),
+    MOVED + '/usr/sbin/bar is moved to /usr/sbin/bar.real by wrapper')
+bad('a new name its script does not give', lambda w: (diverter(w), w.files.update({
+    '/usr/bin/hello.evil': w.files.pop('/usr/bin/hello.real'),
+    '/var/lib/dpkg/diversions': w.files['/var/lib/dpkg/diversions'].replace(b'hello.real', b'hello.evil')})),
+    MOVED + '/usr/bin/hello is moved to /usr/bin/hello.evil by wrapper')
+# libext2fs2t64's script finds the names among the package's files.
+world = World()
+world.package('merged', '1', {'/usr/lib/libmerged.so.1': ELF + b'merged'}, 'Source: hello (1.0-1)\n',
+              scripts={'preinst': b'#!/bin/sh\nfor f in $LIBS; do dpkg-divert --divert "$f.usr-is-merged" "$f"; done\n'})
+world.files['/var/lib/dpkg/diversions'] += b'/lib/libmerged.so.1\n/lib/libmerged.so.1.usr-is-merged\nmerged\n'
+good(world.run(), 'a script that finds the names')
 bad('a file moved by a hook nobody mentioned', lambda w: setattr(w, 'known', w.known.replace('diverted /usr/lib/os-release our hook\n', '')),
     MOVED + '/usr/lib/os-release is moved to /usr/lib/os-release.debian by a hook')
 bad('something else in the format file', put('/var/lib/dpkg/info/format', b'#!/bin/sh\n'), MOVED + '/var/lib/dpkg/info/format belongs to no')
