@@ -23,18 +23,25 @@ cp "$includes/$icon" "$baseline/$icon"
 printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
 
 espcheck=usr/lib/calamares/modules/vesper-espcheck
-fallback=usr/lib/vesper/installer/efi-fallback
+fallback=usr/lib/vesper/efi-fallback
 for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
+# The texts vesper-espcheck reads in the installer's log, among other bytes.
+partition_module=usr/lib/x86_64-linux-gnu/calamares/modules/partition/libcalamares_viewmodule_partition.so
+mkdir -p "$baseline/$(dirname "$partition_module")"
+printf '\177ELF\000\377Building partition information map\000mapping for\000mountPoint:\000fs:\000claimed\000\001' \
+    >"$baseline/$partition_module"
 # The real file's layout: comments, tabs, and more columns on some lines.
 mkdir -p "$baseline/usr/share/zoneinfo"
 printf '# tzdb\nSH\t-1555-00542\tAtlantic/St_Helena\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\n' \
     >"$baseline/usr/share/zoneinfo/zone.tab"
-mkdir -p "$baseline/usr/bin"
-touch "$baseline/usr/bin/kdialog"
-chmod +x "$baseline/usr/bin/kdialog"
+session=usr/lib/live/config/2000-vesper-session
+mkdir -p "$baseline/usr/bin" "$baseline/$(dirname "$session")"
+cp -p "$includes/$session" "$baseline/$session"
+touch "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
+chmod +x "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
 
 # Exercise the real renderer when available. Otherwise supply a blank PNG with
 # the SVG's dimensions so the hook can still be tested without librsvg.
@@ -350,6 +357,9 @@ check_success() {
 
     # Compare the entire settings file, including the unchanged show and exec lists.
     sed -e 's/^branding: debian$/branding: vesper/' \
+        -e '/^- exec:$/a\
+  - vesper-espcheck@plan
+' \
         -e '/^  - mount$/a\
   - vesper-espcheck
 ' \
@@ -359,8 +369,8 @@ check_success() {
 ' "$baseline/etc/calamares/settings.conf" >"$work/settings.expected"
     cat >>"$work/settings.expected" <<'EOF'
 
-# Vesper: UEFI fallback boot path, and remove live-session-only files from the
-# installed system.
+# Vesper: UEFI fallback boot path, remove live-session-only files from the installed
+# system, and check the plan before a disk is changed.
 instances:
 - id: vesper_efi_fallback
   module: shellprocess
@@ -368,6 +378,9 @@ instances:
 - id: vesper_cleanup
   module: shellprocess
   config: shellprocess_vesper_cleanup.conf
+- id: plan
+  module: vesper-espcheck
+  config: vesper-espcheck-plan.conf
 EOF
     diff -u "$work/settings.expected" "$cal/settings.conf"
 
@@ -508,7 +521,7 @@ reject_hook() {
     settings=$target/etc/calamares/settings.conf
     case $1 in
         missing-settings) rm "$settings" ;;
-        no-mount|duplicate-mount|late-mount-with-espcheck|unpack-first|misplaced-espcheck)
+        no-mount|duplicate-mount|late-mount-with-espcheck|unpack-first|misplaced-espcheck|late-plan)
             case $1 in
                 no-mount) edit='/^  - mount$/d' ;;
                 duplicate-mount) edit='/^  - mount$/p' ;;
@@ -519,7 +532,14 @@ reject_hook() {
 ' ;;
                 unpack-first) edit='s/^  - mount$/  - unpackfs/; t
                                     s/^  - unpackfs$/  - mount/' ;;
-                misplaced-espcheck) edit='/^  - unpackfs$/a\
+                misplaced-espcheck) edit='/^- exec:$/a\
+  - vesper-espcheck@plan
+/^  - unpackfs$/a\
+  - vesper-espcheck
+' ;;
+                late-plan) edit='/^  - mount$/i\
+  - vesper-espcheck@plan
+/^  - mount$/a\
   - vesper-espcheck
 ' ;;
             esac
@@ -563,6 +583,15 @@ EOF
         internet-quoted) printf '    also:\n        -  "internet"  # comment\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
         internet-inline) printf '    check: [ storage, internet, ram ]\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
         internet-last) printf "    check: [storage,'internet']\\n" >>"$target/etc/calamares/modules/welcome.conf" ;;
+        session-not-executable) chmod -x "$target/$session" ;;
+        session-renamed) mv "$target/$session" "$target/${session%/*}/2100-vesper-session" ;;
+        session-not-cleaned)
+            sed '/2000-vesper-session/d' "$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf" \
+                >"$target/etc/calamares/modules/shellprocess_vesper_cleanup.conf" ;;
+        plan-conf-without-when) echo --- >"$target/etc/calamares/modules/vesper-espcheck-plan.conf" ;;
+        other-log-texts)
+            LC_ALL=C sed 's/mountPoint:/mount_point:/' "$target/$partition_module" >"$work/module.edited"
+            cat "$work/module.edited" >"$target/$partition_module" ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         no-sources-step)
             sed '/^  - sources-final$/d' "$settings" >"$work/settings.edited"
@@ -716,17 +745,19 @@ PY
     while IFS= read -r file; do
         [ ! -e "$file" ] && [ ! -L "$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done <"$work/live-files"
-    for file in "$component" usr/local/bin/vesper-install "$espcheck" usr/lib/vesper/installer; do
+    for file in "$component" usr/local/bin/vesper-install "$espcheck"; do
         [ ! -e "$target/$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done
     grep -Fxq keep "$target/usr/lib/vesper/unrelated"
+    # GRUB updates on the installed system need this one.
+    [ -x "$target/$fallback" ] || { printf 'cleanup removed %s\n' "$fallback" >&2; return 1; }
 }
 
 check_efi_fallback_module() {
     module=$includes/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf
     grep -qx 'dontChroot: false' "$module"
     commands=$(module_commands "$module")
-    [ "$commands" = '/usr/lib/vesper/installer/efi-fallback ${gs[firmwareType]} ${gs[efiSystemPartition]}' ] || {
+    [ "$commands" = '/usr/lib/vesper/efi-fallback install ${gs[firmwareType]} ${gs[efiSystemPartition]}' ] || {
         printf 'unexpected EFI fallback script: %s\n' "$commands" >&2
         return 1
     }
@@ -782,9 +813,22 @@ run_case 'installer: rejects duplicate mount steps' reject_hook duplicate-mount 
 run_case 'installer: rejects a later duplicate mount step with vesper-espcheck already in place' reject_hook late-mount-with-espcheck "no single '  - mount' step"
 run_case 'installer: rejects unpackfs before mount' reject_hook unpack-first "install steps don't start"
 run_case 'installer: rejects a misplaced existing vesper-espcheck' reject_hook misplaced-espcheck "install steps don't start"
-for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback"; do
+run_case 'installer: rejects a plan check after the partition step' reject_hook late-plan "install steps don't start"
+for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback" \
+    etc/calamares/modules/vesper-espcheck-plan.conf; do
     run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"
 done
+for case in session-not-executable session-renamed; do
+    run_case "installer: rejects an image whose live session would not be set up ($case)" \
+        reject_hook "$case" "the live session would not run"
+done
+run_case 'installer: requires live-config' reject_hook missing-helper 'the live session would not run' usr/bin/live-config
+run_case 'installer: rejects a cleanup that leaves the live-session component' \
+    reject_hook session-not-cleaned 'the cleanup step does not remove'
+run_case 'installer: rejects a plan check that is not told to be one' reject_hook plan-conf-without-when 'vesper-espcheck-plan.conf'
+run_case "installer: rejects a Calamares without its partition module" reject_hook missing-helper \
+    "Calamares' partition module no longer logs" "$partition_module"
+run_case 'installer: rejects a Calamares that logs its plan in other words' reject_hook other-log-texts "no longer logs 'mountPoint:'"
 run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_efi_fallback not defined exactly once'
 run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
 run_case 'installer: requires locale.conf' reject_hook missing-locale-conf 'etc/calamares/modules/locale.conf'

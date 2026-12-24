@@ -1,6 +1,7 @@
 #!/bin/sh
 # Check that the booted image says which commit it was built from, from the guest's boot report
-# (/usr/lib/vesper/boot-profile, which the CI boot test saves as boot-shots/boot-profile.txt).
+# (/usr/lib/vesper/boot-profile, which the CI boot test saves as boot-shots/boot-profile.txt):
+# its image section holds os-release's BUILD_ID and image.json, once each.
 # Usage: check-build-id.sh REPORT COMMIT
 set -eu
 
@@ -15,9 +16,22 @@ fail() {
 }
 short=$(printf '%s' "$2" | cut -c1-12)
 [ "${#2}" -eq 40 ] || fail "not a full commit: $2"
-printf '%s\n' "$image" | grep -Eq "^BUILD_ID=\"[0-9][0-9A-Za-z.~+]*-[0-9]{8}-g$short\"\$" ||
-	fail "os-release has no BUILD_ID for $short (or the checkout had changes)"
+[ "$(printf '%s\n' "$image" | grep -c '^BUILD_ID=')" -eq 1 ] || fail 'os-release must have one BUILD_ID'
 id=$(printf '%s\n' "$image" | sed -n 's/^BUILD_ID="\(.*\)"$/\1/p')
-printf '%s\n' "$image" | grep -qF "\"build_id\": \"$id\", \"commit\": \"$2\"" ||
-	fail "image.json does not match os-release and commit $2"
+printf '%s\n' "$id" | grep -Eqx "[0-9][0-9A-Za-z.~+]*-[0-9]{8}-g$short" ||
+	fail "os-release has no BUILD_ID for $short (or the checkout had changes)"
+printf '%s\n' "$image" | grep -v '^BUILD_ID=' | python3 -I -c '
+import json, sys
+
+def once(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("a key is there twice")
+    return dict(pairs)
+
+try:
+    image = json.loads(sys.stdin.read(), object_pairs_hook=once)
+except ValueError as error:
+    sys.exit(f"check-build-id: image.json: {error}")
+sys.exit(not (isinstance(image, dict) and [image.get("build_id"), image.get("commit")] == sys.argv[1:]))
+' "$id" "$2" || fail "image.json does not match os-release and commit $2"
 echo "check-build-id: $id"
