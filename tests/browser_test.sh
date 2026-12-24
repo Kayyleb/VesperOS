@@ -44,6 +44,13 @@ mkdir -p "$bin"
 # "check" takes a line only if that is lock; overtaken is a lock that it doesn't see coming. $FAKE/NAME.state is what dpkg says of a package.
 cat >"$bin/apt-get" <<'FAKE'
 #!/bin/sh
+# apt-get download NAME, into this folder: not a package that came from a file.
+for last in "$@"; do :; done
+case " $* " in *' download '*)
+	[ ! -e "$FAKE/$last.nosource" ] || { echo "E: Can't find a source to download version '1' of '$last'" >&2; exit 100; }
+	case $* in *--print-uris*) ;; *) echo "fetch $last" >>"$FAKE/calls"; : >"${last}_1_all.deb" ;; esac
+	exit 0 ;;
+esac
 action=
 for a in "$@"; do case $a in update) action=update ;; check) action=check ;; install) action=${action:-install} ;; --download-only) action=download ;; --reinstall) action=reinstall ;; esac; done
 echo "$action $*" >>"$FAKE/calls"
@@ -53,6 +60,7 @@ for a in "$@"; do case $a in Dir::Etc::Preferences=*) cp "${a#*=}" "$FAKE/prefer
 step=$(sed -n 1p "$FAKE/plan")
 if [ "$action" = check ]; then
 	ls "$VESPER_ROOT/var/lib/vesper" >"$FAKE/seen.note.waiting"
+	cp "$FAKE/run/status" "$FAKE/seen.check" 2>/dev/null
 	[ "$step" = lock ] || exit 0
 fi
 sed 1d "$FAKE/plan" >"$FAKE/plan.new"; mv "$FAKE/plan.new" "$FAKE/plan"
@@ -73,7 +81,13 @@ broken)
 esac
 case $action in
 reinstall) # the packages named, and what was waiting for them
+	for f in "$FAKE"/*.nosource; do
+		[ -e "$f" ] || continue
+		package=$(basename "$f" .nosource)
+		! grep -qx half-installed "$FAKE/$package.state" || { echo "E: The package $package needs to be reinstalled, but I can't find an archive for it." >&2; exit 100; }
+	done
 	for package in "$@"; do
+		"$(dirname "$0")/ask" "$package" "$*" || exit 100
 		[ ! -e "$FAKE/$package.state" ] || echo installed >"$FAKE/$package.state"
 	done ;;
 download)
@@ -103,12 +117,27 @@ case $2 in
 *) echo "dpkg-query $*" >>"$FAKE/unexpected"; exit 9 ;;
 esac
 FAKE
+# ask PACKAGE OPTIONS: with $FAKE/PACKAGE.question, dpkg asks about a changed settings file,
+# unless told to keep it. Without an answer it fails.
+cat >"$bin/ask" <<'FAKE'
+#!/bin/sh
+[ -e "$FAKE/$1.question" ] || exit 0
+case $2 in *--force-confdef*--force-confold*) echo kept >"$FAKE/$1.question"; exit 0 ;; esac
+echo "*** $1.conf (Y/I/N/O/D/Z) [default=N] ?"
+read -r answer || { echo "dpkg: error: end of file on stdin at conffile prompt" >&2; exit 1; }
+echo "$answer" >"$FAKE/$1.question"
+FAKE
 # dpkg: --configure sets up what is unpacked (not half-installed), except what is in
 # $FAKE/NAME.stuck; --remove takes a package away.
 cat >"$bin/dpkg" <<'FAKE'
 #!/bin/sh
 echo "dpkg $*" >>"$FAKE/calls"
+options=$*
+while case $1 in --force-conf*) true ;; *) false ;; esac; do shift; done
 case $1 in
+--unpack)
+	shift
+	for f in "$@"; do package=$(basename "$f" _1_all.deb); echo unpacked >"$FAKE/$package.state"; done ;;
 --configure)
 	shift
 	if [ "$1" = -a ]; then
@@ -117,6 +146,7 @@ case $1 in
 		for f in "$FAKE"/*.state; do [ ! -e "$f" ] || set -- "$@" "$(basename "$f" .state)"; done
 	fi
 	for package in "$@"; do
+		if grep -qx unpacked "$FAKE/$package.state"; then "$(dirname "$0")/ask" "$package" "$options" || continue; fi
 		[ -e "$FAKE/$package.stuck" ] || grep -qx half-installed "$FAKE/$package.state" || echo installed >"$FAKE/$package.state"
 	done ;;
 --remove)
@@ -154,8 +184,8 @@ setup() {
 }
 run_installer() {
 	status=0
-	PATH="$bin:$PATH" VESPER_ROOT="$root" RUNTIME_DIRECTORY="$FAKE/run" INVOCATION_ID=run1 VESPER_LOCK_WAIT=0 \
-		sh "$installer" "$@" >"$FAKE/out" 2>&1 || status=$?
+	PATH="$bin:$PATH" VESPER_ROOT="$root" RUNTIME_DIRECTORY="$FAKE/run" INVOCATION_ID=run1 VESPER_LOCK_WAIT="${lock_wait:-0}" \
+		VESPER_LOCK_TRIES="${lock_tries:-120}" sh "$installer" "$@" </dev/null >"$FAKE/out" 2>&1 || status=$?
 	[ ! -e "$FAKE/unexpected" ] || fail "unexpected calls: $(cat "$FAKE/unexpected")"
 }
 state() { cat "$FAKE/run/status"; }
@@ -265,7 +295,7 @@ echo triggers-pending >"$FAKE/menus.state"
 : >"$FAKE/brave-origin.stuck"
 run_installer
 same "$(grep '^dpkg' "$FAKE/calls" | tr '\n' '|')" \
-	'dpkg --remove --force-remove-reinstreq brave-keyring|dpkg --configure -a|dpkg --remove --force-remove-reinstreq brave-origin|dpkg --remove --force-remove-reinstreq brave-keyring|' \
+	'dpkg --remove --force-remove-reinstreq brave-keyring|dpkg --force-confdef --force-confold --configure -a|dpkg --remove --force-remove-reinstreq brave-origin|dpkg --remove --force-remove-reinstreq brave-keyring|' \
 	'after an install cut short: repairs first'
 same "$(state)|$(cat "$FAKE/menus.state")|$(noted)" 'run1 done|installed|no' 'after an install cut short: status'
 # Cut off in the last moment: finished without the network.
@@ -315,6 +345,16 @@ setup overtaken ok ok overtaken lock
 run_installer
 same "$(state)|$(noted)|$(actions)" 'run1 done|no|update download install install ' 'overtaken by another program'
 same "$(cat "$FAKE/seen.note.waiting")" '' 'overtaken by another program: noted as installing while waiting for it'
+same "$(cat "$FAKE/seen.check")" 'run1 wait' 'overtaken by another program: the window is told'
+# It never ends, with a lock that apt-get check doesn't see (another download).
+setup overtaken-for-good ok ok overtaken overtaken overtaken ok
+start=$(date +%s)
+lock_tries=3 lock_wait=1
+run_installer
+lock_tries='' lock_wait=''
+same "$(state)|$(actions)" 'run1 failed install|update download install install install ' 'another program never ends'
+same "$(noted)" no "another program never ends: that program's packages would count as ours"
+[ $(($(date +%s) - start)) -ge 2 ] || fail 'another program never ends: must wait between the tries'
 setup overtaken-cut-short ok ok
 cat >"$FAKE/on.download" <<'SH'
 echo unpacked >"$FAKE/unrelated.state"
@@ -346,6 +386,60 @@ echo unpacked >"$FAKE/unrelated.state"
 : >"$FAKE/unrelated.stuck"
 run_installer --repair
 [ "$status" != 0 ] && grep -q 'Still not finished.*: unrelated ' "$FAKE/out" || fail "repair that didn't work: must say so: $(cat "$FAKE/out")"
+
+# A package that was installed from a file can't be downloaded again. The others are mended
+# anyway, and what is said about that one, followed word for word, ends it.
+setup repair-file
+echo half-installed >"$FAKE/fromfile.state"
+echo half-installed >"$FAKE/unrelated.state"
+: >"$FAKE/fromfile.nosource"
+run_installer --repair
+[ "$status" != 0 ] || fail 'repair, one from a file: reported success'
+same "$(cat "$FAKE/unrelated.state")|$(cat "$FAKE/fromfile.state")" 'installed|half-installed' 'repair, one from a file: the others must be mended'
+grep -q '^      sudo dpkg -i FILE$' "$FAKE/out" && grep -q "fromfile didn't come from a software source" "$FAKE/out" &&
+	! grep -q 'unrelated has to\|unrelated didn' "$FAKE/out" || fail "repair, one from a file: advice: $(cat "$FAKE/out")"
+remove=$(sed -n 's/^      sudo \(dpkg --remove .*\)$/\1/p' "$FAKE/out")
+# shellcheck disable=SC2086  # a command
+(PATH="$bin:$PATH" VESPER_ROOT="$root" && export PATH VESPER_ROOT && $remove) || fail "repair, one from a file: [$remove] fails"
+run_installer --repair
+same "$status" 0 'repair, after removing the one from a file'
+# Packages that could be downloaded, but not now.
+setup repair-offline offline
+echo half-installed >"$FAKE/unrelated.state"
+mv "$bin/dpkg" "$bin/dpkg.kept"
+printf '#!/bin/sh\n[ "$1" != --unpack ] || exit 1\nexec "%s" "$@"\n' "$bin/dpkg.kept" >"$bin/dpkg"
+chmod +x "$bin/dpkg"
+run_installer --repair
+mv "$bin/dpkg.kept" "$bin/dpkg"
+[ "$status" != 0 ] && grep -q 'unrelated has to be downloaded again' "$FAKE/out" && ! grep -q 'dpkg --remove' "$FAKE/out" ||
+	fail "repair, offline: must not advise removing it: $(cat "$FAKE/out")"
+
+# dpkg asks about a settings file that was changed. In a terminal the question must be seen,
+# and answered there; the service has nobody to ask and keeps the file.
+for left in half-installed unpacked; do
+	setup "question-$left"
+	echo "$left" >"$FAKE/unrelated.state"
+	: >"$FAKE/unrelated.question"
+	mkfifo "$FAKE/keyboard"
+	PATH="$bin:$PATH" VESPER_ROOT="$root" RUNTIME_DIRECTORY="$FAKE/run" VESPER_LOCK_WAIT=0 sh "$installer" --repair <"$FAKE/keyboard" >"$FAKE/out" 2>&1 &
+	exec 7>"$FAKE/keyboard"
+	seen=no
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+		if grep -q 'unrelated.conf .*default=N' "$FAKE/out"; then seen=yes; break; fi
+		sleep 0.5
+	done
+	(trap '' PIPE; echo Y >&7) 2>/dev/null || : # nobody reads it if there was no question
+	exec 7>&-
+	wait
+	same "$seen|$(cat "$FAKE/unrelated.question")|$(cat "$FAKE/unrelated.state")" 'yes|Y|installed' "--repair in a terminal, settings changed ($left): question seen, answer, state"
+	setup "question-service-$left"
+	: >"$root/$note"
+	echo "$left" >"$FAKE/libnew.state"
+	: >"$FAKE/libnew.question"
+	run_installer
+	same "$(state)|$(cat "$FAKE/libnew.question")" 'run1 done|kept' "our own install cut short, settings changed ($left)"
+done
+grep '^install' "$FAKE/calls" | grep -q -- '--force-confdef.*--force-confold' || fail 'the install must keep changed settings files: nobody is there to ask'
 
 # Another program's update was cut short. Anyone at the computer can start this service, so
 # it must not run what those packages do when they are set up.
