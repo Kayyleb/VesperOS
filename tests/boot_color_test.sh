@@ -1329,7 +1329,7 @@ done
 
 (profile=partial boot_case 'boot report cut short' desktop desktop 0 "$light_pass")
 (profile=partial launcher_failure=no-window boot_case 'boot report cut short, failing boot' desktop desktop 1 \
-    '^file probe failed: editor frame')
+    '^file probe failed: the launcher did not open the file ')
 
 dark_pass="${light_pass}, dark mode after [0-9]+s$"
 dark_after=7 boot_case 'dark after a while' desktop desktop 0 "${light_pass}, dark mode after 1[0-9]s$" '#27384A'
