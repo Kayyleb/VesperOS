@@ -124,7 +124,7 @@ fi
 # bootloader.conf: Calamares' own UEFI fallback copies GRUB over EFI/BOOT/BOOTX64.EFI
 # on every install, even on an EFI partition shared with Windows or another Linux, whose
 # fallback loader it replaces. Turn it off; the vesper_efi_fallback step writes the
-# fallback only when it is missing or already Vesper's (usr/lib/vesper/installer/efi-fallback).
+# fallback only when nothing there is another system's (usr/lib/vesper/efi-fallback).
 if grep -q '^[[:space:]]*installEFIFallback:' "$bootloader"; then
 	edit "$bootloader" 's/^[[:space:]]*installEFIFallback:.*$/installEFIFallback: false/'
 else
@@ -134,8 +134,7 @@ if [ "$(grep -c '^[[:space:]]*installEFIFallback:' "$bootloader")" -ne 1 ] ||
 	! grep -qx 'installEFIFallback: false' "$bootloader"; then
 	fail "installEFIFallback is not false in $bootloader"
 fi
-[ -x "$root/usr/lib/vesper/installer/efi-fallback" ] ||
-	fail "missing $root/usr/lib/vesper/installer/efi-fallback"
+[ -x "$root/usr/lib/vesper/efi-fallback" ] || fail "missing $root/usr/lib/vesper/efi-fallback"
 
 # settings.conf: the vesper-espcheck job checks the EFI partition right after the
 # installer mounts it and before anything is copied (it stops an install whose EFI

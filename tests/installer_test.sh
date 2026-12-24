@@ -23,7 +23,7 @@ cp "$includes/$icon" "$baseline/$icon"
 printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
 
 espcheck=usr/lib/calamares/modules/vesper-espcheck
-fallback=usr/lib/vesper/installer/efi-fallback
+fallback=usr/lib/vesper/efi-fallback
 for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
@@ -768,17 +768,19 @@ PY
     while IFS= read -r file; do
         [ ! -e "$file" ] && [ ! -L "$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done <"$work/live-files"
-    for file in "$component" usr/local/bin/vesper-install "$espcheck" usr/lib/vesper/installer; do
+    for file in "$component" usr/local/bin/vesper-install "$espcheck"; do
         [ ! -e "$target/$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done
     grep -Fxq keep "$target/usr/lib/vesper/unrelated"
+    # GRUB updates on the installed system need this one.
+    [ -x "$target/$fallback" ] || { printf 'cleanup removed %s\n' "$fallback" >&2; return 1; }
 }
 
 check_efi_fallback_module() {
     module=$includes/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf
     grep -qx 'dontChroot: false' "$module"
     commands=$(module_commands "$module")
-    [ "$commands" = '/usr/lib/vesper/installer/efi-fallback ${gs[firmwareType]} ${gs[efiSystemPartition]}' ] || {
+    [ "$commands" = '/usr/lib/vesper/efi-fallback install ${gs[firmwareType]} ${gs[efiSystemPartition]}' ] || {
         printf 'unexpected EFI fallback script: %s\n' "$commands" >&2
         return 1
     }

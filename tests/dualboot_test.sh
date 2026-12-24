@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 includes=$PWD/config/includes.chroot
 launcher=$includes/usr/local/bin/vesper-install
 job=$includes/usr/lib/calamares/modules/vesper-espcheck/main.py
-fallback=$includes/usr/lib/vesper/installer/efi-fallback
+fallback=$includes/usr/lib/vesper/efi-fallback
 
 cd "$work"
 unset XDG_RUNTIME_DIR VESPER_INSTALL_LOCKED flock_held contending_launcher
@@ -124,9 +124,7 @@ case $tool in
             unset contending_launcher VESPER_INSTALL_LOCKED
             calls="$calls/contender" "$launcher" "$@"
         fi ;;
-    grub-install|debconf-set-selections)
-        cat >>"$calls/$tool.stdin"
-        [ "$tool" != grub-install ] || exit "$grub_status" ;;
+    debconf-set-selections) cat >>"$calls/$tool.stdin" ;;
 esac
 SH
 chmod +x bin/stub
@@ -556,81 +554,256 @@ PY
 echo 'PASS: Calamares validates firmware, selected device, mount and Debian GRUB paths'
 
 esp=$VESPER_ROOT/boot/efi
-shim=$VESPER_ROOT/usr/lib/shim/shimx64.efi.signed
-export grub_status=0
-run_fallback() {
+packages=$VESPER_ROOT/usr/lib
+record=$esp/EFI/vesper/fallback.sha256
+run_fallback() { # With the stubs in $work/cut, if there are any, first on the PATH.
     status=0
-    "$fallback" "$@" </dev/null >"$work/fallback.log" 2>&1 || status=$?
+    PATH="$work/cut:$PATH" "$fallback" "$@" </dev/null >"$work/fallback.log" 2>&1 || status=$?
 }
 expect_status() {
     [ "$status" = "$1" ] || fail "expected status $1, got $status: $(cat "$work/fallback.log")"
 }
 no_calls() { [ ! -s "$calls/tools" ] || fail "unexpected calls: $(cat "$calls/tools")"; }
 
-new_case 'fallback argument count'
-run_fallback efi
-expect_status 2
-run_fallback efi /boot/efi extra
-expect_status 2
+new_case 'fallback arguments'
+for arguments in '' install 'install efi' 'install efi /boot/efi extra' 'efi /boot/efi' 'refresh /boot/efi extra'; do
+    # shellcheck disable=SC2086  # one word per argument
+    run_fallback $arguments
+    expect_status 2
+done
 no_calls
 new_case 'BIOS fallback'
-run_fallback bios /boot/efi
+run_fallback install bios /boot/efi
 expect_status 0
 no_calls
 
+# The signed files the GRUB and shim packages bring; grub-install copies them to EFI/vesper.
+new_loaders() {
+    mkdir -p "$packages/shim" "$packages/grub/x86_64-efi-signed"
+    printf 'shim\000%s' "$1" >"$packages/shim/shimx64.efi.signed"
+    printf 'grub\000%s' "$1" >"$packages/grub/x86_64-efi-signed/grubx64.efi.signed"
+    printf 'mok\000%s' "$1" >"$packages/shim/mmx64.efi.signed"
+    printf 'fallback\000%s' "$1" >"$packages/shim/fbx64.efi.signed"
+}
+own_entry() {
+    mkdir -p "$esp/EFI/vesper"
+    cp "$packages/shim/shimx64.efi.signed" "$esp/EFI/vesper/shimx64.efi"
+    cp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$esp/EFI/vesper/grubx64.efi"
+}
+new_esp() {
+    [ ! -e "$esp" ] || rm -r "$esp"
+    mkdir -p "$esp"
+}
+# Every file under EFI/BOOT, by name in capitals, with its contents.
+boot_set() { (cd "$esp" && find . -ipath './efi/boot/*' -type f -exec cksum {} + | LC_ALL=C sort); }
+is_vespers() { # The whole set, and nothing else.
+    [ "$(ls "$esp/EFI/BOOT" | wc -l | tr -d ' ')" = 4 ] || fail "not four files in EFI/BOOT: $(ls "$esp/EFI/BOOT")"
+    cmp "$packages/shim/shimx64.efi.signed" "$esp/EFI/BOOT/BOOTX64.EFI" &&
+        cmp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$esp/EFI/BOOT/grubx64.efi" &&
+        cmp "$packages/shim/mmx64.efi.signed" "$esp/EFI/BOOT/mmx64.efi" &&
+        cmp "$packages/shim/fbx64.efi.signed" "$esp/EFI/BOOT/fbx64.efi" || fail 'EFI/BOOT is not up to date'
+    [ -f "$record" ] || fail 'no record of what Vesper wrote'
+    [ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left temporary files on the EFI partition'
+}
+installed() { # The install step worked and kept GRUB's packages away from EFI/BOOT.
+    expect_status 0
+    echo debconf-set-selections >expected
+    diff -u expected "$calls/tools" || fail 'wrong fallback calls'
+    echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean false' >expected
+    cmp expected "$calls/debconf-set-selections.stdin" || fail 'GRUB updates may write EFI/BOOT unasked'
+}
+
 new_case 'missing signed shim'
 mkdir -p "$esp"
-run_fallback efi /boot/efi
-[ "$status" -ne 0 ] || fail 'accepted missing shim'
+run_fallback install efi /boot/efi
+expect_status 1
 no_calls
+new_loaders 1
 new_case 'missing ESP directory'
 rmdir "$esp"
-mkdir -p "$(dirname "$shim")"
-printf 'signed\000shim\002' >"$shim"
-run_fallback efi /boot/efi
-[ "$status" -ne 0 ] || fail 'accepted missing ESP'
+run_fallback install efi /boot/efi
+expect_status 1
 no_calls
-mkdir "$esp"
+new_case "nothing of Vesper's own to start from"
+new_esp
+run_fallback install efi /boot/efi
+expect_status 1
+no_calls
+[ ! -e "$esp/EFI" ] || fail 'wrote to an ESP without a Vesper entry'
 
-check_selections() {
-    printf 'grub-efi-amd64 grub2/force_efi_extra_removable boolean %s\n' "$1" >expected
-    cmp expected "$calls/debconf-set-selections.stdin" || fail 'wrong debconf selection'
-}
-for state in absent identical; do
+for state in absent empty; do
     new_case "fallback is $state"
-    if [ "$state" = identical ]; then
-        mkdir -p "$esp/EFI/BOOT"
-        cp "$shim" "$esp/EFI/BOOT/BOOTX64.EFI"
-    fi
-    run_fallback efi /boot/efi
-    expect_status 0
-    printf '%s\n' debconf-set-selections grub-install >expected
-    diff -u expected "$calls/tools" || fail 'wrong fallback calls'
-    check_selections true
-    printf '<%s>\n' --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=vesper \
-        --force-extra-removable >expected
-    diff -u expected "$calls/grub-install" || fail 'wrong grub-install arguments'
+    new_esp
+    own_entry
+    [ "$state" = absent ] || mkdir "$esp/EFI/BOOT"
+    run_fallback install efi /boot/efi
+    installed
+    is_vespers
 done
 
-printf 'foreign\000loader\377' >foreign-loader
+new_case 'nothing new to refresh'
+before=$(boot_set; cat "$record")
+run_fallback refresh
+expect_status 0
+no_calls
+[ ! -s "$work/fallback.log" ] || fail 'not quiet when there is nothing to do'
+[ "$(boot_set; cat "$record")" = "$before" ] || fail 'changed files without need'
+
+new_case "refresh Vesper's own set after a GRUB and shim update"
+new_loaders 2
+run_fallback refresh
+expect_status 0
+no_calls
+is_vespers
+
+new_case 'Vesper reinstalled over Vesper'
+new_loaders 3
+own_entry
+run_fallback install efi /boot/efi
+installed
+is_vespers
+
+new_case 'a file of the set was lost'
+rm "$esp/EFI/BOOT/BOOTX64.EFI"
+run_fallback install efi /boot/efi
+installed
+is_vespers
+
+new_case 'power cut between two files of a refresh'
+cp "$esp/EFI/BOOT/BOOTX64.EFI" old-shim
+new_loaders 4
+mkdir cut
+cat >cut/mv <<'SH'
+#!/bin/sh
+# The record and two files move, and then the script dies.
+echo x >>"$calls/moves"
+[ "$(wc -l <"$calls/moves" | tr -d ' ')" -lt 4 ] || { kill -9 "$PPID"; exit 1; }
+exec /bin/mv "$@"
+SH
+chmod +x cut/mv
+run_fallback refresh 2>/dev/null  # The shell's own word on the kill.
+rm cut/mv
+[ "$status" != 0 ] || fail 'the power cut did not happen'
+if cmp -s old-shim "$esp/EFI/BOOT/BOOTX64.EFI"; then fail 'the cut came before the first file'; fi
+if cmp -s "$packages/shim/fbx64.efi.signed" "$esp/EFI/BOOT/fbx64.efi"; then fail 'the cut came after the last file'; fi
+run_fallback refresh
+expect_status 0
+is_vespers
+
+new_case 'an EFI partition without room'
+new_loaders 5
+before=$(boot_set)
+cat >cut/cp <<'SH'
+#!/bin/sh
+for to do :; done
+case $to in *GRUBX64*) echo partial >"$to"; echo 'cp: No space left on device' >&2; exit 1 ;; esac
+exec /bin/cp "$@"
+SH
+chmod +x cut/cp
+run_fallback refresh
+rm cut/cp
+[ "$status" != 0 ] || fail 'a full EFI partition passes for success'
+[ "$(boot_set)" = "$before" ] || fail 'half a set was written'
+[ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left temporary files on a full EFI partition'
+run_fallback refresh
+expect_status 0
+is_vespers
+
+# left_alone: installing and later GRUB updates change nothing in this EFI/BOOT, and Vesper
+# keeps its own entry.
+left_alone() {
+    own_entry
+    before=$(boot_set)
+    run_fallback install efi /boot/efi
+    installed
+    grep -q 'left as it is' "$work/fallback.log" || fail "the log doesn't say so"
+    [ "$(boot_set)" = "$before" ] || fail 'the install changed EFI/BOOT'
+    new_loaders "${1:-6}"
+    run_fallback refresh
+    expect_status 0
+    [ "$(boot_set)" = "$before" ] || fail 'a GRUB update changed EFI/BOOT'
+    [ ! -e "$record" ] || fail "a record claims another system's files"
+    [ -s "$esp/EFI/vesper/shimx64.efi" ] || fail "Vesper's own boot loader is gone"
+}
+foreign() { mkdir -p "$esp/$(dirname "$1")"; printf 'foreign\000%s\377' "$1" >"$esp/$1"; }
+
 for path in EFI/BOOT/BOOTX64.EFI efi/boot/bootx64.efi EFI/Boot/bootx64.efi; do
     new_case "preserve foreign loader at $path"
-    rm -r "$esp"
-    mkdir -p "$esp/${path%/*}"
-    cp foreign-loader "$esp/$path"
-    run_fallback efi /boot/efi
-    expect_status 0
-    printf '%s\n' debconf-set-selections >expected
-    diff -u expected "$calls/tools" || fail 'foreign loader triggered grub-install'
-    check_selections false
-    cmp foreign-loader "$esp/$path" || fail 'foreign loader changed'
+    new_loaders 5
+    new_esp
+    own_entry
+    rm -rf "$esp/EFI/BOOT"
+    foreign "$path"
+    left_alone
 done
 
-new_case 'grub-install fails'
+# Codex's case: the same signed shim, another system's GRUB beside it.
+new_case 'the same shim with another GRUB'
+new_loaders 5
+new_esp
+foreign EFI/BOOT/grubx64.efi
+foreign EFI/BOOT/fbx64.efi
+cp "$packages/shim/shimx64.efi.signed" "$esp/EFI/BOOT/BOOTX64.EFI"
+left_alone
+
+new_case 'the same shim, alone'
+new_loaders 5
+new_esp
+mkdir -p "$esp/EFI/BOOT"
+cp "$packages/shim/shimx64.efi.signed" "$esp/EFI/BOOT/BOOTX64.EFI"
+left_alone
+
+for path in EFI/BOOT/grubx64.efi EFI/BOOT/BOOTIA32.EFI EFI/BOOT/.hidden EFI/BOOT/sub/file; do
+    new_case "no BOOTX64.EFI, but $path"
+    new_loaders 5
+    new_esp
+    foreign "$path"
+    left_alone
+done
+
+new_case 'a file beside our own set'
+new_loaders 5
+new_esp
+own_entry
+run_fallback install efi /boot/efi
+is_vespers
+new_case 'a file beside our own set'
+foreign EFI/BOOT/other.efi
+left_alone
+
+new_case 'Windows installed later'
+new_loaders 5
+new_esp
+own_entry
+run_fallback install efi /boot/efi
+is_vespers
+foreign EFI/BOOT/BOOTX64.EFI
+before=$(boot_set)
+new_loaders 6
+run_fallback refresh
+expect_status 0
+[ "$(boot_set)" = "$before" ] || fail "a GRUB update replaced Windows' fallback"
+[ ! -e "$record" ] || fail 'the record outlived the set'
+run_fallback refresh
+[ ! -s "$work/fallback.log" ] || fail 'says it again after every apt run'
+
+new_case 'refresh where there is nothing of ours'
+new_esp
+run_fallback refresh
+expect_status 0
 rm -r "$esp"
-mkdir "$esp"
-grub_status=19
-run_fallback efi /boot/efi
-grep -Fxq grub-install "$calls/tools" || fail 'never reached grub-install'
-[ "$status" -ne 0 ] || fail 'ignored grub-install failure'
-echo 'PASS: fallback arguments, BIOS, missing prerequisites, shim updates, foreign loaders and failures'
+run_fallback refresh
+expect_status 0
+[ ! -s "$work/fallback.log" ] || fail 'not quiet without an EFI partition'
+no_calls
+
+# apt runs the refresh after every change, and never fails because of it.
+new_case 'apt hook'
+hook=$(sed -n 's/^DPkg::Post-Invoke { "\(.*\)"; };$/\1/p' "$includes/etc/apt/apt.conf.d/91vesper-efi-fallback")
+printf '#!/bin/sh\necho "$*" >>"%s"\nexit 1\n' "$calls/hook" >bin/fallback-stub
+chmod +x bin/fallback-stub
+sh -c "$(printf '%s\n' "$hook" | sed "s,/usr/lib/vesper/efi-fallback,'$work/bin/fallback-stub',g")" ||
+    fail 'the hook fails apt'
+[ "$(cat "$calls/hook")" = refresh ] || fail 'apt does not run the refresh'
+sh -c "$hook" || fail 'the hook fails apt where the script is missing'
+echo 'PASS: EFI/BOOT is written only when all of it is Vesper'"'"'s, at install, on updates and after a power cut'
