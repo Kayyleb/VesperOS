@@ -31,7 +31,8 @@ cat "$SIM/clock"
 SH
 cat >"$work/bin/sleep" <<'SH'
 #!/bin/sh
-# HURRY: time flies in the runs that only wait for a time limit.
+# HURRY: time flies in the runs that only wait for a time limit. HURRY_LIVE: only at first.
+if [ -n "${HURRY_LIVE:-}" ] && [ ! -e "$SIM/second" ]; then HURRY=$HURRY_LIVE; fi
 echo $(($(cat "$SIM/clock") + $1 * ${HURRY:-1})) >"$SIM/clock.new" && mv "$SIM/clock.new" "$SIM/clock"
 SH
 cat >"$work/bin/qemu-img" <<'SH'
@@ -81,6 +82,8 @@ def start():
     (sim / "off").unlink(missing_ok=True)
     guest = Path("guest.sh").read_text()
     live = "-cdrom" in args
+    if not live:
+        (sim / "second").touch()
     assert live == (state["starts"] == 1), "the ISO must be there the first time only"
     state["typed"] = ""
     assert ("password=" in guest.split("#!/bin/sh")[0]) == (not live), "who gets the password"
@@ -267,6 +270,8 @@ else:
         with open(sim / "requests", "a") as out:
             out.write(f"{state['page']}: {kind} {rest if kind != 'text' else len(rest)}\n")
         state["deaf"] = False
+        if fault == "monitor-fails" and state["page"] == "location":
+            sys.exit("hmp: made up")
         if kind == "keys":
             for name in rest.split():
                 key(name)
@@ -337,7 +342,7 @@ for key in ${INSTALL_TEST_LOST:-3 7 9 14 45 73 112 131}; do
 	[ "$status" = 0 ] || { cat "$work/said" "$SIM/requests" >&2; fail "lost key $key"; }
 done
 # That Tab puts the password in the computer's name: no picture then, when one is due either.
-passes 'a password in the wrong field' LOST=73 HURRY=9
+passes 'a password in the wrong field' LOST=73 HURRY_LIVE=35
 
 refused no-welcome 'did not come up with Welcome'
 refused plain 'the plan on the Summary page is not the one asked for'
@@ -346,6 +351,7 @@ refused installer-fails 'the installer failed: '
 grep -Fq 'Bad bootloader' "$work/said" || fail 'does not pass on what the installer said'
 refused never-ends 'did not finish within 25 minutes'
 refused qemu-dies 'QEMU ended by itself'
+refused monitor-fails 'the monitor did not take'
 refused fallback "did not start Vesper's own entry"
 refused no-question 'GRUB did not ask'
 refused wrong-phrase 'GRUB did not accept the passphrase'

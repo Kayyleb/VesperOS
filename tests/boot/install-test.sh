@@ -88,20 +88,24 @@ trap finish 0
 trap 'fail interrupted' HUP INT TERM
 
 # ---- keys and screenshots ----
+# monitor REQUEST: see hmp.py. Not at the end of a pipe: there, fail would not end the test.
 monitor() {
 	alive || fail "QEMU ended by itself ($phase; see $phase-qemu.txt)"
-	python3 -I "$hmp" "$tmp/$phase.sock" "$pid" || fail 'the monitor did not take a key or a command'
+	python3 -I "$hmp" "$tmp/$phase.sock" "$pid" <<END || fail 'the monitor did not take a key or a command'
+$1
+END
 }
-keys() { echo "keys $*" | monitor; }
-words() { echo "text $*" | monitor; }
+keys() { monitor "keys $*"; }
+words() { monitor "text $*"; }
 # secret NAME [start|last]: type the password or passphrase from the file only this script
 # reads: all of it, all but its last letter, or that one.
 secret() {
+	letters=$(sed -n "s/^$1=//p" "$tmp/typed")
 	case ${2:-} in
-	start) sed -n "s/^$1=\(.*\).\$/text \1/p" "$tmp/typed" ;;
-	last) sed -n "s/^$1=.*\(.\)\$/text \1/p" "$tmp/typed" ;;
-	*) sed -n "s/^$1=/text /p" "$tmp/typed" ;;
-	esac | monitor
+	start) letters=${letters%?} ;;
+	last) letters=${letters#"${letters%?}"} ;;
+	esac
+	monitor "text $letters"
 }
 
 # No picture while $private is set: a lost Tab has put a password where it can be read.
@@ -111,7 +115,7 @@ shot() {
 	shots=$((shots + 1))
 	last_shot=$(printf '%02d-%s.png' "$shots" "$1")
 	# A plain name: the monitor would need quotes for others.
-	echo 'do screendump frame.png -f png' | monitor
+	monitor 'do screendump frame.png -f png'
 	mv "$tmp/frame.png" "$out/$last_shot" || warn "no screenshot $last_shot"
 }
 
