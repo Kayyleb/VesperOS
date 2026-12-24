@@ -360,14 +360,33 @@ icon = Path('usr/share/icons/hicolor/scalable/apps/vesper.svg')
 stubs = work / 'branding-bin'
 stubs.mkdir()
 divert = stubs / 'dpkg-divert'
-divert.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >>"$DIVERT_LOG"\n')
+# Does what dpkg-divert does with these arguments, and only these: moves the file aside and
+# notes where its package must install it from now on.
+divert.write_text('''#!/bin/sh
+set -eu
+[ "$#" = 8 ] && [ "$1" = --root ] && [ "$3 $4 $5" = '--local --rename --divert' ] && [ "$7" = --add ] || {
+    echo "unexpected dpkg-divert $*" >&2
+    exit 2
+}
+[ ! -e "$2$8" ] || mv "$2$8" "$2$6"
+printf '%s\\n' "$2" "$8" "$6" >"$DIVERT_LOG"
+''')
 divert.chmod(0o755)
+debian = 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nID=debian\n'
+
+
+def upgrade_base_files(root, diverted):
+    """Unpack its files as dpkg would, following the diversion."""
+    source, target = diverted
+    for path in ('/usr/lib/os-release', '/etc/issue'):
+        (root / (target if path == source else path).lstrip('/')).write_text(debian)
 env = dict(os.environ, PATH=str(stubs) + os.pathsep + os.environ['PATH'])
 
 for case in ('valid', 'missing-icon', 'missing-logo-line', 'missing-build-id', 'empty-build-id'):
     root = work / ('branding root ' + case)
     (root / 'etc').mkdir(parents=True)
     (root / 'usr/lib').mkdir(parents=True)
+    (root / 'usr/lib/os-release').write_text(debian)
     if case != 'missing-icon':
         (root / icon).parent.mkdir(parents=True)
         shutil.copyfile(includes / icon, root / icon)
@@ -385,8 +404,8 @@ for case in ('valid', 'missing-icon', 'missing-logo-line', 'missing-build-id', '
     result = subprocess.run(['sh', str(script)], text=True, capture_output=True,
                             env=dict(env, VESPER_ROOT=str(root), DIVERT_LOG=str(divert_log)))
     assert result.returncode == (0 if case == 'valid' else 1), (case, result)
-    args = divert_log.read_text().splitlines()
-    assert args[:2] == ['--root', str(root)], (case, args)
+    prefix, *diverted = divert_log.read_text().splitlines()
+    assert prefix == str(root), (case, prefix)
     if case.endswith('build-id'):
         assert 'no build_id' in result.stderr, (case, result)
         continue
@@ -395,6 +414,11 @@ for case in ('valid', 'missing-icon', 'missing-logo-line', 'missing-build-id', '
     lines = [line for line in release if line.startswith('LOGO=')]
     assert lines == ([] if case == 'missing-logo-line' else ['LOGO=vesper']), (case, lines)
     assert (root / 'etc/hostname').exists() == (case == 'valid'), case
+    # A later base-files, twice, leaves Vesper's identity alone and Debian's file beside it.
+    for _ in range(2):
+        upgrade_base_files(root, diverted)
+        assert (root / 'etc/os-release').read_text().splitlines() == release, (case, 'base-files took os-release back')
+    assert (root / 'usr/lib/os-release.debian').read_text() == debian, case
 PY
 }
 

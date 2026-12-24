@@ -70,7 +70,7 @@ disk has changed. Its log has the same layout before that, from the Summary page
    - It changes nothing on disk, and works with AI and network off.
    - Wording: "An EFI partition with a Debian boot loader". The dialog doesn't claim which
      system owns it.
-2. **Refuse a bad choice before the disk changes: `vesper-espcheck@plan`** (2026-12-24, from
+2. **Refuse a bad choice before the disk changes: `vesper-espcheck@plan`** (2026-12-23, from
    Codex's review; before that only the backstop below refused, after "Install alongside"
    had already shrunk a partition).
    - The same Python job as the backstop, first in the exec sequence, before `partition`.
@@ -112,11 +112,11 @@ disk has changed. Its log has the same layout before that, from the Summary page
      `EFI/vesper/fallback.sha256` on the same ESP.
    - The same signed shim in `BOOTX64.EFI` proves nothing: another system has the same shim
      with its own GRUB beside it. A missing `BOOTX64.EFI` beside other files doesn't either.
-     (Until 2026-12-24 both counted as Vesper's; found by Codex's review.)
+     (Until 2026-12-23 both counted as Vesper's; found by Codex's review.)
    - After each apt run a hook refreshes a set that is still Vesper's. If another system has
      taken it (Windows installed later), the record goes and Vesper never writes there again.
    - Reinstalling Vesper on the same ESP finds the record and updates the set. An ESP from a
-     Vesper before 2026-12-24 has no record, so its old set stays; its `fbx64.efi` still
+     Vesper before 2026-12-23 has no record, so its old set stays; its `fbx64.efi` still
      starts the new `EFI/vesper`.
    - On firmware that only starts `EFI/BOOT`, a Vesper that left another system's set alone
      can't be started. That is the price of not breaking the other system; the log says so.
@@ -187,7 +187,7 @@ Debian 13's official nocloud image as the existing system, disk grown to 40 GB):
 8. Found and fixed: a slow first double-click on "Install Vesper" plus a second one ran
    two launchers that raced for the same mount, and the warning called the clean ESP
    unreadable. The launcher now holds a flock until the installer exits.
-Follow-up (from Codex's PR review; fixed 2026-12-24, step 3): the fallback decision was
+Follow-up (from Codex's PR review; fixed 2026-12-23, step 3): the fallback decision was
 made once, at install time. If `EFI/BOOT` was empty then and Windows is installed later on the same ESP,
 GRUB package updates still rewrite the fallback, because debconf
 `force_efi_extra_removable` stays true. Windows keeps booting from its own entry; only its
