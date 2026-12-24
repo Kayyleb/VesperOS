@@ -43,6 +43,7 @@ phase=setup
 started=0
 shot_due=0
 from=0
+private=
 
 now() { date +%s; }
 since() { echo $(($(now) - started)); }
@@ -64,8 +65,7 @@ finish() {
 	trap '' HUP INT TERM
 	if alive; then
 		[ "$code" -eq 0 ] || (shot failure) || :
-		kill -KILL "$pid" 2>/dev/null
-		wait "$pid" 2>/dev/null
+		stop_machine
 	fi
 	if [ -n "$tmp" ]; then
 		for file in "$tmp"/*.raw; do
@@ -104,13 +104,15 @@ secret() {
 	esac | monitor
 }
 
+# No picture while $private is set: a lost Tab has put a password where it can be read.
 shot() {
+	shot_due=$(($(now) + 30))
+	[ -z "$private" ] || return 0
 	shots=$((shots + 1))
 	last_shot=$(printf '%02d-%s.png' "$shots" "$1")
 	# A plain name: the monitor would need quotes for others.
 	echo 'do screendump frame.png -f png' | monitor
 	mv "$tmp/frame.png" "$out/$last_shot" || warn "no screenshot $last_shot"
-	shot_due=$(($(now) + 30))
 }
 
 # ---- waiting ----
@@ -169,7 +171,7 @@ UNIT
 		-drive if=pflash,format=raw,file=vars.fd \
 		-drive file=disk.qcow2,format=qcow2,if=virtio,cache=unsafe,discard=unmap \
 		-vga none -device virtio-vga,xres=1280,yres=800 -device virtio-keyboard-pci \
-		-display none -no-reboot -nic none \
+		-display none -no-reboot \
 		-monitor "unix:$phase.sock,server=on,wait=off" \
 		-serial "file:$phase-serial.raw" -serial "file:$phase-status.raw" -serial "file:$third.raw" \
 		-fw_cfg name=opt/org.vesper.install-test,file=guest.sh \
@@ -177,6 +179,12 @@ UNIT
 		-smbios "type=11,value=io.systemd.credential.binary:systemd.unit-dropin.multi-user.target~install-test=$wants" \
 		</dev/null >/dev/null 2>"$out/$phase-qemu.txt" &
 	pid=$!
+}
+
+stop_machine() {
+	kill -KILL "$pid" 2>/dev/null
+	wait "$pid" 2>/dev/null
+	pid=
 }
 
 # await_end SECONDS [KEY]: until the machine turns itself off, or restarts, which ends QEMU
@@ -258,26 +266,41 @@ partitions() {
 }
 
 # The name fills in the account's; type that one ourselves. The computer's name stays as
-# suggested. Next stays grey until both passwords are the same and good enough.
+# suggested. Next stays grey until both passwords are the same and good enough. A lost Tab
+# leaves everything after it in the wrong field, so a second try goes back a page and comes
+# again: then the first field has the focus.
 users() {
-	words Install Test
-	keys tab ctrl-a
-	words "$user"
-	keys tab tab
-	mark calamares
 	for try in 1 2 3; do
-		secret password
+		if [ "$try" -gt 1 ]; then
+			note "live: the Users page needs try $try"
+			keys alt-b
+			sleep 3
+			keys alt-n
+			sleep 3
+		fi
+		keys ctrl-a
+		words Install Test
+		keys tab ctrl-a
+		words "$user"
 		keys tab
+		if [ "$try" -gt 1 ]; then
+			keys ctrl-a
+			words vesper
+		fi
+		private=yes
+		keys tab ctrl-a
+		secret password
+		keys tab ctrl-a
 		secret password
 		sleep 1
-		shot users-filled
+		mark calamares
 		keys alt-n
 		if await 10 calamares 'Summary for Partition'; then
+			private=
 			sleep 3
 			shot summary
 			return
 		fi
-		keys shift-tab ctrl-a
 	done
 	fail 'the installer did not take the account'
 }
@@ -333,7 +356,7 @@ for name in "passphrase", "password":
 ' >typed && sed 's/^[a-z]*=//' typed >secrets && [ "$(wc -l <secrets)" -eq 2 ] || fail 'cannot make up a password'
 
 echo "user=$user" >guest-values
-start_machine live calamares -cdrom live.iso
+start_machine live calamares -cdrom live.iso -nic none
 need 300 live-status '^on: welcome$' 'the live session did not come up with Welcome'
 note "live: Welcome open after $(since) s"
 sleep 3
@@ -374,18 +397,29 @@ await_end 180 ret || fail 'the machine did not restart after the installer'
 note "live: restarted after $(since) s"
 
 cat typed >>guest-values
-start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
-	-smbios type=11,value=io.systemd.credential:vesper.boot-profile=1
-need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
-	"the firmware did not start Vesper's own entry (installed-serial.txt)"
-need 60 installed-serial 'Enter passphrase for' 'GRUB did not ask for the passphrase'
-note "installed: GRUB asks for the passphrase after $(since) s"
-shot passphrase
-asked_at=$(now)
-secret passphrase
-keys ret
-need 300 installed-serial 'Slot [0-9]+ opened|access denied' 'GRUB took more than 5 minutes over the passphrase'
-! has installed-serial 'access denied' || fail 'GRUB did not accept the passphrase'
+# GRUB asks once: after a wrong passphrase it gives up, and a person has to start again. So
+# does this, in case it was only a lost key.
+for start in 1 2; do
+	# A network that leads nowhere, so that what listens once there is one does it here.
+	start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
+		-nic user,model=virtio-net-pci,restrict=on \
+		-smbios type=11,value=io.systemd.credential:vesper.boot-profile=1
+	need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
+		"the firmware did not start Vesper's own entry (installed-serial.txt)"
+	need 60 installed-serial 'Enter passphrase for' 'GRUB did not ask for the passphrase'
+	note "installed: GRUB asks for the passphrase after $(since) s"
+	shot passphrase
+	asked_at=$(now)
+	secret passphrase
+	keys ret
+	need 300 installed-serial 'Slot [0-9]+ opened|access denied' 'GRUB took more than 5 minutes over the passphrase'
+	has installed-serial 'access denied' || break
+	[ "$start" = 1 ] || fail 'GRUB did not accept the passphrase'
+	warn 'GRUB did not accept the passphrase; starting again and typing it once more'
+	sleep 5
+	shot passphrase-refused
+	stop_machine
+done
 note "installed: GRUB opened the disk $(($(now) - asked_at)) s after the passphrase"
 # Nothing more is typed until the login screen, so a second question would stop it here.
 need 180 installed-status '^on: installed$' 'the installed system did not start after the passphrase; does it ask again?'
@@ -396,12 +430,17 @@ sleep 3
 shot login
 for try in 1 2 3 none; do
 	[ "$try" != none ] || fail 'the password did not open the desktop'
+	private=yes
 	secret password
 	keys ret
 	! await 40 installed-status '^on: desktop$' || break
+	keys ctrl-a backspace
+	private=
 	shot not-logged-in
-	keys ctrl-a
 done
+# A late desktop may have got a second try's keys, and shown them.
+[ "$try" = 1 ] || keys ctrl-a backspace esc
+private=
 note "installed: desktop after $(since) s"
 sleep 15
 shot desktop

@@ -13,6 +13,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      install: ${{ steps.install.outputs.needed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,6 +42,15 @@ jobs:
           test -z "$(git status --porcelain)" || { echo "run make gen and commit the result"; exit 1; }
       - name: Check package lists resolve on trixie
         run: make check-packages
+      # About 15 minutes, so not for every push: on main, by hand, and when a branch changes
+      # something that installing or starting from the disk depends on.
+      - name: Does this need the install test?
+        id: install
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] ||
+            git diff --name-only origin/main...HEAD | sh tests/boot/install-files.sh; then
+            echo needed=yes >>"$GITHUB_OUTPUT"
+          fi
 
   # vesper-search (src/vesper-search) with trixie's own Rust (1.85): format, lint, tests.
   rust:
@@ -235,3 +246,25 @@ jobs:
 
       - name: Check the firewall and AppArmor in the booted image
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt
+
+      # The installer on an empty disk, encrypted, and the installed system from there. In this
+      # job, because the ISO must not leave the runner (see above).
+      - name: Install to a disk and start from it
+        if: needs.check.outputs.install == 'yes'
+        timeout-minutes: 45
+        run: sh tests/boot/install-test.sh "$(ls -1 *.iso | head -n 1)" install-shots
+
+      - name: Upload the install test's screenshots and logs
+        if: always() && needs.check.outputs.install == 'yes'
+        uses: actions/upload-artifact@v7
+        with:
+          name: install-shots
+          path: install-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Check the installed system's firewall, AppArmor and commit
+        if: needs.check.outputs.install == 'yes'
+        run: |
+          sh tests/boot/check-privacy.sh install-shots/installed-profile.txt
+          sh tests/boot/check-build-id.sh install-shots/installed-profile.txt "$GITHUB_SHA"

@@ -28,7 +28,7 @@ from pathlib import Path
 BY_HAND = "github.event_name == 'workflow_dispatch'"
 # Vesper's own packages and their source packages (.dsc, .tar.* and what built them) are in
 # dist/; .tar.gz is Fluent's own archive.
-PLAIN = {'build.log', 'boot-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.gz',
+PLAIN = {'build.log', 'boot-shots/', 'install-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.gz',
          'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes'}
 HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
 HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
@@ -72,7 +72,7 @@ def problems(text):
         uses, run = step.get('uses', '').split('@')[0].split(' ')[0], step.get('run', '')
         if 'test-iso.sh encrypt' in run:
             encrypted = step.get('if') == BY_HAND
-        elif 'boot-smoke.sh' not in run and re.search(r'\.iso\b|squashfs|\bbinary/', run):
+        elif not re.search(r'tests/boot/(boot-smoke|install-test)\.sh', run) and re.search(r'\.iso\b|squashfs|\bbinary/', run):
             yield f'a script handles the ISO: {run[:60]}'
         if re.search(r'gh release|curl[^\n]* (-T|--upload-file|-F|--form|-d|--data\S*) |\bscp\b|\brsync\b', run):
             yield f'a script sends files away: {run[:60]}'
