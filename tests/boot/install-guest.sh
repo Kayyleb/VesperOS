@@ -168,7 +168,8 @@ check_no_secrets() (
 check_boot_files() (
 	[ "$(findmnt -nro FSTYPE /boot/efi)" = vfat ] || wrong 'the EFI partition is not mounted'
 	efi=$root/boot/efi/EFI
-	[ "$(names "$efi")" = 'BOOT vesper ' ] || wrong "in EFI: $(names "$efi")"
+	# FAT doesn't tell upper and lower case apart, and Linux may show either.
+	[ "$(names "$efi" | tr '[:upper:]' '[:lower:]')" = 'boot vesper ' ] || wrong "in EFI: $(names "$efi")"
 	cmp -s "$efi/vesper/shimx64.efi" "$root/usr/lib/shim/shimx64.efi.signed" || wrong 'EFI/vesper has another shim'
 	for pair in BOOTX64.EFI:shimx64.efi grubx64.efi:grubx64.efi mmx64.efi:mmx64.efi fbx64.efi:fbx64.efi; do
 		cmp -s "$efi/BOOT/${pair%:*}" "$efi/vesper/${pair#*:}" || wrong "EFI/BOOT/${pair%:*} is not EFI/vesper/${pair#*:}"

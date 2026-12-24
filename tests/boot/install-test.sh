@@ -127,7 +127,7 @@ has() { tail -c "+$((from + 1))" "$tmp/$1.raw" | plain | grep -aEq -- "$2"; }
 # The firmware and GRUB write to every port, and their last codes for colors and the cursor
 # stand before the guest's first word, on the same line.
 escape=$(printf '\033')
-plain() { tr -d '\r' | LC_ALL=C sed "s/$escape\[[0-9;?=]*[A-Za-z]//g"; }
+plain() { tr -d '\r' | LC_ALL=C sed "s/$escape\[[0-9;?=]*[A-Za-z]//g" 2>/dev/null; } # grep -q may stop reading
 
 # await SECONDS NAME PATTERN: wait for it. Stops at once if the installer gives up.
 await() {

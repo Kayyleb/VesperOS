@@ -868,5 +868,15 @@ run_case 'installer: normalises an indented fallback key' fallback_key_variant '
 run_case 'installer: normalises a capitalised fallback value' fallback_key_variant 'installEFIFallback: True' capitalised
 run_case 'installer: appends a missing fallback key' fallback_key_variant '' absent
 run_case 'installer: cleanup module removes installer helpers, the live-session component and every shipped file under /etc/live in the target chroot' check_cleanup_module
+# The packages step removes calamares-settings-debian from the installed system, and autoremove
+# what only it needed. A package we list by name is wanted for its own sake, and stays.
+check_installer_leaves() {
+    if grep -rqE '^calamares$' config/package-lists/*.list.chroot; then
+        echo 'calamares is listed by name, so it stays on installed systems' >&2
+        return 1
+    fi
+    grep -qx calamares-settings-debian config/package-lists/base.list.chroot
+}
+run_case 'installer: calamares itself is not listed, so it leaves with its settings' check_installer_leaves
 run_case 'installer: EFI fallback module runs one required command in the target chroot' check_efi_fallback_module
 exit "$failed"
