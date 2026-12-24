@@ -58,7 +58,8 @@ if ! "$lib/kdeconnect-daemon" --allowed; then
 
 Allow KDE Connect? It will also start when you log in. To turn it off again, right-click it in the launcher." || exit 0
 	# Everything that can fail here fails before the firewall is touched.
-	mkdir -p "$(dirname "$allowed")" && : >"$allowed.new" ||
+	# (true, not ":": sh ends the script at once when a redirection for that one fails.)
+	mkdir -p "$(dirname "$allowed")" && true >"$allowed.new" ||
 		sorry "KDE Connect stays off: $allowed can't be written."
 	if ! pkexec "$lib/kdeconnect-allow"; then
 		rm -f "$allowed.new"

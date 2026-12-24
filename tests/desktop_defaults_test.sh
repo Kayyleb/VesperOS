@@ -423,6 +423,15 @@ said one "can't be written" 'not recorded'
 rm "$work/home-one/.config"
 mv "$work/kept" "$work/home-one/.config"
 closed 'not recorded'
+# The same when only the file itself can't be made (for root no folder is read-only).
+mkdir "$work/home-one/$mark.new"
+[ "$(command id -u)" = 0 ] || { rmdir "$work/home-one/$mark.new"; chmod 555 "$work/home-one/.config/vesper"; }
+wrap one 0 0
+chmod 755 "$work/home-one/.config/vesper"
+[ ! -d "$work/home-one/$mark.new" ] || rmdir "$work/home-one/$mark.new"
+[ "$st" != 0 ] && [ -z "$ran" ] || fail "read-only folder: status $st, ran: $ran"
+said one "can't be written" 'read-only folder'
+closed 'read-only folder'
 # Or only after it was opened: closed again.
 after_pkexec='[ ! -e "$HOME/.config/vesper/kdeconnect-allowed.new" ] || rm "$HOME/.config/vesper/kdeconnect-allowed.new"'
 wrap one 0 0
