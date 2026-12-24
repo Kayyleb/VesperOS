@@ -860,6 +860,26 @@ fn attach_refuses_other_files_and_rebuilds_an_old_schema() {
     assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+/// SQLite deletes a `-journal` it can't read, and writes over the others.
+#[test]
+fn attaching_leaves_a_users_file_under_a_side_files_name() {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut x = Index::new();
+        x.doc("a.txt", "an okapi");
+        x.s.detach_content().unwrap();
+        let db = x.content_path();
+        let mine = side(&db, suffix);
+        fs::write(&mine, b"my own notes").unwrap();
+        let before = fs::read(&db).unwrap();
+        assert!(matches!(x.s.attach_content(&db), Err(Error::NotAnIndex)));
+        assert_eq!(fs::read(&mine).unwrap(), b"my own notes", "{suffix}");
+        assert_eq!(fs::read(&db).unwrap(), before);
+        fs::remove_file(&mine).unwrap();
+        x.s.attach_content(&db).unwrap();
+        assert_eq!(x.find("okapi"), ["a.txt"]);
+    }
+}
+
 #[test]
 fn attaching_checks_the_folder_and_makes_the_file_private() {
     let t = TempDir::new();
@@ -987,6 +1007,180 @@ fn a_reader_refuses_another_database_and_another_schema() {
     assert!(!reader.has_content());
 }
 
+// ---- Texts whose file changed or went ----
+
+/// What a store still holds of a word: found by a search, in the texts, in the index's words,
+/// in the files.
+fn holds(x: &Index, word: &str) -> (usize, i64, i64, bool) {
+    let c = raw(&x.content_path());
+    c.execute_batch("CREATE VIRTUAL TABLE temp.words USING fts5vocab(main, texts, row)")
+        .unwrap();
+    let count = |sql: &str| c.query_row(sql, [word], |r| r.get::<_, i64>(0)).unwrap();
+    let files = ["content.sqlite", "content.sqlite-wal"]
+        .iter()
+        .any(|f| contains(&fs::read(x.t.path(f)).unwrap_or_default(), word.as_bytes()));
+    (
+        x.find(word).len(),
+        count("SELECT count(*) FROM bodies WHERE instr(text, ?1) > 0"),
+        count("SELECT count(*) FROM temp.words WHERE term = ?1"),
+        files,
+    )
+}
+
+fn pending(x: &Index) -> Vec<i64> {
+    raw(&x.content_path())
+        .prepare("SELECT id FROM pending ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+const GONE: (usize, i64, i64, bool) = (0, 0, 0, false);
+
+#[test]
+fn a_changed_or_deleted_files_text_goes_with_its_row() {
+    let mut x = Index::new();
+    let folder = x.dir(x.root, "private");
+    let kept = x.doc("kept.txt", "an okapi");
+    let changed = x.doc_in(folder, "plan.txt", "quokkaxylophone");
+    x.doc_in(folder, "deeper.txt", "narwhaltrombone");
+    assert_eq!(holds(&x, "quokkaxylophone"), (1, 1, 1, true));
+    let row = x.s.row(changed).unwrap().unwrap();
+    let st = |ino: u64, size: i64, mtime: i64| Stat {
+        dev: 1,
+        is_dir: false,
+        size,
+        mtime,
+        ino,
+    };
+    x.s.checkpoint().unwrap();
+    x.s.take_deleted();
+
+    // Seen again as it was, or on a disk with another number: the text stays.
+    let same = st(row.ino, 15, 1000 + row.ino as i64);
+    x.s.put(folder, b"plan.txt", &Stat { dev: 9, ..same }, x.g)
+        .unwrap();
+    assert!(!x.s.take_deleted());
+    assert_eq!(x.find("quokkaxylophone"), ["plan.txt"]);
+
+    // Another file at the same name keeps the row's id, not the text.
+    let put = x.s.put(folder, b"plan.txt", &st(900, 15, 5000), x.g).unwrap();
+    assert_eq!(put.id, changed);
+    assert!(x.find("quokkaxylophone").is_empty(), "at once");
+    assert_eq!(x.s.text_identity(changed).unwrap(), None);
+    assert_eq!(pending(&x), [changed], "to be read again");
+    assert!(x.s.take_deleted(), "a checkpoint is owed");
+    assert!(x.s.checkpoint().unwrap());
+    assert!(!x.s.take_deleted());
+    assert_eq!(holds(&x, "quokkaxylophone"), GONE);
+
+    // Its new text, stored before the names index knows the file's new time, stays.
+    let identity = Identity {
+        dev: 1,
+        ino: 900,
+        size: 15,
+        mtime_ns: 6000 * 1_000_000_000 + 7,
+        ctime_ns: 0,
+    };
+    x.s.put_text(changed, &identity, "text", 1, "tapirbassoonist")
+        .unwrap();
+    x.s.put(folder, b"plan.txt", &st(900, 15, 6000), x.g).unwrap();
+    assert_eq!(x.find("tapirbassoonist"), ["plan.txt"]);
+
+    // The folder is excluded or deleted: everything below it goes.
+    x.s.delete_subtree(folder).unwrap();
+    assert!(x.find("narwhaltrombone").is_empty() && x.find("tapirbassoonist").is_empty());
+    assert_eq!(pending(&x), Vec::<i64>::new());
+    assert!(x.s.checkpoint().unwrap());
+    for word in ["narwhaltrombone", "tapirbassoonist"] {
+        assert_eq!(holds(&x, word), GONE, "{word}");
+    }
+    assert_eq!(x.find("okapi"), ["kept.txt"]);
+    assert!(x.s.text_identity(kept).unwrap().is_some());
+
+    // With the content index detached, names change as before.
+    x.s.detach_content().unwrap();
+    x.s.delete_subtree(kept).unwrap();
+}
+
+/// The names index's changes were kept and the content index's weren't (a crash between the
+/// two commits): put right when it is attached.
+#[test]
+fn attaching_deletes_the_texts_of_files_changed_or_gone() {
+    let mut x = Index::new();
+    x.doc("kept.txt", "an okapi");
+    let changed = x.doc("changed.txt", "quokkaxylophone");
+    let gone = x.doc("gone.txt", "narwhaltrombone");
+    raw(&x.content_path())
+        .execute("INSERT INTO pending VALUES (?1, 1)", [gone])
+        .unwrap();
+    x.s.detach_content().unwrap();
+    let c = raw(&x.t.path("index.sqlite"));
+    c.execute("UPDATE entries SET size = 99 WHERE id = ?1", [changed])
+        .unwrap();
+    c.execute("DELETE FROM entries WHERE id = ?1", [gone]).unwrap();
+    x.s.attach_content(&x.content_path()).unwrap();
+    assert!(x.s.checkpoint().unwrap());
+    assert_eq!(holds(&x, "quokkaxylophone"), GONE);
+    assert_eq!(holds(&x, "narwhaltrombone"), GONE);
+    assert_eq!(pending(&x), [changed]);
+    assert_eq!(x.find("okapi"), ["kept.txt"]);
+}
+
+/// The same through the engine: a save over a file, then an exclusion of its folder.
+#[test]
+fn a_save_and_an_exclusion_leave_no_old_text() {
+    use common::{FakeNotify, changed, drain};
+    use vesper_search::live::{Engine, Never};
+    use vesper_search::policy::Policy;
+    let t = TempDir::new();
+    let file = t.file("home/private/plan.txt");
+    fs::write(&file, "quokkaxylophone").unwrap();
+    let home = t.path("home");
+    let mut policy = Policy::default_for(&home, b"");
+    let s = Store::open(&t.path("index.sqlite")).unwrap();
+    s.attach_content(&t.path("content.sqlite")).unwrap();
+    let mut e = Engine::start(s, &policy, FakeNotify::default(), b"", &[]).unwrap();
+    drain(&mut e, &Never);
+    let id = e.store.find(&file).unwrap().unwrap();
+    let read = |e: &Engine<FakeNotify>, text: &str| {
+        let now = Identity::of(&file).unwrap();
+        e.store.put_text(id, &now, "text", 1, text).unwrap();
+    };
+    let find = |e: &Engine<FakeNotify>, q: &str| {
+        content::search_content(&e.store, &parse(q), 20, &|_| true, Budget::unlimited())
+            .unwrap()
+            .hits
+            .len()
+    };
+    let bytes = |word: &str| {
+        ["content.sqlite", "content.sqlite-wal"]
+            .iter()
+            .any(|f| contains(&fs::read(t.path(f)).unwrap_or_default(), word.as_bytes()))
+    };
+    read(&e, "quokkaxylophone");
+    assert_eq!(find(&e, "quokkaxylophone"), 1);
+    let new = t.file("home/private/.plan.txt.new");
+    fs::write(&new, "narwhaltrombone, longer").unwrap();
+    fs::rename(&new, &file).unwrap();
+    let folder = e.store.find(&t.path("home/private")).unwrap().unwrap();
+    e.queue(vec![changed(folder, b"plan.txt")]);
+    e.apply().unwrap();
+    assert_eq!(e.store.find(&file).unwrap(), Some(id), "the row stays");
+    assert_eq!(find(&e, "quokkaxylophone"), 0);
+    assert!(!e.needs_checkpoint && !bytes("quokkaxylophone"));
+
+    read(&e, "narwhaltrombone, longer");
+    assert_eq!(find(&e, "narwhaltrombone"), 1);
+    policy.excludes.push(t.path("home/private"));
+    e.set_policy(&policy, b"").unwrap();
+    assert_eq!(find(&e, "narwhaltrombone"), 0);
+    e.flush_deleted().unwrap();
+    assert!(!e.needs_checkpoint && !bytes("narwhaltrombone"));
+}
+
 #[test]
 fn capitals_the_tokenizer_doesnt_know_are_found() {
     let mut x = Index::new();
@@ -1035,6 +1229,24 @@ fn names_of(db: &Path, files: &[File]) -> (Store, Vec<i64>) {
     (s, ids)
 }
 
+/// What `lstat` says of `files` (by name): the time's nanoseconds, and the change time.
+fn on_disk(files: &[File], ns: i64, ctime_ns: i64) -> impl Fn(&Path) -> Option<Identity> {
+    let files: Vec<(String, u64, u64, i64)> = files
+        .iter()
+        .map(|&(n, dev, ino, m)| (n.to_string(), dev, ino, m))
+        .collect();
+    move |path| {
+        let (_, dev, ino, mtime) = files.iter().find(|f| path.ends_with(&f.0))?;
+        Some(Identity {
+            dev: *dev,
+            ino: *ino,
+            size: 100,
+            mtime_ns: mtime * 1_000_000_000 + ns,
+            ctime_ns,
+        })
+    }
+}
+
 /// Stores each of `old`'s name as its text, rebuilds the names index with `new` and
 /// re-keys: what that did, and the text each new file is found by.
 fn rekeyed(old: &[File], new: &[File]) -> (content::Rekeyed, Vec<(String, String)>) {
@@ -1056,7 +1268,7 @@ fn rekeyed(old: &[File], new: &[File]) -> (content::Rekeyed, Vec<(String, String
     drop(s);
     let (s, ids) = names_of(&db, new);
     s.attach_content(&t.path("content.sqlite")).unwrap();
-    let done = s.rekey_content().unwrap();
+    let done = s.rekey_content_by(&on_disk(new, 5, 0)).unwrap();
     let mut found = Vec::new();
     for &(name, ..) in old {
         let text = format!("text {name}");
@@ -1162,6 +1374,7 @@ fn a_rekey_leaves_the_texts_where_they_are_and_empties_the_queue() {
         .execute_batch("INSERT INTO pending VALUES (1, 5), (77, 5)")
         .unwrap();
     let (s, _) = names_of(&db, &[files[2], files[0], files[1]]);
+    let look = on_disk(&files, 0, 0);
     s.attach_content(&content_db).unwrap();
 
     // One that fails at its last step leaves everything as it was, and no transaction.
@@ -1170,17 +1383,102 @@ fn a_rekey_leaves_the_texts_where_they_are_and_empties_the_queue() {
         .unwrap();
     let rows = |c: &rusqlite::Connection| number(c, "SELECT sum(entry * id) FROM docs");
     let old_rows = rows(&raw(&content_db));
-    assert!(s.rekey_content().is_err());
+    assert!(s.rekey_content_by(&look).is_err());
     assert!(!s.content_current().unwrap());
     assert_eq!(rows(&raw(&content_db)), old_rows);
     assert_eq!(number(&raw(&content_db), "SELECT count(*) FROM pending"), 2);
     raw(&content_db).execute_batch("DROP TRIGGER fail").unwrap();
 
-    let done = s.rekey_content().unwrap();
+    let done = s.rekey_content_by(&look).unwrap();
     assert_eq!(done, content::Rekeyed { kept: 3, dropped: 0 });
     assert_eq!(texts(&raw(&content_db)), before);
     assert_ne!(rows(&raw(&content_db)), old_rows);
     assert_eq!(number(&raw(&content_db), "SELECT count(*) FROM pending"), 0);
+}
+
+/// The names index knows a file's time in whole seconds; a re-key looks at the file itself.
+#[test]
+fn a_rekey_keeps_no_text_of_an_earlier_version() {
+    let t = TempDir::new();
+    let (db, content_db) = (t.path("index.sqlite"), t.path("content.sqlite"));
+    let home = t.dir("home");
+    let time = |ns: u32| std::time::UNIX_EPOCH + Duration::new(1_700_000_000, ns);
+    let write = |name: &str, text: &str, ns: u32| {
+        let path = home.join(name);
+        // In place: the same inode.
+        fs::write(&path, text).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(time(ns)).unwrap();
+        path
+    };
+    let files = ["edited.txt", "renamed.txt", "same.txt"];
+    for name in files {
+        write(name, "quokka one", 100);
+    }
+    let names = || {
+        let s = Store::open(&db).unwrap();
+        common::crawl_root(&s, &home);
+        s
+    };
+    let s = names();
+    s.attach_content(&content_db).unwrap();
+    for name in files {
+        let path = home.join(name);
+        let id = s.find(&path).unwrap().unwrap();
+        s.put_text(
+            id,
+            &Identity::of(&path).unwrap(),
+            "text",
+            1,
+            &format!("quokka {name}"),
+        )
+        .unwrap();
+    }
+    drop(s);
+    write("edited.txt", "quokka two", 200);
+    fs::rename(home.join("renamed.txt"), home.join("moved.txt")).unwrap();
+    store::delete_index(&db, store::APPLICATION_ID).unwrap();
+    let s = names();
+    s.attach_content(&content_db).unwrap();
+    assert_eq!(
+        s.rekey_content().unwrap(),
+        content::Rekeyed { kept: 2, dropped: 1 }
+    );
+    let edited = s.find(&home.join("edited.txt")).unwrap().unwrap();
+    assert_eq!(s.text_identity(edited).unwrap(), None);
+    let c = raw(&content_db);
+    assert_eq!(number(&c, "SELECT count(*) FROM pending"), 1);
+    assert_eq!(number(&c, "SELECT id FROM pending"), edited, "read again");
+    for name in ["moved.txt", "same.txt"] {
+        let path = home.join(name);
+        let id = s.find(&path).unwrap().unwrap();
+        // What the file is now, its change time too.
+        assert_eq!(s.text_identity(id).unwrap(), Identity::of(&path), "{name}");
+    }
+}
+
+/// One document and one file that agree on inode, size and time, on disks with different
+/// numbers: the change time tells a new number for the disk from another file.
+#[test]
+fn a_rekey_doesnt_take_a_file_on_another_disk_for_the_document() {
+    for (ctime_ns, kept) in [(3, 1), (4, 0)] {
+        let t = TempDir::new();
+        let db = t.path("index.sqlite");
+        let (old, new) = ([("one", 1, 11, 500)], [("copy", 2, 11, 500)]);
+        let (s, ids) = names_of(&db, &old);
+        s.attach_content(&t.path("content.sqlite")).unwrap();
+        let mut identity = on_disk(&old, 5, 3)(Path::new("/r/one")).unwrap();
+        s.put_text(ids[0], &identity, "text", 1, "an okapi").unwrap();
+        drop(s);
+        let (s, ids) = names_of(&db, &new);
+        s.attach_content(&t.path("content.sqlite")).unwrap();
+        let done = s.rekey_content_by(&on_disk(&new, 5, ctime_ns)).unwrap();
+        assert_eq!((done.kept, done.dropped), (kept, 1 - kept));
+        identity.dev = 2;
+        assert_eq!(s.text_identity(ids[0]).unwrap(), (kept == 1).then_some(identity));
+        let c = raw(&t.path("content.sqlite"));
+        assert_eq!(number(&c, "SELECT count(*) FROM pending"), 1 - kept as i64);
+    }
 }
 
 #[test]
@@ -1252,7 +1550,12 @@ fn a_names_rebuild_rekeys_the_text_to_new_ids() {
     assert!(find("ocelot").is_empty());
     assert!(find("tapir").is_empty());
 
-    let r = s.rekey_content().unwrap();
+    let now = [
+        ("alpha.txt", 7, 11, 500),
+        ("beta.txt", 7, 12, 600),
+        ("gamma.txt", 7, 13, 701),
+    ];
+    let r = s.rekey_content_by(&on_disk(&now, 999_999_999, 1)).unwrap();
     assert_eq!(r, content::Rekeyed { kept: 2, dropped: 2 });
     assert!(s.content_current().unwrap());
     assert_eq!(find("ocelot"), ["alpha.txt"]);

@@ -8,7 +8,10 @@
 //!
 //! - `docs`: one row per file tried: the text's own id, the file's `entries.id`
 //!   (`entry`) and its identity. Only `docs` knows about `entries`, so a names rebuild
-//!   changes these small rows and leaves the text where it is.
+//!   changes these small rows and leaves the text where it is. When a file is deleted from
+//!   the names index, or is another file or has other content there, its row lets go of it
+//!   in the same transaction ([`UNLINK_TRIGGERS`]), so no search shows its text; the text is
+//!   deleted before the next checkpoint.
 //! - `bodies`: the text itself, one row per document (id = `docs.id`), after [`normalize`]:
 //!   what snippets are cut from.
 //! - `texts`: the FTS5 index of the same documents (rowid = `docs.id`), without their text.
@@ -34,7 +37,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -46,8 +49,8 @@ use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 use crate::query::{Filters, Query};
 use crate::search::{Hit, Within, under};
 use crate::store::{
-    self, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, conditions,
-    create_file, existing, fold_char, follow_link, phrase, remove_stale_staging,
+    self, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, check_side_files,
+    conditions, create_file, existing, fold_char, follow_link, phrase, remove_stale_staging,
 };
 
 /// SQLite's `application_id` for a content index ("VSC1").
@@ -126,7 +129,8 @@ const MARK_END: char = '\u{3}';
 const MARK_CUT: char = '\u{1}';
 
 /// `docs.id` is the text's id: new for each text stored and never used again. `entry` is
-/// NULL only inside a re-key, while ids change places.
+/// NULL inside a re-key, while ids change places, and for a text that is to be deleted
+/// ([`UNLINK_TRIGGERS`], `Store::remove_owed_texts`).
 ///
 /// `bodies_id` lists the ids without their texts (`Store::remove_unlinked`).
 const SCHEMA: &str = "
@@ -147,6 +151,27 @@ CREATE TABLE bodies(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE INDEX bodies_id ON bodies(id);
 CREATE TABLE pending(id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL);
 CREATE INDEX pending_mtime ON pending(mtime);
+";
+
+/// On the writer's connection while the content index is attached: a text lets go of a file
+/// that leaves the names index, or whose row there no longer says what the text was read from
+/// (another file at the same name, another size or time; whole seconds, as `entries` keeps
+/// it). The changed file is queued to be read again. TEMP triggers, so the names index's file
+/// has none; their bodies can't name a schema, but only `content` has these tables.
+const UNLINK_TRIGGERS: &str = "
+CREATE TEMP TRIGGER content_unlink_ad AFTER DELETE ON main.entries BEGIN
+    UPDATE docs SET entry = NULL WHERE entry = old.id;
+    DELETE FROM pending WHERE id = old.id;
+END;
+CREATE TEMP TRIGGER content_unlink_au AFTER UPDATE OF ino, size, mtime ON main.entries
+    WHEN old.ino != new.ino OR old.size != new.size OR old.mtime != new.mtime BEGIN
+    INSERT OR REPLACE INTO pending(id, mtime) SELECT new.id, new.mtime FROM docs
+        WHERE entry = new.id AND NOT (ino = new.ino AND size = new.size
+            AND (mtime_ns - ((mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000 = new.mtime);
+    UPDATE docs SET entry = NULL
+        WHERE entry = new.id AND NOT (ino = new.ino AND size = new.size
+            AND (mtime_ns - ((mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000 = new.mtime);
+END;
 ";
 
 /// The FTS5 index of the texts, for [`Store::clean_index`].
@@ -182,6 +207,21 @@ pub struct Identity {
     pub size: i64,
     pub mtime_ns: i64,
     pub ctime_ns: i64,
+}
+
+impl Identity {
+    /// The file's at `path` now, links not followed. None if it isn't there or can't be seen.
+    pub fn of(path: &Path) -> Option<Identity> {
+        let m = fs::symlink_metadata(path).ok()?;
+        let ns = |s: i64, ns: i64| s.saturating_mul(1_000_000_000).saturating_add(ns);
+        Some(Identity {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.size() as i64,
+            mtime_ns: ns(m.mtime(), m.mtime_nsec()),
+            ctime_ns: ns(m.ctime(), m.ctime_nsec()),
+        })
+    }
 }
 
 /// What `put_text` stored.
@@ -619,7 +659,7 @@ impl Store {
         match existing(&path, APPLICATION_ID)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Nothing => create_content(&path, incarnation, prefix)?,
-            Existing::Ours => {}
+            Existing::Ours => check_side_files(&path)?,
         }
         match self.attach_ours(&path) {
             Err(e) if e.needs_rebuild() => {
@@ -656,7 +696,9 @@ impl Store {
             }
             self.conn
                 .execute_batch("PRAGMA content.synchronous=NORMAL; PRAGMA content.secure_delete=ON;")?;
+            self.unlink_changed()?;
             self.remove_unlinked()?;
+            self.conn.execute_batch(UNLINK_TRIGGERS)?;
             Ok(())
         })();
         if checked.is_err() {
@@ -699,7 +741,12 @@ impl Store {
     /// Detaches the content index, if it is attached.
     pub fn detach_content(&self) -> Result<()> {
         if self.content.get() {
-            self.conn.execute_batch("DETACH DATABASE content")?;
+            // First: without `content`, they would fail every change of a name.
+            self.conn.execute_batch(
+                "DROP TRIGGER IF EXISTS temp.content_unlink_ad;
+                 DROP TRIGGER IF EXISTS temp.content_unlink_au;
+                 DETACH DATABASE content",
+            )?;
             self.content.set(false);
         }
         Ok(())
@@ -886,19 +933,85 @@ impl Store {
         })
     }
 
+    /// Lets go of files the names index no longer has or has otherwise, as
+    /// [`UNLINK_TRIGGERS`] do: the two files' WALs don't commit as one, so after a crash
+    /// only the names may have changed. While the ids aren't this names index's, a re-key
+    /// decides instead.
+    fn unlink_changed(&self) -> Result<()> {
+        if !self.content_current()? {
+            return Ok(());
+        }
+        // An inode of 0 isn't known (`Store::upsert`).
+        const CHANGED: &str = "e.ino != 0 AND NOT (e.ino = d.ino AND e.size = d.size
+            AND e.mtime = (d.mtime_ns - ((d.mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000)";
+        self.atomic(|| {
+            self.conn.execute_batch(&format!(
+                "INSERT OR REPLACE INTO content.pending(id, mtime)
+                     SELECT e.id, e.mtime FROM content.docs d CROSS JOIN main.entries e ON e.id = d.entry
+                     WHERE {CHANGED};
+                 UPDATE content.docs AS d SET entry = NULL WHERE entry IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM main.entries e WHERE e.id = d.entry AND NOT ({CHANGED}));
+                 DELETE FROM content.pending
+                     WHERE NOT EXISTS (SELECT 1 FROM main.entries e WHERE e.id = pending.id);"
+            ))?;
+            Ok(())
+        })
+    }
+
+    /// Whether texts wait for [`Store::checkpoint`] to delete them: their files were deleted
+    /// or changed.
+    pub(crate) fn owes_texts(&self) -> bool {
+        self.content.get()
+            && self
+                .conn
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM content.docs WHERE entry IS NULL)")
+                .and_then(|mut st| st.query_row([], |r| r.get(0)))
+                .unwrap_or(false)
+    }
+
+    /// Deletes the texts that have let go of their files, a few per transaction.
+    pub(crate) fn remove_owed_texts(&self) -> Result<()> {
+        if !self.content.get() {
+            return Ok(());
+        }
+        loop {
+            let ids: Vec<i64> = self
+                .conn
+                .prepare_cached("SELECT id FROM content.docs WHERE entry IS NULL LIMIT ?1")?
+                .query_map([UNLINKED_BATCH as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if ids.is_empty() {
+                return Ok(());
+            }
+            self.atomic(|| {
+                for id in ids {
+                    self.delete_text_row(id)?;
+                    self.conn
+                        .prepare_cached("DELETE FROM content.docs WHERE id = ?1")?
+                        .execute([id])?;
+                }
+                Ok(())
+            })?;
+        }
+    }
+
     /// Deletes texts no `docs` row points to (no search finds them, but their words are in
     /// the file) and `docs` rows whose text is missing (so the file is read again).
     /// Returns how many of both. A few texts per transaction, so the WAL stays small;
     /// stopped halfway, the next call goes on. Finding none reads only small rows.
     ///
-    /// Words whose text is gone can't be taken out (only damage does that; the two are
-    /// written together): an error that needs a rebuild.
+    /// A text without its row in FTS5's own table of texts, or that row without the text, is
+    /// damage (they are written together). Its words can't be taken out then: without the
+    /// text they aren't known, and without the row FTS5 may hold them or not, and taking out
+    /// words that aren't there spoils its index. An error that needs a rebuild.
     fn remove_unlinked(&self) -> Result<usize> {
         // FTS5's `texts_docsize` has a small row per text, and `bodies_id` the bodies' ids;
         // `bodies` itself would be read with its text.
         let lost: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT id FROM content.texts_docsize
-                            EXCEPT SELECT id FROM content.bodies INDEXED BY bodies_id)",
+                            EXCEPT SELECT id FROM content.bodies INDEXED BY bodies_id)
+             OR EXISTS (SELECT id FROM content.bodies INDEXED BY bodies_id
+                        EXCEPT SELECT id FROM content.texts_docsize)",
             [],
             |r| r.get(0),
         )?;
@@ -909,8 +1022,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT b.id FROM content.bodies b INDEXED BY bodies_id
-                 WHERE NOT EXISTS (SELECT 1 FROM content.docs d WHERE d.id = b.id)
-                 OR NOT EXISTS (SELECT 1 FROM content.texts_docsize t WHERE t.id = b.id)",
+                 WHERE NOT EXISTS (SELECT 1 FROM content.docs d WHERE d.id = b.id)",
             )?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -973,12 +1085,14 @@ impl Store {
     }
 
     /// After a names rebuild (a new incarnation), points each document's row at the id its
-    /// file has now, matched by inode, size and modification time (whole seconds, as
-    /// `entries` keeps it). The device number can change at a boot, so it only decides
-    /// between several matches; a document it can't decide for is dropped, never guessed.
-    /// Documents that match no file are deleted, and the queue is emptied (its ids are
-    /// the old ones). Run it once the new names index has been crawled. Nothing to do
-    /// when the link holds.
+    /// file has now, matched by inode, size and modification time. `entries` keeps that in
+    /// whole seconds, so a file that matches is looked at on disk: its text is kept only if
+    /// its nanoseconds are the same, and either its device or its change time too. (The
+    /// device number can change at a boot, a rename changes the change time.) Between
+    /// several matches the device decides; a document it can't decide for is dropped, never
+    /// guessed. Documents that match no file are deleted, and the queue is emptied (its ids
+    /// are the old ones), then holds the files that matched and got no text. Run it once the
+    /// new names index has been crawled. Nothing to do when the link holds.
     ///
     /// The rows change in one transaction, ending with the incarnation link set; an error
     /// in it leaves the index as it was. The dropped documents' texts, which nothing finds
@@ -986,11 +1100,18 @@ impl Store {
     /// returned too, and calling this again (or attaching) deletes the rest. Not inside a
     /// transaction of the caller's.
     pub fn rekey_content(&self) -> Result<Rekeyed> {
+        self.rekey_content_by(&Identity::of)
+    }
+
+    /// [`Store::rekey_content`] with `identify` to look at the files (for tests and the
+    /// benchmark, whose files aren't there).
+    #[doc(hidden)]
+    pub fn rekey_content_by(&self, identify: &dyn Fn(&Path) -> Option<Identity>) -> Result<Rekeyed> {
         let mut done = Rekeyed::default();
         if !self.content_current()? {
             let incarnation = self.incarnation()?;
             self.begin()?;
-            let r = self.rekey(incarnation).and_then(|n| {
+            let r = self.rekey(incarnation, identify).and_then(|n| {
                 self.commit()?;
                 Ok(n)
             });
@@ -1003,47 +1124,69 @@ impl Store {
         Ok(done)
     }
 
-    fn rekey(&self, incarnation: i64) -> Result<Rekeyed> {
-        // Documents and files with the same inode, size and time (seconds).
+    fn rekey(&self, incarnation: i64, identify: &dyn Fn(&Path) -> Option<Identity>) -> Result<Rekeyed> {
+        // Documents with the same inode, size and time, by the time in seconds too, which is
+        // what `entries` tells.
         let mut same: HashMap<(i64, i64, i64), Same> = HashMap::new();
+        let mut seconds: HashSet<(i64, i64, i64)> = HashSet::new();
         {
             let mut st = self
                 .conn
-                .prepare("SELECT id, dev, ino, size, mtime_ns FROM content.docs ORDER BY id")?;
+                .prepare("SELECT id, dev, ino, size, mtime_ns, ctime_ns FROM content.docs ORDER BY id")?;
             let rows = st.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)?))
+                let one = One {
+                    id: r.get(0)?,
+                    dev: r.get(1)?,
+                    ctime_ns: r.get(5)?,
+                };
+                Ok(((r.get(2)?, r.get(3)?, r.get::<_, i64>(4)?), one))
             })?;
             for row in rows {
-                let (id, dev, ino, size, mtime_ns) = row?;
-                let key = (ino, size, mtime_ns.div_euclid(1_000_000_000));
-                same.entry(key).or_default().docs.push((dev, id));
+                let ((ino, size, mtime_ns), doc) = row?;
+                seconds.insert((ino, size, mtime_ns.div_euclid(1_000_000_000)));
+                same.entry((ino, size, mtime_ns)).or_default().docs.push(doc);
             }
         }
+        // The files one of them may be of: (id, time in seconds).
+        let mut files: Vec<(i64, i64)> = Vec::new();
         {
             let mut st = self.conn.prepare(
-                "SELECT id, dev, ino, size, mtime FROM main.entries
+                "SELECT id, ino, size, mtime FROM main.entries
                  WHERE parent != 0 AND NOT is_dir AND ino != 0 ORDER BY id",
             )?;
-            let rows = st.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
             for row in rows {
-                let (id, dev, ino, size, mtime): (i64, i64, i64, i64, i64) = row?;
-                if let Some(s) = same.get_mut(&(ino, size, mtime)) {
-                    s.files.push((dev, id));
+                let (id, key): (i64, (i64, i64, i64)) = row?;
+                if seconds.contains(&key) {
+                    files.push((id, key.2));
                 }
+            }
+        }
+        let mut parts = HashMap::new();
+        for &(id, _) in &files {
+            let Some(now) = self.path_of(id, &mut parts)?.and_then(|p| identify(&p)) else {
+                continue;
+            };
+            if let Some(s) = same.get_mut(&(now.ino as i64, now.size, now.mtime_ns)) {
+                s.files.push(One {
+                    id,
+                    dev: now.dev as i64,
+                    ctime_ns: now.ctime_ns,
+                });
             }
         }
         // Old and new ids overlap (both indexes number from 1), so every row lets go of
         // its old one first.
         self.conn.execute("UPDATE content.docs SET entry = NULL", [])?;
-        let mut kept = 0;
-        for s in same.values() {
-            for (id, dev, entry) in s.pairs() {
-                kept += self
-                    .conn
-                    .prepare_cached("UPDATE content.docs SET entry = ?2, dev = ?3 WHERE id = ?1")?
-                    .execute([id, entry, dev])?;
+        let mut kept = HashSet::new();
+        for s in same.into_values() {
+            for (doc, file) in s.pairs() {
+                self.conn
+                    .prepare_cached(
+                        "UPDATE content.docs SET entry = ?2, dev = ?3, ctime_ns = ?4 WHERE id = ?1",
+                    )?
+                    .execute([doc, file.id, file.dev, file.ctime_ns])?;
+                kept.insert(file.id);
             }
         }
         let dropped = self
@@ -1051,39 +1194,62 @@ impl Store {
             .execute("DELETE FROM content.docs WHERE entry IS NULL", [])?;
         self.note_deleted(dropped);
         self.conn.execute("DELETE FROM content.pending", [])?;
+        for (id, mtime) in files.iter().filter(|(id, _)| !kept.contains(id)) {
+            self.conn
+                .prepare_cached("INSERT INTO content.pending(id, mtime) VALUES (?1, ?2)")?
+                .execute([id, mtime])?;
+        }
         self.conn.execute(
             "INSERT INTO content.meta(key, value) VALUES ('incarnation', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [incarnation],
         )?;
-        Ok(Rekeyed { kept, dropped })
+        Ok(Rekeyed {
+            kept: kept.len(),
+            dropped,
+        })
     }
 }
 
-/// The documents and files that share an inode number, size and modification time, each
-/// as (device, id).
+/// A document (its id in `docs`) or a file (in `entries`), and what else tells it apart.
+#[derive(Debug, Clone, Copy)]
+struct One {
+    id: i64,
+    dev: i64,
+    ctime_ns: i64,
+}
+
+/// The documents and files that share an inode number, size and modification time.
 #[derive(Default)]
 struct Same {
-    docs: Vec<(i64, i64)>,
-    files: Vec<(i64, i64)>,
+    docs: Vec<One>,
+    files: Vec<One>,
 }
 
 impl Same {
-    /// Which document is which file's: (document id, the file's device, its entry id).
-    /// Those of one device are one file (hard links), so any of them will do. When all
-    /// the documents are of one device and all the files of one, they are the same file
-    /// even if the numbers differ; with more devices on either side only equal numbers
+    /// Which document is which file's: (document id, the file). Those of one device are one
+    /// file (hard links), so any of them will do. When all the documents are of one device
+    /// and all the files of one, they are the same file even if the numbers differ, provided
+    /// the change time is the same; with more devices on either side only equal numbers
     /// pair, and the rest stay without one.
-    fn pairs(&self) -> Vec<(i64, i64, i64)> {
-        let one = |v: &[(i64, i64)]| v.iter().all(|&(dev, _)| dev == v[0].0);
+    fn pairs(self) -> Vec<(i64, One)> {
+        let one = |v: &[One]| v.iter().all(|o| o.dev == v[0].dev);
         let any = one(&self.docs) && one(&self.files);
-        let mut used = vec![false; self.files.len()];
+        // The files not taken yet, by device.
+        let mut free: HashMap<i64, VecDeque<One>> = HashMap::new();
+        for file in self.files {
+            let dev = if any { 0 } else { file.dev };
+            free.entry(dev).or_default().push_back(file);
+        }
         let mut out = Vec::new();
-        for &(dev, id) in &self.docs {
-            let free = (0..used.len()).find(|&i| !used[i] && (any || self.files[i].0 == dev));
-            if let Some(i) = free {
-                used[i] = true;
-                out.push((id, self.files[i].0, self.files[i].1));
+        for doc in self.docs {
+            let Some(files) = free.get_mut(&if any { 0 } else { doc.dev }) else {
+                continue;
+            };
+            // All of one device here, so all with one change time: the first will do.
+            let same = |f: &One| f.dev == doc.dev || f.ctime_ns == doc.ctime_ns;
+            if files.front().is_some_and(same) {
+                out.extend(files.pop_front().map(|f| (doc.id, f)));
             }
         }
         out

@@ -783,7 +783,7 @@ fn looks_like_sqlite(mut f: &File, suffix: &str) -> bool {
 /// Refuses an index (`NotAnIndex`) with a file beside it, under a side file's name, that isn't
 /// SQLite's: opened for writing, SQLite would write over a `-wal` or `-shm` and take a
 /// `-journal` for its own, and delete it.
-fn check_side_files(path: &Path) -> Result<()> {
+pub(crate) fn check_side_files(path: &Path) -> Result<()> {
     let folder = open_folder(path)?;
     for suffix in SIDE_FILES {
         match look(&folder, name_of(&with_suffix(path, suffix))?)? {
@@ -1800,7 +1800,7 @@ impl Store {
     /// WAL: their names stay in the WAL until
     /// a checkpoint, so the caller owes one once the deletion is committed.
     pub fn take_deleted(&self) -> bool {
-        self.deleted.replace(false)
+        self.deleted.replace(false) || self.owes_texts()
     }
 
     /// Moves everything from the WAL into the database and empties the WAL, so deleted
@@ -1809,7 +1809,11 @@ impl Store {
     /// `Store::clean_fts`). Both indexes, each by name, when the
     /// content index is attached. Returns false if a reader kept either from finishing
     /// after a few tries; `open` tries again next time.
+    ///
+    /// First the texts of deleted and changed files are deleted from the content index, when
+    /// it is attached.
     pub fn checkpoint(&self) -> Result<bool> {
+        self.remove_owed_texts()?;
         // No busy waiting inside each try (it would wait the whole 5-second timeout for
         // a reader); a few short tries instead, about 0.6 s in all.
         self.conn.busy_timeout(Duration::ZERO)?;
@@ -1836,6 +1840,10 @@ impl Store {
             done &= ok;
         }
         self.conn.busy_timeout(Duration::from_secs(5))?;
+        if done {
+            // Nothing deleted so far is in a WAL, those texts included.
+            self.deleted.set(false);
+        }
         Ok(done)
     }
 
