@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import http.server
 import io
+import itertools
 import json
 import lzma
 import os
@@ -74,16 +75,23 @@ def tarball(entries, compression, **options):
     return out.getvalue()
 
 
+MADE = {}
+
+
 def deb(control, files=None, compression='xz', scripts=None):
     """A .deb holding the files ({path: bytes, or ('link', target)}), with md5sums as debhelper makes
     them and other control files (scripts)."""
     scripts = {**({'md5sums': md5sums(files)} if files else {}), **(scripts or {})}
+    key = repr((control, files, compression, scripts))
+    if key in MADE:
+        return MADE[key]
     made = b'!<arch>\n'
     for name, content in (('debian-binary', b'2.0\n'),
                           (f'control.tar.{compression}', tarball({'./' + name: data for name, data in {
                               'control': control.encode(), **scripts}.items()}, compression)),
                           (f'data.tar.{compression}', tarball({'.' + path: data for path, data in (files or {}).items()}, compression))):
         made += f'{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(content):<10}`\n'.encode() + content + b'\n' * (len(content) % 2)
+    MADE[key] = made
     return made
 
 
@@ -167,8 +175,8 @@ def mkimage(modules, platform, efi_name, network=None):
         return (folder.parent / 'core').read_bytes()
 
 
-# The packages the boot files come from.
-SHIM, GRUB, BIOS, MBR = b'MZ shim', b'MZ signed grub', bytes(range(200)) * 20, bytes(range(1, 109)) * 4
+# The packages the boot files come from. xorriso looks for the four bytes at 64 of isolinux.bin.
+SHIM, GRUB, BIOS, MBR = b'MZ shim', b'MZ signed grub', bytes(range(64)) + b'\xfb\xc0\x78\x70' + bytes(range(200)) * 20, bytes(range(1, 109)) * 4
 MODULES = {'/usr/lib/grub/x86_64-efi/tar.mod': ELF + b'tar', '/usr/lib/grub/x86_64-efi/part_gpt.mod': ELF + b'gpt',
            '/usr/lib/grub/x86_64-efi/fs.lst': b'tar\n'}
 MODULES_32 = {'/usr/lib/grub/i386-efi/tar.mod': ELF + b'tar32', '/usr/lib/grub/i386-efi/part_msdos.mod': ELF + b'msdos32'}
@@ -228,8 +236,10 @@ def lists(sources, binaries, suites=None):
             data = text.encode()
             if data:
                 made[f'{suite}/{name}'] = data
+            rows += f'\n {sha(data)} {len(data)} {name}'
+            if suites:  # for a server, which has them packed
                 made[f'{suite}/{name}.xz'] = lzma.compress(data)
-            rows += f'\n {sha(data)} {len(data)} {name}\n {sha(lzma.compress(data))} 1 {name}.xz'
+                rows += f'\n {sha(lzma.compress(data))} 1 {name}.xz'
         made[f'{suite}/InRelease'] = f'Suite: x\nCodename: {suite}\nSHA256:{rows}\n\nSIGNED good'.encode()
     return made
 
@@ -252,7 +262,11 @@ LOCK = (b'version = 4\n[[package]]\nname = "vesper-search"\nversion = "0.1.0"\n[
 
 
 class World:
+    count = itertools.count()
+
     def __init__(self):
+        self.number = str(next(self.count))
+        self.url = f'{URL}/{self.number}'  # its own part of the server
         self.status, self.files, self.iso, self.repo = [], {}, {}, {}
         self.commit, self.options, self.env = COMMIT, [], {}
         self.checkout = None
@@ -344,7 +358,7 @@ class World:
         self.dist[dsc] = f'Format: 3.0 (quilt)\nSource: {source}\nVersion: {version}\n{rows(archives)}'.encode()
         more = extra + (f'Source: {source}\n' if list(packages) != [source] else '')
         debs = {f'{name}_{version}_amd64.deb': deb(binary(name, version, more), files) for name, files in packages.items()}
-        debs[f'{source}-dbgsym_{version}_amd64.deb'] = deb(binary(f'{source}-dbgsym', version, more), {'/usr/lib/debug/x': ELF})
+        debs[f'{source}-dbgsym_{version}_amd64.deb'] = deb(binary(f'{source}-dbgsym', version, f'Source: {source}\n'), {'/usr/lib/debug/x': ELF})
         self.dist.update(debs)
         self.dist[f'{source}_{version}_amd64.changes'] = (
             f'Source: {source}\nVersion: {version}\n{rows([dsc, *archives, *debs])}').encode()
@@ -389,9 +403,7 @@ class World:
         return base / 'system', base / 'iso'
 
     def run(self, real=False):
-        base = WORK / 'case'
-        if base.exists():
-            shutil.rmtree(base)
+        base = WORK / f'case{self.number}'
         system, iso = self.folders(base)
         image, squashfs = base / 'vesper.iso', iso / 'live/filesystem.squashfs'
         env = dict(os.environ, no_proxy='*', TMPDIR=str(base), **self.env)
@@ -426,17 +438,16 @@ class World:
         (base / 'out').mkdir()
         for name in ('MANIFEST.json', 'unowned.txt'):
             (base / 'out' / name).write_text('an older one')
-        Server.files = self.server
-        Server.asked = []
+        Server.worlds[self.number] = self
+        self.asked = []
         started = time.monotonic()
         done = subprocess.run(
             [sys.executable, '-IB', TOOL, 'list', image, '--log', base / 'build.log', '--checkout', base / 'checkout.tar',
              '--output', base / 'out/MANIFEST.json', '--known', base / 'known',
              '--own', base / 'dist', '--cache', base / 'cache',
-             '--keyring', 'the-keyring', '--mirror', URL, '--snapshot', URL + '/snapshot', *self.options],
+             '--keyring', 'the-keyring', '--mirror', self.url, '--snapshot', self.url + '/snapshot', *self.options],
             capture_output=True, text=True, env=env)
         self.code, self.out, self.seconds = done.returncode, done.stdout + done.stderr, time.monotonic() - started
-        self.asked = list(Server.asked)
         manifest = base / 'out/MANIFEST.json'
         self.manifest = json.loads(manifest.read_text()) if manifest.exists() else None
         listed = base / 'out/unowned.txt'
@@ -446,16 +457,20 @@ class World:
             fail(f'temporary files left behind: {left}')
         if 'Traceback' in self.out:
             fail(f'it crashed:\n{self.out}')
+        self.checksum = sha(image.read_bytes())
+        shutil.rmtree(base)
         return self
 
 
 class Server(http.server.BaseHTTPRequestHandler):
     """Serves files; ('cut',), ('hang',), ('trickle',) and ('error',) in place of bytes misbehave."""
-    files, asked, released = {}, [], threading.Event()
+    worlds, released = {}, threading.Event()
 
     def do_GET(self):
-        self.asked.append(self.path)
-        data = self.files.get(self.path)
+        _, number, path = self.path.split('/', 2)
+        world = self.worlds[number]
+        world.asked.append('/' + path)
+        data = world.server.get('/' + path)
         if data == ('hang',):
             self.released.wait(60)
         elif isinstance(data, tuple):

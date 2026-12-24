@@ -32,7 +32,10 @@ class Build:
         for name in self.hashes:
             if name.endswith('.deb') and (path.parent / name).is_file():
                 package = read_deb(path.parent / name, 'own')
-                self.debs[package.name] = package
+                if package.name == name.split('_')[0]:
+                    self.debs[package.name] = package
+                else:
+                    self.wrong.append(f'{name} holds {package.name}')
 
     @staticmethod
     def read(path):

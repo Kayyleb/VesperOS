@@ -7,10 +7,11 @@ import os
 import re
 import struct
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import world as made_up
 from world import (BIOS, BOOT_LISTED, BUILD, CACHE, COMMIT, CORE, DEBS, DISK, EARLY, ELF, GRUB, INSIDE, KERNEL, LOCK, MBR,
-                   OWN_VERSION, REPO, SHIM, SOURCES, UCODE, URL, WORK, Server, World, binary, boot_table, cpio, deb, fail, fat,
+                   OWN_VERSION, REPO, SHIM, SOURCES, WORK, Server, World, binary, boot_table, cpio, deb, fail, fat,
                    initrd, listed, lists, sha, source, tarball)
 
 
@@ -27,6 +28,15 @@ def bad(what, change, *expected, only=1, real=False):
     number of problems)."""
     world = World()
     change(world)
+    JOBS.append(POOL.submit(refused, world, what, expected, only, real))
+    return JOBS[-1]
+
+
+# Most of a case is waiting for the tool: several run at a time. bad() gives the run World's Future.
+POOL, JOBS = ThreadPoolExecutor(min(8, (os.cpu_count() or 1) + 1)), []
+
+
+def refused(world, what, expected, only, real):
     world.run(real)
     if world.code != 1:
         fail(f'{what}: exit status {world.code}\n{world.out}')
@@ -99,7 +109,7 @@ def check_good(world):
         fail(f'fluent: {manifest["fluent"]}')
     if manifest['vesper']['commit'] != COMMIT or manifest['iso']['kernel']['live/vmlinuz'] != sha(KERNEL):
         fail('commit or kernel in the manifest')
-    if manifest['iso']['sha256'] != sha((WORK / 'case/vesper.iso').read_bytes()):
+    if manifest['iso']['sha256'] != world.checksum:
         fail("the ISO's own checksum")
     if '/var/cache' not in world.out:
         fail('the unowned cache file must be reported')
@@ -111,9 +121,7 @@ def check_good(world):
 
 world = World().run()
 check_good(world)
-first = (WORK / 'case/out/MANIFEST.json').read_bytes()
-World().run()
-if json.loads(first)['sources'] != json.loads((WORK / 'case/out/MANIFEST.json').read_bytes())['sources']:
+if world.manifest['sources'] != World().run().manifest['sources']:
     fail('two runs differ')
 if os.environ['REAL_PATH']:
     world = World()
@@ -240,7 +248,7 @@ def without(pattern):
     return change
 
 
-world = bad('no source lists', without('_Sources$'), 'the image has no source lists', 'size trim')
+world = bad('no source lists', without('_Sources$'), 'the image has no source lists', 'size trim').result()
 if 'No source found' in world.out:
     fail('without lists, every package was reported')
 bad('no lists at all', without('/var/lib/apt/lists/'), 'the image has no source lists')
@@ -320,7 +328,7 @@ def on_servers(made, root):
 world.server = on_servers(lists(LATE, LATE_BINARIES, ['trixie-updates']), '/debian')
 if good(world.run(), "an update found on Debian's servers"):
     found = {one['name']: one['list'] for one in world.manifest['sources']}
-    if found['hello'] != URL + '/debian' or found['grub-late'] != URL + '/debian' or found['foo'] != 'image':
+    if found['hello'] != world.url + '/debian' or found['grub-late'] != world.url + '/debian' or found['foo'] != 'image':
         fail(f'where they were found: {found}')
     if not re.search(r'released during the build.*\n.*grub-late 5-1', world.out):
         fail('sources from outside the image must be mentioned')
@@ -329,7 +337,7 @@ world = World()
 newer(world)
 then = '/snapshot/archive/debian/20270115T083000Z'
 world.server = on_servers(lists({'trixie-proposed-updates': LATE['trixie-updates']},
-                            {'trixie-proposed-updates': LATE_BINARIES['trixie-updates']}), then)
+                            {'trixie-proposed-updates': LATE_BINARIES['trixie-updates']}, ['trixie-proposed-updates']), then)
 seen = {'archive_name': 'debian', 'first_seen': '20270115T083000Z'}
 world.server['/snapshot/mr/package/hello/1.0-1%2Bdeb13u1/srcfiles?fileinfo=1'] = json.dumps({'fileinfo': {
     'aa': [dict(seen, name='hello_1.0-1+deb13u1.dsc')],
@@ -371,7 +379,7 @@ def offline(world):
     world.server, world.options = snapshot, ['--offline']
 
 
-if bad('--offline', offline, 'hello 1.0-1', only=2).asked:
+if bad('--offline', offline, 'hello 1.0-1', only=2).result().asked:
     fail('--offline still asked')
 
 
@@ -380,7 +388,7 @@ def many(world):
         world.package(f'own{number}', '1', {}, signed=False)
 
 
-if bad('a whole foreign archive', many, r'own7 1 \(amd64\), installed', "servers weren't asked", only=30).asked:
+if bad('a whole foreign archive', many, r'own7 1 \(amd64\), installed', "servers weren't asked", only=30).result().asked:
     fail("Debian's servers were asked for 30 packages")
 
 
@@ -401,7 +409,7 @@ for what, answer, wait, seconds, words in (
         ('answers with an error', ('error',), 5, 60, '127.0.0.1:.* gave no complete answer'),
         ('hangs', ('hang',), 1, 60, "127.0.0.1:.* couldn't be reached"),
         ('trickles', ('trickle',), 5, 2, "127.0.0.1:.* couldn't be reached")):
-    world = bad(f'a server that {what}', failing(answer, wait, seconds), 'hello 1.0-1.deb13u1 .amd64., installed: .* .perhaps released during the build, but ' + words, only=2)
+    world = bad(f'a server that {what}', failing(answer, wait, seconds), 'hello 1.0-1.deb13u1 .amd64., installed: .* .perhaps released during the build, but ' + words, only=2).result()
     if world.seconds > 25:
         fail(f'a server that {what} took {world.seconds:.0f} s')
     if answer in (('hang',), ('trickle',)) and len(world.asked) != 1:
@@ -412,7 +420,7 @@ Server.released.set()
 def unreachable(world):
     newer(world)
     # Later options win: nobody listens on port 1.
-    world.options = ['--mirror', 'http://127.0.0.1:1', '--snapshot', URL + '/snapshot', '--network-seconds', '30']
+    world.options = ['--mirror', 'http://127.0.0.1:1', '--snapshot', world.url + '/snapshot', '--network-seconds', '30']
     world.server = snapshot
 
 
@@ -527,8 +535,8 @@ NOT_OURS = r"the initrd that aren't the system's.*\n +"
 bad('a program only in the initrd', inside({'bin/fixture-only-helper': ELF + b'helper'}), NOT_OURS + r'/bin/fixture-only-helper \(\d+ bytes\)')
 bad('an older program in the initrd', inside({'usr/bin/dpkg': ELF + b'dpkg 0.9'}), NOT_OURS + '/usr/bin/dpkg')
 bad('an older driver in the initrd', inside({'usr/lib/modules/6.1/a.ko': b'packed'}), NOT_OURS + r'/usr/lib/modules/6\.1/a\.ko')
-bad('firmware only in the initrd', inside({'usr/lib/firmware/x.fw': b'x'}), NOT_OURS + r'/usr/lib/firmware/x\.fw')
-bad('a script only in the initrd', inside({'scripts/mine': b'#!/bin/sh\n'}), NOT_OURS + '/scripts/mine')
+bad('firmware only in the initrd', inside({'usr/lib/firmware/x.fw': b'only here'}), NOT_OURS + r'/usr/lib/firmware/x\.fw')
+bad('a script only in the initrd', inside({'scripts/mine': b'#!/bin/sh\nonly here\n'}), NOT_OURS + '/scripts/mine')
 bad('a command in the list of scripts', inside({'scripts/init-top/ORDER': b'/scripts/init-top/udev "$@"\nrm -r /x\n'}), NOT_OURS + '/scripts/init-top/ORDER')
 bad('a program in the first archive', inside(early=dict(EARLY, helper=ELF)), NOT_OURS + '/helper')
 bad('other AMD updates', inside(early=dict(EARLY, **{'kernel/x86/microcode/AuthenticAMD.bin': b'amd aother'})), NOT_OURS + '/kernel/x86/microcode/AuthenticAMD.bin')
@@ -536,7 +544,7 @@ bad('other Intel updates', inside(early=dict(EARLY, **{'kernel/x86/microcode/Gen
     NOT_OURS + '/kernel/x86/microcode/GenuineIntel.bin')
 bad('an initrd packed in another way', inside(pack=lambda data: b'\x04\x22\x4d\x18' + data), 'packed in a way this tool cannot read')
 bad('a damaged initrd', inside(pack=lambda data: gzip.compress(data)[:-20]), 'initrd is damaged')
-bad('an initrd cut short', inside(pack=lambda data: gzip.compress(data[:1500])), 'initrd is damaged')
+bad('an initrd cut short', inside(pack=lambda data: gzip.compress(data[:600])), 'initrd is damaged')
 bad('an archive after the last one', inside(pack=lambda data: gzip.compress(data + cpio({'late': ELF}))), NOT_OURS + '/late')
 bad('an archive behind the compressed one', inside(pack=lambda data: gzip.compress(data) + gzip.compress(cpio({'late': ELF}))), NOT_OURS + '/late')
 world = World()
@@ -861,4 +869,6 @@ if good(world.run(), "the repository's own lists"):
     if len(world.manifest['crates']) != len(names) - 1:
         fail(f'{len(world.manifest["crates"])} crates of {len(names) - 1}')
 
+for job in JOBS:
+    job.result()
 sys.exit(1 if made_up.failures else 0)
