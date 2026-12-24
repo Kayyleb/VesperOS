@@ -349,6 +349,7 @@ run_in_guest() {
     monitor 'sendkey ctrl-a' || fail 'sendkey failed'
     monitor "type sh -c '$1'" || fail 'could not type guest command'
     ui_sleep 2  # Let KRunner update the selected command before Enter.
+    if [ -n "${2:-}" ]; then capture "$2" 0; fi  # What was typed.
     monitor 'sendkey ret' || fail 'sendkey failed'
 }
 
@@ -649,6 +650,15 @@ wait_window() {
 # The switch helper's lock file. Any run of the helper, a read included, creates it.
 lockfile='/run/user/*/vesper-file-search.lock'
 
+# Settings didn't open, twice: keep what the guest says about it in settings-probe.log. In a
+# subshell: a failure here must not replace the real one.
+report_settings() (
+    monitor 'sendkey esc' || exit  # Alt+F2 toggles KRunner: close one left open.
+    ui_sleep 1
+    guest_confirms "(pgrep -af vesper; systemctl --user --failed --no-pager; journalctl --user -b -n 80 --no-pager; echo report-$nonce) 2>&1 | sudo -n tee /dev/ttyS1" "report-$nonce"
+    tr -d '\r' <probe.log >artifacts/settings-probe.log
+)
+
 # Press the File Search page's switch button by keyboard, then close Settings: $1 names
 # the screenshots and the marker, $2 is a guest command started (in the background)
 # before Settings opens. One KRunner command removes the lock file, starts $2, opens
@@ -658,9 +668,22 @@ lockfile='/run/user/*/vesper-file-search.lock'
 # reports that read, Tab moves from Back to the switch button ("Use Vesper's Search"
 # with Baloo in use, "Use Baloo" with Vesper's), and Space presses it.
 switch_file_search() {
-    run_in_guest "rm -f $lockfile; ${2:+$2 & }vesper-settings & timeout 120 sh -c \"until test -e $lockfile; do sleep 1; done\" && echo page-$1-$nonce | sudo -n tee /dev/ttyS1"
-    ui_sleep 2  # KRunner closes.
-    wait_window "settings-$1.png" 60 || fail "Vesper Settings did not open within 60s (settings-$1.png)"
+    # Twice: the command is long, and one key lost while it is typed means nothing starts.
+    # Settings that really can't open fail both times.
+    for attempt in 1 2; do
+        run_in_guest "rm -f $lockfile; ${2:+$2 & }vesper-settings & timeout 120 sh -c \"until test -e $lockfile; do sleep 1; done\" && echo page-$1-$nonce | sudo -n tee /dev/ttyS1" "typed-$1.png"
+        ui_sleep 2  # KRunner closes.
+        wait_window "settings-$1.png" 60 && break
+        [ "$attempt" = 1 ] || {
+            report_settings || :
+            fail "Vesper Settings did not open within 60s, twice (settings-$1.png; typed-$1.png shows what was typed, settings-probe.log what the guest knows)"
+        }
+        echo "::warning::opening Vesper Settings needed a second try (settings-$1-1.png, typed-$1-1.png)"
+        cp "artifacts/settings-$1.png" "artifacts/settings-$1-1.png"
+        cp "artifacts/typed-$1.png" "artifacts/typed-$1-1.png"
+        monitor 'sendkey esc' || fail 'sendkey failed'  # A KRunner left open.
+        ui_sleep 1
+    done
     ui_sleep 3
     type_text 'file search'
     ui_sleep 1

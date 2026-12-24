@@ -382,6 +382,7 @@ choice = "baloo"
 seen_pages = set()
 import time  # real time, for the wait on the page marker
 confirm_attempt = 0
+settings_missed = False
 tries = 1
 home = Path.cwd() / "guest-home"
 home.mkdir()
@@ -624,6 +625,19 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                     assert probe_phase in ("open-settings", "confirm", "verify", "editor", "report-typing", "restore")
                     assert now - probe_time >= (5 if probe_phase == "editor" else 2)
                     probe_text = ""
+                elif key == "ret" and probe_phase == "open-settings" and "; echo report-" in probe_text:
+                    assert launcher_failure == "settings-never"
+                    assert run_guest(probe_text) == 0
+                    probe_phase = "settings-reported"
+                elif key == "ret" and probe_phase == "open-settings" and (
+                        launcher_failure == "settings-never" or
+                        launcher_failure == "settings-lost" and not settings_missed):
+                    settings_missed = True  # A key was lost: nothing starts.
+                    probe_phase = "settings-missed"
+                elif key == "esc" and probe_phase == "settings-missed":
+                    probe_phase = "settings-again"
+                elif key == "alt-f2" and probe_phase == "settings-again":
+                    probe_phase, probe_time = "open-settings", now
                 elif key == "ret" and probe_phase == "open-settings":
                     nonce, = re.search(r"page-(?:vesper|baloo)-([0-9a-f]{12})\b", probe_text).groups()
                     Path("page-opened").unlink(missing_ok=True)
@@ -763,7 +777,7 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
                 frame = frames.pop(0)
             elif welcome.open():
                 frame = welcome.frame(now)
-            elif probe_phase == "restored":
+            elif probe_phase in ("settings-missed", "restored"):
                 frame = os.environ["BOOT_TEST_FINAL"]
             elif probe_phase in ("settings", "file-page", "switched"):
                 frame = "konsole"
@@ -884,7 +898,7 @@ boot_case() {
     esac
     : >"$work/keys.expected"
     case $reason in
-        'UI checks exceeded the boot duration'|'the File Search page did not open'*|'switch failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded the boot duration'|'Vesper Settings did not open'*|'the File Search page did not open'*|'switch failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -1043,6 +1057,13 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 
 (launcher_failure=no-page boot_case 'no File Search page marker' desktop desktop 1 \
     '^the File Search page did not open or did not read')
+(launcher_failure=settings-lost boot_case 'the command that opens Settings lost a key' desktop desktop 0 "${light_pass}$"
+ grep -q '^::warning::opening Vesper Settings needed a second try (settings-vesper-1.png, typed-vesper-1.png)' "$work/out"
+ cmp "$work/desktop.png" "$output/settings-vesper-1.png"
+ [ -s "$output/typed-vesper-1.png" ] && [ ! -e "$output/settings-probe.log" ])
+(launcher_failure=settings-never boot_case 'Settings never opens' desktop desktop 1 \
+    '^Vesper Settings did not open within 60s, twice'
+ grep -Fxq 'stub-journal --user -b -n 80 --no-pager' "$output/settings-probe.log")
 for failure in not-enabled not-active; do
     (launcher_failure=$failure boot_case "$failure before search" desktop desktop 1 \
         '^switch failed: .*not enabled and running .*before any search')
