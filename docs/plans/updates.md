@@ -61,7 +61,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
-| `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports |
+| `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
@@ -295,6 +295,11 @@ misses files that maintainer scripts create).
 - Discover's offline updates (installed at the next restart) are turned on
   (`/etc/xdg/discoverrc`, `[Software] UseOfflineUpdates=true`; off upstream), so a desktop
   isn't changed under a running session. Tested on Debian's PackageKit before relying on it.
+- With `apt` in a terminal the session goes on running, so an update must not break it.
+  Tried in a Plasma session on trixie:
+  - The launcher: one that was opened before stays the old one until the next login; one
+    that wasn't is the new one at its first use, opened by the old button. So what those two
+    files pass each other doesn't change (`tests/launcher_test.sh`).
 - Security updates: see "Decisions".
 
 ### 5. Testing the update path
@@ -355,8 +360,8 @@ release could change them on installed machines.
 3. `vesper-search` has a `debian/` folder and a source package (done; step 8 of
    `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
-   files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme` and
-   `vesper-branding` first (done), then the launcher and Settings, then `vesper-defaults`. Each gets its
+   files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
+   `vesper-branding` and `vesper-launcher` first (done), then Settings, then `vesper-defaults`. Each gets its
    `Depends` and the ownership checks from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.

@@ -342,7 +342,7 @@ class FileSearch(unittest.TestCase):
                             fail_write=new + "=true", stderr=("may be incomplete",))
 
     def test_launcher_runners(self):
-        ui = Path("config/includes.chroot/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui")
+        ui = Path("src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui")
         qml = re.sub(r"//[^\n]*|/\*.*?\*/", "", (ui / "main.qml").read_text(), flags=re.S)
         binding = re.search(r"\brunners\s*:\s*\[([^\]]*)\]", qml)
         self.assertIsNotNone(binding, "missing launcher runners list")

@@ -5,6 +5,8 @@
 # compiles with the Plasma that is installed. The launcher relies on Plasma's private
 # org.kde.plasma.private.kicker module, so a Plasma update that changes it fails the build
 # here instead of shipping a dock button that does nothing. Changes nothing; idempotent.
+# Both come from the package vesper-launcher, whose own test (tests/packages) runs this too,
+# on a system with only what the package depends on.
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.
@@ -44,6 +46,9 @@ for runner in krunner_services krunner_systemsettings calculator krunner_session
 done
 [ -f "$root/usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop" ] ||
 	fail "missing the Baloo file search runner (plasma-runner-baloosearch.desktop)"
+# The indexer behind it, started at login: without it the runner stays and finds nothing.
+[ -f "$root/etc/xdg/autostart/baloo_file.desktop" ] ||
+	fail "missing Baloo's file indexer (/etc/xdg/autostart/baloo_file.desktop, package baloo6)"
 # Vesper's own file search, off until switched on (vesper-file-search vesper).
 [ -f "$root/usr/share/krunner/dbusplugins/vesper-search.desktop" ] ||
 	fail "missing Vesper's file search runner (vesper-search.desktop, from the vesper-search package)"

@@ -1,0 +1,10 @@
+#!/usr/bin/make -f
+export PYTHONDONTWRITEBYTECODE := 1
+
+%:
+	dh $@
+
+# Its sizes and colors are the ones this source makes from design/tokens.json.
+override_dh_auto_build:
+	python3 tools/gen/launcher.py --skip-welcome --out debian/generated/Tokens.qml
+	cmp debian/generated/Tokens.qml usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui/Tokens.qml

@@ -28,6 +28,16 @@ made = {}
 image = set(Path("tools/deb-build.Dockerfile").read_text().split())
 # Upstream authors whose address is in their own notices, copied as they are.
 UPSTREAM = {"vinceliuice@hotmail.com"}
+# Where trixie has the Plasma modules that our windows import (dpkg -S .../qml/org/kde/plasma/...).
+# They are spread over a dozen packages, so one that isn't here must be looked up.
+PLASMA = {
+    "org.kde.plasma.core": "plasma-desktoptheme",
+    "org.kde.plasma.plasma5support": "qml6-module-org-kde-plasma-plasma5support",
+    "org.kde.plasma.plasmoid": "plasma-workspace",  # built into plasmashell
+    "org.kde.plasma.private.kicker": "plasma-workspace",
+    "org.kde.plasma.private.sessions": "plasma-workspace",
+    "org.kde.plasma.workspace.dbus": "plasma-workspace",
+}
 
 for package in packages:
     debian = Path("src") / package / "debian"
@@ -87,6 +97,18 @@ for package in packages:
             check(not Path(needs).is_file() or needs in outside, f"the source package leaves out {needs}")
     made[package] = len(scripts)
 
+    # Every QML module it imports is one it depends on. Another package may bring one today and
+    # not tomorrow. Debian names their packages after them, but not those of Plasma's own (PLASMA).
+    depends = re.search(r"^Depends:\n((?: .*\n)+)", re.sub(r"^#.*\n", "", control, flags=re.M), re.M).group(1)
+    depends = {item.split()[0] for item in depends.split(",") if item.strip()}
+    for source in debian.parent.glob("usr/**/*.qml"):
+        for module in re.findall(r"^\s*import\s+([A-Za-z][\w.]*)", source.read_text(encoding="utf-8"), re.M):
+            needs = "qml6-module-" + module.lower().replace(".", "-")
+            if module.startswith("org.kde.plasma."):
+                check(module in PLASMA, f"{source.name} imports {module}: add its package to PLASMA in this test")
+                needs = PLASMA[module]
+            check(needs in depends, f"{source.name} imports {module}, but the package doesn't depend on {needs}")
+
     # The project's address only, never one of our people's.
     for path in debian.rglob("*"):
         if path.is_file() and not (package == "vesper-search" and path.name == "copyright"):
@@ -102,6 +124,7 @@ for package in packages:
 
     # What it can't work without and no tool would notice.
     needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
+             "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
@@ -116,7 +139,7 @@ for package in packages:
 
     check(Path(f"tests/packages/{package}.sh").is_file(), "no installation test in tests/packages")
 
-assert (made["vesper-theme"], made["vesper-branding"]) == (5, 1), made
+assert (made["vesper-theme"], made["vesper-branding"], made["vesper-launcher"]) == (5, 1, 1), made
 
 # The Makefile: the file list is made on this computer; only fetching has the network.
 def make(*args):
