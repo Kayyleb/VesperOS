@@ -6,6 +6,6 @@ Comment=Opens at the first login
 # session's windows at login, but leaves out apps that have an autostart entry of that name.
 # With another name, logging out with Welcome open would bring it back.
 Exec=vesper-welcome --autostart
-Icon=vesper
+Icon=vesper-welcome
 Terminal=false
 OnlyShowIn=KDE;

@@ -1,7 +1,22 @@
 # What started by itself in the image CI built on 2026-12-23 (run 51248976558): the build log's
 # "Created symlink" lines, the folders and links Debian's packages ship (trixie's Contents
 # index), what the first packages enable (their postinst scripts), the boot report's autostart
-# list, and this branch's own additions. tests/network_claims_test.sh builds a tree from it.
+# list, and this branch's own additions. The connect and login scripts: the Contents index and
+# every installed package's maintainer scripts, for the packages in the build log.
+# tests/network_claims_test.sh builds a tree from it.
+/etc/X11/Xsession.d/20dbus_xdg-runtime
+/etc/X11/Xsession.d/20flatpak
+/etc/X11/Xsession.d/20vdpau-va-gl
+/etc/X11/Xsession.d/20x11-common_process-args
+/etc/X11/Xsession.d/30x11-common_xresources
+/etc/X11/Xsession.d/35x11-common_xhost-local
+/etc/X11/Xsession.d/40x11-common_xsessionrc
+/etc/X11/Xsession.d/50x11-common_determine-startup
+/etc/X11/Xsession.d/90gpg-agent
+/etc/X11/Xsession.d/90qt-a11y
+/etc/X11/Xsession.d/90x11-common_ssh-agent
+/etc/X11/Xsession.d/90xbrlapi
+/etc/X11/Xsession.d/99x11-common_start
 /etc/cron.d/e2scrub_all
 /etc/cron.daily/apt-compat
 /etc/cron.daily/dpkg
@@ -9,6 +24,16 @@
 /etc/cron.daily/man-db
 /etc/cron.weekly/man-db
 /etc/crontab
+/etc/network/if-down.d/resolved
+/etc/network/if-down.d/wpasupplicant
+/etc/network/if-post-down.d/wpasupplicant
+/etc/network/if-pre-up.d/wpasupplicant
+/etc/network/if-up.d/resolved
+/etc/network/if-up.d/wpasupplicant
+/etc/profile.d/70-systemd-shell-extra.sh
+/etc/profile.d/bash_completion.sh
+/etc/profile.d/flatpak.csh
+/etc/profile.d/flatpak.sh
 /etc/systemd/system/basic.target.wants/live-config.service
 /etc/systemd/system/bluetooth.target.wants/bluetooth.service
 /etc/systemd/system/getty.target.wants/getty@tty1.service

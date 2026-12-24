@@ -45,6 +45,7 @@ grep '^/' "$image" | while IFS= read -r path; do
 			mkdir -p "$good$(dirname "$unit")"
 			[ -e "$good$unit" ] || printf '[Unit]\nDescription=%s\n' "${path##*/}" >"$good$unit"
 			ln -s "$unit" "$good$path" ;;
+		*/70-systemd-shell-extra.sh) ln -s "/nowhere/${path##*/}" "$good$path" ;; # a link counts wherever it leads
 		*) printf '[Desktop Entry]\nType=Application\n' >"$good$path" ;;
 	esac
 done
@@ -94,7 +95,8 @@ ln -sf /dev/zero "$root/etc/systemd/system/fwupd-refresh.timer"
 ln -sf /dev/null "$root/etc/systemd/system/fwupd-refresh.timer"
 run_hook || { cat "$work/out" >&2; fail 'rejected an image like ours'; }
 # Targets, and the masked firmware timer, don't count; a unit linked twice counts once.
-count=$(grep '^/' "$image" | sed 's|^/etc/cron\.|cron cron.|; s|.*/systemd/\([a-z]*\)/.*/|\1 |; s|.*/autostart/|autostart |' |
+count=$(grep '^/' "$image" | sed 's|^/etc/cron\.|cron cron.|; s|.*/systemd/\([a-z]*\)/.*/|\1 |; s|.*/autostart/|autostart |
+	s|^/etc/network/|connect network/|; s|^/etc/profile\.d/|login profile.d/|; s|^/etc/X11/|login X11/|' |
 	grep -Ev '\.target$|fwupd-refresh|^/etc/crontab$' | LC_ALL=C sort -u | wc -l | tr -d ' ')
 [ "$count" -gt 100 ] || fail "image.txt gave only $count names"
 grep -q ": $count things start by themselves, all known" "$work/out" || fail "expected $count: $(cat "$work/out")"
@@ -156,6 +158,30 @@ for job in cron.daily/sync cron.hourly/sync cron.d/sync cron.monthly/sync; do
 	: >"$root/etc/$job"
 	reject "a job in /etc/$job" "  cron $job"
 done
+# Scripts run when a network connects or someone logs in, in subfolders and as links too.
+n=0
+while read -r path want; do
+	n=$((n + 1))
+	new_root "script$n"
+	mkdir -p "$root/${path%/*}"
+	if [ $((n % 2)) = 0 ]; then ln -s /nowhere "$root/$path"; else : >"$root/$path"; fi
+	reject "/$path" "  $want"
+done <<'EOF'
+etc/NetworkManager/dispatcher.d/50-hello connect NetworkManager/dispatcher.d/50-hello
+usr/lib/NetworkManager/dispatcher.d/50-hello connect NetworkManager/dispatcher.d/50-hello
+etc/NetworkManager/dispatcher.d/no-wait.d/hello connect NetworkManager/dispatcher.d/no-wait.d/hello
+usr/lib/NetworkManager/dispatcher.d/pre-up.d/hello connect NetworkManager/dispatcher.d/pre-up.d/hello
+etc/network/if-up.d/hello connect network/if-up.d/hello
+etc/network/if-pre-up.d/resolved connect network/if-pre-up.d/resolved
+etc/network/if-down.d/hello connect network/if-down.d/hello
+etc/network/if-post-down.d/hello connect network/if-post-down.d/hello
+etc/xdg/plasma-workspace/env/hello.sh login plasma-workspace/env/hello.sh
+etc/xdg/plasma-workspace/shutdown/hello.sh login plasma-workspace/shutdown/hello.sh
+etc/skel/.config/plasma-workspace/env/hello.sh login skel/.config/plasma-workspace/env/hello.sh
+etc/skel/.config/plasma-workspace/shutdown/hello login skel/.config/plasma-workspace/shutdown/hello
+etc/X11/Xsession.d/60hello login X11/Xsession.d/60hello
+etc/profile.d/debuginfod.sh login profile.d/debuginfod.sh
+EOF
 new_root crontabs
 mkdir -p "$root/var/spool/cron/crontabs"
 : >"$root/var/spool/cron/crontabs/root"
@@ -192,8 +218,10 @@ mkdir -p "$root/etc/skel/.config/autostart" "$root/etc/systemd/system/multi-user
 : >"$root/etc/skel/.config/autostart/other.desktop"
 ln -s /nowhere "$root/etc/systemd/system/multi-user.target.wants/phone-home.service"
 : >"$root/etc/cron.daily/sync"
+: >"$root/etc/network/if-up.d/hello"
+: >"$root/etc/profile.d/hello.sh"
 reject 'several at once, naming them all' '  autostart org.example.sync.desktop' '  autostart other.desktop' \
-	'  system phone-home.service' '  cron cron.daily/sync'
+	'  system phone-home.service' '  cron cron.daily/sync' '  connect network/if-up.d/hello' '  login profile.d/hello.sh'
 new_root norow
 rm "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop" "$root/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"
 reject 'rows of the privacy page with nothing behind them' 'claim:updates autostart org.kde.discover.notifier.desktop' \
