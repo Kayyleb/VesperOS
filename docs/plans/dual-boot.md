@@ -25,7 +25,8 @@ GRUB.
 - So when the chosen ESP already has `EFI/debian/grub.cfg`, the installer
   makes a second, Vesper-only ESP (512 MiB) and installs GRUB there.
 - The encrypted layout stays as tested: kernel and initramfs inside the encrypted disk,
-  one passphrase prompt (in GRUB).
+  one passphrase prompt (in GRUB). *Changed 2026-12-24: they are on an unencrypted `/boot`
+  and Linux asks, see [disk-unlock.md](disk-unlock.md).*
 - Each OS keeps its own ESP. Switching OS is done from the firmware's boot menu (F12 and
   similar), or from Debian's GRUB if the user enables os-prober there.
 - Two ESPs on one disk are allowed by UEFI. Some tools dislike it, notably Windows'

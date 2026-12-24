@@ -1,6 +1,6 @@
 # Unlocking an encrypted disk
 
-Status: plan, 2026-12-24. Nothing here is built yet.
+Status: built, 2026-12-24; the plan was revised after Codex's review.
 
 ## The problem
 
@@ -19,56 +19,61 @@ Calamares 3.3.14 has what this needs: with an unencrypted `/boot` and an encrypt
 no key file (`luksbootkeyfile`), leaves `GRUB_ENABLE_CRYPTODISK` out (`grubcfg`), installs
 the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` (`fstab`).
 
-1. **`/etc/calamares/modules/partition.conf`** (new; today Calamares runs on its built-in
+1. **`/etc/calamares/modules/partition.conf`** (new; until now Calamares ran on its built-in
    defaults, because Debian ships no such file):
    - `partitionLayout`: `/boot`, ext4, 2 GiB (at least 1 GiB), `noEncrypt: true`; then `/`,
      the rest. A kernel with its initrd takes about 125 MB today, and NVIDIA's driver adds to
-     that; an update needs room for one more than are kept.
-   - `luksGeneration: luks2`. Linux opens it, so the stronger Argon2id is possible; GRUB
-     can't. Hence step 3.
-   - `userSwapChoices: [file]`. A swap partition is a second encrypted disk, and without the
-     key file a second question (and Calamares would write it a `crypttab` line that can't
-     work: `none` with `keyscript=/bin/cat`).
+     that; an update needs room for one more than are kept, and for a second copy of an initrd.
+   - `luksGeneration: luks2`. Linux opens it, so the stronger Argon2id is possible. GRUB
+     can't open that, hence step 3.
+   - `userSwapChoices: [file]`: 512 MiB on `/`, behind zram. A swap partition is a second
+     encrypted disk, and without the key file a second question.
    - `showNotEncryptedBootMessage: false`: it warns against exactly this layout.
    - `efi`: today's values, written out.
-2. **A step after `fstab`** (`shellprocess@vesper_disk`, a script in `/usr/lib/vesper`):
-   - gives the `crypttab` line of `/` the options `luks,discard`. Calamares leaves them empty
-     in this layout, so an SSD would no longer be told about freed space, as it is now;
-   - grows the swap file from Calamares' fixed 512 MiB to the smallest of the memory, 8 GiB
-     and 10% of the disk, close to today's swap partition. zram stays first in line.
-   - Any failure stops the install.
-3. **Manual partitioning:** the check that runs before a disk is changed
-   (`vesper-espcheck@plan`) also refuses an encrypted `/` without an unencrypted `/boot`,
-   on UEFI and BIOS, and says what to do. GRUB can't open LUKS2 with Argon2id, so such a
-   system would never start. An encrypted partition besides `/` (a `/home`, a swap) gets the same
-   broken `crypttab` line as above, so it is refused too, for now.
-4. **Tests:** `installer_test.sh` for the settings and order of steps, a test of the new script,
-   more cases for the plan check, and the install test:
-   - the plan is ESP, `/boot` ext4 not encrypted, `/` LUKS2, no swap partition;
-   - GRUB asks nothing. A wrong passphrase first, then the right one; time from Enter to
-     the next step;
-   - installed: `/` and swap encrypted, `/boot` separate, LUKS2 with Argon2id, no
-     `crypto_keyfile.bin` on the disk or in an initrd, `discard` active, at least 500 MB
-     free in `/boot`;
-   - later, by hand: a German keyboard with a passphrase that differs from US.
+2. **`crypttab`:** `fstab.conf` loses `keyscript=/bin/cat`, which only read the key file. A step
+   right after `fstab` gives the line of `/` the options `luks,discard`: Calamares leaves them
+   empty in this layout, and an SSD would no longer be told about freed space.
+3. **The checks around partitioning** (`vesper-espcheck`), on UEFI and BIOS:
+   - before a disk is changed: an encrypted `/` needs an unencrypted `/boot`. `/`, and `/boot`
+     if there is one, must be new or formatted: an earlier Vesper left there may still hold
+     the key that opens the disk. "Replace" and "alongside" are refused on an MBR disk, which
+     has room for four primary partitions and now needs two for Vesper; Calamares would find out
+     after it has begun. Manual partitioning can use logical ones;
+   - after mounting: `/` and `/boot` are really mounted, from the planned partitions.
+     Calamares only logs a failed mount and goes on.
+4. **After the initrd is made**, a last check on an encrypted install: every initrd has the
+   mapping of `/` and what opens it, and there is no key file on the disk or in an initrd.
+   A failure stops the install, with the disk already written but nothing pretending to work.
+5. **Hibernation is turned off** (`sleep.conf.d`): nothing would find the saved memory at the
+   next start, and it would be lost.
+
+## Tests
+
+- `make test`: settings and order of the steps, both checks, the `crypttab` step, the last check.
+- The install test: the plan is ESP, `/boot` ext4 not encrypted, `/` LUKS2, no swap partition.
+  GRUB asks nothing. Two wrong passphrases, then the right one, in one start; time from
+  Enter to the opened disk. Installed: `/` encrypted with Argon2id and one key slot, `/boot`
+  mounted, with room for two more kernels, the swap file on `/`, `discard` on.
+- By hand before a release: a German keyboard with a passphrase that differs from US. Done once
+  on 2026-12-24 with Debian 13 on arm64 and these steps: two wrong passphrases, then `zyzzy-horse`
+  on German keys, open in about 3 s.
+- The initrd has the drivers of real keyboards, but not of QEMU's virtio one; `modules.d/vesper`
+  adds it.
 
 ## What it costs
 
 - **The kernel and initrd are readable, and can be changed by someone with the computer in
-  their hands.** Secure Boot checks the kernel, not the initrd. Today GRUB itself is already on
-  an unencrypted partition. Files, settings and swap stay encrypted. Ubuntu and Fedora do the
-  same. The initrd must hold no secrets.
-- **No hibernation** in new installs: it would need the swap file's place on the disk. Debian's
-  kernel refuses it under Secure Boot anyway, and with today's swap partition it is untested.
-- 2 GiB of disk, for unencrypted installs too.
-- On an old MBR disk, "Replace" and "alongside" need two free primary partitions instead of one.
+  their hands**, for example to catch the next passphrase. Secure Boot checks the kernel, not
+  the initrd. Ubuntu and Fedora have the same limit. [dual-boot.md](dual-boot.md) counted this
+  against systemd-boot, when GRUB still kept the initrd inside the encrypted disk; half a
+  minute, one try and a US keyboard at every start weigh more.
+- What is encrypted is `/`, with the swap file on it. Someone who keeps an old, unencrypted `/home`
+  or picks other partitions by hand gets what they picked, as before.
+- **No hibernation.** Debian's kernel refuses it under Secure Boot anyway.
+- 2 GiB of disk, for unencrypted installs too, and less swap on the disk than the up to 8 GiB before.
 
 ## Not in this change
 
 Encryption on by default (the owner's decision, after this works), a graphical passphrase
-screen, a nicer name than `luks-<uuid>` in the question, opening with the TPM.
-
-## To check while building
-
-- `KEYMAP=y` comes with `cryptsetup-initramfs`: does the initrd get the installer's layout?
-- That `grub.cfg` names nothing on the encrypted disk (fonts, background).
+screen, a nicer name than `luks-<uuid>` in the question, opening with the TPM. BIOS computers with
+a GPT disk that has no `bios_grub` partition: Calamares only warns in manual mode; not new.
