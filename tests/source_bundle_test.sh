@@ -74,7 +74,9 @@ data = b''.join(contents)
 if os.environ.get('CUT'):
     data = data[:len(data) // 2]
 out.write(b'#\n# START OF DATA - DO NOT MODIFY\n#\n' + data)
-sys.exit(1 if os.environ.get('CUT') else 0)
+if os.environ.get('FAILS'):
+    print('made up', file=sys.stderr)
+sys.exit(1 if os.environ.get('CUT') or os.environ.get('FAILS') else 0)
 PY
 # A signature here is the word "good" or "bad" on a last line; "none" stands for a key it lacks.
 cat >"$work/bin/gpgv" <<'FAKE'
@@ -127,11 +129,27 @@ for outcome, want in (('success', True), ('failure', False), ('cancelled', False
 PY
 
 # make sources removes the last ISO's results before anything can fail, and takes Vesper's own
-# files from git. A stand-in for docker says what it was given.
+# files from git; and it fails when the check does. A stand-in for docker runs the command with
+# stand-ins for apt-get and python3, which say what they were given.
 mkdir -p "$work/make/dist" "$work/make/bin" "$work/make/config" "$work/make/src" "$work/make/tools"
 cp Makefile "$work/make/"
-printf '#!/bin/sh\ncat >"%s/given.tar"\n' "$work" >"$work/make/bin/docker"
-chmod +x "$work/make/bin/docker"
+cat >"$work/make/bin/docker" <<'EOF'
+#!/bin/sh
+while [ "$1" != sh ]; do shift; done
+exec "$@"
+EOF
+cat >"$work/make/bin/apt-get" <<'EOF'
+#!/bin/sh
+cat >/dev/null  # it must not get the files
+[ "$FAILS" != "apt-get $1" ]
+EOF
+cat >"$work/make/bin/python3" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >"$work/given.args"
+cat >"$work/given.tar"
+[ "\$FAILS" != check ]
+EOF
+chmod +x "$work/make/bin/docker" "$work/make/bin/apt-get" "$work/make/bin/python3"
 (
 	unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE ISO MAKEFLAGS MFLAGS GNUMAKEFLAGS
 	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.invalid
@@ -146,6 +164,12 @@ chmod +x "$work/make/bin/docker"
 			{ echo "FAIL: make sources with ISO='$iso'" >&2; exit 1; }
 		[ ! -e dist/MANIFEST.json ] && [ ! -e dist/unowned.txt ] ||
 			{ echo "FAIL: make sources with ISO='$iso' left the last results" >&2; exit 1; }
+	done
+	[ "$(cat "$work/given.args")" = '-IB tools/source-bundle.py list x.iso --checkout -' ] ||
+		{ echo "FAIL: make sources runs: python3 $(cat "$work/given.args")" >&2; exit 1; }
+	for fails in 'apt-get update' 'apt-get install' check; do
+		! FAILS="$fails" make sources ISO=x.iso >/dev/null 2>&1 ||
+			{ echo "FAIL: make sources succeeds although this failed: $fails" >&2; exit 1; }
 	done
 	[ "$(git get-tar-commit-id <"$work/given.tar")" = "$(git rev-parse HEAD)" ] &&
 		[ "$(tar -xOf "$work/given.tar" config/file)" = committed ] ||

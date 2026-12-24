@@ -1,5 +1,6 @@
 """The files of the system: whose each one is, and whether it still is that package's own."""
 import collections
+import os
 import re
 
 from .common import FIRMWARE, Failure, digest, shown, text_of
@@ -13,7 +14,7 @@ EMPTY = digest(b'')
 
 class Known:
     """tools/source-bundle.known: lines of KIND WHAT REASON, or copy WHAT FROM REASON."""
-    WORDS = ('made', 'copy', 'filled', 'changed', 'no-source')
+    WORDS = ('made', 'copy', 'filled', 'changed', 'diverted', 'no-source')
 
     def __init__(self, path):
         self.entries, self.used = [], set()
@@ -97,6 +98,24 @@ class Owned:
         return text_of(file.data).splitlines() if file and file.data else []
 
 
+def check_diversions(owned, packages, known, report):
+    """Every moved file is moved by a package's own installation script, or by a hook of ours on
+    purpose: the image's list of diversions decides whose file is whose."""
+    by_name = {package.name: package for package in packages if package.contents}
+    for path, (target, by) in sorted(owned.moved.items()):
+        if by == ':':
+            if known.reason('diverted', path):
+                continue
+        elif by in by_name:
+            # The script has the name, or finds it among the package's own files; and the new name.
+            contents, name = by_name[by].contents, os.path.basename(path)
+            ending = os.path.basename(target).replace(name, '').strip('.') or os.path.basename(target)
+            if ending in contents.diverts and (name in contents.diverts or '/usr' + path in contents.files):
+                continue
+        who = 'a hook' if by == ':' else shown(by)
+        report.problem('database', f'{shown(path)} is moved to {shown(target)} by {who}')
+
+
 def matches(file, what):
     kind, value, _ = what
     if kind == 'R':
@@ -152,7 +171,8 @@ def check_packages(files, owned, packages, own, known, report):
         if 'md5sums' not in package.contents.control:  # dpkg writes one itself then
             notes.add(owned.info(package, 'md5sums')[0])
     for path, file in sorted(files.items()):
-        if path.startswith(INFO) and file.kind != 'D' and path not in notes and path != INFO + 'format':
+        if path.startswith(INFO) and file.kind != 'D' and path not in notes and \
+                not (path == INFO + 'format' and file.digest == digest(b'1\n')):
             report.problem('database', f'{shown(path)} belongs to no installed package')
     return lines
 
@@ -175,8 +195,13 @@ def check_ours(files, owned, includes, known, report):
     return ours
 
 
-def check_unowned(files, owned, ours, known, report):
-    """No file of the system is unexplained. Returns the lines of unowned.txt."""
+# Pictures of thousands of packages, most of which aren't here, for the app store; apt brings them back.
+OTHERS_ICONS = '/var/lib/swcatalog/icons/'
+
+
+def check_unowned(files, owned, explained, known, report):
+    """No file of the system is unexplained: explained has those other checks account for, {path: how}.
+    Returns the lines of unowned.txt."""
     folders, lines = collections.Counter(), []
     for path, file in sorted(files.items()):
         if path in owned.owner or file.kind not in 'RS':
@@ -191,8 +216,10 @@ def check_unowned(files, owned, ours, known, report):
                 why = 'link to ' + shown(end)
             else:
                 problem = 'firmware'
-        elif path in ours:
-            why = ours[path]
+        elif path in explained:
+            why = explained[path]
+        elif path.startswith(OTHERS_ICONS):
+            problem = 'unowned'
         elif origin := known.copied_from(path):
             source = files.get(origin)
             if source and origin in owned.owner and source.digest and source.digest == file.digest:

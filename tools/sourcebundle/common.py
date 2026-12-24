@@ -38,10 +38,11 @@ KINDS = {
         "live/vmlinuz and live/initrd.img must be byte for byte the files in the system's /boot, "
         'and that kernel must come from an installed package. Something replaced one of them.'),
     'initrd': (
-        "Programs or firmware in the initrd that aren't the system's",
+        "Files in the initrd that aren't the system's",
         'update-initramfs copies them from the system. One that is different now was copied from an '
         'older package (run update-initramfs after the last install) or put there by a hook in '
-        '/etc/initramfs-tools or /usr/share/initramfs-tools.'),
+        '/etc/initramfs-tools or /usr/share/initramfs-tools. The few files that are made for it are in '
+        'MADE in tools/sourcebundle/initrd.py.'),
     'own': (
         "Vesper's own packages that aren't the ones their source packages give",
         'Each needs the .changes, .dsc and archives of the same build beside the .deb, in dist/ '
@@ -60,15 +61,18 @@ KINDS = {
         'Something downloaded or copied it during the build. Use a Debian firmware package '
         '(config/package-lists/firmware.list.chroot) or leave it out.'),
     'unowned': (
-        'Files in program folders, and scripts and other code, that no package owns',
+        'Files in program folders, scripts and other code, and archives, that no package owns',
         'If one of our hooks or a package makes the file during installation, add '
         '"made PATH REASON" to tools/source-bundle.known. If it is ours, it belongs in '
         'config/includes.chroot. Otherwise find out where it comes from. Compiled Python (.pyc) is best '
-        'removed at the end of the build.'),
+        'removed at the end of the build. Icons in /var/lib/swcatalog/icons come from packages that aren\'t '
+        'here: config/rootfs/excludes must keep them out.'),
     'database': (
         "dpkg's database doesn't fit the packages",
         "/var/lib/dpkg/info lists files, or holds installation scripts, that aren't in the .deb the "
-        'package came from. Somebody rebuilt the package or edited the database.'),
+        'package came from, or a file is moved (diverted) that no installation script of the package moves. '
+        'Somebody rebuilt the package or edited the database. A diversion a hook of ours makes on purpose '
+        'needs "diverted PATH REASON" in tools/source-bundle.known.'),
     'changed': (
         "Files that differ from their package's own",
         "A file in config/includes.chroot, a hook or a rebuild replaced them, so the package's source "
@@ -81,7 +85,7 @@ KINDS = {
         'again from a clean checkout.'),
     'pins': (
         "Source of Vesper's own parts that can't be pinned",
-        'Every crate in src/vesper-search/Cargo.lock needs a checksum from crates.io.'),
+        'Every Rust program in src/ needs its Cargo.lock, and every crate there a checksum from crates.io.'),
 }
 
 
@@ -144,16 +148,41 @@ def shown(path):
     return path.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace').replace('\n', '\\n')
 
 
-# How a file that a computer runs can be told: ELF (Linux's compiled programs and libraries), a
-# Debian package, a script, or code by its name.
-PROGRAM = (b'\x7fELF', b'!<arch>\ndebian')
+# What the first bytes of a file say. Programs: Linux's (ELF), Windows' and EFI's (MZ), Mac's,
+# Java's, WebAssembly, Android's, and libraries and Debian packages (ar). None may be nobody's.
+PROGRAM = (b'\x7fELF', b'MZ', b'!<arch>\n', b'!<thin>\n', b'\xca\xfe\xba\xbe', b'\xfe\xed\xfa\xce', b'\xfe\xed\xfa\xcf',
+           b'\xce\xfa\xed\xfe', b'\xcf\xfa\xed\xfe', b'\0asm', b'dex\n')
+# Archives, packed files and disk images: (where, what). A program could be inside, unseen.
+ARCHIVE = ((0, b'\x1f\x8b'), (0, b'\xfd7zXZ\0'), (0, b'\x28\xb5\x2f\xfd'), (0, b'BZh'), (0, b'\x5d\0\0'), (0, b'LZIP'),
+           (0, b'\x89LZO\0'), (0, b'\x04\x22\x4d\x18'), (0, b'\x02\x21\x4c\x18'), (0, b'PK\x03\x04'), (0, b'PK\x05\x06'),
+           (0, b'7z\xbc\xaf\x27\x1c'), (0, b'Rar!'), (0, b'\xed\xab\xee\xdb'), (0, b'07070'), (257, b'ustar'),
+           (0, b'hsqs'), (0, b'sqsh'), (1024, b'\xe2\xe1\xf5\xe0'), (1080, b'\x53\xef'), (510, b'\x55\xaa'),
+           (0x8001, b'CD001'), (0, b'QFI\xfb'), (0, b'KDMV'))
+START = 0x8006  # so many first bytes it takes to tell
 CODE = re.compile(r'.*\.(qml|js|mjs|py|pyc|pyo|pl|pm|rb|lua|tcl|sh|jar|wasm|qmlc|jsc|so|ko)(\.(xz|zst|gz))?')
 FIRMWARE = '/usr/lib/firmware/'
 
 
 def code_kind(path, start):
-    """'program', 'code' or '' for a file, by its first bytes and its name."""
-    return 'program' if start.startswith(PROGRAM) else 'code' if start.startswith(b'#!') or CODE.fullmatch(path) else ''
+    """'program', 'code' (a script, or code by its name), 'archive' or '' for a file, by its first
+    bytes and its name."""
+    if start.startswith(PROGRAM):
+        return 'program'
+    if start.startswith(b'#!') or CODE.fullmatch(path):
+        return 'code'
+    return 'archive' if any(start.startswith(what, at) for at, what in ARCHIVE) else ''
+
+
+# What a clean report doesn't mean; printed with every report, more in docs/plans/sources.md.
+NOT_CHECKED = (
+    "code inside a Debian package that Debian didn't name in Built-Using",
+    "crates: vesper-search's build compares each with crates.io's checksum; here only the lists of checksums "
+    'cargo left with them are',
+    "settings, menus and other plain text that no package owns, on the ISO and in the system: read them in unowned.txt",
+    'data files that installation scripts, hooks and mkinitramfs make ("made" and "filled" in '
+    'tools/source-bundle.known, MADE in initrd.py): that they are what their reason says',
+    "links and device files in the initrd, and the ISO's space between its files",
+)
 
 
 def digest(data):

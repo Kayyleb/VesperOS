@@ -17,6 +17,8 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
+import zlib
 from pathlib import Path
 
 WORK, REPO = Path(sys.argv[1]), Path(sys.argv[2])
@@ -68,7 +70,8 @@ def tarball(entries, compression, **options):
             if data is None:
                 member.type = tarfile.DIRTYPE
             elif isinstance(data, tuple):
-                member.type, member.linkname = tarfile.SYMTYPE, data[1]
+                hard = data[0] == 'hard'
+                member.type, member.linkname = tarfile.LNKTYPE if hard else tarfile.SYMTYPE, ('.' if hard else '') + data[1]
             else:
                 member.size = len(data)
             tar.addfile(member, None if member.size == 0 else io.BytesIO(data))
@@ -103,8 +106,9 @@ def listed(control, data):
 
 # ---- boot files ----
 
-def fat(files):
-    """A FAT12 disk of 512-byte clusters with the files ({'EFI/BOOT/X.EFI': bytes}, short names)."""
+def fat(files, hide=None, twice=None):
+    """A FAT12 disk of 512-byte clusters with the files ({'EFI/BOOT/X.EFI': bytes}, short names); one
+    of them marked as the disk's name, or listed twice."""
     count = 2000
     table, clusters = [0xff8, 0xfff] + [0] * count, []
 
@@ -127,8 +131,9 @@ def fat(files):
             if not path.startswith(prefix) or name in seen:
                 continue
             seen.append(name)
+            kind = 0x28 if name == hide else 0x20
             entries += (entry(name, 0x10, store(entry('.', 0x10, 0, 0) + entry('..', 0x10, 0, 0) + folder(prefix + name + '/')), 0)
-                        if rest else entry(name, 0x20, store(data), len(data)))
+                        if rest else entry(name, kind, store(data), len(data)) * (2 if name == twice else 1))
         return entries
 
     root = (entry('VESPER', 0x08, 0, 0) + folder('')).ljust(32 * 16, b'\0')
@@ -137,15 +142,23 @@ def fat(files):
     return (boot.ljust(510, b'\0') + b'\x55\xaa' + packed * 2 + root + b''.join(clusters)).ljust((14 + count) * 512, b'\0')
 
 
-def cpio(files, end=True):
-    """An archive as mkinitramfs makes them."""
-    out = b''
-    for number, (path, data) in enumerate([*files.items(), *([('TRAILER!!!', b'')] if end else [])], 1):
+def cpio(files, magic=b'070701'):
+    """An archive as mkinitramfs makes them. ('hard', path) is another name of an earlier file, whose
+    contents come with the last name only."""
+    out, numbers, names = b'', {}, {}
+    for path, data in files.items():
+        first = data[1] if isinstance(data, tuple) else path
+        numbers.setdefault(first, len(numbers) + 1)
+        names.setdefault(first, []).append(path)
+    for path, data in [*files.items(), ('TRAILER!!!', b'')]:
+        first = data[1] if isinstance(data, tuple) else path
+        same = names.get(first, [path])
+        if data is not None:
+            data = files.get(first, b'') if path == same[-1] else b''
+        mode, data = 0o40755 if data is None else 0o100755, data or b''
         name = path.encode() + b'\0'
-        mode = 0o100755 if data is not None else 0o40755
-        data = data or b''
-        fields = [number, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0]
-        out += b'070701' + b''.join(b'%08X' % field for field in fields) + name
+        fields = [numbers.get(first, 0), mode, 0, 0, len(same), 0, len(data), 0, 0, 0, 0, len(name), sum(data) if magic == b'070702' else 0]
+        out += magic + b''.join(b'%08X' % field for field in fields) + name
         out += bytes(-len(out) % 4) + data
         out += bytes(-len(data) % 4)
     return out
@@ -155,6 +168,19 @@ def boot_table(data, start=0x200):
     """isolinux.bin once xorriso has written into it where it is on the ISO."""
     words = struct.unpack(f'<{(len(data) - 64) // 4}I', data[64:])
     return data[:8] + struct.pack('<4I', 16, start, len(data), sum(words) & 0xffffffff) + bytes(40) + data[64:]
+
+
+# isolinux's boot catalog for a BIOS and an EFI file, as xorriso writes it.
+CATALOG = (struct.pack('<HH24xHH', 1, 0, 0x55aa, 0xaa55) + struct.pack('<BBHBBHI20x', 0x88, 0, 0, 0, 0, 4, 100)
+           + struct.pack('<BBH28x', 0x91, 0xef, 1) + struct.pack('<BBHBBHI20x', 0x88, 0, 0, 0, 0, 4, 200)).ljust(2048, b'\0')
+
+
+def png(*pieces):
+    return b'\x89PNG\r\n\x1a\n' + b''.join(
+        struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data)) for kind, data in pieces)
+
+
+PICTURE = png((b'IHDR', bytes(13)), (b'IDAT', b'x'), (b'IEND', b''))
 
 
 def mkimage(modules, platform, efi_name, network=None):
@@ -206,7 +232,8 @@ UCODE = {'/usr/lib/firmware/amd-ucode/a.bin': b'amd a', '/usr/lib/firmware/amd-u
 EARLY = {'kernel/x86/microcode/AuthenticAMD.bin': b'amd aamd b',
          'kernel/x86/microcode/GenuineIntel.bin': UCODE['/usr/lib/firmware/intel-ucode/06-02-02'] + UCODE['/usr/lib/firmware/intel-ucode/06-01-01']}
 INSIDE = {'.': None, 'usr': None, 'init': b'#!/bin/sh\necho init\n', 'usr/bin/dpkg': ELF + b'dpkg', 'usr/lib/modules/6.1/a.ko': ELF + b'ko',
-          'usr/lib/modules/6.1/modules.dep': b'a.ko:', 'conf/arch.conf': b'DPKG_ARCH=amd64\n',
+          'usr/bin/dpkg-too': ('hard', 'usr/bin/dpkg'), 'usr/lib/modules/6.1/modules.dep': b'a.ko:', 'etc/ld.so.cache': b'glibc-ld.so.cache1.1',
+          'etc/nsswitch.conf': b'hosts: files dns\n', 'conf/empty': b'', 'conf/arch.conf': b'DPKG_ARCH=amd64\n',
           'scripts/init-top/ORDER': b'/scripts/init-top/udev "$@"\n[ -e /conf/param.conf ] && . /conf/param.conf\n'}
 
 
@@ -228,15 +255,24 @@ SOURCES = {
 BOOT_LISTED = [listed({**POOL, **CACHE}[name][0], data) for name, data in DEBS.items()]
 
 
-def lists(sources, binaries, suites=None):
-    """{suite/file: bytes} as on Debian's servers, InRelease signed by the stand-in's rules."""
+OTHER_SOURCES = {'contrib': [('contributed', '1')], 'non-free-firmware': [('blobs', '1')]}  # the rest of trixie
+
+
+def lists(sources, binaries, suites=None, other=None):
+    """{suite/file: bytes} as on Debian's servers, InRelease signed by the stand-in's rules. other:
+    trixie's packages in contrib and non-free-firmware."""
     made = {}
     for suite in suites or sources:
         content = {'main/source/Sources': '\n'.join(source(*one) for one in sources.get(suite, [])),
                    'main/binary-amd64/Packages': '\n'.join(binaries.get(suite, []))}
+        if suite == 'trixie' and other:
+            for component, packages in other.items():
+                content[f'{component}/source/Sources'] = '\n'.join(source(*one) for one in OTHER_SOURCES[component])
+                content[f'{component}/binary-amd64/Packages'] = '\n'.join(packages)
+            content |= {'main/i18n/Translation-en': 'Package: hello\n', 'main/dep11/Components-amd64.yml.gz': gzip.compress(b'apps', mtime=0)}
         rows = ''
         for name, text in content.items():
-            data = text.encode()
+            data = text if isinstance(text, bytes) else text.encode()
             if data:
                 made[f'{suite}/{name}'] = data
             rows += f'\n {sha(data)} {len(data)} {name}'
@@ -245,6 +281,17 @@ def lists(sources, binaries, suites=None):
                 rows += f'\n {sha(lzma.compress(data))} 1 {name}.xz'
         made[f'{suite}/InRelease'] = f'Suite: x\nCodename: {suite}\nSHA256:{rows}\n\nSIGNED good'.encode()
     return made
+
+
+def vendor(*locks):
+    """The archive of all crates in these Cargo.lock files, as cargo vendor leaves them."""
+    files = {}
+    for crate in (crate for lock in locks for crate in tomllib.loads(lock.decode())['package'] if 'source' in crate):
+        folder, code = f'vendor/{crate["name"]}-{crate["version"]}', f'// {crate["name"]}\n'.encode()
+        files[f'{folder}/src/lib.rs'] = code
+        files[f'{folder}/.cargo-checksum.json'] = json.dumps(
+            {'files': {'src/lib.rs': sha(code)}, 'package': crate.get('checksum')}).encode()
+    return files
 
 
 def in_image(made):
@@ -275,9 +322,10 @@ class World:
         self.url = f'{URL}/{self.number}'  # its own part of the server
         self.status, self.files, self.iso, self.repo = [], {}, {}, {}
         self.commit, self.options, self.env = COMMIT, [], {}
-        self.checkout = None
+        self.checkout, self.crates = None, None
         self.binaries, self.sources = {suite: [] for suite in SOURCES}, SOURCES
         self.binaries['trixie'] = list(BOOT_LISTED)
+        self.other = {component: [] for component in OTHER_SOURCES}
         self.server = {}
         # In a folder of its own, as live-build keeps those for the boot files.
         self.dist, self.cache = {}, {'packages.binary/' + name: DEBS[name] for name in CACHE}
@@ -295,6 +343,10 @@ class World:
         self.package('base-files', '13.8', {'/usr/lib/os-release': b'NAME=Debian\n', '/etc/issue': b'Debian\n'},
                      scripts={'conffiles': b'/etc/issue\n'})
         self.package('initramfs-tools', '0.1', {'/usr/share/initramfs-tools/init': INSIDE['init'], **UCODE})
+        self.package('contributed', '1', {'/usr/share/contributed': b'c'}, component='contrib')
+        # Two names of one file.
+        self.package('blobs', '1', {'/usr/lib/firmware/blob.bin': b'blob', '/usr/lib/firmware/same.bin': ('hard', '/usr/lib/firmware/blob.bin')},
+                     component='non-free-firmware')
         self.package('grub-common', '2.12-9', {'/usr/share/grub/unicode.pf2': b'font'}, 'Source: grub2\n')
         self.own('vesper-search', OWN_VERSION, {'vesper-search': {'/usr/bin/vesper-search': ELF + b'search',
                                                                   '/usr/share/vs/link': ('link', 'x')}}, RUST)
@@ -303,6 +355,7 @@ class World:
         self.files['/usr/lib/os-release.debian'] = self.files['/usr/lib/os-release']
         self.files['/usr/lib/os-release'] = f'NAME="Vesper"\nBUILD_ID="{BUILD}"\n'.encode()
         self.files['/var/lib/dpkg/diversions'] = b'/usr/lib/os-release\n/usr/lib/os-release.debian\n:\n'
+        self.files['/var/lib/dpkg/info/format'] = b'1\n'
         self.files['/lib'] = ('link', 'usr/lib')
         self.files['/boot/initrd.img-6.1'] = INITRD
         self.files['/usr/bin/sayhello'] = ('link', 'hello')
@@ -322,7 +375,9 @@ class World:
                     'EFI/boot/bootia32.efi': CORE['ia32'], 'bootnetx64.efi': NET, 'boot/grub/x86_64-efi/tar.mod': ELF + b'tar',
                     'boot/grub/x86_64-efi/fs.lst': b'tar\n', 'boot/grub/unicode.pf2': b'font', 'boot/grub/grub.cfg': b'cfg',
                     'boot/grub/efi.img': fat(DISK), 'efi.img': fat({'EFI/BOOT/BOOTX64.EFI': CORE['x64']}),
-                    'dists/trixie/Release': b'x', 'sha256sum.txt': b'x',
+                    'dists/trixie/Release': b'x', 'sha256sum.txt': b'x', 'isolinux/boot.cat': CATALOG, 'isolinux/splash.png': PICTURE,
+                    'dists/trixie/main/binary-amd64/Packages': b'Package: x\n',
+                    'dists/trixie/main/binary-amd64/Packages.gz': gzip.compress(b'Package: x\n'),
                     **{name: DEBS[name] for name in POOL}}
         self.start = MBR
         self.log = ('[2027-01-15 10:00:00] lb chroot_install-packages install\nUnpacking hello (1.0-1) ...\n'
@@ -333,7 +388,7 @@ class World:
                     'Unpacking grub-efi-ia32-bin (2.12-9) ...\n'
                     'Unpacking shim-unsigned:amd64 (16.1-2) ...\nUnpacking shim-signed:amd64 (1.51+16.1-2) ...\n'
                     'Unpacking hello (1.0-1) over (1.0-0) ...\n')
-        self.known = 'made /usr/lib/os-release our hook\nmade /usr/lib/made/*.cache a hook\n'
+        self.known = 'diverted /usr/lib/os-release our hook\nmade /usr/lib/os-release our hook\nmade /usr/lib/made/*.cache a hook\n'
         self.repo |= {'config/includes.chroot/usr/local/bin/vesper-x': b'#!/bin/sh\necho x\n',
                       'tools/fetch-icons.sh': f'COMMIT=x\nSHA256={sha(UPSTREAM)}\n'.encode()}
 
@@ -343,7 +398,7 @@ class World:
 
     def publish(self):
         """Put Debian's lists, as they are now, into the image."""
-        self.files.update(in_image(lists(self.sources, self.binaries)))
+        self.files.update(in_image(lists(self.sources, self.binaries, other=self.other)))
 
     def resign(self, old, new):
         """Debian says something else about its packages."""
@@ -351,32 +406,42 @@ class World:
         self.binaries['trixie'] = [one.replace(old, new) for one in self.binaries['trixie']]
         self.publish()
 
-    def own(self, source, version, packages, extra='', installed=True, code=None, upstream_archive=None):
+    def own(self, source, version, packages, extra='', installed=True, code=None, upstream_archive=None,
+            extra_code=None, more=None, leave_out=None, damage=None):
         """One of Vesper's packages: in src/, built into dist/, and installed. Its source is code, by
-        default a file or two, or somebody else's archive."""
+        default a file or two, or somebody else's archive. The source package may have files the
+        commit lacks (extra_code), more archives, and lack one or have it damaged."""
         upstream = version.rsplit('-', 1)[0]
         stanza = ''.join(f'\nPackage: {name}\nArchitecture: any\n' for name in packages)
-        code = code or ({'Cargo.lock': LOCK} if source == 'vesper-search' else {'data/thing': source.encode()})
+        code = code or ({'Cargo.lock': LOCK, 'Cargo.toml': b'[package]\nname = "vesper-search"\n'} if source == 'vesper-search'
+                        else {'data/thing': source.encode()})
         packaging = {'debian/control': f'Source: {source}\n{stanza}'.encode(), 'debian/rules': b'#!/usr/bin/make -f\n'}
         self.repo.update({f'src/{source}/{path}': data for path, data in (packaging if upstream_archive else {**packaging, **code}).items()})
         self.repo['LICENSE'] = b'free'
         def rows(names):
             return 'Checksums-Sha256:' + ''.join(f'\n {sha(self.dist[name])} {len(self.dist[name])} {name}' for name in names) + '\n'
         archives, dsc = [f'{source}_{upstream}.orig.tar.xz', f'{source}_{version}.debian.tar.xz'], f'{source}_{version}.dsc'
+        locks = [data for path, data in code.items() if path.endswith('Cargo.lock')]
         self.dist.update({archives[0]: upstream_archive or tarball({
-            f'{source}-{upstream}/{path}': data for path, data in {**code, 'LICENSE': b'free'}.items()}, 'xz'),
+            f'{source}-{upstream}/{path}': data for path, data in {**code, 'LICENSE': b'free', **(extra_code or {})}.items()}, 'xz'),
                           archives[1]: tarball({'debian': None, **packaging}, 'xz')})
+        if locks:
+            archives.append(f'{source}_{upstream}.orig-vendor.tar.xz')
+            self.dist[archives[2]] = tarball(self.crates or vendor(*locks), 'xz')
+        self.dist.update(more or {})
+        archives = [name for name in (*archives, *(more or {})) if not leave_out or leave_out not in name]
+        self.dist.update({name: self.dist[name][:len(self.dist[name]) // 2] for name in archives if damage and damage in name})
         self.dist[dsc] = f'Format: 3.0 (quilt)\nSource: {source}\nVersion: {version}\n{rows(archives)}'.encode()
-        more = extra + (f'Source: {source}\n' if list(packages) != [source] else '')
-        debs = {f'{name}_{version}_amd64.deb': deb(binary(name, version, more), files) for name, files in packages.items()}
+        fields = extra + (f'Source: {source}\n' if list(packages) != [source] else '')
+        debs = {f'{name}_{version}_amd64.deb': deb(binary(name, version, fields), files) for name, files in packages.items()}
         debs[f'{source}-dbgsym_{version}_amd64.deb'] = deb(binary(f'{source}-dbgsym', version, f'Source: {source}\n'), {'/usr/lib/debug/x': ELF})
         self.dist.update(debs)
         self.dist[f'{source}_{version}_amd64.changes'] = (
             f'Source: {source}\nVersion: {version}\n{rows([dsc, *archives, *debs])}').encode()
         for name, files in packages.items() if installed else ():
-            self.package(name, version, files, more, signed=False)
+            self.package(name, version, files, fields, signed=False)
 
-    def package(self, name, version, files, more='', scripts=None, signed=True):
+    def package(self, name, version, files, more='', scripts=None, signed=True, component='main'):
         """Install a package, and unless it is ours have its .deb in the cache and in Debian's lists."""
         control = binary(name, version, more)
         self.status.append(control.replace('Version:', 'Status: install ok installed\nVersion:', 1))
@@ -389,7 +454,7 @@ class World:
         if signed:
             made = deb(control, files, scripts=scripts)
             self.cache[f'packages.chroot/{name}_{version.replace(":", "%3a")}_amd64.deb'] = made
-            self.binaries['trixie'].append(listed(control, made))
+            (self.binaries['trixie'] if component == 'main' else self.other[component]).append(listed(control, made))
             if '/usr/lib/os-release' in self.files:
                 self.publish()
 

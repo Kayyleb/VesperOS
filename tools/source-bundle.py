@@ -53,12 +53,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 from sourcebundle.boot import Boot, boot_packages, check_iso, check_kernel  # noqa: E402
-from sourcebundle.common import Failure, Report, json_text, shown, text_of  # noqa: E402
+from sourcebundle.common import NOT_CHECKED, Failure, Report, json_text, shown, text_of  # noqa: E402
 from sourcebundle.debian import Debian, Debs, Lists, Package, installed, lists_in_image, read_deb  # noqa: E402
 from sourcebundle.initrd import check_initrd  # noqa: E402
 from sourcebundle.image import read_system, unpack_iso  # noqa: E402
 from sourcebundle.own import HASH, Builds, crates  # noqa: E402
-from sourcebundle.system import Known, Owned, check_ours, check_packages, check_unowned  # noqa: E402
+from sourcebundle.system import Known, Owned, check_diversions, check_ours, check_packages, check_unowned  # noqa: E402
 
 KEYRING = '/usr/share/keyrings/debian-archive-keyring.gpg'
 # For all questions to Debian's servers together, and for one answer; CI stops the step after 15
@@ -271,6 +271,7 @@ def list_sources(args):
         if packages.usable:
             origins = [package for package in packages.all if package.source]
             entries = match_sources(origins, own, packages.lists, packages.debian, report)
+            check_diversions(owned, packages.system, known, report)
             lines = check_packages(files, owned, packages.system, own, known, report)
             boot = Boot(packages.system + packages.pool + packages.boot, work)
             check_iso(tree, iso, {source[0] for package in origins for source in package.sources()}, boot, report)
@@ -278,19 +279,24 @@ def list_sources(args):
             report.note("Debian's servers, asked for what the image's lists or live-build's cache don't have",
                         packages.debian.notes)
         image = check_commit(files, commit, report)
-        ours = check_ours(files, owned, repo / 'config/includes.chroot', known, report)
-        lines = check_unowned(files, owned, ours, known, report) + lines
         kernel = check_kernel(tree, files, owned.owner, report)
-        for name in {same: name for name, same in kernel.items() if name.startswith('live/initrd')}.values():
+        explained = check_ours(files, owned, repo / 'config/includes.chroot', known, report)
+        explained.update(dict.fromkeys(packages.lists.proven, 'signed by Debian'))
+        # Those on the ISO are the system's, so all are here.
+        initrds = {path: file for path, file in files.items() if path.startswith('/boot/initrd') and file.kind == 'R'}
+        for path, file in {file.digest: (path, file) for path, file in initrds.items()}.values():
             try:
-                lines += check_initrd((tree / name).read_bytes(), files, report)
+                lines += check_initrd(file.data, files, report)
             except Failure as error:
-                report.problem('initrd', f'{name}: {error}')
+                report.problem('initrd', f'{shown(path)}: {error}')
+        explained.update(dict.fromkeys(initrds, 'made by mkinitramfs; what is in it was checked'))
+        lines = check_unowned(files, owned, explained, known, report) + lines
         own_crates = crates(repo, report)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
     excused = packages.excused
+    report.note('what this check cannot see (docs/plans/sources.md)', NOT_CHECKED)
     report.note('lines in tools/source-bundle.known this ISO has no use for (remove them?)', known.unused())
     report.note('source not listed on purpose (tools/source-bundle.known)',
                 [f'{one["name"]} {one["version"]}, needed by {", ".join(one["needed_by"])}: {one["reason"]}'
@@ -327,8 +333,8 @@ def list_sources(args):
         print(f'\nsource-bundle: {report.count():,} problems. An ISO like this must not be given to anyone.')
         return 1
     but = ', '.join(f'{one["name"]} {one["version"]}' for one in excused)
-    print('\nsource-bundle: every program in the ISO has its source' + (
-        f', except what tools/source-bundle.known excuses: {but}' if but else ''))
+    print('\nsource-bundle: every program in the ISO has its source, as far as this check can see (above)' + (
+        f'; except what tools/source-bundle.known excuses: {but}' if but else ''))
     return 0
 
 

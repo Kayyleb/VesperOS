@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .common import Failure, code_kind, digest, text_of
+from .common import START, Failure, code_kind, digest, text_of
 
 SUITES = ('trixie', 'trixie-updates', 'trixie-security', 'trixie-backports')
 COMPONENTS = ('main', 'contrib', 'non-free-firmware')
@@ -107,6 +107,7 @@ class Contents:
     def __init__(self, path):
         data = path.read_bytes()
         self.digest, self.control, self.settings, self.files = digest(data), {}, set(), {}
+        self.diverts = ''  # its installation scripts that move other packages' files
         for name, entry, contents in deb_part(data, path.name, 'control'):
             if entry.isreg():
                 member = contents()
@@ -115,10 +116,12 @@ class Contents:
                     self.fields = next(stanzas(text_of(member)), {})
                 elif name == '/conffiles':
                     self.settings = {line.split()[-1] for line in text_of(member).splitlines() if line.strip()}
+                elif b'dpkg-divert' in member:
+                    self.diverts += text_of(member)
         for name, entry, contents in deb_part(data, path.name, 'data'):
             if entry.isreg():
                 member = contents()
-                self.files[name] = ('R', digest(member), code_kind(name, member[:16]))
+                self.files[name] = ('R', digest(member), code_kind(name, member[:START]))
             elif entry.islnk():  # a second name of a file before it
                 first = os.path.normpath(os.path.join('/', entry.linkname))
                 if first not in self.files:
@@ -161,6 +164,7 @@ class Lists:
 
     def __init__(self, keyring):
         self.keyring, self.texts = keyring, {}
+        self.proven = set()  # paths of the lists in the image that Debian signed
 
     def release(self, data, name):
         """{file: (sha256, size)} and the suite from an InRelease, once its signature is checked."""
@@ -224,6 +228,14 @@ def lists_in_image(files, arch, lists, report):
             report.problem('indexes', f'{suite}: no signed list in the image')
             continue
         prefix, signed = suites[suite]
+        lists.proven.add(folder + prefix + 'InRelease')
+        # The others too, translations and the app store's: apt keeps them packed or not.
+        names = {prefix + name.replace('/', '_'): checksum for name, (checksum, _) in signed.items()}
+        for name, data in here.items():
+            if name in names and digest(data) == names[name]:
+                lists.proven.add(folder + name)
+            elif name in names and not name.endswith(('_Sources', '_Packages')):
+                report.problem('indexes', f"{suite}: {name} isn't the file Debian signed")
         for component in COMPONENTS:
             for name in (f'{component}/source/Sources', f'{component}/binary-{arch}/Packages'):
                 wanted, size = signed.get(name, ('', 0))
@@ -234,6 +246,7 @@ def lists_in_image(files, arch, lists, report):
                     if data is None:
                         raise ValueError(f'{suite} {name} is missing')
                     lists.add(suite, name, data, wanted, 'image')
+                    lists.proven |= {folder + prefix + name.replace('/', '_') + suffix for suffix in ('', '.gz', '.xz')}
                 except ValueError as error:
                     report.problem('indexes', str(error))
                 except (lzma.LZMAError, EOFError, OSError) as error:

@@ -1,5 +1,6 @@
 """Vesper's own packages and the source that goes with them."""
 import io
+import json
 import lzma
 import re
 import tarfile
@@ -9,9 +10,7 @@ from .common import digest, sha256, shown
 from .debian import read_deb, stanzas
 
 HASH = re.compile(r'[0-9a-f]{64}')
-# A Rust program has Rust's standard library inside, so its .deb must name that source
-# (Static-Built-Using, debian/rules). This one was made before ours did.
-NO_RUST_SOURCE = ('vesper-search', '0.1.0-1+deb13')
+CRATES_IO = 'registry+https://github.com/rust-lang/crates.io-index'
 
 
 class Build:
@@ -93,9 +92,10 @@ class Builds:
             # The .deb says what was built into it, whatever dpkg's database says.
             package.source, package.built_using, package.unreadable = deb.source, deb.built_using, deb.unreadable
             package.file, package.contents = deb.file, deb.contents
-            if (self.repo / 'src' / build.source[0] / 'Cargo.lock').is_file() and not package.name.endswith('-dbgsym') and \
+            # A Rust program has Rust's standard library inside, so its .deb must name that source too.
+            if any((self.repo / 'src' / build.source[0]).rglob('Cargo.toml')) and not package.name.endswith('-dbgsym') and \
                     any(code == 'program' for _, _, code in deb.contents.files.values()) and \
-                    not any(name.startswith('rustc') for name, _ in deb.built_using) and build.source != NO_RUST_SOURCE:
+                    not any(name.startswith('rustc') for name, _ in deb.built_using):
                 report.problem('own', f"{what} holds a Rust program but doesn't name the source of Rust's standard library "
                                '(Static-Built-Using)')
             entry = self.sources.setdefault(build.source, {
@@ -104,53 +104,106 @@ class Builds:
 
     def same_code(self, build):
         """The source package holds what this commit does: every file below src/NAME, and nothing else
-        but files that are elsewhere in the commit (LICENSE, the generators). Where src/NAME has only
-        debian/, the program is somebody else's archive, whose checksum a tools/fetch-*.sh pins."""
-        folder = self.repo / 'src' / build.source[0]
+        but files that are elsewhere in the commit (LICENSE, the generators) and the crates of its
+        Cargo.lock. Where src/NAME has only debian/, the program is somebody else's archive, whose
+        checksum a tools/fetch-*.sh pins."""
+        source = build.source[0]
+        folder = self.repo / 'src' / source
         ours = {str(path.relative_to(folder)): path for path in folder.rglob('*') if path.is_file() and not path.is_symlink()}
         code = {name for name in ours if not name.startswith('debian/')}
+        locks = [path for name, path in ours.items() if name.split('/')[-1] == 'Cargo.lock']
+        parts = {'orig': 0, 'debian': 0, 'orig-vendor': 0}
         for name in build.files:
-            if re.fullmatch(r'.*\.orig\.tar\.\w+', name):
-                if not code:
-                    if build.files[name]['sha256'] not in self.pins:
-                        yield f"{name} isn't an archive that a tools/fetch-*.sh of this commit pins"
-                    continue
-                wanted, top = code, r'[^/]+/'
-            elif re.fullmatch(r'.*\.debian\.tar\.\w+', name):
-                wanted, top = ours.keys() - code, ''
-            else:
+            if name.endswith('.dsc'):
                 continue
-            path = self.folder / name
-            if not path.is_file():
+            part = next((part for part in parts if re.fullmatch(rf'{re.escape(source)}_[^_]+\.{part}\.tar\.\w+', name)), None)
+            if not part or part == 'orig-vendor' and not locks:
+                yield f'{name}: this tool does not know what belongs in it'
+                continue
+            parts[part] += 1
+            if part == 'orig' and not code:
+                if build.files[name]['sha256'] not in self.pins:
+                    yield f"{name} isn't an archive that a tools/fetch-*.sh of this commit pins"
+                continue
+            if not (self.folder / name).is_file():
                 continue  # reported already
             try:
-                with tarfile.open(fileobj=io.BytesIO(path.read_bytes())) as tar:
-                    held = {re.sub(f'^{top}', '', member.name): digest(tar.extractfile(member).read())
-                            for member in tar if member.isreg()}
+                held = tar_files(self.folder / name)
             except (tarfile.TarError, EOFError, OSError, lzma.LZMAError) as error:
                 yield f'{name}: cannot read it: {error}'
                 continue
-            differ = wanted - held.keys()
-            for file, checksum in held.items():
-                source = ours.get(file) or (self.repo / file if top else None)
-                if not source or not source.is_file() or digest(source.read_bytes()) != checksum:
-                    differ.add(file)
+            if part == 'orig-vendor':
+                yield from (f'{name}: {wrong}' for wrong in vendored(held, locks))
+                continue
+            if part == 'orig':
+                held = {path.partition('/')[2]: data for path, data in held.items()}
+            differ = (code if part == 'orig' else ours.keys() - code) - held.keys()
+            for path, data in held.items():
+                mine = ours.get(path) or (self.repo / path if part == 'orig' else None)
+                if data is None or not mine or not mine.is_file() or mine.read_bytes() != data:
+                    differ.add(path)
             if differ:
                 yield f"{name} isn't this commit's code: {len(differ)} files differ, for example {shown(min(differ))}"
+        for part in ('orig', 'debian', *(['orig-vendor'] if locks else [])):
+            if parts[part] != 1 and len(build.files) > 1:  # else it has no .dsc, reported already
+                yield f'its source package has {parts[part]} .{part}.tar archives, not one'
+
+
+def tar_files(path):
+    """{path: contents} of a tar archive without its folders; None for what isn't a plain file."""
+    with tarfile.open(fileobj=io.BytesIO(path.read_bytes())) as tar:
+        return {member.name: tar.extractfile(member).read() if member.isreg() else None for member in tar if not member.isdir()}
+
+
+def locked(lock):
+    """The packages of a Cargo.lock."""
+    return tomllib.loads(lock.read_text()).get('package', [])
+
+
+def vendored(held, locks):
+    """What is wrong with the crates cargo vendor made: they must be those of the Cargo.lock files, each
+    with the checksum there and the files its own list has."""
+    wanted = {f'{crate["name"]}-{crate["version"]}': crate.get('checksum') for lock in locks for crate in locked(lock) if 'source' in crate}
+    found = {}
+    for path, data in held.items():
+        _, crate, name = (path.split('/', 2) + ['', ''])[:3]
+        found.setdefault(crate, {})[name] = data
+    for crate in sorted(wanted.keys() ^ found.keys()):
+        yield f'{shown(crate)} is ' + ('missing' if crate in wanted else 'not in Cargo.lock')
+    for crate in sorted(wanted.keys() & found.keys()):
+        files = found[crate]
+        try:
+            listed = json.loads(files.pop('.cargo-checksum.json'))
+            checksum, sums = listed['package'], dict(listed['files'])
+        except (KeyError, ValueError, TypeError):
+            yield f'{crate} has no usable .cargo-checksum.json'
+            continue
+        if checksum != wanted[crate]:
+            yield f"{crate} isn't the one in Cargo.lock"
+        elif sums != {name: digest(data) if data is not None else None for name, data in files.items()}:
+            yield f"{crate}'s files aren't those its .cargo-checksum.json lists"
 
 
 def crates(repo, report):
-    """The crates in vesper-search, from its Cargo.lock."""
-    found = []
-    for crate in tomllib.loads((repo / 'src/vesper-search/Cargo.lock').read_text())['package']:
-        name, version, checksum = crate['name'], crate['version'], crate.get('checksum', '')
-        if 'source' not in crate:
-            if name != 'vesper-search':
-                report.problem('pins', f'{name} {version} is a crate from a local folder')
-        elif crate['source'] != 'registry+https://github.com/rust-lang/crates.io-index' or not HASH.fullmatch(checksum):
-            report.problem('pins', f'{name} {version} comes from {crate["source"]}, or has no checksum')
-        else:
-            file = f'{name}-{version}.crate'
-            found.append({'name': name, 'version': version, 'file': file, 'sha256': checksum,
-                          'url': f'https://static.crates.io/crates/{name}/{file}'})
-    return found
+    """The crates in our Rust programs, from every Cargo.lock below src/."""
+    found = {}
+    for program in sorted(path for path in repo.glob('src/*') if path.is_dir()):
+        manifests, locks = sorted(program.rglob('Cargo.toml')), sorted(program.rglob('Cargo.lock'))
+        if manifests and not locks:
+            report.problem('pins', f'src/{program.name} has no Cargo.lock')
+        mine = {tomllib.loads(path.read_text()).get('package', {}).get('name') for path in manifests}
+        for crate in (crate for lock in locks for crate in locked(lock)):
+            name, version, checksum = crate['name'], crate['version'], crate.get('checksum', '')
+            if 'source' not in crate:
+                if name not in mine:
+                    report.problem('pins', f'{name} {version} is a crate from a folder outside src/{program.name}')
+            elif crate['source'] != CRATES_IO or not HASH.fullmatch(checksum):
+                report.problem('pins', f'{name} {version} comes from {crate["source"]}, or has no checksum')
+            else:
+                file = f'{name}-{version}.crate'
+                entry = found.setdefault((name, version, checksum), {
+                    'name': name, 'version': version, 'file': file, 'sha256': checksum,
+                    'url': f'https://static.crates.io/crates/{name}/{file}', 'needed_by': []})
+                if program.name not in entry['needed_by']:
+                    entry['needed_by'].append(program.name)
+    return [found[key] for key in sorted(found)]

@@ -1,10 +1,12 @@
 """The files on the ISO that start the computer, outside the system."""
+import gzip
 import io
 import re
 import struct
 import tarfile
+import zlib
 
-from .common import PROGRAM, Failure, digest, run, sha256, shown
+from .common import Failure, code_kind, digest, run, sha256, shown
 from .debian import deb_part
 
 # live-build installs these packages next to the system while it makes the ISO, copies boot files
@@ -28,10 +30,14 @@ def boot_packages(log):
 # packages it comes from, and how it is checked. "copy": a package's file as it is. "isolinux": the
 # same, but xorriso wrote the boot table into it. "grub": grub-mkimage made it of a package's modules
 # (live-build's efi-image), so it is made again. "efi": a small disk holding the other loaders.
-# "text": from no package, so it must not be a program.
+# From no package: "text" and "picture" (PNG), "catalog" (which boot file is for which computer), and
+# "packed", a list that is there unpacked too.
 ISO_FILES = (
+    (r'dists/.*\.gz', (), 'packed'),
+    (r'(isolinux|boot/grub)/.*\.png', (), 'picture'),
+    (r'isolinux/boot\.cat', (), 'catalog'),
     (r'\.disk/.*|dists/.*|live/(filesystem\.(packages|packages-remove|size)|parameters)', (), 'text'),
-    (r'(sha256|md5)sum\.(txt|README)|(isolinux|boot/grub)/.*\.(cfg|cat|svg|png|txt)', (), 'text'),
+    (r'(sha256|md5)sum\.(txt|README)|(isolinux|boot/grub)/.*\.(cfg|svg|txt)', (), 'text'),
     (r'isolinux/isolinux\.bin', ('syslinux',), 'isolinux'),
     (r'isolinux/[^/]+\.c32', ('syslinux',), 'copy'),
     (r'EFI/boot/bootx64\.efi', ('shim-signed', 'shim'), 'copy'),
@@ -219,7 +225,9 @@ def fat_files(data):
                 short = entry[:8].decode('cp437').rstrip() + '.' + entry[8:11].decode('cp437').rstrip()
                 name, long = (name or short.rstrip('.')).lower(), {}
                 start, length = struct.unpack_from('<HI', entry, 26)
-                if entry[11] & 0x08:  # the disk's name
+                if entry[11] & 0x08:  # the disk's name, which has nothing in it
+                    if start or length or prefix:
+                        raise ValueError(f'{prefix}{name} is marked as the name of the disk, but is a file')
                     continue
                 if prefix + name in found or depth > 8:
                     raise ValueError(f'{prefix}{name} is there twice')
@@ -235,13 +243,52 @@ def fat_files(data):
     return found
 
 
+def is_text(name, data):
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        return False
+    return '\0' not in text and not code_kind('/' + name, data)
+
+
+def is_png(data):
+    """Whole PNG pieces up to the end mark, and nothing after it."""
+    at = 8
+    if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return False
+    while at + 12 <= len(data):
+        size, kind = struct.unpack_from('>I4s', data, at)
+        end = at + 12 + size
+        if end > len(data) or zlib.crc32(data[at + 4:end - 4]) != struct.unpack_from('>I', data, end - 4)[0]:
+            return False
+        if kind == b'IEND':
+            return end == len(data) and not size
+        at = end
+    return False
+
+
+def is_catalog(data):
+    """El Torito: a first entry whose 16 words add up to 0, then 32 bytes for each boot file."""
+    if len(data) != 2048 or data[:1] != b'\1' or data[30:32] != b'\x55\xaa' or sum(struct.unpack('<16H', data[:32])) & 0xffff:
+        return False
+    return all(entry[0] in (0x00, 0x88, 0x90, 0x91) and not entry[12:].strip(b'\0')
+               for entry in (data[at:at + 32] for at in range(32, 2048, 32)) if entry[0] not in (0x90, 0x91))
+
+
+def is_packed(data, beside):
+    try:
+        return beside.is_file() and gzip.decompress(data) == beside.read_bytes()
+    except (OSError, EOFError, zlib.error):
+        return False
+
+
 def check_iso(tree, iso, names, boot, report):
     """Every file of the unpacked ISO that isn't checked elsewhere is in ISO_FILES and what it says."""
     with open(iso, 'rb') as file:
         start = file.read(512)
     for path in sorted(path for path in tree.rglob('*') if not path.is_dir() or path.is_symlink()):
         name = str(path.relative_to(tree))
-        if name == 'live/filesystem.squashfs' or re.fullmatch(r'live/(vmlinuz|initrd).*|pool/.*\.deb', name):
+        if name == 'live/filesystem.squashfs' or re.fullmatch(r'live/(vmlinuz|initrd)[^/]*|pool/.*\.deb', name):
             continue
         what = f'{shown(name)} ({path.lstat().st_size:,} bytes)'
         sources, how = next(((sources, how) for pattern, sources, how in ISO_FILES if re.fullmatch(pattern, name)),
@@ -254,7 +301,13 @@ def check_iso(tree, iso, names, boot, report):
             continue
         data = path.read_bytes()
         if how == 'text':
-            wrong = 'a program under the name of a text or picture' if data.startswith((*PROGRAM, b'MZ')) else ''
+            wrong = '' if is_text(name, data) else 'not plain text'
+        elif how == 'picture':
+            wrong = '' if is_png(data) else 'not a PNG picture, or more than that'
+        elif how == 'catalog':
+            wrong = '' if is_catalog(data) else 'not a boot catalog'
+        elif how == 'packed':
+            wrong = '' if is_packed(data, path.with_suffix('')) else 'not the same as the list beside it'
         elif how == 'copy':
             wrong = '' if boot.has(digest(data), sources) else f"not a file of {' or '.join(sources)}'s packages"
         elif how == 'isolinux':

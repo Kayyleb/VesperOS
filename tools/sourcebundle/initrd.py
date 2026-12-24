@@ -4,18 +4,40 @@ import lzma
 import re
 import struct
 
-from .common import FIRMWARE, Failure, code_kind, digest, run, shown
+from .common import FIRMWARE, Failure, digest, run, shown
 
 # How a compressed archive starts, and what unpacks it. Python has no zstd before 3.14.
 PACKED = (
     (b'\x28\xb5\x2f\xfd', lambda data: run('zstd', '-dcq', input=data)),
     (b'\x1f\x8b', gzip.decompress),
-    (b'\xfd7zXZ\0', lzma.decompress),
+    (b'\xfd7zXZ\0', lambda data: unxz(data)),
 )
 
 
-# The one kind of script mkinitramfs writes itself: which scripts to run, in order.
-ORDER = re.compile(rb'(/scripts/[\w./-]+ "\$@"\n|\[ -e /conf/param\.conf \] && \. /conf/param\.conf\n)*')
+# What mkinitramfs and the hooks it runs write themselves: (path, what must be in it). The rest is
+# copied from the system.
+MADE = tuple((re.compile(path), re.compile(contents, re.DOTALL)) for path, contents in (
+    # Which scripts to run, in order. They run it.
+    (r'/scripts/[\w-]+/ORDER', rb'(/scripts/[\w./-]+ "\$@"\n|\[ -e /conf/param\.conf \] && \. /conf/param\.conf\n)*'),
+    (r'/conf/arch\.conf', rb'DPKG_ARCH=\w+\n'),
+    (r'/etc/ld\.so\.cache', rb'glibc-ld\.so\.cache.*'),
+    (r'/etc/nsswitch\.conf', rb'hosts: files dns\n'),  # live-boot's hook
+    # depmod's index of the drivers that were copied.
+    (r'/usr/lib/modules/[^/]+/modules\.((alias|dep|symbols)(\.bin)?|devname|softdep|weakdep)', rb'(?!#!).*'),
+))
+
+
+def unxz(data):
+    """All streams of an xz file; lzma.decompress would pass over what follows the last one."""
+    out = []
+    while data.strip(b'\0'):
+        stream = lzma.LZMADecompressor(lzma.FORMAT_XZ)
+        out.append(stream.decompress(data))
+        if not stream.eof:
+            raise EOFError('it is cut short')
+        data = stream.unused_data
+        data = data[len(data) - len(data.lstrip(b'\0')):]  # padding between streams
+    return b''.join(out)
 
 
 def members(data, name='the initrd'):
@@ -103,16 +125,17 @@ def microcode(path, data, files):
 
 
 def check_initrd(data, files, report):
-    """Every program, script, driver and firmware file in the initrd is a file of the system. Returns
-    the other files, for unowned.txt: mkinitramfs writes settings and lists of its own."""
+    """Every file in the initrd is a file of the system, or one mkinitramfs makes. Returns the lines
+    about those for unowned.txt."""
     system = {file.digest for file in files.values() if file.kind == 'R'}
     lines = []
     for path, kind, contents in members(data):
         if kind != 'R' or digest(contents) in system or microcode(path, contents, files):
             continue
-        if code_kind(path, contents[:16]) or path.startswith((FIRMWARE, '/lib/firmware/', '/kernel/')) or \
-                path.endswith('/ORDER') and not ORDER.fullmatch(contents):
-            report.problem('initrd', f'{shown(path)} ({len(contents):,} bytes)')
+        if not contents:
+            lines.append(f'initrd:{shown(path)}\tempty')
+        elif any(name.fullmatch(path) and what.fullmatch(contents) for name, what in MADE):
+            lines.append(f'initrd:{shown(path)}\tmade by mkinitramfs')
         else:
-            lines.append(f'initrd:{shown(path)}\tmade by mkinitramfs' if contents else f'initrd:{shown(path)}\tempty')
+            report.problem('initrd', f'{shown(path)} ({len(contents):,} bytes)')
     return lines

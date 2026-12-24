@@ -67,7 +67,7 @@ def check_good(world):
     want = {('hello', '1.0-1'), ('foo', '1:2.3-4'), ('foo', '1:2.2-1'), ('rusty', '0.1-1'), ('glue', '3-1'),
             ('rust-a', '1.0-2'), ('rust-b', '2.0-1'), ('dpkg', '1.22'), ('base-files', '13.8'), ('linux', '6.1-1'),
             ('linux-signed-amd64', '6.1+1'), ('syslinux', '3:6.04-1'), ('grub2', '2.12-9'), ('shim', '16.1-2'),
-            ('grub-efi-amd64-signed', '1+2.12+9'), ('shim-signed', '1.51'), ('initramfs-tools', '0.1'),
+            ('grub-efi-amd64-signed', '1+2.12+9'), ('shim-signed', '1.51'), ('initramfs-tools', '0.1'), ('blobs', '1'), ('contributed', '1'),
             ('rustc', '1.85.1+dfsg1-1+deb13u1')}
     if got != want:
         fail(f'sources: too many {got - want}, too few {want - got}')
@@ -139,7 +139,7 @@ if os.environ['REAL_PATH']:
 
 def pool_of(world):
     return {'/debian/' + re.search('Filename: (.*)', one)[1]: world.cache[name] for name in world.cache
-            for one in world.binaries['trixie'] if sha(world.cache[name]) in one}
+            for one in [*world.binaries['trixie'], *world.other['contrib'], *world.other['non-free-firmware']] if sha(world.cache[name]) in one}
 
 
 # Sources. Debian's lists say what an installed package was built from, whatever the image says.
@@ -236,7 +236,7 @@ for line in ('no-source hello', 'maybe /usr/x a reason', 'made usr/x a reason', 
     world = World()
     world.known += line + '\n'
     world.run()
-    if world.code != 2 or 'known line 3' not in world.out:
+    if world.code != 2 or 'known line 4' not in world.out:
         fail(f'accepted in the list of known files: {line}\n{world.out}')
 
 
@@ -250,7 +250,7 @@ def without(pattern):
     return change
 
 
-world = bad('no source lists', without('_Sources$'), 'the image has no source lists', 'size trim').result()
+world = bad('no source lists', lambda w: (without('_Sources$')(w), without('_dep11_')(w)), 'the image has no source lists', 'size trim').result()
 if 'No source found' in world.out:
     fail('without lists, every package was reported')
 bad('no lists at all', without('/var/lib/apt/lists/'), 'the image has no source lists')
@@ -266,6 +266,11 @@ def edit(path, old, new):
     return change
 
 
+bad('a changed translation', edit(TRIXIE + 'main_i18n_Translation-en', b'hello', b'jello'), "trixie: .*_main_i18n_Translation-en isn't the file Debian signed")
+bad('a program in place of a list', put(TRIXIE + 'main_dep11_Components-amd64.yml.gz', ELF), "Components-amd64.yml.gz isn't the file Debian signed", 'Compiled programs', only=2)
+for component in ('contrib', 'non-free-firmware'):
+    for kind in ('source_Sources', 'binary-amd64_Packages'):
+        bad(f'no {kind} of {component}', without(f'_{component}_{kind}$'), f'trixie {component}/{kind.replace("_", "/")} is missing', only=None)
 bad('a changed list', edit('/var/lib/apt/lists/deb.debian.org_debian_dists_trixie-backports_main_source_Sources', b'hello', b'jello'),
     "trixie-backports main/source/Sources isn't the file Debian signed")
 for signature in (b'bad', b'none', b'good bad'):
@@ -289,7 +294,7 @@ for suffix, pack in (('.xz', lzma.compress), ('.gz', gzip.compress)):
     def damaged(world, suffix=suffix, pack=pack):
         path = '/var/lib/apt/lists/deb.debian.org_debian_dists_trixie-backports_main_source_Sources'
         world.files[path + suffix] = pack(world.files.pop(path))[:-30]
-    bad(f'a damaged list kept as {suffix}', damaged, 'trixie-backports main/source/Sources is damaged')
+    bad(f'a damaged list kept as {suffix}', damaged, 'trixie-backports main/source/Sources is damaged', '_main_source_Sources' + re.escape(suffix), only=2)
 bad('lists kept as .lz4', lz4, 'compressed in a way this tool cannot read')
 
 
@@ -449,8 +454,8 @@ bad('another program on the ISO', on_iso('tools/setup.exe', b'MZ'), r'tools/setu
 bad('a second system on the ISO', on_iso('live/extra.squashfs', b'hsqs'), r'live/extra\.squashfs')
 bad('a program among the boot files', on_iso('isolinux/extra.com', b'MZ'), r'isolinux/extra\.com')
 
-bad('a program called a setting', on_iso('isolinux/live.cfg', b'MZ program'), r'isolinux/live\.cfg \(10 bytes\): a program under')
-bad('a program among the notes', on_iso('.disk/info', ELF), r'\.disk/info .*a program under')
+bad('a program called a setting', on_iso('isolinux/live.cfg', b'MZ program'), r'isolinux/live\.cfg \(10 bytes\): not plain text')
+bad('a program among the notes', on_iso('.disk/info', ELF), r'\.disk/info .*not plain text')
 bad('a changed boot module', on_iso('boot/grub/x86_64-efi/tar.mod', ELF + b'mine'), "tar.mod .*not a file of grub2's packages")
 bad('a changed isolinux', on_iso('isolinux/isolinux.bin', boot_table(BIOS + b'more')), "isolinux.bin .*not isolinux's isolinux.bin")
 bad('something else in the boot table', on_iso('isolinux/isolinux.bin', boot_table(BIOS)[:30] + b'hidden' + boot_table(BIOS)[36:]), 'isolinux.bin .*its boot table holds something else')
@@ -523,6 +528,26 @@ world.log = world.log.replace('Unpacking hello (1.0-1) over (1.0-0) ...\n', '')
 if good(world.run(), 'a package for the memory test') and ('boot', 'hello') not in [(one['place'], one['name']) for one in world.manifest['packages']]:
     fail('packages of binary_memtest must count')
 
+# What only looks like text, a picture or a list.
+SECRET = tarball({'tool': ELF}, 'xz')
+for name, data in (('isolinux/live.cfg', SECRET), ('boot/grub/grub.cfg', b'hsqs a file system'), ('.disk/info', b'#!/bin/sh\necho\n'), ('sha256sum.txt', gzip.compress(ELF)),
+                   ('live/filesystem.size', b'\xff\xfe'), ('dists/trixie/Release', b'x\0' + ELF)):
+    bad(f'{name} with something else in it', on_iso(name, data), re.escape(name) + r' .*: not plain text')
+for what, data in (('no picture', b'text'), ('something after the picture', made_up.PICTURE + ELF), ('a picture cut short', made_up.PICTURE[:-4]),
+                   ('a damaged picture', made_up.PICTURE.replace(b'IDATx', b'IDATy'))):
+    bad(what, on_iso('isolinux/splash.png', data), r'isolinux/splash\.png .*: not a PNG picture, or more than that')
+for what, data in (('no catalog', b'text'), ('a program in the boot catalog', made_up.CATALOG[:200] + ELF + made_up.CATALOG[200 + len(ELF):]),
+                   ('a wrong sum in the boot catalog', made_up.CATALOG[:4] + b'x' + made_up.CATALOG[5:])):
+    bad(what, on_iso('isolinux/boot.cat', data), r'isolinux/boot\.cat .*: not a boot catalog')
+bad('another packed list', on_iso('dists/trixie/main/binary-amd64/Packages.gz', gzip.compress(ELF)), r'Packages\.gz .*: not the same as the list beside it')
+bad('a packed list alone', on_iso('dists/trixie/main/x.gz', gzip.compress(b'x')), r'x\.gz .*: not the same as the list beside it')
+bad('a program beside the initrd', on_iso('live/initrd-extra/tool', ELF), r'live/initrd-extra/tool \(')
+bad('a program in a folder of kernels', on_iso('live/vmlinuz.d/tool', ELF), r'live/vmlinuz\.d/tool \(')
+bad('a link on the ISO', on_iso('isolinux/more.cfg', ('link', 'live.cfg')), r'isolinux/more\.cfg \(')
+bad("a wrong checksum in isolinux's boot table", on_iso('isolinux/isolinux.bin', boot_table(BIOS)[:20] + b'\1\2\3\4' + boot_table(BIOS)[24:]), 'its boot table holds something else')
+bad('a file called the name of the EFI disk', on_iso('boot/grub/efi.img', fat(DISK, hide='BOOTIA32.EFI')), 'bootia32.efi is marked as the name of the disk')
+bad('one name twice on the EFI disk', on_iso('boot/grub/efi.img', fat(DISK, twice='BOOTX64.EFI')), 'bootx64.efi is there twice')
+
 # The kernel.
 bad('another kernel', lambda w: w.iso.update({'live/vmlinuz': b'MZ other'}), "live/vmlinuz is not the system's own")
 bad('another initrd', lambda w: w.iso.update({'live/initrd.img': initrd({})}), "live/initrd.img is not the system's own")
@@ -535,7 +560,7 @@ def own_kernel(world):
     world.iso['live/vmlinuz'] = b'MZ mine'
 
 
-bad('a kernel from no package', own_kernel, 'live/vmlinuz: no installed package owns /boot/vmlinuz-9')
+bad('a kernel from no package', own_kernel, 'live/vmlinuz: no installed package owns /boot/vmlinuz-9', r'Compiled programs.*\n +/boot/vmlinuz-9', only=2)
 
 # What is in the initrd, the same on the ISO and in the system.
 def inside(more=None, **options):
@@ -544,7 +569,7 @@ def inside(more=None, **options):
 
 NOT_OURS = r"the initrd that aren't the system's.*\n +"
 bad('a program only in the initrd', inside({'bin/fixture-only-helper': ELF + b'helper'}), NOT_OURS + r'/bin/fixture-only-helper \(\d+ bytes\)')
-bad('an older program in the initrd', inside({'usr/bin/dpkg': ELF + b'dpkg 0.9'}), NOT_OURS + '/usr/bin/dpkg')
+bad('an older program in the initrd', inside({'usr/bin/dpkg': ELF + b'dpkg 0.9'}), NOT_OURS + '/usr/bin/dpkg ', '/usr/bin/dpkg-too', only=2)
 bad('an older driver in the initrd', inside({'usr/lib/modules/6.1/a.ko': b'packed'}), NOT_OURS + r'/usr/lib/modules/6\.1/a\.ko')
 bad('firmware only in the initrd', inside({'usr/lib/firmware/x.fw': b'only here'}), NOT_OURS + r'/usr/lib/firmware/x\.fw')
 bad('a script only in the initrd', inside({'scripts/mine': b'#!/bin/sh\nonly here\n'}), NOT_OURS + '/scripts/mine')
@@ -558,6 +583,20 @@ bad('a damaged initrd', inside(pack=lambda data: gzip.compress(data)[:-20]), 'in
 bad('an initrd cut short', inside(pack=lambda data: gzip.compress(data[:600])), 'initrd is damaged')
 bad('an archive after the last one', inside(pack=lambda data: gzip.compress(data + cpio({'late': ELF}))), NOT_OURS + '/late')
 bad('an archive behind the compressed one', inside(pack=lambda data: gzip.compress(data) + gzip.compress(cpio({'late': ELF}))), NOT_OURS + '/late')
+bad('something behind the xz archive', inside(pack=lambda data: lzma.compress(data) + ELF), 'initrd is damaged|cannot read')
+bad('an archive behind the xz archive', inside(pack=lambda data: lzma.compress(data) + lzma.compress(cpio({'late': ELF}))), NOT_OURS + '/late')
+bad('an altered script without a first line', inside({'scripts/functions': b'panic() { :; }\n'}), NOT_OURS + '/scripts/functions')
+bad('a setting nobody writes', inside({'conf/conf.d/mine': b'x=1\n'}), NOT_OURS + '/conf/conf.d/mine')
+for name, data in (('etc/nsswitch.conf', b'hosts: evil\n'), ('conf/arch.conf', b'DPKG_ARCH=amd64\nevil\n'), ('etc/ld.so.cache', b'other'),
+                   ('usr/lib/modules/6.1/modules.dep', b'#!/bin/sh\nevil\n'), ('usr/lib/modules/6.1/modules.evil', b'evil')):
+    bad(f'another {name}', inside({name: data}), NOT_OURS + '/' + re.escape(name))
+bad('a program under a second name', inside({'bin/a': ELF + b'only here', 'bin/b': ('hard', 'bin/a')}), NOT_OURS + '/bin/a ', NOT_OURS.replace('.*\\n +', '') + r'(.*\n)* +/bin/b ', only=2)
+bad('a program in an archive with sums', lambda w: w.initrd(INSIDE, pack=lambda data: gzip.compress(cpio({'late': ELF}, magic=b'070702') + data)), NOT_OURS + '/late')
+world = World()
+world.initrd(INSIDE, pack=lambda data: lzma.compress(data) + bytes(8) + lzma.compress(cpio({'etc/nsswitch.conf': b'hosts: files dns\n'})) + bytes(4))
+good(world.run(), 'two archives packed with xz')
+bad('a second initrd in the system', put('/boot/initrd.img-9', initrd(inside=dict(INSIDE, tool=ELF + b'only here'))), NOT_OURS + '/tool')
+bad('something else called initrd', put('/boot/initrd.old', b'text'), '/boot/initrd.old: .*cannot read')
 world = World()
 world.initrd(INSIDE, pack=lzma.compress)
 good(world.run(), 'an initrd packed with xz')
@@ -672,9 +711,7 @@ def no_search(world):
 bad("a Rust program that doesn't name Rust's source", search_as('0.1.0-3+deb13', ''), "0.1.0-3.deb13 holds a Rust program but doesn't name the source")
 bad('a Rust program that names another source', search_as('0.1.0-3+deb13', 'Static-Built-Using: glue (= 3-1)\n'), "holds a Rust program but doesn't name the source")
 bad('a version of Rust that Debian does not have', search_as('0.1.0-3+deb13', 'Static-Built-Using: rustc (= 1.85.1+dfsg1-1)\n'), r'rustc 1\.85\.1\+dfsg1-1, needed by vesper-search')
-world = World()
-search_as('0.1.0-1+deb13', '')(world)
-good(world.run(), 'the one version from before')
+bad('the last version without the field', search_as('0.1.0-1+deb13', ''), "0.1.0-1.deb13 holds a Rust program but doesn't name the source")
 world = World()
 world.iso['pool/main/v/dbg.deb'] = world.dist[f'vesper-search-dbgsym_{OWN_VERSION}_amd64.deb']
 good(world.run(), 'our debug symbols in pool/')
@@ -693,11 +730,74 @@ def committed(path, data):
 
 
 OTHER_CODE = r"vesper-search_0\.1\.0.*isn't this commit's code: 1 files differ, for example "
-bad('another Cargo.lock in the commit', committed('src/vesper-search/Cargo.lock', LOCK.replace(b'5.1.0', b'5.2.0')), OTHER_CODE + 'Cargo.lock')
+bad('another Cargo.lock in the commit', committed('src/vesper-search/Cargo.lock', LOCK.replace(b'5.1.0', b'5.2.0')), OTHER_CODE + 'Cargo.lock', 'zbus-5.1.0 is not in Cargo.lock', 'zbus-5.2.0 is missing', only=3)
 bad('a file the source archive lacks', committed('src/vesper-search/main.rs', b'new'), OTHER_CODE + 'main.rs')
 bad('other packaging in the commit', committed('src/vesper-search/debian/rules', b'new'), OTHER_CODE + 'debian/rules')
 bad('packaging the source package lacks', committed('src/vesper-search/debian/postinst', b'new'), OTHER_CODE + 'debian/postinst')
 bad('a file only the source archive has', committed('LICENSE', None), OTHER_CODE + 'LICENSE')
+
+
+def crates_with(change):
+    """dist/ has these crates in place of cargo's."""
+    def build(world):
+        world.crates = made_up.vendor(LOCK)
+        change(world.crates)
+        again(world)
+    return build
+
+
+def again(world, **options):
+    world.dist.clear()
+    world.own('vesper-search', OWN_VERSION, {'vesper-search': SEARCH}, RUST, installed=False, **options)
+
+
+ZBUS, SUMS = 'vendor/zbus-5.1.0/', 'vendor/zbus-5.1.0/.cargo-checksum.json'
+VENDOR = r'vesper-search_0\.1\.0\.orig-vendor\.tar\.xz: '
+bad('another version of a crate', crates_with(lambda c: c.update({SUMS: c[SUMS].replace(b'ab' * 32, b'cd' * 32)})), VENDOR + "zbus-5.1.0 isn't the one in Cargo.lock")
+bad('a changed file in a crate', crates_with(lambda c: c.update({ZBUS + 'src/lib.rs': b'evil'})), VENDOR + "zbus-5.1.0's files aren't those")
+bad('a file more in a crate', crates_with(lambda c: c.update({ZBUS + 'build.rs': b'evil'})), VENDOR + "zbus-5.1.0's files aren't those")
+bad('a file less in a crate', crates_with(lambda c: c.pop(ZBUS + 'src/lib.rs')), VENDOR + "zbus-5.1.0's files aren't those")
+bad('a link in a crate', crates_with(lambda c: c.update({ZBUS + 'src/more.rs': ('link', 'lib.rs')})), VENDOR + "zbus-5.1.0's files aren't those")
+bad('a crate more', crates_with(lambda c: c.update({'vendor/evil-1/src/lib.rs': b'evil'})), VENDOR + 'evil-1 is not in Cargo.lock')
+bad('no crates', crates_with(lambda c: (c.clear(), c.update({'vendor': None}))), VENDOR + 'zbus-5.1.0 is missing')
+bad('a crate without its list', crates_with(lambda c: c.pop(SUMS)), VENDOR + 'zbus-5.1.0 has no usable .cargo-checksum.json')
+bad('crates that are no list', crates_with(lambda c: c.update({SUMS: b'[]'})), VENDOR + 'zbus-5.1.0 has no usable .cargo-checksum.json')
+bad('no archive of the crates', lambda w: again(w, leave_out='.orig-vendor.'), 'its source package has 0 .orig-vendor.tar archives, not one')
+bad('no packaging', lambda w: again(w, leave_out='.debian.'), 'its source package has 0 .debian.tar archives, not one')
+bad('an archive of another kind', lambda w: again(w, more={'vesper-search_0.1.0.orig-extra.tar.xz': SECRET}), r'orig-extra\.tar\.xz: this tool does not know what belongs in it')
+bad('a source package in one piece', lambda w: again(w, more={f'vesper-search_{OWN_VERSION}.tar.xz': SECRET}, leave_out='.orig.'),
+    r'deb13\.tar\.xz: this tool does not know', 'has 0 .orig.tar archives', only=2)
+bad('damaged crates', lambda w: again(w, damage='.orig-vendor.'), 'orig-vendor.tar.xz: cannot read it')
+bad('crates nobody asked for', lambda w: w.own('vesper-themes', '2-1', {'vesper-icons': {'/usr/share/icons/v': b'v'}}, more={'vesper-themes_2.orig-vendor.tar.xz': SECRET}),
+    'orig-vendor.tar.xz: this tool does not know')
+bad('a link in the source archive', lambda w: again(w, extra_code={'tool': ('link', '/usr/bin/x')}), OTHER_CODE + 'tool')
+
+
+def again_as_other(world):
+    for name in [name for name in world.dist if name.startswith('vesper-icons_')]:
+        old, new = world.dist[name], deb(binary('vesper-icons', '2-1', 'Source: elsewhere\n'), {'/usr/share/icons/v': b'v'})
+        world.dist[name] = new
+        for changes in [other for other in world.dist if other.endswith('.changes')]:
+            world.dist[changes] = world.dist[changes].replace(f'{sha(old)} {len(old)}'.encode(), f'{sha(new)} {len(new)}'.encode())
+
+
+bad('our .deb naming another source', lambda w: (themes(w), again_as_other(w)), 'vesper-icons 2-1 says its source is elsewhere 2-1, not vesper-themes 2-1', only=None)
+
+
+# A second Rust program, and one whose Cargo.lock is deeper down (a workspace).
+OTHER_LOCK = LOCK.replace(b'vesper-search', b'other').replace(b'zbus', b'serde').replace(b'ab' * 32, b'cd' * 32)
+for what, top in (('a second Rust program', ''), ('a workspace', 'rust/')):
+    world = World()
+    world.own('vesper-other', '1-1', {'vesper-other': {'/usr/bin/other': ELF + b'other'}}, RUST,
+              code={top + 'Cargo.lock': OTHER_LOCK, top + 'Cargo.toml': b'[package]\nname = "other"\n'})
+    if good(world.run(), what) and [(one['name'], one['needed_by']) for one in world.manifest['crates']] != [('serde', ['vesper-other']), ('zbus', ['vesper-search'])]:
+        fail(f'{what}: {world.manifest["crates"]}')
+bad('a Rust program without a Cargo.lock', lambda w: w.own('vesper-other', '1-1', {'vesper-other': {'/usr/bin/other': ELF + b'other'}}, RUST, code={'Cargo.toml': b'[package]\nname = "other"\n'}),
+    'src/vesper-other has no Cargo.lock')
+bad('a second Rust program without the source of its library', lambda w: w.own('vesper-other', '1-1', {'vesper-other': {'/usr/bin/other': ELF + b'other'}},
+    code={'rust/Cargo.lock': OTHER_LOCK, 'rust/Cargo.toml': b'[package]\nname = "other"\n'}), "vesper-other 1-1 holds a Rust program but doesn't name")
+bad('a crate from a folder of ours', lambda w: w.own('vesper-other', '1-1', {'vesper-other': {'/usr/share/other': b'o'}},
+    code={'Cargo.lock': OTHER_LOCK + b'[[package]]\nname = "stray"\nversion = "1"\n', 'Cargo.toml': b'[package]\nname = "other"\n'}), 'stray 1 is a crate from a folder outside src/vesper-other')
 
 
 def somebody_elses(archive):
@@ -722,6 +822,23 @@ if good(world.run(), 'an ISO without vesper-search') and not re.search("own pack
 bad('an unowned program', put('/opt/thing/run', ELF), r'PROBLEM 1: Compiled programs.*\n +/opt/thing/run \(')
 bad('an unowned library in a program folder', put('/usr/lib/libx.so', ELF), r'Compiled programs.*\n +/usr/lib/libx\.so')
 bad('a left-over .deb', put('/var/cache/x', deb(binary('x', '1'))), r'Compiled programs or packages.*\n +/var/cache/x')
+# Programs of any computer, by their first bytes.
+for what, data in (("Windows' or EFI's", b'MZ mine'), ('a static library', b'!<arch>\nx.o/'), ('a thin library', b'!<thin>\n'), ("Java's", b'\xca\xfe\xba\xbe\0\0\0\x41'),
+                   ("a Mac's", b'\xcf\xfa\xed\xfe'), ('WebAssembly', b'\0asm\1'), ("Android's", b'dex\n035')):
+    bad(f'an unowned program: {what}', put('/usr/share/x/thing', data), r'Compiled programs.*\n +/usr/share/x/thing')
+bad('another kernel in the system', put('/boot/vmlinuz-9', b'MZ mine'), r'Compiled programs.*\n +/boot/vmlinuz-9')
+# And what could hold one.
+for what, data in (('gz', gzip.compress(ELF)), ('tar.xz', SECRET), ('zstd', b'\x28\xb5\x2f\xfd' + ELF), ('bzip2', b'BZh9'), ('zip', b'PK\3\4'), ('7z', b'7z\xbc\xaf\x27\x1c'),
+                   ('tar', tarball({'x': ELF}, '')), ('squashfs', b'hsqs'), ('cpio', cpio({'x': ELF})), ('an ISO', bytes(0x8001) + b'CD001'), ('ext4', bytes(1080) + b'\x53\xef'),
+                   ('a disk', fat({}))):
+    bad(f'an unowned archive: {what}', put('/usr/share/x/thing', data), r'and archives, that no package owns.*\n +/usr/share/x/thing')
+world = World()
+world.files['/var/log/packed.xz'] = SECRET
+world.known += 'made /var/log/packed.xz a log\n'
+good(world.run(), 'an archive somebody explained')
+bad('a setting replaced by an archive', lambda w: (w.package('conf', '1', {'/etc/conf': b'a=1'}, 'Source: hello (1.0-1)\n', scripts={'conffiles': b'/etc/conf\n'}), put('/etc/conf', SECRET)(w)),
+    r"differ from their package's own.*\n +/etc/conf")
+bad('icons of other packages', put('/var/lib/swcatalog/icons/debian-trixie-main/64x64/x.png', made_up.PICTURE), r'/var/lib/swcatalog/icons/debian-trixie-main/64x64/x\.png', 'config/rootfs/excludes')
 bad('a program the list tries to excuse', lambda w: (put('/usr/lib/made/a.cache', ELF)(w)), r'/usr/lib/made/a\.cache')
 bad('unowned firmware', put('/usr/lib/firmware/b43/ucode5.fw', b'x'), r'Firmware that no package owns.*\n +/usr/lib/firmware/b43/ucode5\.fw')
 world = World()
@@ -734,12 +851,13 @@ bad('a link to firmware kept elsewhere', lambda w: w.files.update({'/usr/lib/fir
 # Compiled Python is code whose source nobody checked, also beside a package's .py file.
 bad('compiled Python', lambda w: (w.package('pyt', '1', {'/usr/lib/python3/a.py': b'pass\n'}, 'Source: hello (1.0-1)\n'),
                                   put('/usr/lib/python3/__pycache__/a.cpython-313.pyc', b'compiled')(w)), r'and other code.*\n +/usr/lib/python3/__pycache__/a\.cpython-313\.pyc')
-for path in ('/usr/share/plasma/plasmoids/org.mine/contents/ui/main.qml', '/usr/share/x/code.js', '/tmp/tmp.x/Load.qml', '/usr/share/x/tool.py', '/usr/share/x/lib.so'):
+for path in ('/usr/share/plasma/plasmoids/org.mine/contents/ui/main.qml', '/tmp/tmp.x/Load.qml', *(f'/usr/share/x/code.{ending}' for ending in (
+        'js', 'mjs', 'py', 'pyo', 'pl', 'pm', 'rb', 'lua', 'tcl', 'sh', 'jar', 'wasm', 'qmlc', 'jsc', 'so', 'ko', 'ko.xz', 'js.gz', 'py.zst'))):
     bad(f'code by its name, {path}', put(path, b'x'), r'and other code.*\n +' + re.escape(path))
 bad('an unowned script', put('/usr/bin/fetch', b'#!/bin/sh\n'), r'Files in program folders.*\n +/usr/bin/fetch')
 for folder in ('/usr/sbin', '/usr/libexec', '/usr/games', '/opt/thing', '/srv', '/usr/lib64'):
     bad(f'an unowned file in {folder}', put(folder + '/x.txt', b'x'), r'Files in program folders.*\n +' + folder + r'/x\.txt')
-bad('an unowned script elsewhere', put('/etc/cron.daily/mine', b'#!/bin/sh\n'), r'Files in program folders, and scripts.*\n +/etc/cron\.daily/mine')
+bad('an unowned script elsewhere', put('/etc/cron.daily/mine', b'#!/bin/sh\n'), r'Files in program folders, scripts.*\n +/etc/cron\.daily/mine')
 DATABASE = r"dpkg's database doesn't fit the packages.*\n +"
 bad('another installation script', put('/var/lib/dpkg/info/hello.postinst', b'#!/bin/sh\nmine\n'), DATABASE + r'hello 1\.0-1: its postinst differs from the \.deb')
 bad('an installation script more', put('/var/lib/dpkg/info/hello.prerm', b'#!/bin/sh\n'), DATABASE + r'/var/lib/dpkg/info/hello\.prerm belongs to no installed package')
@@ -852,7 +970,8 @@ world.package('only-links', '1', {'/usr/share/only': ('link', 'x')}, 'Source: he
 good(world.run(), 'a package of links')
 # A package that diverts another's file keeps its own at that place.
 def diverter(world):
-    world.package('wrapper', '1', {'/usr/bin/hello': b'#!/bin/sh\nhello.real\n'}, 'Source: hello (1.0-1)\n')
+    world.package('wrapper', '1', {'/usr/bin/hello': b'#!/bin/sh\nhello.real\n'}, 'Source: hello (1.0-1)\n',
+                  scripts={'preinst': b'#!/bin/sh\ndpkg-divert --add --divert /usr/bin/hello.real /usr/bin/hello\n'})
     world.files['/usr/bin/hello.real'] = ELF + b'hello'
     world.files['/var/lib/dpkg/diversions'] += b'/usr/bin/hello\n/usr/bin/hello.real\nwrapper\n'
 
@@ -861,6 +980,15 @@ world = World()
 diverter(world)
 good(world.run(), 'a diversion by a package')
 bad('the diverting package\'s file overwritten', lambda w: (diverter(w), put('/usr/bin/hello', b'#!/bin/sh\nmine\n')(w)), r'/usr/bin/hello \(wrapper 1\)')
+MOVED = r"dpkg's database doesn't fit the packages.*\n +"
+bad('a file moved by nobody we know', lambda w: (diverter(w), w.files.update({'/var/lib/dpkg/diversions': w.files['/var/lib/dpkg/diversions'].replace(b'wrapper', b'somebody')})),
+    MOVED + '/usr/bin/hello is moved to /usr/bin/hello.real by somebody', only=None)
+bad('a file moved by a package that does not', lambda w: w.files.update({
+    '/var/lib/dpkg/diversions': w.files['/var/lib/dpkg/diversions'] + b'/usr/bin/rusty\n/usr/bin/rusty.old\nhello\n', '/usr/bin/rusty.old': w.files.pop('/usr/bin/rusty')}),
+    MOVED + '/usr/bin/rusty is moved to /usr/bin/rusty.old by hello')
+bad('a file moved by a hook nobody mentioned', lambda w: setattr(w, 'known', w.known.replace('diverted /usr/lib/os-release our hook\n', '')),
+    MOVED + '/usr/lib/os-release is moved to /usr/lib/os-release.debian by a hook')
+bad('something else in the format file', put('/var/lib/dpkg/info/format', b'#!/bin/sh\n'), MOVED + '/var/lib/dpkg/info/format belongs to no')
 bad('a diverted file overwritten', put('/usr/lib/os-release.debian', b'NAME=Other\n'), r'/usr/lib/os-release\.debian \(base-files')
 world = World()
 world.files['/usr/sbin/bar'] = b'#!/bin/sh\nours\n'
@@ -907,9 +1035,9 @@ bad("a shared file that is neither package's", moved(b'three'), '/usr/share/move
 
 # Vesper's own source.
 LOCKED = 'src/vesper-search/Cargo.lock'
-bad('a crate without a checksum', lambda w: w.repo.update({LOCKED: re.sub(b'checksum.*\n', b'', w.repo[LOCKED])}), 'zbus 5.1.0 .*no checksum', "isn't this commit's code", only=2)
+bad('a crate without a checksum', lambda w: w.repo.update({LOCKED: re.sub(b'checksum.*\n', b'', w.repo[LOCKED])}), 'zbus 5.1.0 .*no checksum', "isn't this commit's code", only=3)
 for checksum in (b'', b'ab' * 31, b'zz' * 32):
-    bad(f'a crate with the checksum {checksum[:4]!r}...', lambda w: w.repo.update({LOCKED: LOCK.replace(b'ab' * 32, checksum)}), 'zbus 5.1.0 .*no checksum', only=2)
+    bad(f'a crate with the checksum {checksum[:4]!r}...', lambda w: w.repo.update({LOCKED: LOCK.replace(b'ab' * 32, checksum)}), 'zbus 5.1.0 .*no checksum', "zbus-5.1.0 isn't the one in Cargo.lock", only=3)
 bad('a crate from elsewhere', lambda w: w.repo.update({LOCKED: w.repo[LOCKED].replace(b'registry+https://github.com/rust-lang/crates.io-index', b'git+https://example.invalid/x')}), 'zbus 5.1.0 comes from git', only=2)
 
 
@@ -923,6 +1051,7 @@ def impossible(what, change, words):
 
 
 impossible('an image cut short', lambda w: w.env.update(CUT='1'), 'ends in the middle of')
+impossible('an unsquashfs that fails at the end', lambda w: w.env.update(FAILS='1'), 'unsquashfs failed: made up')
 impossible('no package database', lambda w: w.status.clear(), 'no package database')
 impossible('a broken .deb', on_iso('pool/main/x.deb', b'nonsense'), 'x.deb is not a Debian package')
 impossible('an ISO replaced while it is read', lambda w: w.env.update(SWAP='1'), 'changed while it was read')

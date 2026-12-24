@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .common import Failure, code_kind, run, sha256, shown, text_of
+from .common import START, Failure, code_kind, run, sha256, shown, text_of
 
 class File:
     """One entry of the system: kind is R (file), D (folder), S (link) or another letter."""
@@ -22,7 +22,7 @@ ENTRY = re.compile(rb'((?:[^\\ ]|\\.)*) ([A-Za-z]) ?(.*)', re.DOTALL)
 DATA_FOLLOWS = b'# START OF DATA - DO NOT MODIFY\n'
 # Files whose contents are needed later; of all others only the checksum is.
 KEEP = re.compile(r'/var/lib/dpkg/(status|diversions|info/[^/]+\.list)|/usr/lib/firmware/(amd|intel)-ucode/.*|/usr/share/misc/intel-microcode[^/]*'
-                  r'|/var/lib/apt/lists/[^/]*(InRelease|_Sources|_Packages)(\.\w+)?'
+                  r'|/var/lib/apt/lists/[^/]*|/boot/initrd[^/]*'
                   r'|/usr/share/vesper/image\.json|/usr/lib/os-release')
 
 
@@ -87,7 +87,7 @@ def read_system(squashfs):
                     block = stream.read(min(left, 1 << 20))
                     if not block:
                         raise Failure(f'the system ends in the middle of {shown(path)}: {last_words(errors)}')
-                    start = start or block[:16]
+                    start = start or block[:START]
                     left -= len(block)
                     sha.update(block)
                     if keep is not None:
