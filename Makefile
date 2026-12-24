@@ -34,7 +34,7 @@ iso:
 sources:
 	rm -f dist/MANIFEST.json dist/unowned.txt
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
-	git archive HEAD config src tools | \
+	git archive HEAD | \
 	docker run --rm -i --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
 		{ apt-get update -qq && \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 xorriso \

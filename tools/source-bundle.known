@@ -5,6 +5,8 @@
 #              script, makes it from things that do have a source
 #   copy       a file no package owns that is a copy of a package's: copy PATH FROM REASON, both
 #              exact; the two are compared
+#   filled     a data file a package ships empty, for an installation script to fill; its exact
+#              path. That it is empty in the .deb is checked
 #   changed    a package's file, or one in config/includes.chroot, that one of our hooks changes
 #              on purpose; its exact path
 #   no-source  a source package we owe no source for and can't list (none today); its exact
@@ -20,7 +22,6 @@ made     /usr/local/share/applications/org.kde.kdeconnect.sms.desktop  0170-desk
 changed  /usr/share/applications/calamares-install-debian.desktop  0400-installer: "Install Vesper"
 changed  /usr/share/calamares/helpers/calamares-sources-final  0400-installer: keeps contrib for installed systems
 changed  /etc/calamares/branding/vesper/branding.desc  0400-installer fills in the version
-changed  /usr/share/wallpapers/Vesper/metadata.json  0152-default-wallpapers: the default picture's own, if default-wallpapers/ has one
 
 # Packages' installation scripts, and our hooks that run the same programs
 made     /usr/lib/locale/locale-archive  locale-gen (0110-locale), from the locales package's files
@@ -34,3 +35,29 @@ made     /usr/lib/*/vlc/plugins/plugins.dat  vlc-cache-gen's index of VLC's own 
 made     /usr/local/share/applications/mimeinfo.cache  update-desktop-database, from the launcher entries we put there
 copy     /etc/ufw/after.init  /usr/share/ufw/after.init  ufw's installation script
 copy     /etc/ufw/before.init  /usr/share/ufw/before.init  ufw's installation script
+
+# aspell's English word lists: aspell-autobuildhash (run when dictionaries are installed) makes them
+# from the aspell-en package's own /usr/share/aspell/*.cwl.gz; en.compat says which format they have
+filled   /var/lib/aspell/en-common.rws  aspell-autobuildhash, from en-common.cwl.gz
+filled   /var/lib/aspell/en-variant_0.rws  aspell-autobuildhash, from en-variant_0.cwl.gz
+filled   /var/lib/aspell/en-variant_1.rws  aspell-autobuildhash, from en-variant_1.cwl.gz
+filled   /var/lib/aspell/en-variant_2.rws  aspell-autobuildhash, from en-variant_2.cwl.gz
+filled   /var/lib/aspell/en-w_accents-only.rws  aspell-autobuildhash, from en-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en-wo_accents-only.rws  aspell-autobuildhash, from en-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_AU-variant_0.rws  aspell-autobuildhash, from en_AU-variant_0.cwl.gz
+filled   /var/lib/aspell/en_AU-variant_1.rws  aspell-autobuildhash, from en_AU-variant_1.cwl.gz
+filled   /var/lib/aspell/en_AU-w_accents-only.rws  aspell-autobuildhash, from en_AU-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_AU-wo_accents-only.rws  aspell-autobuildhash, from en_AU-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_CA-variant_0.rws  aspell-autobuildhash, from en_CA-variant_0.cwl.gz
+filled   /var/lib/aspell/en_CA-variant_1.rws  aspell-autobuildhash, from en_CA-variant_1.cwl.gz
+filled   /var/lib/aspell/en_CA-w_accents-only.rws  aspell-autobuildhash, from en_CA-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_CA-wo_accents-only.rws  aspell-autobuildhash, from en_CA-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ise-w_accents-only.rws  aspell-autobuildhash, from en_GB-ise-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ise-wo_accents-only.rws  aspell-autobuildhash, from en_GB-ise-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ize-w_accents-only.rws  aspell-autobuildhash, from en_GB-ize-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ize-wo_accents-only.rws  aspell-autobuildhash, from en_GB-ize-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-variant_0.rws  aspell-autobuildhash, from en_GB-variant_0.cwl.gz
+filled   /var/lib/aspell/en_GB-variant_1.rws  aspell-autobuildhash, from en_GB-variant_1.cwl.gz
+filled   /var/lib/aspell/en_US-w_accents-only.rws  aspell-autobuildhash, from en_US-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_US-wo_accents-only.rws  aspell-autobuildhash, from en_US-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en.compat  aspell-autobuildhash: the format of these lists

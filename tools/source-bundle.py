@@ -16,7 +16,8 @@ and SHA-256, and writes that to MANIFEST.json. It takes nothing on the image's w
 - what no package owns must be explained: programs, scripts and other code, firmware;
 - the kernel must be the system's, everything that runs in the initrd a file of the system,
   and every boot file a package's or made again from one;
-- Vesper's own files and pins are read from the ISO's commit, not from the working tree.
+- Vesper's own files, and the source packages of its own, are those of the ISO's commit, which
+  is read from git and not from the working tree.
 
 It prints everything it finds, not only the first problem. No source is downloaded; that will
 be "pack" (not written yet).
@@ -56,7 +57,7 @@ from sourcebundle.common import Failure, Report, json_text, shown, text_of  # no
 from sourcebundle.debian import Debian, Debs, Lists, Package, installed, lists_in_image, read_deb  # noqa: E402
 from sourcebundle.initrd import check_initrd  # noqa: E402
 from sourcebundle.image import read_system, unpack_iso  # noqa: E402
-from sourcebundle.own import HASH, Builds, crates, fluent  # noqa: E402
+from sourcebundle.own import HASH, Builds, crates  # noqa: E402
 from sourcebundle.system import Known, Owned, check_ours, check_packages, check_unowned  # noqa: E402
 
 KEYRING = '/usr/share/keyrings/debian-archive-keyring.gpg'
@@ -72,7 +73,7 @@ def checkout(source, target):
     Returns the commit, which git writes into the archive."""
     if source is None:
         try:
-            done = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD', 'config', 'src', 'tools'],
+            done = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD'],
                                   capture_output=True, check=False)
         except FileNotFoundError:
             done = None
@@ -285,7 +286,7 @@ def list_sources(args):
                 lines += check_initrd((tree / name).read_bytes(), files, report)
             except Failure as error:
                 report.problem('initrd', f'{name}: {error}')
-        own_crates, icons = crates(repo, report), fluent(repo, report)
+        own_crates = crates(repo, report)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -312,7 +313,6 @@ def list_sources(args):
         'own_sources': own_sources,
         'without_source': excused,
         'crates': own_crates,
-        'fluent': icons,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     unowned.write_text(''.join(line + '\n' for line in lines))
@@ -338,7 +338,7 @@ def main():
         'list', help='find the source of everything in a finished ISO')
     command.add_argument('iso')
     command.add_argument('--log', default=str(ROOT / 'build.log'), help='the log of the build that made the ISO')
-    command.add_argument('--checkout', help='"git archive COMMIT config src tools" of the commit the ISO must be from; '
+    command.add_argument('--checkout', help='"git archive COMMIT" of the commit the ISO must be from; '
                          '- for standard input (default: made from HEAD)')
     command.add_argument('--output', default=str(ROOT / 'dist/MANIFEST.json'))
     command.add_argument('--own', default=str(ROOT / 'dist'), help="the folder make deb built Vesper's packages in")

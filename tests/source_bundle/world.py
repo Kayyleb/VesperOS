@@ -260,6 +260,9 @@ def in_image(made):
 
 # ---- a made-up ISO ----
 
+# Somebody else's program, which a script in tools/ fetches and pins.
+UPSTREAM = tarball({'icons-2/icon.svg': b'<svg/>'}, 'gz')
+
 LOCK = (b'version = 4\n[[package]]\nname = "vesper-search"\nversion = "0.1.0"\n[[package]]\nname = "zbus"\nversion = "5.1.0"\n'
         b'checksum = "' + b'ab' * 32 + b'"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n')
 
@@ -332,8 +335,7 @@ class World:
                     'Unpacking hello (1.0-1) over (1.0-0) ...\n')
         self.known = 'made /usr/lib/os-release our hook\nmade /usr/lib/made/*.cache a hook\n'
         self.repo |= {'config/includes.chroot/usr/local/bin/vesper-x': b'#!/bin/sh\necho x\n',
-                      'tools/fetch-fluent.sh': (REPO / 'tools/fetch-fluent.sh').read_bytes(),
-                      'src/vesper-search/Cargo.lock': LOCK}
+                      'tools/fetch-icons.sh': f'COMMIT=x\nSHA256={sha(UPSTREAM)}\n'.encode()}
 
     def initrd(self, inside, **options):
         """Another initrd, the same in the system and on the ISO."""
@@ -349,15 +351,21 @@ class World:
         self.binaries['trixie'] = [one.replace(old, new) for one in self.binaries['trixie']]
         self.publish()
 
-    def own(self, source, version, packages, extra='', installed=True):
-        """One of Vesper's packages: in src/, built into dist/, and installed."""
+    def own(self, source, version, packages, extra='', installed=True, code=None, upstream_archive=None):
+        """One of Vesper's packages: in src/, built into dist/, and installed. Its source is code, by
+        default a file or two, or somebody else's archive."""
         upstream = version.rsplit('-', 1)[0]
         stanza = ''.join(f'\nPackage: {name}\nArchitecture: any\n' for name in packages)
-        self.repo[f'src/{source}/debian/control'] = f'Source: {source}\n{stanza}'.encode()
+        code = code or ({'Cargo.lock': LOCK} if source == 'vesper-search' else {'data/thing': source.encode()})
+        packaging = {'debian/control': f'Source: {source}\n{stanza}'.encode(), 'debian/rules': b'#!/usr/bin/make -f\n'}
+        self.repo.update({f'src/{source}/{path}': data for path, data in (packaging if upstream_archive else {**packaging, **code}).items()})
+        self.repo['LICENSE'] = b'free'
         def rows(names):
             return 'Checksums-Sha256:' + ''.join(f'\n {sha(self.dist[name])} {len(self.dist[name])} {name}' for name in names) + '\n'
         archives, dsc = [f'{source}_{upstream}.orig.tar.xz', f'{source}_{version}.debian.tar.xz'], f'{source}_{version}.dsc'
-        self.dist.update({archives[0]: tarball({f'{source}-{upstream}/Cargo.lock': LOCK}, 'xz'), archives[1]: b'debian'})
+        self.dist.update({archives[0]: upstream_archive or tarball({
+            f'{source}-{upstream}/{path}': data for path, data in {**code, 'LICENSE': b'free'}.items()}, 'xz'),
+                          archives[1]: tarball({'debian': None, **packaging}, 'xz')})
         self.dist[dsc] = f'Format: 3.0 (quilt)\nSource: {source}\nVersion: {version}\n{rows(archives)}'.encode()
         more = extra + (f'Source: {source}\n' if list(packages) != [source] else '')
         debs = {f'{name}_{version}_amd64.deb': deb(binary(name, version, more), files) for name, files in packages.items()}

@@ -81,8 +81,7 @@ KINDS = {
         'again from a clean checkout.'),
     'pins': (
         "Source of Vesper's own parts that can't be pinned",
-        'Every crate in src/vesper-search/Cargo.lock needs a checksum from crates.io, and '
-        'tools/fetch-fluent.sh a commit, a SHA-256 and a URL.'),
+        'Every crate in src/vesper-search/Cargo.lock needs a checksum from crates.io.'),
 }
 
 

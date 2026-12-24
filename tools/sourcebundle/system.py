@@ -8,11 +8,12 @@ from .image import Paths
 PROGRAM_FOLDERS = ('/usr/bin/', '/usr/sbin/', '/usr/lib/', '/usr/lib32/', '/usr/lib64/', '/usr/libx32/',
                    '/usr/libexec/', '/usr/local/', '/usr/games/', '/opt/', '/srv/')
 INFO = '/var/lib/dpkg/info/'
+EMPTY = digest(b'')
 
 
 class Known:
     """tools/source-bundle.known: lines of KIND WHAT REASON, or copy WHAT FROM REASON."""
-    WORDS = ('made', 'copy', 'changed', 'no-source')
+    WORDS = ('made', 'copy', 'filled', 'changed', 'no-source')
 
     def __init__(self, path):
         self.entries, self.used = [], set()
@@ -126,6 +127,8 @@ def check_packages(files, owned, packages, own, known, report):
         runs = firm or file.code or what[2] or path.startswith(PROGRAM_FOLDERS)
         if setting and file.kind == 'R' and not runs:
             lines.append(f'{shown(path)}\ta setting of {package.name}, changed')
+        elif file.kind == 'R' and not runs and what[:2] == ('R', EMPTY) and (reason := known.reason('filled', path)):
+            lines.append(f'{shown(path)}\t{reason}')
         elif firm or not known.reason('changed', path):
             now = '' if file.kind == what[0] else ', a link in the package' if what[0] == 'S' else ', no longer a plain file'
             report.problem('changed', f'{shown(path)} ({package.name} {package.version}{now})')
@@ -200,6 +203,8 @@ def check_unowned(files, owned, ours, known, report):
         elif file.kind == 'R' and not path.startswith(INFO) and (file.code or path.startswith(PROGRAM_FOLDERS)):
             why = known.reason('made', path) or ''
             problem = None if why else 'unowned'
+        if file.kind == 'S' and not why and not problem:
+            why = 'link to ' + shown(owned.paths.target(path))
         if problem:
             report.problem(problem, f'{shown(path)} ({file.size:,} bytes{why})')
             why = 'PROBLEM'

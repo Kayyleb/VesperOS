@@ -93,7 +93,8 @@ def check_good(world):
     lines = dict(line.partition('\t')[::2] for line in world.unowned)
     for path, why in {'/var/cache/some thing.cache': '', 'initrd:/conf/arch.conf': 'made by mkinitramfs', 'initrd:/init': None,
                        '/usr/lib/made/by-hook.cache': 'a hook', '/etc/alternatives': None,
-                      '/usr/local/bin/vesper-x': 'the same as in config/includes.chroot', '/usr/bin/hello': None}.items():
+                      '/usr/local/bin/vesper-x': 'the same as in config/includes.chroot', '/usr/bin/hello': None,
+                      '/usr/bin/sayhello': 'link to /usr/bin/hello', '/usr/bin/hello-again': 'link to /etc/alternatives/hello'}.items():
         if lines.get(path) != why:
             fail(f'unowned.txt says about {path}: {lines.get(path)}')
     if 'and more' in world.out or 'an older one' in world.unowned:
@@ -108,9 +109,6 @@ def check_good(world):
         fail(f'places: {places}')
     if [one['name'] for one in manifest['crates']] != ['zbus'] or manifest['crates'][0]['sha256'] != 'ab' * 32:
         fail(f'crates: {manifest["crates"]}')
-    pins = dict(re.findall('^(COMMIT|SHA256)=(.*)$', (REPO / 'tools/fetch-fluent.sh').read_text(), re.M))
-    if manifest['fluent']['sha256'] != pins['SHA256'] or not manifest['fluent']['url'].endswith('/' + pins['COMMIT']):
-        fail(f'fluent: {manifest["fluent"]}')
     if manifest['vesper']['commit'] != COMMIT or manifest['iso']['kernel']['live/vmlinuz'] != sha(KERNEL):
         fail('commit or kernel in the manifest')
     if manifest['iso']['sha256'] != world.checksum:
@@ -234,7 +232,7 @@ if "except what tools/source-bundle.known excuses" in world.out:
     fail('an exception nobody needs must not count')
 for line in ('no-source hello', 'maybe /usr/x a reason', 'made usr/x a reason', 'no-source * a reason', 'changed /usr/bin/* a reason',
              'made /usr/lib/firmware/** a reason', 'changed /usr/lib/firmware/x a reason', 'copy /etc/x a-reason',
-             'copy /etc/* /usr/x a reason', 'copy /etc/x usr/x a reason'):
+             'copy /etc/* /usr/x a reason', 'filled /var/lib/* a reason', 'copy /etc/x usr/x a reason'):
     world = World()
     world.known += line + '\n'
     world.run()
@@ -634,10 +632,10 @@ bad('a program more than the build has', installed_too('/usr/bin/extra-search-he
     r'no package owns.*\n +/usr/bin/extra-search-helper', 'lists /usr/bin/extra-search-helper, which its .deb does not have', 'its md5sums differs', only=3)
 bad('a file of ours missing', lambda w: w.files.pop('/usr/share/vs/link'), 'vesper-search 0.1.0-2.deb13: /usr/share/vs/link is not in the image')
 bad('another link in the package', lambda w: w.files.update({'/usr/share/vs/link': ('link', 'y')}), r"differ from their package's own.*\n +/usr/share/vs/link")
-bad('a missing archive', dist('.orig.', None), r'vesper-search_0\.1\.0\.orig\.tar\.xz is missing', "doesn't have the Cargo.lock", only=2)
+bad('a missing archive', dist('.orig.', None), r'vesper-search_0\.1\.0\.orig\.tar\.xz is missing')
 bad('a changed archive', dist('.orig.', b'other'), r"orig\.tar\.xz isn't the file its checksum is for", 'orig.tar.xz: cannot read it', only=None)
 bad('a changed .deb beside it', dist('vesper-search_0.1.0-2+deb13_amd64.deb', DEBS['pool/main/s/shim/shim-signed_1.51+16.1-2_amd64.deb'], f'vesper-search_{OWN_VERSION}_amd64.deb'), 'versions there: none')
-bad('no .dsc', dist('.dsc', None), r'\.dsc is missing', '\\.dsc is for None', 'names no source archive', "doesn't have the Cargo.lock", only=4)
+bad('no .dsc', dist('.dsc', None), r'\.dsc is missing', '\\.dsc is for None', 'names no source archive', only=3)
 bad('our program overwritten', put('/usr/bin/vesper-search', ELF + b'mine'), r"differ from their package's own.*\n +/usr/bin/vesper-search")
 bad('one of several packages of ours differs', lambda w: (themes(w), w.files.update({'/usr/share/icons/c': b'x'})), r'/usr/share/icons/c \(vesper-cursors 2-1\)')
 bad('our package without its source package', lambda w: (themes(w), dist('vesper-themes', None)(w)), 'vesper-cursors 2-1: not built', 'vesper-icons 2-1: not built', only=2)
@@ -681,8 +679,38 @@ world = World()
 world.iso['pool/main/v/dbg.deb'] = world.dist[f'vesper-search-dbgsym_{OWN_VERSION}_amd64.deb']
 good(world.run(), 'our debug symbols in pool/')
 bad('a package called ours that is not', lambda w: w.package('vesper-extra', '1', {'/usr/share/extra': b'x'}, signed=False), r'vesper-extra 1 \(amd64\), installed: ' + FOREIGN)
-bad('another Cargo.lock in the source archive', lambda w: w.repo.update({'src/vesper-search/Cargo.lock': LOCK.replace(b'5.1.0', b'5.2.0')}),
-    "its source archive doesn't have the Cargo.lock of this commit")
+
+
+# The source packages hold what the ISO's commit does.
+def committed(path, data):
+    """The commit has other bytes there than dist/ was built from, or none."""
+    def change(world):
+        if data is None:
+            del world.repo[path]
+        else:
+            world.repo[path] = data
+    return change
+
+
+OTHER_CODE = r"vesper-search_0\.1\.0.*isn't this commit's code: 1 files differ, for example "
+bad('another Cargo.lock in the commit', committed('src/vesper-search/Cargo.lock', LOCK.replace(b'5.1.0', b'5.2.0')), OTHER_CODE + 'Cargo.lock')
+bad('a file the source archive lacks', committed('src/vesper-search/main.rs', b'new'), OTHER_CODE + 'main.rs')
+bad('other packaging in the commit', committed('src/vesper-search/debian/rules', b'new'), OTHER_CODE + 'debian/rules')
+bad('packaging the source package lacks', committed('src/vesper-search/debian/postinst', b'new'), OTHER_CODE + 'debian/postinst')
+bad('a file only the source archive has', committed('LICENSE', None), OTHER_CODE + 'LICENSE')
+
+
+def somebody_elses(archive):
+    return lambda world: world.own('vesper-icons', '2-1', {'vesper-icons': {'/usr/share/icons/i.svg': b'<svg/>'}}, upstream_archive=archive)
+
+
+world = World()
+somebody_elses(made_up.UPSTREAM)(world)
+if good(world.run(), "a package of somebody else's archive, pinned") and {'name': 'vesper-icons_2.orig.tar.xz', 'size': len(made_up.UPSTREAM), 'sha256': sha(made_up.UPSTREAM)} not in \
+        next(one for one in world.manifest['own_sources'] if one['name'] == 'vesper-icons')['files']:
+    fail("the pinned archive is not in the manifest")
+bad("a package of somebody else's archive, another one than pinned", somebody_elses(tarball({'icons-2/icon.svg': b'other'}, 'gz')),
+    r"vesper-icons_2\.orig\.tar\.xz isn't an archive that a tools/fetch-\*\.sh of this commit pins")
 
 
 world = World()
@@ -843,6 +871,25 @@ world.files['/etc/issue'] = b'Vesper\n'
 del world.files['/usr/share/doc/a b\\c "d"']
 if good(world.run(), 'a changed setting and a removed document') and '/usr/share/doc/a b\\c "d"\tmissing, from hello' not in world.unowned:
     fail('a removed file must be mentioned')
+# A data file shipped empty, for the installation script to fill (aspell's word lists).
+def filling(shipped, now, known='filled /var/lib/lists/x its script\n', path='/var/lib/lists/x'):
+    def change(world):
+        world.package('lists', '1', {path: shipped}, 'Source: hello (1.0-1)\n')
+        world.files[path] = now
+        world.known += known
+    return change
+
+
+world = World()
+filling(b'', b'words')(world)
+if good(world.run(), 'an empty file filled on purpose') and '/var/lib/lists/x\tits script' not in world.unowned:
+    fail('a filled file must be in unowned.txt, with the reason')
+bad('an empty file filled, nobody said why', filling(b'', b'words', known=''), r"differ from their package's own.*\n +/var/lib/lists/x \(lists 1\)")
+bad('a file that was not empty', filling(b'words', b'other words'), r"differ from their package's own.*\n +/var/lib/lists/x")
+bad('an empty file filled with a program', filling(b'', ELF), r"differ from their package's own.*\n +/var/lib/lists/x")
+bad('an empty file filled with a script', filling(b'', b'#!/bin/sh\n'), r"differ from their package's own.*\n +/var/lib/lists/x")
+bad('an empty file filled in a program folder', filling(b'', b'words', 'filled /usr/lib/lists/x its script\n', '/usr/lib/lists/x'), r"differ from their package's own.*\n +/usr/lib/lists/x")
+
 # A file that went from one package to another is the second one's.
 def moved(content):
     def change(world):
@@ -860,11 +907,10 @@ bad("a shared file that is neither package's", moved(b'three'), '/usr/share/move
 
 # Vesper's own source.
 LOCKED = 'src/vesper-search/Cargo.lock'
-bad('a crate without a checksum', lambda w: w.repo.update({LOCKED: re.sub(b'checksum.*\n', b'', w.repo[LOCKED])}), 'zbus 5.1.0 .*no checksum', "doesn't have the Cargo.lock", only=2)
+bad('a crate without a checksum', lambda w: w.repo.update({LOCKED: re.sub(b'checksum.*\n', b'', w.repo[LOCKED])}), 'zbus 5.1.0 .*no checksum', "isn't this commit's code", only=2)
 for checksum in (b'', b'ab' * 31, b'zz' * 32):
     bad(f'a crate with the checksum {checksum[:4]!r}...', lambda w: w.repo.update({LOCKED: LOCK.replace(b'ab' * 32, checksum)}), 'zbus 5.1.0 .*no checksum', only=2)
 bad('a crate from elsewhere', lambda w: w.repo.update({LOCKED: w.repo[LOCKED].replace(b'registry+https://github.com/rust-lang/crates.io-index', b'git+https://example.invalid/x')}), 'zbus 5.1.0 comes from git', only=2)
-bad('Fluent without a pin', lambda w: w.repo.update({'tools/fetch-fluent.sh': b'COMMIT=main\n'}), 'fetch-fluent.sh: no COMMIT')
 
 
 # What it can't work with at all.

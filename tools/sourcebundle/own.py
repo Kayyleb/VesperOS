@@ -1,10 +1,11 @@
 """Vesper's own packages and the source that goes with them."""
 import io
+import lzma
 import re
 import tarfile
 import tomllib
 
-from .common import digest, sha256
+from .common import digest, sha256, shown
 from .debian import read_deb, stanzas
 
 HASH = re.compile(r'[0-9a-f]{64}')
@@ -60,6 +61,8 @@ class Builds:
 
     def __init__(self, folder, repo):
         self.folder, self.repo, self.sources = folder, repo, {}
+        self.pins = {checksum for script in repo.glob('tools/fetch-*.sh')
+                     for checksum in re.findall(r'^SHA256=([0-9a-f]{64})$', script.read_text(), re.MULTILINE)}
         self.all = [Build(path) for path in sorted(folder.glob('*.changes'))]
         named = {control.parent.parent.name: control.read_text() for control in repo.glob('src/*/debian/control')}
         ours = {name for text in named.values() for name in re.findall(r'^Source:\s*(\S+)', text, re.MULTILINE)}
@@ -78,7 +81,7 @@ class Builds:
                 report.problem('own', f'{what}: not built with a source package in {self.folder.name}/ '
                                f'(versions there: {there})')
                 continue
-            for wrong in [*build.wrong, *self.lock(build)]:
+            for wrong in [*build.wrong, *self.same_code(build)]:
                 report.problem('own', f'{what}: {wrong}')
             deb = build.debs[package.name]
             if deb.contents.digest != build.hashes[deb.file.name]['sha256']:
@@ -99,23 +102,41 @@ class Builds:
                 'name': build.source[0], 'version': build.source[1], 'needed_by': [], 'files': list(build.files.values())})
             entry['needed_by'] = sorted({*entry['needed_by'], package.name})
 
-    def lock(self, build):
-        """A Rust program's source archive has the commit's Cargo.lock, whose crates the manifest lists."""
-        ours = self.repo / 'src' / build.source[0] / 'Cargo.lock'
-        if not ours.is_file():
-            return
+    def same_code(self, build):
+        """The source package holds what this commit does: every file below src/NAME, and nothing else
+        but files that are elsewhere in the commit (LICENSE, the generators). Where src/NAME has only
+        debian/, the program is somebody else's archive, whose checksum a tools/fetch-*.sh pins."""
+        folder = self.repo / 'src' / build.source[0]
+        ours = {str(path.relative_to(folder)): path for path in folder.rglob('*') if path.is_file() and not path.is_symlink()}
+        code = {name for name in ours if not name.startswith('debian/')}
         for name in build.files:
+            if re.fullmatch(r'.*\.orig\.tar\.\w+', name):
+                if not code:
+                    if build.files[name]['sha256'] not in self.pins:
+                        yield f"{name} isn't an archive that a tools/fetch-*.sh of this commit pins"
+                    continue
+                wanted, top = code, r'[^/]+/'
+            elif re.fullmatch(r'.*\.debian\.tar\.\w+', name):
+                wanted, top = ours.keys() - code, ''
+            else:
+                continue
             path = self.folder / name
-            if re.fullmatch(r'.*\.orig\.tar\.\w+', name) and path.is_file():
-                try:
-                    with tarfile.open(fileobj=io.BytesIO(path.read_bytes())) as tar:
-                        for member in tar:
-                            if member.isreg() and re.fullmatch(r'[^/]+/Cargo\.lock', member.name):
-                                if digest(tar.extractfile(member).read()) == digest(ours.read_bytes()):
-                                    return
-                except (tarfile.TarError, EOFError, OSError) as error:
-                    yield f'{name}: cannot read it: {error}'
-        yield "its source archive doesn't have the Cargo.lock of this commit"
+            if not path.is_file():
+                continue  # reported already
+            try:
+                with tarfile.open(fileobj=io.BytesIO(path.read_bytes())) as tar:
+                    held = {re.sub(f'^{top}', '', member.name): digest(tar.extractfile(member).read())
+                            for member in tar if member.isreg()}
+            except (tarfile.TarError, EOFError, OSError, lzma.LZMAError) as error:
+                yield f'{name}: cannot read it: {error}'
+                continue
+            differ = wanted - held.keys()
+            for file, checksum in held.items():
+                source = ours.get(file) or (self.repo / file if top else None)
+                if not source or not source.is_file() or digest(source.read_bytes()) != checksum:
+                    differ.add(file)
+            if differ:
+                yield f"{name} isn't this commit's code: {len(differ)} files differ, for example {shown(min(differ))}"
 
 
 def crates(repo, report):
@@ -133,14 +154,3 @@ def crates(repo, report):
             found.append({'name': name, 'version': version, 'file': file, 'sha256': checksum,
                           'url': f'https://static.crates.io/crates/{name}/{file}'})
     return found
-
-
-def fluent(repo, report):
-    """The pinned archive of the Fluent icons."""
-    script = (repo / 'tools/fetch-fluent.sh').read_text()
-    pins = dict(re.findall(r'^(COMMIT|SHA256|URL)=(\S+)$', script, re.MULTILINE))
-    if not re.fullmatch(r'[0-9a-f]{40}', pins.get('COMMIT', '')) or \
-            not HASH.fullmatch(pins.get('SHA256', '')) or '$COMMIT' not in pins.get('URL', ''):
-        report.problem('pins', 'tools/fetch-fluent.sh: no COMMIT, SHA256 and URL lines as expected')
-        return {}
-    return {'commit': pins['COMMIT'], 'sha256': pins['SHA256'], 'url': pins['URL'].replace('$COMMIT', pins['COMMIT'])}
