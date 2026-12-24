@@ -355,148 +355,225 @@ import shutil
 import socket
 import subprocess
 import sys
+import time  # real time, for the guest's steps, which are real processes
 from pathlib import Path
 
 fixtures = Path(os.environ["BOOT_TEST_WORK"])
 (fixtures / "qemu-args").write_text("\n".join(sys.argv[1:]) + "\n")
+failure = os.environ["BOOT_TEST_LAUNCHER_FAILURE"]
 # The boot report as a real UART delivers it: CRLF line endings.
-launcher_failure = os.environ["BOOT_TEST_LAUNCHER_FAILURE"]
-mode = "--first-login" if launcher_failure == "welcome-mode" else "--live --installer --report-shown"
+mode = "--first-login" if failure == "welcome-mode" else "--live --installer --report-shown"
 report = ["== vesper-boot-profile part 1", "== marks", "12.00 profile started", "== welcome",
           f"welcome: qml6 /usr/share/vesper/welcome/Main.qml -- {mode}",
-          "welcome: not shown" if launcher_failure == "welcome-not-shown" else "welcome: shown"]
+          "welcome: not shown" if failure == "welcome-not-shown" else "welcome: shown"]
 if os.environ["BOOT_TEST_PROFILE"] != "partial":
     report.append("== vesper-boot-profile done")
 Path("artifacts/boot-profile.txt").write_bytes("".join(line + "\r\n" for line in report).encode())
 # The harness's own frames before it turns to Welcome: a long run starts at the first light one.
+final = os.environ["BOOT_TEST_FINAL"]
 frames = ["dark", os.environ["BOOT_TEST_AT_30"]]
 if int(os.environ["BOOT_TEST_SECONDS"]) < 420:
-    frames.append(os.environ["BOOT_TEST_FINAL"])
-dark_on = int(os.environ["BOOT_TEST_DARK_ON"])
-suffix = "threshold" if os.environ["BOOT_TEST_FINAL"] == "at-threshold" else "desktop"
-phase = None
-opens = 0
-typed = b""
-attempt = 0
-submitted = 0
-probe_phase = None
-probe_text = ""
-choice = "baloo"
-seen_pages = set()
-import time  # real time, for the wait on the page marker
-confirm_attempt = 0
-tries = 1
-home = Path.cwd() / "guest-home"
-home.mkdir()
-Path("probe.log").touch()
-# Run the actual guest shell commands, substituting the trial switch and UART.
-guest_bin = Path.cwd() / "guest-bin"
-guest_bin.mkdir()
-runtime = Path("guest-run/1000")
-runtime.mkdir(parents=True)
+    frames.append(final)
+dark_after = int(os.environ["BOOT_TEST_DARK_AFTER"])
+suffix = "threshold" if final == "at-threshold" else "desktop"
+
+# The guest: the real guest-steps.sh with stand-ins for the programs it runs. What is open
+# or switched is a file or a line of krunnerrc, as the stand-ins can see those too.
+guest = Path.cwd()
+steps = next(arg for arg in sys.argv if arg.startswith("name=opt/org.vesper.boot-steps,file="))
+steps = guest / steps.split("file=")[1]
+home, guest_bin, runtime = guest / "guest-home", guest / "guest-bin", guest / "guest-run"
 config = home / ".config/krunnerrc"
-config.parent.mkdir()
-
-
-def set_choice(value):
-    config.write_text("vesper-searchEnabled=" + ("true" if value == "vesper" else "false") + "\n")
-
-
-set_choice(choice)
-# Welcome and the installer: a file each while they are open, as their locks in the real guest.
-welcome_open, calamares = Path("welcome-open"), Path("calamares-running")
+for folder in (config.parent, guest_bin, runtime):
+    folder.mkdir(parents=True)
+Path("probe.log").touch()
+welcome_open, calamares, settings_open, settings_tried, appearance = (
+    guest / name for name in ("welcome-open", "calamares-running", "settings-open", "settings-tried", "appearance"))
+browser_open = guest / "browser-open"  # It takes the keyboard.
 welcome_open.touch()
+appearance.write_text("light")
 for lock in ("vesper-install", "vesper-welcome"):
     (runtime / f"{lock}.lock").touch()
+search_lock = runtime / "vesper-file-search.lock"
 for program, body in {
+    # Shorter than the limits the steps count in: those must outlast a slow test machine.
+    "sleep": '[ -e "$GUEST/probe.log" ] || kill "$PPID"; exec /bin/sleep 0.2',
+    "timeout": """
+        case "$FAILURE $*" in 'step-hangs '*' newfile') exit 124 ;; esac
+        shift
+        exec "$@" """,
+    "sudo": """
+        case "$*" in
+            '-n tee /dev/ttyS1') awk '{ printf "%s\\r\\n", $0 }' >>"$GUEST/probe.log" ;;
+            '-n pkill -x calamares') pkill -x calamares ;;
+            '-n install '*) shift; exec "$@" ;;
+            *) exit 2 ;;
+        esac""",
+    "flock": """
+        case "$*" in
+            *.uart' sudo -n tee /dev/ttyS1') shift; exec "$@" ;;
+            '-s -w 60 '*'/vesper-file-search.lock true') [ -f "$4" ] ;;
+            '-w 10 '*'/vesper-install.lock true') [ ! -e "$GUEST/calamares-running" ] ;;
+            '-w 5 '*'/vesper-welcome.lock true') [ ! -e "$GUEST/welcome-open" ] ;;
+            *) exit 2 ;;
+        esac""",
+    "vesper-welcome": '[ $# = 0 ] && touch "$GUEST/welcome-open"',
     "vesper-settings": """
-        [ "$BOOT_TEST_LAUNCHER_FAILURE" != no-page ] || exit 0
-        until [ -e page-opened ]; do sleep 1; done
-        touch guest-run/1000/vesper-file-search.lock""",
-    "sleep": 'exec /bin/sleep 0.02',
-    "vesper-welcome": "[ $# = 0 ] && touch welcome-open",
+        case $FAILURE in
+            settings-never | late-settings | report-lost) echo 'stub-settings: a module is not installed' >&2 ;;
+            *) touch "$GUEST/settings-open" ;;
+        esac
+        touch "$GUEST/settings-tried" """,
+    "vesper-appearance": """
+        [ "$1" = --mode ] || exit 2
+        [ "$FAILURE $2" != 'dark-fails dark' ] || { echo 'stub-appearance: no scheme' >&2; exit 1; }
+        printf %s "$2" | tee "$GUEST/appearance" """,  # Its output has no line end.
+    "vesper-file-search": """
+        [ "$#" = 0 ] || exit 2
+        if [ "$FAILURE" = late-switch ] && [ ! -e "$GUEST/read-twice" ]; then
+            # Not switched yet, the first two times it is asked.
+            if [ -e "$GUEST/read-once" ]; then touch "$GUEST/read-twice"; else touch "$GUEST/read-once"; fi
+            echo none
+        elif grep -qx vesper-searchEnabled=true "$HOME/.config/krunnerrc"; then
+            echo vesper
+        else
+            echo baloo
+        fi""",
+    "systemctl": """
+        if grep -qx vesper-searchEnabled=true "$HOME/.config/krunnerrc"; then on=yes; else on=; fi
+        case "$FAILURE $*" in
+            'not-enabled --user is-enabled vesper-search.service') echo disabled; exit 1 ;;
+            'not-active --user is-active vesper-search.service') echo failed; exit 3 ;;
+            *' --user is-enabled vesper-search.service') [ -n "$on" ] && echo enabled || { echo disabled; exit 1; } ;;
+            *' --user is-active vesper-search.service') [ -n "$on" ] && echo active || { echo inactive; exit 3; } ;;
+            *) echo "stub-systemctl $*" ;;
+        esac""",
     "pgrep": """
         case "$*" in
-            '-x calamares') [ -e calamares-running ] ;;
-            '-xc qml6') if [ "$BOOT_TEST_LAUNCHER_FAILURE" = second-window ]; then echo 2; else echo 1; fi ;;
+            '-x calamares') [ -e "$GUEST/calamares-running" ] ;;
+            '-xc qml6') if [ "$FAILURE" = second-window ] || [ -e "$GUEST/browser-open" ]; then echo 2; else echo 1; fi ;;
+            '-af '*) echo "stub-pgrep $*" ;;
             *) exit 2 ;;
         esac""",
     "pkill": """
         case "$*" in
-            '-x calamares') [ -e calamares-running ] && { [ "$BOOT_TEST_LAUNCHER_FAILURE" = installer-stays ] || rm calamares-running; } ;;
+            '-x calamares') [ -e "$GUEST/calamares-running" ] && { [ "$FAILURE" = installer-stays ] || rm "$GUEST/calamares-running"; } ;;
             '-x kcmshell6') exit 1 ;;
+            '-f /usr/share/vesper/browser/Main.qml') rm "$GUEST/browser-open" ;;
             *) exit 2 ;;
         esac""",
-    "timeout": """
-        case "$BOOT_TEST_LAUNCHER_FAILURE $*" in 'no-page '*vesper-file-search*|'no-installer '*) exit 1 ;; esac
-        # The real limit, capped at 60 s: opening Settings and typing in it can take more
-        # than 15 s on a slow runner, and the page marker's wait must outlast that.
-        exec "$BOOT_TEST_PYTHON" -I -c 'import subprocess, sys
-sys.exit(subprocess.run(sys.argv[2:], timeout=min(float(sys.argv[1]), 60)).returncode)' "$@" """,
-    "flock": """
-        case "$*" in
-            '-s guest-run/1000/vesper-file-search.lock true') [ -f "$2" ] ;;
-            '-w 10 guest-run/1000/vesper-install.lock true') [ ! -e calamares-running ] ;;
-            '-w 5 guest-run/1000/vesper-welcome.lock true') [ ! -e welcome-open ] ;;
-            *) exit 2 ;;
-        esac""",
-    "vesper-file-search": '[ "$#" = 0 ] && echo "$CHOICE"',
-    "systemctl": """
-        case "$*" in
-            '--user -q is-enabled vesper-search') [ "$BOOT_TEST_LAUNCHER_FAILURE" != not-enabled ] ;;
-            '--user -q is-active vesper-search') [ "$BOOT_TEST_LAUNCHER_FAILURE" != not-active ] ;;
-            '--user is-enabled vesper-search.service')
-                if [ "$SERVICE_STATE" = active ]; then echo enabled; else echo disabled; exit 1; fi ;;
-            '--user is-active vesper-search.service')
-                echo "$SERVICE_STATE"
-                [ "$SERVICE_STATE" = active ] || exit 3 ;;
-            *) exit 1 ;;
-        esac""",
-    "vesper-search": '[ "$BOOT_TEST_LAUNCHER_FAILURE" = missing-result ] || echo "stub-index $*"',
+    "vesper-search": '[ "$FAILURE" = missing-result ] || echo "stub-index $*"',
     "journalctl": 'echo "stub-journal $*"',
-    "sudo": """
-        case "$*" in
-            '-n tee /dev/ttyS1') cat >>probe.log ;;
-            '-n pkill -x calamares') pkill -x calamares ;;
-            *) exit 2 ;;
-        esac"""
 }.items():
     executable = guest_bin / program
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
-guest_env = dict(os.environ, HOME=str(home), PATH=str(guest_bin) + ":/usr/bin:/bin")
+guest_env = dict(os.environ, HOME=str(home), PATH=f"{guest_bin}:/usr/bin:/bin", GUEST=str(guest),
+                 XDG_RUNTIME_DIR=str(runtime), FAILURE=failure)
 
 
-def character(key):
-    chars = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
-             "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
-             "shift-7": "&", "shift-backslash": "|", "semicolon": ";", "equal": "=",
-             "shift-8": "*", "shift-9": "(", "shift-0": ")", "shift-apostrophe": '"'}
-    char = chars.get(key, key.removeprefix("shift-").upper() if key.startswith("shift-") else key)
-    assert len(char) == 1, key
-    return char
+def said():
+    return (guest / "probe.log").read_text().splitlines()
 
 
-def guest_command(text):
-    shell, opt, script = shlex.split(text)
-    assert (shell, opt) == ("sh", "-c")
-    return ["sh", "-c", script.replace("/run/user/", "guest-run/")]
+def wait_real(done):
+    """The harness's waits run on the fake clock and are over in moments."""
+    deadline = time.monotonic() + 30
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.05)
 
 
-def run_guest(text, ready=True):
-    active = (choice == "vesper") == ready
-    # A retry sees the runner/service still in their previous state the first time.
-    observed = choice if ready else ("baloo" if choice == "vesper" else "vesper")
-    env = dict(guest_env, CHOICE=observed, SERVICE_STATE="active" if active else "inactive")
-    return subprocess.run(guest_command(text), env=env).returncode
+def choose(search):
+    config.write_text(f"vesper-searchEnabled={'true' if search == 'vesper' else 'false'}\n")
 
 
-def lines():
-    return Path("probe.log").read_text().splitlines()
+choose("baloo")
 
 
-def markers():  # Those of the later checks.
-    return [m for m in lines() if m.split("-")[0] not in ("single", "installer", "ended", "finished")]
+class KRunner:
+    """What is typed after Alt+F2, and the commands it starts in the guest."""
+
+    # Failure: the step whose line is garbled, how, and how often.
+    garbled = {"first-line-lost": ("welcome", lambda text: text[:-1], 1),
+               "line-lost": ("vesper", lambda text: text.replace(" vesper", " vespr"), 1),
+               "line-lost-twice": ("newfile", lambda text: "" if text.endswith("2") else text.replace("/tmp/v", "/tmpv"), 2),
+               "line-always-lost": ("vesper", lambda text: text.replace(" vesper", " vespe"), 9),
+               "report-lost": ("report", lambda text: text.replace(" report", " repot"), 9),
+               "number-doubled": ("newfile", lambda text: re.sub(r"v (\d)", r"v \1\1", text), 1)}
+
+    def __init__(self):
+        self.open = False
+        self.tries = 0
+        self.late = None
+        self.process = None
+
+    def key(self, key, char, now):
+        if key == "alt-f2":  # It toggles.
+            if not self.open:
+                if self.process and any(line.endswith(" vesper") and line.startswith("page") for line in said()):
+                    assert any(re.match(r"(ok|failed) \d+ vesper", line) for line in said()), \
+                        "typed while the service was still to be checked"
+                self.open, self.opened_at, self.text = True, now, None
+            else:
+                self.open = False
+        elif key == "esc":
+            self.open = False
+        elif key == "ctrl-a":
+            assert now - self.opened_at >= 2
+            self.text = ""
+        elif key == "ret":
+            assert now - self.typed_at >= 1
+            self.enter(now)
+        else:
+            assert char and self.text is not None, key
+            self.text += char
+            self.typed_at = now
+
+    def enter(self, now):
+        text = self.text
+        with (fixtures / "guest-lines").open("a") as log:
+            print(text, file=log)
+        (fixtures / "line-at").write_text(str(now))
+        step, garble, times = self.garbled.get(failure, (None, None, 0))
+        if step and re.search(rf" {step}\b", text) and self.tries < times:
+            self.tries += 1
+            text = garble(text)
+            if not text:  # Enter itself was lost: KRunner stays open.
+                return
+        if failure == "begins-late" and " newfile" in text:
+            if not self.late:  # Too busy to start it yet.
+                self.late, self.open = text, False
+                return
+            self.run(self.late, now)
+        self.run(text, now)
+
+    def run(self, text, now):
+        text = text.replace("/sys/f*/q*/by_name/opt/*steps/raw", str(steps))
+        try:
+            words = shlex.split(text.replace("/tmp/v", str(guest / "v")))
+        except ValueError:  # No command: KRunner looks it up on the web.
+            browser_open.touch()
+            self.open = False
+            return
+        self.open = False
+        settings_tried.unlink(missing_ok=True)
+        was_open = welcome_open.exists()
+        self.process = subprocess.Popen(words, env=guest_env, cwd=home, stdin=subprocess.DEVNULL)
+        if "welcome" in words[-1]:
+            wait_real(lambda: self.done() or any(line.startswith("single ") for line in said()))
+        else:
+            wait_real(lambda: self.done() or settings_tried.exists())
+        if welcome_open.exists() and not was_open:
+            welcome.page = welcome.focus = 0
+        if appearance.read_text() == "dark":
+            screen.dark_at = screen.dark_at or now
+        if "newfile" in words and failure == "late-setup":
+            (fixtures / "clock").write_text("418")
+        if "vesper" in words and failure == "late-settings":
+            (fixtures / "clock").write_text("355")
+
+    def done(self):
+        return self.process.poll() is not None
 
 
 class Welcome:
@@ -508,54 +585,25 @@ class Welcome:
 
     def __init__(self):
         self.page = self.focus = 0
-        self.typing = None
         self.opened_at = 0
         self.seen = {}
 
     def open(self):
         return welcome_open.exists() or calamares.exists()
 
-    def done(self):  # The guest has confirmed that it is closed: the later checks begin.
-        return any(m.startswith("finished-") for m in lines())
-
-    def guest(self):
-        was_open = welcome_open.exists()
-        status = subprocess.run(guest_command(self.typing), env=guest_env).returncode
-        if welcome_open.exists() and not was_open:
-            self.page = self.focus = 0
-        self.typing = None
-        return status
-
     def start_installer(self, now):
-        if launcher_failure == "no-installer" or calamares.exists():
+        if failure == "no-installer" or calamares.exists():
             return
         calamares.touch()
         self.opened_at = now
-        # The observer is real processes, the harness's wait runs on the fake clock.
-        deadline = time.monotonic() + 20
-        while not any(m.startswith("installer-") for m in lines()) and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_real(krunner.done)
 
-    def key(self, key, now, typed):
+    def key(self, key, char, now):
         with (fixtures / "welcome-keys").open("a") as log:
-            print(key if not typed else "typed", file=log)
-        if key == "alt-f2":
-            self.typing, self.krunner_at = "", now
-            return
-        if self.typing is not None:
-            if typed:
-                self.typing += typed
-                self.typed_at = now
-            elif key == "ctrl-a":
-                assert now - self.krunner_at >= 2
-                self.typing = ""
-            else:
-                assert key == "ret" and now - self.typed_at >= 1, key
-                self.guest()
-            return
-        assert not typed, key
+            print(key, file=log)
+        assert not char, key
         self.seen[key] = self.seen.get(key, 0) + 1
-        if launcher_failure == "welcome-no-focus" or self.lost.get(launcher_failure) == (key, self.seen[key]):
+        if failure == "welcome-no-focus" or self.lost.get(failure) == (key, self.seen[key]):
             return
         if calamares.exists():
             return  # The installer has the keyboard.
@@ -564,29 +612,215 @@ class Welcome:
             self.page, self.focus = int(key == "alt-right"), 0
         elif key == "tab":
             self.focus = self.focus % (len(order) - 1) + 1
-        else:
+        elif key != "esc":  # Escape does nothing.
             assert key == "ret", key
             action = order[self.focus]
             if action == "install":
                 self.start_installer(now)
-            elif action == "try" and launcher_failure == "try-broken":
+            elif action == "try" and failure == "try-broken":
                 pass
             elif action in ("try", "back"):
                 self.page, self.focus = 1 - self.page, 0
-            elif action == "finish" and launcher_failure != "welcome-stays":
+            elif action == "finish" and failure != "welcome-stays":
                 welcome_open.unlink()
 
     def frame(self, now):
         if calamares.exists():
-            if launcher_failure in ("installer-behind", "installer-faded", "installer-thin"):
-                return launcher_failure
+            if failure in ("installer-behind", "installer-faded", "installer-thin"):
+                return failure
             return "installer" if now - self.opened_at >= 3 else "welcome-focus"
         if self.page == 1:
             return "welcome-next"
         return "welcome-focus" if self.seen else "welcome-live"
 
 
-welcome = Welcome()
+class Settings:
+    """Vesper Settings: its search field, and the File Search page with Back focused."""
+
+    def __init__(self):
+        self.reset()
+        self.losses = 1 if failure == "search-lost" else 0
+
+    def reset(self):
+        self.text, self.page, self.focus = "", False, None
+
+    def open(self):
+        return settings_open.exists()
+
+    def key(self, key, char, now):
+        if key == "alt-f4":
+            assert self.focus == "switched"
+            settings_open.unlink()
+            self.reset()
+            screen.close(now, "settings")
+        elif self.page:
+            if key == "tab":
+                assert any(line.startswith("page ") for line in said()[-1:] + said()[-2:-1]), said()
+                self.focus = "switch"
+            else:
+                assert key == "spc" and self.focus == "switch", key
+                choose("baloo" if "=true" in config.read_text() else "vesper")
+                self.focus = "switched"
+                wait_real(krunner.done)
+        elif key == "ctrl-a":
+            self.text = ""
+        elif key == "ret":
+            if self.text == "file search" and failure != "no-page":
+                self.page = True
+                pages = len([line for line in said() if line.startswith("page ")])
+                search_lock.touch()  # The page reads the helper.
+                wait_real(lambda: len([line for line in said() if line.startswith("page ")]) > pages)
+        elif char == "f" and self.losses:
+            self.losses -= 1
+        else:
+            assert char, key
+            self.text += char
+
+
+class Screen:
+    """The desktop with the launcher, Konsole and the editor."""
+
+    def __init__(self):
+        self.launcher = self.konsole = self.editor = self.closed = None
+        self.opens = self.launches = self.files = self.dark_at = 0
+        self.log_keys = True
+        self.exit_text = ""
+
+    def close(self, now, what):
+        self.closed = (now, what)
+
+    def probe(self):
+        return next(home.glob("vesperprobe-*.txt"))
+
+    def key(self, key, char, now):
+        if self.log_keys and key != "alt-f2":
+            with (fixtures / "keys").open("a") as log:
+                print(f"sendkey {key}", file=log)
+        if key == "meta_l":
+            assert not self.launcher
+            self.opens += 1
+            self.launcher, self.closed = {"opened": now, "text": ""}, None
+            if self.probes():
+                assert now - self.setup_at >= 5  # Time to index the file.
+        elif self.launcher:
+            self.launcher_key(key, char, now)
+        elif self.editor:
+            self.editor_key(key, char, now)
+        elif self.konsole:
+            self.konsole_key(key, char, now)
+        else:
+            assert char or key in ("esc", "ret", "ctrl-a", "ctrl-s"), key
+
+    def probes(self):
+        return list(home.glob("vesperprobe-*.txt"))
+
+    def launcher_key(self, key, char, now):
+        text = self.launcher["text"]
+        if key == "esc":
+            if text == "konsole" and self.opens == 1:
+                assert now - self.launcher["typed"] >= 8
+            self.launcher = None
+            self.close(now, "closed")
+        elif key == "ctrl-a":
+            self.launcher["text"] = ""
+        elif key == "ret" and self.probes():
+            assert now - self.launcher["typed"] >= 5
+            self.files += 1
+            if text == self.probe().name and failure != "missing-result":
+                self.launcher = None
+                if failure != "no-window":
+                    self.editor = {"opened": now, "text": self.probe().read_text()}
+        elif key == "ret":
+            assert now - self.launcher["typed"] >= 8
+            self.launches += 1
+            if text == "konsole":
+                self.launcher, self.konsole = None, {"opened": now}
+        elif key != "ctrl-s":
+            assert char and now - self.launcher["opened"] >= 2, key
+            if failure == "launch-lost" and self.opens == 2 and char == "s":
+                return
+            self.launcher.update(text=text + char, typed=now)
+
+    def konsole_key(self, key, char, now):
+        if key == "ret":
+            if self.exit_text == "exit":
+                self.konsole, self.log_keys = None, False
+                self.close(now, "after")
+                if failure == "after":
+                    self.log_keys = True
+            self.exit_text, self.exits = "", True
+        elif char:
+            if failure == "exit-lost" and char == "t" and not hasattr(self, "exits"):
+                return
+            self.exit_text += char
+        else:
+            assert key == "esc", key
+
+    def editor_key(self, key, char, now):
+        if key == "ctrl-a":
+            assert now - self.editor["opened"] >= 5
+            self.editor["text"] = ""
+        elif key == "ctrl-s":
+            text = self.editor["text"]
+            assert text.startswith("edited-")
+            target = home / "other.txt" if failure == "wrong-file" else self.probe()
+            target.write_text((text[:9] if failure == "lost-keys" and self.files == 1 else text) + "\n")
+        elif key == "alt-f4":
+            assert re.fullmatch(r"ok \d+ saved", said()[-1]), said()
+            self.editor = None
+            self.close(now, "editor")
+        elif char:
+            self.editor["text"] += char
+        else:
+            assert key == "esc", key
+
+    def frame(self, now):
+        if settings.open():
+            return "konsole"
+        if self.launcher:
+            text = self.launcher["text"]
+            if text == "konsole" and self.opens == 1:
+                # "search": typing changed nothing on screen.
+                return {"search": "dim-" + suffix, "small": "search-small",
+                        "dismissed": suffix}.get(failure, "search-" + suffix)
+            blocked = {"open": 1, "reopen": 2}.get(failure) == self.opens
+            dim = text or now - self.launcher["opened"] >= 2 and not blocked
+            return ("dim-" if dim else "half-") + suffix
+        if self.editor:
+            return "konsole"
+        if self.konsole:
+            shown = now - self.konsole["opened"] >= 4 and failure != "launch"
+            return "konsole" if shown else "konsole-pending"
+        if appearance.read_text() == "dark":
+            return "dark-desktop" if dark_after and now - self.dark_at >= dark_after else "dark-pending"
+        if self.closed and (now - self.closed[0] < 6 or failure == self.closed[1]):
+            restored = now - self.closed[0] >= 3 and failure != self.closed[1]
+            return ("recovered-" if restored else "partial-") + suffix
+        if not self.opens:  # The empty desktop once Welcome is closed.
+            (fixtures / "desktop-at").write_text(str(now))
+        return final
+
+
+krunner, welcome, settings, screen = KRunner(), Welcome(), Settings(), Screen()
+controls = ("alt-f2", "alt-f4", "alt-left", "alt-right", "ctrl-a", "ctrl-s", "esc", "meta_l", "ret", "tab")
+symbols = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
+           "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
+           "shift-7": "&", "shift-backslash": "|", "semicolon": ";", "equal": "=",
+           "shift-8": "*", "shift-9": "(", "shift-0": ")", "shift-apostrophe": '"', "shift-minus": "_"}
+
+
+def press(key, now):
+    char = ""
+    if key not in controls:
+        char = symbols.get(key, key.removeprefix("shift-").upper() if key.startswith("shift-") else key)
+        assert len(char) == 1, key
+    if key == "alt-f2" or krunner.open:
+        krunner.key(key, char, now)
+        if any(re.fullmatch(r"ok \d+ newfile", line) for line in said()) and not hasattr(screen, "setup_at"):
+            screen.setup_at = now
+    elif not browser_open.exists():
+        window = welcome if welcome.open() else settings if settings.open() else screen
+        window.key(key, char, now)
 
 
 prompt = b"\r\n(qemu) "
@@ -594,209 +828,20 @@ with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn
     for greeting_request in stream:
         assert greeting_request == b"\n", greeting_request
         conn.sendall(b"QEMU test monitor" + prompt)
-        command = stream.readline().rstrip(b"\r\n")
-        if command == b"quit":
-            (fixtures / "quit-at").write_text((fixtures / "clock").read_text())
-            break
+        command = stream.readline().rstrip(b"\r\n").decode()
         now = int((fixtures / "clock").read_text())
-        if command.startswith(b"sendkey ") and not welcome.done():
-            key = command.split()[1].decode()
-            typed_key = len(command.split()) == 3
-            welcome.key(key, now, character(key) if typed_key else "")
-            conn.sendall(prompt)
-            continue
-        if command.startswith(b"sendkey "):
-            key = command.split()[1].decode()
-            if phase == "after" and key == "alt-f2" and probe_phase in (None, "editor-closed"):
-                probe_phase, probe_time, probe_text = "open-settings", now, ""
-                confirm_attempt = 0
-            if attempt and probe_phase == "done" and key == "alt-f2" and dark_on == attempt:
-                probe_phase, probe_time, probe_text = "restore", now, ""
-            if probe_phase and probe_phase not in ("done", "restored"):
-                if len(command.split()) == 3:
-                    assert command.split()[2] == b"20"
-                    probe_text += character(key)
-                    last_typed = now
-                # Not opened, or the edit wasn't confirmed: all of it once more.
-                elif key == "esc" and probe_phase in ("search", "editor", "verified") and tries == 1:
-                    assert launcher_failure in ("missing-result", "wrong-file", "lost-keys", "no-window")
-                    tries = 2
-                    probe_phase, probe_time, probe_text = "index", now - 5, ""
-                elif key == "ctrl-a":
-                    assert probe_phase in ("open-settings", "confirm", "verify", "editor", "report-typing", "restore")
-                    assert now - probe_time >= (5 if probe_phase == "editor" else 2)
-                    probe_text = ""
-                elif key == "ret" and probe_phase == "open-settings":
-                    nonce, = re.search(r"page-(?:vesper|baloo)-([0-9a-f]{12})\b", probe_text).groups()
-                    Path("page-opened").unlink(missing_ok=True)
-                    # The observer remains live until Space changes krunnerrc.
-                    opener = subprocess.Popen(guest_command(probe_text), env=guest_env)
-                    probe_phase, probe_text = "settings", ""
-                elif probe_phase == "settings":
-                    if key == "ret":
-                        assert probe_text == "file search"
-                        Path("page-opened").touch()
-                        # The harness's 30 s wait runs on the fake clock and is over in
-                        # moments, while the guest command is real processes (slower to
-                        # start on Linux): wait here, in real time, for the page's marker,
-                        # as the real page reads the helper before the harness looks.
-                        if launcher_failure != "no-page":
-                            deadline = time.monotonic() + 20
-                            while (not any(m.startswith("page-") and m.endswith(nonce) and m not in seen_pages
-                                           for m in markers()) and time.monotonic() < deadline):
-                                time.sleep(0.05)
-                            seen_pages.update(m for m in markers() if m.startswith("page-"))
-                        probe_phase = "file-page"
-                    else:
-                        probe_text += " " if key == "spc" else key
-                elif probe_phase == "file-page":
-                    assert key == "tab"
-                    prefix = [] if choice == "baloo" else [f"{m}-{nonce}" for m in
-                                                            ("page-vesper", "service", "ready", "saved")]
-                    target = "vesper" if choice == "baloo" else "baloo"
-                    assert markers() == prefix + [f"page-{target}-{nonce}"], markers()
-                    assert opener.wait(timeout=5) == 0
-                    probe_phase = "switch-focused"
-                elif probe_phase == "switch-focused":
-                    assert key == "spc"
-                    choice = "vesper" if choice == "baloo" else "baloo"
-                    set_choice(choice)
-                    probe_phase = "switched"
-                elif probe_phase == "switched":
-                    assert key == "alt-f4"
-                    probe_phase, pressed = "settings-closed", now
-                elif probe_phase == "settings-closed":
-                    assert key == "alt-f2"
-                    if choice == "vesper":
-                        assert markers() == [f"page-vesper-{nonce}", f"service-{nonce}"], markers()
-                    probe_phase, probe_time = "confirm", now
-                elif key == "ret" and probe_phase == "confirm":
-                    assert now - last_typed >= 1
-                    confirm_attempt += 1
-                    if launcher_failure == "retry" and confirm_attempt == 1:
-                        # The service hasn't caught up yet. The first guest check
-                        # must actually fail, leaving the UART without its marker.
-                        assert run_guest(probe_text, ready=False) != 0
-                        probe_phase = "settings-closed"
-                    elif choice == "vesper":
-                        assert run_guest(probe_text) == 0
-                        path = home / f"vesperprobe-{nonce}.txt"
-                        assert path.read_text() == "original\n"
-                        assert markers() == [f"{m}-{nonce}" for m in ("page-vesper", "service", "ready")]
-                        probe_phase, probe_time, probe_text = "index", now, ""
-                        if launcher_failure == "late-setup":
-                            (fixtures / "clock").write_text("418")
-                    else:
-                        assert run_guest(probe_text) == 0
-                        assert markers() == [f"{m}-{nonce}" for m in
-                                             ("page-vesper", "service", "ready", "saved", "page-baloo", "baloo")]
-                        (fixtures / "switch-back-confirmed").touch()
-                        probe_phase = "done"
-                elif key == "meta_l":
-                    assert probe_phase == "index" and now - probe_time >= 5
-                    probe_phase = "search"
-                elif key == "ret" and probe_phase == "search":
-                    assert probe_text == path.name and now - search_at >= 5
-                    probe_phase, probe_time, probe_text = "editor", now, path.read_text()
-                elif key == "ctrl-s":
-                    assert probe_phase == "editor" and probe_text == "edited-" + nonce
-                    if launcher_failure != "missing-result":
-                        target = home / "other.txt" if launcher_failure == "wrong-file" else path
-                        lost = launcher_failure == "lost-keys" and tries == 1
-                        target.write_text((probe_text[:9] if lost else probe_text) + "\n")
-                    probe_phase, probe_text = "saved", ""
-                elif key == "alt-f2" and probe_phase == "saved":
-                    probe_phase, probe_time = "verify", now
-                elif key == "ret" and probe_phase == "verify":
-                    assert now - last_typed >= 1
-                    run_guest(probe_text)
-                    probe_phase = "verified"
-                    (fixtures / "verified-at").write_text(str(now))
-                # A missed or unsaved file: the harness asks the guest what it knows.
-                elif key == "esc" and probe_phase in ("editor", "verified"):
-                    assert launcher_failure in ("missing-result", "wrong-file", "no-window"), launcher_failure
-                    probe_phase = "report"
-                elif key == "alt-f2" and probe_phase == "report":
-                    probe_phase, probe_time = "report-typing", now
-                elif key == "ret" and probe_phase == "report-typing":
-                    assert now - last_typed >= 1
-                    assert run_guest(probe_text) == 0
-                    probe_phase = "reported"
-                elif key == "ret" and probe_phase == "restore":
-                    assert now - last_typed >= 1
-                    assert shlex.split(probe_text) == ["sh", "-c", "vesper-appearance --mode light"]
-                    probe_phase = "restored"
-                elif key == "alt-f4":
-                    assert probe_phase == "verified" and markers() == [
-                        f"{m}-{nonce}" for m in ("page-vesper", "service", "ready", "saved")]
-                    probe_phase, pressed = "editor-closed", now
-                else:
-                    assert key == "alt-f2" and probe_phase in ("open-settings", "restore"), (key, probe_phase)
-                if probe_phase == "search" and key == "meta_l":
-                    search_at = now
-                conn.sendall(prompt)
-                continue
-            with (fixtures / "keys").open("ab") as log:
-                log.write(command + b"\n")
-            if command == b"sendkey meta_l":
-                opens += 1
-                phase, pressed, typed = "open", now, b""
-            elif phase == "open":
-                if command == b"sendkey esc":
-                    phase, pressed = "closed", now
-                elif command == b"sendkey ret":
-                    assert opens == 2 and typed == b"konsole" and now - last_key == 8
-                    phase, pressed, typed = "launched", now, b""
-                else:
-                    assert now - pressed >= 2
-                    typed += command.split()[1]
-                    last_key = now
-            elif phase == "launched":
-                if command == b"sendkey ret":
-                    assert typed == b"exit"
-                    phase, pressed = "after", now
-                else:
-                    typed += command.split()[1]
-            elif command == b"sendkey ret":
-                attempt += 1
-                submitted = int((fixtures / "clock").read_text())
-        elif command == b"screendump frame.png -f png":
+        if command == "quit":
+            (fixtures / "quit-at").write_text(str(now))
+            break
+        if command.startswith("sendkey "):
+            press(command.split()[1], now)
+        elif command == "screendump frame.png -f png":
             if frames:
                 frame = frames.pop(0)
-            elif welcome.open():
-                frame = welcome.frame(now)
-            elif probe_phase == "restored":
-                frame = os.environ["BOOT_TEST_FINAL"]
-            elif probe_phase in ("settings", "file-page", "switched"):
+            elif browser_open.exists():
                 frame = "konsole"
-            elif probe_phase == "search":
-                frame = "dim-" + suffix
-            elif probe_phase == "editor":
-                frame = {"missing-result": "dim-" + suffix,
-                         "no-window": suffix}.get(launcher_failure, "konsole")
-            elif attempt:
-                elapsed = int((fixtures / "clock").read_text()) - submitted
-                with (fixtures / "polls").open("a") as log:
-                    print(attempt, elapsed, file=log)
-                frame = "dark-desktop" if attempt == dark_on else "dark-pending"
-            elif phase == "open" and typed:
-                assert typed == b"konsole" and now - last_key == 8, (typed, now - last_key)
-                # "search": typing changed nothing on screen.
-                frame = {"search": "dim-" + suffix, "small": "search-small",
-                         "dismissed": suffix}.get(launcher_failure, "search-" + suffix)
-            elif phase == "open":
-                blocked = "open" if opens == 1 else "reopen"
-                dim = now - pressed >= 2 and launcher_failure != blocked
-                frame = ("dim-" if dim else "half-") + suffix
-            elif phase == "launched":
-                frame = "konsole" if now - pressed >= 4 and launcher_failure != "launch" else "konsole-pending"
-            elif phase in ("closed", "after"):
-                restored = now - pressed >= 3 and launcher_failure != phase
-                frame = ("recovered-" if restored else "partial-") + suffix
             else:
-                # The empty desktop once Welcome is closed.
-                (fixtures / "desktop-at").write_text(str(now))
-                frame = os.environ["BOOT_TEST_FINAL"]
+                frame = welcome.frame(now) if welcome.open() else screen.frame(now)
             shutil.copyfile(fixtures / f"{frame}.png", "frame.png")
         else:
             raise ValueError(f"unexpected HMP command: {command!r}")
@@ -825,23 +870,23 @@ boot_case() {
     shift 5
     output=$work/$name
     status=0
-    rm -f "$work/switch-back-confirmed"
     echo 0 >"$work/clock"
     : >"$work/keys"
     : >"$work/welcome-keys"
+    : >"$work/guest-lines"
     rm -f "$work/desktop-at"
-    : >"$work/polls"
     PATH="$work/bin:$PATH" OVMF_DIR="$ovmf" \
         BOOT_TEST_AT_30="$desktop_at_30" BOOT_TEST_FINAL="$final_frame" \
         BOOT_TEST_LAUNCHER_FAILURE="${launcher_failure:-}" BOOT_TEST_SECONDS="${boot_seconds:-31}" \
-        BOOT_TEST_DARK_ON="${dark_on_attempt:-0}" BOOT_TEST_PROFILE="${profile:-full}" \
+        BOOT_TEST_DARK_AFTER="${dark_after:-0}" BOOT_TEST_PROFILE="${profile:-full}" \
         "$BOOT_TEST_PYTHON" -I "$work/hmp.py" launch \
         sh tests/boot/boot-smoke.sh "$work/live.iso" "$output" "${boot_seconds:-31}" '#eceef1' "$@" \
         >"$work/out" 2>"$work/boot.log" || status=$?
     reason=$(sed -n 's/^boot-smoke: .* result=//p' "$work/boot.log")
     # The guest's boot timing report: a third UART into OUTDIR, asked for both ways.
     for arg in file:artifacts/boot-profile.txt name=opt/org.vesper.boot-profile,string=1 \
-        type=11,value=io.systemd.credential:vesper.boot-profile=1; do
+        type=11,value=io.systemd.credential:vesper.boot-profile=1 \
+        name=opt/org.vesper.boot-steps,file=steps.sh; do
         grep -Fxq -- "$arg" "$work/qemu-args" ||
             { echo "FAIL: $name: QEMU was not given $arg" >&2; exit 1; }
     done
@@ -866,7 +911,7 @@ boot_case() {
             exit 1
         }
     rm -f "$work/qemu-args"
-    if [ "$expected_reason" = '^UI checks exceeded the boot duration$' ]; then
+    if [ "${boot_seconds:-31}" -ge 420 ] && [ "$expected_status" -ne 0 ]; then
         [ ! -e "$output/final.png" ]
     else
         cmp "$work/$final_frame.png" "$output/final.png"
@@ -882,11 +927,11 @@ boot_case() {
         exit 1
     fi
     case $reason in
-        pass,*) [ -f "$work/switch-back-confirmed" ] ;;
+        pass,*) check_steps ;;
     esac
     : >"$work/keys.expected"
     case $reason in
-        'UI checks exceeded the boot duration'|'the File Search page did not open'*|'switch failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded the boot duration'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -920,7 +965,31 @@ boot_case() {
             fi ;;
     esac
     if [ "$#" -eq 0 ]; then
-        check_switch ''
+        check_keys
+    fi
+}
+
+# What the guest said in a run that passed, without the steps' output: every step began once,
+# in this order, and ended well. A second try may add steps.
+check_steps() {
+    set -- welcome endinstaller closed vesper newfile saved baloo isbaloo
+    if [ -n "${dark_after:-}" ]; then set -- "$@" dark; fi
+    if [ "${boot_seconds:-31}" -ge 420 ]; then set -- "$@" light; fi
+    n=0
+    for step do
+        n=$((n + 1))
+        echo "begin $n $step"
+        case $step in
+            welcome) echo "single $n $step" ;;
+            vesper | baloo) echo "page $n $step" ;;
+        esac
+        echo "ok $n $step"
+    done >"$work/steps.expected"
+    grep -v '^[0-9][0-9]*|' "$output/guest-steps.log" >"$work/steps"
+    if [ -z "${more_steps:-}" ]; then diff -u "$work/steps.expected" "$work/steps"; fi
+    if grep -v '^[0-9][0-9]*|' "$output/guest-steps.log" | sort | uniq -d | grep .; then
+        echo "FAIL: $name: the guest did these twice" >&2
+        exit 1
     fi
 }
 
@@ -935,6 +1004,11 @@ check_launch() {
     fi
     cmp "$work/dim-$suffix.png" "$output/launcher-reopened.png"
     printf 'sendkey %s\n' k o n s o l e ret >>"$work/keys.expected"
+    case ${launcher_failure:-} in
+        launch | launch-lost)  # Twice, after Escape and 3 s.
+            printf 'sendkey %s\n' esc meta_l k o n s o l e ret >>"$work/keys.expected"
+            recovered_at=$((recovered_at + 2 + 8 + 30 + 3)) ;;
+    esac
     if [ "${launcher_failure:-}" = launch ]; then
         cmp "$work/konsole-pending.png" "$output/launcher-launched.png"
         [ "$(cat "$work/clock")" -eq $((recovered_at + 2 + 8 + 30)) ]
@@ -942,58 +1016,38 @@ check_launch() {
     fi
     cmp "$work/konsole.png" "$output/launcher-launched.png"
     printf 'sendkey %s\n' e x i t ret >>"$work/keys.expected"
+    case ${launcher_failure:-} in
+        after | exit-lost) printf 'sendkey %s\n' e x i t ret >>"$work/keys.expected" ;;
+    esac
     if [ "${launcher_failure:-}" = after ]; then
         cmp "$work/partial-$suffix.png" "$output/launcher-after.png"
-        [ "$(cat "$work/clock")" -eq $((recovered_at + 2 + 8 + 4 + 20)) ]
+        [ "$(cat "$work/clock")" -eq $((recovered_at + 2 + 8 + 4 + 20 + 20)) ]
     else
         cmp "$work/recovered-$suffix.png" "$output/launcher-after.png"
     fi
 }
 
-# Expected dark frame (empty if no switch), then five-second polls per attempt.
-check_switch() {
-    dark_frame=$1
-    shift
-    : >"$work/polls.expected"
-    : >"$work/attempts.expected"
-    attempt=0
-    for polls do
-        attempt=$((attempt + 1))
-        printf 'boot-smoke: switching to dark mode, attempt %s\n' "$attempt" >>"$work/attempts.expected"
-        printf 'sendkey %s\n' esc alt-f2 ctrl-a v e s p e r minus a p p e a r a n c e \
-            spc minus minus m o d e spc d a r k ret >>"$work/keys.expected"
-        poll=1
-        while [ "$poll" -le "$polls" ]; do
-            printf '%s %s\n' "$attempt" "$((poll * 5))" >>"$work/polls.expected"
-            poll=$((poll + 1))
-        done
-    done
-    sed -n '/^boot-smoke: switching to dark mode/p' "$work/boot.log" >"$work/attempts"
-    for log in keys polls attempts; do
-        diff -u "$work/$log.expected" "$work/$log"
-    done
-    if [ -n "$dark_frame" ]; then
-        cmp "$work/$dark_frame.png" "$output/dark.png"
-    elif [ -e "$output/dark.png" ]; then
-        echo "FAIL: unexpected dark.png in $name" >&2
-        exit 1
-    fi
+# The keys the launcher and Konsole got.
+check_keys() {
+    diff -u "$work/keys.expected" "$work/keys"
     printf 'PASS: %s\n' "$name"
 }
 
 light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, indexed file opened and saved, switched in Settings and back'
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
-if grep -q 'second try' "$work/out"; then echo 'FAIL: a clean run warns about a second try' >&2; exit 1; fi
-# The keys Welcome got, without the KRunner commands: the order the QML tests fix.
-awk '$0 == "alt-f2" { typing = 1 } !typing { print } typing && $0 == "ret" { typing = 0 }' "$work/welcome-keys" >"$work/pressed"
-printf '%s\n' alt-right alt-left tab ret tab ret tab ret | diff -u - "$work/pressed"
+if grep '^::warning' "$work/out"; then echo 'FAIL: a clean run warns' >&2; exit 1; fi
+[ ! -e "$output/guest-report.log" ]
+# The keys Welcome got, without those KRunner had: the order the QML tests fix.
+printf '%s\n' alt-right alt-left tab ret tab ret tab ret | diff -u - "$work/welcome-keys"
+# Only the first line, which copies the steps from fw_cfg, is longer than 25 characters.
+sed 1d "$work/guest-lines" | awk 'length > 25 { print; bad = 1 } END { exit bad }'
 
 # Welcome: each lost key is made up for, with a warning where a step was repeated.
 welcome_case() {
     failure=$1
     shift
-    (launcher_failure=$failure boot_case "$failure" desktop desktop "$@")
+    (more_steps=yes launcher_failure=$failure boot_case "$failure" desktop desktop "$@")
 }
 warned() { grep -q "^::warning::$1 needed a second try" "$work/out" || { echo "FAIL: no warning: $1" >&2; exit 1; }; }
 welcome_case welcome-lost-key 0 "${light_pass}$"
@@ -1006,16 +1060,56 @@ warned 'closing Welcome'
 welcome_case welcome-not-shown 1 '^Welcome did not open at login within 90s'
 welcome_case welcome-mode 1 '^Welcome did not open with the live pages and the installer'
 welcome_case welcome-no-focus 1 '^Welcome does not have the keyboard at login'
-welcome_case second-window 1 '^starting Welcome again did not leave exactly one window'
+welcome_case second-window 1 '^starting Welcome again did not leave exactly one window\. The guest says: starting Welcome again left 2 windows'
 welcome_case no-installer 1 '^Install Vesper in Welcome did not start the installer'
 welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.079 of the middle: it is behind Welcome$'
 welcome_case installer-faded 1 '^the installer did not show over Welcome within 40s: .* in 0\.038 of the middle: it is behind Welcome$'
 welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.1974[0-9]* beside Welcome, less than '
 welcome_case try-broken 1 '^Welcome did not close with Try it first and Start using Vesper'
-welcome_case installer-stays 1 '^the installer did not end'
-welcome_case welcome-stays 1 '^Welcome did not close with Try it first and Start using Vesper'
-(launcher_failure=retry boot_case 'guest checks succeed on retry' desktop desktop 0 "${light_pass}$")
-(launcher_failure=lost-keys boot_case 'keys lost in the edit, all of it again' desktop desktop 0 "${light_pass}$"
+welcome_case installer-stays 1 '^the installer did not end.* The guest says: vesper-install still holds its lock 10s after'
+welcome_case welcome-stays 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome is still open'
+
+# A line cut short must not run another step.
+steps=$(sed -n "s/^all_steps='\(.*\)'$/\1/p" tests/boot/guest-steps.sh)
+[ "$(echo "$steps" | wc -w)" -ge 11 ]
+for step in $steps; do
+    grep -q "^step_$step() {" tests/boot/guest-steps.sh || { echo "FAIL: no step_$step" >&2; exit 1; }
+    for other in $steps; do
+        case $other in "$step"?*) echo "FAIL: step $step is the start of $other" >&2; exit 1 ;; esac
+    done
+done
+
+# A step whose line arrives garbled starts nothing: it is typed again, with a warning, and
+# runs once. typed NAME COUNT: how often its line was typed.
+typed_again() { grep -q "^::warning::the guest did not start \"$1\" within 15s: typing its line again ($2)" "$work/out"; }
+typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
+(launcher_failure=first-line-lost boot_case 'the first line loses its last key' desktop desktop 0 "${light_pass}$"
+ typed_again welcome step-1-welcome-1.png
+ typed welcome 2
+ cmp "$work/konsole.png" "$output/step-1-welcome-1.png")
+(launcher_failure=line-lost boot_case 'the line that opens Settings loses a key' desktop desktop 0 "${light_pass}$"
+ typed_again vesper step-4-vesper-1.png
+ typed vesper 2
+ cmp "$work/desktop.png" "$output/step-4-vesper-1.png")
+(launcher_failure=line-lost-twice boot_case 'a line starts its step at the third try' desktop desktop 0 "${light_pass}$"
+ typed_again newfile step-5-newfile-2.png
+ typed newfile 3)
+(launcher_failure=number-doubled boot_case "a step's number arrives doubled" desktop desktop 0 "${light_pass}$"
+ typed newfile 2)
+# check_steps sees that it ran once.
+(launcher_failure=begins-late boot_case 'a step begins only when its line is typed again' desktop desktop 0 "${light_pass}$"
+ typed newfile 2)
+(launcher_failure=line-always-lost boot_case 'a step never starts' desktop desktop 1 \
+    '^the guest never started "vesper": its line was typed into KRunner three times \(step-4-vesper-\*\.png\)$'
+ typed vesper 3
+ for try in 1 2 3; do [ -s "$output/step-4-vesper-$try.png" ]; done
+ if grep ' 4 ' "$output/guest-steps.log"; then exit 1; fi)
+(launcher_failure=step-hangs boot_case 'a step hangs' desktop desktop 1 \
+    '^file probe setup failed: .* The guest says: not done after 300s \(guest-report\.log\)$'
+ # Its failure ends the wait at once.
+ [ "$(cat "$work/clock")" -eq "$(cat "$work/line-at")" ])
+(launcher_failure=late-switch boot_case 'the switch is late' desktop desktop 0 "${light_pass}$")
+(more_steps=yes launcher_failure=lost-keys boot_case 'keys lost in the edit, all of it again' desktop desktop 0 "${light_pass}$"
  grep -q '^::warning::the file check needed a second try' "$work/out"
  [ -f "$output/file-results-1.png" ])
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
@@ -1040,31 +1134,60 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 (launcher_failure=reopen boot_case 'launcher never reopens' desktop desktop 1 \
     '^launcher did not reopen within 30s: launcher-reopened\.png')
 (launcher_failure=launch boot_case 'Konsole stays below eight percent' desktop desktop 1 \
-    '^launcher did not launch Konsole within 30s: launcher-launched\.png fraction 0\.07975')
+    '^launcher did not launch Konsole within 30s, twice: launcher-launched\.png fraction 0\.07975')
 (launcher_failure=after boot_case 'desktop only partly recovers after exit' desktop desktop 1 \
-    '^desktop did not recover within 20s after Konsole exited: launcher-after\.png fraction 0\.6275')
+    '^desktop did not recover within 20s after Konsole exited, twice: launcher-after\.png fraction 0\.6275')
+(launcher_failure=launch-lost boot_case 'a key lost while searching for Konsole' desktop desktop 0 "${light_pass}$"
+ warned 'launching Konsole'
+ cmp "$work/dim-desktop.png" "$output/launcher-typed-1.png")
+(launcher_failure=exit-lost boot_case 'a key lost in Konsole' desktop desktop 0 "${light_pass}$"
+ warned 'closing Konsole')
 
 (launcher_failure=no-page boot_case 'no File Search page marker' desktop desktop 1 \
     '^the File Search page did not open or did not read')
-for failure in not-enabled not-active; do
-    (launcher_failure=$failure boot_case "$failure before search" desktop desktop 1 \
-        '^switch failed: .*not enabled and running .*before any search')
+(launcher_failure=search-lost boot_case "a key lost in Settings' search field" desktop desktop 0 "${light_pass}$"
+ warned 'opening the File Search page'
+ [ -s "$output/filesearch-vesper-1.png" ])
+# What the guest knows goes with a failure: a step's own output, and the services and the journal.
+report_has() { grep -Fxq -- "$1" "$output/guest-report.log" || { echo "FAIL: $name: guest-report.log has no: $1" >&2; exit 1; }; }
+(launcher_failure=settings-never boot_case 'Settings never opens' desktop desktop 1 \
+    '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
+ typed vesper 1
+ # Its step is still running: what it printed comes from the report step.
+ report_has 'stub-settings: a module is not installed'
+ report_has 'stub-journal --user -b -n 80 --no-pager'
+ grep -q '^--- the guest reported' "$work/boot.log")
+# Also when the report starts just before the deadline, and with nothing but the earlier
+# answers when even that can't be asked for.
+(boot_seconds=420 launcher_failure=late-settings boot_case 'Settings never opens, near the deadline' desktop desktop 1 \
+    '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
+ report_has 'stub-settings: a module is not installed'
+ [ "$(cat "$work/clock")" -ge 420 ])
+(launcher_failure=report-lost boot_case 'the guest gives no report' desktop desktop 1 \
+    '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
+ typed report 3
+ report_has 'begin 4 vesper')
+for failure in 'not-enabled disabled and active' 'not-active enabled and failed'; do
+    (launcher_failure=${failure%% *} boot_case "$failure before search" desktop desktop 1 \
+        "^switch failed: .*not enabled and running .*before any search.* The guest says: vesper-search\\.service is ${failure#* } "
+     report_has 'stub-systemctl --user --no-pager --lines=20 status vesper-search.service'
+     # The last thing it did: nothing was typed afterwards, and no search made.
+     [ "$(tail -n 1 "$work/guest-lines")" = 'sh /tmp/v 4 vesper' ])
 done
 (launcher_failure=no-window boot_case 'no editor window' desktop desktop 1 '^file probe failed: editor frame')
 for failure in missing-result wrong-file; do
-    (launcher_failure=$failure boot_case "$failure" desktop desktop 1 '^file probe failed:'
-     # The 15 s wait, then Esc (1 s) and the report through KRunner (2 s and 2 s).
-     [ "$(cat "$work/clock")" -eq $(( $(cat "$work/verified-at") + 15 + 5 )) ]
-     report=$output/file-probe.log
+    (launcher_failure=$failure boot_case "$failure" desktop desktop 1 \
+        '^file probe failed: .* The guest says: vesperprobe-[0-9a-f]{12}\.txt does not hold what was typed'
+     report=$output/guest-report.log
      grep -Eq 'vesperprobe-[0-9a-f]{12}\.txt$' "$report"
-     grep -Fxq original "$report"
-     grep -Fxq 'vesper-searchEnabled=true' "$report"
-     grep -Fxq 'stub-journal --user -u vesper-search -n 20 --no-pager' "$report"
+     report_has original
+     report_has 'vesper-searchEnabled=true'
+     report_has 'stub-journal --user -b -n 80 --no-pager'
      if [ "$failure" = missing-result ]; then
          if grep -q stub-index "$report"; then exit 1; fi
      else
          grep -Eq '^stub-index query vesperprobe-[0-9a-f]{12}\.txt$' "$report"
-         grep -Fxq 'stub-index ctl status' "$report"
+         report_has 'stub-index ctl status'
      fi)
 done
 
@@ -1073,18 +1196,25 @@ done
     '^file probe failed: editor frame')
 
 dark_pass="${light_pass}, dark mode after [0-9]+s$"
-dark_on_attempt=1 boot_case 'dark on first attempt' desktop desktop 0 "$dark_pass" '#27384A'
-check_switch dark-desktop 1
-dark_on_attempt=2 boot_case 'dark on retry' desktop desktop 0 "$dark_pass" '#27384A'
-check_switch dark-desktop 18 1
-dark_on_attempt=0 boot_case 'dark never appears' desktop desktop 1 \
-    '^dark mode not reached: dark\.png has fraction 0\.09975 near #27384A after two attempts$' '#27384A'
-check_switch dark-pending 18 18
+dark_after=7 boot_case 'dark after a while' desktop desktop 0 "${light_pass}, dark mode after 1[0-9]s$" '#27384A'
+check_keys
+cmp "$work/dark-desktop.png" "$output/dark.png"
+(dark_after=0 boot_case 'dark never appears' desktop desktop 1 \
+    '^dark mode not reached: dark\.png has fraction 0\.09975 near #27384A 90s after vesper-appearance finished' '#27384A'
+ check_keys
+ cmp "$work/dark-pending.png" "$output/dark.png"
+ typed dark 1)
+(launcher_failure=dark-fails boot_case 'the switch to dark fails' desktop desktop 1 \
+    '^dark mode not reached: .* The guest says: vesper-appearance --mode dark failed' '#27384A'
+ check_keys
+ report_has 'stub-appearance: no scheme'
+ [ ! -e "$output/dark.png" ])
 boot_case 'light failure before dark switch' dark dark 1 '^desktop not reached:' '#27384A'
-check_switch ''
+check_keys
+[ ! -e "$output/dark.png" ]
 
-boot_seconds=420 dark_on_attempt=1 boot_case 'all UI checks inside CI observation' desktop desktop 0 "$dark_pass" '#27384A'
-check_switch dark-desktop 1
+boot_seconds=420 dark_after=1 boot_case 'all UI checks inside CI observation' desktop desktop 0 "$dark_pass" '#27384A'
+check_keys
 cmp "$work/desktop.png" "$output/baseline.png"
 cmp "$work/desktop.png" "$output/light-restored.png"
 [ "$(cat "$work/quit-at")" -eq 420 ]
