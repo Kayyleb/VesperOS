@@ -28,6 +28,16 @@ made = {}
 image = set(Path("tools/deb-build.Dockerfile").read_text().split())
 # Upstream authors whose address is in their own notices, copied as they are.
 UPSTREAM = {"vinceliuice@hotmail.com"}
+# Where trixie has the Plasma modules that our windows import (dpkg -S .../qml/org/kde/plasma/...).
+# They are spread over a dozen packages, so one that isn't here must be looked up.
+PLASMA = {
+    "org.kde.plasma.core": "plasma-desktoptheme",
+    "org.kde.plasma.plasma5support": "qml6-module-org-kde-plasma-plasma5support",
+    "org.kde.plasma.plasmoid": "plasma-workspace",  # built into plasmashell
+    "org.kde.plasma.private.kicker": "plasma-workspace",
+    "org.kde.plasma.private.sessions": "plasma-workspace",
+    "org.kde.plasma.workspace.dbus": "plasma-workspace",
+}
 
 for package in packages:
     debian = Path("src") / package / "debian"
@@ -87,15 +97,16 @@ for package in packages:
             check(not Path(needs).is_file() or needs in outside, f"the source package leaves out {needs}")
     made[package] = len(scripts)
 
-    # Every QML module it imports is one it depends on. Debian names their packages after them;
-    # Plasma's own are in plasma-workspace. Another package may bring one today and not tomorrow.
+    # Every QML module it imports is one it depends on. Another package may bring one today and
+    # not tomorrow. Debian names their packages after them, but not those of Plasma's own (PLASMA).
     depends = re.search(r"^Depends:\n((?: .*\n)+)", re.sub(r"^#.*\n", "", control, flags=re.M), re.M).group(1)
     depends = {item.split()[0] for item in depends.split(",") if item.strip()}
     for source in debian.parent.glob("usr/**/*.qml"):
         for module in re.findall(r"^\s*import\s+([A-Za-z][\w.]*)", source.read_text(encoding="utf-8"), re.M):
             needs = "qml6-module-" + module.lower().replace(".", "-")
-            if module.startswith("org.kde.plasma.") and module != "org.kde.plasma.plasma5support":
-                needs = "plasma-workspace"
+            if module.startswith("org.kde.plasma."):
+                check(module in PLASMA, f"{source.name} imports {module}: add its package to PLASMA in this test")
+                needs = PLASMA[module]
             check(needs in depends, f"{source.name} imports {module}, but the package doesn't depend on {needs}")
 
     # The project's address only, never one of our people's.
@@ -113,6 +124,7 @@ for package in packages:
 
     # What it can't work without and no tool would notice.
     needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
+             "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
@@ -140,7 +152,9 @@ assert "rm -f dist/${p}_* dist/$p-dbgsym_*;" in plan, "old packages would stay"
 # All packages' files are checked before anything slow.
 assert plan.index("\tsh tools/build-deb.sh files $p dist;") < plan.index("docker "), plan
 assert plan.count("build-deb.sh files") == 1 and plan.index("docker build") < plan.index("build-deb.sh fetch $p dist")
-assert '-e ORIG_DIR=""' in plan, "make deb ORIG_DIR=... would do nothing"
+assert '-e ORIG_DIR=""' in plan
+assert re.search(r'^\s*docker run .* -e ORIG_DIR="published" .*/build-deb.sh fetch ', make("deb", "ORIG_DIR=published"),
+                 re.M), "make deb ORIG_DIR=... does nothing"
 steps = {m.group(2): "--network none" in m.group(1)
          for m in re.finditer(r"^\s*docker run (.*) sh tools/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
 assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
@@ -230,6 +244,40 @@ if deb files; then fail "a picture with hidden data: must stop"; fi
 grep -q 'misty lake.png holds hidden data' "$work/log" || fail "must say what is wrong with the picture"
 if grep -q 'git add' "$work/log"; then fail "must not advise to add a picture with hidden data"; fi
 rm "$lake"
+# design/ as a link to a folder elsewhere: not followed, whatever git knows of it, and never
+# left out without a word.
+refuses() { # STEP WHAT MESSAGE
+    if deb "$1"; then fail "build-deb.sh $1 accepts $2"; fi
+    grep -Fq "$3" "$work/log" || { cat "$work/log" >&2; fail "build-deb.sh $1: wrong message for $2"; }
+}
+deb files || { cat "$work/log" >&2; fail "build-deb.sh files, before design/ becomes a link"; }
+mv "$theme/design" "$work/design"
+ln -s "$work/design" "$theme/design"
+refuses fetch "design/, a link since files ran" "design is a symbolic link"
+refuses files "a linked design/" "design is a symbolic link"
+git -C "$theme" add -A
+refuses files "a linked design/ that git tracks" "design is a symbolic link"
+rm "$theme/design"
+git -C "$theme" add -A
+refuses files "a source without design/" "design/tokens.json is missing"
+mv "$work/design" "$theme/design"
+git -C "$theme" add -A
+mv "$theme/design/tokens.json" "$work/tokens.json"
+refuses files "a deleted design/tokens.json" "design/tokens.json is missing"
+mv "$work/tokens.json" "$theme/design/"
+git -C "$theme" rm -q -f --cached design/tokens.json
+echo tokens.json >>"$theme/.gitignore"
+refuses files "a design/tokens.json that git ignores" "git tracks nothing of design/tokens.json"
+printf '*.log\n*.heic\n' >"$theme/.gitignore"
+git -C "$theme" add -A
+mv "$theme/.git" "$work/theme.git"
+mv "$theme/design" "$work/design"
+ln -s "$work/design" "$theme/design"
+refuses files "a linked design/ in an unpacked archive" "design is a symbolic link"
+rm "$theme/design"
+mv "$work/design" "$theme/design"
+deb files || { cat "$work/log" >&2; fail "build-deb.sh files in an unpacked archive"; }
+mv "$work/theme.git" "$theme/.git"
 # What goes into the .orig, with stand-ins: only the list of files is of interest.
 mkdir "$work/fakes"
 real_tar=$(command -v tar)
@@ -452,4 +500,12 @@ notices "icons without GTK's index" "in $image/usr/share/icons/Fluent-dark"
 touch -t 202501010000 "$work/kept"
 mv "$work/kept" "$image/usr/share/icons/Fluent-dark/icon-theme.cache"
 notices "an index older than its icons" "in $image/usr/share/icons/Fluent-dark"
+# As GTK does, it looks at the folder's time only: not older is enough, whatever is inside.
+dark=$image/usr/share/icons/Fluent-dark
+echo icon >"$dark/new icon"
+touch -t 202501010000 "$dark"
+hook || { cat "$work/log" >&2; fail "the hook refuses an index as old as its folder"; }
+: >"$dark/icon-theme.cache"
+touch -t 202501010000 "$dark"
+notices "an empty index" "in $dark"
 echo 'PASS: the image check'

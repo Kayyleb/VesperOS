@@ -137,6 +137,9 @@ assert names == ['visualParent', 'rootModel', 'runnerModel'], (
     f'{names}: a new name breaks the launcher in running sessions until the next login')
 for name in names[1:]:  # visualParent is Kicker.DashboardWindow's
     locate(direct(body(window, 'Kicker.DashboardWindow')), 'property QtObject ' + name)
+# Nor may the window ask for more: without a required property QML doesn't make it at all.
+assert 'required' not in direct(body(window, 'Kicker.DashboardWindow')), (
+    'LauncherWindow.qml: a required property is one that a main.qml from before the update does not pass')
 assert 'Kirigami . Avatar' not in ' '.join(window), 'Kirigami.Avatar is unavailable in KF6'
 for code in (window, main, tokens(qml(launcher, 'Tokens.qml')), tokens(qml(button, 'main.qml'))):
     assert 'Qt . alpha' not in ' '.join(code), 'Qt.alpha is unavailable in Qt 6.8'
@@ -433,6 +436,8 @@ for runner in ('krunner_services', 'krunner_systemsettings', 'calculator', 'krun
     plugins[qt / 'plugins/kf6/krunner' / (runner + '.so')] = runner
 baloo = Path('usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop')
 plugins[baloo] = baloo.name
+indexer = Path('etc/xdg/autostart/baloo_file.desktop')
+plugins[indexer] = indexer.name
 vesper_runner = Path('usr/share/krunner/dbusplugins/vesper-search.desktop')
 plugins[vesper_runner] = vesper_runner.name
 for relative in plugins:

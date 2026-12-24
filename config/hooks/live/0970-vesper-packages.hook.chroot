@@ -59,7 +59,8 @@ $(diff "$work/want" "$work/got" | head -n 6)"
 	[ "$package" = vesper-icons-fluent ] || continue
 	for theme in Fluent Fluent-dark Fluent-light; do
 		folder=$root/usr/share/icons/$theme
-		[ -s "$folder/icon-theme.cache" ] && [ ! "$folder" -nt "$folder/icon-theme.cache" ] ||
+		[ -s "$folder/icon-theme.cache" ] &&
+			newer=$(find "$folder" -prune -newer "$folder/icon-theme.cache") && [ -z "$newer" ] ||
 			fail "no up-to-date icon index for GTK apps in $folder"
 	done
 done

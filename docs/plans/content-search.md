@@ -259,7 +259,8 @@ event or the policy change, and a test checks the file's bytes and its WAL after
 checkpoint). One trace outlives that: a deleted word that began a page of the index stays
 as the page's key, whole or its first letters, until `Store::clean_index` has merged the
 index, in small steps (6.6 s and up to 3 GiB of writing for a file of 1 GiB, about 3 ms a
-step; longer if one word has a huge list of places). Step 2a runs it:
+step; longer if one word has a huge list of places). Texts stored meanwhile don't disturb
+it, and the work of one clean-up has a cap. Step 2a runs it:
 
 - when the session is idle on AC and the queue is empty, only if a text was deleted since
   the last time, and at most once a week, counted from when a clean-up starts (so one that
@@ -272,6 +273,21 @@ step; longer if one word has a huge list of places). Step 2a runs it:
 deleted words, without their text or their file, can still be read out of the index file by
 someone who has it, against the writing an SSD wears with. The Settings text doesn't promise
 more than that.
+
+**Deleted text in unused space of split pages.** The file-name index was found to keep whole
+deleted names there, which only writing the file anew removes; its clean-up ends with a
+`VACUUM` (`docs/plans/M3-search-daemon.md`, "Privacy"). The text index's own tables are less
+prone to it: texts are only ever added at the end, so their pages aren't split in the middle.
+In a test with 6,000 generated texts, 1,200 of them deleted, nothing was left after the
+merge. That is one test, not proof, and nothing is built for it. For step 2a, the options:
+
+- leave it so, and say no more than "deleted text leaves the index; traces of single words may
+  stay for a week";
+- `VACUUM` here too, at most once a week. For a file of 1 GiB: 11 s on an M2 Pro (many times
+  that on a slow disk), 2 GiB more disk space meanwhile, and about 3 GiB written besides the
+  merge's. It can't be done in steps, and while it runs no text is stored;
+- if the space isn't there, or for a budget well above 1 GiB, delete the index and read the
+  documents again: slower by far, but it needs no space.
 
 What removes a text:
 

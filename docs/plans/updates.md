@@ -61,7 +61,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
-| `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `vesper-branding` (its icon) |
+| `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open, `plasma-discover`, `vesper-theme` (the color schemes) |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo (once the open changes to it are merged) | `plasma-nm`, the QML modules it imports |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
@@ -102,9 +102,9 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   package: their hashes must be the ones in its `.dsc`, and they must hold what the
   checkout does, or the build stops and asks for a new version.
 - **Raising the version is checked three times.** On every push CI compares the branch with
-  where it left `main` (`tools/deb-version.sh`; on `main`, with what it was before the push): changed code needs a new version, changed
-  packaging a new revision, one per pull request (only a warning until the first package
-  is published). `ORIG_DIR` catches it when building.
+  where it left `main` (`tools/deb-version.sh`; on `main`, with what it was before the push):
+  changed code needs a higher version, changed packaging a higher revision, in Debian's order,
+  one per pull request (only a warning until the first package is published). `ORIG_DIR` catches it when building.
   Publishing refuses different bytes under an existing version (step 4 of the order of
   work, not built yet); only that also sees a change that comes from the tools, such as a
   newer compiler.
@@ -128,8 +128,8 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   `tests/packages/upgrade.sh NEW.deb OLD.deb` with the published one: it upgrades and compares
   every file, folder and link. Until then CI runs it with the new package under an older
   number, which tries the installation scripts.
-- **What goes in:** only files git tracks; an unknown file in the folder stops the build,
-  so a private note is never published. The crates are downloaded for every build and
+- **What goes in:** only plain files that git tracks; an unknown file or a symbolic link in
+  the folder stops the build, so a private file is never published. The crates are downloaded for every build and
   checked against `Cargo.lock`.
 - **Dates come from the changelog**, not the clock or the commit, and the build folder's
   path is kept out of the program, so the same source gives the same bytes anywhere. CI
@@ -142,6 +142,10 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   changes, and the build fails if it is out of date. An unknown license, a crate that names
   nobody or a file that says something else than its entry stops it, for a person to look
   at.
+- **The Rust standard library** is inside the program too. `Static-Built-Using` names the
+  Debian source it comes from, in the exact version (`rustc (= 1.85.1+dfsg1-1+deb13u1)`):
+  `debian/rules` asks dpkg which package the library in use belongs to, and CI compares it
+  with the build's `.buildinfo`.
 - **Debug symbols** go into a package of their own, `vesper-search-dbgsym`, which nobody
   installs unless they look into a crash. The repository publishes it too.
 - **Few overrides:** debhelper does the rest. The one that matters: its scripts for user
