@@ -921,7 +921,8 @@ focus returns to the tile. Baloo's own page stays one button away.
 - The helper's result is shown as plain messages chosen by the page, not its raw
   output (which can include `systemctl` text with paths). The helper gains distinct
   exit codes: the runner switch failed (nothing changed), or the switch worked but
-  starting or stopping the service didn't (shown as a warning with Retry).
+  starting or stopping the service didn't, or the running launcher couldn't be told and
+  keeps the old search until the next login (both shown as a warning with Retry).
 - The helper takes a lock (`flock` on a file in `$XDG_RUNTIME_DIR`) around its two
   writes, so two switches at once (two windows, or the CLI) can't leave both runners on.
 - While Baloo is in use: one line (Vesper's image indexes file names only, which users
