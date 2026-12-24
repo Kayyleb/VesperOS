@@ -106,6 +106,21 @@ done
 make_id clean
 [ "$(get clean build_id)" = "$want" ] || fail "strays removed: $(cat "$work/out")"
 
+# Pictures the wallpaper script takes although git ignores them: another spelling of the
+# extension (git on Linux tells .JPG from .jpg).
+git -C "$work/clean" config core.ignoreCase false
+for picture in light.JPG Dark.Jpeg 'two words.PNG'; do
+	leave "default-wallpapers/$picture"
+	[ -z "$(git -C "$work/clean" status --porcelain)" ] || fail "git doesn't ignore $picture, so this tests nothing"
+	make_id clean
+	[ "$(get clean build_id)" = "$want-dirty" ] || fail "ignored but a wallpaper, $picture: $(get clean build_id)"
+	grep -qF "$picture" "$work/out" || fail "dirty without saying why: $(cat "$work/out")"
+	rm "$work/clean/default-wallpapers/$picture"
+done
+leave default-wallpapers/.DS_Store
+make_id clean
+[ "$(get clean build_id)" = "$want" ] || fail "a hidden file the wallpaper script skips: $(cat "$work/out")"
+
 # A second work tree, where .git is a file.
 git -C "$work/clean" worktree add -q --detach "$work/tree"
 make_id tree
@@ -197,6 +212,30 @@ report "$want" "$want" "$other" >"$work/report"
 refused 'an image.json for another commit'
 report "$want" "$want-dirty" "$commit" >"$work/report"
 refused 'an image.json that differs from os-release'
+# One identity, in one place each. changed SED: the good report, changed.
+changed() {
+	report "$want" "$want" "$commit" | tr -d '\r' | sed "$1" >"$work/report"
+	if report "$want" "$want" "$commit" | tr -d '\r' | cmp -s - "$work/report"; then fail "[$1] changed nothing"; fi
+}
+again() { sed "s/^{.*/&~$1/;y/~/\n/" "$work/good" >"$work/report"; }
+report "$want" "$want" "$commit" | tr -d '\r' >"$work/good"
+again 'BUILD_ID="other"'
+refused 'a second BUILD_ID'
+sed "s/^BUILD_ID=\"$want\"/&~BUILD_ID=\"other\"/;y/~/\n/;s/\"build_id\": \"[^\"]*\"/\"build_id\": \"other\"/" "$work/good" >"$work/report"
+grep -q '"build_id": "other"' "$work/report" || fail 'the report was not changed'
+refused 'a second BUILD_ID that image.json names'
+again 'BUILD_ID=other'
+refused 'a second BUILD_ID without quotes'
+again '{"build_id": "other"}'
+refused 'a second image.json'
+changed 's/^{/{"build_id": "other", /'
+refused 'a build_id given twice'
+changed 's/, "date"/, "note": "\\"commit\\": \\"x\\"", "date"/'
+check || fail "refuses one more key: $(cat "$work/out")"
+changed 's/"build_id": "[^"]*", "commit": "[^"]*"/"note": "x"/'
+refused 'an image.json without the two'
+changed 's/}$//'
+refused 'an image.json cut short'
 printf '== image\n== cmdline\n' >"$work/report"
 refused 'an image without an identity'
 

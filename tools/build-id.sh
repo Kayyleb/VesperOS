@@ -25,8 +25,10 @@ case $version in
 '' | *[!0-9A-Za-z.~+]*) echo "build-id: no usable VERSION_ID in 0200-branding ('$version')" >&2; exit 1 ;;
 esac
 
-# Files in config/ that .gitignore names are left out of git's list, but still go into the
-# image. All of them (standard input) except the ones the build itself puts there.
+# Files that .gitignore names are left out of git's list, but in config/ they still go into
+# the image, and in default-wallpapers/ tools/default-wallpapers.py takes them: .gitignore
+# lets .jpg through, not .JPG, which the script takes too. All of them (standard input) except
+# the ones the build itself puts there and the hidden files that script skips.
 strays() {
 	while IFS= read -r file; do
 		case $file in
@@ -35,6 +37,7 @@ strays() {
 		config/includes.chroot/usr/share/vesper/image.json) ;;
 		config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz) ;;
 		config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256) ;;
+		default-wallpapers/.*) ;;
 		# Made from default-wallpapers/, where a new or changed picture does count.
 		config/includes.chroot/usr/src/vesper/wallpapers/*) ;;
 		config/packages.chroot/vesper-search_*.deb) ;;
@@ -57,7 +60,7 @@ if [ -e .git ]; then
 	# Files git doesn't know go into the image too, so they count. File modes don't: `make
 	# iso` sets them.
 	changes=$(git -c core.fileMode=false status --porcelain --untracked-files=normal)
-	ignored=$(git ls-files --others --ignored --exclude-standard -- config)
+	ignored=$(git ls-files --others --ignored --exclude-standard -- config default-wallpapers)
 	extra=$(printf '%s\n' "$ignored" | strays)
 	if [ -n "$changes$extra" ]; then
 		id=$id-dirty
