@@ -16,14 +16,20 @@
 # over the desktop the other checks measure. The guest's boot report says when it was drawn
 # and in which mode. Alt+Right and Alt+Left must turn its page (keys reach it at login). A
 # step starts Welcome again, which must not open a second window, and waits for the
-# installer. Tab and Enter on "Install Vesper" must start calamares and show it
+# installer. Tab and Enter on "Install Vesper" must start calamares and show its window
 # over Welcome (the screen changes beside Welcome and where Welcome is). The guest ends calamares and waits until
-# vesper-install has cleaned up; then Tab and Enter on "Try it first", and Tab and Enter on
-# "Start using Vesper" must close Welcome, and only then is baseline.png taken: the empty desktop.
+# vesper-install has cleaned up. Tab and Enter on "Try it first" must leave the same window
+# open on its other page, and only Tab and Enter on "Start using Vesper" close it; then
+# baseline.png is taken: the empty desktop.
+# Which app a window belongs to is KWin's word (the guest asks it), never the colors of a
+# frame alone: those say that something shows, and that the desktop is back.
 # With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
 # least 2% of the screen (the grid gives way to results), and Escape must restore the
-# desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
-# Breeze background), then exit the shell and check desktop recovery again.
+# desktop to 90% of its original sky fraction. The guest checks the panels' widgets. Reopen
+# the launcher, launch Konsole (>=8%
+# Breeze background, and the active window is Konsole's), then exit the shell and check
+# desktop recovery again. Meta+1 must open the dock's first app, the file manager, and Tab and
+# Enter in the launcher the first app under Development in its grid.
 # Still on the light desktop (so recovery uses the same baseline), turn on the
 # Vesper file-search trial the way a user can: a step opens Vesper Settings;
 # then type "file search" and Enter (its File Search page, Back focused). Once the page has
@@ -33,12 +39,14 @@
 # vesper-search.service is enabled and running: checked before any search,
 # since a search with Vesper's runner on could start the service by itself. The next step
 # confirms the helper's state and creates a fresh text file. After 5 s
-# for indexing, search its name with Meta and press Enter. Replace the opened
+# for indexing, search its name with Meta and press Enter: the launcher must ask Vesper's
+# search to open it (the guest watches the session bus; Baloo knows the file too). Replace the opened
 # document's contents, save, and have the guest look for them in that exact file.
 # Close the editor and check desktop recovery, then switch back the same way
-# ("Use Baloo") and have the guest confirm Baloo and the disabled, stopped unit
-# before changing appearance. The
-# CI runs (420 s or longer) start these interactions at the first light frame. All interactions share the boot deadline.
+# ("Use Baloo") and have the guest confirm Baloo and the disabled, stopped unit. Another
+# file must then open from Baloo. The
+# CI runs (420 s or longer) start these interactions at the first light frame. All interactions
+# share a deadline 180 s after SECONDS: a slow machine, or a few second tries, may take longer.
 # Restore light after the dark check and verify final.png at the requested end.
 # Short diagnostic runs keep their initial observation and then exercise the UI.
 # With DARK_COLOR too, once those checks pass a step switches the desktop to dark
@@ -204,7 +212,7 @@ monitor_raw() {
     remaining=0
     if [ -n "$ui_deadline" ]; then
         remaining=$((ui_deadline - $(date +%s)))
-        [ "$remaining" -gt 0 ] || fail 'UI checks exceeded the boot duration'
+        [ "$remaining" -gt 0 ] || fail 'UI checks exceeded their deadline'
     fi
     python3 - "$1" "$pid" "$remaining" <<'PY'
 import os
@@ -341,7 +349,7 @@ check_light_frame() {
 
 ui_sleep() {
     if [ -n "$ui_deadline" ] && [ "$(( $(date +%s) + $1 ))" -ge "$ui_deadline" ]; then
-        fail 'UI checks exceeded the boot duration'
+        fail 'UI checks exceeded their deadline'
     fi
     if [ -n "$ui_running" ]; then
         sleep_end=$(( $(date +%s) + $1 ))
@@ -359,17 +367,20 @@ ui_sleep() {
 
 # Wait up to $2 s until the running step says $1: a word on its way, or "ok" at its end. Stops
 # at once if the step fails, with $guest_word saying why; on a timeout $guest_word is empty.
+# $guest_text is what it added to its word.
 # The UART file is in the private workspace, so reusing OUTDIR cannot supply an answer.
 step_says() {
     waited=0
+    guest_text=
     while :; do
         guest_word=$(awk -v word="$1" -v step=" $step_number $step" '
             { sub(/\r$/, "") }
             $0 == word step { said = 1 }
+            index($0, word step ": ") == 1 { said = 1; print substr($0, length(word step ": ") + 1); exit }
             index($0, "failed" step ": ") == 1 { failed = 1; print substr($0, length("failed" step ": ") + 1) }
             END { exit said ? 0 : failed ? 2 : 1 }' probe.log)
         case $? in
-            0) guest_word=; return ;;
+            0) guest_text=$guest_word; guest_word=; return ;;
             2) return 1 ;;
         esac
         check_alive
@@ -506,7 +517,7 @@ check_welcome() {
             turn_page alt-left welcome-back.png first || :
         fi
         press_keys tab ret
-        if step_says ok 25; then
+        if step_says installer 25; then
             started=yes
             break
         fi
@@ -518,6 +529,7 @@ check_welcome() {
         ui_sleep 1
         waited=$((waited + 1))
     done
+    step_says ok 45 || step_failed 'the window over Welcome is not the installer (welcome-installer.png)'
     start_step endinstaller
     step_says ok 30 || step_failed 'the installer did not end, or vesper-install did not clean up after it'
     ui_sleep 2
@@ -530,16 +542,18 @@ check_welcome() {
             # A lost key may have opened the installer again or the network settings.
             echo '::warning::closing Welcome needed a second try (welcome-tried.png)'
             start_step reopen
-            ui_sleep 3
+            step_says ok 30 || :
+            ui_sleep 2
             # From the first page's heading, the same button again.
             press_keys alt-right alt-left tab tab ret
         fi
         ui_sleep 2
         capture welcome-tried.png 0
         area_changed welcome-tried.png --middle 0.01 || continue  # "Try it first" didn't move on.
+        # The same window must still be there: only the next button may close it.
+        start_step finish
+        step_says open 20 || continue
         press_keys tab ret  # "Start using Vesper".
-        ui_sleep 2
-        start_step closed
         if step_says ok 20; then
             finished=yes
             break
@@ -570,7 +584,7 @@ while :; do
         capture "$(printf 'shot-%04ds.png' "$next")" "$next"
         next=$((next + 30))
         if [ "$duration" -ge 420 ] && [ -n "$expect_color" ] && light_visible; then
-            ui_deadline=$((start + duration))
+            ui_deadline=$((start + duration + 180))
             ui_running=yes
             check_welcome
             break
@@ -643,6 +657,17 @@ wait_launcher() {
     done
 }
 
+# Close the app that has the keyboard: $1 names the screenshots, $2 is the guest's word that it
+# is closed.
+close_app() {
+    ui_sleep 2  # It draws itself.
+    capture "$1.png" 0
+    monitor 'sendkey alt-f4' || fail 'sendkey failed'
+    launcher_start=$(date +%s)
+    step_says "$2" 20 || step_failed "Alt+F4 did not close the app ($1.png)"
+    wait_launcher closed 20 "$1-closed.png" || fail "desktop did not recover within 20s after closing the app ($1-closed.png)"
+}
+
 if [ -n "$expect_color" ]; then
     launcher_start=$(date +%s)
     monitor 'sendkey meta_l' || fail 'sendkey failed'
@@ -668,6 +693,9 @@ if [ -n "$expect_color" ]; then
         fail "launcher did not close within 20s: launcher-closed.png fraction $fraction did not recover to 90% of $final_fraction"
     reason="$reason, launcher opened after ${open_at}s and closed after ${launcher_elapsed}s"
 
+    start_step apps
+    step_says panels 20 || step_failed "the top bar or the dock is not Vesper's"
+    ui_sleep 2  # KRunner closes.
     # Twice, as a key can be lost while the name is typed.
     for attempt in 1 2; do
         if [ "$attempt" = 2 ]; then
@@ -691,6 +719,7 @@ if [ -n "$expect_color" ]; then
             fail "launcher did not launch Konsole within 30s, twice: launcher-launched.png fraction $fraction near #232627 was below 8%"
     done
     reason="$reason, Konsole launched after ${launcher_elapsed}s"
+    step_says konsole 20 || step_failed 'searching for Konsole opened another app (launcher-launched.png)'
 
     for attempt in 1 2; do
         if [ "$attempt" = 2 ]; then
@@ -704,6 +733,40 @@ if [ -n "$expect_color" ]; then
         [ "$attempt" = 1 ] ||
             fail "desktop did not recover within 20s after Konsole exited, twice: launcher-after.png fraction $fraction did not recover to 90% of $final_fraction"
     done
+    step_says konsoleclosed 20 || step_failed 'Konsole did not close (launcher-after.png)'
+
+    monitor 'sendkey meta_l-1' || fail 'sendkey failed'
+    step_says dock 30 || {
+        capture dock-app.png 0
+        step_failed "Meta+1 did not open the dock's first app, the file manager (dock-app.png)"
+    }
+    close_app dock-app dockclosed
+
+    launcher_start=$(date +%s)
+    monitor 'sendkey meta_l' || fail 'sendkey failed'
+    wait_launcher open 30 launcher-grid.png || fail 'launcher did not open for its app grid within 30s (launcher-grid.png)'
+    ui_sleep 1
+    capture launcher-grid.png 0
+    # Twice, if the key is lost. (Never once it worked: the next category is another one.)
+    for attempt in 1 2; do
+        monitor 'sendkey tab' || fail 'sendkey failed'
+        ui_sleep 2
+        capture launcher-category.png 0
+        category_change=$(python3 -I "$harness_dir/frame_color.py" --diff artifacts/launcher-grid.png \
+            artifacts/launcher-category.png) || fail 'cannot compare launcher-grid.png and launcher-category.png'
+        if LC_ALL=C awk -v f="$category_change" 'BEGIN { exit !(f >= 0.02) }'; then break; fi
+        [ "$attempt" = 1 ] ||
+            fail "Tab did not choose a category in the launcher: launcher-category.png differs from launcher-grid.png in $category_change of pixels"
+        echo '::warning::choosing a category in the launcher needed a second try'
+    done
+    monitor 'sendkey ret' || fail 'sendkey failed'
+    step_says grid 45 || {
+        capture grid-app.png 0
+        step_failed "Enter in the launcher's grid did not open an app of the category (launcher-category.png, grid-app.png)"
+    }
+    grid_app=$guest_text
+    close_app grid-app ok
+    reason="$reason, dock and app grid opened apps ($grid_app)"
 fi
 
 # Wait up to $2 s for a window over the desktop: $1 differs from the light baseline in
@@ -760,31 +823,36 @@ switch_file_search() {
         fail "desktop did not recover within 20s after closing Vesper Settings (settings-$1-closed.png)"
 }
 
-# Open the probe file from the launcher by its name. Fails, with $probe_miss saying why, if
-# no window shows up.
+# Open file $2 from the launcher by its name, while step $1 watches which search opens it.
+# Fails, with $probe_miss saying why, if no window shows it or the other search did.
 open_probe_file() {
+    frames=file-${1#open}  # The screenshots' names: file-vesper-..., file-baloo-...
+    start_step "$1"
+    step_says watching 20 || step_failed 'file probe failed: nothing watches which search opens the file'
+    ui_sleep 1  # KRunner closes.
     launcher_start=$(date +%s)
     monitor 'sendkey meta_l' || fail 'sendkey failed'
-    wait_launcher open 20 file-launcher.png || fail 'file probe launcher did not open'
+    wait_launcher open 20 "$frames-launcher.png" || fail 'file probe launcher did not open'
     # An editor left open by a first try looks like the launcher to that check.
     if [ "$attempt" = 2 ]; then ui_sleep 3; fi
-    monitor "type $probe" || fail 'could not type probe filename'
+    monitor "type $2" || fail 'could not type probe filename'
     ui_sleep 5
-    capture file-results.png 0
+    capture "$frames-results.png" 0
     monitor 'sendkey ret' || fail 'sendkey failed'
-    ui_sleep 5
-    capture file-opened.png 0
+    probe_miss="the launcher did not open the file from the search in use ($frames-results.png)"
+    step_says ok 40 || { capture "$frames-opened.png" 0; return 1; }
+    ui_sleep 4  # The editor loads the file.
+    capture "$frames-opened.png" 0
     editor_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
-        artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
-    probe_miss="editor frame differs from desktop in only $editor_change of pixels (file-opened.png)"
-    guest_word=
+        "artifacts/$frames-opened.png") || fail 'cannot compare editor and desktop frames'
+    probe_miss="editor frame differs from desktop in only $editor_change of pixels ($frames-opened.png)"
     LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }'
 }
 
 # Even a plausible application screenshot cannot identify its document: replace its text,
 # save, and have the guest look for that text in the file.
 edit_probe_file() {
-    probe_miss='the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it'
+    probe_miss="the launcher did not find the file ($frames-results.png), or the opened editor did not save the challenge to it"
     monitor 'sendkey ctrl-a' || fail 'sendkey failed'
     monitor "type edited-$nonce" || fail 'could not type probe challenge'
     monitor 'sendkey ctrl-s' || fail 'sendkey failed'
@@ -793,8 +861,31 @@ edit_probe_file() {
     step_says ok 25
 }
 
+# Open file $1 with step $2 watching, run $3 (if given) on it, and close the editor. Twice: a
+# shared build machine can freeze for a second, longer than any keyboard buffer
+# lasts, and the name or the text comes out garbled. A launcher that really can't find
+# the file fails both times. A first miss is shown as a warning.
+probe_file() {
+    opened=
+    for attempt in 1 2; do
+        if [ "$attempt" = 2 ]; then
+            echo "::warning::the file check needed a second try ($frames-results-1.png shows what was typed)"
+            cp "artifacts/$frames-results.png" "artifacts/$frames-results-1.png"
+            monitor 'sendkey esc' || fail 'sendkey failed'  # A launcher or KRunner left open.
+            ui_sleep 1
+        fi
+        if open_probe_file "$2" "$1" && ${3:-:}; then
+            opened=yes
+            break
+        fi
+    done
+    [ -n "$opened" ] || step_failed "file probe failed: $probe_miss"
+    monitor 'sendkey alt-f4' || fail 'sendkey failed'
+    launcher_start=$(date +%s)
+    wait_launcher closed 20 "$frames-after.png" || fail 'file probe desktop did not recover after closing editor'
+}
+
 if [ -n "$expect_color" ]; then
-    probe=vesperprobe-$nonce.txt
     # The step was started before the switch, while Baloo is in use, so typing its line in
     # KRunner could not start Vesper's search; and nothing is typed until it has checked the service.
     switch_file_search vesper
@@ -804,28 +895,7 @@ if [ -n "$expect_color" ]; then
     step_says ok 40 ||
         step_failed 'file probe setup failed: the File Search page did not switch to vesper, or the guest did not create the file'
     ui_sleep 5
-    # Twice: a shared build machine can freeze for a second, longer than any keyboard buffer
-    # lasts, and the name or the text comes out garbled. A launcher that really can't find
-    # the file fails both times. A first miss is shown as a warning.
-    saved=
-    for attempt in 1 2; do
-        if [ "$attempt" = 2 ]; then
-            echo '::warning::the file check needed a second try (file-results-1.png shows what was typed)'
-            cp artifacts/file-results.png artifacts/file-results-1.png
-            monitor 'sendkey esc' || fail 'sendkey failed'  # A launcher or KRunner left open.
-            ui_sleep 1
-        fi
-        if open_probe_file && edit_probe_file; then
-            saved=yes
-            break
-        fi
-    done
-    [ -n "$saved" ] || {
-        step_failed "file probe failed: $probe_miss"
-    }
-    monitor 'sendkey alt-f4' || fail 'sendkey failed'
-    launcher_start=$(date +%s)
-    wait_launcher closed 20 file-after.png || fail 'file probe desktop did not recover after closing editor'
+    probe_file "vesperprobe-$nonce.txt" openvesper edit_probe_file
     reason="$reason, indexed file opened and saved"
 
     switch_file_search baloo
@@ -834,6 +904,8 @@ if [ -n "$expect_color" ]; then
     start_step balooback
     step_says ok 60 ||
         step_failed 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still enabled or running'
+    # The launcher itself must have changed back, not only the settings.
+    probe_file "balooprobe-$nonce.txt" openbaloo
     reason="$reason, switched in Settings and back"
 fi
 
@@ -865,7 +937,7 @@ if [ -n "$ui_deadline" ]; then
         launcher_start=$(date +%s)
         wait_launcher closed 30 light-restored.png || fail 'light desktop did not return after dark-mode check'
     fi
-    [ "$(date +%s)" -le "$ui_deadline" ] || fail 'UI checks exceeded the boot duration'
+    [ "$(date +%s)" -le "$ui_deadline" ] || fail 'UI checks exceeded their deadline'
     ui_deadline=
     while [ "$(( $(date +%s) - start ))" -lt "$duration" ]; do
         check_alive
