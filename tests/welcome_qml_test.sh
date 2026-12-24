@@ -40,10 +40,13 @@ cp "$app"/*.qml "$app"/*.svg "$work/with/"
 cp "$app"/*.qml "$app"/*.svg "$work/without/"
 cp tests/welcome_qml/tst_Welcome.qml "$work/with/"
 cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
-# The main button's colors in each color scheme we ship: its window, fill and text.
+# The main button's colors in each color scheme we ship: its window, fill and text. The schemes
+# are among the image's own files, or in one of our packages.
 {
     echo 'const list = ['
-    for scheme in config/includes.chroot/usr/share/color-schemes/Vesper*.colors; do
+    for scheme in config/includes.chroot/usr/share/color-schemes/Vesper*.colors \
+        src/*/usr/share/color-schemes/Vesper*.colors; do
+        [ -f "$scheme" ] || continue
         awk -v name="$(basename "$scheme" .colors)" '
             /^\[/ { group = $0; next }
             { value = $0; sub(/^[^=]*=/, "", value); split(value, c, ",") }
@@ -54,6 +57,8 @@ cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
     done
     echo ']'
 } >"$work/with/Schemes.js"
+[ "$(grep -c 'name: "Vesper' "$work/with/Schemes.js")" -ge 10 ] ||
+    { echo 'FAIL: not all ten color schemes were found' >&2; exit 1; }
 
 # The buttons really run their commands (Plasma's executable engine); these stand-ins record
 # them instead of opening anything.
