@@ -3,12 +3,15 @@
 #
 #   made       a file no package owns, in a program folder: a hook, or a package's installation
 #              script, makes it from things that do have a source
-#   changed    a package's file that one of our hooks changes on purpose; its exact path
+#   copy       a file no package owns that is a copy of a package's: copy PATH FROM REASON, both
+#              exact; the two are compared
+#   changed    a package's file, or one in config/includes.chroot, that one of our hooks changes
+#              on purpose; its exact path
 #   no-source  a source package we owe no source for and can't list (none today); its exact
 #              name. The report names each one, also in its last line
 #
-# Files that are the same as in config/includes.chroot need no line. Compiled programs and
-# firmware can't be excused here. Add a line only once you know what makes the file, and say so.
+# Files that are as in config/includes.chroot at the ISO's commit need no line. Compiled programs
+# and firmware can't be excused here. Add a line only once you know what makes the file, and say so.
 
 # Our hooks
 made     /usr/lib/os-release  0200-branding writes it; Debian's own is os-release.debian beside it
@@ -16,6 +19,7 @@ made     /usr/local/share/applications/org.kde.kdeconnect.app.desktop  0170-desk
 made     /usr/local/share/applications/org.kde.kdeconnect.sms.desktop  0170-desktop-defaults, from KDE Connect's own entry
 changed  /usr/share/applications/calamares-install-debian.desktop  0400-installer: "Install Vesper"
 changed  /usr/share/calamares/helpers/calamares-sources-final  0400-installer: keeps contrib for installed systems
+changed  /etc/calamares/branding/vesper/branding.desc  0400-installer fills in the version
 
 # Packages' installation scripts, and our hooks that run the same programs
 made     /usr/lib/locale/locale-archive  locale-gen (0110-locale), from the locales package's files
@@ -27,5 +31,5 @@ made     /usr/lib/*/gtk-3.0/*/immodules.cache  GTK's index of installed input me
 made     /usr/lib/*/graphviz/config6a  "dot -c" lists graphviz's own plugins, when libgvc6 is installed
 made     /usr/lib/*/vlc/plugins/plugins.dat  vlc-cache-gen's index of VLC's own plugins
 made     /usr/local/share/applications/mimeinfo.cache  update-desktop-database, from the launcher entries we put there
-made     /etc/ufw/after.init  ufw's installation script copies it from /usr/share/ufw
-made     /etc/ufw/before.init  ufw's installation script copies it from /usr/share/ufw
+copy     /etc/ufw/after.init  /usr/share/ufw/after.init  ufw's installation script
+copy     /etc/ufw/before.init  /usr/share/ufw/before.init  ufw's installation script
