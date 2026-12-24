@@ -36,7 +36,9 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -47,10 +49,10 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 use crate::query::{Filters, Query};
-use crate::search::{Hit, Within, under};
+use crate::search::Hit;
 use crate::store::{
     self, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, check_side_files,
-    conditions, create_file, existing, fold_char, follow_link, phrase, remove_stale_staging,
+    conditions, create_file, existing, fold, fold_char, follow_link, phrase, remove_stale_staging,
 };
 
 /// SQLite's `application_id` for a content index ("VSC1").
@@ -1378,23 +1380,11 @@ pub fn search_content(
         return Ok(Found::default());
     }
     store.snapshot(|| {
-        let within: Within = if f.within.is_empty() {
-            None
-        } else {
-            let mut set = HashSet::new();
-            for text in &f.within {
-                set.extend(store.folders_named(text)?);
-            }
-            if set.is_empty() {
-                return Ok(Found::default());
-            }
-            Some(set)
-        };
         let mut read = Reader {
             store,
             expr: &expr,
             filters: f,
-            within: &within,
+            named: HashMap::new(),
             keep,
             limit,
             parts: HashMap::new(),
@@ -1423,7 +1413,8 @@ struct Reader<'a> {
     store: &'a Store,
     expr: &'a str,
     filters: &'a Filters,
-    within: &'a Within,
+    /// Whether a folder's name has one of the `in:` texts, for the folders met.
+    named: HashMap<i64, bool>,
     keep: &'a dyn Fn(&Path) -> bool,
     limit: usize,
     parts: HashMap<i64, (i64, Vec<u8>)>,
@@ -1451,6 +1442,39 @@ impl Reader<'_> {
         }
     }
 
+    /// Whether a folder above entry `id`, whose path was just read, has a name with one of the
+    /// `in:` texts in it (its root included, itself not). Looked up match by match: the list of
+    /// every such folder (as `search` makes it) can take longer than the whole budget.
+    fn within(&mut self, id: i64) -> bool {
+        let texts = &self.filters.within;
+        if texts.is_empty() {
+            return true;
+        }
+        let mut current = self.parts.get(&id).map_or(0, |(parent, _)| *parent);
+        // Bounded as `path_of` is.
+        for _ in 0..4096 {
+            let Some((parent, raw)) = self.parts.get(&current) else {
+                return false;
+            };
+            let named = *self.named.entry(current).or_insert_with(|| {
+                // A root's is its whole path; its name is the last part, as in the index.
+                let name = match parent {
+                    0 => Path::new(OsStr::from_bytes(raw))
+                        .file_name()
+                        .map_or(raw.as_slice(), OsStr::as_bytes),
+                    _ => raw,
+                };
+                let name = fold(name);
+                texts.iter().any(|t| name.contains(t.as_str()))
+            });
+            if named {
+                return true;
+            }
+            current = *parent;
+        }
+        false
+    }
+
     fn read(&mut self, sql: &str, values: Vec<Value>) -> Result<()> {
         if self.hits.len() >= self.limit {
             return Ok(());
@@ -1470,7 +1494,7 @@ impl Reader<'_> {
             let Some(path) = path else {
                 continue;
             };
-            if under(id, &self.parts, self.within) && (self.keep)(&path) {
+            if self.within(id) && (self.keep)(&path) {
                 self.hits.push(Hit {
                     id,
                     path,

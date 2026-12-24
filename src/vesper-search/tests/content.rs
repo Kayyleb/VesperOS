@@ -1181,6 +1181,37 @@ fn a_save_and_an_exclusion_leave_no_old_text() {
     assert!(!e.needs_checkpoint && !bytes("narwhaltrombone"));
 }
 
+/// Finding the folders of `in:` is part of the time budget: with none left, a search takes
+/// far less than listing them does.
+#[test]
+fn an_in_filter_stops_at_the_deadline_too() {
+    let mut x = Index::new();
+    x.s.begin().unwrap();
+    for i in 0..20_000 {
+        x.dir(x.root, &format!("a{i}"));
+    }
+    x.doc("text.txt", "an okapi");
+    x.s.commit().unwrap();
+    let fastest = |f: &dyn Fn()| {
+        (0..5)
+            .map(|_| {
+                let start = Instant::now();
+                f();
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let listing = fastest(&|| assert_eq!(x.s.folders_named("a").unwrap().len(), 20_000));
+    let search = fastest(&|| {
+        x.find_with("okapi in:a", rowid_only(Duration::ZERO));
+    });
+    assert!(
+        search < listing / 4,
+        "{search:?} with no time, listing {listing:?}"
+    );
+}
+
 #[test]
 fn capitals_the_tokenizer_doesnt_know_are_found() {
     let mut x = Index::new();
