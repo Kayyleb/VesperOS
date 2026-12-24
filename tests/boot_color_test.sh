@@ -570,7 +570,7 @@ class KRunner:
         if "newfile" in words and failure == "late-setup":
             (fixtures / "clock").write_text("418")
         if "vesper" in words and failure == "late-settings":
-            (fixtures / "clock").write_text("353")
+            (fixtures / "clock").write_text("355")
 
     def done(self):
         return self.process.poll() is not None
