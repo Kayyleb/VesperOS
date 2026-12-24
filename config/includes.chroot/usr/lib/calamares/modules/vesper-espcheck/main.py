@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-# Vesper: a Calamares job that stops the install if the EFI partition (ESP) chosen for
-# Vesper already has a Debian boot loader (EFI/debian/grub.cfg). Debian's signed GRUB, which
-# Vesper uses too, always reads that file on its own ESP, so the computer would start
-# Debian's menu and never reach Vesper's.
+# Vesper: a Calamares job that stops an install that would not start afterwards.
+#
+# - The EFI partition (ESP) chosen for Vesper already has a Debian boot loader
+#   (EFI/debian/grub.cfg). Debian's signed GRUB, which Vesper uses too, always reads that
+#   file on its own ESP, so the computer would start Debian's menu and never reach Vesper's.
+# - An encrypted / without an unencrypted /boot: GRUB can't open the disk (partition.conf).
+# - / or /boot would keep what is on them. An earlier Vesper there may have left the key that
+#   opens the disk in an initrd, and Calamares neither notices nor removes it.
+# - "Replace a partition" or "Install alongside" on a disk with an old partition table (MBR),
+#   which has room for four partitions of the usual kind. Vesper needs two, and Calamares only
+#   finds out that there is no room after it has shrunk or deleted what was there.
 #
 # It runs twice (0400-installer.hook.chroot checks the order):
 #
@@ -10,8 +17,9 @@
 #                          reads what the installer is about to do and refuses a bad choice.
 #                          Its config, vesper-espcheck-plan.conf, says "when: plan".
 #   vesper-espcheck        right after "mount", before anything is copied: a second look, at
-#                          the partition really mounted. By then the disks have changed, so
-#                          its message says to restart the live system before trying again.
+#                          the partitions really mounted (Calamares only logs a mount that
+#                          fails, and goes on). By then the disks have changed, so its
+#                          message says to restart the live system before trying again.
 #
 # The "Install Vesper" launcher (vesper-install) warns before the installer opens; these
 # catch someone who goes on and picks that partition all the same.
@@ -21,14 +29,15 @@
 # replace, alongside or manual). But the Summary page, which nobody can skip, works out the
 # same list and writes it to the installer's log (FillGlobalStorageJob::createPartitionList;
 # the log always has these lines, whatever the debug level). So the first job reads the last
-# list there: each partition's device (empty for a new one), mount point, and whether it will
-# be formatted ("claimed"). The build fails if Calamares no longer has those texts (the
+# list there: each partition's disk, device (empty for a new one), mount point, whether it will
+# be formatted ("claimed"), and "luksMapperName:" for an encrypted one. The build fails if Calamares no longer has those texts (the
 # 0400-installer hook). Without a list, only "Erase disk" goes on, which always makes a new
 # ESP. With one it is checked too: a mount point given to another disk's partition in Manual
 # mode, before going back and choosing "Erase disk" on this one, is still in the plan.
 #
-# On UEFI both also check that exactly one partition is the ESP, and the second that it is
-# the one mounted under the target. They skip only BIOS installs.
+# Both also check that exactly one partition is /, at most one /boot, and on UEFI exactly one
+# the ESP, and the second that they are the ones mounted under the target. BIOS installs have
+# no ESP to check.
 import os
 import re
 import stat
@@ -58,19 +67,38 @@ PLAN_STEPS = (
     "1. Close this window and open \"Install Vesper\" again.\n"
 ) + OWN_ESP.format(2, 3, 4)
 
+MOUNT_TITLE = "Vesper can't be installed on these partitions"
+MOUNT_STEPS = (
+    "Restart the computer from the Vesper live system. The installer has already changed the "
+    "disks, so check the partitions before trying again."
+)
+PLAN_AGAIN = (
+    "Your disks, and the systems on them, are as they were. Close this window, open \"Install "
+    "Vesper\" again and choose \"Manual partitioning\".\n"
+)
+BOOT_STEPS = PLAN_AGAIN + (
+    "Besides the encrypted partition for / create one of 2 GiB, ext4, not encrypted, with the "
+    "mount point /boot. Or choose \"Erase disk\", which does this by itself."
+)
+FORMAT_STEPS = PLAN_AGAIN + "Edit the partition and choose \"Format\". That deletes what is on it."
+MBR_STEPS = PLAN_AGAIN + (
+    "Create an unencrypted ext4 partition of 2 GiB with the mount point /boot, and one with the "
+    "mount point /. If the disk is out of primary partitions, make them logical ones."
+)
+
 
 def pretty_name():
-    return "Checking the EFI partition"
+    return "Checking the partitions"
 
 
-def fail(problem):
+def fail(problem, title=TITLE, steps=STEPS):
     libcalamares.utils.warning("vesper-espcheck: " + problem)
-    return (TITLE, problem + "\n\n" + STEPS)
+    return (title, problem + "\n\n" + steps)
 
 
-def refuse(problem):
+def refuse(problem, steps=PLAN_STEPS):
     libcalamares.utils.warning("vesper-espcheck@plan: " + problem)
-    return (PLAN_TITLE, problem + "\n\n" + PLAN_STEPS)
+    return (PLAN_TITLE, problem + "\n\n" + steps)
 
 
 def child_ci(directory, name):
@@ -127,21 +155,26 @@ def log_file():
 
 
 def planned_partitions(log):
-    """The last partition list in the log of the running installer: a list of dicts with
-    device, mountPoint and claimed. None if there is none, or it can't be understood."""
+    """The last partition list in the log of the running installer: a list of dicts with disk,
+    device, mountPoint, claimed and encrypted. None if there is none, or it can't be understood."""
     log = log.rpartition("=== START CALAMARES")[2]
     _, found, text = log.rpartition("Building partition information map")
     if not found:
         return None
     rows = []
-    for block in re.split(r"^.*\bmapping for ", text, flags=re.MULTILINE)[1:]:
+    disk = ""
+    blocks = re.split(r"^.*\bmapping for ", text, flags=re.MULTILINE)
+    for before, block in zip(blocks, blocks[1:]):
+        # The disk is named once, above its first partition.
+        disk = (re.findall(r'\bpartitions on "([^"\n]*)" *$', before, re.MULTILINE) or [disk])[-1]
         device = re.match(r'"([^"\n]*)" "', block)
         mount_point = re.search(r'^ +mountPoint: : +"([^"\n]*)" *$', block, re.MULTILINE)
         claimed = re.search(r'^ +claimed : +"(true|false)" *$', block, re.MULTILINE)
         if not (device and mount_point and claimed):
             return None
-        rows.append({"device": device[1], "mountPoint": mount_point[1],
-                     "claimed": claimed[1] == "true"})
+        rows.append({"disk": disk, "device": device[1], "mountPoint": mount_point[1],
+                     "claimed": claimed[1] == "true",
+                     "encrypted": bool(re.search(r"^ +luksMapperName: :", block, re.MULTILINE))})
     return rows or None
 
 
@@ -185,30 +218,79 @@ def device_has_debian_grub(device):
         os.rmdir(directory)
 
 
-def check_plan(gs):
-    esp_mount = gs.value("efiSystemPartition")
-    if not esp_mount:
-        return refuse("The installer didn't say where the EFI partition goes.")
+def read_plan():
     try:
         with open(log_file(), encoding="utf-8", errors="replace") as log:
-            plan = planned_partitions(log.read())
+            return planned_partitions(log.read())
     except OSError as error:
         libcalamares.utils.warning("vesper-espcheck@plan: {}".format(error))
-        plan = None
-    if plan is None:
-        if (gs.value("partitionChoices") or {}).get("install") == "erase":
-            libcalamares.utils.debug("vesper-espcheck@plan: erasing the disk makes a new EFI partition")
-            return None
-        return refuse("Vesper couldn't check which EFI partition the installer would use.")
+        return None
 
+
+def twice(mount_point, rows):
+    return refuse("More than one partition has the mount point {}: {}. A choice made for "
+                  "another disk before going back can cause this; it is gone when you open "
+                  "\"Install Vesper\" again.".format(
+        mount_point, ", ".join(p["device"] or "a new one" for p in rows)))
+
+
+def table_type(disk):
+    """The kind of partition table on a disk, as lsblk calls it: gpt, dos. None if unknown."""
+    try:
+        found = subprocess.run(["lsblk", "-dnro", "PTTYPE", disk], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def check_plan_system(plan, choice):
+    """/ and /boot, on UEFI and BIOS."""
+    found = {}
+    for mount_point in ("/", "/boot"):
+        rows = [p for p in plan if norm(p["mountPoint"]) == mount_point]
+        if len(rows) > 1:
+            return twice(mount_point, rows)
+        found[mount_point] = rows[0] if rows else None
+    root, boot = found["/"], found["/boot"]
+    if not root:
+        return refuse("No partition has the mount point /, so there is no place for Vesper.", PLAN_AGAIN)
+    for row in (root, boot):
+        if row and not row["claimed"]:
+            return refuse("The partition {} ({}) would keep what is on it. Vesper needs it empty: files of "
+                          "an earlier system there could stop Vesper from starting, or give away the key to "
+                          "an encrypted disk.".format(row["device"], row["mountPoint"]), FORMAT_STEPS)
+    if root["encrypted"] and (not boot or boot["encrypted"]):
+        return refuse("The partition for Vesper would be encrypted, without an unencrypted partition for /boot. "
+                      "The computer could not open it when it starts.", BOOT_STEPS)
+    if choice in ("replace", "alongside"):
+        table = table_type(root["disk"])
+        if table != "gpt":
+            return refuse("The disk {} has an old kind of partition table ({}), which may not have room for the "
+                          "two partitions Vesper needs.".format(root["disk"], table or "unknown"), MBR_STEPS)
+    return None
+
+
+def check_plan(gs, firmware):
+    esp_mount = gs.value("efiSystemPartition")
+    if firmware == "efi" and not esp_mount:
+        return refuse("The installer didn't say where the EFI partition goes.")
+    choice = (gs.value("partitionChoices") or {}).get("install")
+    plan = read_plan()
+    if plan is None:
+        if choice == "erase":
+            libcalamares.utils.debug("vesper-espcheck@plan: erasing the disk makes new partitions")
+            return None
+        return refuse("Vesper couldn't check which partitions the installer would use.")
+    return check_plan_system(plan, choice) or (check_plan_esp(plan, esp_mount) if firmware == "efi" else None)
+
+
+def check_plan_esp(plan, esp_mount):
     rows = [p for p in plan if norm(p["mountPoint"]) == norm(esp_mount)]
     if not rows:
         return refuse("No partition has the mount point {}, so Vesper couldn't start.".format(esp_mount))
     if len(rows) > 1:
-        return refuse("More than one partition has the mount point {}: {}. A choice made for "
-                      "another disk before going back can cause this; it is gone when you open "
-                      "\"Install Vesper\" again.".format(
-            esp_mount, ", ".join(p["device"] or "a new one" for p in rows)))
+        return twice(esp_mount, rows)
     device = rows[0]["device"]
     if not device or rows[0]["claimed"]:
         libcalamares.utils.debug("vesper-espcheck@plan: the EFI partition will be new or formatted")
@@ -230,26 +312,69 @@ def check_plan(gs):
     return None
 
 
+def mount_problem(target, device, what="partition"):
+    """What is wrong with the mount at target, which must be device. None if nothing is."""
+    try:
+        result = subprocess.run(["findmnt", "-rno", "SOURCE", "--mountpoint", target],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                universal_newlines=True, timeout=30)
+        sources = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    except (OSError, subprocess.SubprocessError) as error:
+        return "Couldn't check the mount at {}: {}.".format(target, error)
+    if result.returncode != 0 or not sources:
+        return "The {} {} isn't mounted at {}.".format(what, device, target)
+    if len(sources) > 1:
+        return "More than one file system is mounted at {}: {}.".format(target, ", ".join(sources))
+    # Btrfs: /dev/sda2[/@]
+    source = re.sub(r"\[.*\]$", "", sources[0])
+    if not same_device(source, device):
+        return "{} is mounted at {}, not the {} {}.".format(source, target, what, device)
+    return None
+
+
+def check_mounts(partitions, root):
+    """/ and /boot are really there: Calamares goes on when a mount fails, and would copy the
+    system into the installer's memory, or the kernels where GRUB can't find them."""
+    for mount_point in ("/", "/boot"):
+        rows = [p for p in partitions if norm(p.get("mountPoint")) == mount_point]
+        if not rows and mount_point == "/boot":
+            continue
+        if len(rows) != 1:
+            return "There must be one partition with the mount point {}, not {}.".format(mount_point, len(rows))
+        name = rows[0].get("luksMapperName")
+        device = "/dev/mapper/" + name if name else rows[0].get("device")
+        if not device:
+            return "The partition for {} has no device.".format(mount_point)
+        problem = mount_problem(os.path.join(root, mount_point.lstrip("/")).rstrip("/"), device)
+        if problem:
+            return problem
+    return None
+
+
 def run():
     gs = libcalamares.globalstorage
     plan = (libcalamares.job.configuration or {}).get("when") == "plan"
     firmware = gs.value("firmwareType")
-    if firmware == "bios":
-        libcalamares.utils.debug("vesper-espcheck: BIOS install, nothing to check")
-        return None
-    if firmware != "efi":
+    if firmware not in ("bios", "efi"):
         return (refuse if plan else fail)("Unknown firmware type: {!r}.".format(firmware))
-
     if plan:
-        return check_plan(gs)
+        return check_plan(gs, firmware)
 
     esp_mount = gs.value("efiSystemPartition")
     root = gs.value("rootMountPoint")
-    if not esp_mount or not root:
+    partitions = gs.value("partitions") or []
+    if not root:
+        return fail("The installer didn't say where it mounted the partitions.", MOUNT_TITLE, MOUNT_STEPS)
+    problem = check_mounts(partitions, root)
+    if problem:
+        return fail(problem, MOUNT_TITLE, MOUNT_STEPS)
+    if firmware == "bios":
+        libcalamares.utils.debug("vesper-espcheck: BIOS install, no EFI partition to check")
+        return None
+    if not esp_mount:
         return fail("The installer didn't say where the EFI partition is mounted.")
 
-    rows = [p for p in (gs.value("partitions") or [])
-            if norm(p.get("mountPoint")) == norm(esp_mount)]
+    rows = [p for p in partitions if norm(p.get("mountPoint")) == norm(esp_mount)]
     if not rows:
         return fail("No partition has the mount point {}.".format(esp_mount))
     if len(rows) > 1:
@@ -260,21 +385,9 @@ def run():
         return fail("The partition for {} has no device.".format(esp_mount))
 
     target = os.path.join(root, esp_mount.lstrip("/"))
-    try:
-        result = subprocess.run(["findmnt", "-rno", "SOURCE", "--mountpoint", target],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                universal_newlines=True, timeout=30)
-        sources = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    except (OSError, subprocess.SubprocessError) as error:
-        return fail("Couldn't check the mount at {}: {}.".format(target, error))
-    if result.returncode != 0 or not sources:
-        return fail("The EFI partition {} isn't mounted at {}.".format(device, target))
-    if len(sources) > 1:
-        return fail("More than one file system is mounted at {}: {}.".format(
-            target, ", ".join(sources)))
-    if not same_device(sources[0], device):
-        return fail("{} is mounted at {}, not the EFI partition {}.".format(
-            sources[0], target, device))
+    problem = mount_problem(target, device, "EFI partition")
+    if problem:
+        return fail(problem)
 
     try:
         debian = has_debian_grub(target)

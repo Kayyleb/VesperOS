@@ -67,7 +67,9 @@ called **Vesper**.
   nobody has looked at. KDE Connect stays off
   until you open it and allow it; that opens its ports to local networks only, and its
   right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
-  its profiles in a live session), and disk encryption offered in the installer.
+  its profiles in a live session), and disk encryption offered in the installer (all but a
+  small `/boot` with the kernel). It asks for the passphrase at startup in the keyboard layout
+  you installed with. Vesper doesn't hibernate; sleep works as usual.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests
@@ -123,7 +125,8 @@ computer's boot menu next to the other system.
   warns when it finds one, and the installer refuses to share it before it changes
   anything on the disk. In the installer choose **Manual partitioning**, create a
   512 MiB FAT32 partition with mount point `/boot/efi` and the `boot` flag, and leave the
-  existing EFI partition unmounted and unformatted.
+  existing EFI partition unmounted and unformatted. If you encrypt Vesper's partition, also
+  create an unencrypted 2 GiB ext4 partition with mount point `/boot`.
 - Pick which system to start from the computer's boot menu (often F12, F11 or Esc).
 - A few computers ignore that menu's entries and only start the fallback files on an EFI
   partition. If those belong to the other system, Vesper leaves them alone and can't start

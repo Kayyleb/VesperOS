@@ -1,5 +1,5 @@
-# Vesper: checks the EFI partition the installer is to use, before "partition" (instance
-# "plan") and again right after "mount". 0400-installer.hook.chroot puts both in settings.conf.
+# Vesper: checks the partitions the installer is to use (EFI, /boot and /), before "partition"
+# (instance "plan") and again right after "mount". 0400-installer.hook.chroot puts both in settings.conf.
 ---
 type:       "job"
 name:       "vesper-espcheck"

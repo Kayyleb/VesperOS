@@ -71,7 +71,7 @@ run:
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
 	sh tools/vm/run-iso.sh "$(ISO)"
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/efi-fallback config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window src/vesper-branding/usr/lib/vesper/* src/vesper-settings/usr/bin/* tools/*/*.sh $(wildcard src/*/*.sh src/*/debian/preinst src/*/debian/postinst src/*/debian/prerm src/*/debian/postrm) tests/*/*.sh
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/efi-fallback config/includes.chroot/usr/lib/vesper/disk-unlock config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window src/vesper-branding/usr/lib/vesper/* src/vesper-settings/usr/bin/* tools/*/*.sh $(wildcard src/*/*.sh src/*/debian/preinst src/*/debian/postinst src/*/debian/prerm src/*/debian/postrm) tests/*/*.sh
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:
