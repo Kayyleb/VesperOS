@@ -29,7 +29,7 @@ export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_STATE_HOM
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
 mkdir -p "$HOME" "$TMPDIR" "$work/qml"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-ui=config/includes.chroot/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui
+ui=src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui
 cp "$ui"/*.qml tests/launcher_qml/tst_Launcher.qml "$work/qml/"
 
 # The one line a stand-in can't take: Plasmoid is an attached object, and QML alone can't
