@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 includes=$PWD/config/includes.chroot
 launcher=$includes/usr/local/bin/vesper-install
 job=$includes/usr/lib/calamares/modules/vesper-espcheck/main.py
-fallback=$includes/usr/lib/vesper/installer/efi-fallback
+fallback=$includes/usr/lib/vesper/efi-fallback
 
 cd "$work"
 unset XDG_RUNTIME_DIR VESPER_INSTALL_LOCKED flock_held contending_launcher
@@ -54,20 +54,43 @@ case $tool in
     findmnt)
         if [ "$#" = 3 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = "$VESPER_LIVE_MEDIUM" ]; then
             printf '%s\n' "$medium_source"
+        elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = --mountpoint ] &&
+            [ "${4#"$TMPDIR"/}" != "$4" ]; then
+            # The launcher asks whether its probe is still mounted (a link, here).
+            [ -L "$4" ] || exit 1
+            echo /dev/probe
+        elif [ "$*" = '-rno TARGET,SOURCE -t vfat' ]; then
+            # Mounts there already: someone's stick, and what earlier checks left.
+            echo '/media/user/stick /dev/sdq1'
+            cat "$calls/left" 2>/dev/null || :
         elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = --mountpoint ]; then
             cat "$calls/sources"
             exit "$findmnt_status"
+        elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = TARGET ] && [ "$3" = --source ]; then
+            # Where a partition is mounted already, if it is.
+            [ -s "$calls/targets" ] || exit 1
+            cat "$calls/targets"
         else
             bad_call "$@"
         fi ;;
     sudo)
         [ "${1:-}" = -n ] || bad_call "$@"
         shift
-        # Besides mounts, only locale.conf is written, whole and then moved into place.
+        # Besides mounts, only locale.conf and its copy are written, whole and then moved
+        # into place.
         case $1:$# in
             mount:*|umount:*) exec "$@" ;;
-            tee:2) [ "$2" = "$VESPER_LOCALE_CONF.new" ] && [ "$tee_status" = 0 ] || exit 1; exec "$@" ;;
-            mv:3) [ "$2 $3" = "$VESPER_LOCALE_CONF.new $VESPER_LOCALE_CONF" ] || bad_call "$@"; exec "$@" ;;
+            tee:2)
+                case $2 in "$VESPER_LOCALE_CONF.new"|"$VESPER_LOCALE_CONF.shipped.new") ;; *) bad_call "$@" ;; esac
+                [ "$tee_status" = 0 ] || exit 1
+                exec "$@" ;;
+            mv:3)
+                case "$2 $3" in
+                    "$VESPER_LOCALE_CONF.new $VESPER_LOCALE_CONF") ;;
+                    "$VESPER_LOCALE_CONF.shipped.new $VESPER_LOCALE_CONF.shipped") ;;
+                    *) bad_call "$@" ;;
+                esac
+                exec "$@" ;;
             *) bad_call "$@" ;;
         esac ;;
     timedatectl)
@@ -88,25 +111,23 @@ case $tool in
         [ -d "$fixture" ] || exit 1
         rmdir "$2"
         ln -s "$fixture" "$2"
-        printf '%s\n' "$2" >>"$calls/mounted" ;;
+        printf '%s\n' "$2" >>"$calls/mounted"
+        # Someone logs out just now: the launcher gets the signal while it waits for mount.
+        [ -z "${signal_in_mount:-}" ] || kill -TERM "$(cat "$calls/launcher.pid")" ;;
     umount)
-        lazy=0
-        if [ "$#" = 2 ] && [ "$1" = -l ]; then
-            lazy=1
-            shift
-        fi
-        [ "$#" = 1 ] || bad_call "$@"
+        [ "$#" = 1 ] || bad_call "$@"  # Not umount -l: the partition stays in use.
         case $1 in "$TMPDIR"/*) ;; *) bad_call "$@" ;; esac
         [ -L "$1" ] || bad_call "$@"
-        if [ "$lazy" = 0 ]; then
-            [ "$plain_umount_status" = 0 ] || exit "$plain_umount_status"
-        fi
+        # Busy the first umount_busy times.
+        echo x >>"$calls/umounts"
+        [ "$(wc -l <"$calls/umounts" | tr -d ' ')" -gt "$umount_busy" ] || exit 32
         rm "$1"
         mkdir "$1"
         printf '%s\n' "$1" >>"$calls/unmounted" ;;
     kdialog)
         while [ "$#" -gt 0 ]; do
-            if [ "$1" = --warningcontinuecancel ]; then
+            if [ "$1" = --warningcontinuecancel ] || [ "$1" = --error ]; then
+                printf '%s\n' "$1" >"$calls/kind"
                 printf '%s\n' "$2" >"$calls/message"
                 break
             fi
@@ -124,13 +145,12 @@ case $tool in
             unset contending_launcher VESPER_INSTALL_LOCKED
             calls="$calls/contender" "$launcher" "$@"
         fi ;;
-    grub-install|debconf-set-selections)
-        cat >>"$calls/$tool.stdin"
-        [ "$tool" != grub-install ] || exit "$grub_status" ;;
+    sleep) ;;
+    debconf-set-selections) cat >>"$calls/$tool.stdin" ;;
 esac
 SH
 chmod +x bin/stub
-for tool in lsblk findmnt sudo timedatectl mount umount kdialog calamares-install-debian grub-install debconf-set-selections; do
+for tool in lsblk findmnt sudo timedatectl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
     ln -s stub "bin/$tool"
 done
 
@@ -154,8 +174,8 @@ new_launcher_case() {
     medium_source=/dev/sdz1
     dialog_status=0
     lsblk_status=0
-    plain_umount_status=0
-    export medium_source dialog_status lsblk_status plain_umount_status
+    umount_busy=0
+    export medium_source dialog_status lsblk_status umount_busy
     printf '%s  \n' /dev/sda /dev/sdz >"$disks/rows"
     printf '%s\n' "/dev/sdz1 /dev/sdz $linux_type" >>"$disks/rows"
     for log in devices mounted unmounted; do : >"$calls/$log"; done
@@ -203,7 +223,8 @@ launch() {
         [ ! -e "$calls/kdialog" ] || fail 'unexpected dialog'
     else
         [ "$(grep -cx kdialog "$calls/tools")" = 1 ] || fail 'expected one dialog'
-        [ -s "$calls/message" ] || fail 'expected --warningcontinuecancel with a message'
+        [ -s "$calls/message" ] && [ "$(cat "$calls/kind")" = --warningcontinuecancel ] ||
+            fail 'expected --warningcontinuecancel with a message'
     fi
     if [ "$choice" = cancel ]; then
         [ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares after Cancel'
@@ -277,15 +298,82 @@ launch continue /dev/sda1
 message_has "couldn't check"
 message_has /dev/sda1
 
-new_launcher_case 'lazy unmount after failed probe unmount'
+# Something looked at the new mount for a moment.
+new_launcher_case 'busy at first'
 partition /dev/sda1 "$gpt" empty
-plain_umount_status=1
-launch continue /dev/sda1
-grep -F "couldn't check" "$calls/message" | grep -Fq /dev/sda1 || fail 'wrong unreadable device'
+partition /dev/sda2 "$gpt" empty
+umount_busy=3
+launch silent /dev/sda1 /dev/sda2
+[ "$(grep -c '^<umount>$' "$calls/sudo")" = 5 ] || fail 'expected three unmounts that fail and two that work'
+
+# The probe can't be let go: Calamares must not start on a partition in use. The mount stays
+# where it can be seen: umount -l would only hide that the partition is in use.
+new_launcher_case 'the unmount never works'
+partition /dev/sda1 "$gpt" debian
+partition /dev/sda2 "$gpt" empty
+umount_busy=99
+if run_launcher; then fail 'the launcher succeeded'; fi
+[ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
+[ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares with the probe still mounted'
+[ "$(cat "$calls/devices")" = /dev/sda1 ] || fail 'went on to the next partition'
+[ "$(cat "$calls/kind")" = --error ] || fail 'the dialog offers to continue'
+message_has /dev/sda1
+message_has 'Nothing on this computer was changed'
+message_has 'Restart'
 mount_dir=$(cat "$calls/mounted")
-printf '<%s>\n' -n umount "$mount_dir" -n umount "$mount_dir" -n umount -l "$mount_dir" >expected
-tail -n 10 "$calls/sudo" >actual
-diff -u expected actual || fail 'expected two plain unmounts and a lazy unmount of the probe'
+[ -L "$mount_dir" ] || fail 'the probe mount is gone, so this tests nothing'
+
+# Opened again, it doesn't mistake the partition for free: the kernel would let it mount and
+# unmount the same one a second time.
+for left in "$mount_dir" "$TMPDIR/vesper-espcheck.abc123"; do
+    new_launcher_case "still in use from before (${left##*/})"
+    [ -L "$left" ] || ln -s "$mount_dir" "$left"
+    echo "$left /dev/sda1" >"$calls/left"
+    partition /dev/sda1 "$gpt" empty
+    umount_busy=99
+    if run_launcher; then fail 'the launcher succeeded'; fi
+    [ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
+    [ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares'
+    [ ! -s "$calls/devices" ] || fail 'mounted it again'
+    [ "$(cat "$calls/kind")" = --error ] || fail 'the dialog offers to continue'
+    message_has /dev/sda1
+done
+new_launcher_case 'in use before, free now'
+echo "$mount_dir /dev/sda1" >"$calls/left"
+partition /dev/sda1 "$gpt" empty
+run_launcher || fail 'launcher returned non-zero'
+[ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
+[ -e "$calls/calamares-install-debian" ] || fail 'did not start Calamares'
+[ ! -L "$mount_dir" ] || fail 'did not unmount what was left'
+[ "$(cat "$calls/devices")" = /dev/sda1 ] || fail 'did not check the partition again'
+rmdir "$mount_dir" "${mount_dir%/*}"
+unlink "$TMPDIR/vesper-espcheck.abc123"
+
+new_launcher_case 'a signal while the probe is being mounted'
+partition /dev/sda1 "$gpt" debian
+status=0
+signal_in_mount=1 sh -c 'echo $$ >"$calls/launcher.pid"; exec "$0"' "$launcher" || status=$?
+[ "$status" = 130 ] || fail "the signal did not stop the launcher: $status"
+[ -s "$calls/mounted" ] || fail 'nothing was mounted, so this tests nothing'
+diff "$calls/mounted" "$calls/unmounted" || fail 'left the probe mounted'
+[ -z "$(cd "$TMPDIR" && find . ! -name . -print)" ] || fail 'temporary mount directory leaked'
+[ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares'
+
+# umount fails because the mount is gone already (here: before the launcher asks).
+new_launcher_case 'already unmounted by something else'
+partition /dev/sda1 "$gpt" empty
+cat >bin/umount-gone <<'SH'
+#!/bin/sh
+for dir do :; done
+[ ! -L "$dir" ] || { unlink "$dir"; mkdir "$dir"; }
+exit 32
+SH
+chmod +x bin/umount-gone
+ln -sf umount-gone bin/umount
+run_launcher || fail 'launcher returned non-zero'
+[ -e "$calls/calamares-install-debian" ] || fail 'did not start Calamares although nothing is mounted'
+[ -z "$(cd "$TMPDIR" && find . ! -name . -print)" ] || fail 'temporary mount directory leaked'
+ln -sf stub bin/umount
 
 new_launcher_case 'unreadable and Debian ESPs'
 partition /dev/sda1 "$gpt" unreadable
@@ -317,6 +405,12 @@ zone_case() {  # LIVE-ZONE REGION ZONE: what the installer reads.
     grep -vE '^(region|zone):' "$calls/locale.seen" | diff -u expected - || fail 'other lines of locale.conf changed'
     [ ! -e "$VESPER_LOCALE_CONF.new" ] || fail 'left locale.conf.new behind'
 }
+zone_case Europe/Berlin Europe Berlin
+# Opened again after the zone was taken back, the page starts as shipped.
+zone_case Etc/UTC Atlantic St_Helena
+cmp -s "$shipped_locale" "$VESPER_LOCALE_CONF" || fail 'locale.conf is not as shipped'
+zone_case Europe/Berlin Europe Berlin
+zone_case '' Atlantic St_Helena
 zone_case Europe/Berlin Europe Berlin
 zone_case America/Argentina/Buenos_Aires America Argentina/Buenos_Aires
 zone_case Atlantic/St_Helena Atlantic St_Helena
@@ -391,7 +485,7 @@ rm bin/flock
     partition /dev/sda1 "$gpt" debian
     # Allow the fixture and launcher commands without borrowing the host PATH.
     mkdir no-flock
-    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sort tr; do
+    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sort tr wc; do
         ln -s "$(command -v "$tool")" "no-flock/$tool"
     done
     export XDG_RUNTIME_DIR="$runtime_dir" PATH="$work/bin:$work/no-flock"
@@ -429,6 +523,7 @@ values = {}
 debug = []
 warnings = []
 globalstorage = SimpleNamespace(value=values.get)
+job = SimpleNamespace(configuration={})
 utils = SimpleNamespace(debug=debug.append, warning=warnings.append)
 PY
 
@@ -555,82 +650,520 @@ check("directory named grub.cfg", settings, findmnt=True, success=True)
 PY
 echo 'PASS: Calamares validates firmware, selected device, mount and Debian GRUB paths'
 
+# The same job before the partition step, on the installer's plan. The log is Calamares
+# 3.3.14's own (a real run on trixie, manual partitioning with an existing ESP), so a parser
+# that only understands made-up lines fails.
+new_case 'Calamares ESP check on the plan'
+new_launcher_case 'Calamares ESP check on the plan'
+cat >"$work/real.log" <<'LOG'
+=== START CALAMARES 3.3.14
+2026-12-24 - 00:29:50 [6]: QVariantList FillGlobalStorageJob::createPartitionList() const
+2026-12-24 - 00:29:50 [6]:     Building partition information map 
+2026-12-24 - 00:29:50 [6]:     .. partitions on "/dev/nbd0" 
+2026-12-24 - 00:29:50 [6]:     ..  mapping for "/dev/nbd0p1" "/dev/nbd0p1" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$a9c76673" 
+     parttype :   "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" 
+     partattrs :   "0" 
+     mountPoint: :   "/boot/efi" 
+     fs: :   "fat32" 
+     fsName :   "fat32" 
+     filesystem-uuid (uuid) :   "FSUUID$a36efaa4" 
+     claimed :   "false" 
+2026-12-24 - 00:29:50 [6]:     ..  mapping for "/dev/nbd0p2" "/dev/nbd0p2" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$cf95e1a8" 
+     parttype :   "0FC63DAF-8483-4772-8E79-3D69D8477DE4" 
+     partattrs :   "0" 
+     mountPoint: :   "" 
+     fs: :   "ext4" 
+     fsName :   "ext4" 
+     filesystem-uuid (uuid) :   "FSUUID$8983d4b5" 
+     claimed :   "false" 
+2026-12-24 - 00:29:50 [6]:     ..  mapping for "" "New Partition" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$5e412875" 
+     parttype :   "" 
+     partattrs :   "0" 
+     mountPoint: :   "/" 
+     fs: :   "ext4" 
+     fsName :   "ext4" 
+     filesystem-uuid (uuid) :   "FSUUID$651dd2ea" 
+     claimed :   "true" 
+2026-12-24 - 00:29:50 [2]: WARNING (Qt): QLayout: Attempting to add QLayout "" to QWidget "", which already has a layout
+2026-12-24 - 00:29:55 [6]:     .. Job 5 "Create new 55806MiB partition on /dev/nbd0 (nbd0)" +wt 0.166667 tot.wt 1.66667 
+2026-12-24 - 00:29:55 [6]:     Starting job "vesper-espcheck" ( 1 / 8 ) 
+LOG
+python3 -IB - "$job" "$work" <<'PY'
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+job, work = map(Path, sys.argv[1:])
+sys.path.insert(0, str(work / "python"))
+import libcalamares as cal
+
+spec = importlib.util.spec_from_file_location("espcheck", job)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+calls, disks, tmp = work / "calls", work / "disks", work / "tmp"
+real = (work / "real.log").read_text()
+log = work / "session.log"
+start = "=== START CALAMARES 3.3.14\n"
+for name, config in (("sda1", "EFI/debian/grub.cfg"), ("sda3", "EFI/Microsoft/x"), ("nbd0p1", "efi/Debian/GRUB.CFG")):
+    path = disks / name / config
+    path.parent.mkdir(parents=True)
+    path.touch()
+
+
+def plan(*rows):
+    """A partition list as Calamares logs it: (device, mount point, will be formatted)."""
+    text = "2026-12-24 - 00:29:50 [6]:     Building partition information map \n"
+    for device, mount_point, claimed in rows:
+        text += ('2026-12-24 - 00:29:50 [6]:     ..  mapping for "%s" "%s" \n     partlabel :   "" \n'
+                 '     mountPoint: :   "%s" \n     fs: :   "fat32" \n     claimed :   "%s" \n'
+                 % (device, device or "New Partition", mount_point, str(claimed).lower()))
+    return text + "2026-12-24 - 00:29:50 [6]:     Something else \n"
+
+
+def check(label, text, *, choice="manual", looked=(), targets="", busy=0, **values):
+    """Run the job on this log. looked: the devices it may mount; busy: how many times
+    unmounting fails."""
+    os.environ["umount_busy"] = str(busy)
+    (calls / "umounts").write_text("")
+    cal.job.configuration = {"when": "plan"}
+    cal.values.clear()
+    cal.values.update({"firmwareType": "efi", "efiSystemPartition": "/boot/efi",
+                       "partitionChoices": {"install": choice, "swap": "none"}, **values})
+    for name in ("devices", "mounted", "unmounted", "tools"):
+        (calls / name).write_text("")
+    (calls / "targets").write_text(targets)
+    if text is None:
+        log.unlink(missing_ok=True)
+    else:
+        log.write_text(text)
+    with patch.object(module, "log_file", return_value=str(log)), patch.object(module.time, "sleep"):
+        result = module.run()
+    assert not (calls / "errors").exists(), (label, (calls / "errors").read_text())
+    assert (calls / "devices").read_text().split() == list(looked), (label, (calls / "devices").read_text())
+    if busy > 9:  # Left where it can be seen, and where vesper-install looks for it.
+        mounted = Path((calls / "mounted").read_text().strip())
+        assert mounted.is_symlink() and mounted.name.startswith("vesper-espcheck."), (label, mounted)
+        mounted.unlink()
+        return result
+    assert (calls / "mounted").read_text() == (calls / "unmounted").read_text(), (label, "left a mount")
+    assert not list(tmp.iterdir()), (label, "left a directory")
+    return result
+
+
+def passes(label, *args, **kwargs):
+    result = check(label, *args, **kwargs)
+    assert result is None, (label, result)
+
+
+def refused(label, *args, restart=False, **kwargs):
+    title, message = check(label, *args, **kwargs)
+    assert "Nothing on your disks was changed" in title, (label, title)
+    assert "Manual partitioning" in message and "Install Vesper" in message, (label, message)
+    # The later check's words, true only once the disks may have changed.
+    assert "may already have" not in message and ("estart" in message) == restart, (label, message)
+    return message
+
+
+debian, windows, root = ("/dev/sda1", "/boot/efi", False), ("/dev/sda3", "/boot/efi", False), ("", "/", True)
+idle = ("/dev/sda1", "", False)
+
+message = refused("a real log, reusing Debian's ESP", real, looked=["/dev/nbd0p1"])
+assert "/dev/nbd0p1" in message and "Debian" in message, message
+passes("a real log, a new ESP", real.replace('"/boot/efi"', '""').replace('"/" ', '"/boot/efi" '))
+for choice in ("manual", "replace", "alongside"):
+    refused(choice + ", Debian's ESP", start + plan(debian, root), choice=choice, looked=["/dev/sda1"])
+    passes(choice + ", Windows' ESP", start + plan(idle, windows, root), choice=choice, looked=["/dev/sda3"])
+passes("a new ESP beside Debian's", start + plan(idle, ("", "/boot/efi", True), root))
+passes("Debian's ESP, to be formatted", start + plan(("/dev/sda1", "/boot/efi", True), root))
+passes("erase", start + plan(("", "/boot/efi", True), root), choice="erase")
+passes("erase, no list", start, choice="erase")
+passes("erase, no log", None, choice="erase")
+# Manual on one disk, then back and "Erase disk" on another: the first disk's mount point and
+# changes are still in the plan (Calamares only reverts the disk that is erased).
+both = start + plan(debian, ("", "/boot/efi", True), root)
+message = refused("erase, with an ESP chosen on another disk before", both, choice="erase")
+assert "another disk" in message and "/dev/sda1" in message, message
+refused("erase, but the plan reuses Debian's ESP", start + plan(debian, root), choice="erase", looked=["/dev/sda1"])
+refused("erase, but the plan has no ESP", start + plan(idle, root), choice="erase")
+passes("BIOS", None, firmwareType="bios")
+refused("unknown firmware", start + plan(windows, root), firmwareType="other")
+
+# Going back to choose again leaves the earlier lists in the log.
+refused("chose Debian's last", start + plan(windows, root) + plan(debian, root), looked=["/dev/sda1"])
+passes("chose Debian's first", start + plan(debian, root) + plan(windows, root), looked=["/dev/sda3"])
+# Nor does a list from an earlier run of the installer count.
+refused("only an earlier run's list", start + plan(windows, root) + start)
+
+refused("no list", start)
+refused("no log", None)
+refused("a list cut short", start + plan(windows, root).split("     claimed")[0])
+refused("no choice recorded", start, partitionChoices=None)
+refused("an unknown mount point for the ESP", start + plan(windows, root), efiSystemPartition=None)
+refused("no ESP", start + plan(idle, root))
+refused("two ESPs", start + plan(debian, windows, root))
+refused("an ESP that can't be read", start + plan(("/dev/sdb9", "/boot/efi", False), root), looked=["/dev/sdb9"])
+
+# The check itself must let go of the partition before the disk changes.
+passes("busy for a moment", start + plan(windows, root), looked=["/dev/sda3"], busy=3)
+for rows in (windows, debian):
+    message = refused("busy for good", start + plan(rows, root), looked=[rows[0]], busy=99, restart=True)
+    assert "let go" in message and "Restart the computer" in message, message
+
+# A partition that is already mounted is read where it is.
+mounted = work / "already mounted"
+mounted.symlink_to(disks / "sda1")
+target = str(mounted).replace(" ", "\\x20") + "\n"
+refused("Debian's ESP, already mounted", start + plan(debian, root), targets=target)
+passes("Windows' ESP, already mounted", start + plan(windows, root), targets=str(disks / "sda3") + "\n")
+
+# Without its config the job is the later check, which wants a mounted target.
+cal.job.configuration = {}
+assert module.run()[0] == module.TITLE
+
+if os.path.isdir("/proc/self/fd"):
+    with open(log, "w"):
+        assert module.log_file() == str(log)
+PY
+echo 'PASS: Calamares refuses a planned ESP with a Debian boot loader before a disk changes'
+
 esp=$VESPER_ROOT/boot/efi
-shim=$VESPER_ROOT/usr/lib/shim/shimx64.efi.signed
-export grub_status=0
-run_fallback() {
+packages=$VESPER_ROOT/usr/lib
+record=$esp/EFI/vesper/fallback.sha256
+run_fallback() { # With the stubs in $work/cut, if there are any, first on the PATH.
     status=0
-    "$fallback" "$@" </dev/null >"$work/fallback.log" 2>&1 || status=$?
+    PATH="$work/cut:$PATH" "$fallback" "$@" </dev/null >"$work/fallback.log" 2>&1 || status=$?
 }
 expect_status() {
     [ "$status" = "$1" ] || fail "expected status $1, got $status: $(cat "$work/fallback.log")"
 }
 no_calls() { [ ! -s "$calls/tools" ] || fail "unexpected calls: $(cat "$calls/tools")"; }
 
-new_case 'fallback argument count'
-run_fallback efi
-expect_status 2
-run_fallback efi /boot/efi extra
-expect_status 2
+new_case 'fallback arguments'
+for arguments in '' install 'install efi' 'install efi /boot/efi extra' 'efi /boot/efi' 'refresh /boot/efi extra'; do
+    # shellcheck disable=SC2086  # one word per argument
+    run_fallback $arguments
+    expect_status 2
+done
 no_calls
 new_case 'BIOS fallback'
-run_fallback bios /boot/efi
+run_fallback install bios /boot/efi
 expect_status 0
 no_calls
 
+# The signed files the GRUB and shim packages bring; grub-install copies them to EFI/vesper.
+new_loaders() {
+    mkdir -p "$packages/shim" "$packages/grub/x86_64-efi-signed"
+    printf 'shim\000%s' "$1" >"$packages/shim/shimx64.efi.signed"
+    printf 'grub\000%s' "$1" >"$packages/grub/x86_64-efi-signed/grubx64.efi.signed"
+    printf 'mok\000%s' "$1" >"$packages/shim/mmx64.efi.signed"
+    printf 'fallback\000%s' "$1" >"$packages/shim/fbx64.efi.signed"
+}
+own_entry() { # In the folder that is there, as on FAT: this disk may tell efi from EFI.
+    own=$esp/EFI/vesper
+    [ ! -d "$esp/efi" ] || own=$esp/efi/vesper
+    mkdir -p "$own"
+    cp "$packages/shim/shimx64.efi.signed" "$own/shimx64.efi"
+    cp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$own/grubx64.efi"
+}
+update() { new_loaders "$1"; own_entry; } # New packages, and their grub-install.
+new_esp() {
+    [ ! -e "$esp" ] || rm -r "$esp"
+    mkdir -p "$esp"
+}
+# Every file under EFI/BOOT, by name in capitals, with its contents.
+boot_set() { (cd "$esp" && find . -ipath './efi/boot/*' -type f -exec cksum {} + | LC_ALL=C sort); }
+is_vespers() { # The whole set, and nothing else.
+    [ "$(ls "$esp/EFI/BOOT" | wc -l | tr -d ' ')" = 4 ] || fail "not four files in EFI/BOOT: $(ls "$esp/EFI/BOOT")"
+    cmp "$packages/shim/shimx64.efi.signed" "$esp/EFI/BOOT/BOOTX64.EFI" &&
+        cmp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$esp/EFI/BOOT/grubx64.efi" &&
+        cmp "$packages/shim/mmx64.efi.signed" "$esp/EFI/BOOT/mmx64.efi" &&
+        cmp "$packages/shim/fbx64.efi.signed" "$esp/EFI/BOOT/fbx64.efi" || fail 'EFI/BOOT is not up to date'
+    [ -f "$record" ] || fail 'no record of what Vesper wrote'
+    [ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left temporary files on the EFI partition'
+}
+installed() { # The install step worked and kept GRUB's packages away from EFI/BOOT.
+    expect_status 0
+    echo debconf-set-selections >expected
+    diff -u expected "$calls/tools" || fail 'wrong fallback calls'
+    echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean false' >expected
+    cmp expected "$calls/debconf-set-selections.stdin" || fail 'GRUB updates may write EFI/BOOT unasked'
+}
+
 new_case 'missing signed shim'
 mkdir -p "$esp"
-run_fallback efi /boot/efi
-[ "$status" -ne 0 ] || fail 'accepted missing shim'
+run_fallback install efi /boot/efi
+expect_status 1
 no_calls
+new_loaders 1
 new_case 'missing ESP directory'
 rmdir "$esp"
-mkdir -p "$(dirname "$shim")"
-printf 'signed\000shim\002' >"$shim"
-run_fallback efi /boot/efi
-[ "$status" -ne 0 ] || fail 'accepted missing ESP'
+run_fallback install efi /boot/efi
+expect_status 1
 no_calls
-mkdir "$esp"
+new_case "nothing of Vesper's own to start from"
+new_esp
+run_fallback install efi /boot/efi
+expect_status 1
+no_calls
+[ ! -e "$esp/EFI" ] || fail 'wrote to an ESP without a Vesper entry'
 
-check_selections() {
-    printf 'grub-efi-amd64 grub2/force_efi_extra_removable boolean %s\n' "$1" >expected
-    cmp expected "$calls/debconf-set-selections.stdin" || fail 'wrong debconf selection'
-}
-for state in absent identical; do
-    new_case "fallback is $state"
-    if [ "$state" = identical ]; then
-        mkdir -p "$esp/EFI/BOOT"
-        cp "$shim" "$esp/EFI/BOOT/BOOTX64.EFI"
-    fi
-    run_fallback efi /boot/efi
-    expect_status 0
-    printf '%s\n' debconf-set-selections grub-install >expected
-    diff -u expected "$calls/tools" || fail 'wrong fallback calls'
-    check_selections true
-    printf '<%s>\n' --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=vesper \
-        --force-extra-removable >expected
-    diff -u expected "$calls/grub-install" || fail 'wrong grub-install arguments'
+for file in shimx64.efi grubx64.efi; do
+    new_case "an older $file in the entry of Vesper"
+    own_entry
+    echo old >"$own/$file"
+    run_fallback install efi /boot/efi
+    expect_status 1
+    [ ! -e "$esp/EFI/BOOT" ] || fail 'set up a fallback for an entry that is not this Vesper'
 done
 
-printf 'foreign\000loader\377' >foreign-loader
+for state in absent empty; do
+    new_case "fallback is $state"
+    new_esp
+    own_entry
+    [ "$state" = absent ] || mkdir "$esp/EFI/BOOT"
+    run_fallback install efi /boot/efi
+    installed
+    is_vespers
+done
+
+new_case 'nothing new to refresh'
+before=$(boot_set; cat "$record")
+run_fallback refresh
+expect_status 0
+no_calls
+[ ! -s "$work/fallback.log" ] || fail 'not quiet when there is nothing to do'
+[ "$(boot_set; cat "$record")" = "$before" ] || fail 'changed files without need'
+
+new_case "refresh Vesper's own set after a GRUB and shim update"
+update 2
+run_fallback refresh
+expect_status 0
+no_calls
+is_vespers
+
+# unchanged: the refresh leaves everything on the ESP as it is, without a word.
+unchanged() {
+    before=$(cd "$esp" && find . -type f -exec cksum {} + | sort)
+    run_fallback refresh
+    expect_status 0
+    [ ! -s "$work/fallback.log" ] || fail "not quiet: $(cat "$work/fallback.log")"
+    [ "$(cd "$esp" && find . -type f -exec cksum {} + | sort)" = "$before" ] || fail 'the refresh changed something'
+}
+# Two Vespers on one ESP share EFI/vesper and the record. The other one updated last.
+for file in shimx64.efi grubx64.efi; do
+    new_case "the $file in EFI/vesper is another Vesper's"
+    update 1
+    cp "$own/$file" other-loader
+    update 2
+    cp other-loader "$own/$file"
+    unchanged
+done
+new_case 'an older Vesper on the ESP of a newer one'
+update 3
+run_fallback refresh
+is_vespers
+new_loaders 2
+unchanged
+new_loaders 3
+is_vespers
+
+for file in grub/x86_64-efi-signed/grubx64.efi.signed shim/shimx64.efi.signed; do
+    new_case "refresh without ${file##*/}"
+    update 2
+    mv "$packages/$file" "$work/away"
+    unchanged
+    mv "$work/away" "$packages/$file"
+done
+
+new_case 'Vesper reinstalled over Vesper'
+new_loaders 3
+own_entry
+run_fallback install efi /boot/efi
+installed
+is_vespers
+
+new_case 'a file of the set was lost'
+rm "$esp/EFI/BOOT/BOOTX64.EFI"
+run_fallback install efi /boot/efi
+installed
+is_vespers
+
+new_case 'power cut between two files of a refresh'
+cp "$esp/EFI/BOOT/BOOTX64.EFI" old-shim
+cp "$esp/EFI/BOOT/grubx64.efi" old-grub
+update 4
+mkdir cut
+cat >cut/mv <<'SH'
+#!/bin/sh
+# The record and two files move, and then the script dies.
+echo x >>"$calls/moves"
+[ "$(wc -l <"$calls/moves" | tr -d ' ')" -lt 4 ] || { kill -9 "$PPID"; exit 1; }
+exec /bin/mv "$@"
+SH
+chmod +x cut/mv
+run_fallback refresh 2>/dev/null  # The shell's own word on the kill.
+rm cut/mv
+[ "$status" != 0 ] || fail 'the power cut did not happen'
+if cmp -s old-grub "$esp/EFI/BOOT/grubx64.efi"; then fail 'the cut came before the first file'; fi
+cmp -s old-shim "$esp/EFI/BOOT/BOOTX64.EFI" || fail 'the file the firmware starts must be the last one'
+run_fallback refresh
+expect_status 0
+is_vespers
+
+new_case 'an EFI partition without room'
+update 5
+before=$(boot_set)
+cat >cut/cp <<'SH'
+#!/bin/sh
+for to do :; done
+case $to in *GRUBX64*) echo partial >"$to"; echo 'cp: No space left on device' >&2; exit 1 ;; esac
+exec /bin/cp "$@"
+SH
+chmod +x cut/cp
+run_fallback refresh
+rm cut/cp
+[ "$status" != 0 ] || fail 'a full EFI partition passes for success'
+[ "$(boot_set)" = "$before" ] || fail 'half a set was written'
+[ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left temporary files on a full EFI partition'
+run_fallback refresh
+expect_status 0
+is_vespers
+
+# At the end of an install the fallback is left out; Vesper's entry is in place.
+for state in none ours; do
+    new_case "no room at install, fallback: $state"
+    update 5
+    if [ "$state" = none ]; then new_esp; own_entry; else run_fallback install efi /boot/efi; update 6; fi
+    before=$(boot_set)
+    new_case "no room at install, fallback: $state"
+    printf '%s\n' '#!/bin/sh' 'for to do :; done' 'echo partial >"$to"' 'exit 1' >cut/cp
+    chmod +x cut/cp
+    run_fallback install efi /boot/efi
+    rm cut/cp
+    installed
+    grep -q 'left out' "$work/fallback.log" || fail "the log doesn't say so"
+    [ "$(boot_set)" = "$before" ] || fail 'half a set was written'
+    [ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left temporary files on the EFI partition'
+    if [ "$state" = none ]; then
+        [ ! -e "$esp/EFI/BOOT" ] && [ ! -e "$record" ] || fail 'left an empty fallback behind'
+    else
+        run_fallback refresh
+        is_vespers
+    fi
+done
+
+# left_alone: installing and later GRUB updates change nothing in this EFI/BOOT, and Vesper
+# keeps its own entry.
+left_alone() {
+    own_entry
+    before=$(boot_set)
+    run_fallback install efi /boot/efi
+    installed
+    grep -q 'left as it is' "$work/fallback.log" || fail "the log doesn't say so"
+    [ "$(boot_set)" = "$before" ] || fail 'the install changed EFI/BOOT'
+    update 6
+    run_fallback refresh
+    expect_status 0
+    [ "$(boot_set)" = "$before" ] || fail 'a GRUB update changed EFI/BOOT'
+    [ ! -e "$own/${record##*/}" ] || fail "a record claims another system's files"
+    [ -s "$own/shimx64.efi" ] || fail "Vesper's own boot loader is gone"
+}
+foreign() { mkdir -p "$esp/$(dirname "$1")"; printf 'foreign\000%s\377' "$1" >"$esp/$1"; }
+
 for path in EFI/BOOT/BOOTX64.EFI efi/boot/bootx64.efi EFI/Boot/bootx64.efi; do
     new_case "preserve foreign loader at $path"
-    rm -r "$esp"
-    mkdir -p "$esp/${path%/*}"
-    cp foreign-loader "$esp/$path"
-    run_fallback efi /boot/efi
-    expect_status 0
-    printf '%s\n' debconf-set-selections >expected
-    diff -u expected "$calls/tools" || fail 'foreign loader triggered grub-install'
-    check_selections false
-    cmp foreign-loader "$esp/$path" || fail 'foreign loader changed'
+    new_loaders 5
+    new_esp
+    foreign "$path"
+    left_alone
 done
 
-new_case 'grub-install fails'
+# Codex's case: the same signed shim, another system's GRUB beside it.
+new_case 'the same shim with another GRUB'
+new_loaders 5
+new_esp
+foreign EFI/BOOT/grubx64.efi
+foreign EFI/BOOT/fbx64.efi
+cp "$packages/shim/shimx64.efi.signed" "$esp/EFI/BOOT/BOOTX64.EFI"
+left_alone
+
+new_case 'the same shim, alone'
+new_loaders 5
+new_esp
+mkdir -p "$esp/EFI/BOOT"
+cp "$packages/shim/shimx64.efi.signed" "$esp/EFI/BOOT/BOOTX64.EFI"
+left_alone
+
+for path in EFI/BOOT/grubx64.efi EFI/BOOT/BOOTIA32.EFI EFI/BOOT/.hidden EFI/BOOT/sub/file; do
+    new_case "no BOOTX64.EFI, but $path"
+    new_loaders 5
+    new_esp
+    foreign "$path"
+    left_alone
+done
+
+new_case 'a file beside our own set'
+new_loaders 5
+new_esp
+own_entry
+run_fallback install efi /boot/efi
+is_vespers
+new_case 'a file beside our own set'
+foreign EFI/BOOT/other.efi
+left_alone
+
+# One of our own files, but where we didn't put it.
+new_case 'our GRUB under another name'
+new_loaders 5
+new_esp
+own_entry
+run_fallback install efi /boot/efi
+is_vespers
+cp "$esp/EFI/BOOT/grubx64.efi" "$esp/EFI/BOOT/BOOTIA32.EFI"
+new_case 'our GRUB under another name'
+left_alone
+
+new_case 'Windows installed later'
+new_loaders 5
+new_esp
+own_entry
+run_fallback install efi /boot/efi
+is_vespers
+foreign EFI/BOOT/BOOTX64.EFI
+before=$(boot_set)
+update 6
+run_fallback refresh
+expect_status 0
+[ "$(boot_set)" = "$before" ] || fail "a GRUB update replaced Windows' fallback"
+[ ! -e "$record" ] || fail 'the record outlived the set'
+run_fallback refresh
+[ ! -s "$work/fallback.log" ] || fail 'says it again after every apt run'
+
+new_case 'refresh where there is nothing of ours'
+new_esp
+run_fallback refresh
+expect_status 0
 rm -r "$esp"
-mkdir "$esp"
-grub_status=19
-run_fallback efi /boot/efi
-grep -Fxq grub-install "$calls/tools" || fail 'never reached grub-install'
-[ "$status" -ne 0 ] || fail 'ignored grub-install failure'
-echo 'PASS: fallback arguments, BIOS, missing prerequisites, shim updates, foreign loaders and failures'
+run_fallback refresh
+expect_status 0
+[ ! -s "$work/fallback.log" ] || fail 'not quiet without an EFI partition'
+no_calls
+
+# apt runs the refresh after every change, and never fails because of it.
+new_case 'apt hook'
+hook=$(sed -n 's/^DPkg::Post-Invoke { "\(.*\)"; };$/\1/p' "$includes/etc/apt/apt.conf.d/91vesper-efi-fallback")
+printf '#!/bin/sh\necho "$*" >>"%s"\nexit 1\n' "$calls/hook" >bin/fallback-stub
+chmod +x bin/fallback-stub
+sh -c "$(printf '%s\n' "$hook" | sed "s,/usr/lib/vesper/efi-fallback,'$work/bin/fallback-stub',g")" ||
+    fail 'the hook fails apt'
+[ "$(cat "$calls/hook")" = refresh ] || fail 'apt does not run the refresh'
+sh -c "$hook" || fail 'the hook fails apt where the script is missing'
+echo 'PASS: EFI/BOOT is written only when all of it is Vesper'"'"'s, at install, on updates and after a power cut'
