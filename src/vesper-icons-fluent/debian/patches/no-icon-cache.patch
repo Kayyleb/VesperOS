@@ -1,0 +1,17 @@
+Description: Don't write GTK's icon index during the build
+ It would depend on whether the build computer has GTK's tool. The package's postinst
+ writes it on the user's computer.
+Author: Vesper <vesper@example.invalid>
+Forwarded: not-needed
+---
+--- a/install.sh
++++ b/install.sh
+@@ -325,8 +325,6 @@
+ 
+   safe_rm_dir "${THEME_DIR}"
+   mv "${TMP_DIR}" "${THEME_DIR}"
+-
+-  gtk-update-icon-cache "${THEME_DIR}" >/dev/null 2>&1 || true
+ }
+ 
+ #==========================

@@ -529,7 +529,7 @@ def luminance(rgb):
     return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
 
 
-schemes = sorted((shared / 'color-schemes').glob('Vesper*.colors'))
+schemes = sorted(Path('src/vesper-theme/usr/share/color-schemes').glob('Vesper*.colors'))
 assert len(schemes) >= 10, schemes
 for scheme in schemes:
     section = scheme.read_text().split('[Colors:Selection]')[1].split('\n[')[0]

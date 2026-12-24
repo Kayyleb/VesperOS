@@ -3,7 +3,7 @@
 
 Usage: python3 tools/gen/lookandfeel.py [--tokens FILE] [--out DIR]
 
-Writes two packages under DIR (default /usr/share/plasma/look-and-feel in the image):
+Writes two packages under DIR (/usr/share/plasma/look-and-feel in the vesper-theme package):
 org.vesper.desktop.light (the default) and org.vesper.desktop (dark). Each has
 metadata.json, contents/defaults (color scheme, icons, wallpaper) and the same
 contents/layouts/org.kde.plasma.desktop-layout.js, which plasmashell runs for a new
@@ -19,7 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tokens as T  # noqa: E402
 
-OUT = os.path.join(T.ROOT, "config", "includes.chroot", "usr", "share", "plasma", "look-and-feel")
+OUT = os.path.join(T.ROOT, "src", "vesper-theme", "usr", "share", "plasma", "look-and-feel")
 
 PACKAGES = {
     "org.vesper.desktop.light": {"mode": "light", "name": "Vesper Light", "icons": "Fluent-light"},

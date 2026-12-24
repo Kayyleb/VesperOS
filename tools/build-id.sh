@@ -13,7 +13,7 @@
 #
 # Limits: file modes, and what earlier `lb config` runs left in config/{binary,bootstrap,
 # chroot,common,source}, don't count. Nor does what is inside the files the build fetches or
-# makes (the vesper-search .deb, also one named by VESPER_DEB): those are known by name.
+# makes (Vesper's own .debs, also ones from VESPER_DEBS): those are known by name.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -25,22 +25,15 @@ case $version in
 '' | *[!0-9A-Za-z.~+]*) echo "build-id: no usable VERSION_ID in 0200-branding ('$version')" >&2; exit 1 ;;
 esac
 
-# Files that .gitignore names are left out of git's list, but in config/ they still go into
-# the image, and in default-wallpapers/ tools/default-wallpapers.py takes them: .gitignore
-# lets .jpg through, not .JPG, which the script takes too. All of them (standard input) except
-# the ones the build itself puts there and the hidden files that script skips.
+# Files in config/ that .gitignore names are left out of git's list, but still go into the
+# image. All of them (standard input) except the ones the build itself puts there.
 strays() {
 	while IFS= read -r file; do
 		case $file in
 		'' | config/binary | config/bootstrap | config/chroot | config/common | config/source) ;;
 		config/package-lists/live.list.chroot) ;;
 		config/includes.chroot/usr/share/vesper/image.json) ;;
-		config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz) ;;
-		config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256) ;;
-		default-wallpapers/.*) ;;
-		# Made from default-wallpapers/, where a new or changed picture does count.
-		config/includes.chroot/usr/src/vesper/wallpapers/*) ;;
-		config/packages.chroot/vesper-search_*.deb) ;;
+		config/packages.chroot/vesper-*_*.deb) ;;
 		config/hooks/normal/* | config/hooks/live/0010-* | config/hooks/live/0050-*)
 			# lb config links to live-build's own hooks; a file is somebody's.
 			[ -L "$file" ] || printf '!! %s\n' "$file"
@@ -60,7 +53,7 @@ if [ -e .git ]; then
 	# Files git doesn't know go into the image too, so they count. File modes don't: `make
 	# iso` sets them.
 	changes=$(git -c core.fileMode=false status --porcelain --untracked-files=normal)
-	ignored=$(git ls-files --others --ignored --exclude-standard -- config default-wallpapers)
+	ignored=$(git ls-files --others --ignored --exclude-standard -- config)
 	extra=$(printf '%s\n' "$ignored" | strays)
 	if [ -n "$changes$extra" ]; then
 		id=$id-dirty

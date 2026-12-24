@@ -79,8 +79,7 @@ leave() { # PATH...
 }
 leave config/binary config/bootstrap config/chroot config/common config/source \
 	config/package-lists/live.list.chroot config/packages.chroot/vesper-search_0.1_amd64.deb \
-	config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz \
-	config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256 \
+	config/packages.chroot/vesper-icons-fluent_1_all.deb \
 	chroot.packages.install chroot.packages.live chroot.files binary.modified_timestamps \
 	vesper-amd64.hybrid.iso vesper-amd64.contents vesper-amd64.files vesper-amd64.packages \
 	test-7.iso build.log chroot/etc/passwd binary/live/x cache/x .build/config dist/vesper-search_0.1_amd64.deb
@@ -94,7 +93,7 @@ make_id clean
 
 # Files git ignores that would go into the image all the same.
 for stray in config/packages.chroot/other_1_amd64.deb config/includes.chroot/var/log/a.log \
-	config/includes.chroot/usr/share/b.img config/includes.chroot/usr/src/vesper/more \
+	config/includes.chroot/usr/share/b.img \
 	config/includes.chroot/usr/share/__pycache__/c.pyc config/hooks/normal/5000-mine.hook.chroot \
 	'config/includes.chroot/etc/two words.log'; do
 	leave "$stray"
@@ -106,20 +105,18 @@ done
 make_id clean
 [ "$(get clean build_id)" = "$want" ] || fail "strays removed: $(cat "$work/out")"
 
-# Pictures the wallpaper script takes although git ignores them: another spelling of the
-# extension (git on Linux tells .JPG from .jpg).
+# A new picture counts, however its extension is spelled: tools/default-wallpapers.py takes
+# them all. git on Linux tells .JPG from .jpg.
 git -C "$work/clean" config core.ignoreCase false
-for picture in light.JPG Dark.Jpeg 'two words.PNG'; do
+for picture in light.jpg light.JPG Dark.Jpeg 'two words.PNG'; do
 	leave "default-wallpapers/$picture"
-	[ -z "$(git -C "$work/clean" status --porcelain)" ] || fail "git doesn't ignore $picture, so this tests nothing"
 	make_id clean
-	[ "$(get clean build_id)" = "$want-dirty" ] || fail "ignored but a wallpaper, $picture: $(get clean build_id)"
-	grep -qF "$picture" "$work/out" || fail "dirty without saying why: $(cat "$work/out")"
+	[ "$(get clean build_id)" = "$want-dirty" ] || fail "a new wallpaper, $picture: $(get clean build_id)"
 	rm "$work/clean/default-wallpapers/$picture"
 done
-leave default-wallpapers/.DS_Store
+leave default-wallpapers/.DS_Store default-wallpapers/photo.heic
 make_id clean
-[ "$(get clean build_id)" = "$want" ] || fail "a hidden file the wallpaper script skips: $(cat "$work/out")"
+[ "$(get clean build_id)" = "$want" ] || fail "files the wallpaper script never takes: $(cat "$work/out")"
 
 # A second work tree, where .git is a file.
 git -C "$work/clean" worktree add -q --detach "$work/tree"
@@ -171,19 +168,17 @@ sed 's/^VERSION_ID=.*/VERSION_ID="0 1"/' config/hooks/live/0200-branding.hook.ch
 if sh "$work/noversion/tools/build-id.sh" >/dev/null 2>&1; then fail 'a version with a space must be refused'; fi
 [ ! -e "$work/noversion/$image" ] || fail 'a refused version still wrote a file'
 
-# make iso writes it before the container starts, and after everything that changes config/:
+# make iso writes it before the container starts, and after Vesper's packages are in place:
 # run it with each step replaced by one that writes its name down.
 mkdir -p "$work/iso/tools" "$work/iso/bin"
-for step in fetch-fluent build-id; do echo "echo $step >>steps" >"$work/iso/tools/$step.sh"; done
-echo 'print("wallpapers", file=open("steps", "a"))' >"$work/iso/tools/default-wallpapers.py"
+for step in stage-debs build-id; do echo "echo $step >>steps" >"$work/iso/tools/$step.sh"; done
 printf '#!/bin/sh\necho "docker $1" >>steps\n' >"$work/iso/bin/docker"
 chmod +x "$work/iso/bin/docker"
-: >"$work/iso/vesper-search_1_amd64.deb"
 (unset MAKEFLAGS MFLAGS GNUMAKEFLAGS && cd "$work/iso" && : >steps && PATH="$work/iso/bin:$PATH" \
-	make -f "$repo/Makefile" iso VESPER_DEB=vesper-search_1_amd64.deb) >"$work/out" 2>&1 ||
+	make -f "$repo/Makefile" iso VESPER_DEBS=debs) >"$work/out" 2>&1 ||
 	fail "make iso with made-up steps: $(cat "$work/out")"
 steps=$(tr '\n' ' ' <"$work/iso/steps")
-[ "$steps" = 'fetch-fluent wallpapers build-id docker run ' ] ||
+[ "$steps" = 'stage-debs build-id docker run ' ] ||
 	fail "make iso must run tools/build-id.sh last before docker, not: $steps"
 # live-build skips the stages an earlier build finished, unless they are cleaned away.
 sed -n '/^iso:/,/^$/p' Makefile | grep -q 'lb clean && lb config && lb build' || fail 'make iso must clean before it builds'

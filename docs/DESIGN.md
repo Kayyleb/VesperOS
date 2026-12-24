@@ -27,6 +27,9 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 (hover, scrim, shadow, selection alpha), the window surfaces and the semantic colors
 (link, visited, negative, neutral, positive). Change a value there, then run `make gen`:
 
+The files the look is made of are in `src/vesper-theme/usr`, which becomes the `vesper-theme`
+package.
+
 - `tools/gen/logo.py` writes the logo (below): the mark for light and dark backgrounds and
   the app icon, in `design/logo/` and as the `vesper` icon (os-release `LOGO`, the dock's
   launcher button). The other generators draw the mark from the same tokens.
@@ -34,7 +37,7 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
   text color falls under 4.5:1 contrast against its background.
 - `tools/gen/wallpaper.py` writes the `Vesper` wallpaper package as SVGs, one per screen
-  size for light and dark; the image build renders them to PNG. Pictures in
+  size for light and dark; the build of the `vesper-theme` package renders them to PNG. Pictures in
   `default-wallpapers/` take its place as the default (see the README there).
 - `tools/gen/lookandfeel.py` writes the Vesper Light and Vesper Dark global themes and
   their desktop layout (top bar and dock).
@@ -74,7 +77,7 @@ falls short.
 Type: Inter. Icons: the Fluent icon theme
 ([vinceliuice/Fluent-icon-theme](https://github.com/vinceliuice/Fluent-icon-theme),
 GPL-3.0) is the default: `Fluent-light` (dark panel icons, for the light top bar) in
-light mode and `Fluent-dark` in dark mode. It isn't packaged in Debian, so the ISO installs
-a pinned upstream release system-wide (`tools/fetch-fluent.sh`, the 0155-icons hook), and
+light mode and `Fluent-dark` in dark mode. It isn't packaged in Debian, so Vesper makes a
+package of a pinned upstream release (`src/vesper-icons-fluent`, `tools/fetch-fluent.sh`), and
 it inherits Breeze for icons it doesn't draw. It replaced Papirus (Milestone 1's first
 choice) on 2026-12-16.

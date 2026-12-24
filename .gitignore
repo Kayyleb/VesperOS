@@ -19,9 +19,10 @@
 /auto/.*
 # Only finished pictures go into this public folder: no HEIC originals, no RAW files.
 /default-wallpapers/*
-!/default-wallpapers/*.jpg
-!/default-wallpapers/*.jpeg
-!/default-wallpapers/*.png
+# Spelled .JPG too, as cameras do: tools/default-wallpapers.py takes those, so git must show them.
+!/default-wallpapers/*.[jJ][pP][gG]
+!/default-wallpapers/*.[jJ][pP][eE][gG]
+!/default-wallpapers/*.[pP][nN][gG]
 !/default-wallpapers/README.md
 
 *.iso
@@ -40,13 +41,11 @@ __pycache__/
 # Private project notes (local only)
 /docs/notes/
 
-# vesper-search build output
+# Build output: vesper-search's program, and Vesper's packages (make deb) with the copies the
+# image installs
 /src/vesper-search/target/
 /dist/
 /config/packages.chroot/
-
-# Fluent icon theme archive, fetched by tools/fetch-fluent.sh for the image build
-/config/includes.chroot/usr/src/vesper/
 
 # Which commit the image is built from, written by tools/build-id.sh
 /config/includes.chroot/usr/share/vesper/image.json
