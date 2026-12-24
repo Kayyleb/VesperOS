@@ -10,7 +10,7 @@
 //! on one thread, which owns the write connection.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
@@ -65,6 +65,24 @@ pub struct Never;
 impl Gate for Never {
     fn may_recover(&self) -> bool {
         false
+    }
+}
+
+/// Where in a batch each name comes up, so that a rename needn't read the whole batch.
+#[derive(Default)]
+struct Named<'a> {
+    /// The second halves of renames, by cookie.
+    to_by_cookie: HashMap<u32, VecDeque<usize>>,
+    by_name: HashMap<(i64, &'a [u8]), Vec<usize>>,
+    /// The events about no name.
+    nameless: Vec<usize>,
+}
+
+impl Named<'_> {
+    /// The events about `name` after event `j`, in order.
+    fn after<'b>(&'b self, name: (i64, &'b [u8]), j: usize) -> &'b [usize] {
+        let at = self.by_name.get(&name).map_or(&[][..], Vec::as_slice);
+        &at[at.partition_point(|&k| k <= j)..]
     }
 }
 
@@ -459,11 +477,17 @@ impl<N: Notify> Engine<N> {
 
     fn apply_events(&mut self, events: Vec<Event>) -> Result<()> {
         let mut used = vec![false; events.len()];
-        // Each rename's second half, by cookie (the first one not yet used).
-        let mut to_by_cookie: HashMap<u32, std::collections::VecDeque<usize>> = HashMap::new();
+        let mut named = Named::default();
         for (j, e) in events.iter().enumerate() {
-            if let Event::MovedTo { cookie, .. } = e {
-                to_by_cookie.entry(*cookie).or_default().push_back(j);
+            match e {
+                Event::MovedTo { dir, name, cookie } => {
+                    named.to_by_cookie.entry(*cookie).or_default().push_back(j);
+                    named.by_name.entry((*dir, name)).or_default().push(j);
+                }
+                Event::Changed { dir, name } | Event::MovedFrom { dir, name, .. } => {
+                    named.by_name.entry((*dir, name)).or_default().push(j);
+                }
+                Event::Gone(_) | Event::Overflow => named.nameless.push(j),
             }
         }
         let mut last: Option<(i64, Vec<u8>)> = None;
@@ -480,7 +504,7 @@ impl<N: Notify> Engine<N> {
                     }
                 }
                 Event::MovedFrom { dir, name, cookie } => {
-                    let pair = to_by_cookie.get_mut(cookie).and_then(|q| {
+                    let pair = named.to_by_cookie.get_mut(cookie).and_then(|q| {
                         while q.front().is_some_and(|&j| j < i || used[j]) {
                             q.pop_front();
                         }
@@ -501,7 +525,7 @@ impl<N: Notify> Engine<N> {
                             // save) or renamed there and back: each name is checked on
                             // disk where it is, so both keep their rows (and ids).
                             if let Some((back, k)) =
-                                self.reciprocal(&events, &used, j, (*dir, name), (*to, to_name))?
+                                self.reciprocal(&events, &used, &named, j, (*dir, name), (*to, to_name))?
                             {
                                 used[back] = true;
                                 used[k] = true;
@@ -550,39 +574,33 @@ impl<N: Notify> Engine<N> {
         &self,
         events: &[Event],
         used: &[bool],
+        named: &Named,
         j: usize,
         from: (i64, &[u8]),
         to: (i64, &[u8]),
     ) -> Result<Option<(usize, usize)>> {
-        let mut back = None;
-        for (k, e) in events.iter().enumerate().skip(j + 1) {
-            if used[k] {
-                continue;
-            }
-            let (dir, name) = match e {
-                Event::Changed { dir, name } | Event::MovedTo { dir, name, .. } => (*dir, name.as_slice()),
-                Event::MovedFrom { dir, name, cookie } => {
-                    if (*dir, name.as_slice()) == to {
-                        back = Some((k, *cookie));
-                        break;
-                    }
-                    (*dir, name.as_slice())
-                }
-                Event::Gone(_) | Event::Overflow => return Ok(None),
-            };
-            if (dir, name) == from || (dir, name) == to {
-                return Ok(None);
-            }
-        }
-        let Some((back, cookie)) = back else {
+        let next = |name| named.after(name, j).iter().copied().find(|&k| !used[k]);
+        let Some(back) = next(from).into_iter().chain(next(to)).min() else {
             return Ok(None);
         };
-        let second = events
-            .iter()
-            .enumerate()
-            .skip(back + 1)
-            .find(|(k, e)| !used[*k] && matches!(e, Event::MovedTo { cookie: c, .. } if *c == cookie));
-        let Some((k, Event::MovedTo { dir: d, name: n, .. })) = second else {
+        // An event about no name (a folder gone, events lost) ends the search too.
+        if named.nameless[named.nameless.partition_point(|&k| k <= j)..]
+            .first()
+            .is_some_and(|&k| k < back)
+        {
+            return Ok(None);
+        }
+        let Event::MovedFrom { dir, name, cookie } = &events[back] else {
+            return Ok(None);
+        };
+        if (*dir, name.as_slice()) != to {
+            return Ok(None);
+        }
+        let second = named
+            .to_by_cookie
+            .get(cookie)
+            .and_then(|q| q.iter().copied().find(|&k| k > back && !used[k]));
+        let Some((k, Event::MovedTo { dir: d, name: n, .. })) = second.map(|k| (k, &events[k])) else {
             return Ok(None);
         };
         if (*d, n.as_slice()) != from {

@@ -1478,3 +1478,55 @@ fn a_folder_without_a_watch_is_read_again_later_and_later_until_it_has_one() {
     assert_eq!(e.walks_queued(), 0);
     assert_eq!(id(&e, &t.path("home")), root);
 }
+
+#[test]
+fn many_renames_in_one_batch_are_paired_each_with_its_own() {
+    let t = TempDir::new();
+    let n = 3000;
+    for i in 0..n {
+        t.file(&format!("home/old-{i}"));
+    }
+    let (a, b) = (t.file("home/swap-a"), t.file("home/swap-b"));
+    let mut e = Engine::start(
+        Store::open_in_memory().unwrap(),
+        &Policy::default_for(&t.path("home"), b""),
+        FakeNotify::default(),
+        b"",
+        &[],
+    )
+    .unwrap();
+    while e.has_work(&Never) {
+        e.step(&Never, 1000).unwrap();
+    }
+    let root = id(&e, &t.path("home"));
+    let old: Vec<i64> = (0..n)
+        .map(|i| id(&e, &t.path(&format!("home/old-{i}"))))
+        .collect();
+    let swapped = (id(&e, &a), id(&e, &b));
+    // Two files exchanged, the halves at the two ends of the batch.
+    let mut events = pair_with_cookie(root, b"swap-a", root, b"swap-b", 1);
+    for i in 0..n {
+        let (from, to) = (format!("old-{i}"), format!("new-{i}"));
+        fs::rename(t.path("home").join(&from), t.path("home").join(&to)).unwrap();
+        events.extend(pair_with_cookie(
+            root,
+            from.as_bytes(),
+            root,
+            to.as_bytes(),
+            10 + i,
+        ));
+    }
+    let held = t.path("held");
+    fs::rename(&a, &held).unwrap();
+    fs::rename(&b, &a).unwrap();
+    fs::rename(&held, &b).unwrap();
+    events.extend(pair_with_cookie(root, b"swap-b", root, b"swap-a", 2));
+    let at = std::time::Instant::now();
+    apply(&mut e, events);
+    eprintln!("applied in {} ms", at.elapsed().as_millis());
+    for (i, old) in old.into_iter().enumerate() {
+        assert_eq!(id(&e, &t.path(&format!("home/new-{i}"))), old);
+    }
+    assert_eq!((id(&e, &a), id(&e, &b)), swapped, "each name kept its row");
+    assert_eq!(e.store.entry_count().unwrap(), i64::from(n) + 2);
+}
