@@ -17,7 +17,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-plasmoids = Path('config/includes.chroot/usr/share/plasma/plasmoids')
+plasmoids = Path('src/vesper-launcher/usr/share/plasma/plasmoids')
 launcher = plasmoids / 'org.vesper.launcher'
 button = plasmoids / 'org.vesper.searchbutton'
 for applet in (launcher, button):
@@ -129,6 +129,17 @@ allowed = set('QtCore QtQuick QtQuick.Controls QtQuick.Layouts org.kde.coreaddon
               'org.kde.plasma.private.kicker org.kde.plasma.private.sessions'.split())
 imports = re.findall(r'^\s*import\s+(\S+)', source, re.M)
 assert set(imports) <= allowed, set(imports) - allowed
+# An update can come between login and the first use: the main.qml of before, already running in
+# plasmashell, then opens the new LauncherWindow.qml. What passes between them stays.
+passed = body(create, 'component.createObject(launcher, ')
+names = [passed[i - 1] for i, token in enumerate(passed) if token == ':']
+assert names == ['visualParent', 'rootModel', 'runnerModel'], (
+    f'{names}: a new name breaks the launcher in running sessions until the next login')
+for name in names[1:]:  # visualParent is Kicker.DashboardWindow's
+    locate(direct(body(window, 'Kicker.DashboardWindow')), 'property QtObject ' + name)
+# Nor may the window ask for more: without a required property QML doesn't make it at all.
+assert 'required' not in direct(body(window, 'Kicker.DashboardWindow')), (
+    'LauncherWindow.qml: a required property is one that a main.qml from before the update does not pass')
 assert 'Kirigami . Avatar' not in ' '.join(window), 'Kirigami.Avatar is unavailable in KF6'
 for code in (window, main, tokens(qml(launcher, 'Tokens.qml')), tokens(qml(button, 'main.qml'))):
     assert 'Qt . alpha' not in ' '.join(code), 'Qt.alpha is unavailable in Qt 6.8'
@@ -414,7 +425,7 @@ for name, paths in [
         relative = applets / name / path
         files[relative] = str(Path(name) / path)
         (image / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path('config/includes.chroot') / relative, image / relative)
+        shutil.copyfile(Path('src/vesper-launcher') / relative, image / relative)
 
 plugins = {}
 for module in ('QtCore', 'QtQuick/Controls', 'QtQuick/Layouts', 'org/kde/kirigami',
@@ -425,6 +436,8 @@ for runner in ('krunner_services', 'krunner_systemsettings', 'calculator', 'krun
     plugins[qt / 'plugins/kf6/krunner' / (runner + '.so')] = runner
 baloo = Path('usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop')
 plugins[baloo] = baloo.name
+indexer = Path('etc/xdg/autostart/baloo_file.desktop')
+plugins[indexer] = indexer.name
 vesper_runner = Path('usr/share/krunner/dbusplugins/vesper-search.desktop')
 plugins[vesper_runner] = vesper_runner.name
 for relative in plugins:
@@ -510,14 +523,13 @@ python3 - <<'PY'
 import re
 from pathlib import Path
 
-shared = Path('config/includes.chroot/usr/share')
-qml = (shared / 'plasma/plasmoids/org.vesper.launcher/contents/ui/LauncherWindow.qml').read_text()
+qml = Path('src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui/LauncherWindow.qml').read_text()
 assert 'property color accentText: scrim.Kirigami.Theme.highlightedTextColor\n' in qml
 assert 'color: chipButton.active ? win.accentText : tokens.text' in qml
 
 # "onAccent: value" beside a property named accent is a signal handler to QML: the value is
 # never assigned, and nothing warns. No property may be named like a handler.
-sources = sorted(shared.rglob('*.qml'))
+sources = sorted(p for folder in ('config/includes.chroot', 'src') for p in Path(folder).rglob('usr/**/*.qml'))
 assert len(sources) >= 10, sources
 for source in sources:
     found = re.findall(r'^\s*(?:(?:readonly|required|default)\s+)*property\s+\S+\s+(on[A-Z]\w*)', source.read_text(), re.M)

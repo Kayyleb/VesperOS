@@ -1,0 +1,25 @@
+Source: vesper-branding
+Section: misc
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+ python3,
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-branding
+Architecture: all
+# base-files, whose os-release this one takes the place of, is on every Debian system, so it
+# isn't named (Policy 3.5). GRUB isn't either: live systems have none.
+Depends:
+ hicolor-icon-theme,
+ ${misc:Depends},
+Description: Vesper's name, logo and boot menu setting
+ Makes the system say that it is Vesper, based on Debian (os-release), and
+ which image it was installed from. Debian's own file is kept beside it, up to
+ date, and is back in its place when this package is removed.
+ .
+ Also the logo icon, and a GRUB setting that hides harmless kernel messages
+ while the computer starts.

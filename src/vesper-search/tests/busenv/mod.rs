@@ -193,6 +193,19 @@ impl Env {
         self.t.path("state/vesper/search/index.sqlite")
     }
 
+    /// Whether the index itself has a row called `name`. `Match` doesn't tell: it checks each
+    /// result on disk, so a deleted file's row that stayed is never shown.
+    pub fn indexed(&self, name: &str) -> bool {
+        let db = rusqlite::Connection::open_with_flags(self.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+        let sql = "SELECT EXISTS(SELECT 1 FROM entries WHERE raw = ?1)";
+        db.query_row(sql, [name.as_bytes()], |r| r.get(0)).unwrap()
+    }
+
+    pub fn wait_unindexed(&self, name: &str) {
+        wait(&format!("{name} to leave the index"), 20, || !self.indexed(name));
+    }
+
     pub fn policy_file(&self) -> PathBuf {
         self.t.path("config/vesper/search.conf")
     }

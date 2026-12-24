@@ -4,12 +4,12 @@
 mod busenv;
 mod common;
 
-use busenv::{ERR, Env, exited_cleanly, wait};
+use busenv::{Client, Daemon, ERR, Env, exited_cleanly, wait};
 use common::output_with_timeout;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use vesper_search::policy::Policy;
 use vesper_search::runner::parse_id;
@@ -88,7 +88,8 @@ fn started_with_search_off_the_daemon_deletes_the_index() {
     env.t.file("home/doc-one.txt");
     index_home(&env);
     for suffix in ["-wal", "-shm"] {
-        fs::write(format!("{}{suffix}", env.db().display()), b"left").unwrap();
+        let left = common::sqlite_side_contents(suffix);
+        fs::write(format!("{}{suffix}", env.db().display()), left).unwrap();
     }
     write_policy(&env, |p| p.enabled = false);
     let _d = env.daemon("daemon.log");
@@ -495,4 +496,227 @@ fn an_index_replaced_by_rename_is_noticed_and_serves_matches_again() {
             .any(|i| i.text == "keepme.txt" && ![old, supplied].contains(&parse_id(&i.id).unwrap().0))
     });
     c.wait_state("current");
+}
+
+/// The daemon with one indexed file, its writer thread held while the returned file exists
+/// (`hold_writer.c`).
+fn with_held_writer(env: &Env) -> (Daemon, Client, PathBuf) {
+    env.t.dir("home");
+    env.t.file("home/keepme.txt");
+    let hold = env.t.path("hold-writer");
+    let mut cmd = env.command();
+    busenv::preload(&env.t, "hold_writer.c", &mut cmd);
+    let d = env.spawn_logged(
+        "held.log",
+        cmd.arg("daemon")
+            .env("VESPER_TEST_HOLD_WRITER", &hold)
+            .env("VESPER_TEST_HOLD_LOCKED", hold.with_extension("locked")),
+    );
+    let c = env.client();
+    wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
+    c.wait_match("keepme", "keepme.txt");
+    c.wait_state("current");
+    (d, c, hold)
+}
+
+/// Waits until the writer is held; then the state must not be the last writer's, and once let
+/// go, "current" means that searches find files.
+fn not_current_until_it_is(c: &Client, hold: &Path) {
+    wait("the writer to be held", 20, || {
+        hold.with_extension("held").exists()
+    });
+    assert!(c.find("keepme").is_empty(), "no index is open");
+    assert_eq!(c.state(), "starting");
+    fs::remove_file(hold).unwrap();
+    c.wait_state("current");
+    assert_eq!(c.names("keepme"), ["keepme.txt"]);
+}
+
+#[test]
+fn turned_on_again_the_state_is_starting_until_the_new_index_is_ready() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c, hold) = with_held_writer(&env);
+    c.ok("SetEnabled", false);
+    fs::write(&hold, "").unwrap();
+    c.ok("SetEnabled", true);
+    not_current_until_it_is(&c, &hold);
+}
+
+#[test]
+fn while_a_replaced_index_is_built_again_the_state_is_starting() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c, hold) = with_held_writer(&env);
+    let replacement = env.t.path("replacement.sqlite");
+    drop(Store::open(&replacement).unwrap());
+    fs::write(&hold, "").unwrap();
+    fs::rename(replacement, env.db()).unwrap();
+    not_current_until_it_is(&c, &hold);
+}
+
+#[test]
+fn an_index_searches_cant_open_is_an_error_logged_once_until_it_opens() {
+    let Some(env) = Env::new() else { return };
+    env.t.dir("home");
+    env.t.file("home/keepme.txt");
+    // Not `running`: no search or `Status` may open the reader yet.
+    let d = env.daemon("reader.log");
+    wait("the index to be current", 20, || d.current_lines() > 0);
+    let said = || {
+        d.logs()
+            .lines()
+            .filter(|l| l.contains("searches can't open the index"))
+            .count()
+    };
+    let db = Connection::open(env.db()).unwrap();
+    db.execute_batch("PRAGMA application_id = 1").unwrap();
+    let c = env.client();
+    let s = c.status();
+    assert_eq!(s["state"].0.as_str(), Some("error"));
+    let reason = s["reason"].0.as_str().unwrap().to_string();
+    assert!(reason.starts_with("searches can't open the index: "), "{reason}");
+    // As Settings shows it: a sentence without a path.
+    assert!(
+        reason.len() <= 200 && !reason.contains(['/', '~', '\\']),
+        "{reason}"
+    );
+    for q in ["k", "ke", "kee", "keepme"] {
+        assert!(c.find(q).is_empty());
+    }
+    assert_eq!(c.state(), "error");
+    assert_eq!(said(), 1, "{}", d.logs());
+
+    // Another cause is said too, once.
+    db.execute_batch(&format!("PRAGMA application_id = {}", store::APPLICATION_ID))
+        .unwrap();
+    let schema: i64 = db
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0))
+        .unwrap();
+    let set_schema = |v: i64| {
+        db.execute("UPDATE meta SET value = ?1 WHERE key = 'schema'", [v])
+            .unwrap()
+    };
+    set_schema(schema - 1);
+    assert!(c.find("keepme").is_empty() && c.find("keepme").is_empty());
+    assert_eq!(said(), 2, "{}", d.logs());
+
+    // It opens again: found, and no error.
+    set_schema(schema);
+    assert_eq!(c.names("keepme"), ["keepme.txt"]);
+    c.wait_state("current");
+    assert!(!c.status().contains_key("reason"));
+    assert_eq!(said(), 2);
+    d.assert_private(&env, &["keepme"]);
+}
+
+/// The link to the index's folder is changed to a folder with an index of its own, which
+/// another process is writing: nothing there may be touched until that lock is free, and then
+/// that index is used, not made anew.
+#[test]
+fn recovery_leaves_the_index_of_a_folder_it_hasnt_locked_alone() {
+    let Some(env) = Env::new() else { return };
+    let (db, name) = (env.db(), "index.sqlite");
+    let db_dir = db.parent().unwrap();
+    let (first, next) = (env.t.dir("first-index"), env.t.dir("next-index"));
+    fs::create_dir_all(db_dir.parent().unwrap()).unwrap();
+    symlink(&first, db_dir).unwrap();
+    let (d, c) = env.running(&["keep.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
+
+    let other = next.join(name);
+    let made = env
+        .command()
+        .args(["index", "--db"])
+        .arg(&other)
+        .arg(env.home())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let incarnation = {
+        let s = Store::open(&other).unwrap();
+        let keep = s.find(&env.home().join("keep.txt")).unwrap().unwrap();
+        assert!(s.record_open(keep, store::unix_now()).unwrap());
+        assert!(s.checkpoint().unwrap());
+        s.incarnation().unwrap()
+    };
+    let lock = store::lock_writer(&other).unwrap();
+    let before = fs::read(&other).unwrap();
+
+    let new_link = env.t.path("new-index-link");
+    symlink(&next, &new_link).unwrap();
+    fs::rename(new_link, db_dir).unwrap();
+    // The old index goes; its WAL, with names in it, is the daemon's to clear up.
+    assert!(first.join(format!("{name}-wal")).exists());
+    fs::remove_file(first.join(name)).unwrap();
+    wait("the writer to wait for the lock", 20, || c.state() == "busy");
+    assert!(other.exists(), "the other process's index is gone: {}", d.logs());
+    assert_eq!(fs::read(&other).unwrap(), before);
+    assert_eq!(fs::read_dir(&first).unwrap().count(), 0, "{}", d.logs());
+    drop(lock);
+
+    c.wait_match("keep", "keep.txt");
+    c.wait_state("current");
+    let s = Store::open_read(&other).unwrap();
+    assert_eq!(s.incarnation().unwrap(), incarnation);
+    assert_eq!(s.open_scores(store::unix_now()).unwrap().len(), 1);
+}
+
+/// The link to the index's folder changes just after the writer locked the folder: the one it
+/// leads to now isn't locked, so the index there isn't opened before it is.
+#[test]
+fn an_index_is_opened_only_in_the_folder_that_is_locked() {
+    let Some(env) = Env::new() else { return };
+    let (db, name) = (env.db(), "index.sqlite");
+    let db_dir = db.parent().unwrap();
+    let (first, next) = (env.t.dir("first-index"), env.t.dir("next-index"));
+    fs::create_dir_all(db_dir.parent().unwrap()).unwrap();
+    symlink(&first, db_dir).unwrap();
+    let (d, c, hold) = with_held_writer(&env);
+    let other = next.join(name);
+    let incarnation = Store::open(&other).unwrap().incarnation().unwrap();
+    let lock = store::lock_writer(&other).unwrap();
+    let before = fs::read(&other).unwrap();
+
+    let hold = hold.with_extension("locked");
+    fs::write(&hold, "").unwrap();
+    fs::remove_file(first.join(name)).unwrap();
+    let held = env.t.path("hold-writer.locked.held");
+    wait("the writer to lock the old folder again", 20, || held.exists());
+    let new_link = env.t.path("new-index-link");
+    symlink(&next, &new_link).unwrap();
+    fs::rename(new_link, db_dir).unwrap();
+    fs::remove_file(&hold).unwrap();
+
+    wait("the writer to wait for the other lock", 20, || {
+        c.state() == "busy"
+    });
+    assert_eq!(fs::read(&other).unwrap(), before, "{}", d.logs());
+    assert_eq!(
+        fs::read_dir(&next).unwrap().count(),
+        1,
+        "SQLite had it open: {}",
+        d.logs()
+    );
+    drop(lock);
+    c.wait_match("keepme", "keepme.txt");
+    let s = Store::open_read(&other).unwrap();
+    assert_eq!(s.incarnation().unwrap(), incarnation);
+}
+
+#[test]
+fn off_deletes_an_index_whose_file_became_a_link_to_another_name() {
+    let Some(env) = Env::new() else { return };
+    let (d, c) = env.running(&["keepme.txt"]);
+    c.wait_state("current");
+    let moved = env.db().with_file_name("catalog");
+    fs::rename(env.db(), &moved).unwrap();
+    symlink("catalog", env.db()).unwrap();
+    wait("the daemon to notice", 20, || {
+        d.logs().contains("the index was removed; building it again")
+    });
+    c.wait_match("keepme", "keepme.txt");
+    c.wait_state("current");
+    c.ok("SetEnabled", false);
+    assert!(!moved.exists(), "{}", d.logs());
+    assert!(env.db().is_symlink(), "the link is the user's");
 }

@@ -1,0 +1,39 @@
+Source: vesper-launcher
+Section: kde
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+ python3,
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-launcher
+Architecture: all
+# The QML modules it imports (Plasma's own, some of them private, are in plasma-workspace and
+# plasma-desktoptheme), the search plugins it asks (settings: systemsettings; sleep and power:
+# powerdevil; the rest: plasma-workspace), Baloo's file index (baloo6), which only Dolphin
+# would bring otherwise, and its icon (vesper-branding).
+Depends:
+ baloo6,
+ plasma-desktoptheme,
+ plasma-workspace,
+ powerdevil,
+ qml6-module-org-kde-coreaddons,
+ qml6-module-org-kde-kirigami,
+ qml6-module-org-kde-kirigamiaddons-components,
+ qml6-module-qtcore,
+ qml6-module-qtquick,
+ qml6-module-qtquick-controls,
+ qml6-module-qtquick-layouts,
+ systemsettings,
+ vesper-branding,
+ ${misc:Depends},
+# Files are found with Baloo unless its user switches to Vesper's own search.
+Recommends:
+ vesper-search,
+Description: Vesper's launcher for KDE Plasma
+ A full-screen window with a search field, app categories and a grid of apps.
+ It finds apps, files and settings, calculates, and opens from the dock, with
+ the Meta key or with the search button for the top bar, which is here too.

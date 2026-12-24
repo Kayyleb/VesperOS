@@ -28,11 +28,13 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 (link, visited, negative, neutral, positive). Change a value there, then run `make gen`:
 
 The files the look is made of are in `src/vesper-theme/usr`, which becomes the `vesper-theme`
-package.
+package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` package.
 
 - `tools/gen/logo.py` writes the logo (below): the mark for light and dark backgrounds and
   the app icon, in `design/logo/` and as the `vesper` icon (os-release `LOGO`, the dock's
-  launcher button), and the marks again beside Welcome's window. The other generators draw the mark from the same tokens.
+  launcher button), and Welcome's own icon and marks (below). The other generators draw the
+  mark from the same tokens. Only the `vesper` icon belongs to `vesper-branding`; Welcome's
+  pictures stay with Welcome, in `config/includes.chroot` until it is a package.
 - `tools/gen/colorschemes.py` writes ten Plasma color schemes,
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
   text color falls under 4.5:1 contrast against its background.

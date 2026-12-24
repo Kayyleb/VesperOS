@@ -304,7 +304,17 @@ class FileSearch(unittest.TestCase):
                 self.assertEqual(json.loads((work / "krunnerrc").read_text()), {old: "false", new: "true"})
                 self.invoke(args, None, reads + tell + service)
             with self.subTest(target=target, case="the launcher can't be told"):
-                self.invoke(args, initial, changed, signal_rc=1, stderr=("couldn't tell the launcher",))
+                untold = "couldn't tell the launcher"
+                self.invoke(args, initial, changed, rc=6, signal_rc=1, stderr=(untold,))
+                self.assertEqual(json.loads((work / "krunnerrc").read_text()), {old: "false", new: "true"})
+                # Again, still not told; then told.
+                self.invoke(args, None, reads + tell + service, rc=6, signal_rc=1, stderr=(untold,))
+                self.invoke(args, None, reads + tell + service)
+                # The service too: the launcher's search is what the exit code is about.
+                self.invoke(args, initial, changed, rc=6, signal_rc=1, service_rc=1,
+                            stderr=(untold, "vesper-search.service"))
+                # A switch that failed is that, told or not.
+                self.invoke(args, initial, change + undo, rc=1, signal_rc=1, stderr=("still says",), lock=new)
             for n in (1, 2, 3, 4, 5):
                 expected = (reads[:n] if n <= 2 else reads + [off, check] + undo if n == 3
                             else reads + [off, check, on] + reads[:n - 3] + undo)
@@ -332,7 +342,7 @@ class FileSearch(unittest.TestCase):
                             fail_write=new + "=true", stderr=("may be incomplete",))
 
     def test_launcher_runners(self):
-        ui = Path("config/includes.chroot/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui")
+        ui = Path("src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui")
         qml = re.sub(r"//[^\n]*|/\*.*?\*/", "", (ui / "main.qml").read_text(), flags=re.S)
         binding = re.search(r"\brunners\s*:\s*\[([^\]]*)\]", qml)
         self.assertIsNotNone(binding, "missing launcher runners list")

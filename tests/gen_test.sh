@@ -23,6 +23,7 @@ committed_lookandfeel="$theme/plasma/look-and-feel"
 committed_plasmatheme="$theme/plasma/desktoptheme/Vesper"
 committed_branding=config/includes.chroot/etc/calamares/branding/vesper
 committed_icons="$share/icons/hicolor/scalable/apps"
+committed_logo_icon=src/vesper-branding/usr/share/icons/hicolor/scalable/apps
 committed_bootloaders=config/bootloaders
 finish=src/vesper-theme/wallpapers.sh
 failed=0
@@ -128,15 +129,24 @@ PY
 
 logo_generate() {
     gen_logo "$logo"
-    python3 -I - "$logo" <<'PY'
+    logo_files "$logo" all
+    # What the build of the vesper-branding package asks for: nothing of Welcome's.
+    gen_logo "$work/logo-own" --skip-welcome
+    logo_files "$work/logo-own" own
+}
+
+logo_files() { # FOLDER all|own
+    python3 -I - "$@" <<'PY'
 import sys
 from pathlib import Path
 
 out = Path(sys.argv[1])
 files = {'design/vesper-light.svg', 'design/vesper-dark.svg',
-         'design/vesper-icon.svg', 'icons/vesper.svg', 'icons/vesper-welcome.svg',
-         'welcome/mark-light.svg', 'welcome/mark-dark.svg'}
-expected = files | {'design', 'icons', 'welcome'}
+         'design/vesper-icon.svg', 'icons/vesper.svg'}
+if sys.argv[2] == 'all':
+    files |= {'welcome/icons/hicolor/scalable/apps/vesper-welcome.svg',
+              'welcome/vesper/welcome/mark-light.svg', 'welcome/vesper/welcome/mark-dark.svg'}
+expected = files | {parent.as_posix() for path in files for parent in Path(path).parents} - {'.'}
 actual = {path.relative_to(out).as_posix() for path in out.rglob('*')}
 assert actual == expected, f'missing {sorted(expected - actual)}, extra {sorted(actual - expected)}'
 assert all((out / path).is_file() for path in files), 'expected SVG files'
@@ -145,9 +155,9 @@ PY
 
 logo_committed() {
     compare_outputs "$1" "$committed_logo"
-    compare_outputs "$2" "$committed_icons" 'vesper.svg'
-    compare_outputs "$2" "$committed_icons" 'vesper-welcome.svg'
-    compare_outputs "$3" "$share/vesper/welcome" 'mark-*.svg'
+    compare_outputs "$2" "$committed_logo_icon" 'vesper.svg'
+    compare_outputs "$3/icons/hicolor/scalable/apps" "$committed_icons" 'vesper-welcome.svg'
+    compare_outputs "$3/vesper/welcome" "$share/vesper/welcome" 'mark-*.svg'
 }
 
 check_logo_svg() {
@@ -173,11 +183,11 @@ def tags(parent):
 for name, mode, pixels in (
     ('design/vesper-light.svg', 'light', None),
     ('design/vesper-dark.svg', 'dark', None),
-    ('welcome/mark-light.svg', 'light', None),
-    ('welcome/mark-dark.svg', 'dark', None),
+    ('welcome/vesper/welcome/mark-light.svg', 'light', None),
+    ('welcome/vesper/welcome/mark-dark.svg', 'dark', None),
     ('design/vesper-icon.svg', 'tile', 256),
     ('icons/vesper.svg', 'tile', 128),
-    ('icons/vesper-welcome.svg', 'welcome_tile', 128),
+    ('welcome/icons/hicolor/scalable/apps/vesper-welcome.svg', 'welcome_tile', 128),
 ):
     path = out / name
     svg = ET.parse(path).getroot()
@@ -350,9 +360,9 @@ PY
     done
     [ "$(grep -c 'needs 3\.0:1' "$work/logo.stderr")" -eq "$#" ]
 
-    mkdir -p "$work/logo-seeded-reference/design" "$work/logo-seeded-reference/icons" "$work/logo-seeded-reference/welcome"
+    mkdir -p "$work/logo-seeded-reference/design" "$work/logo-seeded-reference/icons" "$work/logo-seeded-reference/welcome/vesper/welcome"
     for file in design/vesper-light.svg design/vesper-dark.svg design/vesper-icon.svg icons/vesper.svg icons/other.svg \
-        welcome/mark-light.svg welcome/mark-dark.svg; do
+        welcome/vesper/welcome/mark-light.svg welcome/vesper/welcome/mark-dark.svg; do
         printf 'existing %s\000\377\n' "$file" >"$work/logo-seeded-reference/$file"
     done
     cp -R "$work/logo-seeded-reference" "$work/logo-seeded"
@@ -1631,7 +1641,7 @@ PY
 launcher_tokens() {
     output="$work/Tokens.qml"
     python3 -B tools/gen/launcher.py --tokens "$tokens" --out "$output" --skip-welcome
-    cmp "$output" "$share/plasma/plasmoids/org.vesper.launcher/contents/ui/Tokens.qml"
+    cmp "$output" "src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui/Tokens.qml"
     check_launcher_tokens "$tokens" "$output"
 
     # Distinct fixture values catch hardcoded literals and swapped equal-valued tokens.
@@ -1774,7 +1784,7 @@ make_gen_outputs() {
         cat "$work/make-gen.log" "$work/make-gen.stderr"
         return 1
     }
-    logo_committed "$staging/$committed_logo" "$staging/$committed_icons" "$staging/$share/vesper/welcome"
+    logo_committed "$staging/$committed_logo" "$staging/$committed_logo_icon" "$staging/$share"
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
     # All the theme package's generated files, where the package takes them from.
     for part in color-schemes plasma wallpapers; do

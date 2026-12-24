@@ -61,6 +61,8 @@ PlasmoidItem {
 
     // Created on first use. "var", not LauncherWindow: a typed property would compile
     // LauncherWindow.qml with the applet, and an error there would take the button down too.
+    // An update may come before the first use: this file, already running, then opens the new
+    // LauncherWindow.qml. So these three properties and toggle() keep their names and meaning.
     property var window: null
 
     function toggle() {

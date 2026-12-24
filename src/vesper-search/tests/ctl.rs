@@ -5,7 +5,7 @@
 mod busenv;
 mod common;
 
-use common::{TempDir, output_with_timeout, stored_opens};
+use common::{TempDir, output_with_timeout, sqlite_side_contents, stored_opens};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -346,7 +346,7 @@ fn off_writes_the_policy_and_deletes_the_index_and_its_side_files() {
     let db = make_default_index(&t);
     let side = |s: &str| PathBuf::from(format!("{}{s}", db.display()));
     for s in ["-wal", "-shm", "-journal"] {
-        fs::write(side(s), b"left behind").unwrap();
+        fs::write(side(s), sqlite_side_contents(s)).unwrap();
     }
     let o = binary(&t, &["off"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
@@ -379,7 +379,11 @@ fn off_deletes_a_linked_index_and_its_side_files_but_preserves_the_link() {
     let target = t.path("target.sqlite");
     fs::rename(&db, &target).unwrap();
     symlink(&target, &db).unwrap();
-    let sides = ["target.sqlite-wal", "target.sqlite-shm", "target.sqlite-journal"].map(|s| t.file(s));
+    let sides = ["-wal", "-shm", "-journal"].map(|s| {
+        let side = t.path(&format!("target.sqlite{s}"));
+        fs::write(&side, sqlite_side_contents(s)).unwrap();
+        side
+    });
 
     let o = binary(&t, &["off"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
@@ -393,6 +397,31 @@ fn off_deletes_a_linked_index_and_its_side_files_but_preserves_the_link() {
     let o = binary(&t, &["off"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert_eq!(fs::read_link(&db).unwrap(), target);
+}
+
+#[test]
+fn off_keeps_a_users_file_beside_the_index_and_the_index() {
+    let t = TempDir::new();
+    let db = make_default_index(&t);
+    let target = t.path("catalog");
+    fs::rename(&db, &target).unwrap();
+    symlink(&target, &db).unwrap();
+    let index = fs::read(&target).unwrap();
+    let mine = t.path("catalog-journal");
+    fs::write(&mine, b"my own notes").unwrap();
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("not a vesper-search index; left it alone"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(fs::read(&mine).unwrap(), b"my own notes");
+    assert_eq!(fs::read(&target).unwrap(), index);
+    // With that file moved away, off again deletes the index.
+    fs::rename(&mine, t.path("notes")).unwrap();
+    assert_eq!(binary(&t, &["off"]).status.code(), Some(0));
+    assert!(!target.exists());
 }
 
 #[test]

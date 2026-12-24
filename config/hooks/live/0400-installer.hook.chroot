@@ -50,7 +50,7 @@ for name in logo welcome; do
 	[ -s "$brand/$name.png" ] || fail "missing or empty $brand/$name.png"
 done
 
-# Version: VERSION_ID from os-release (0200-branding.hook.chroot writes it).
+# Version: VERSION_ID from os-release (package vesper-branding).
 version=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$root/usr/lib/os-release")
 [ -n "$version" ] || fail "no VERSION_ID in $root/usr/lib/os-release"
 case $version in *[!0-9A-Za-z.~+-]*) fail "unexpected VERSION_ID '$version'" ;; esac

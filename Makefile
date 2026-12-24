@@ -3,7 +3,7 @@
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
-.PHONY: iso test-iso clean run lint test check-packages gen deb deb-rebuild deb-copyright deb-image rust-check
+.PHONY: iso sources test-iso clean run lint test check-packages gen deb deb-rebuild deb-copyright deb-image rust-check
 
 # The image installs Vesper's own packages (src/*/debian) from config/packages.chroot/: the
 # .debs in the folder VESPER_DEBS (CI passes the ones its deb jobs built and tested), else
@@ -25,6 +25,21 @@ iso:
 			mtools dosfstools syslinux syslinux-common isolinux ca-certificates && \
 		chmod +x auto/* config/hooks/live/* && \
 		lb clean && lb config && lb build'
+
+# Find the exact source of everything in the newest ISO, right after make iso (it reads
+# build.log, live-build's cache/ and Vesper's packages in dist/), and write dist/MANIFEST.json
+# and dist/unowned.txt. Fails if something has none, or if the ISO isn't from the current
+# commit (docs/plans/sources.md), whose files it gets from git, not from the working tree.
+# First the last ISO's results go, so that they can't pass for this one's.
+sources:
+	rm -f dist/MANIFEST.json dist/unowned.txt
+	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
+	git archive HEAD | \
+	docker run --rm -i --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+		{ apt-get update -qq && \
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 xorriso \
+			squashfs-tools gpgv debian-archive-keyring ca-certificates zstd grub-common >/dev/null; } </dev/null && \
+		python3 -IB tools/source-bundle.py list "$$1" --checkout -' sh "$(ISO)"
 
 # Regenerate color schemes, wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
 # Outputs are committed; CI fails if running this changes any file.
@@ -56,7 +71,7 @@ run:
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
 	sh tools/run-iso.sh "$(ISO)"
 
-SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/efi-fallback config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window tools/*.sh $(wildcard src/*/*.sh src/*/debian/postinst src/*/debian/postrm tests/*.sh tests/boot/*.sh tests/packages/*.sh)
+SCRIPTS = auto/* config/hooks/live/* config/includes.chroot/usr/local/bin/* config/includes.chroot/usr/lib/live/config/* config/includes.chroot/usr/lib/vesper/efi-fallback config/includes.chroot/usr/lib/vesper/boot-profile config/includes.chroot/usr/lib/vesper/kdeconnect-* config/includes.chroot/usr/lib/vesper/browser-* config/includes.chroot/usr/lib/vesper/raise-window src/vesper-branding/usr/lib/vesper/* tools/*.sh $(wildcard src/*/*.sh src/*/debian/preinst src/*/debian/postinst src/*/debian/prerm src/*/debian/postrm tests/*.sh tests/boot/*.sh tests/packages/*.sh)
 
 # Syntax-check every script; also run shellcheck when it is installed (CI has it).
 lint:

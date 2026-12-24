@@ -8,11 +8,11 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -35,8 +35,8 @@ const STALE_TRIGGERS: &str = "
 CREATE TEMP TRIGGER names_stale_ad AFTER DELETE ON main.entries BEGIN
     UPDATE meta SET value = 1 WHERE key = 'stale' AND value != 1;
 END;
-CREATE TEMP TRIGGER names_stale_au AFTER UPDATE OF lname ON main.entries
-    WHEN old.lname != new.lname BEGIN
+CREATE TEMP TRIGGER names_stale_au AFTER UPDATE OF raw ON main.entries
+    WHEN old.raw != new.raw BEGIN
     UPDATE meta SET value = 1 WHERE key = 'stale' AND value != 1;
 END;
 ";
@@ -215,7 +215,7 @@ impl fmt::Display for Error {
             Error::NotAnIndex => {
                 write!(
                     f,
-                    "the index file exists and is not a vesper-search index; left it alone"
+                    "the index file, or one beside it, exists and is not a vesper-search index; left it alone"
                 )
             }
             Error::InUse => write!(
@@ -262,6 +262,31 @@ pub struct Candidate {
     pub size: i64,
     pub ext: String,
     pub kinds: i64,
+}
+
+/// How much of a name a text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Named {
+    /// All of it.
+    Whole,
+    /// All but the extension (a file's: `ext_of`).
+    Stem,
+    /// Part of it, or nothing.
+    Part,
+}
+
+impl Candidate {
+    /// How much of this name the folded `text` is.
+    pub fn named(&self, text: &str) -> Named {
+        let rest = self.lname.strip_prefix(text);
+        if rest == Some("") {
+            Named::Whole
+        } else if !self.ext.is_empty() && rest.and_then(|r| r.strip_prefix('.')) == Some(&self.ext) {
+            Named::Stem
+        } else {
+            Named::Part
+        }
+    }
 }
 
 /// The columns of a [`Candidate`], from `entries e`.
@@ -582,24 +607,46 @@ fn random_i64() -> i64 {
 /// Deletes the index and the files SQLite keeps beside it. Close every connection to
 /// it first. Only an index with the application id `id` is deleted ([`APPLICATION_ID`]
 /// for the names index, `content::APPLICATION_ID` for the content index; anything else:
-/// `NotAnIndex`), and its side files go first, so an interrupted delete can be finished
-/// by calling this again. With no index there, nothing is touched.
+/// `NotAnIndex`), and only with side files that are SQLite's: with any other file under
+/// one of their names, nothing is. The side files go first, so an interrupted delete can be
+/// finished by calling this again. With no index there, nothing is touched.
 pub fn delete_index(path: &Path, id: i32) -> Result<()> {
     let path = follow_link(path)?;
-    match existing(&path, id)? {
-        Existing::Nothing => return Ok(()),
-        Existing::Empty | Existing::Other => return Err(Error::NotAnIndex),
-        Existing::Ours => {}
+    match open_folder(&path) {
+        Ok(folder) => delete_index_in(&folder, name_of(&path)?, id),
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
-    check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
-    check_owner(&path)?;
-    for suffix in SIDE_FILES.iter().chain(&[""]) {
-        match fs::remove_file(with_suffix(&path, suffix)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+}
+
+/// [`delete_index`] of the index called `name` in this very folder ([`lock_writer`]'s),
+/// wherever its path leads by now.
+pub fn delete_index_in(folder: &File, name: &OsStr, id: i32) -> Result<()> {
+    match look(folder, name)? {
+        Found::Nothing => return Ok(()),
+        Found::Other => return Err(Error::NotAnIndex),
+        Found::File(f, uid) => {
+            if !matches!(kind_of(&f, id)?, Existing::Ours) {
+                return Err(Error::NotAnIndex);
+            }
+            check_folder_is(&folder.metadata()?)?;
+            if uid != euid() {
+                return Err(Error::UnsafeFolder);
+            }
         }
     }
-    Ok(())
+    let sides = SIDE_FILES.map(|suffix| with_suffix(Path::new(name), suffix));
+    for (side, suffix) in sides.iter().zip(SIDE_FILES) {
+        match look(folder, side.as_os_str())? {
+            Found::Nothing => {}
+            Found::File(f, uid) if uid == euid() && looks_like_sqlite(&f, suffix) => {}
+            _ => return Err(Error::NotAnIndex),
+        }
+    }
+    for side in &sides {
+        unlink_in(folder, side.as_os_str())?;
+    }
+    unlink_in(folder, name)
 }
 
 /// With no index at `path`, removes side files left beside it (from an index deleted
@@ -608,63 +655,176 @@ pub fn delete_index(path: &Path, id: i32) -> Result<()> {
 /// id: it acts only when there is no file at all.)
 pub fn remove_orphan_side_files(path: &Path) -> Result<()> {
     let path = follow_link(path)?;
-    let Some(dir) = path.parent() else {
-        return Err(Error::NotAnIndex);
-    };
-    check_folder(dir)?;
-    if !matches!(existing(&path, APPLICATION_ID)?, Existing::Nothing) {
+    remove_orphans_in(&open_folder(&path)?, name_of(&path)?)
+}
+
+/// [`remove_orphan_side_files`] of the index called `name` in this very folder.
+pub fn remove_orphans_in(folder: &File, name: &OsStr) -> Result<()> {
+    check_folder_is(&folder.metadata()?)?;
+    if !matches!(look(folder, name)?, Found::Nothing) {
         return Ok(());
     }
     for suffix in SIDE_FILES {
-        let side = with_suffix(&path, suffix);
-        match fs::symlink_metadata(&side) {
-            Ok(m) if m.is_file() && looks_like_sqlite(&side, suffix) => {
-                check_owner(&side)?;
-                match fs::remove_file(&side) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
+        let side = with_suffix(Path::new(name), suffix);
+        // Anything else under that name isn't SQLite's: leave it, and creating the
+        // index will refuse.
+        if let Found::File(f, uid) = look(folder, side.as_os_str())? {
+            if looks_like_sqlite(&f, suffix) {
+                if uid != euid() {
+                    return Err(Error::UnsafeFolder);
                 }
+                unlink_in(folder, side.as_os_str())?;
             }
-            // Anything else under that name isn't SQLite's: leave it, and creating the
-            // index will refuse.
-            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The name and the folder of the index at `path` (absolute, not a link).
+pub(crate) fn name_of(path: &Path) -> Result<&OsStr> {
+    path.file_name().ok_or(Error::NotAnIndex)
+}
+
+fn open_folder(path: &Path) -> Result<File> {
+    Ok(File::open(path.parent().ok_or(Error::NotAnIndex)?)?)
+}
+
+/// Whether the index at `path` is in `folder`: a link on the way there may have been changed
+/// since `folder` was opened, or the folder moved.
+pub fn is_in(path: &Path, folder: &File) -> bool {
+    let there = follow_link(path).and_then(|p| Ok(open_folder(&p)?.metadata()?));
+    match (there, folder.metadata()) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// What a name in a folder is.
+enum Found {
+    Nothing,
+    /// A regular file, and its owner.
+    File(File, u32),
+    /// A folder, a link, a device.
+    Other,
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+/// Opens `name` in `folder` for reading, without following a link or waiting for a pipe.
+fn look(folder: &File, name: &OsStr) -> Result<Found> {
+    let name = c_name(name)?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: a valid descriptor and C string.
+    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOENT) => Ok(Found::Nothing),
+            // A link, or a socket.
+            Some(libc::ELOOP | libc::ENXIO | libc::EOPNOTSUPP) => Ok(Found::Other),
+            _ => Err(e.into()),
+        };
+    }
+    // SAFETY: a new descriptor no one else owns.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let m = file.metadata()?;
+    Ok(if m.is_file() {
+        Found::File(file, m.uid())
+    } else {
+        Found::Other
+    })
+}
+
+fn unlink_in(folder: &File, name: &OsStr) -> Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: a valid descriptor and C string.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e.into());
         }
     }
     Ok(())
 }
 
 /// Whether a side file holds what SQLite writes there (or nothing), so a file of the
-/// user's that happens to share the name is never removed.
-fn looks_like_sqlite(side: &Path, suffix: &str) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 8];
-    let Ok(mut f) = File::open(side) else {
+/// user's that happens to share the name is never removed. A crash can leave a file of zeros
+/// (a header not written yet), and a WAL index without its header, which is written last. But
+/// a disk image can begin with many zeros too, so more than the start is read.
+fn looks_like_sqlite(f: &File, suffix: &str) -> bool {
+    // The WAL's header has 32 bytes, a journal's 28; the WAL index's two copies of its header
+    // and its locks 136, and then come the WAL's page numbers.
+    let mut head = [0u8; 140];
+    let (Ok(n), Ok(len)) = (read_start(f, &mut head), f.metadata().map(|m| m.len())) else {
         return false;
     };
-    let mut n = 0;
-    while n < head.len() {
-        match f.read(&mut head[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(_) => return false,
-        }
-    }
-    if n == 0 {
-        return true;
-    }
-    match suffix {
+    let native = |at: usize| u32::from_ne_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let big = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let size = |at: usize, least: u32| big(at).is_power_of_two() && (least..=65536).contains(&big(at));
+    let known = match suffix {
         "-wal" => {
-            n >= 4
-                && matches!(
-                    u32::from_be_bytes([head[0], head[1], head[2], head[3]]),
-                    0x377f_0682 | 0x377f_0683
-                )
+            n >= 32 && matches!(big(0), 0x377f_0682 | 0x377f_0683) && big(4) == 3_007_000 && size(8, 512)
         }
-        // The WAL index header starts with its version, in the machine's byte order.
-        "-shm" => n >= 4 && u32::from_ne_bytes([head[0], head[1], head[2], head[3]]) == 3_007_000,
-        "-journal" => n == 8 && head == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        // In the machine's byte order, in blocks of 32 KiB.
+        "-shm" => {
+            n == head.len()
+                && len % 32768 == 0
+                && (native(0) == 3_007_000 || head[..136].iter().all(|&b| b == 0) && native(136) != 0)
+        }
+        // The magic bytes are zeros until the journal is synced; the disk's sector size and
+        // the page size are there from the start.
+        "-journal" => {
+            n >= 28
+                && (head[..8] == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7] || head[..12] == [0; 12])
+                && size(20, 32)
+                && size(24, 512)
+        }
         _ => false,
+    };
+    known || only_zeros(f)
+}
+
+/// Fills `buf` from the start of the file, as far as the file goes.
+fn read_start(f: &File, buf: &mut [u8]) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read_at(&mut buf[n..], n as u64)? {
+            0 => break,
+            k => n += k,
+        }
     }
+    Ok(n)
+}
+
+/// Whether the file is empty or holds nothing but zeros.
+fn only_zeros(f: &File) -> bool {
+    use std::os::unix::fs::FileExt;
+    let (mut buf, mut at) = (vec![0u8; 65536], 0);
+    loop {
+        match f.read_at(&mut buf, at) {
+            Ok(0) => return true,
+            Ok(k) if buf[..k].iter().all(|&b| b == 0) => at += k as u64,
+            _ => return false,
+        }
+    }
+}
+
+/// Refuses an index (`NotAnIndex`) with a file beside it, under a side file's name, that isn't
+/// SQLite's: opened for writing, SQLite would write over a `-wal` or `-shm` and take a
+/// `-journal` for its own, and delete it.
+fn check_side_files(path: &Path) -> Result<()> {
+    let folder = open_folder(path)?;
+    for suffix in SIDE_FILES {
+        match look(&folder, name_of(&with_suffix(path, suffix))?)? {
+            Found::Nothing => {}
+            Found::File(f, _) if looks_like_sqlite(&f, suffix) => {}
+            _ => return Err(Error::NotAnIndex),
+        }
+    }
+    Ok(())
 }
 
 /// Takes the writer lock for the index at `path`: an exclusive `flock` on its folder,
@@ -674,8 +834,7 @@ pub fn lock_writer(path: &Path) -> Result<File> {
     // The folder of the file SQLite will open (a link at `path` followed once, as in
     // `open`), so two paths to one index take one lock.
     let path = follow_link(path)?;
-    let dir = path.parent().ok_or(Error::NotAnIndex)?;
-    let folder = File::open(dir)?;
+    let folder = open_folder(&path)?;
     // SAFETY: a plain flock on a descriptor we own.
     if unsafe { libc::flock(folder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let e = io::Error::last_os_error();
@@ -791,7 +950,10 @@ fn euid() -> u32 {
 /// its side files between our checks. Only the folder holding the index is checked,
 /// not the ones above it (as ssh does for its own folder).
 pub(crate) fn check_folder(dir: &Path) -> Result<()> {
-    let m = fs::metadata(dir)?;
+    check_folder_is(&fs::metadata(dir)?)
+}
+
+fn check_folder_is(m: &fs::Metadata) -> Result<()> {
     let owner_ok = m.uid() == euid() || m.uid() == 0;
     let mode = m.mode();
     let shared = mode & 0o022 != 0 && mode & 0o1000 == 0;
@@ -834,11 +996,15 @@ pub(crate) enum Existing {
 
 /// What `path` holds, `Ours` only for a SQLite database with the application id `id`.
 pub(crate) fn existing(path: &Path, id: i32) -> io::Result<Existing> {
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Existing::Nothing),
         Err(e) => return Err(e),
     };
+    kind_of(&file, id)
+}
+
+fn kind_of(mut file: &File, id: i32) -> io::Result<Existing> {
     let mut header = [0u8; 72];
     let mut n = 0;
     while n < header.len() {
@@ -882,6 +1048,11 @@ fn candidate(r: &rusqlite::Row<'_>) -> rusqlite::Result<Candidate> {
 pub enum Lookup {
     /// Name starts: `?1` and `?2` bound the name, `?3` and `?4` are limit and offset.
     Prefix,
+    /// Whole names: `?1` and `?2` are the name, `?3` and `?4` limit and offset.
+    Whole,
+    /// Names without their extension: `?1` is the text and a dot, `?2` the text and the
+    /// character after a dot, `?3` and `?4` are limit and offset.
+    Stem,
     /// Substrings: `?1` the FTS5 phrase, `?2` and `?3` limit and offset.
     Substring,
     /// Initials starts: `?1` and `?2` bound the initials, `?3` and `?4` are limit and
@@ -898,7 +1069,7 @@ impl Lookup {
     /// lookup's own parameters). `Newest` gives one stream's SQL and the stream keys.
     fn sql(self, filters: &Filters) -> (String, Vec<Value>) {
         let (cond, values) = match self {
-            Lookup::Prefix | Lookup::Acronym => conditions(filters, 5),
+            Lookup::Prefix | Lookup::Whole | Lookup::Stem | Lookup::Acronym => conditions(filters, 5),
             Lookup::Substring => conditions(filters, 4),
             Lookup::Trigrams => conditions(filters, 3),
             Lookup::Newest => return newest_sql(filters).unwrap_or_default(),
@@ -907,6 +1078,17 @@ impl Lookup {
             Lookup::Prefix => format!(
                 "SELECT {CANDIDATE} FROM entries e
                  WHERE e.lname >= ?1 AND e.lname < ?2 AND e.parent != 0{cond}
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
+            ),
+            Lookup::Whole => format!(
+                "SELECT {CANDIDATE} FROM entries e
+                 WHERE e.lname >= ?1 AND e.lname <= ?2 AND e.parent != 0{cond}
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
+            ),
+            Lookup::Stem => format!(
+                "SELECT {CANDIDATE} FROM entries e
+                 WHERE e.lname >= ?1 AND e.lname < ?2 AND e.parent != 0
+                     AND e.ext != '' AND length(e.lname) = length(?1) + length(e.ext){cond}
                  ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
             ),
             Lookup::Acronym => format!(
@@ -1025,7 +1207,10 @@ impl Store {
             },
         };
         store.refresh_kinds()?;
-        store.checkpoint()?;
+        if !store.checkpoint()? {
+            // Still owed to whoever goes on writing (`take_deleted`).
+            store.note_deleted(1);
+        }
         Ok(store)
     }
 
@@ -1102,6 +1287,7 @@ impl Store {
 
     fn open_ours(path: &Path, mime: &Arc<MimeTable>) -> Result<Store> {
         check_owner(path)?;
+        check_side_files(path)?;
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
         let mut store = Self::init(Connection::open_with_flags(path, open_flags(false))?, mime)?;
         store.folder = path.parent().map(Path::to_path_buf);
@@ -1643,7 +1829,8 @@ impl Store {
         }
     }
 
-    /// Whether rows were deleted since the last call: their names stay in the WAL until
+    /// Whether rows were deleted or renamed since the last call, or `open` couldn't empty the
+    /// WAL: their names stay in the WAL until
     /// a checkpoint, so the caller owes one once the deletion is committed.
     pub fn take_deleted(&self) -> bool {
         self.deleted.replace(false)
@@ -1909,6 +2096,26 @@ impl Store {
         self.range_where(Lookup::Prefix, prefix, filters, limit, offset)
     }
 
+    /// Entries of which the folded `text` is the whole name, or the name without its
+    /// extension ([`Candidate::named`]), newest first, keeping only entries that pass
+    /// `filters` (all but `in:`).
+    pub fn named_where(
+        &self,
+        text: &str,
+        named: Named,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
+        let (lookup, from, to) = match named {
+            Named::Whole => (Lookup::Whole, text.to_string(), text.to_string()),
+            // The names from "text." up to those starting with the next character, "/".
+            Named::Stem => (Lookup::Stem, format!("{text}."), format!("{text}/")),
+            Named::Part => return Ok(Vec::new()),
+        };
+        self.between(lookup, from, to, filters, limit, offset)
+    }
+
     /// Entries whose initials (see [`initials_of`]) start with `text`, newest first,
     /// keeping only entries that pass `filters` (all but `in:`).
     pub fn acronym_where(
@@ -1932,13 +2139,20 @@ impl Store {
     ) -> Result<Vec<Candidate>> {
         // U+10FFFF sorts after every character that can follow the prefix.
         let upper = format!("{prefix}\u{10FFFF}");
+        self.between(lookup, prefix.to_string(), upper, filters, limit, offset)
+    }
+
+    fn between(
+        &self,
+        lookup: Lookup,
+        from: String,
+        to: String,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
         let (sql, mut values) = lookup.sql(filters);
-        let mut all: Vec<Value> = vec![
-            prefix.to_string().into(),
-            upper.into(),
-            limit.into(),
-            offset.into(),
-        ];
+        let mut all: Vec<Value> = vec![from.into(), to.into(), limit.into(), offset.into()];
         all.append(&mut values);
         self.candidates(&sql, params_from_iter(all))
     }
@@ -2136,10 +2350,16 @@ impl Store {
             .map(|(id, raw)| (id, PathBuf::from(OsString::from_vec(raw))))
             .filter(|(_, root)| path.starts_with(root))
             .max_by_key(|(_, root)| root.components().count());
-        let Some((mut id, root)) = best else {
+        let Some((id, root)) = best else {
             return Ok(None);
         };
-        for part in path.strip_prefix(&root).unwrap_or(Path::new("")).components() {
+        self.find_below(id, &root, path)
+    }
+
+    /// The id of the row for `path` in the tree of the root row `id`, whose path is `root`,
+    /// whatever other root is nearer.
+    pub fn find_below(&self, mut id: i64, root: &Path, path: &Path) -> Result<Option<i64>> {
+        for part in path.strip_prefix(root).unwrap_or(Path::new("")).components() {
             match self.lookup(id, part.as_os_str().as_bytes())? {
                 Some(row) => id = row.id,
                 None => return Ok(None),
@@ -2292,6 +2512,8 @@ impl Store {
         else {
             return Ok(Moved { gone, replaced });
         };
+        // The old name leaves the disk as a deleted one does.
+        self.note_deleted(usize::from(self.raw_of(id)?.as_deref() != Some(raw)));
         let d = self.derive(raw, is_dir, size);
         self.conn
             .prepare_cached(
@@ -2890,8 +3112,10 @@ mod tests {
     fn filters_never_take_over_the_name_lookups() {
         let s = Store::open_in_memory_with(table()).unwrap();
         let f = crate::query::parse("ext:pdf;odt type:document file:").filters;
-        let prefix = s.query_plan(Lookup::Prefix, &f).unwrap().join("\n");
-        assert!(prefix.contains("entries_lname"), "{prefix}");
+        for lookup in [Lookup::Prefix, Lookup::Whole, Lookup::Stem] {
+            let plan = s.query_plan(lookup, &f).unwrap().join("\n");
+            assert!(plan.contains("SEARCH e USING INDEX entries_lname"), "{plan}");
+        }
         let sub = s.query_plan(Lookup::Substring, &f).unwrap().join("\n");
         assert!(sub.contains("VIRTUAL TABLE"), "{sub}");
     }

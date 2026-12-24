@@ -234,3 +234,77 @@ fn removing_a_nested_root_keeps_its_files_under_the_outer_root() {
     assert_eq!(e.store.roots().unwrap(), [outer]);
     id(&e, &file);
 }
+
+/// Rows at or below `path` reached from the root row of `root`, not by the longest root.
+fn under(e: &Live, root: &Path, path: &Path) -> Option<i64> {
+    let mut at = e
+        .store
+        .root_rows()
+        .unwrap()
+        .into_iter()
+        .find(|(_, p)| p == root)
+        .unwrap()
+        .0;
+    for part in path.strip_prefix(root).unwrap().components() {
+        at = e
+            .store
+            .lookup(at, part.as_os_str().as_encoded_bytes())
+            .unwrap()?
+            .id;
+    }
+    Some(at)
+}
+
+#[test]
+fn an_indexed_folder_made_a_root_moves_out_of_the_outer_one() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let secret = t.file("home/b/private/secret");
+    let keep = t.file("home/b/keep");
+    let mut p = policy(&[&home], &[], false);
+    let mut e = running(&p);
+    let old = [
+        id(&e, &t.path("home/b")),
+        id(&e, &t.path("home/b/private")),
+        id(&e, &secret),
+    ];
+    p.roots.push(t.path("home/b"));
+    e.set_policy(&p, b"").unwrap();
+    for row in old {
+        assert!(e.store.row(row).unwrap().is_none());
+        assert!(!e.notify.watched.contains(&row));
+    }
+    drain(&mut e, &Never);
+    assert_eq!(under(&e, &home, &t.path("home/b")), None);
+    id(&e, &keep);
+    let private = id(&e, &t.path("home/b/private"));
+    p.excludes.push(t.path("home/b/private"));
+    e.set_policy(&p, b"").unwrap();
+    assert!(e.store.row(private).unwrap().is_none() && !e.notify.watched.contains(&private));
+    let left: Vec<_> = vesper_search::search::search(&e.store, "secret", 10, &|_| true).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+
+    // An index from before has the rows under the outer root, and none under the new one,
+    // whose walk skipped the folder. Put right at the next start, and walked at once: the
+    // files were found until now.
+    let (root, inner) = (id(&e, &home), id(&e, &t.path("home/b")));
+    e.store.delete_children(inner).unwrap();
+    let g = e.store.generation().unwrap();
+    let b = e.store.upsert(root, b"b", true, 0, 0, g).unwrap();
+    e.store.upsert(b, b"private", true, 0, 0, g).unwrap();
+    e.store.upsert(b, b"keep", false, 0, 0, g).unwrap();
+    assert!(e.store.dirty().unwrap().is_empty());
+    let mut e = Engine::start(e.store, &p, FakeNotify::default(), b"", &[]).unwrap();
+    assert_eq!(under(&e, &home, &t.path("home/b")), None);
+    assert!(e.has_work(&Never), "on battery and in use too");
+    drain(&mut e, &Never);
+    id(&e, &keep);
+    assert_eq!(id(&e, &t.path("home/b")), inner);
+    assert!(e.store.dirty().unwrap().is_empty());
+    // Once: the next start has nothing to do.
+    assert!(
+        !Engine::start(e.store, &p, FakeNotify::default(), b"", &[])
+            .unwrap()
+            .has_work(&Allow)
+    );
+}

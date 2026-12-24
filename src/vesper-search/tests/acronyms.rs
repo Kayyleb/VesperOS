@@ -347,13 +347,15 @@ fn decayed_opens_rank_before_mtime_and_length_within_a_tier() {
     }
     // Insert last so no later record_open prunes this row before search sees it.
     i.store.record_open(faded, now - 61 * 86_400).unwrap();
+    // Not "report": that is an exact name, which is before all others, opened or not.
     assert_eq!(
-        i.all("report"),
+        i.all("repor"),
         [(recent, 0), (past, 0), (unopened, 0), (faded, 0), (substring, 3)]
     );
+    assert_eq!(i.all("report")[..2], [(past, 0), (recent, 0)]);
     // At equal mtimes the longer name with a higher score still wins.
     i.file("report", 1);
-    assert_eq!(i.all("report")[0], (recent, 0));
+    assert_eq!(i.all("repor")[0], (recent, 0));
 }
 
 #[test]

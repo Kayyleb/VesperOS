@@ -1,6 +1,6 @@
 [package]
 name = "vesper-search"
-version = "0.1.0"
+version = "0.1.1"
 description = "Vesper's file-name index"
 license = "GPL-3.0-or-later"
 edition = "2024"
