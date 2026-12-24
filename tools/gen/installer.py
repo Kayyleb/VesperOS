@@ -153,6 +153,16 @@ Presentation {{
 """
 
 
+def installer_icon(tokens):
+    """The app icon with a badge, an arrow onto a line: put this on the computer. In the free
+    corner under the mark's bar, ringed in the tile's color, so it reads apart from the mark."""
+    tile = tokens["logo"]["tile"]
+    badge = (f'<circle cx="384" cy="384" r="100" fill="{tile["root"]}" stroke="{tile["fill"]}" stroke-width="20"/>'
+             f'<path d="M384 326 V400 M352 370 L384 402 L416 370 M340 436 H428" fill="none" '
+             f'stroke="{tile["fill"]}" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>')
+    return L.icon(tokens, 128, badge=badge)
+
+
 def build(tokens):
     """Return ({path relative to out or icons: text}, [failures])."""
     logo_failures = L.check(tokens)
@@ -181,7 +191,7 @@ def main(argv=None):
         return 1
     for name, text in files.items():
         T.write(os.path.join(args.out, name), text)
-    T.write(os.path.join(args.icons, "vesper-installer.svg"), L.icon(tokens, 128))
+    T.write(os.path.join(args.icons, "vesper-installer.svg"), installer_icon(tokens))
     print(f"installer: {len(files)} branding files written to {os.path.relpath(args.out, T.ROOT)}, "
           f"icon to {os.path.relpath(args.icons, T.ROOT)}")
     return 0
