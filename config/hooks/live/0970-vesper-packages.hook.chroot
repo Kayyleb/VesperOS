@@ -2,7 +2,8 @@
 # Vesper's own packages (src/*/debian; make iso puts them in config/packages.chroot) must be
 # in the image exactly as they were built. config/includes.chroot is copied over them and the
 # other hooks run after them, so a file changed there would win without a word, until an
-# update put the package's back. Changes nothing.
+# update put the package's back. So would a command of the same name in /usr/local/bin, which
+# comes first in PATH, and which no update would ever replace. Changes nothing.
 #
 # dpkg --verify compares the files' contents, but knows nothing of links and folders: those are
 # compared with the .deb, which live-build keeps in /packages until the hooks are done.
@@ -14,7 +15,7 @@ set -eu
 
 root=${VESPER_ROOT:-}
 debs=${VESPER_DEBS:-$root/packages}
-packages=${VESPER_PACKAGES:-vesper-branding vesper-icons-fluent vesper-launcher vesper-search vesper-theme}
+packages=${VESPER_PACKAGES:-vesper-branding vesper-icons-fluent vesper-launcher vesper-search vesper-settings vesper-theme}
 
 fail() {
 	echo "0970-vesper-packages: $*" >&2
@@ -37,6 +38,10 @@ for package in $packages; do
 	dpkg-deb -x "$1" "$work/$package"
 	(cd "$work/$package" && find . -type d) >"$work/folders"
 	(cd "$work/$package" && find . -type l) >"$work/links"
+	for command in "$work/$package"/usr/bin/*; do
+		command=/usr/local/bin/${command##*/}
+		[ ! -e "$root$command" ] || fail "$root$command hides the command of $package"
+	done
 	while IFS= read -r path; do
 		[ -d "$root/$path" ] && [ ! -L "$root/$path" ] || fail "$package's folder ${path#.} is not a folder now"
 	done <"$work/folders"

@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
 export LC_ALL=C
 
-script=config/includes.chroot/usr/local/bin/vesper-appearance
+script=src/vesper-settings/usr/bin/vesper-appearance
 root=$PWD
 test_shell=${APPEARANCE_TEST_SHELL:-sh}
 

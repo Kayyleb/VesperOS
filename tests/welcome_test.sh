@@ -368,8 +368,9 @@ cp "$lib/raise-window" "$image/usr/lib/vesper/"
 installer=usr/share/applications/calamares-install-debian.desktop
 printf '[Desktop Entry]\nType=Application\nName=Install Vesper\nExec=vesper-install\n' >"$image/$installer"
 cp "$cmd" "$image/usr/local/bin/vesper-welcome"
-for prog in vesper-settings vesper-install; do printf '#!/bin/sh\n' >"$image/usr/local/bin/$prog"; done
-chmod +x "$image"/usr/local/bin/* "$image/usr/lib/vesper/raise-window"
+printf '#!/bin/sh\n' >"$image/usr/bin/vesper-settings"
+printf '#!/bin/sh\n' >"$image/usr/local/bin/vesper-install"
+chmod +x "$image"/usr/local/bin/* "$image/usr/bin/vesper-settings" "$image/usr/lib/vesper/raise-window"
 for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	printf '#!/bin/sh\n: >"$HOOK_QML_CALLED"\nexit 1\n' >"$image/usr/bin/$prog"
 	chmod +x "$image/usr/bin/$prog"
@@ -404,7 +405,7 @@ hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
 	usr/share/vesper/welcome/NetworkProbe.qml usr/share/vesper/welcome/mark-light.svg \
 	usr/share/vesper/welcome/mark-dark.svg "$qt/plugins/imageformats/libqsvg.so" usr/share/applications/org.vesper.welcome.qml.desktop \
-	usr/local/bin/vesper-welcome usr/local/bin/vesper-settings usr/local/bin/vesper-install \
+	usr/local/bin/vesper-welcome usr/bin/vesper-settings usr/local/bin/vesper-install \
 	"$installer" etc/xdg/autostart/org.vesper.welcome.qml.desktop usr/lib/vesper/raise-window usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
 	usr/bin/kwriteconfig6 usr/bin/kcmshell6 usr/bin/kioclient \
 	"$qt/qml/QtQuick/Controls" "$qt/qml/QtQuick/Layouts" "$qt/qml/QtQuick/Window" "$qt/qml/org/kde/kirigami" \

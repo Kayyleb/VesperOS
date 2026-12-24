@@ -1,0 +1,7 @@
+vesper-settings (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First package: Vesper Settings and vesper-appearance, which were copied
+    into the image before. The commands are in /usr/bin now, not in
+    /usr/local/bin.
+
+ -- Vesper <vesper@example.invalid>  Wed, 23 Dec 2026 00:00:00 +0000
