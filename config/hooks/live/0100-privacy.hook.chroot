@@ -23,8 +23,12 @@ set_line() {
 
 # No usage-statistics package, ever. (Purging one that isn't installed is fine.)
 apt-get purge -y popularity-contest >/dev/null 2>&1 || true
-status=$(dpkg-query ${root:+--root="$root"} -W -f='${db:Status-Status}' popularity-contest 2>/dev/null) || true
-[ "$status" != installed ] || fail 'popularity-contest is still installed'
+# Looked up in the whole list: asked about one package, dpkg-query says "not found" also when
+# it can't read the list at all.
+packages=$(dpkg-query ${root:+--root="$root"} -W -f='${db:Status-Status} ${Package}\n') &&
+	printf '%s\n' "$packages" | grep -qx 'installed dpkg' || fail 'cannot read the list of installed packages'
+! printf '%s\n' "$packages" | grep -vE '^(config-files|not-installed) ' | grep -q ' popularity-contest$' ||
+	fail 'popularity-contest is still installed'
 
 # Firewall: enabled at boot, default deny incoming. Written to its config files because
 # iptables is not usable inside the chroot.

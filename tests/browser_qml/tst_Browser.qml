@@ -76,6 +76,7 @@ Item {
                     { tag: "offline", heading: "Connect to the internet", network: true },
                     { tag: "server", heading: "Brave's download didn't work", network: true },
                     { tag: "space", heading: "Not enough free space", network: false },
+                    { tag: "pending", heading: "An update didn't finish", network: false },
                     { tag: "install", heading: "Brave Origin wasn't installed", network: false },
                     { tag: "somethingnew", heading: "Brave Origin wasn't installed", network: false }
                 ];
