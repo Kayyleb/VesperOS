@@ -7,7 +7,8 @@ One request per line, in order:
   text Some text        typed on a US keyboard, a key at a time
   do screendump x.png -f png
 The requests come on standard input, so typed secrets are never in a command line, and no
-message here repeats one.
+message here repeats one, nor what the monitor says about it. The monitor answers these
+commands only when something is wrong.
 """
 import os
 import socket
@@ -39,14 +40,21 @@ def commands(line):
     raise ValueError("a request it doesn't know")
 
 
-def prompt(sock, deadline):
-    tail = b""
-    while not tail.endswith(b"\n(qemu) "):
-        sock.settimeout(max(0.01, deadline - time.monotonic()))
-        chunk = sock.recv(4096)
+def prompt(sock, seconds):
+    """What it says until its next prompt, which must come in time however much it says."""
+    deadline, said = time.monotonic() + seconds, b""
+    while not said.endswith(b"\n(qemu) "):
+        try:
+            sock.settimeout(max(0.001, deadline - time.monotonic()))
+            chunk = sock.recv(4096)
+        except TimeoutError:
+            chunk = b" "
+        if time.monotonic() >= deadline:
+            raise TimeoutError("no prompt from the monitor in time")
         if not chunk:
             raise ConnectionError("the monitor closed")
-        tail = (tail + chunk)[-32:]
+        said += chunk
+    return said
 
 
 def main():
@@ -63,10 +71,13 @@ def main():
                 if time.monotonic() >= deadline:
                     raise TimeoutError("no monitor") from None
                 time.sleep(0.1)
-        prompt(sock, deadline)
+        prompt(sock, 10)
         for command, pause in todo:
             sock.sendall(command.encode("ascii") + b"\n")
-            prompt(sock, time.monotonic() + 10)  # Its answer: a screenshot is written by then.
+            # The first line repeats the command. A screenshot is written by the next prompt.
+            _, _, answer = prompt(sock, 10).partition(b"\n")
+            if answer.removesuffix(b"(qemu) ").strip():
+                raise ValueError("the monitor refused a command")
             time.sleep(pause)
 
 
