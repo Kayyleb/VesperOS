@@ -8,11 +8,10 @@ trap 'exit 1' HUP INT TERM
 export LC_ALL=C
 
 hook=config/hooks/live/0160-login.hook.chroot
-wallpaper_hook=config/hooks/live/0152-default-wallpapers.hook.chroot
-includes=config/includes.chroot
+package=src/vesper-theme
 sddm_config=usr/lib/sddm/sddm.conf.d/vesper.conf
-theme_dir=usr/share/sddm/themes/breeze
-theme_config=$theme_dir/theme.conf.user
+theme_dir=usr/share/sddm/themes/vesper
+theme_config=$theme_dir/theme.conf
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
@@ -20,7 +19,7 @@ fail() {
 }
 
 # Use the same Python standard library available to the generators.
-python3 -IB - "$includes/$sddm_config" "$includes/$theme_config" <<'PY'
+python3 -IB - "$package/$sddm_config" "$package/$theme_config" <<'PY'
 import configparser
 import json
 import sys
@@ -42,24 +41,24 @@ def read_ini(filename):
 
 tokens = json.loads(Path("design/tokens.json").read_text())
 sddm = read_ini(sys.argv[1])
-require(sddm.get("Theme", "Current", fallback="") == "breeze",
-        "vesper.conf must set [Theme] Current=breeze")
+require(sddm.get("Theme", "Current", fallback="") == "vesper",
+        "vesper.conf must set [Theme] Current=vesper")
 require(sddm.get("Theme", "CursorTheme", fallback="") == "breeze_cursors",
         "vesper.conf must set [Theme] CursorTheme=breeze_cursors")
 family = tokens["font"]["family"]
 require(sddm.get("Theme", "Font", fallback="").partition(",")[0] == family,
         f"vesper.conf [Theme] Font family must equal {family!r}")
-print("PASS: vesper.conf selects Breeze, breeze_cursors, and the token font family")
+print("PASS: vesper.conf selects the vesper theme, breeze_cursors, and the token font family")
 
 theme = read_ini(sys.argv[2])
 require(theme.get("General", "type", fallback="") == "image",
-        "theme.conf.user must set [General] type=image")
-# The link 0152-default-wallpapers.hook.chroot makes (tests/default_wallpapers_test.sh).
+        "theme.conf must set [General] type=image")
+# The link src/vesper-theme/wallpapers.sh makes (tests/default_wallpapers_test.sh).
 # A bare name: with a path, saving System Settings' login page would delete it.
 expected = "login-background"
 require(theme.get("General", "background", fallback="") == expected,
-        f"theme.conf.user must set [General] background={expected}")
-print("PASS: theme.conf.user selects the default wallpaper's dark picture")
+        f"theme.conf must set [General] background={expected}")
+print("PASS: theme.conf selects the default wallpaper's dark picture")
 PY
 
 grep -Eq '^[[:space:]]*sddm-theme-breeze[[:space:]]*$'     config/package-lists/desktop.list.chroot ||
@@ -68,24 +67,26 @@ echo 'PASS: desktop package list includes sddm-theme-breeze'
 
 # System Settings > Login Screen saves to /etc/sddm.conf.d/kde_settings.conf.
 # A vesper.conf in that folder would sort after it and undo the user's choice.
-obsolete_config=$includes/etc/sddm.conf.d/vesper.conf
-[ ! -e "$obsolete_config" ] && [ ! -L "$obsolete_config" ] ||
-    fail 'obsolete etc/sddm.conf.d/vesper.conf still exists in includes.chroot'
-echo 'PASS: obsolete etc/sddm.conf.d/vesper.conf is absent from includes.chroot'
+obsolete_config=etc/sddm.conf.d/vesper.conf
+[ ! -e "$package/$obsolete_config" ] && [ ! -e "config/includes.chroot/$obsolete_config" ] ||
+    fail 'obsolete etc/sddm.conf.d/vesper.conf still exists'
+echo 'PASS: obsolete etc/sddm.conf.d/vesper.conf is absent'
 
-[ -f "$wallpaper_hook" ] && [ -f "$hook" ] &&
-    [ "$(printf '%s\n' "$hook" "$wallpaper_hook" | sort | head -n 1)" = "$wallpaper_hook" ] ||
-    fail 'login hook must sort after the wallpaper hook'
-echo 'PASS: login hook sorts after the wallpaper hook'
+# The rest of the theme is links to Breeze's files (tests/packages/vesper-theme.sh compares
+# them with the real ones and shows the greeter).
+grep -qx "$(echo $theme_dir | sed 's/vesper$/breeze/')/Main.qml $theme_dir/Main.qml" "$package/debian/links" ||
+    fail "the package must link Breeze's Main.qml"
+grep -Eq '^ sddm-theme-breeze,$' "$package/debian/control" || fail 'the package must depend on sddm-theme-breeze'
+echo 'PASS: the vesper theme uses Breeze'
 
-background=$(sed -n 's/^background=//p' "$includes/$theme_config")
-[ -n "$background" ] || fail 'theme.conf.user needs a background= line to build the fixture'
+background=$(sed -n 's/^background=//p' "$package/$theme_config")
+[ -n "$background" ] || fail 'theme.conf needs a background= line to build the fixture'
 
 base=$work/base
 case $background in /*) ;; *) background=/$theme_dir/$background ;; esac
 mkdir -p "$base/${sddm_config%/*}" "$base/etc/sddm.conf.d" "$base/$theme_dir" "${base}${background%/*}"
-cp "$includes/$sddm_config" "$base/$sddm_config"
-cp "$includes/$theme_config" "$base/$theme_config"
+cp "$package/$sddm_config" "$base/$sddm_config"
+cp "$package/$theme_config" "$base/$theme_config"
 printf 'Item {}\n' >"$base/$theme_dir/Main.qml"
 printf 'wallpaper fixture\n' >"$base$background"
 
@@ -143,12 +144,12 @@ check_hook 'empty background file fails and names it' login-background
 
 new_root later-drop-in
 printf '[Theme]\nCurrent=debian-breeze\n' >"$root/etc/sddm.conf.d/zz-other.conf"
-check_hook 'later etc drop-in wins and reports the competing theme' "SDDM theme is 'debian-breeze', not breeze"
+check_hook 'later etc drop-in wins and reports the competing theme' "SDDM theme is 'debian-breeze', not vesper"
 
 new_root main-config
 printf '[Theme]\nCurrent=sugar\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
 printf '[Theme]\nCurrent=maui\n' >"$root/etc/sddm.conf"
-check_hook 'sddm.conf wins over kde_settings.conf and reports maui' "SDDM theme is 'maui', not breeze"
+check_hook 'sddm.conf wins over kde_settings.conf and reports maui' "SDDM theme is 'maui', not vesper"
 
 new_root vendor-earlier
 printf '[Theme]\nCurrent=other\n' >"$root/usr/lib/sddm/sddm.conf.d/a.conf"
@@ -156,45 +157,45 @@ check_hook 'vendor drop-in sorting before vesper.conf loses'
 
 new_root vendor-later
 printf '[Theme]\nCurrent=other\n' >"$root/usr/lib/sddm/sddm.conf.d/zz.conf"
-check_hook 'vendor drop-in sorting after vesper.conf wins and is reported' "SDDM theme is 'other', not breeze"
+check_hook 'vendor drop-in sorting after vesper.conf wins and is reported' "SDDM theme is 'other', not vesper"
 
 new_root settings-page
 printf '[Theme]\nCurrent=sugar\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
-check_hook 'System Settings choice in kde_settings.conf overrides Vesper' "SDDM theme is 'sugar', not breeze"
+check_hook 'System Settings choice in kde_settings.conf overrides Vesper' "SDDM theme is 'sugar', not vesper"
 
 new_root other-section
-printf '[Theme]\nCurrent=sugar\n[General]\nCurrent=breeze\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
-check_hook 'Current in General leaves the Theme setting at sugar' "SDDM theme is 'sugar', not breeze"
+printf '[Theme]\nCurrent=sugar\n[General]\nCurrent=vesper\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
+check_hook 'Current in General leaves the Theme setting at sugar' "SDDM theme is 'sugar', not vesper"
 
-new_root breeze-comment
-printf '[Theme]\nCurrent=breeze # default\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
-check_hook 'inline comment after breeze is ignored'
+new_root vesper-comment
+printf '[Theme]\nCurrent=vesper # default\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
+check_hook 'inline comment after vesper is ignored'
 
 new_root sugar-comment
-printf '[Theme]\nCurrent=sugar # breeze\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
-check_hook 'inline comment after sugar is omitted from the diagnostic' "SDDM theme is 'sugar', not breeze"
+printf '[Theme]\nCurrent=sugar # vesper\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
+check_hook 'inline comment after sugar is omitted from the diagnostic' "SDDM theme is 'sugar', not vesper"
 
 new_root backup-drop-in
 printf '[Theme]\nCurrent=sugar\n' >"$root/etc/sddm.conf.d/kde_settings.conf.bak"
-check_hook 'drop-in with a .bak suffix still selects sugar' "SDDM theme is 'sugar', not breeze"
+check_hook 'drop-in with a .bak suffix still selects sugar' "SDDM theme is 'sugar', not vesper"
 
 new_root hidden-drop-in
 printf '[Theme]\nCurrent=sugar\n' >"$root/etc/sddm.conf.d/.hidden"
 check_hook 'hidden drop-in is ignored'
 
 new_root section-reset
-printf '[Theme]\nCurrent=breeze\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
+printf '[Theme]\nCurrent=vesper\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
 printf 'Current=sugar\n' >"$root/etc/sddm.conf.d/zz-other.conf"
 check_hook 'section resets before reading the next drop-in'
 
 new_root appearance-only
 printf '[Theme]\nCursorTheme=other\nFont=Other,10\n' >"$root/etc/sddm.conf.d/kde_settings.conf"
-check_hook 'System Settings cursor and font overrides preserve Breeze'
+check_hook 'System Settings cursor and font overrides preserve the vesper theme'
 
 new_root autologin
 printf '[Autologin]\nUser=user\nSession=plasma.desktop\n' >"$root/etc/sddm.conf"
 check_hook 'live-config autologin preserves the drop-in theme'
 
 new_root spaced-current
-printf '[Theme]\nCurrent  =  breeze\n' >"$root/$sddm_config"
+printf '[Theme]\nCurrent  =  vesper\n' >"$root/$sddm_config"
 check_hook 'Current accepts spaces around the equals sign'

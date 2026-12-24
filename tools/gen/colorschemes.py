@@ -18,7 +18,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tokens as T  # noqa: E402
 
-OUT = os.path.join(T.ROOT, "config", "includes.chroot", "usr", "share", "color-schemes")
+OUT = os.path.join(T.ROOT, "src", "vesper-theme", "usr", "share", "color-schemes")
 
 TEXT_MIN = 4.5
 

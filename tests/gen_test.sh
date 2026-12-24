@@ -17,13 +17,14 @@ plasmatheme="$work/Vesper"
 installer="$work/installer"
 bootsplash="$work/bootsplash"
 share=config/includes.chroot/usr/share
+theme=src/vesper-theme/usr/share
 committed_logo=design/logo
-committed_lookandfeel="$share/plasma/look-and-feel"
-committed_plasmatheme="$share/plasma/desktoptheme/Vesper"
+committed_lookandfeel="$theme/plasma/look-and-feel"
+committed_plasmatheme="$theme/plasma/desktoptheme/Vesper"
 committed_branding=config/includes.chroot/etc/calamares/branding/vesper
 committed_icons="$share/icons/hicolor/scalable/apps"
 committed_bootloaders=config/bootloaders
-hook=config/hooks/live/0150-wallpaper.hook.chroot
+finish=src/vesper-theme/wallpapers.sh
 failed=0
 
 run_case() {
@@ -744,7 +745,7 @@ PY
 }
 
 lookandfeel_defaults() {
-    python3 -I - "$lookandfeel" "$share" "$committed_lookandfeel" <<'PY'
+    python3 -I - "$lookandfeel" "$theme" "$committed_lookandfeel" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -1757,7 +1758,10 @@ make_gen_outputs() {
     }
     logo_committed "$staging/$committed_logo" "$staging/$committed_icons"
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
-    compare_outputs "$staging/$committed_plasmatheme" "$committed_plasmatheme"
+    # All the theme package's generated files, where the package takes them from.
+    for part in color-schemes plasma wallpapers; do
+        compare_outputs "$staging/$theme/$part" "$theme/$part"
+    done
     bootsplash_committed "$staging/$committed_bootloaders"
 }
 
@@ -1769,8 +1773,8 @@ python39_generators() {
     /usr/bin/python3 tools/gen/installer.py --out "$work/py39-branding" --icons "$work/py39-icons"
     /usr/bin/python3 tools/gen/plasmatheme.py --out "$work/py39-plasma-theme"
     /usr/bin/python3 -I -B tools/gen/bootsplash.py --out "$work/py39-bootsplash"
-    compare_outputs "$work/py39-colors" "$share/color-schemes" 'Vesper*.colors'
-    compare_outputs "$work/py39-wallpapers" "$share/wallpapers/Vesper"
+    compare_outputs "$work/py39-colors" "$theme/color-schemes" 'Vesper*.colors'
+    compare_outputs "$work/py39-wallpapers" "$theme/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
     logo_committed "$work/py39-logo" "$work/py39-icons"
     installer_committed "$work/py39-branding" "$work/py39-icons"
@@ -1778,8 +1782,13 @@ python39_generators() {
     bootsplash_committed "$work/py39-bootsplash"
 }
 
-run_hook() {
-    VESPER_WALLPAPER_DIR="$1" sh "$hook"
+# The package's script on a wallpaper whose contents/ is the given folder, without pictures
+# from default-wallpapers/ (tests/default_wallpapers_test.sh has those).
+finish_wallpaper() {
+    package=$(mktemp -d "$work/package.XXXXXXXX")
+    mkdir -p "$package/share/wallpapers/Vesper" "$package/share/sddm/themes/vesper" "$package/pictures"
+    ln -s "$1" "$package/share/wallpapers/Vesper/contents"
+    sh "$finish" "$package/share" "$package/pictures"
 }
 
 check_png_size() {
@@ -1827,13 +1836,13 @@ PY
     check_png_size "$work/panel-light.png" "$width" "$height"
 }
 
-hook_render() {
+finish_render() {
     for folder in images images_dark; do
         mkdir -p "$work/rendered/$folder"
         cp "$wallpapers/contents/$folder/1440x900.svg" \
            "$wallpapers/contents/$folder/1920x1080.svg" "$work/rendered/$folder/"
     done
-    run_hook "$work/rendered"
+    finish_wallpaper "$work/rendered"
     for folder in images images_dark; do
         set -- "$work/rendered/$folder/"*
         [ "$#" -eq 2 ] && [ "$1" = "$work/rendered/$folder/1440x900.png" ] &&
@@ -1846,53 +1855,53 @@ hook_render() {
     done
 }
 
-hook_idempotent() {
-    cp -R "$work/rendered" "$work/hook-before-repeat"
-    run_hook "$work/rendered"
-    compare_outputs "$work/rendered" "$work/hook-before-repeat"
+finish_idempotent() {
+    cp -R "$work/rendered" "$work/finish-before-repeat"
+    finish_wallpaper "$work/rendered"
+    compare_outputs "$work/rendered" "$work/finish-before-repeat"
 }
 
-reject_hook() {
-    if run_hook "$1" 2>"$work/hook.stderr"; then
-        printf 'hook accepted %s\n' "$1"
+reject_wallpaper() {
+    if finish_wallpaper "$1" 2>"$work/finish.stderr"; then
+        printf 'wallpapers.sh accepted %s\n' "$1"
         return 1
     fi
-    if ! grep -F -- "$2" "$work/hook.stderr"; then
-        printf 'hook stderr did not mention %s\n' "$2"
-        cat "$work/hook.stderr"
+    if ! grep -F -- "$2" "$work/finish.stderr"; then
+        printf 'the stderr of wallpapers.sh did not mention %s\n' "$2"
+        cat "$work/finish.stderr"
         return 1
     fi
 }
 
-hook_empty_dark() {
+finish_empty_dark() {
     mkdir -p "$work/empty-dark/images" "$work/empty-dark/images_dark"
     cp "$work/rendered/images/1440x900.png" "$work/empty-dark/images/"
-    reject_hook "$work/empty-dark" images_dark
+    reject_wallpaper "$work/empty-dark" images_dark
 }
 
-hook_mismatched_sizes() {
+finish_mismatched_sizes() {
     cp -R "$work/rendered" "$work/mismatched-sizes"
     rm "$work/mismatched-sizes/images_dark/1920x1080.png"
-    reject_hook "$work/mismatched-sizes" 'different sizes'
+    reject_wallpaper "$work/mismatched-sizes" 'different sizes'
 }
 
-hook_empty_png() {
+finish_empty_png() {
     cp -R "$work/rendered" "$work/truncated-png"
     : >"$work/truncated-png/images/1920x1080.png"
-    reject_hook "$work/truncated-png" empty
+    reject_wallpaper "$work/truncated-png" empty
 }
 
-hook_space_in_name() {
+finish_space_in_name() {
     change_token "$work/small.json" wallpaper.sizes '[[64,40]]'
     gen_wallpaper "$work/small" --tokens "$work/small.json"
-    cp -R "$work/rendered" "$work/hook-space"
+    cp -R "$work/rendered" "$work/finish-space"
     for folder in images images_dark; do
-        cp "$work/small/contents/$folder/64x40.svg" "$work/hook-space/$folder/a b.svg"
+        cp "$work/small/contents/$folder/64x40.svg" "$work/finish-space/$folder/a b.svg"
     done
-    run_hook "$work/hook-space"
+    finish_wallpaper "$work/finish-space"
     for folder in images images_dark; do
-        [ ! -e "$work/hook-space/$folder/a b.svg" ] || { echo "$folder/a b.svg remains"; return 1; }
-        check_png_size "$work/hook-space/$folder/a b.png" 64 40
+        [ ! -e "$work/finish-space/$folder/a b.svg" ] || { echo "$folder/a b.svg remains"; return 1; }
+        check_png_size "$work/finish-space/$folder/a b.png" 64 40
     done
 }
 
@@ -1949,7 +1958,7 @@ run_case 'colors: low contrast preserves existing outputs byte-for-byte' colors_
 run_case 'colors: prunes stale Vesper schemes and preserves Breeze' colors_prune
 run_case 'colors: deterministic across output directories' colors_deterministic
 run_case 'colors: idempotent in the same output directory' colors_idempotent
-run_case 'colors: matches the committed schemes' compare_outputs "$colors" "$share/color-schemes" 'Vesper*.colors'
+run_case 'colors: matches the committed schemes' compare_outputs "$colors" "$theme/color-schemes" 'Vesper*.colors'
 run_case 'colors: rejects a five-digit hex accent' colors_bad_hex '"#12345"'
 run_case 'colors: rejects a hex accent with an embedded plus sign' colors_bad_hex '"#3f3f+6"'
 run_case 'colors: rejects a hex accent with leading whitespace' colors_bad_hex '" #3f3f46"'
@@ -1961,7 +1970,7 @@ run_case 'wallpaper: sky, moon, ridges, mode-specific stars and unfiltered scene
 run_case 'wallpaper: prunes stale SVGs and preserves unrelated files' wallpaper_prune
 run_case 'wallpaper: rejects a zero-width size' wallpaper_bad_size
 run_case 'wallpaper: rejects a dark sky color with an embedded plus sign' wallpaper_bad_hex
-run_case 'wallpaper: matches the committed package' compare_outputs "$wallpapers" "$share/wallpapers/Vesper"
+run_case 'wallpaper: matches the committed package' compare_outputs "$wallpapers" "$theme/wallpapers/Vesper"
 run_case 'wallpaper: deterministic across output directories' wallpaper_deterministic
 
 run_case 'look-and-feel: generates exactly six package files' lookandfeel_generate
@@ -2014,7 +2023,7 @@ for entry in installer bootsplash; do
     run_case "$entry: rejects a bad logo view box and preserves outputs" \
         generator_rejects_logo "gen_$entry" "$valid_outputs" 'logo.view_box:' logo.view_box '[0, 0, 0, 100]'
 done
-run_case 'make gen: reproduces logo, installer, Plasma theme and boot splash' make_gen_outputs
+run_case 'make gen: reproduces logo, installer, theme package and boot splash' make_gen_outputs
 
 if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 9))' >/dev/null 2>&1; then
     run_case 'generators: /usr/bin/python3 outputs match the committed files' python39_generators
@@ -2027,12 +2036,12 @@ if command -v rsvg-convert >/dev/null 2>&1; then
     mkdir -p "$HOME" "$XDG_CACHE_HOME"
     run_case 'boot splash: renders with a version at 800x600 and 640x480' bootsplash_render
     run_case 'Plasma theme: recolored light panel renders at the SVG dimensions' plasmatheme_render
-    run_case 'hook: renders both modes to correctly sized PNGs and removes SVGs' hook_render
-    run_case 'hook: second run preserves the rendered outputs' hook_idempotent
-    run_case 'hook: rejects empty images_dark and names the directory' hook_empty_dark
-    run_case 'hook: rejects different PNG names in images and images_dark' hook_mismatched_sizes
-    run_case 'hook: rejects an empty PNG in images' hook_empty_png
-    run_case 'hook: renders a filename containing a space' hook_space_in_name
+    run_case 'wallpapers.sh: renders both modes to correctly sized PNGs and removes SVGs' finish_render
+    run_case 'wallpapers.sh: second run preserves the rendered outputs' finish_idempotent
+    run_case 'wallpapers.sh: rejects empty images_dark and names the directory' finish_empty_dark
+    run_case 'wallpapers.sh: rejects different PNG names in images and images_dark' finish_mismatched_sizes
+    run_case 'wallpapers.sh: rejects an empty PNG in images' finish_empty_png
+    run_case 'wallpapers.sh: renders a filename containing a space' finish_space_in_name
 else
     echo 'SKIP: rsvg-convert not installed'
 fi

@@ -1,0 +1,19 @@
+Description: Fall back to Breeze's icons
+ Fluent inherits only hicolor, so KDE's icons that it doesn't draw (actions, status, some
+ apps) would become generic ones.
+Author: Vesper <vesper@example.invalid>
+Forwarded: not-needed
+---
+--- a/install.sh
++++ b/install.sh
+@@ -240,6 +240,10 @@
+ 
+   install_file 644 "${SRC_DIR}/src/index.theme" "${TMP_DIR}/index.theme"
+   sed -i "s/%NAME%/${THEME_NAME//-/ }/g" "${TMP_DIR}/index.theme"
++  # Icons Fluent doesn't draw come from Breeze, in the matching brightness
++  local inherits="breeze"
++  [ "${bright}" = "dark" ] && inherits="breeze-dark"
++  sed -i "s/^Inherits=hicolor$/Inherits=${inherits},hicolor/" "${TMP_DIR}/index.theme"
+ 
+   if [ -z "${bright}" ]; then
+     for d in 16 22 24 32 256 symbolic; do

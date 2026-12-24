@@ -28,7 +28,7 @@ MAKE
 grep -Fxq "$script" "$work/lint" || fail 'make lint SCRIPTS must include vesper-appearance'
 echo 'PASS: git mode, shebang, shell syntax, and make lint coverage'
 
-share=$root/config/includes.chroot/usr/share
+share=$root/src/vesper-theme/usr/share
 VESPER_SCHEMES_DIR=$share/color-schemes
 VESPER_LNF_DIR=$share/plasma/look-and-feel
 VESPER_CHANGEICONS=''

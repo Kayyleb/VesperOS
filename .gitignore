@@ -40,13 +40,11 @@ __pycache__/
 # Private project notes (local only)
 /docs/notes/
 
-# vesper-search build output
+# Build output: vesper-search's program, and Vesper's packages (make deb) with the copies the
+# image installs
 /src/vesper-search/target/
 /dist/
 /config/packages.chroot/
-
-# Fluent icon theme archive, fetched by tools/fetch-fluent.sh for the image build
-/config/includes.chroot/usr/src/vesper/
 
 # Which commit the image is built from, written by tools/build-id.sh
 /config/includes.chroot/usr/share/vesper/image.json
