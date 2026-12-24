@@ -148,8 +148,7 @@ SIGNS = [
 ]
 SIGNS = [(re.compile(sign, re.I), license_) for sign, license_ in SIGNS]
 # The short form: "SPDX-License-Identifier: MIT OR Apache-2.0" (older files write "/").
-SPDX = re.compile(r"SPDX-License-Identifier:\s*(.*)", re.I)
-SPDX_TERMS = re.compile(r"\(*[\w.+/-]+\)*(?:\s+(?:AND|OR|WITH)\s+\(*[\w.+/-]+\)*)*", re.I)
+SPDX = re.compile(r"SPDX-License-Identifier:", re.I)
 
 COMMENT = re.compile(r"^(?:[\s*#/;!]|<!--|dnl\b)+|\s*(?:\*/|-->)\s*$")
 TITLES = re.compile(r"(The )?MIT License( \(MIT\))?|UNICODE LICENSE V3|COPYRIGHT AND PERMISSION NOTICE", re.I)
@@ -263,8 +262,10 @@ def check_signs(crate, paths, terms):
         flat = " ".join(" ".join(text).split())
         says = [license_ for sign, license_ in SIGNS if sign.search(flat)]
         for line in text:
-            if found := SPDX.search(line):
-                says += spdx_names(found.group(1)) or [f"SPDX {found.group(1)!r}"]
+            for expression in SPDX.split(line)[1:]:
+                # In a comment that ends on the same line, it ends there too.
+                expression = expression.split("*/")[0].strip()
+                says += spdx_names(expression) or [f"an SPDX line that can't be read ({expression!r})"]
         for license_ in says:
             if not any(f"{name}-".lower().startswith(f"{license_.rstrip('-')}-".lower()) for name in names(terms)):
                 fail(f"{crate.name}: {path.relative_to(crate)} says {license_.rstrip('-')},"
@@ -272,10 +273,15 @@ def check_signs(crate, paths, terms):
 
 
 def spdx_names(expression):
-    """The licenses (and exceptions) in an SPDX expression; none if it can't be read."""
-    match = SPDX_TERMS.match(expression)
-    found = re.split(r"[\s()/]+", match.group()) if match else []
-    return [re.sub(r"\+$", "-or-later", name) for name in found if name and name.upper() not in ("AND", "OR", "WITH")]
+    """The licenses (and exceptions) in an SPDX expression; none unless all of it can be read."""
+    found = re.sub(r"[()]", " ", expression.replace("/", " OR ")).split()
+    joins = [word.upper() in ("AND", "OR", "WITH") for word in found]
+    # Names and joining words by turns, a name first and last.
+    if len(found) % 2 == 0 or joins != [number % 2 == 1 for number in range(len(found))]:
+        return []
+    if not all(re.fullmatch(r"[\w.+-]+", word) for word in found):
+        return []
+    return [re.sub(r"\+$", "-or-later", name) for name in found[::2]]
 
 
 def own_files(crate, name):

@@ -137,14 +137,27 @@ expect 'Copyright (c) 2020 Ann <ann@example.test> and others' 'MIT or Apache-2.0
 
 # SPDX lines in files must name what their paragraph names.
 spdx() { printf '// SPDX-License-Identifier: %s\n' "$1" >"$one/src/lib.rs"; }
-for good in MIT 'MIT OR Apache-2.0' '(apache-2.0 OR mit)' MIT/Apache-2.0; do
+for good in MIT 'MIT OR Apache-2.0' '(apache-2.0 OR mit)' '( MIT ) AND(Apache-2.0)' MIT/Apache-2.0 'MIT */ int one; /* a word'; do
     spdx "$good"
     copyright || { cat "$work/err" >&2; fail "refused SPDX $good"; }
 done
-for bad in BSD-3-Clause:BSD-3-Clause 'MIT AND BSD-3-Clause:BSD-3-Clause' 'MIT OR GPL-2.0+:GPL-2.0-or-later' \
-    'Apache-2.0 WITH LLVM-exception:LLVM-exception' MIT-0:MIT-0 "?:SPDX '?'"; do
-    spdx "${bad%%:*}"
-    refuses "SPDX ${bad%%:*} in a crate under MIT or Apache-2.0" "src/lib.rs says ${bad#*:}, its paragraph"
+while IFS='|' read -r bad names; do
+    spdx "$bad"
+    refuses "SPDX $bad in a crate under MIT or Apache-2.0" "src/lib.rs says $names, its paragraph"
+done <<'BAD'
+BSD-3-Clause|BSD-3-Clause
+MIT AND BSD-3-Clause|BSD-3-Clause
+MIT AND ( BSD-3-Clause OR ISC )|BSD-3-Clause
+MIT AND(GPL-2.0-only)|GPL-2.0-only
+MIT OR GPL-2.0+|GPL-2.0-or-later
+Apache-2.0 WITH LLVM-exception|LLVM-exception
+MIT-0|MIT-0
+MIT */ /* SPDX-License-Identifier: ISC */|ISC
+BAD
+# What can't be read to its end is refused, not taken for its readable start.
+for bad in '?' 'MIT ISC MIT' 'MIT, BSD-3-Clause' 'MIT && GPL-2.0-only' 'MIT GPL-2.0-only' 'MIT AND' 'MIT OR AND ISC' ''; do
+    spdx "$bad"
+    refuses "SPDX '$bad'" "src/lib.rs says an SPDX line that can't be read ('$bad'), its paragraph"
 done
 printf '/* SPDX-License-Identifier: BSD-3-Clause */\n' >"$sys/lib/c.c"
 copyright || { cat "$work/err" >&2; fail "refused an SPDX line that a longer name covers"; }
