@@ -19,9 +19,10 @@
 /auto/.*
 # Only finished pictures go into this public folder: no HEIC originals, no RAW files.
 /default-wallpapers/*
-!/default-wallpapers/*.jpg
-!/default-wallpapers/*.jpeg
-!/default-wallpapers/*.png
+# Spelled .JPG too, as cameras do: tools/default-wallpapers.py takes those, so git must show them.
+!/default-wallpapers/*.[jJ][pP][gG]
+!/default-wallpapers/*.[jJ][pP][eE][gG]
+!/default-wallpapers/*.[pP][nN][gG]
 !/default-wallpapers/README.md
 
 *.iso

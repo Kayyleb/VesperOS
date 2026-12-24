@@ -163,47 +163,69 @@ echo 'PASS: trims the initrd, or leaves it whole and never fails its build'
 
 # ---- tests/boot/check-initrd.sh, which reads CI's boot report ----
 check=$PWD/tests/boot/check-initrd.sh
-report() {
-	cat <<'EOF'
-== vesper-boot-profile part 2
-== initrd-contents
+inventory() { # NAME: a good initrd's part of each section, in the files contents and modules
+	cat >>"$work/contents" <<EOF
+image $1
    165.2 total (uncompressed)
     61.6 usr/lib/firmware/nvidia
     20.1 usr/lib/firmware/amdgpu
      9.0 usr/lib/firmware/i915
-== initrd-modules
-nvme yes
-ahci yes
-xhci_pci yes
-usb_storage yes
-e1000e yes
-r8169 yes
-nfp no
-liquidio no
-cxgb4 no
-bnx2x no
-qed no
-csiostor no
-== journal.gz.b64
 EOF
+	echo "image $1" >>"$work/modules"
+	printf '%s yes\n' nvme ahci xhci_pci usb_storage e1000e r8169 >>"$work/modules"
+	printf '%s no\n' nfp liquidio cxgb4 bnx2x qed csiostor >>"$work/modules"
 }
+report() {
+	echo '== vesper-boot-profile part 2'
+	echo '== initrd-contents'
+	cat "$work/contents"
+	echo '== initrd-modules'
+	cat "$work/modules"
+	echo '== journal.gz.b64'
+}
+# rejects MESSAGE SED: the good report changed by SED must fail, for this reason and no other.
+rejects() {
+	sed "$2" "$work/report" >"$work/bad"
+	! cmp -s "$work/report" "$work/bad" || fail "$1: the change did nothing"
+	if sh "$check" "$work/bad" >/dev/null 2>"$work/err"; then fail "check-initrd accepts: $1"; fi
+	[ "$(grep '^check-initrd: ' "$work/err")" = "check-initrd: $1" ] ||
+		fail "expected only [$1], got: $(grep '^check-initrd: ' "$work/err")"
+}
+inventory initrd.img-6.12
 report >"$work/report"
 sh "$check" "$work/report" >/dev/null || fail 'check-initrd fails on a good report'
-report | sed 's/$/\r/' | tr -d '\r' | awk '{ printf "%s\r\n", $0 }' >"$work/crlf"
+report | awk '{ printf "%s\r\n", $0 }' >"$work/crlf"
 sh "$check" "$work/crlf" >/dev/null || fail 'check-initrd fails on CRLF line endings'
-# rejects NAME SED: the good report changed by SED must fail.
-rejects() {
-	report | sed "$2" >"$work/bad"
-	! report | cmp -s - "$work/bad" || fail "$1: the change did nothing"
-	if sh "$check" "$work/bad" >/dev/null 2>&1; then fail "check-initrd accepts: $1"; fi
-}
-rejects 'no contents section' '/^== initrd-contents$/d'
-rejects 'no modules section' '/^== initrd-modules$/d'
-rejects 'an empty listing' 's/165.2 total/0.0 total/'
-for f in nvidia amdgpu i915; do rejects "no $f firmware" "/firmware\/$f\$/d"; done
-rejects 'netronome firmware back' 's/^    61.6 .*/&\n    24.9 usr\/lib\/firmware\/netronome/;s/firmware\/i915/firmware\/netronome/'
-for m in nvme ahci xhci_pci usb_storage e1000e r8169; do rejects "$m gone" "s/^$m yes/$m no/"; done
-for m in nfp liquidio cxgb4 bnx2x qed csiostor; do rejects "$m back" "s/^$m no/$m yes/"; done
-rejects 'a cut-short module list' '/^csiostor/d'
+for section in contents modules; do
+	report | sed "/^== initrd-$section\$/d" >"$work/bad"
+	if sh "$check" "$work/bad" >/dev/null 2>"$work/err"; then fail "check-initrd accepts a report without initrd-$section"; fi
+	grep -qx "check-initrd: the report has no initrd-$section section" "$work/err" || fail "initrd-$section: $(cat "$work/err")"
+done
+report | sed '/^image /d' >"$work/bad"
+if sh "$check" "$work/bad" >/dev/null 2>&1; then fail 'check-initrd accepts a report that names no initrd'; fi
+
+# With one initrd, then with a second one: a good one must not make up for a bad one.
+for image in initrd.img-6.12 initrd.img-6.13; do
+	[ "$image" = initrd.img-6.12 ] || inventory "$image"
+	report >"$work/report"
+	sh "$check" "$work/report" >/dev/null || fail "check-initrd fails on good reports up to $image"
+	last="/^image $image\$/,/^==/"
+	rejects "$image: the listing has no total over 50 MB" "${last}s/165.2 total/0.0 total/"
+	for f in nvidia amdgpu i915; do rejects "$image: firmware $f is missing" "$last{/firmware\/$f\$/d;}"; done
+	for f in netronome liquidio cxgb4 bnx2x qed; do
+		rejects "$image: firmware $f is still there" "${last}s/^     9.0 .*/&~     2.0 usr\/lib\/firmware\/$f/;y/~/\n/"
+	done
+	for m in nvme ahci xhci_pci usb_storage e1000e r8169; do
+		rejects "$image: driver $m is missing" "${last}s/^$m yes/$m no/"
+	done
+	for m in nfp liquidio cxgb4 bnx2x qed csiostor; do
+		rejects "$image: driver $m is still there, or wasn't looked for" "${last}s/^$m no/$m yes/"
+	done
+	rejects "$image: driver csiostor is still there, or wasn't looked for" "$last{/^csiostor/d;}"
+done
+rejects 'the two sections are not about the same initrds' '/^== initrd-modules$/,$s/^image initrd.img-6.13/image initrd.img-6.14/'
+inventory initrd.img-6.13
+report >"$work/bad"
+if sh "$check" "$work/bad" >/dev/null 2>&1; then fail 'check-initrd accepts the same initrd twice'; fi
 if sh "$check" "$work/no-such-report" >/dev/null 2>&1; then fail 'check-initrd accepts a missing report'; fi
-echo 'PASS: check-initrd accepts a trimmed initrd only'
+echo 'PASS: check-initrd accepts trimmed initrds only, each by itself'

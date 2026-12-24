@@ -8,6 +8,8 @@ trap 'exit 1' HUP INT TERM
 export TMPDIR="$work"
 
 live_config=config/includes.chroot/usr/lib/live/config
+# live-config runs what is executable in this folder; the 0400-installer hook checks that the
+# built image has it (tests/installer_test.sh).
 component=$live_config/2000-vesper-session
 
 fail() {
@@ -15,16 +17,12 @@ fail() {
     exit 1
 }
 
-case $component in
-    "$live_config"/[0-9][0-9][0-9][0-9]-?*) ;;
-    *) fail "unexpected live-config component path: $component" ;;
-esac
 entry=$(git ls-files -s -- "$component")
 [ "${entry%% *}" = 100755 ] || fail "$component is not executable in the Git index"
 IFS= read -r shebang <"$component"
 [ "$shebang" = '#!/bin/sh' ] || fail "$component must start with #!/bin/sh"
 sh -n "$component"
-echo 'PASS: live-config location, Git mode, shebang and shell syntax'
+echo 'PASS: Git mode of the live-config component, shebang and shell syntax'
 
 # Read the resolved variable from make without running lint or expanding the shell glob.
 scripts=$(make -s --no-print-directory -f Makefile -f - print-test-scripts <<'MAKE'
@@ -136,6 +134,22 @@ state=$root/var/lib/live/config/vesper-session
 [ ! -e "$state" ] && [ ! -L "$state" ] ||
     fail 'live-session component recorded completion after the kscreenlockerrc write failed'
 echo 'PASS: failed kscreenlockerrc write exits non-zero without recording completion'
+
+# The notifier's rewrite fails (a full RAM overlay): not done, and the entry is as it was.
+mkdir "$work/bin"
+printf '#!/bin/sh\necho half\nexit 2\n' >"$work/bin/awk"
+chmod +x "$work/bin/awk"
+root=$work/failed-notifier
+notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
+mkdir -p "$(dirname "$notifier")"
+cp "$work/org.kde.discover.notifier.desktop" "$notifier"
+if PATH="$work/bin:$PATH" VESPER_LIVE_ROOT="$root" sh "$component" >"$root/stdout" 2>&1; then
+    fail 'live-session component succeeded although the notifier rewrite failed'
+fi
+[ ! -e "$root/var/lib/live/config/vesper-session" ] ||
+    fail 'live-session component recorded completion after the notifier rewrite failed'
+cmp -s "$work/org.kde.discover.notifier.desktop" "$notifier" || fail 'a failed rewrite changed the notifier entry'
+echo 'PASS: a failed notifier rewrite exits non-zero without recording completion'
 
 python3 -I - "$work" <<'PY'
 import re
