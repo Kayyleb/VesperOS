@@ -26,8 +26,12 @@ fail() { echo "0170-desktop-defaults: $*" >&2; exit 1; }
 
 # 1. KDE's Welcome Center.
 apt-get purge -y plasma-welcome >/dev/null
-status=$(dpkg-query -W -f='${db:Status-Status}' plasma-welcome 2>/dev/null) || true
-[ "$status" != installed ] || fail 'plasma-welcome is still installed'
+# Looked up in the whole list: asked about one package, dpkg-query says "not found" also when
+# it can't read the list at all.
+packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n') && printf '%s\n' "$packages" | grep -qx 'installed dpkg' ||
+	fail 'cannot read the list of installed packages'
+! printf '%s\n' "$packages" | grep -vE '^(config-files|not-installed) ' | grep -q ' plasma-welcome$' ||
+	fail 'plasma-welcome is still installed'
 
 # 2. Discover's first update check.
 notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
@@ -55,8 +59,15 @@ for f in "$theirs" "$ours"; do
 	grep -qx 'Name=org.kde.kdeconnect' "$f" || fail "$f is not for org.kde.kdeconnect"
 done
 grep -qx "Exec=$gate" "$ours" || fail "$ours does not run $gate"
-others=$(grep -l '^Exec=.*kdeconnectd' "$root"/usr/share/dbus-1/services/* "$root"/etc/xdg/autostart/* \
-	"$root"/usr/lib/systemd/user/* 2>/dev/null | grep -vxF "$theirs" || :)
+# Any other way in: D-Bus and autostart entries (Exec=), and units and their drop-ins
+# (ExecStart=, ExecStartPre= and so on; any line that isn't a comment, for they can be split).
+others=$({
+	grep -l '^Exec=.*kdeconnectd' "$root"/usr/share/dbus-1/services/* "$root"/usr/local/share/dbus-1/services/* \
+		"$root"/etc/xdg/autostart/* 2>/dev/null
+	for dir in etc usr/lib usr/local/lib; do
+		find "$root/$dir/systemd" -type f -exec grep -lE '^[[:space:]]*[^#;[:space:]].*kdeconnectd|^kdeconnectd' {} + 2>/dev/null
+	done
+} | grep -vxF "$theirs" || :)
 [ -z "$others" ] || fail "something else starts kdeconnectd: $others"
 
 # vesper-kdeconnect needs these on installed systems too (all are in the package lists).

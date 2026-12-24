@@ -17,15 +17,17 @@ fail() {
 [ -x "$check" ] || fail "$check is not executable"
 
 # report NAME FIREWALL APPARMOR [LISTENING [RULES [LATE [KDECONNECTD]]]]: a report with
-# those section bodies around other sections.
+# those section bodies around other sections. Both samples end as a good one does, unless
+# $ended or $ended_late says otherwise.
+ended='ss: exit 0' ended_late='ss: exit 0'
 report() {
 	{
 		printf '== vesper-boot-profile part 1\n== pressure\ncpu some avg10=0.00\n'
 		printf '== firewall\n%s\n' "$2"
 		printf '== firewall-rules\n%s\n' "${5-$good_rules}"
 		printf '== apparmor\n%s\n' "$3"
-		printf '== listening\n%s\n== cpu-times\nps\n' "${4-$good_ls}"
-		printf '== vesper-boot-profile part 2\n== listening-late\n%s\n' "${6-$good_ls}"
+		printf '== listening\n%s\n%s\n== cpu-times\nps\n' "${4-$good_ls}" "$ended"
+		printf '== vesper-boot-profile part 2\n== listening-late\n%s\n%s\n' "${6-$good_ls}" "$ended_late"
 		printf '== kdeconnectd\n%s\n== vesper-boot-profile done\n' "${7-not running}"
 	} >"$work/$1"
 }
@@ -144,12 +146,34 @@ report dhcp-other "$good_fw" "$good_aa" 'udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:* use
 fails dhcp-other 'listening on the network'
 report quiet "$good_fw" "$good_aa" ''
 passes quiet
+report quiet-late "$good_fw" "$good_aa" "$good_ls" "$good_rules" ''
+passes quiet-late
+# ss that could not look: as the real one says it, with its 0, with another status, or cut
+# off before it said how it ended. In either sample.
+for sample in ended ended_late; do
+	for end in 'Cannot open netlink socket: Address family not supported by protocol
+ss: exit 0' 'ss: Permission denied
+ss: exit 1' 'ss: exit 127' ''; do
+		ended='ss: exit 0' ended_late='ss: exit 0'
+		eval "$sample=\$end"
+		report unread "$good_fw" "$good_aa" '' "$good_rules" ''
+		case $end in
+		*'ss: exit 0') fails unread 'not a list of sockets' ;;
+		*) fails unread 'sockets could not be read' ;;
+		esac
+	done
+done
+ended='ss: exit 0' ended_late='ss: exit 0'
+report odd "$good_fw" "$good_aa" 'tcp LISTEN 0.0.0.0:22'
+fails odd 'not a list of sockets'
 # KDE Connect as #45's first version had it: started by the system tray, not listening yet
 # at the first sample.
 report late "$good_fw" "$good_aa" "$good_ls" "$good_rules" 'udp UNCONN 0 0 *:1716 *:* users:(("kdeconnectd",pid=1200,fd=20))'
 fails late 'listening on the network (listening-late)'
 report daemon "$good_fw" "$good_aa" "$good_ls" "$good_rules" "$good_ls" running
 fails daemon "KDE Connect's daemon runs"
+report daemon-unknown "$good_fw" "$good_aa" "$good_ls" "$good_rules" "$good_ls" 'unknown: pgrep failed'
+fails daemon-unknown "cannot tell whether KDE Connect's daemon runs"
 sed '/^== kdeconnectd$/,$d' "$work/good" >"$work/cut"
 fails cut 'listening-late section is cut short'
 sed '/^== kdeconnectd$/,/^not running$/d' "$work/good" >"$work/no-kdeconnectd"

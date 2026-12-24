@@ -1,0 +1,35 @@
+#!/bin/sh
+# What dpkg says about Brave Origin, for vesper-browser, browser-install and browser-entry.
+#
+#   browser-state installed     succeeds if Brave is ready to be opened: its files alone prove
+#                               nothing, they are there before the package is set up
+#   browser-state unfinished    lists the packages that were not set up completely, one per
+#                               line, Brave's or any other; "dpkg" if dpkg itself was cut off
+#
+# browser-install keeps /var/lib/vesper/browser-installing while it installs. Left behind, it
+# means that was cut short (a power cut), so Brave still has to go through it.
+# Tests set VESPER_ROOT.
+root=${VESPER_ROOT:-}
+
+case ${1:-} in
+installed)
+	[ -x "$root/usr/bin/brave-origin-stable" ] && [ ! -e "$root/var/lib/vesper/browser-installing" ] || exit 1
+	case $(dpkg-query -W -f='${db:Status-Status}' brave-origin 2>/dev/null) in
+	# With "triggers" the package is set up; others still have to notice it (menus, icons).
+	installed | triggers-awaited | triggers-pending) exit 0 ;;
+	esac
+	exit 1
+	;;
+unfinished)
+	all=$(dpkg-query -W -f='${db:Status-Status} ${binary:Package}\n') && [ -n "$all" ] || { echo dpkg; exit 1; }
+	printf '%s\n' "$all" | awk '$1 !~ /^(installed|config-files|not-installed)$/ { print $2 }'
+	# Changes dpkg hadn't tidied away yet: apt refuses to do anything until it has.
+	for file in "$root"/var/lib/dpkg/updates/[0-9]*; do
+		if [ -e "$file" ]; then echo dpkg; break; fi
+	done
+	;;
+*)
+	echo 'usage: browser-state installed | unfinished' >&2
+	exit 2
+	;;
+esac
