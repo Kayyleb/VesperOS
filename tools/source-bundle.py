@@ -213,7 +213,8 @@ class Packages:
             elif fields.get('SHA256') != package.contents.digest:
                 report.problem('pool', f'{package.name} {package.version} ({package.file.name}): '
                                'another file than the one Debian signed')
-        debs = Debs([Path(args.cache), tree / 'pool'], work / 'debs', self.debian)
+        cache = Path(args.cache)  # live-build keeps .debs in packages.* and whole systems beside them
+        debs = Debs([*sorted(cache.glob('packages.*')), tree / 'pool'], work / 'debs', self.debian)
         for package in debs.attach(proven + self.boot, signed):
             report.problem('deb', f'{package.name} {package.version}' + maybe(self.debian))
         self.all = self.system + self.pool + self.boot
