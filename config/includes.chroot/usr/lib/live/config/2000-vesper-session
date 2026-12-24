@@ -59,7 +59,8 @@ notifier="$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"
 if [ -f "$notifier" ]
 then
 	awk '{ print } $0 == "[Desktop Entry]" && !done { print "Hidden=true"; done = 1 }' \
-		"$notifier" >"$notifier.vesper" && mv "$notifier.vesper" "$notifier"
+		"$notifier" >"$notifier.vesper"  # on its own line: "&&" would hide a failure from set -e
+	mv "$notifier.vesper" "$notifier"
 fi
 
 # CI's boot test knows the desktop by the colors of the generated wallpaper. When a picture

@@ -284,12 +284,27 @@ fn an_indexed_folder_made_a_root_moves_out_of_the_outer_one() {
     let left: Vec<_> = vesper_search::search::search(&e.store, "secret", 10, &|_| true).unwrap();
     assert!(left.is_empty(), "{left:?}");
 
-    // An index from before, with both: put right at the next start.
-    let root = id(&e, &home);
+    // An index from before has the rows under the outer root, and none under the new one,
+    // whose walk skipped the folder. Put right at the next start, and walked at once: the
+    // files were found until now.
+    let (root, inner) = (id(&e, &home), id(&e, &t.path("home/b")));
+    e.store.delete_children(inner).unwrap();
     let g = e.store.generation().unwrap();
     let b = e.store.upsert(root, b"b", true, 0, 0, g).unwrap();
     e.store.upsert(b, b"private", true, 0, 0, g).unwrap();
-    let e = Engine::start(e.store, &p, FakeNotify::default(), b"", &[]).unwrap();
+    e.store.upsert(b, b"keep", false, 0, 0, g).unwrap();
+    assert!(e.store.dirty().unwrap().is_empty());
+    let mut e = Engine::start(e.store, &p, FakeNotify::default(), b"", &[]).unwrap();
     assert_eq!(under(&e, &home, &t.path("home/b")), None);
+    assert!(e.has_work(&Never), "on battery and in use too");
+    drain(&mut e, &Never);
     id(&e, &keep);
+    assert_eq!(id(&e, &t.path("home/b")), inner);
+    assert!(e.store.dirty().unwrap().is_empty());
+    // Once: the next start has nothing to do.
+    assert!(
+        !Engine::start(e.store, &p, FakeNotify::default(), b"", &[])
+            .unwrap()
+            .has_work(&Allow)
+    );
 }

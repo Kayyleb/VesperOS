@@ -750,33 +750,65 @@ fn unlink_in(folder: &File, name: &OsStr) -> Result<()> {
 }
 
 /// Whether a side file holds what SQLite writes there (or nothing), so a file of the
-/// user's that happens to share the name is never removed. A file of zeros is SQLite's too:
-/// it writes a journal's header last, and a crash can leave a WAL or its index so.
-fn looks_like_sqlite(mut f: &File, suffix: &str) -> bool {
-    let mut head = [0u8; 8];
-    let mut n = 0;
-    while n < head.len() {
-        match f.read(&mut head[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(_) => return false,
-        }
-    }
-    if head == [0; 8] {
-        return true;
-    }
-    match suffix {
+/// user's that happens to share the name is never removed. A crash can leave a file of zeros
+/// (a header not written yet), and a WAL index without its header, which is written last. But
+/// a disk image can begin with many zeros too, so more than the start is read.
+fn looks_like_sqlite(f: &File, suffix: &str) -> bool {
+    // The WAL's header has 32 bytes, a journal's 28; the WAL index's two copies of its header
+    // and its locks 136, and then come the WAL's page numbers.
+    let mut head = [0u8; 140];
+    let (Ok(n), Ok(len)) = (read_start(f, &mut head), f.metadata().map(|m| m.len())) else {
+        return false;
+    };
+    let native = |at: usize| u32::from_ne_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let big = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let size = |at: usize, least: u32| big(at).is_power_of_two() && (least..=65536).contains(&big(at));
+    let known = match suffix {
         "-wal" => {
-            n >= 4
-                && matches!(
-                    u32::from_be_bytes([head[0], head[1], head[2], head[3]]),
-                    0x377f_0682 | 0x377f_0683
-                )
+            n >= 32 && matches!(big(0), 0x377f_0682 | 0x377f_0683) && big(4) == 3_007_000 && size(8, 512)
         }
-        // The WAL index header starts with its version, in the machine's byte order.
-        "-shm" => n >= 4 && u32::from_ne_bytes([head[0], head[1], head[2], head[3]]) == 3_007_000,
-        "-journal" => n == 8 && head == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        // In the machine's byte order, in blocks of 32 KiB.
+        "-shm" => {
+            n == head.len()
+                && len % 32768 == 0
+                && (native(0) == 3_007_000 || head[..136].iter().all(|&b| b == 0) && native(136) != 0)
+        }
+        // The magic bytes are zeros until the journal is synced; the disk's sector size and
+        // the page size are there from the start.
+        "-journal" => {
+            n >= 28
+                && (head[..8] == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7] || head[..12] == [0; 12])
+                && size(20, 32)
+                && size(24, 512)
+        }
         _ => false,
+    };
+    known || only_zeros(f)
+}
+
+/// Fills `buf` from the start of the file, as far as the file goes.
+fn read_start(f: &File, buf: &mut [u8]) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read_at(&mut buf[n..], n as u64)? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+/// Whether the file is empty or holds nothing but zeros.
+fn only_zeros(f: &File) -> bool {
+    use std::os::unix::fs::FileExt;
+    let (mut buf, mut at) = (vec![0u8; 65536], 0);
+    loop {
+        match f.read_at(&mut buf, at) {
+            Ok(0) => return true,
+            Ok(k) if buf[..k].iter().all(|&b| b == 0) => at += k as u64,
+            _ => return false,
+        }
     }
 }
 
@@ -1166,7 +1198,7 @@ impl Store {
         let store = match existing(&path, APPLICATION_ID)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Nothing => Self::create(&path, &mime)?,
-            Existing::Ours => match check_side_files(&path).and_then(|()| Self::open_ours(&path, &mime)) {
+            Existing::Ours => match Self::open_ours(&path, &mime) {
                 Err(e) if e.needs_rebuild() => {
                     delete_index(&path, APPLICATION_ID)?;
                     Self::create(&path, &mime)?
@@ -1255,6 +1287,7 @@ impl Store {
 
     fn open_ours(path: &Path, mime: &Arc<MimeTable>) -> Result<Store> {
         check_owner(path)?;
+        check_side_files(path)?;
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
         let mut store = Self::init(Connection::open_with_flags(path, open_flags(false))?, mime)?;
         store.folder = path.parent().map(Path::to_path_buf);
