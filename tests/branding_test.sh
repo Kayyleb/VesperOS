@@ -39,7 +39,17 @@ system() { # NAME [BUILD_ID]
 		printf '{"version": "0.1", "build_id": "%s", "commit": "x", "date": "1"}\n' "$2" >"$root/usr/share/vesper/image.json"
 	fi
 }
-write() { VESPER_ROOT="$root" sh "$root/usr/lib/vesper/write-os-release" >"$work/log" 2>&1; }
+# A stand-in for sync, which notes what it was given and what that and the file it is to
+# replace hold at that moment (macOS' own takes no file).
+mkdir "$work/syncs"
+cat >"$work/syncs/sync" <<'FAKE'
+#!/bin/sh
+{ echo "sync $1"; cat "$1"; echo "beside it:"; cat "${1%/*}/os-release"; } >>"$SYNCED"
+FAKE
+chmod +x "$work/syncs/sync"
+export SYNCED="$work/synced"
+inode() { ls -i "$1" | awk '{ print $1 }'; }
+write() { PATH="$work/syncs:$PATH" VESPER_ROOT="$root" sh "$root/usr/lib/vesper/write-os-release" >"$work/log" 2>&1; }
 # is [BUILD_ID]: os-release is Vesper's, with exactly this line after it, and nothing is left over.
 is() {
 	{ cat "$root/usr/share/vesper/os-release"; [ $# = 0 ] || printf 'BUILD_ID="%s"\n' "$1"; } |
@@ -54,6 +64,14 @@ is "$id"
 [ -n "$(find "$root/usr/lib/os-release" -perm 644)" ] || fail 'not everybody can read os-release'
 write
 is "$id"
+# Always a new file in one step, never the old one emptied and filled, and on the disk before
+# it takes the old one's place: a program may read it, or the power go, at any moment.
+before=$(inode "$root/usr/lib/os-release")
+: >"$SYNCED"
+write
+[ "$(inode "$root/usr/lib/os-release")" != "$before" ] || fail 'os-release was written over, not replaced'
+{ echo "sync $root/usr/lib/os-release.vesper-new"; cat "$root/usr/lib/os-release"; echo "beside it:"
+    cat "$root/usr/lib/os-release"; } | cmp - "$SYNCED" || fail 'the finished file is not flushed before it is renamed'
 # An update of the package: its new version, and still the commit of the image.
 sed 's/0\.1/0.2/' "$theirs" >"$root/usr/share/vesper/os-release"
 write
@@ -76,6 +94,29 @@ rm "$root/usr/share/vesper/os-release"
 if write; then fail 'no error without the package'\''s os-release'; fi
 grep -qx ID=before "$root/usr/lib/os-release" || fail 'a failure broke os-release'
 echo 'PASS: write-os-release'
+
+# preinst, on a system of its own: Debian's file is copied, so the system keeps the very file
+# it has until Vesper's replaces it. An update leaves the copy alone.
+os="$work/debian/os-release"
+mkdir "$work/debian"
+sed "s#^os=/usr/lib/os-release\$#os='$os'#" "$package/debian/preinst" >"$work/preinst"
+grep -Fqx "os='$os'" "$work/preinst" || fail 'preinst has no line os=/usr/lib/os-release'
+printf '#!/bin/sh\necho "divert $*" >>"$SYNCED"\n' >"$work/syncs/dpkg-divert"
+chmod +x "$work/syncs/dpkg-divert"
+preinst() { PATH="$work/syncs:$PATH" sh "$work/preinst" "$@" || fail "preinst $*"; }
+echo ID=debian >"$os"
+before=$(inode "$os")
+: >"$SYNCED"
+preinst install
+[ -f "$os" ] && [ "$(inode "$os")" = "$before" ] || fail 'after preinst the system has no os-release, or another one'
+echo ID=debian | cmp - "$os.debian" || fail "preinst did not keep Debian's os-release"
+printf 'sync %s\nID=debian\nbeside it:\nID=debian\n' "$os.debian.new" >"$work/want"
+sed 1d "$SYNCED" | cmp - "$work/want" || fail "the copy of Debian's file is not flushed before it is renamed"
+echo ID=vesper >"$os"
+preinst upgrade 0.1.0-1+deb13
+echo ID=debian | cmp - "$os.debian" || fail "an update put Vesper's os-release in place of Debian's"
+[ "$(ls "$work/debian" | tr '\n' ' ')" = 'os-release os-release.debian ' ] || fail "preinst left $(ls "$work/debian")"
+echo 'PASS: preinst'
 
 # The hook, with a stand-in for dpkg-divert.
 mkdir "$work/bin"
