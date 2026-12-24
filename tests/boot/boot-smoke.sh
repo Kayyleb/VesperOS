@@ -5,11 +5,18 @@
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
 # bar) under half the pixels may be bare sky. An idle lock screen shows only the
 # wallpaper there, a blank display no sky at all.
+# Where the test needs the guest to run something, it types one short line into KRunner that
+# names a step of guest-steps.sh, which QEMU hands to the guest as a file (-fw_cfg). The
+# steps run in the user's session and answer on the second UART; see that file's top, and
+# start_step below. OUTDIR/guest-steps.log keeps all they said, OUTDIR/guest-report.log what
+# the guest knew about a failed one. Text is typed as text only where typing it is what is
+# tested (the launcher's and Settings' search fields, an editor, a terminal), with a second try and a
+# warning, since a key can get lost on a busy machine.
 # With EXPECT_COLOR, Welcome to Vesper comes first: it opens at login in the live session,
 # over the desktop the other checks measure. The guest's boot report says when it was drawn
-# and in which mode. Alt+Right and Alt+Left must turn its page (keys reach it at login). One
-# KRunner command arms an observer for the installer and starts Welcome again, which must not
-# open a second window. Tab and Enter on "Install Vesper" must start calamares and show it
+# and in which mode. Alt+Right and Alt+Left must turn its page (keys reach it at login). A
+# step starts Welcome again, which must not open a second window, and waits for the
+# installer. Tab and Enter on "Install Vesper" must start calamares and show it
 # over Welcome (the screen changes beside Welcome and where Welcome is). The guest ends calamares and waits until
 # vesper-install has cleaned up; then Tab and Enter on "Try it first", and Tab and Enter on
 # "Start using Vesper" must close Welcome, and only then is baseline.png taken: the empty desktop.
@@ -18,29 +25,25 @@
 # desktop to 90% of its original sky fraction. Reopen it, launch Konsole (>=8%
 # Breeze background), then exit the shell and check desktop recovery again.
 # Still on the light desktop (so recovery uses the same baseline), turn on the
-# Vesper file-search trial the way a user can: one KRunner command removes the
-# switch helper's lock file, arms guest-side observers and opens Vesper Settings;
-# then type "file search" and Enter (its File Search page, Back focused). Every read
-# of the helper creates its lock file again, so the guest reports on the second UART
-# once the page has read which search is in use; only then Tab and Space ("Use
-# Vesper's Search"), and Alt+F4. A second observer, armed before the switch, waits
-# for the switch to finish (it holds that lock) and reports only if
-# vesper-search.service is then enabled and running: checked before any search,
-# since a search with Vesper's runner on could start the service by itself. The
-# guest then confirms the helper's state and creates a fresh text file. After 5 s
+# Vesper file-search trial the way a user can: a step opens Vesper Settings;
+# then type "file search" and Enter (its File Search page, Back focused). Once the page has
+# read which search is in use, the step says so; only then Tab and Space ("Use
+# Vesper's Search"), and Alt+F4. The same step then waits
+# for the switch to finish and passes only if
+# vesper-search.service is enabled and running: checked before any search,
+# since a search with Vesper's runner on could start the service by itself. The next step
+# confirms the helper's state and creates a fresh text file. After 5 s
 # for indexing, search its name with Meta and press Enter. Replace the opened
-# document's contents, save, and verify the exact path in the guest. Only the
-# successful comparison emits the per-run acknowledgement on a second UART.
+# document's contents, save, and have the guest look for them in that exact file.
 # Close the editor and check desktop recovery, then switch back the same way
 # ("Use Baloo") and have the guest confirm Baloo and the disabled, stopped unit
 # before changing appearance. The
 # CI runs (420 s or longer) start these interactions at the first light frame. All interactions share the boot deadline.
 # Restore light after the dark check and verify final.png at the requested end.
 # Short diagnostic runs keep their initial observation and then exercise the UI.
-# With DARK_COLOR too, once those checks pass the harness switches the desktop to dark
-# the way a user can: Escape, then Alt+F2 opens KRunner, Ctrl+A clears it, then it types
-# "vesper-appearance --mode dark" and Enter. dark.png (polled every 5 s for up to 90 s)
-# must reach >=10% of pixels near DARK_COLOR; one retry if the first attempt does not.
+# With DARK_COLOR too, once those checks pass a step switches the desktop to dark
+# (vesper-appearance --mode dark, in the user's session). dark.png (polled every 5 s for up
+# to 90 s) must reach >=10% of pixels near DARK_COLOR.
 # Without EXPECT_COLOR, final.png must differ in bytes
 # from shot-0000s.png and, for runs of at least 60 s, shot-0030s.png (in shorter
 # runs the 30 s and final frames are taken moments apart).
@@ -72,6 +75,9 @@ qemu_start=
 ui_deadline=
 ui_running=
 light_baseline=final.png
+step=
+step_number=0
+guest_word=
 
 fail() {
     reason=$1
@@ -105,6 +111,9 @@ finish() {
         wait "$pid" 2>/dev/null || :
     fi
     finish_profile
+    if [ -n "$tmp" ] && [ -s "$tmp/probe.log" ]; then
+        tr -d '\r' <"$tmp/probe.log" >"$out/guest-steps.log" || :
+    fi
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
     if [ -n "$qemu_start" ]; then
         printf 'qemu_start_epoch=%s\ndesktop_at=%s\nresult=%s\n' "$qemu_start" "$desktop_at" "$reason" \
@@ -156,6 +165,12 @@ cd "$tmp" || fail 'cannot enter temporary directory'
 cp "$vars" vars.fd && chmod u+w vars.fd || fail 'cannot prepare writable firmware variables'
 # Simple relative names also avoid QEMU option and HMP quoting of user paths.
 ln -s "$iso" live.iso && ln -s "$out" artifacts || fail 'cannot link ISO or OUTDIR'
+# The guest's steps, with a word only this run knows.
+nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate a nonce'
+: >steps.sh
+if [ -n "$expect_color" ]; then
+    { echo "nonce=$nonce" && cat "$harness_dir/guest-steps.sh"; } >steps.sh || fail 'cannot prepare guest-steps.sh'
+fi
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     accel=kvm
     set -- -enable-kvm -cpu host
@@ -172,6 +187,7 @@ qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 2 \
     -netdev user,id=net0,restrict=on -device virtio-net-pci,netdev=net0,romfile= \
     -monitor unix:monitor.sock,server=on,wait=off -serial file:artifacts/serial.log -serial file:probe.log \
     -serial file:artifacts/boot-profile.txt -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
+    -fw_cfg name=opt/org.vesper.boot-steps,file=steps.sh \
     -smbios type=11,value=io.systemd.credential:vesper.boot-profile=1 \
     </dev/null > /dev/null 2>artifacts/qemu.log &
 pid=$!
@@ -231,7 +247,7 @@ def send(command):
 try:
     if command.startswith("type "):
         keys = {" ": "spc", "-": "minus", "'": "apostrophe", ".": "dot",
-                "/": "slash", "~": "shift-grave_accent", ">": "shift-dot",
+                "/": "slash", "_": "shift-minus", "~": "shift-grave_accent", ">": "shift-dot",
                 "&": "shift-7", "|": "shift-backslash", ";": "semicolon", "=": "equal",
                 "*": "shift-8", "(": "shift-9", ")": "shift-0", '"': "shift-apostrophe"}
         for char in command[5:]:
@@ -341,35 +357,85 @@ ui_sleep() {
     sleep "$1"
 }
 
-# KRunner executes the quoted sh command. The fresh UART file lives in the
-# private QEMU workspace so reusing the screenshot directory cannot supply a pass.
-run_in_guest() {
-    monitor 'sendkey alt-f2' || fail 'sendkey failed'
-    ui_sleep 2
-    monitor 'sendkey ctrl-a' || fail 'sendkey failed'
-    monitor "type sh -c '$1'" || fail 'could not type guest command'
-    ui_sleep 2  # Let KRunner update the selected command before Enter.
-    monitor 'sendkey ret' || fail 'sendkey failed'
-}
-
-# Wait up to $2 s (15 by default) for line $1 on the probe UART.
-wait_probe_marker() {
+# Wait up to $2 s until the running step says $1: a word on its way, or "ok" at its end. Stops
+# at once if the step fails, with $guest_word saying why; on a timeout $guest_word is empty.
+# The UART file is in the private workspace, so reusing OUTDIR cannot supply an answer.
+step_says() {
     waited=0
-    until tr -d '\r' <probe.log | grep -Fxq "$1"; do
+    while :; do
+        guest_word=$(awk -v word="$1" -v step=" $step_number $step" '
+            { sub(/\r$/, "") }
+            $0 == word step { said = 1 }
+            index($0, "failed" step ": ") == 1 { failed = 1; print substr($0, length("failed" step ": ") + 1) }
+            END { exit said ? 0 : failed ? 2 : 1 }' probe.log)
+        case $? in
+            0) guest_word=; return ;;
+            2) return 1 ;;
+        esac
         check_alive
-        [ "$waited" -lt "${2:-15}" ] || return 1
+        [ "$waited" -lt "$2" ] || return 1
         ui_sleep 1
         waited=$((waited + 1))
     done
 }
 
-# Runs $1 in the guest until it prints marker $2 on the probe UART: a second try for a
-# switch that was still finishing.
-guest_confirms() {
-    run_in_guest "$1"
-    wait_probe_marker "$2" && return 0
-    run_in_guest "$1"
-    wait_probe_marker "$2"
+# Start step $1 of guest-steps.sh by typing its line into KRunner. A key lost while it is typed
+# means that nothing starts: with no "begin" from the guest, type it again, three times at
+# most. A step that did begin ignores its line when it comes again, so none runs twice.
+# The try's number at the end tells the guest to close what the garbled line may have opened.
+start_step() {
+    step=$1
+    step_number=$((step_number + 1))
+    for try in 1 2 3; do
+        line="sh /tmp/v $step_number $step"
+        if [ "$try" -gt 1 ]; then
+            line="$line $try"
+            monitor 'sendkey esc' || fail 'sendkey failed'  # Alt+F2 toggles KRunner: close one left open.
+            ui_sleep 1
+        fi
+        # Only root can read fw_cfg: /sys/firmware/qemu_fw_cfg/by_name/opt/org.vesper.boot-steps/raw,
+        # in fewer keys.
+        if [ "$step_number" -eq 1 ]; then
+            line="sh -c 'sudo -n install /sys/f*/q*/by_name/opt/*steps/raw /tmp/v;$line'"
+        fi
+        monitor 'sendkey alt-f2' || fail 'sendkey failed'
+        ui_sleep 2
+        monitor 'sendkey ctrl-a' || fail 'sendkey failed'
+        monitor "type $line" || fail 'could not type into KRunner'
+        ui_sleep 2  # Let KRunner update the selected command before Enter.
+        monitor 'sendkey ret' || fail 'sendkey failed'
+        if step_says begin 15; then return; fi
+        shot=step-$step_number-$step-$try.png
+        capture "$shot" 0
+        if [ "$try" -lt 3 ]; then
+            echo "::warning::the guest did not start \"$step\" within 15s: typing its line again ($shot)"
+        fi
+    done
+    fail "the guest never started \"$step\": its line was typed into KRunner three times (step-$step_number-$step-*.png)"
+}
+
+# What the guest knows about the step that failed: its output, the services and the journal.
+# A step still running can't say: ask with another one, also when the run's time is up. If that
+# fails too, keep all that the guest said. In subshells, as a failure here must not replace the
+# real one.
+guest_report() (
+    ui_deadline=
+    if [ -z "$guest_word" ]; then
+        ( start_step report && step_says ok 60 ) || :
+        step_number=$((step_number + 1))
+    fi
+    tr -d '\r' <probe.log | sed -n "s/^$step_number| //p" >artifacts/guest-report.log
+    [ -s artifacts/guest-report.log ] || tr -d '\r' <probe.log >artifacts/guest-report.log
+    { echo '--- the guest reported (guest-report.log):'; cat artifacts/guest-report.log; echo '---'; } >&2
+)
+
+# End the run: $1 is what the test saw, then what the guest says about it.
+step_failed() {
+    rm -f artifacts/guest-report.log
+    guest_report || :
+    report=
+    if [ -s artifacts/guest-report.log ]; then report=' (guest-report.log)'; fi
+    fail "$1${guest_word:+. The guest says: $guest_word}$report"
 }
 
 # Whether part of the screen in frame $1 differs from Welcome's first page
@@ -432,9 +498,8 @@ check_welcome() {
     turn_page alt-left welcome-back.png first ||
         fail 'Alt+Left did not bring back the first page of Welcome (welcome-back.png)'
 
-    # Two copies of the observer after a retry do no harm.
-    guest_confirms "(timeout 300 sh -c \"until pgrep -x calamares; do sleep 1; done\" && echo installer-$nonce | sudo -n tee /dev/ttyS1) & vesper-welcome; pgrep -xc qml6 | grep -qx 1 && echo single-$nonce | sudo -n tee /dev/ttyS1" "single-$nonce" ||
-        fail 'starting Welcome again did not leave exactly one window, or the guest did not answer'
+    start_step welcome
+    step_says single 40 || step_failed 'starting Welcome again did not leave exactly one window'
     ui_sleep 2  # KRunner closes, and Welcome has the focus again.
     started=
     for attempt in 1 2; do
@@ -447,20 +512,20 @@ check_welcome() {
             turn_page alt-left welcome-back.png first || :
         fi
         press_keys tab ret
-        if wait_probe_marker "installer-$nonce" 25; then
+        if step_says ok 25; then
             started=yes
             break
         fi
     done
     waited=0
     until capture welcome-installer.png 0; [ -n "$started" ] && installer_shown; do
-        [ -n "$started" ] || fail 'Install Vesper in Welcome did not start the installer (welcome-installer.png)'
+        [ -n "$started" ] || step_failed 'Install Vesper in Welcome did not start the installer (welcome-installer.png)'
         [ "$waited" -lt 40 ] || fail "the installer did not show over Welcome within 40s: welcome-installer.png differs from welcome-live.png in $area_change $where"
         ui_sleep 1
         waited=$((waited + 1))
     done
-    guest_confirms "sudo -n pkill -x calamares; flock -w 10 $install_lock true && echo ended-$nonce | sudo -n tee /dev/ttyS1" "ended-$nonce" ||
-        fail 'the installer did not end, or vesper-install did not clean up after it'
+    start_step endinstaller
+    step_says ok 30 || step_failed 'the installer did not end, or vesper-install did not clean up after it'
     ui_sleep 2
 
     finished=
@@ -470,7 +535,7 @@ check_welcome() {
         else
             # A lost key may have opened the installer again or the network settings.
             echo '::warning::closing Welcome needed a second try (welcome-tried.png)'
-            run_in_guest 'sudo -n pkill -x calamares; pkill -x kcmshell6; vesper-welcome'
+            start_step reopen
             ui_sleep 3
             # From the first page's heading, the same button again.
             press_keys alt-right alt-left tab tab ret
@@ -480,15 +545,15 @@ check_welcome() {
         area_changed welcome-tried.png --middle 0.01 || continue  # "Try it first" didn't move on.
         press_keys tab ret  # "Start using Vesper".
         ui_sleep 2
-        run_in_guest "flock -w 5 $welcome_lock true && echo finished-$nonce | sudo -n tee /dev/ttyS1"
-        if wait_probe_marker "finished-$nonce" 10; then
+        start_step closed
+        if step_says ok 20; then
             finished=yes
             break
         fi
     done
     [ -n "$finished" ] || {
         capture welcome-open.png 0
-        fail 'Welcome did not close with Try it first and Start using Vesper (welcome-open.png)'
+        step_failed 'Welcome did not close with Try it first and Start using Vesper (welcome-open.png)'
     }
     # The empty desktop, which every later check compares with.
     for attempt in 1 2 3; do
@@ -501,13 +566,6 @@ check_welcome() {
     done
     fail "the desktop did not come back after Welcome closed: baseline.png has fraction $final_fraction near $expect_color"
 }
-
-if [ -n "$expect_color" ]; then
-    nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))') || fail 'cannot generate probe name'
-    # Held as long as the installer (vesper-install) or Welcome's window is open.
-    install_lock='/run/user/*/vesper-install.lock'
-    welcome_lock='/run/user/*/vesper-welcome.lock'
-fi
 
 capture shot-0000s.png 0
 next=30
@@ -616,23 +674,42 @@ if [ -n "$expect_color" ]; then
         fail "launcher did not close within 20s: launcher-closed.png fraction $fraction did not recover to 90% of $final_fraction"
     reason="$reason, launcher opened after ${open_at}s and closed after ${launcher_elapsed}s"
 
-    launcher_start=$(date +%s)
-    monitor 'sendkey meta_l' || fail 'sendkey failed'
-    wait_launcher open 30 launcher-reopened.png ||
-        fail "launcher did not reopen within 30s: launcher-reopened.png fraction $fraction never fell below half of $final_fraction"
-    type_text konsole
-    ui_sleep 8
-    launcher_start=$(date +%s)
-    monitor 'sendkey ret' || fail 'sendkey failed'
-    wait_launcher launched 30 launcher-launched.png '#232627' ||
-        fail "launcher did not launch Konsole within 30s: launcher-launched.png fraction $fraction near #232627 was below 8%"
+    # Twice, as a key can be lost while the name is typed.
+    for attempt in 1 2; do
+        if [ "$attempt" = 2 ]; then
+            echo '::warning::launching Konsole needed a second try (launcher-typed-1.png, launcher-launched-1.png)'
+            cp artifacts/launcher-typed.png artifacts/launcher-typed-1.png
+            cp artifacts/launcher-launched.png artifacts/launcher-launched-1.png
+            monitor 'sendkey esc' || fail 'sendkey failed'  # The launcher, left open.
+            ui_sleep 3
+        fi
+        launcher_start=$(date +%s)
+        monitor 'sendkey meta_l' || fail 'sendkey failed'
+        wait_launcher open 30 launcher-reopened.png ||
+            fail "launcher did not reopen within 30s: launcher-reopened.png fraction $fraction never fell below half of $final_fraction"
+        type_text konsole
+        ui_sleep 8
+        capture launcher-typed.png 0
+        launcher_start=$(date +%s)
+        monitor 'sendkey ret' || fail 'sendkey failed'
+        if wait_launcher launched 30 launcher-launched.png '#232627'; then break; fi
+        [ "$attempt" = 1 ] ||
+            fail "launcher did not launch Konsole within 30s, twice: launcher-launched.png fraction $fraction near #232627 was below 8%"
+    done
     reason="$reason, Konsole launched after ${launcher_elapsed}s"
 
-    type_text exit
-    launcher_start=$(date +%s)
-    monitor 'sendkey ret' || fail 'sendkey failed'
-    wait_launcher closed 20 launcher-after.png ||
-        fail "desktop did not recover within 20s after Konsole exited: launcher-after.png fraction $fraction did not recover to 90% of $final_fraction"
+    for attempt in 1 2; do
+        if [ "$attempt" = 2 ]; then
+            echo '::warning::closing Konsole needed a second try (launcher-after-1.png)'
+            cp artifacts/launcher-after.png artifacts/launcher-after-1.png
+        fi
+        type_text exit
+        launcher_start=$(date +%s)
+        monitor 'sendkey ret' || fail 'sendkey failed'
+        if wait_launcher closed 20 launcher-after.png; then break; fi
+        [ "$attempt" = 1 ] ||
+            fail "desktop did not recover within 20s after Konsole exited, twice: launcher-after.png fraction $fraction did not recover to 90% of $final_fraction"
+    done
 fi
 
 # Wait up to $2 s for a window over the desktop: $1 differs from the light baseline in
@@ -650,29 +727,33 @@ wait_window() {
     done
 }
 
-# The switch helper's lock file. Any run of the helper, a read included, creates it.
-lockfile='/run/user/*/vesper-file-search.lock'
-
-# Press the File Search page's switch button by keyboard, then close Settings: $1 names
-# the screenshots and the marker, $2 is a guest command started (in the background)
-# before Settings opens. One KRunner command removes the lock file, starts $2, opens
-# Settings and waits for the lock file to come back: the File Search page read the
-# helper (nothing else runs it meanwhile). Settings opens with its search field
-# focused; "file search" and Enter open the page with Back focused. Once the guest
-# reports that read, Tab moves from Back to the switch button ("Use Vesper's Search"
-# with Baloo in use, "Use Baloo" with Vesper's), and Space presses it.
+# Press the File Search page's switch button by keyboard, then close Settings: $1 is the step
+# that opens it (vesper or baloo: what to switch to) and names the screenshots. Settings opens
+# with its search field focused; "file search" and Enter open the page with Back focused.
+# Once the guest says that the page has read which search is in use, Tab moves from Back to
+# the switch button ("Use Vesper's Search" with Baloo in use, "Use Baloo" with Vesper's),
+# and Space presses it.
 switch_file_search() {
-    run_in_guest "rm -f $lockfile; ${2:+$2 & }vesper-settings & timeout 120 sh -c \"until test -e $lockfile; do sleep 1; done\" && echo page-$1-$nonce | sudo -n tee /dev/ttyS1"
+    start_step "$1"
     ui_sleep 2  # KRunner closes.
-    wait_window "settings-$1.png" 60 || fail "Vesper Settings did not open within 60s (settings-$1.png)"
+    wait_window "settings-$1.png" 60 ||
+        step_failed "Vesper Settings did not open within 60s (settings-$1.png)"
     ui_sleep 3
-    type_text 'file search'
-    ui_sleep 1
-    monitor 'sendkey ret' || fail 'sendkey failed'
-    wait_probe_marker "page-$1-$nonce" 30 || {
-        capture "filesearch-$1.png" 0
-        fail "the File Search page did not open or did not read which search is in use within 30s (filesearch-$1.png)"
-    }
+    for attempt in 1 2; do
+        if [ "$attempt" = 2 ]; then
+            echo "::warning::opening the File Search page needed a second try (filesearch-$1-1.png)"
+            capture "filesearch-$1-1.png" 0
+            monitor 'sendkey ctrl-a' || fail 'sendkey failed'  # What the field holds.
+        fi
+        type_text 'file search'
+        ui_sleep 1
+        monitor 'sendkey ret' || fail 'sendkey failed'
+        if step_says page 30; then break; fi
+        [ "$attempt" = 1 ] && [ -z "$guest_word" ] || {
+            capture "filesearch-$1.png" 0
+            step_failed "the File Search page did not open or did not read which search is in use within 30s, twice (filesearch-$1.png)"
+        }
+    done
     ui_sleep 2  # The page shows what it read.
     capture "filesearch-$1.png" 0
     monitor 'sendkey tab' || fail 'sendkey failed'
@@ -684,19 +765,6 @@ switch_file_search() {
     wait_launcher closed 20 "settings-$1-closed.png" ||
         fail "desktop did not recover within 20s after closing Vesper Settings (settings-$1-closed.png)"
 }
-
-# The probe file wasn't opened and saved: keep what the index, the service and the disk say
-# about it in file-probe.log. The file listed under another name: a key was lost while its
-# name was typed. In the index, with krunnerrc naming Vesper's search: the launcher didn't
-# load it (it once missed the switch's signal). Not in the index: the daemon missed it.
-# Neither: the editor didn't save. Tried twice, as keys can be lost here too. In a subshell:
-# a failure here must not replace the real one.
-report_file_probe() (
-    monitor 'sendkey esc' || exit  # Alt+F2 toggles KRunner: close one left open.
-    ui_sleep 1
-    guest_confirms "(ls -l ~/vesperprobe*; cat ~/$probe; cat ~/.config/krunnerrc; echo index; vesper-search query $probe; vesper-search ctl status; journalctl --user -u vesper-search -n 20 --no-pager; echo report-$nonce) 2>&1 | sudo -n tee /dev/ttyS1" "report-$nonce"
-    tr -d '\r' <probe.log >artifacts/file-probe.log
-)
 
 # Open the probe file from the launcher by its name. Fails, with $probe_miss saying why, if
 # no window shows up.
@@ -714,35 +782,33 @@ open_probe_file() {
     capture file-opened.png 0
     editor_change=$(python3 -I "$harness_dir/frame_color.py" --diff "artifacts/$light_baseline" \
         artifacts/file-opened.png) || fail 'cannot compare editor and desktop frames'
-    probe_miss="editor frame differs from desktop in only $editor_change of pixels"
+    probe_miss="editor frame differs from desktop in only $editor_change of pixels (file-opened.png)"
+    guest_word=
     LC_ALL=C awk -v f="$editor_change" 'BEGIN { exit !(f >= 0.05) }'
 }
 
 # Even a plausible application screenshot cannot identify its document: replace its text,
 # save, and have the guest look for that text in the file.
 edit_probe_file() {
-    probe_miss='the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it (file-probe.log has what the index knew)'
+    probe_miss='the launcher did not find the file (file-results.png), or the opened editor did not save the challenge to it'
     monitor 'sendkey ctrl-a' || fail 'sendkey failed'
     monitor "type edited-$nonce" || fail 'could not type probe challenge'
     monitor 'sendkey ctrl-s' || fail 'sendkey failed'
     ui_sleep 1
-    run_in_guest "grep -Fxq edited-$nonce ~/$probe && echo saved-$nonce | sudo -n tee /dev/ttyS1"
-    wait_probe_marker "saved-$nonce"
+    start_step saved
+    step_says ok 25
 }
 
 if [ -n "$expect_color" ]; then
     probe=vesperprobe-$nonce.txt
-    # Armed before the switch, while Baloo is in use (typing in KRunner can't start
-    # Vesper's search): once the switch has written Vesper's runner on (kwriteconfig6
-    # writes exactly this line), wait for it to release its lock, so the service step
-    # is done, then check the service before anything searches.
-    switch_file_search vesper "(timeout 240 sh -c \"until grep -qx vesper-searchEnabled=true ~/.config/krunnerrc; do sleep 1; done; flock -s $lockfile true\" && systemctl --user -q is-enabled vesper-search && systemctl --user -q is-active vesper-search && echo service-$nonce | sudo -n tee /dev/ttyS1)"
-    wait_probe_marker "service-$nonce" 30 ||
-        fail 'switch failed: after the File Search page switched, vesper-search.service was not enabled and running (checked before any search)'
-    # The name is typed twice, so a key lost in one of them fails the test -f and it is
-    # typed again: a file under another name would look like a search that missed it.
-    guest_confirms "vesper-file-search | grep -Fxq vesper && echo original > ~/$probe && test -f ~/$probe && echo ready-$nonce | sudo -n tee /dev/ttyS1" "ready-$nonce" ||
-        fail 'file probe setup failed: the File Search page did not switch to vesper, or the guest did not confirm file creation'
+    # The step was started before the switch, while Baloo is in use, so typing its line in
+    # KRunner could not start Vesper's search; and nothing is typed until it has checked the service.
+    switch_file_search vesper
+    step_says ok 60 ||
+        step_failed 'switch failed: after the File Search page switched, vesper-search.service was not enabled and running (checked before any search)'
+    start_step newfile
+    step_says ok 40 ||
+        step_failed 'file probe setup failed: the File Search page did not switch to vesper, or the guest did not create the file'
     ui_sleep 5
     # Twice: a shared build machine can freeze for a second, longer than any keyboard buffer
     # lasts, and the name or the text comes out garbled. A launcher that really can't find
@@ -761,8 +827,7 @@ if [ -n "$expect_color" ]; then
         fi
     done
     [ -n "$saved" ] || {
-        report_file_probe || :
-        fail "file probe failed: $probe_miss"
+        step_failed "file probe failed: $probe_miss"
     }
     monitor 'sendkey alt-f4' || fail 'sendkey failed'
     launcher_start=$(date +%s)
@@ -771,48 +836,38 @@ if [ -n "$expect_color" ]; then
 
     switch_file_search baloo
     # Vesper's runner is off now, so typing this in KRunner can't start the service.
-    guest_confirms "vesper-file-search | grep -Fxq baloo && systemctl --user is-enabled vesper-search.service | grep -Fxq disabled && systemctl --user is-active vesper-search.service | grep -Fxq inactive && echo baloo-$nonce | sudo -n tee /dev/ttyS1" "baloo-$nonce" ||
-        fail 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still enabled or running'
+    step_says ok 10 || step_failed 'the guest did not finish after the File Search page opened'
+    start_step isbaloo
+    step_says ok 60 ||
+        step_failed 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still enabled or running'
     reason="$reason, switched in Settings and back"
 fi
 
 if [ -n "$dark_color" ]; then
     switch_start=$(date +%s)
-    for attempt in 1 2; do
-        check_alive
-        printf 'boot-smoke: switching to dark mode, attempt %s\n' "$attempt" >&2
-        # Escape first: Alt+F2 toggles KRunner, so close one left open by attempt 1.
-        monitor 'sendkey esc' || fail 'sendkey failed'
-        ui_sleep 1
-        monitor 'sendkey alt-f2' || fail 'sendkey failed'
+    start_step dark
+    step_says ok 60 || step_failed 'dark mode not reached: vesper-appearance did not finish'
+    waited=0
+    while [ "$waited" -lt 90 ]; do
         ui_sleep 5
-        monitor 'sendkey ctrl-a' || fail 'sendkey failed'
-        type_text 'vesper-appearance --mode dark'
-        # KRunner updates its matches after the typing stops: Enter before that runs the
-        # match for an early prefix ("v" is the Virtual Keyboard settings page).
-        ui_sleep 2
-        monitor 'sendkey ret' || fail 'sendkey failed'
-        waited=0
-        while [ "$waited" -lt 90 ]; do
-            ui_sleep 5
-            waited=$((waited + 5))
-            capture dark.png 0
-            dark_fraction=$(python3 -I "$harness_dir/frame_color.py" artifacts/dark.png "$dark_color") ||
-                fail 'cannot measure dark color in dark.png'
-            if LC_ALL=C awk -v f="$dark_fraction" 'BEGIN { exit !(f >= 0.10) }'; then
-                dark_at=$(( $(date +%s) - switch_start ))
-                break 2
-            fi
-        done
+        waited=$((waited + 5))
+        capture dark.png 0
+        dark_fraction=$(python3 -I "$harness_dir/frame_color.py" artifacts/dark.png "$dark_color") ||
+            fail 'cannot measure dark color in dark.png'
+        if LC_ALL=C awk -v f="$dark_fraction" 'BEGIN { exit !(f >= 0.10) }'; then
+            dark_at=$(( $(date +%s) - switch_start ))
+            break
+        fi
     done
     [ -n "$dark_at" ] ||
-        fail "dark mode not reached: dark.png has fraction $dark_fraction near $dark_color after two attempts"
+        step_failed "dark mode not reached: dark.png has fraction $dark_fraction near $dark_color 90s after vesper-appearance finished"
     reason="$reason, dark mode after ${dark_at}s"
 fi
 
 if [ -n "$ui_deadline" ]; then
     if [ -n "$dark_color" ]; then
-        run_in_guest 'vesper-appearance --mode light'
+        start_step light
+        step_says ok 60 || step_failed 'light mode did not come back: vesper-appearance did not finish'
         launcher_start=$(date +%s)
         wait_launcher closed 30 light-restored.png || fail 'light desktop did not return after dark-mode check'
     fi
