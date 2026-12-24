@@ -92,7 +92,9 @@ class Settings(unittest.TestCase):
         self.assertRegex(command, '^' + '(?:' + branch + '){2}' + r'return\s+"kcmshell6 "\s*\+\s*id\s*;?$')
         self.assertRegex(function('open'),
                          r'^if\s*\(\s*id\s*===\s*"filesearch"\s*\)\s*return\s+showFileSearch\(\s*\)\s*;\s*'
-                         r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 &"\s*\)\s*;?$')
+                         r'opened\+\+;\s*'
+                         r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 & '
+                         r'sleep 3; kill -0 \$! 2>/dev/null \|\| wait \$! # " \+ opened \+ " " \+ id\);$')
 
     def test_keyboard(self):
         field = self.qml_block(r'contentItem:\s*Kirigami\.SearchField')
@@ -144,8 +146,45 @@ class Settings(unittest.TestCase):
         entry.read(package / desktop)
         for key, value in [('Name', 'Settings'), ('Exec', 'vesper-settings'), ('Type', 'Application')]:
             self.assertEqual(entry['Desktop Entry'][key], value)
-        self.assertEqual(shlex.split((package / launcher).read_text(), comments=True)[:3],
-                         ['exec', 'qml6', '/' + str(qml)])
+
+    def test_installed_pages(self):
+        # The command tells the window what is there, in the folders where kcmshell6 looks.
+        root = work / 'installed root'
+        stub = work / 'args/qml6'
+        stub.parent.mkdir()
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        stub.chmod(0o755)
+        env = dict(os.environ, VESPER_ROOT=str(root), PATH=str(stub.parent) + os.pathsep + os.environ['PATH'])
+        env.pop('VESPER_QML', None)
+
+        def run(*args):
+            return subprocess.run(['sh', str(package / launcher), *args], cwd=work, env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True).stdout.splitlines()
+
+        def add(path, mode=0o644):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).touch()
+            (root / path).chmod(mode)
+
+        window = '/' + str(qml)
+        # No page anywhere: the window isn't told, and shows every tile.
+        self.assertEqual(run('--option'), [window, '--option'])
+        add(kcms / 'kcm_about-distro.so')
+        add(kcms / 'systemsettings/kcm_colors.so')
+        add(kcms / 'systemsettings_qwidgets/kcm_clock.so')
+        add(kcms / 'elsewhere/kcm_mouse.so')
+        add(kcms / 'systemsettings/other.so')
+        self.assertEqual(run('--option'), [window, '--option', '--', '--installed',
+                                           'kcm_about-distro', 'kcm_colors', 'kcm_clock'])
+        add('usr/bin/plasma-discover', 0o755)
+        add('usr/bin/systemsettings', 0o755)
+        self.assertEqual(run()[-2:], ['updates', 'all'])
+
+    def test_only_installed_tiles(self):
+        shown = re.search(r'shownTiles: tiles\.filter\((.*?)\)\n', source, re.S)
+        self.assertIsNotNone(shown)
+        self.assertIn('for (const t of root.shownTiles)', self.qml_block(r'function\s+refill\(\s*\)'))
+        self.assertNotIn('of root.tiles', source)
 
     def test_app_id(self):
         # qml6 builds the Wayland app id from the organization domain, reversed, plus its own

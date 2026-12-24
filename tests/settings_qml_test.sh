@@ -34,9 +34,16 @@ export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACH
 mkdir -p "$HOME/chosen folder" "$TMPDIR" "$work/bin" "$work/qml" "$XDG_DATA_HOME/dbus-1/services"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cp src/vesper-settings/usr/share/vesper/settings/*.qml tests/settings_qml/tst_FileSearch.qml \
-    tests/settings_qml/tst_VesperSwitch.qml "$work/qml/"
+    tests/settings_qml/tst_VesperSwitch.qml tests/settings_qml/tst_Settings.qml "$work/qml/"
 cp tests/settings_qml/vesper-file-search "$work/bin/"
 chmod +x "$work/bin/vesper-file-search"
+# The programs that tiles open (tst_Settings.qml).
+cat >"$work/bin/kcmshell6" <<'FAKE'
+#!/bin/sh
+case $1 in kcm_mouse) exec sleep 10 ;; kcm_users) exit 0 ;; *) exit 1 ;; esac
+FAKE
+printf '#!/nowhere/sh\n' >"$work/bin/plasma-discover"
+chmod +x "$work/bin/kcmshell6" "$work/bin/plasma-discover"
 export PATH="$work/bin:$PATH"
 
 # A real activating call wakes the fixture even after it releases the search

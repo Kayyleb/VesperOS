@@ -10,22 +10,15 @@ Rules-Requires-Root: no
 
 Package: vesper-settings
 Architecture: all
-# The KDE settings pages its tiles open (bluedevil to plasma-pa, plasma-workspace, powerdevil),
-# what opens them (libkf6kcmutils-bin, systemsettings) and the updates (plasma-discover), Qt's
-# qml runtime with the modules the window imports, and for vesper-appearance the color schemes
-# (vesper-theme) and KDE's commands that set them (libkf6config-bin, plasma-workspace).
+# Most of the KDE settings pages its tiles open (plasma-desktop, plasma-workspace), what opens
+# them (libkf6kcmutils-bin, systemsettings), Qt's qml runtime with the modules the window
+# imports, and for vesper-appearance the color schemes (vesper-theme) and KDE's commands that
+# set them (libkf6config-bin, plasma-workspace).
 Depends:
- bluedevil,
- kinfocenter,
- kscreen,
  libkf6config-bin,
  libkf6kcmutils-bin,
  plasma-desktop,
- plasma-discover,
- plasma-nm,
- plasma-pa,
  plasma-workspace,
- powerdevil,
  qml-qt6,
  qml6-module-org-kde-kirigami,
  qml6-module-org-kde-plasma-plasma5support,
@@ -37,8 +30,17 @@ Depends:
  systemsettings,
  vesper-theme,
  ${misc:Depends},
-# The File Search page switches between Baloo and this.
+# One tile each: Bluetooth, About, Display, Updates, Wi-Fi & Network, Sound and Power. Whoever
+# removes one loses that tile, not Settings. The File Search page switches between Baloo and
+# vesper-search.
 Recommends:
+ bluedevil,
+ kinfocenter,
+ kscreen,
+ plasma-discover,
+ plasma-nm,
+ plasma-pa,
+ powerdevil,
  vesper-search,
 Description: Vesper Settings, everyday settings in one window
  A short, searchable list of the settings people need most: network, sound,

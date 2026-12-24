@@ -6,7 +6,8 @@
 // Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
 // The page ids are checked against the image at build time
-// (config/hooks/live/0420-vesper-settings.hook.chroot).
+// (config/hooks/live/0420-vesper-settings.hook.chroot). On an installed system a page's package
+// can be removed; its tile is then left out.
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
@@ -60,6 +61,15 @@ Kirigami.ApplicationWindow {
         { id: "all", name: "All settings", icon: "preferences-system", keywords: "more advanced kde system settings" }
     ]
 
+    // What vesper-settings found: words after "--installed". Without that word every tile shows.
+    property var argv: Qt.application.arguments
+    // Qt gives a list that is not a JS array, so it is copied first.
+    readonly property var words: Array.prototype.slice.call(argv)
+    readonly property int installedAt: words.indexOf("--installed")
+    readonly property var shownTiles: tiles.filter(t => t.id === "filesearch" || installedAt < 0
+                                                        || words.indexOf(t.id, installedAt + 1) > 0)
+    onShownTilesChanged: page.refill()
+
     function command(id) {
         if (id === "all")
             return "systemsettings";
@@ -71,9 +81,14 @@ Kirigami.ApplicationWindow {
     function open(id) {
         if (id === "filesearch")
             return showFileSearch();
-        // Detached, so the same tile can be opened again and the engine never waits.
-        launcher.connectSource(command(id) + " >/dev/null 2>&1 &");
+        // Detached, so the page stays when this window closes. The shell looks again after three
+        // seconds: a program that ended by then with an error (127: there is none) didn't open,
+        // and onNewData says so. The number makes each click a command of its own, so a tile can
+        // be opened again meanwhile; the shell takes it and the id for a comment.
+        opened++;
+        launcher.connectSource(command(id) + " >/dev/null 2>&1 & sleep 3; kill -0 $! 2>/dev/null || wait $! # " + opened + " " + id);
     }
+    property int opened: 0
 
     function showFileSearch() {
         if (pageStack.currentItem === fileSearch)
@@ -131,7 +146,15 @@ Kirigami.ApplicationWindow {
     P5Support.DataSource {
         id: launcher
         engine: "executable"
-        onNewData: (source, data) => disconnectSource(source)
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            if (data["exit code"] === 0)
+                return;
+            const id = source.slice(source.lastIndexOf(" ") + 1);
+            const tile = root.tiles.find(t => t.id === id);
+            root.showPassiveNotification((tile ? tile.name : "The settings page")
+                                         + " could not be opened. It may have been removed, or be broken.", "long");
+        }
     }
 
     pageStack.initialPage: Kirigami.ScrollablePage {
@@ -165,7 +188,7 @@ Kirigami.ApplicationWindow {
         function refill() {
             visibleTiles.clear();
             const q = squash(search.text);
-            for (const t of root.tiles) {
+            for (const t of root.shownTiles) {
                 if (q === "" || squash(t.name).includes(q) || squash(t.keywords).includes(q))
                     visibleTiles.append({ tileId: t.id, tileName: t.name, tileIcon: t.icon });
             }

@@ -4,8 +4,9 @@
 # modules it uses, its File Search page (FileSearch.qml) included. A page renamed or
 # dropped by a Plasma update fails the build here instead of shipping a tile that does
 # nothing. Changes nothing; idempotent.
-# It comes from the package vesper-settings, whose own test (tests/packages) runs this too, on
-# a system with only what the package depends on.
+# It comes from the package vesper-settings, whose own test (tests/packages) runs this too. The
+# window leaves out a tile whose page isn't installed, for people who removed its package; the
+# image has every page.
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

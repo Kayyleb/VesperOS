@@ -125,9 +125,16 @@ for package in packages:
     # What it can't work without and no tool would notice.
     needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
+             "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
+                                 "systemsettings", "vesper-theme"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
+    if package == "vesper-settings":
+        # Each costs one tile. As a dependency, removing it would take Settings away too.
+        tiles = {"bluedevil", "kinfocenter", "kscreen", "plasma-discover", "plasma-nm", "plasma-pa", "powerdevil"}
+        recommends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Recommends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
+        check(tiles <= recommends and not tiles & depends, f"only recommended: {tiles}")
 
     # Every patch is used and says what it is for.
     patches = debian / "patches"

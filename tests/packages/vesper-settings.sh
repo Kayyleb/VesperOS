@@ -1,8 +1,9 @@
 #!/bin/sh
 # vesper-settings.sh FOLDER: install the Settings package in FOLDER with only what it depends
-# on, run the image's check of Settings (the 0420 hook: every tile's page, programs, QML
-# modules, and that the window loads), use vesper-appearance, then remove the package. As root
-# in a throwaway trixie container; CI's deb job runs it. Installs much of Plasma.
+# on, see that the window opens and shows the tiles it can open, and use vesper-appearance.
+# Then with what it recommends: every tile, and the image's check of Settings (the 0420 hook:
+# every tile's page, programs and QML modules). Then remove those again, and the package. As
+# root in a throwaway trixie container; CI's deb job runs it. Installs much of Plasma.
 set -eu
 dir=$(cd "$1" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -33,10 +34,29 @@ install "$deb"
 bad=$(dpkg-query -L vesper-settings | grep -v -e '^/usr' -e '^/\.$' || :)$(dpkg-query -L vesper-settings | grep '^/usr/local' || :)
 [ -z "$bad" ] || fail "unexpected files: $bad"
 
-# The image's check. The command that switches the file search isn't in a package yet.
-mkdir -p /usr/local/bin
-cp "$repo/config/includes.chroot/usr/local/bin/vesper-file-search" /usr/local/bin/
-sh "$repo/config/hooks/live/0420-vesper-settings.hook.chroot" || fail 'the package does not bring what Settings uses'
+# tiles: opens the window as its desktop file does and prints the tiles it shows, sorted.
+mkdir "$work/window"
+mkdir -m 700 "$work/run"
+cat >"$work/window/Load.qml" <<'QML'
+import QtQuick
+Main {
+    Component.onCompleted: Qt.callLater(function() { console.log("TILES " + shownTiles.map(t => t.id).join(" ")); Qt.quit() })
+}
+QML
+tiles() {
+	cp /usr/share/vesper/settings/*.qml "$work/window/"
+	HOME=$work XDG_RUNTIME_DIR=$work/run QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 \
+		VESPER_QML=$work/window/Load.qml timeout 60 vesper-settings >"$work/log" 2>&1 || :
+	grep -q 'TILES ' "$work/log" || { cat "$work/log" >&2; fail 'the window did not open'; }
+	sed -n 's/.*TILES //p' "$work/log" | tr ' ' '\n' | sort | tr '\n' ' '
+}
+all=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' /usr/share/vesper/settings/Main.qml | sort | tr '\n' ' ')
+# Each recommended package has one tile, and nothing it depends on brings any of them.
+optional='bluedevil kinfocenter kscreen plasma-discover plasma-nm plasma-pa powerdevil'
+their_tiles='kcm_about-distro|kcm_bluetooth|kcm_kscreen|kcm_networkmanagement|kcm_powerdevilprofilesconfig|kcm_pulseaudio|updates'
+without=$(printf '%s' "$all" | tr ' ' '\n' | grep -vxE "$their_tiles" | tr '\n' ' ')
+shown=$(tiles)
+[ "$shown" = "$without" ] || fail "without the recommended packages it shows [$shown], not [$without]"
 
 # The command, with KDE's real tools and the repository's color schemes.
 appearance() {
@@ -50,6 +70,31 @@ cp "$repo"/src/vesper-theme/usr/share/color-schemes/Vesper*.colors /usr/share/co
 [ "$(appearance)" = 'mode=light accent=neutral' ] || fail "vesper-appearance says $(appearance)"
 appearance --mode dark --accent sage >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'vesper-appearance --mode dark'; }
 [ "$(appearance)" = 'mode=dark accent=sage' ] || fail "vesper-appearance says $(appearance) after a change"
+# What it set, as KDE reads it.
+is_set() { # GROUP KEY VALUE
+	got=$(HOME=$work XDG_CONFIG_HOME=$work/config kreadconfig6 --file kdeglobals --group "$1" --key "$2")
+	[ "$got" = "$3" ] || fail "after --mode dark --accent sage, $2 is '$got', not $3"
+}
+is_set General ColorScheme VesperDarkSage
+is_set Icons Theme Fluent-dark
+is_set KDE LookAndFeelPackage org.vesper.desktop
+
+# With them, as in the image, whose own check then finds everything. The command that switches
+# the file search isn't in a package yet.
+# shellcheck disable=SC2086 # one word per package
+install $optional
+shown=$(tiles)
+[ "$shown" = "$all" ] || fail "with the recommended packages it shows [$shown], not [$all]"
+mkdir -p /usr/local/bin
+cp "$repo/config/includes.chroot/usr/local/bin/vesper-file-search" /usr/local/bin/
+sh "$repo/config/hooks/live/0420-vesper-settings.hook.chroot" || fail "the image's check of Settings"
+
+# Removing any of them leaves Settings, without that tile.
+# shellcheck disable=SC2086
+apt-get purge -y -qq $optional </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing the recommended packages'; }
+dpkg-query -W -f '${db:Status-Status}\n' vesper-settings | grep -qx installed || fail 'Settings went with a package it only recommends'
+shown=$(tiles)
+[ "$shown" = "$without" ] || fail "after removing the recommended packages it shows [$shown], not [$without]"
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
