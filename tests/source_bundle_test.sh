@@ -29,8 +29,10 @@ PY
 # An image that depends on every module and option, with the memory disk where GRUB has it.
 cat >"$work/bin/grub-mkimage" <<'PY'
 #!/usr/bin/env python3
-import hashlib, struct, sys
+import hashlib, os, struct, sys
 from pathlib import Path
+if os.environ.get('NOMAKE'):
+    sys.exit('grub-mkimage: error: no such module')
 options = sys.argv[1:]
 given = {options[at]: options[at + 1] for at in range(0, len(options) - 1) if options[at] in ('-d', '-O', '-o', '-m', '-p')}
 rest = [one for at, one in enumerate(options) if one not in given and (at == 0 or options[at - 1] not in given)]

@@ -4,7 +4,7 @@ import re
 import struct
 import tarfile
 
-from .common import PROGRAM, digest, run, sha256, shown
+from .common import PROGRAM, Failure, digest, run, sha256, shown
 from .debian import deb_part
 
 # live-build installs these packages next to the system while it makes the ISO, copies boot files
@@ -118,7 +118,10 @@ class Boot:
             (self.work / 'memdisk').write_bytes(disk)
             how = ['-m', str(self.work / 'memdisk'), '-p', '(memdisk)/boot/grub',
                    'search', 'iso9660', 'configfile', 'normal', 'memdisk', 'tar', *parts, 'fat']
-        run('grub-mkimage', '-d', str(folder), '-O', platform, '-o', str(out), *how)
+        try:
+            run('grub-mkimage', '-d', str(folder), '-O', platform, '-o', str(out), *how)
+        except Failure as error:
+            return f'it cannot be made again to compare: {error}'
         return '' if out.read_bytes() == data else "not what grub-mkimage makes of the package's modules"
 
     def efi_disk(self, data, tree):

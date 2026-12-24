@@ -482,6 +482,7 @@ bad('another 32-bit loader', on_iso('EFI/boot/bootia32.efi', CORE['ia32'] + b'mi
 bad('another 32-bit loader on the EFI disk', on_disk(EFI__BOOT__BOOTIA32_EFI=CORE['ia32'] + b'mine'), r'efi\.img .*its efi/boot/bootia32\.efi: not what grub-mkimage makes')
 bad('another start script in a loader', lambda w: (on_iso('EFI/boot/bootia32.efi', CORE['ia32'].replace(b'/.disk/info', b'/.disk/mine'))(w),
                                                    on_disk(EFI__BOOT__BOOTIA32_EFI=None)(w)), "bootia32.efi .*its start script isn't live-build's")
+bad('modules GRUB cannot make an image of', lambda w: w.env.update(NOMAKE='1'), 'bootia32.efi .*it cannot be made again to compare', only=None)
 bad('another network loader', on_iso('bootnetx64.efi', CORE['x64']), 'bootnetx64.efi .*not what grub-mkimage makes')
 bad('a changed package in pool/', on_iso('pool/main/s/shim/shim-signed_1.51_amd64.deb', deb(binary('shim-signed', '1.51+16.1-2', 'Source: shim-signed (1.51)\n'), {'/x': b'x'})),
     'shim-signed 1.51.16.1-2 .*another file than the one Debian signed')
@@ -498,6 +499,14 @@ for what, change in (('gone', lambda w: w.cache.clear()), ('changed', broken), (
     change(world)
     if good(world.run(), f"live-build's cache {what}") and not any('/pool/grub-efi-amd64-bin' in path for path in world.asked):
         fail(f'cache {what}: the packages were not fetched')
+
+
+world = World()
+world.server = {path.replace('/debian/', '/snapshot/archive/debian/20270110T000000Z/'): data for path, data in pool_of(world).items()}
+world.server['/snapshot/mr/binary/hello/1.0-1/binfiles?fileinfo=1'] = json.dumps({'fileinfo': {
+    'aa': [{'archive_name': 'debian', 'first_seen': '20270110T000000Z', 'name': 'hello_1.0-1_amd64.deb'}]}}).encode()
+del world.cache['packages.chroot/hello_1.0-1_amd64.deb']
+good(world.run(), 'a package that only snapshot still has')
 
 
 def module_changed(world):
