@@ -101,13 +101,15 @@ QQC2.ApplicationWindow {
             "": "Getting your browser ready",
             "offline": "Connect to the internet",
             "server": "Brave's download didn't work",
-            "space": "Not enough free space"
+            "space": "Not enough free space",
+            "pending": "An update didn't finish"
         })[problem] ?? "Brave Origin wasn't installed"
     readonly property string explanation: ({
             "": "Vesper is downloading Brave Origin straight from Brave, just this once. It opens by itself when it's done.",
             "offline": "Vesper downloads Brave Origin the first time you open it. This continues by itself once you're online.",
             "server": "Brave's server didn't answer as expected. If this network has a sign-in page, sign in first; otherwise try again in a few minutes.",
             "space": "Brave Origin needs about 600 MB. Free up some space, then try again.",
+            "pending": "An earlier software update or installation on this computer was cut short, and Brave Origin can't be installed until that is finished. An administrator can do that in a terminal with: sudo dpkg --configure -a",
             "denied": "Only someone using this computer directly can install the browser, or an administrator with: sudo apt install brave-origin"
         })[problem] ?? "Something went wrong while installing it. Trying again usually fixes this."
     readonly property string progressText: {

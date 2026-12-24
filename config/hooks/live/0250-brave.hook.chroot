@@ -58,7 +58,7 @@ for f in /usr/share/applications/org.vesper.browser.qml.desktop /usr/share/vespe
 	/usr/lib/systemd/system/vesper-browser-install.service /usr/share/keyrings/brave-browser-archive-keyring.gpg; do
 	[ -f "$f" ] || fail "missing $f"
 done
-for f in /usr/local/bin/vesper-browser /usr/lib/vesper/browser-install /usr/lib/vesper/browser-entry /usr/lib/vesper/raise-window \
+for f in /usr/local/bin/vesper-browser /usr/lib/vesper/browser-install /usr/lib/vesper/browser-entry /usr/lib/vesper/browser-state /usr/lib/vesper/raise-window \
 	/usr/bin/qml6 /usr/bin/flock /usr/bin/dbus-send /usr/bin/kcmshell6; do
 	[ -x "$f" ] || fail "missing $f"
 done
@@ -75,6 +75,9 @@ for other in firefox-esr konqueror brave-origin brave-browser; do
 	! dpkg-query -W -f '${Status}\n' "$other" 2>/dev/null | grep -q '^install ok installed$' ||
 		fail "$other is installed; the image should have no browser, only the way to get Brave Origin"
 done
+
+# The first use installs nothing while other packages are only half set up.
+left=$(/usr/lib/vesper/browser-state unfinished) && [ -z "$left" ] || fail "not set up completely: $left"
 
 # Load the window offscreen: a renamed QML module fails the build instead of the first use.
 tmp=$(mktemp -d)
