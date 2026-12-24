@@ -125,9 +125,16 @@ for package in packages:
     # What it can't work without and no tool would notice.
     needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
+             "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
+                                 "systemsettings", "vesper-theme"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
+    if package == "vesper-settings":
+        # Each costs one tile. As a dependency, removing it would take Settings away too.
+        tiles = {"bluedevil", "kinfocenter", "kscreen", "plasma-discover", "plasma-nm", "plasma-pa", "powerdevil"}
+        recommends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Recommends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
+        check(tiles <= recommends and not tiles & depends, f"only recommended: {tiles}")
 
     # Every patch is used and says what it is for.
     patches = debian / "patches"
@@ -430,9 +437,12 @@ for package in src/*/debian; do
     echo icon >"$payload/real folder/icon"
     ln -s "real folder" "$payload/linked"
     ln -s icon "$payload/real folder/other name"
+    mkdir -p "$work/payload/$package/usr/bin"
+    echo command >"$work/payload/$package/usr/bin/$package-two"
     echo "$work/payload/$package" >"$image/packages/${package}_1_all.deb"
     cp -R "$work/payload/$package/." "$image/"
 done
+mkdir -p "$image/usr/local/bin"
 for theme in Fluent Fluent-dark Fluent-light; do
     mkdir -p "$image/usr/share/icons/$theme"
     touch -t 202601010000 "$image/usr/share/icons/$theme"
@@ -476,6 +486,10 @@ for package in src/*/debian; do
     notices "an image without the .deb of $package to compare with" "doesn't hold one .deb of $package"
     mv "$work/kept.deb" "$image/packages/${package}_1_all.deb"
     hook || { cat "$work/log" >&2; fail "the hook, everything of $package put back"; }
+
+    echo old >"$image/usr/local/bin/$package-two"
+    notices "another $package-two in /usr/local/bin" "$image/usr/local/bin/$package-two hides"
+    rm "$image/usr/local/bin/$package-two"
 done
 # live-build deletes every index after the packages are installed: 0960 makes them again, for
 # themes only, and before the check above looks at them.

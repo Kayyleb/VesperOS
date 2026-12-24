@@ -21,13 +21,16 @@ import sys
 import unittest
 
 work = Path(sys.argv.pop())
+package = Path('src/vesper-settings').resolve()
+# Not in the package yet: which file search is used.
 includes = Path('config/includes.chroot').resolve()
 hook = Path('config/hooks/live/0420-vesper-settings.hook.chroot').resolve()
 qml = Path('usr/share/vesper/settings/Main.qml')
-launcher = Path('usr/local/bin/vesper-settings')
+launcher = Path('usr/bin/vesper-settings')
+appearance = launcher.with_name('vesper-appearance')
 file_search = qml.with_name('FileSearch.qml')
 vesper_switch = qml.with_name('VesperSwitch.qml')
-switch = launcher.with_name('vesper-file-search')
+switch = Path('usr/local/bin/vesper-file-search')
 desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
 qt = Path('usr/lib/x86_64-linux-gnu/qt6')
 kcms = qt / 'plugins/plasma/kcms'
@@ -36,7 +39,7 @@ programs = ('qml6', 'kcmshell6', 'systemsettings', 'plasma-discover', 'flock')
 modules = ('QtCore', 'QtQuick/Controls', 'QtQuick/Dialogs', 'QtQuick/Layouts', 'org/kde/kirigami',
            'org/kde/plasma/plasma5support', 'org/kde/plasma/workspace/dbus')
 
-source = (includes / qml).read_text()
+source = (package / qml).read_text()
 # Parse the whole literal array so a malformed tile cannot quietly drop out of the test.
 array = re.search(r'\bproperty\s+var\s+tiles\s*:\s*(\[.*?\])', source, re.S)
 if not array:
@@ -89,7 +92,9 @@ class Settings(unittest.TestCase):
         self.assertRegex(command, '^' + '(?:' + branch + '){2}' + r'return\s+"kcmshell6 "\s*\+\s*id\s*;?$')
         self.assertRegex(function('open'),
                          r'^if\s*\(\s*id\s*===\s*"filesearch"\s*\)\s*return\s+showFileSearch\(\s*\)\s*;\s*'
-                         r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 &"\s*\)\s*;?$')
+                         r'opened\+\+;\s*'
+                         r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 & '
+                         r'sleep 3; kill -0 \$! 2>/dev/null \|\| wait \$! # " \+ opened \+ " " \+ id\);$')
 
     def test_keyboard(self):
         field = self.qml_block(r'contentItem:\s*Kirigami\.SearchField')
@@ -138,30 +143,67 @@ class Settings(unittest.TestCase):
     def test_entry_points(self):
         entry = configparser.ConfigParser(interpolation=None)
         entry.optionxform = str
-        entry.read(includes / desktop)
+        entry.read(package / desktop)
         for key, value in [('Name', 'Settings'), ('Exec', 'vesper-settings'), ('Type', 'Application')]:
             self.assertEqual(entry['Desktop Entry'][key], value)
-        self.assertEqual(shlex.split((includes / launcher).read_text(), comments=True)[:3],
-                         ['exec', 'qml6', '/' + str(qml)])
+
+    def test_installed_pages(self):
+        # The command tells the window what is there, in the folders where kcmshell6 looks.
+        root = work / 'installed root'
+        stub = work / 'args/qml6'
+        stub.parent.mkdir()
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        stub.chmod(0o755)
+        env = dict(os.environ, VESPER_ROOT=str(root), PATH=str(stub.parent) + os.pathsep + os.environ['PATH'])
+        env.pop('VESPER_QML', None)
+
+        def run(*args):
+            return subprocess.run(['sh', str(package / launcher), *args], cwd=work, env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True).stdout.splitlines()
+
+        def add(path, mode=0o644):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).touch()
+            (root / path).chmod(mode)
+
+        window = '/' + str(qml)
+        # No page anywhere: the window isn't told, and shows every tile.
+        self.assertEqual(run('--option'), [window, '--option'])
+        add(kcms / 'kcm_about-distro.so')
+        add(kcms / 'systemsettings/kcm_colors.so')
+        add(kcms / 'systemsettings_qwidgets/kcm_clock.so')
+        add(kcms / 'elsewhere/kcm_mouse.so')
+        add(kcms / 'systemsettings/other.so')
+        self.assertEqual(run('--option'), [window, '--option', '--', '--installed',
+                                           'kcm_about-distro', 'kcm_colors', 'kcm_clock'])
+        add('usr/bin/plasma-discover', 0o755)
+        add('usr/bin/systemsettings', 0o755)
+        self.assertEqual(run()[-2:], ['updates', 'all'])
+
+    def test_only_installed_tiles(self):
+        shown = re.search(r'shownTiles: tiles\.filter\((.*?)\)\n', source, re.S)
+        self.assertIsNotNone(shown)
+        self.assertIn('for (const t of root.shownTiles)', self.qml_block(r'function\s+refill\(\s*\)'))
+        self.assertNotIn('of root.tiles', source)
 
     def test_app_id(self):
         # qml6 builds the Wayland app id from the organization domain, reversed, plus its own
         # name ("qml"); the desktop file must carry that name for KWin's icon and the dock.
         # Comments don't count: a commented-out line must not pass for the real one.
-        text = re.sub(r'//[^\n]*', '', (includes / qml).read_text())
+        text = re.sub(r'//[^\n]*', '', (package / qml).read_text())
         root = text[text.index('Kirigami.ApplicationWindow {'):]
         domains = re.findall(r'Qt\.application\.domain = "([a-z0-9.-]+)";', text)
         self.assertEqual(len(domains), 1, 'Main.qml must set Qt.application.domain once')
         app_id = '.'.join(reversed(domains[0].split('.'))) + '.qml'
         self.assertEqual(desktop.name, app_id + '.desktop')
-        self.assertTrue((includes / desktop).is_file())
+        self.assertTrue((package / desktop).is_file())
         # The window stays hidden until the domain is set (Qt reads it on first show).
         self.assertRegex(root, r'\n    visible: false\n')
         completed = root[root.index('    Component.onCompleted: {'):]
         self.assertLess(completed.index('Qt.application.domain'), completed.index('root.visible = true'))
         entry = configparser.ConfigParser(interpolation=None)
         entry.optionxform = str
-        entry.read(includes / desktop)
+        entry.read(package / desktop)
         self.assertNotIn('StartupWMClass', entry['Desktop Entry'])
         # KWin's title bar and the dock take the icon from this entry.
         self.assertEqual(entry['Desktop Entry']['Icon'], 'preferences-system')
@@ -170,9 +212,9 @@ class Settings(unittest.TestCase):
 
     def test_build_hook(self):
         root = work / 'image root'
-        for path in (qml, file_search, vesper_switch, launcher, switch, desktop):
+        for path in (qml, file_search, vesper_switch, launcher, appearance, switch, desktop):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
-            shutil.copy2(includes / path, root / path)
+            shutil.copy2((includes if path == switch else package) / path, root / path)
 
         def touch(path):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
@@ -232,7 +274,7 @@ class Settings(unittest.TestCase):
         run_hook('keep each tile on one line')
         (root / qml).write_text(source)
 
-        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, vesper_switch, launcher, switch, baloo,
+        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, vesper_switch, launcher, appearance, switch, baloo,
                      desktop]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')
@@ -267,7 +309,7 @@ class Settings(unittest.TestCase):
             self.skipTest('SKIP: offscreen Main.qml load (qml6 and qml absent)')
         # Quit only after Qt has instantiated the shipped window and run its completion handlers.
         wrapper = work / 'Offscreen.qml'
-        for sibling in (includes / qml.parent).glob('*.qml'):
+        for sibling in (package / qml.parent).glob('*.qml'):
             shutil.copy2(sibling, work / sibling.name)
         wrapper.write_text('''import QtQuick
 Main {
