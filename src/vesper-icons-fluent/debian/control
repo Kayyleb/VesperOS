@@ -1,0 +1,22 @@
+Source: vesper-icons-fluent
+Section: x11
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/vinceliuice/Fluent-icon-theme
+Rules-Requires-Root: no
+
+Package: vesper-icons-fluent
+Architecture: all
+# The themes the icons fall back to. /usr/share/icons/breeze and breeze-dark are in
+# kf6-breeze-icon-theme; trixie's breeze-icon-theme is an empty package that pulls it in.
+Depends:
+ hicolor-icon-theme,
+ kf6-breeze-icon-theme,
+ ${misc:Depends},
+Description: Fluent icon theme, as Vesper uses it
+ Vince Liuice's Fluent icons in the standard color: Fluent-light for light
+ mode, Fluent-dark for dark mode and Fluent. An icon Fluent doesn't have
+ comes from Breeze, KDE's own icon theme.

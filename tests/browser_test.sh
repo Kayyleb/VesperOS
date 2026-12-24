@@ -353,7 +353,7 @@ else
 fi
 
 # ---- the icon ----
-python3 -I - "$inc/usr/share/vesper/icons/brave-origin.svg" <<'PY' || fail 'the icon'
+python3 -I - src/vesper-icons-fluent/debian/brave-origin.svg <<'PY' || fail 'the icon'
 import re, sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
 tags = {e.tag.split('}')[1] for e in root.iter()}
@@ -365,9 +365,8 @@ for e in root.iter():
 assert colors == {'#0f0f0f', '#fff'}, f'black and white only: {colors}'
 assert root.get('viewBox') == '0 0 64 64', 'the size of the icons in Fluent'
 PY
-icons=config/hooks/live/0155-icons.hook.chroot
-grep -q '^install -m 0644 "\$brave" /usr/share/icons/Fluent/scalable/apps/brave-origin.svg$' "$icons" ||
-	fail 'the icon hook must put the icon in Fluent'
+grep -q '^	install -m 0644 debian/brave-origin.svg .*/Fluent/scalable/apps/$' src/vesper-icons-fluent/debian/rules ||
+	fail 'the icon package must put the icon in Fluent'
 
 [ "$failures" = 0 ] || exit 1
 echo 'browser_test: ok'

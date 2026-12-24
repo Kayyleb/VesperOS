@@ -1,0 +1,278 @@
+#!/bin/sh
+# What Vesper's own Debian packages (src/*/debian) share: their files, how the Makefile, CI and
+# the image build and install them, and tools/stage-debs.sh and the 0970 hook with stand-ins.
+# Each package's real build, lintian, rebuild and installation run in CI's deb job
+# (tests/packages/PACKAGE.sh).
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    exit 1
+}
+
+python3 -I - <<'PY'
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+packages = sorted(p.parent.parent.name for p in Path("src").glob("*/debian/changelog"))
+assert packages == sorted(p.name for p in Path("src").iterdir() if not p.name.startswith(".")), "src/ without debian/"
+image = set(Path("tools/deb-build.Dockerfile").read_text().split())
+# Upstream authors whose address is in their own notices, copied as they are.
+UPSTREAM = {"vinceliuice@hotmail.com"}
+
+for package in packages:
+    debian = Path("src") / package / "debian"
+
+    def read(name):
+        return (debian / name).read_text(encoding="utf-8")
+
+    def check(good, message):
+        if not good:
+            sys.exit(f"FAIL: {package}: {message}")
+
+    # Versions only go up; the revision ends in +deb13.
+    entries = re.findall(rf"^{package} \((\S+)\) (\S+); urgency=\w+$", read("changelog"), re.M)
+    check(entries and len(entries) == read("changelog").count(f"{package} ("), "a malformed changelog entry")
+    keys = []
+    for version, suite in entries:
+        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:~([a-z]+)\.?(\d+))?-([1-9]\d*)\+deb13", version)
+        check(match, f"version {version}: want X.Y.Z-N+deb13 or X.Y.Z~rcN-N+deb13")
+        check(suite == "trixie", f"suite {suite}")
+        numbers = [int(match[n]) for n in (1, 2, 3)]
+        keys.append((*numbers, match[4] or "~", int(match[5] or 0), int(match[6])))
+    check(keys == sorted(set(keys), reverse=True), "changelog versions must go up")
+
+    check(read("source/format") == "3.0 (quilt)\n", "source format")
+    check(os.access(debian / "rules", os.X_OK), "debian/rules is not executable")
+    control = read("control")
+    check(re.findall(r"^Source: (.*)$", control, re.M) == [package], "the source package's name")
+    check(re.findall(r"^Package: (.*)$", control, re.M) == [package], "one binary package of the same name")
+    # Not /usr/local, and nothing in /etc that dpkg would ask about.
+    for name in ("install", "links", "dirs"):
+        if (debian / name).exists():
+            check(not re.search(r"(^|\s)/?(etc|usr/local)\b", read(name), re.M), f"debian/{name}: only /usr")
+
+    # The project's address only, never one of our people's.
+    for path in debian.rglob("*"):
+        if path.is_file() and not (package == "vesper-search" and path.name == "copyright"):
+            mail = set(re.findall(r"[\w.+-]+@[\w-]+\.[\w.-]+", path.read_text(encoding="utf-8")))
+            check(mail <= {"vesper@example.invalid"} | UPSTREAM, f"{path}: {mail}")
+    check(re.findall(r"^Maintainer: (.*)$", control, re.M) == ["Vesper <vesper@example.invalid>"], "maintainer")
+
+    # The container has what the build needs.
+    builds = re.search(r"^Build-Depends:\n((?: .*\n)+)", control, re.M).group(1)
+    builds = {re.match(r"[\w.+-]+", item.strip()).group() for item in builds.split(",") if item.strip()}
+    builds = (builds - {"debhelper-compat"}) | {"debhelper", "build-essential", "lintian"}
+    check(builds <= image, f"not in tools/deb-build.Dockerfile: {builds - image}")
+
+    # What it can't work without and no tool would notice.
+    needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"}}.get(package, set())
+    depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
+    check(needs <= depends, f"Depends lacks {needs - depends}")
+
+    # Every patch is used and says what it is for.
+    patches = debian / "patches"
+    if patches.is_dir():
+        series = read("patches/series").split()
+        check(sorted(series) == sorted(p.name for p in patches.iterdir() if p.name != "series"), "patches/series")
+        for name in series:
+            check(read(f"patches/{name}").startswith("Description: "), f"{name} has no description")
+
+    check(Path(f"tests/packages/{package}.sh").is_file(), "no installation test in tests/packages")
+
+# The Makefile: the file list is made on this computer; only fetching has the network.
+def make(*args):
+    return subprocess.run(["make", "-n", *args], text=True, capture_output=True, check=True).stdout
+
+
+plan = make("deb", "deb-rebuild", "deb-copyright")
+assert f"for p in {' '.join(packages)}; do" in plan, "make deb builds other packages than src/*/debian"
+assert "rm -f dist/${p}_* dist/$p-dbgsym_*;" in plan, "old packages would stay"
+assert plan.index("\tsh tools/build-deb.sh files $p dist;") < plan.index("build-deb.sh fetch $p dist")
+assert '-e ORIG_DIR=""' in plan, "make deb ORIG_DIR=... would do nothing"
+steps = {m.group(2): "--network none" in m.group(1)
+         for m in re.finditer(r"^\s*docker run (.*) sh tools/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
+assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
+assert "for p in vesper-search; do" in make("deb", "PACKAGES=vesper-search")
+
+# make iso builds them, or takes the ones it is given.
+plan = make("iso")
+assert 'sh tools/stage-debs.sh "dist"\n' in plan and "build-deb.sh build" in plan, plan
+plan = make("iso", "VESPER_DEBS=elsewhere")
+assert 'sh tools/stage-debs.sh "elsewhere"\n' in plan and "build-deb.sh" not in plan, plan
+
+# CI builds, rebuilds, tries and uploads each; the ISO job installs those.
+workflow = Path(".github/workflows/build-iso.yml").read_text()
+job = re.search(r"^  deb:\n(.*?)^  \S", workflow, re.M | re.S).group(1)
+matrix = re.search(r"^        package: \[(.*)\]$", job, re.M).group(1).split(", ")
+assert sorted(matrix) == packages, f"CI builds {matrix}"
+order = ["run: make deb PACKAGES=${{ matrix.package }}\n", "run: make deb-rebuild PACKAGES=${{ matrix.package }}\n",
+         "debian:trixie sh tests/packages/${{ matrix.package }}.sh dist\n", "name: ${{ matrix.package }}-deb\n",
+         "path: dist/*.deb\n", "name: ${{ matrix.package }}-source\n"]
+assert [job.index(step) for step in order] == sorted(job.index(step) for step in order)
+source = job.partition("name: ${{ matrix.package }}-source")[2]
+for pattern in ("dist/*.dsc", "dist/*.tar.gz", "dist/*.tar.xz", "if-no-files-found: error"):
+    assert pattern in source, f"CI doesn't upload {pattern}"
+build = re.search(r"^  build:\n(.*)", workflow, re.M | re.S).group(1)
+assert re.search(r"^    needs: \[.*\bdeb\b.*\]$", build, re.M)
+assert 'pattern: "*-deb"\n          merge-multiple: true\n          path: dist\n' in build
+assert "run: make iso VESPER_DEBS=dist\n" in build
+check = re.search(r"^  check:\n(.*?)^  \S", workflow, re.M | re.S).group(1)
+assert "fetch-depth: 0 " in check and "run: sh tools/deb-version.sh origin/main ||" in check
+
+# The image checks that each is installed, unchanged.
+hook = Path("config/hooks/live/0970-vesper-packages.hook.chroot").read_text()
+listed = re.search(r"^packages=\$\{VESPER_PACKAGES:-(.*)\}$", hook, re.M).group(1).split()
+assert sorted(listed) == packages, f"the 0970 hook checks {listed}"
+PY
+echo 'PASS: package files, Makefile and CI agree'
+
+# tools/stage-debs.sh in a small tree.
+tree=$work/tree
+debs=$work/debs
+mkdir -p "$tree/tools" "$debs" "$tree/config/packages.chroot"
+cp tools/stage-debs.sh "$tree/tools/"
+for package in vesper-a vesper-b; do
+    mkdir -p "$tree/src/$package/debian"
+    printf '%s (2.0-1+deb13) trixie; urgency=medium\n\n  * x\n\n%s (1.0-1+deb13) trixie; urgency=medium\n' \
+        "$package" "$package" >"$tree/src/$package/debian/changelog"
+done
+staged() { (cd "$tree/config/packages.chroot" && ls); }
+stage() { sh "$tree/tools/stage-debs.sh" "$debs" >"$work/log" 2>&1; }
+refuses() {
+    if stage; then fail "stage-debs accepted $1"; fi
+    grep -Fq "$2" "$work/log" || { cat "$work/log" >&2; fail "stage-debs: wrong message for $1"; }
+}
+echo a >"$debs/vesper-a_2.0-1+deb13_amd64.deb"
+echo old >"$debs/vesper-a_1.0-1+deb13_amd64.deb"
+echo symbols >"$debs/vesper-a-dbgsym_2.0-1+deb13_amd64.deb"
+echo old >"$debs/vesper-b_1.0-1+deb13_all.deb"
+echo older >"$tree/config/packages.chroot/vesper-a_0.9-1+deb13_amd64.deb"
+echo own >"$tree/config/packages.chroot/other_1_amd64.deb"
+# What builds before the icon package left in the folder that is copied into the image.
+left=$tree/config/includes.chroot/usr/src/vesper
+mkdir -p "$left"
+touch "$left/fluent-icon-theme.tar.gz" "$left/fluent-icon-theme.sha256" "$left/own"
+refuses "an older package" "0 .debs of vesper-b 2.0-1+deb13"
+echo b >"$debs/vesper-b_2.0-1+deb13_all.deb"
+stage || { cat "$work/log" >&2; fail stage-debs; }
+[ "$(ls "$left")" = own ] || fail "stage-debs must remove the old icon archive, and only that: $(ls "$left")"
+[ "$(staged | tr '\n' ' ')" = 'other_1_amd64.deb vesper-a_2.0-1+deb13_amd64.deb vesper-b_2.0-1+deb13_all.deb ' ] ||
+    fail "staged: $(staged)"
+echo b >"$debs/vesper-b_2.0-1+deb13_amd64.deb"
+refuses "two of a package" "2 .debs of vesper-b"
+if sh "$tree/tools/stage-debs.sh" "$work/nowhere" >/dev/null 2>&1; then fail "stage-debs accepted a missing folder"; fi
+echo 'PASS: stage-debs.sh'
+
+# The 0970 hook, with stand-ins for dpkg on an image with every package in it.
+mkdir "$work/bin"
+cat >"$work/bin/dpkg-query" <<'FAKE'
+#!/bin/sh
+for last; do :; done
+[ "$last" != "$MISSING" ] || { echo "no packages found" >&2; exit 1; }
+printf installed
+FAKE
+cat >"$work/bin/dpkg" <<'FAKE'
+#!/bin/sh
+[ "$1" = --verify ] || exit 2
+[ "$2" != "$CHANGED" ] || { echo "??5?????? /usr/share/x"; exit "$STATUS"; }
+[ "$2" != "$BROKEN" ] || exit 2
+FAKE
+cat >"$work/bin/dpkg-deb" <<'FAKE'
+#!/bin/sh
+[ "$1" = -x ] || exit 2
+cp -R "$(cat "$2")" "$3"
+FAKE
+chmod +x "$work/bin/"*
+image=$work/image
+mkdir -p "$image/packages" "$work/payload"
+for package in src/*/debian; do
+    package=${package#src/}
+    package=${package%/debian}
+    payload=$work/payload/$package/usr/share/$package
+    mkdir -p "$payload/real folder"
+    echo icon >"$payload/real folder/icon"
+    ln -s "real folder" "$payload/linked"
+    ln -s icon "$payload/real folder/other name"
+    echo "$work/payload/$package" >"$image/packages/${package}_1_all.deb"
+    cp -R "$work/payload/$package/." "$image/"
+done
+for theme in Fluent Fluent-dark Fluent-light; do
+    mkdir -p "$image/usr/share/icons/$theme"
+    touch -t 202601010000 "$image/usr/share/icons/$theme"
+    echo index >"$work/index"
+    cp "$work/index" "$image/usr/share/icons/$theme/icon-theme.cache"
+    touch -t 202601010000 "$image/usr/share/icons/$theme"
+done
+hook() { env PATH="$work/bin:$PATH" VESPER_ROOT="$image" MISSING= CHANGED= BROKEN= STATUS=0 "$@" \
+    sh config/hooks/live/0970-vesper-packages.hook.chroot >"$work/log" 2>&1; }
+hook || { cat "$work/log" >&2; fail "the hook refuses a good image"; }
+notices() { # WHAT MESSAGE
+    if hook; then fail "the hook accepts $1"; fi
+    grep -Fq "$2" "$work/log" || { cat "$work/log" >&2; fail "the hook: wrong message for $1"; }
+}
+for package in src/*/debian; do
+    package=${package#src/}
+    package=${package%/debian}
+    if hook MISSING="$package"; then fail "the hook accepts an image without $package"; fi
+    for status in 0 1; do
+        if hook CHANGED="$package" STATUS=$status; then fail "the hook accepts a changed file of $package"; fi
+        grep -Fq /usr/share/x "$work/log" || fail "the hook doesn't name the changed file"
+    done
+    if hook BROKEN="$package"; then fail "the hook accepts a failing dpkg"; fi
+
+    # Links and folders, which dpkg --verify doesn't look at.
+    there=$image/usr/share/$package
+    ln -sfn elsewhere "$there/real folder/other name"
+    notices "a link of $package to another file" elsewhere
+    rm "$there/real folder/other name" && echo file >"$there/real folder/other name"
+    notices "a file in place of a link of $package" "/usr/share/$package/real folder/other name is not a link now"
+    rm "$there/real folder/other name"
+    notices "a missing link of $package" "is not a link now"
+    ln -s icon "$there/real folder/other name"
+    rm "$there/linked" && mkdir "$there/linked"
+    notices "a folder in place of a link of $package" "/usr/share/$package/linked is not a link now"
+    rmdir "$there/linked" && ln -s "real folder" "$there/linked"
+    mv "$there/real folder" "$there/moved" && ln -s moved "$there/real folder"
+    notices "a link in place of a folder of $package" "/usr/share/$package/real folder is not a folder now"
+    rm "$there/real folder" && mv "$there/moved" "$there/real folder"
+    mv "$image/packages/${package}_1_all.deb" "$work/kept.deb"
+    notices "an image without the .deb of $package to compare with" "doesn't hold one .deb of $package"
+    mv "$work/kept.deb" "$image/packages/${package}_1_all.deb"
+    hook || { cat "$work/log" >&2; fail "the hook, everything of $package put back"; }
+done
+# live-build deletes every index after the packages are installed: 0960 makes them again, for
+# themes only, and before the check above looks at them.
+[ -f config/hooks/live/0960-icon-index.hook.chroot ] || fail "no hook makes the icon index again"
+mkdir -p "$work/tool" "$image/usr/share/icons/not a theme"
+cat >"$work/tool/update-icon-caches" <<'SH'
+#!/bin/sh
+[ $# = 1 ] && echo index >"$1/icon-theme.cache"
+SH
+chmod +x "$work/tool/update-icon-caches"
+for theme in Fluent Fluent-dark Fluent-light; do echo '[Icon Theme]' >"$image/usr/share/icons/$theme/index.theme"; done
+rm -f "$image"/usr/share/icons/*/icon-theme.cache
+notices "an image whose indexes live-build deleted" "no up-to-date icon index"
+remake() { env PATH="$1" VESPER_ROOT="$image" /bin/sh config/hooks/live/0960-icon-index.hook.chroot >"$work/log" 2>&1; }
+for run in first second; do
+    remake "$work/tool:$PATH" || { cat "$work/log" >&2; fail "making the icon index, $run time"; }
+    # The real tool gives the folder the index's time; the stand-in's write order can't.
+    for theme in Fluent Fluent-dark Fluent-light; do touch -t 202601010000 "$image/usr/share/icons/$theme"; done
+    hook || { cat "$work/log" >&2; fail "the hook refuses the indexes made again"; }
+done
+[ ! -e "$image/usr/share/icons/not a theme/icon-theme.cache" ] || fail "an index in a folder that is no theme"
+mkdir -p "$work/empty"
+if remake "$work/empty"; then fail "0960 passes without the tool that makes the index"; fi
+mv "$image/usr/share/icons/Fluent-dark/icon-theme.cache" "$work/kept"
+notices "icons without GTK's index" "in $image/usr/share/icons/Fluent-dark"
+touch -t 202501010000 "$work/kept"
+mv "$work/kept" "$image/usr/share/icons/Fluent-dark/icon-theme.cache"
+notices "an index older than its icons" "in $image/usr/share/icons/Fluent-dark"
+echo 'PASS: the image check'

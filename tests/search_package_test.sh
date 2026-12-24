@@ -1,8 +1,9 @@
 #!/bin/sh
 # vesper-search's Debian package, as far as it can be checked without Debian's tools: the
 # files in src/vesper-search/debian, debian/rules and tools/build-deb.sh with stand-ins for
-# cargo, dh, dpkg and lintian, and how the Makefile and CI use them. The real build, lintian
-# and the rebuild from source run in CI's deb job.
+# cargo, dh, dpkg and lintian. tests/packages_test.sh checks what all packages share, and how
+# the Makefile and CI build them. The real build, lintian and the rebuild from source run in
+# CI's deb job.
 set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -18,7 +19,6 @@ python3 -I - <<'PY'
 import importlib.util
 import os
 import re
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -111,33 +111,8 @@ assert set(script.NO_LICENSE_FILE) <= crates, script.NO_LICENSE_FILE
 expected = {f"{crate_}/{folder}/{files}": terms for name, folder, files, terms, _ in script.EMBEDDED
             for crate_ in crates if crate_.rpartition("-")[0] == name}
 assert inside == expected, f"run make deb-copyright: {set(inside.items()) ^ set(expected.items())}"
-
-# The Makefile: the file list is made on this computer; only vendoring has the network.
-plan = subprocess.run(["make", "-n", "deb", "deb-rebuild", "deb-copyright"], text=True,
-                      capture_output=True, check=True).stdout
-assert plan.index("\nsh tools/build-deb.sh files dist\n") < plan.index("build-deb.sh fetch dist")
-assert "rm -f dist/vesper-search_* dist/vesper-search-dbgsym_*\n" in plan, "old packages would stay"
-assert '-e ORIG_DIR=""' in plan, "make deb ORIG_DIR=... would do nothing"
-steps = {m.group(2): "--network none" in m.group(1)
-         for m in re.finditer(r"^docker run (.*) sh tools/build-deb.sh (\w+) dist$", plan, re.M)}
-assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
-
-# CI builds, rebuilds and uploads both; the ISO job installs that .deb.
-workflow = Path(".github/workflows/build-iso.yml").read_text()
-job = re.search(r"^  deb:\n(.*?)^  \S", workflow, re.M | re.S).group(1)
-assert job.index("run: make deb\n") < job.index("run: make deb-rebuild\n") < job.index("name: vesper-search-deb")
-source = job.partition("name: vesper-search-source")[2]
-for pattern in ("dist/*.dsc", "dist/*.tar.xz"):
-    assert pattern in source, f"CI doesn't upload {pattern}"
-assert "if-no-files-found: error" in source
-assert 'make iso VESPER_DEB="$(ls dist/vesper-search_*_amd64.deb)"' in workflow
-# The debug symbols are uploaded with the .deb; no glob for the .deb itself matches them.
-assert "path: dist/*.deb\n" in job
-assert "vesper-search*_amd64.deb" not in workflow + Path("Makefile").read_text()
-check = re.search(r"^  check:\n(.*?)^  \S", workflow, re.M | re.S).group(1)
-assert "fetch-depth: 0 " in check and "run: sh tools/deb-version.sh origin/main ||" in check
 PY
-echo 'PASS: versions, package files, licenses, Makefile and CI agree'
+echo 'PASS: versions, package files and licenses agree'
 
 # debian/rules, with stand-ins for dh and cargo and for the one file it includes.
 mkdir -p "$work/bin" "$work/pkg/debian/vesper-search/usr/share/doc/vesper-search"
@@ -178,7 +153,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 tree=$work/tree
 crate=$tree/src/vesper-search
 out=$work/out
-mkdir -p "$tree/tools" "$crate/src"
+mkdir -p "$tree/tools" "$crate/src" "$tree/config/includes.chroot/usr/bin"
 cp tools/build-deb.sh "$tree/tools/"
 cp LICENSE "$tree/"
 cp -R src/vesper-search/debian src/vesper-search/data "$crate/"
@@ -231,7 +206,19 @@ v=$(sed -n '1s/.*(\(.*\)).*/\1/p' debian/changelog)
 echo "${MAIN:-main}" >"../vesper-search_${v}_arm64.deb"
 echo "${SYMBOLS:-symbols}" >"../vesper-search-dbgsym_${v}_arm64.deb"
 echo source >"../vesper-search_$v.dsc"
-echo changes >"../vesper-search_${v}_arm64.changes"
+{
+    printf 'Checksums-Sha1:\n 0a 5 not-this_1_arm64.deb\nChecksums-Sha256:\n'
+    printf ' 0123abcd 5 %s\n' "vesper-search-dbgsym_${v}_arm64.deb" "vesper-search_$v.dsc" "vesper-search_${v}_arm64.deb"
+    printf 'Files:\n 0a 5 not-this-either_1_arm64.deb\n'
+} >"../vesper-search_${v}_arm64.changes"
+FAKE
+# The payload: a program, a folder and links.
+fake dpkg-deb <<'FAKE'
+[ "$1" = -x ] && [ -f "$2" ] || exit 2
+mkdir -p "$3/usr/bin" "$3/usr/share/real" && : >"$3/usr/bin/vesper-search" && : >"$3/usr/share/real/icon"
+ln -s ../../usr/share/real "$3/usr/share/linked"
+ln -s nowhere "$3/usr/share/dangling"
+[ -z "$ABSOLUTE" ] || ln -s /usr/share/real "$3/usr/share/absolute"
 FAKE
 # Like the real one, it only fails for an error when told to.
 fake lintian <<'FAKE'
@@ -251,10 +238,10 @@ FAKE
 REAL_TAR=$(command -v tar)
 mkdir "$work/tmp"
 export REAL_TAR TMPDIR="$work/tmp" MODES="$work/modes" CRATE="$crate" CALLS="$work/calls"
-export BREAK='' ERRORS='' CARGO_HOME="$work/persons-own"
+export BREAK='' ERRORS='' ABSOLUTE='' CARGO_HOME="$work/persons-own"
 deb() {
     : >"$CALLS"
-    PATH=$work/bin:$PATH sh "$tree/tools/build-deb.sh" "$1" "$out" >"$work/log" 2>&1
+    PATH=$work/bin:$PATH sh "$tree/tools/build-deb.sh" "$1" vesper-search "$out" >"$work/log" 2>&1
 }
 works() { deb "$1" || { cat "$work/log" >&2; fail "$1: $2"; }; }
 refuses() {
@@ -268,7 +255,7 @@ refuses fetch "a missing file list" "run build-deb.sh files first"
 works files "a clean checkout"
 (cd "$tree" && find LICENSE src/vesper-search -type f) |
     grep -v -e /target/ -e '\.log$' -e DS_Store | LC_ALL=C sort >"$work/want"
-LC_ALL=C sort "$out/files.list" | diff -u "$work/want" - || fail "the file list"
+LC_ALL=C sort "$out/vesper-search.files" | diff -u "$work/want" - || fail "the file list"
 echo secret >"$crate/my-notes.txt"
 refuses files "a file git doesn't know" src/vesper-search/my-notes.txt
 rm "$crate/my-notes.txt"
@@ -280,7 +267,7 @@ echo 'gitdir: /nonexistent' >"$tree/.git"
 refuses files "a checkout git can't read" ""
 rm "$tree/.git" "$crate/build.log"
 works files "an unpacked archive"
-LC_ALL=C sort "$out/files.list" | diff -u "$work/want" - || fail "the file list without git"
+LC_ALL=C sort "$out/vesper-search.files" | diff -u "$work/want" - || fail "the file list without git"
 mv "$work/git" "$tree/.git"
 works files "a checkout"
 
@@ -335,8 +322,27 @@ done
 ERRORS=yes
 refuses build "an error from lintian" "E: vesper-search"
 ERRORS=''
-for BREAK in dpkg-buildpackage lintian cp-changes; do refuses build "a failing $BREAK" ""; done
+for BREAK in dpkg-buildpackage lintian dpkg-deb cp-changes; do refuses build "a failing $BREAK" ""; done
 BREAK=
+# config/includes.chroot is copied over the installed packages.
+echo other >"$tree/config/includes.chroot/usr/bin/other"
+works build "an image with files of its own"
+echo older >"$tree/config/includes.chroot/usr/bin/vesper-search"
+refuses build "a file the image would overwrite" "./usr/bin/vesper-search"
+rm "$tree/config/includes.chroot/usr/bin/vesper-search"
+works build "that file moved away"
+mkdir -p "$tree/config/includes.chroot/usr/share/linked"
+echo mine >"$tree/config/includes.chroot/usr/share/linked/new"
+works build "a new file behind a link to a folder"
+echo mine >"$tree/config/includes.chroot/usr/share/linked/icon"
+refuses build "a file of the package's behind a link to a folder" "./usr/share/linked/icon"
+rm "$tree/config/includes.chroot/usr/share/linked/icon"
+echo mine >"$tree/config/includes.chroot/usr/share/dangling"
+refuses build "a link of the package's" "./usr/share/dangling"
+rm "$tree/config/includes.chroot/usr/share/dangling"
+ABSOLUTE=yes
+refuses build "an absolute link, which this check can't follow" "must be relative"
+ABSOLUTE=''
 
 # rebuild: from the finished source package, every .deb compared.
 works rebuild "the same packages"
@@ -382,7 +388,7 @@ for file in orig orig-vendor; do
         fail "the published $file archive isn't used"
 done
 echo 'fn main() { new() }' >"$crate/src/main.rs"
-refuses fetch "changed code under a published version" "raise the version in Cargo.toml"
+refuses fetch "changed code under a published version" "raise the version"
 echo 'fn main() {}' >"$crate/src/main.rs"
 echo x >>"$published/vesper-search_0.2.0.orig-vendor.tar.xz"
 refuses fetch "a changed published archive" "is not the one its .dsc names"
@@ -407,8 +413,8 @@ if tar --version 2>/dev/null | grep -q 'GNU tar' && command -v xz >/dev/null; th
     find "$crate" -type f -exec touch -t 200001010000 {} +
     find "$crate" -type f -exec chmod 644 {} +
     works files "again"
-    LC_ALL=C sort -r "$out/files.list" >"$work/list"
-    cp "$work/list" "$out/files.list"
+    LC_ALL=C sort -r "$out/vesper-search.files" >"$work/list"
+    cp "$work/list" "$out/vesper-search.files"
     umask 022
     works fetch "real archives again"
     for file in orig orig-vendor; do

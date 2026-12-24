@@ -79,8 +79,7 @@ leave() { # PATH...
 }
 leave config/binary config/bootstrap config/chroot config/common config/source \
 	config/package-lists/live.list.chroot config/packages.chroot/vesper-search_0.1_amd64.deb \
-	config/includes.chroot/usr/src/vesper/fluent-icon-theme.tar.gz \
-	config/includes.chroot/usr/src/vesper/fluent-icon-theme.sha256 \
+	config/packages.chroot/vesper-icons-fluent_1_all.deb \
 	chroot.packages.install chroot.packages.live chroot.files binary.modified_timestamps \
 	vesper-amd64.hybrid.iso vesper-amd64.contents vesper-amd64.files vesper-amd64.packages \
 	test-7.iso build.log chroot/etc/passwd binary/live/x cache/x .build/config dist/vesper-search_0.1_amd64.deb
@@ -94,7 +93,7 @@ make_id clean
 
 # Files git ignores that would go into the image all the same.
 for stray in config/packages.chroot/other_1_amd64.deb config/includes.chroot/var/log/a.log \
-	config/includes.chroot/usr/share/b.img config/includes.chroot/usr/src/vesper/more \
+	config/includes.chroot/usr/share/b.img \
 	config/includes.chroot/usr/share/__pycache__/c.pyc config/hooks/normal/5000-mine.hook.chroot \
 	'config/includes.chroot/etc/two words.log'; do
 	leave "$stray"

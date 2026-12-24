@@ -21,7 +21,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 repo=$work/repo
 crate=$repo/src/vesper-search
 mkdir -p "$repo/tools" "$crate/src"
-cp tools/deb-version.sh "$repo/tools/"
+cp tools/deb-version.sh tools/build-deb.sh "$repo/tools/"
 echo license >"$repo/LICENSE"
 echo one >"$crate/src/main.rs"
 g() { git -C "$repo" "$@"; }
@@ -71,5 +71,28 @@ refuses "a changed LICENSE, which is in the .orig" "needs a new version"
 g checkout -q main && g merge -q code
 g checkout -q other
 passes "a branch from before main's new version"
+
+# A second package, whose code is an archive that is only named in tools/fetch-fluent.sh. Each
+# package answers for itself, and one that is fine doesn't hide one that isn't.
+icons=$repo/src/vesper-icons-fluent/debian
+entry() { printf 'vesper-icons-fluent (%s) trixie; urgency=medium\n\n -- V <v@example.invalid>  date\n\n' "$1"; }
+pin() { printf '# %s\nTAG=2026-07-27\nCOMMIT=abc\nSHA256=%s\n' "$1" "$2" >"$repo/tools/fetch-fluent.sh"; }
+branch icons && mkdir -p "$icons" && entry 2026.07.27-1+deb13 >"$icons/changelog" && pin comment 123 && commit icons
+passes "a new second package"
+g checkout -q main && g merge -q icons
+branch comment && pin "other comment" 123 && commit comment
+passes "a new comment in fetch-fluent.sh"
+branch pin && pin comment 456 && commit pin
+refuses "another archive under the same version" "vesper-icons-fluent 2026.07.27-1+deb13 needs a new version"
+{ entry 2026.07.27-2+deb13; entry 2026.07.27-1+deb13; } >"$icons/changelog" && commit revision
+refuses "another archive with only a new revision" "needs a new version"
+{ entry 2026.09.01-1+deb13; entry 2026.07.27-1+deb13; } >"$icons/changelog" && commit version
+passes "another archive with a new version"
+branch both && echo x >"$icons/rules" && echo four >"$crate/src/main.rs" && commit both
+refuses "two changed packages" "vesper-icons-fluent 2026.07.27-1+deb13 needs a new revision"
+grep -q 'vesper-search 0.1.1-1+deb13 needs a new version' "$work/log" || fail "names only one of two packages"
+branch license2 && echo again >>"$repo/LICENSE" && commit license
+refuses "a changed LICENSE" "vesper-search 0.1.1-1+deb13 needs a new version"
+if grep -q 'vesper-icons-fluent.*needs' "$work/log"; then fail "LICENSE isn't in the icon package"; fi
 if sh "$repo/tools/deb-version.sh" nowhere >"$work/log" 2>&1; then fail "accepted a base that isn't there"; fi
 echo 'PASS: deb-version.sh'

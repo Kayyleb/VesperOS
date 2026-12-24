@@ -36,6 +36,7 @@ for package in "$new"/*/; do
 	[ ! -e "$all/$name" ] || fail "there is a wallpaper named $name already"
 	mv "$package" "$all/$name"
 done
+if [ -d "$new" ]; then rmdir "$new" "$root/usr/src/vesper"; fi
 
 # The biggest dark picture (the generated ones come in several sizes).
 dark=$(for file in "$all"/Vesper/contents/images_dark/*; do
