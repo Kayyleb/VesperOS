@@ -305,9 +305,9 @@ passes() {
 	[ "$status" = 0 ] || { cat "$work/said" "$SIM/requests" >&2; fail "$what: did not pass"; }
 	grep -q 'result: pass' "$work/said" || fail "$what: does not say that it passed"
 }
-# refused FAULT MESSAGE
+# refused FAULT MESSAGE [HURRY]
 refused() {
-	run FAULT="$1" HURRY=9
+	run FAULT="$1" HURRY="${3:-9}"
 	[ "$status" != 0 ] || fail "passes with the fault $1"
 	grep -Fq "$2" "$work/said" || { cat "$work/said" >&2; fail "$1: wrong reason"; }
 }
@@ -356,10 +356,10 @@ refused fallback "did not start Vesper's own entry"
 refused no-question 'GRUB did not ask'
 refused wrong-phrase 'GRUB did not accept the passphrase'
 refused asks-again 'does it ask again?'
-refused bad-check 'sudo does not ask for the password'
-refused check-missing 'not all'
-refused stays-on 'did not turn off'
-refused leak 'the passphrase or password was in calamares.txt'
+refused bad-check 'sudo does not ask for the password' 1
+refused check-missing 'not all' 1
+refused stays-on 'did not turn off' 3
+refused leak 'the passphrase or password was in calamares.txt' 1
 if grep -rqF "$(installed_with passphrase)" "$work/shots" "$work/said"; then fail 'the leaked passphrase is still there'; fi
 passes 'a live system that waits for Enter' FAULT=wants-enter
 echo 'PASS: install-test.sh: a good run, lost keys and what must stop it'
