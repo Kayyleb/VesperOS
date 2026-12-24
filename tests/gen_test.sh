@@ -52,7 +52,7 @@ gen_colors() {
 gen_logo() {
     output=$1
     shift
-    python3 -I -B tools/gen/logo.py --out "$output/design" --icons "$output/icons" "$@"
+    python3 -I -B tools/gen/logo.py --out "$output/design" --icons "$output/icons" --welcome "$output/welcome" "$@"
 }
 
 gen_wallpaper() {
@@ -134,8 +134,9 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 files = {'design/vesper-light.svg', 'design/vesper-dark.svg',
-         'design/vesper-icon.svg', 'icons/vesper.svg'}
-expected = files | {'design', 'icons'}
+         'design/vesper-icon.svg', 'icons/vesper.svg', 'icons/vesper-welcome.svg',
+         'welcome/mark-light.svg', 'welcome/mark-dark.svg'}
+expected = files | {'design', 'icons', 'welcome'}
 actual = {path.relative_to(out).as_posix() for path in out.rglob('*')}
 assert actual == expected, f'missing {sorted(expected - actual)}, extra {sorted(actual - expected)}'
 assert all((out / path).is_file() for path in files), 'expected SVG files'
@@ -145,6 +146,8 @@ PY
 logo_committed() {
     compare_outputs "$1" "$committed_logo"
     compare_outputs "$2" "$committed_icons" 'vesper.svg'
+    compare_outputs "$2" "$committed_icons" 'vesper-welcome.svg'
+    compare_outputs "$3" "$share/vesper/welcome" 'mark-*.svg'
 }
 
 check_logo_svg() {
@@ -170,8 +173,11 @@ def tags(parent):
 for name, mode, pixels in (
     ('design/vesper-light.svg', 'light', None),
     ('design/vesper-dark.svg', 'dark', None),
+    ('welcome/mark-light.svg', 'light', None),
+    ('welcome/mark-dark.svg', 'dark', None),
     ('design/vesper-icon.svg', 'tile', 256),
     ('icons/vesper.svg', 'tile', 128),
+    ('icons/vesper-welcome.svg', 'welcome_tile', 128),
 ):
     path = out / name
     svg = ET.parse(path).getroot()
@@ -180,13 +186,13 @@ for name, mode, pixels in (
     size = tuple(float(svg.attrib[key]) for key in ('width', 'height'))
     group = svg[-1]
 
-    if mode == 'tile':
+    if mode in ('tile', 'welcome_tile'):
         assert box == (0, 0, 512, 512) and size == (pixels, pixels), path
         assert tags(svg) == [f'{{{ns}}}rect', f'{{{ns}}}g'], path
         rect = svg[0]
         assert tuple(float(rect.get(key, '0')) for key in ('x', 'y', 'width', 'height')) == box, path
         assert math.isclose(float(rect.attrib['rx']), 512 * tile['radius'], abs_tol=0.00005), path
-        assert rect.get('fill') == tile['fill'], path
+        assert rect.get('fill') == logo[mode]['fill'], path
         center = (256, 256)
         expected_scale = 512 * tile['mark_width'] / width
     else:
@@ -225,7 +231,8 @@ logo_changed_tokens() {
         logo.light.star '"#ffffff"' modes.light.surface.view '"#ffffff"' \
         logo.dark.star '"#000000"' modes.dark.sky '"#000000"' \
         logo.tile.star '"#123456"' logo.tile.fill '"#123456"' \
-        logo.tile.radius '0.18' logo.tile.mark_width '0.72'
+        logo.tile.radius '0.18' logo.tile.mark_width '0.72' \
+        logo.welcome_tile.fill '"#fedcba"' logo.welcome_tile.root '"#012345"' logo.welcome_tile.star '"#654321"'
     gen_logo "$work/logo-changed" --tokens "$work/logo-changed.json"
     check_logo_svg "$work/logo-changed" "$work/logo-changed.json"
 }
@@ -343,8 +350,9 @@ PY
     done
     [ "$(grep -c 'needs 3\.0:1' "$work/logo.stderr")" -eq "$#" ]
 
-    mkdir -p "$work/logo-seeded-reference/design" "$work/logo-seeded-reference/icons"
-    for file in design/vesper-light.svg design/vesper-dark.svg design/vesper-icon.svg icons/vesper.svg icons/other.svg; do
+    mkdir -p "$work/logo-seeded-reference/design" "$work/logo-seeded-reference/icons" "$work/logo-seeded-reference/welcome"
+    for file in design/vesper-light.svg design/vesper-dark.svg design/vesper-icon.svg icons/vesper.svg icons/other.svg \
+        welcome/mark-light.svg welcome/mark-dark.svg; do
         printf 'existing %s\000\377\n' "$file" >"$work/logo-seeded-reference/$file"
     done
     cp -R "$work/logo-seeded-reference" "$work/logo-seeded"
@@ -355,7 +363,8 @@ PY
 
 logo_bad_hex() {
     # Every logo color, the unchecked-contrast stars included, must be #rrggbb.
-    for key in light.root light.star dark.root dark.star tile.fill tile.root tile.star; do
+    for key in light.root light.star dark.root dark.star tile.fill tile.root tile.star \
+        welcome_tile.fill welcome_tile.root welcome_tile.star; do
         change_token "$work/logo-invalid.json" "logo.$key" '"#12345g"'
         expect_logo_rejection gen_logo "$work/logo-bad-hex"
         grep -F "logo.$key: not a #rrggbb color: '#12345g'" "$work/logo.stderr"
@@ -1252,7 +1261,16 @@ plasmatheme_resize() {
 installer_generate() {
     gen_installer "$installer"
     cmp "$installer/branding/logo.svg" "$logo/design/vesper-icon.svg"
-    cmp "$installer/icons/vesper-installer.svg" "$logo/icons/vesper.svg"
+    # The installer's icon is the app icon with a badge drawn last, on top.
+    python3 -I - "$installer/icons/vesper-installer.svg" "$logo/icons/vesper.svg" <<'PY'
+import sys
+from pathlib import Path
+
+icon, plain = (Path(p).read_text().splitlines() for p in sys.argv[1:])
+assert [line for line in icon if line not in plain], "no badge: the same icon as the launcher's"
+assert icon[:-2] + icon[-1:] == plain, "more than one line was added"
+assert icon[-2].startswith("<circle ") and "<path " in icon[-2], icon[-2]
+PY
     python3 -I -B - "$installer" "$tokens" <<'PY'
 import json
 import re
@@ -1756,7 +1774,7 @@ make_gen_outputs() {
         cat "$work/make-gen.log" "$work/make-gen.stderr"
         return 1
     }
-    logo_committed "$staging/$committed_logo" "$staging/$committed_icons"
+    logo_committed "$staging/$committed_logo" "$staging/$committed_icons" "$staging/$share/vesper/welcome"
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
     # All the theme package's generated files, where the package takes them from.
     for part in color-schemes plasma wallpapers; do
@@ -1766,7 +1784,7 @@ make_gen_outputs() {
 }
 
 python39_generators() {
-    /usr/bin/python3 -I -B tools/gen/logo.py --out "$work/py39-logo" --icons "$work/py39-icons"
+    /usr/bin/python3 -I -B tools/gen/logo.py --out "$work/py39-logo" --icons "$work/py39-icons" --welcome "$work/py39-welcome"
     /usr/bin/python3 tools/gen/colorschemes.py --out "$work/py39-colors"
     /usr/bin/python3 tools/gen/wallpaper.py --out "$work/py39-wallpapers"
     /usr/bin/python3 tools/gen/lookandfeel.py --out "$work/py39-look-and-feel"
@@ -1776,7 +1794,7 @@ python39_generators() {
     compare_outputs "$work/py39-colors" "$theme/color-schemes" 'Vesper*.colors'
     compare_outputs "$work/py39-wallpapers" "$theme/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"
-    logo_committed "$work/py39-logo" "$work/py39-icons"
+    logo_committed "$work/py39-logo" "$work/py39-icons" "$work/py39-welcome"
     installer_committed "$work/py39-branding" "$work/py39-icons"
     compare_outputs "$work/py39-plasma-theme" "$committed_plasmatheme"
     bootsplash_committed "$work/py39-bootsplash"
@@ -1907,18 +1925,19 @@ finish_space_in_name() {
 
 # Collect failures across cases while keeping errexit enabled inside each case.
 set +e
-run_case 'logo: generates exactly four named SVGs' logo_generate
-run_case 'logo: matches the committed design and hicolor SVGs' logo_committed "$logo/design" "$logo/icons"
+run_case 'logo: generates exactly seven named SVGs' logo_generate
+run_case 'logo: matches the committed design and hicolor SVGs' logo_committed "$logo/design" "$logo/icons" "$logo/welcome"
 run_case 'logo: SVG geometry, stroke, title and token colors' check_logo_svg "$logo" "$tokens"
 run_case 'logo: responds to changed tokens and allows low-contrast stars' logo_changed_tokens
 run_case 'logo: deterministic across output directories' logo_deterministic
 run_case 'logo: repeat generation preserves bytes and mtimes' logo_idempotent
 set -- 'light:modes.light.surface.window:light window' 'light:modes.light.surface.view:light view' \
-    'dark:modes.dark.surface.window:dark window' 'dark:modes.dark.sky:dark sky' 'tile:logo.tile.fill:tile'
+    'dark:modes.dark.surface.window:dark window' 'dark:modes.dark.sky:dark sky' 'tile:logo.tile.fill:tile' \
+    'welcome_tile:logo.welcome_tile.fill:welcome tile'
 for pair do
     run_case "logo: rejects low contrast on ${pair##*:} without writing" logo_reject_contrast "$pair"
 done
-run_case 'logo: reports all five failures and preserves outputs' logo_reject_contrast "$@"
+run_case 'logo: reports all six failures and preserves outputs' logo_reject_contrast "$@"
 run_case 'logo: enforces the 3:1 threshold' logo_contrast_threshold
 run_case 'logo: rejects malformed hex in any logo color without writing' logo_bad_hex
 while IFS='|' read -r key value; do

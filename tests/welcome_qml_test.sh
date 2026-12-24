@@ -27,14 +27,38 @@ trap 'exit 1' HUP INT TERM
 export HOME="$work/home" TMPDIR="$work/tmp" XDG_RUNTIME_DIR="$work/run" XDG_DATA_HOME="$work/data"
 export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+# The controls' style that Plasma picks for Vesper's windows (plasma-integration, which
+# brings it). Without a session the tests would get Qt's own, which hides its mistakes.
+for style in /usr/lib/*/qt6/qml/org/kde/breeze/qmldir; do
+    [ ! -f "$style" ] || export QT_QUICK_CONTROLS_STYLE=org.kde.breeze
+done
 mkdir -p "$HOME" "$TMPDIR" "$work/with" "$work/without" "$work/bin"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 app=config/includes.chroot/usr/share/vesper/welcome
 # Welcome's own files beside each suite, as in the image.
-cp "$app"/*.qml "$work/with/"
-cp "$app"/*.qml "$work/without/"
+cp "$app"/*.qml "$app"/*.svg "$work/with/"
+cp "$app"/*.qml "$app"/*.svg "$work/without/"
 cp tests/welcome_qml/tst_Welcome.qml "$work/with/"
 cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
+# The main button's colors in each color scheme we ship: its window, fill and text. The schemes
+# are among the image's own files, or in one of our packages.
+{
+    echo 'const list = ['
+    for scheme in config/includes.chroot/usr/share/color-schemes/Vesper*.colors \
+        src/*/usr/share/color-schemes/Vesper*.colors; do
+        [ -f "$scheme" ] || continue
+        awk -v name="$(basename "$scheme" .colors)" '
+            /^\[/ { group = $0; next }
+            { value = $0; sub(/^[^=]*=/, "", value); split(value, c, ",") }
+            group == "[Colors:Window]" && /^BackgroundNormal=/ { window = sprintf("#%02x%02x%02x", c[1], c[2], c[3]) }
+            group == "[Colors:Selection]" && /^BackgroundNormal=/ { fill = sprintf("#%02x%02x%02x", c[1], c[2], c[3]) }
+            group == "[Colors:Selection]" && /^ForegroundNormal=/ { text = sprintf("#%02x%02x%02x", c[1], c[2], c[3]) }
+            END { printf "    { name: \"%s\", window: \"%s\", fill: \"%s\", text: \"%s\" },\n", name, window, fill, text }' "$scheme"
+    done
+    echo ']'
+} >"$work/with/Schemes.js"
+[ "$(grep -c 'name: "Vesper' "$work/with/Schemes.js")" -ge 10 ] ||
+    { echo 'FAIL: not all ten color schemes were found' >&2; exit 1; }
 
 # The buttons really run their commands (Plasma's executable engine); these stand-ins record
 # them instead of opening anything.
@@ -44,11 +68,24 @@ for prog in kcmshell6 kioclient vesper-settings vesper-welcome; do
 done
 export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
 
+# suite FOLDER IMPORTS: runs it. Qt only warns about a binding loop, whether it is in Main.qml
+# or in a control that Main.qml uses in a way the style can't settle.
+suite() {
+    status=0
+    "$runner" -input "$work/$1" -import "tests/welcome_qml/$2" -platform offscreen >"$work/$1.log" 2>&1 || status=$?
+    cat "$work/$1.log"
+    [ "$status" = 0 ] || exit "$status"
+    if grep -q 'Binding loop' "$work/$1.log"; then
+        echo 'FAIL: the window has binding loops:' >&2
+        grep 'Binding loop' "$work/$1.log" | sort | uniq -c >&2
+        exit 1
+    fi
+}
 # With a fake plasma-nm module (the real one needs NetworkManager on the bus).
-"$runner" -input "$work/with" -import tests/welcome_qml/fake -platform offscreen
+suite with fake
 # With a plasma-nm module that doesn't load (tests/welcome_qml/broken, ahead of any real one
 # on the import path): the Loader fails and Welcome must carry on.
-"$runner" -input "$work/without" -import tests/welcome_qml/broken -platform offscreen
+suite without broken
 
 # Each of the four commands ran, as written (the engine starts them in the background).
 tries=0
