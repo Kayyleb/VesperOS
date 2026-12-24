@@ -873,6 +873,7 @@ own_entry() { # In the folder that is there, as on FAT: this disk may tell efi f
     cp "$packages/shim/shimx64.efi.signed" "$own/shimx64.efi"
     cp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$own/grubx64.efi"
 }
+update() { new_loaders "$1"; own_entry; } # New packages, and their grub-install.
 new_esp() {
     [ ! -e "$esp" ] || rm -r "$esp"
     mkdir -p "$esp"
@@ -914,12 +915,14 @@ expect_status 1
 no_calls
 [ ! -e "$esp/EFI" ] || fail 'wrote to an ESP without a Vesper entry'
 
-new_case 'an older shim in the entry of Vesper'
-own_entry
-echo old >"$own/shimx64.efi"
-run_fallback install efi /boot/efi
-expect_status 1
-[ ! -e "$esp/EFI/BOOT" ] || fail 'set up a fallback for an entry that is not this Vesper'
+for file in shimx64.efi grubx64.efi; do
+    new_case "an older $file in the entry of Vesper"
+    own_entry
+    echo old >"$own/$file"
+    run_fallback install efi /boot/efi
+    expect_status 1
+    [ ! -e "$esp/EFI/BOOT" ] || fail 'set up a fallback for an entry that is not this Vesper'
+done
 
 for state in absent empty; do
     new_case "fallback is $state"
@@ -940,11 +943,45 @@ no_calls
 [ "$(boot_set; cat "$record")" = "$before" ] || fail 'changed files without need'
 
 new_case "refresh Vesper's own set after a GRUB and shim update"
-new_loaders 2
+update 2
 run_fallback refresh
 expect_status 0
 no_calls
 is_vespers
+
+# unchanged: the refresh leaves everything on the ESP as it is, without a word.
+unchanged() {
+    before=$(cd "$esp" && find . -type f -exec cksum {} + | sort)
+    run_fallback refresh
+    expect_status 0
+    [ ! -s "$work/fallback.log" ] || fail "not quiet: $(cat "$work/fallback.log")"
+    [ "$(cd "$esp" && find . -type f -exec cksum {} + | sort)" = "$before" ] || fail 'the refresh changed something'
+}
+# Two Vespers on one ESP share EFI/vesper and the record. The other one updated last.
+for file in shimx64.efi grubx64.efi; do
+    new_case "the $file in EFI/vesper is another Vesper's"
+    update 1
+    cp "$own/$file" other-loader
+    update 2
+    cp other-loader "$own/$file"
+    unchanged
+done
+new_case 'an older Vesper on the ESP of a newer one'
+update 3
+run_fallback refresh
+is_vespers
+new_loaders 2
+unchanged
+new_loaders 3
+is_vespers
+
+for file in grub/x86_64-efi-signed/grubx64.efi.signed shim/shimx64.efi.signed; do
+    new_case "refresh without ${file##*/}"
+    update 2
+    mv "$packages/$file" "$work/away"
+    unchanged
+    mv "$work/away" "$packages/$file"
+done
 
 new_case 'Vesper reinstalled over Vesper'
 new_loaders 3
@@ -961,7 +998,8 @@ is_vespers
 
 new_case 'power cut between two files of a refresh'
 cp "$esp/EFI/BOOT/BOOTX64.EFI" old-shim
-new_loaders 4
+cp "$esp/EFI/BOOT/grubx64.efi" old-grub
+update 4
 mkdir cut
 cat >cut/mv <<'SH'
 #!/bin/sh
@@ -974,14 +1012,14 @@ chmod +x cut/mv
 run_fallback refresh 2>/dev/null  # The shell's own word on the kill.
 rm cut/mv
 [ "$status" != 0 ] || fail 'the power cut did not happen'
-if cmp -s old-shim "$esp/EFI/BOOT/BOOTX64.EFI"; then fail 'the cut came before the first file'; fi
-if cmp -s "$packages/shim/fbx64.efi.signed" "$esp/EFI/BOOT/fbx64.efi"; then fail 'the cut came after the last file'; fi
+if cmp -s old-grub "$esp/EFI/BOOT/grubx64.efi"; then fail 'the cut came before the first file'; fi
+cmp -s old-shim "$esp/EFI/BOOT/BOOTX64.EFI" || fail 'the file the firmware starts must be the last one'
 run_fallback refresh
 expect_status 0
 is_vespers
 
 new_case 'an EFI partition without room'
-new_loaders 5
+update 5
 before=$(boot_set)
 cat >cut/cp <<'SH'
 #!/bin/sh
@@ -999,6 +1037,29 @@ run_fallback refresh
 expect_status 0
 is_vespers
 
+# At the end of an install the fallback is left out; Vesper's entry is in place.
+for state in none ours; do
+    new_case "no room at install, fallback: $state"
+    update 5
+    if [ "$state" = none ]; then new_esp; own_entry; else run_fallback install efi /boot/efi; update 6; fi
+    before=$(boot_set)
+    new_case "no room at install, fallback: $state"
+    printf '%s\n' '#!/bin/sh' 'for to do :; done' 'echo partial >"$to"' 'exit 1' >cut/cp
+    chmod +x cut/cp
+    run_fallback install efi /boot/efi
+    rm cut/cp
+    installed
+    grep -q 'left out' "$work/fallback.log" || fail "the log doesn't say so"
+    [ "$(boot_set)" = "$before" ] || fail 'half a set was written'
+    [ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left temporary files on the EFI partition'
+    if [ "$state" = none ]; then
+        [ ! -e "$esp/EFI/BOOT" ] && [ ! -e "$record" ] || fail 'left an empty fallback behind'
+    else
+        run_fallback refresh
+        is_vespers
+    fi
+done
+
 # left_alone: installing and later GRUB updates change nothing in this EFI/BOOT, and Vesper
 # keeps its own entry.
 left_alone() {
@@ -1008,7 +1069,7 @@ left_alone() {
     installed
     grep -q 'left as it is' "$work/fallback.log" || fail "the log doesn't say so"
     [ "$(boot_set)" = "$before" ] || fail 'the install changed EFI/BOOT'
-    new_loaders 6
+    update 6
     run_fallback refresh
     expect_status 0
     [ "$(boot_set)" = "$before" ] || fail 'a GRUB update changed EFI/BOOT'
@@ -1059,6 +1120,17 @@ new_case 'a file beside our own set'
 foreign EFI/BOOT/other.efi
 left_alone
 
+# One of our own files, but where we didn't put it.
+new_case 'our GRUB under another name'
+new_loaders 5
+new_esp
+own_entry
+run_fallback install efi /boot/efi
+is_vespers
+cp "$esp/EFI/BOOT/grubx64.efi" "$esp/EFI/BOOT/BOOTIA32.EFI"
+new_case 'our GRUB under another name'
+left_alone
+
 new_case 'Windows installed later'
 new_loaders 5
 new_esp
@@ -1067,7 +1139,7 @@ run_fallback install efi /boot/efi
 is_vespers
 foreign EFI/BOOT/BOOTX64.EFI
 before=$(boot_set)
-new_loaders 6
+update 6
 run_fallback refresh
 expect_status 0
 [ "$(boot_set)" = "$before" ] || fail "a GRUB update replaced Windows' fallback"
