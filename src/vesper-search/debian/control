@@ -22,6 +22,8 @@ Depends:
  libsqlite3-0 (>= 3.42.0),
  ${misc:Depends},
  ${shlibs:Depends},
+# Rust's standard library is inside the program; debian/rules fills in its source.
+Static-Built-Using: ${rust:Static-Built-Using}
 Description: Vesper's file-name index
  Indexes file and folder names in the user's home folder for the Vesper
  launcher. Names and paths only, never file contents; nothing leaves the

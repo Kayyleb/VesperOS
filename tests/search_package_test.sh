@@ -81,6 +81,7 @@ assert not re.search(r"dh_strip|noautodbgsym|nostrip", rules), "the symbols must
 
 # Dependencies dpkg-shlibdeps can't find, and the image's Build-Depends.
 depends = read("control").partition("\nPackage: ")[2]
+assert "\nStatic-Built-Using: ${rust:Static-Built-Using}\n" in depends, "the Rust standard library's source"
 for need in ("kde-cli-tools,", "libsqlite3-0 (>= 3.42.0),", "${shlibs:Depends},"):
     assert f"\n {need}" in depends, f"missing dependency {need}"
 builds = re.search(r"^Build-Depends:\n((?: .*\n)+)", read("control"), re.M).group(1)
@@ -114,7 +115,7 @@ assert inside == expected, f"run make deb-copyright: {set(inside.items()) ^ set(
 PY
 echo 'PASS: versions, package files and licenses agree'
 
-# debian/rules, with stand-ins for dh and cargo and for the one file it includes.
+# debian/rules, with stand-ins for dh, cargo, rustc and dpkg, and for the one file it includes.
 mkdir -p "$work/bin" "$work/pkg/debian/vesper-search/usr/share/doc/vesper-search"
 echo 'DEB_VERSION_UPSTREAM = 7.8.9' >"$work/pkg-info.mk"
 sed "s|^include /usr/share/dpkg/pkg-info.mk\$|include $work/pkg-info.mk|" \
@@ -129,10 +130,28 @@ echo "cargo $*" >>"$CALLS"
 echo "home=$CARGO_HOME target=$CARGO_TARGET_DIR flags=$RUSTFLAGS" >>"$CALLS"
 echo "strip=$CARGO_PROFILE_RELEASE_STRIP debug=$CARGO_PROFILE_RELEASE_DEBUG" >>"$CALLS"
 FAKE
+cat >"$work/bin/rustc" <<'FAKE'
+#!/bin/sh
+[ "$*" = '--print target-libdir' ] && echo /rust/lib
+FAKE
+# The package that has the standard library, and its source, of another name and version.
+cat >"$work/bin/dpkg-query" <<'FAKE'
+#!/bin/sh
+case "$1 $2" in
+"-S $OWNED") echo 'libstd-x-dev:arm64: /rust/lib/libstd-0123.rlib' ;;
+'-W -f') [ "$4" = libstd-x-dev:arm64 ] && printf '%s' "$3" | sed 's/${source:Package}/rust-x/; s/${source:Version}/1.2+dfsg-3/' ;;
+*) exit 1 ;;
+esac
+FAKE
+cat >"$work/bin/dh_gencontrol" <<'FAKE'
+#!/bin/sh
+echo "dh_gencontrol $*" >>"$CALLS"
+FAKE
 chmod +x "$work/bin/"*
 : >"$work/calls"
+export OWNED='/rust/lib/libstd-*.rlib'
 pkg=$(cd "$work/pkg" && pwd -P)
-for target in build override_dh_auto_build execute_after_dh_installdocs; do
+for target in build override_dh_auto_build execute_after_dh_installdocs override_dh_gencontrol; do
     (cd "$pkg" && CALLS=$work/calls PATH=$work/bin:$PATH make -f debian/rules "$target") >"$work/log" 2>&1 ||
         { cat "$work/log" >&2; fail "debian/rules $target"; }
 done
@@ -141,7 +160,12 @@ dh build
 cargo build --release --frozen --offline --config source.crates-io.replace-with='vendored' --config source.vendored.directory='$pkg/vendor'
 home=$pkg/debian/cargo-home target=$pkg/debian/target flags=--remap-path-prefix=$pkg=/usr/src/vesper-search
 strip=false debug=2
+dh_gencontrol -- -Vrust:Static-Built-Using=rust-x (= 1.2+dfsg-3)
 WANT
+if (cd "$pkg" && OWNED=nothing CALLS=$work/calls PATH=$work/bin:$PATH make -f debian/rules override_dh_gencontrol) \
+    >"$work/log" 2>&1; then
+    fail "debian/rules accepts a Rust that no package owns"
+fi
 echo 'vesper-search 7.8.9, part of Vesper.' |
     diff -u - "$pkg/debian/vesper-search/usr/share/doc/vesper-search/README" || fail "the README"
 echo 'PASS: debian/rules'
@@ -269,7 +293,59 @@ grep -Fq 'src/vesper-search/src/main.rs was deleted' "$work/log" || fail "files:
 if grep -F main.rs "$out/vesper-search.files"; then fail "files: lists a deleted file"; fi
 works fetch "a deleted file"
 mv "$work/main.rs" "$crate/src/"
+# A link, tracked or not in git at all, isn't followed: its target may be anything on this computer.
+echo secret >"$work/private"
+linked() { # WHERE TARGET
+    ln -s "$2" "$crate/$1"
+    [ ! -e "$tree/.git" ] || git -C "$tree" add -A
+    refuses files "a link ($1 to $2)" "src/vesper-search/$1 is a symbolic link"
+    rm "$crate/$1"
+    [ ! -e "$tree/.git" ] || git -C "$tree" add -A
+}
+linked src/outside.rs "$work/private"
+linked src/inside.rs main.rs
+linked src/dangling.rs nowhere
+linked debian/README ../../../LICENSE
+works files "a checkout without links"
+mv "$crate/src/main.rs" "$work/main.rs"
+ln -s "$work/private" "$crate/src/main.rs"
+refuses fetch "a file that became a link after files ran" "src/main.rs is a symbolic link"
+rm "$crate/src/main.rs"
+mv "$work/main.rs" "$crate/src/"
+# Nor is a linked folder: src/, with the same files elsewhere.
+swap() { # a link in place of src/, or the folder back
+    if [ -L "$crate/src" ]; then
+        rm "$crate/src"
+        mv "$work/moved-src" "$crate/src"
+    else
+        mv "$crate/src" "$work/moved-src"
+        ln -s "$work/moved-src" "$crate/src"
+    fi
+}
+works files "a checkout before a folder becomes a link"
+swap
+refuses fetch "a folder that became a link after files ran" "src/vesper-search/src is a symbolic link"
+refuses files "a linked folder" "src/vesper-search/src"
+echo /src/vesper-search/src >>"$tree/.gitignore"
+refuses files "a linked folder that git ignores" "src/vesper-search/src is a symbolic link"
+git -C "$tree" rm -q -r -f --cached src/vesper-search/src
+refuses files "a linked folder that git ignores and doesn't track" "src/vesper-search/src is a symbolic link"
+swap
+printf '/src/vesper-search/target/\n*.log\n.DS_Store\n' >"$tree/.gitignore"
+git -C "$tree" add -A
+works files "a checkout with its folder back"
+# A linked target/, on a bigger disk say, isn't packed anyway.
+mv "$crate/target" "$work/moved-target"
+ln -s "$work/moved-target" "$crate/target"
+echo /src/vesper-search/target >>"$tree/.gitignore"
+works files "a linked target/"
+rm "$crate/target"
+mv "$work/moved-target" "$crate/target"
 mv "$tree/.git" "$work/git"
+linked src/outside.rs "$work/private"
+swap
+refuses files "a linked folder in an unpacked archive" "src/vesper-search/src is a symbolic link"
+swap
 echo 'gitdir: /nonexistent' >"$tree/.git"
 refuses files "a checkout git can't read" ""
 rm "$tree/.git" "$crate/build.log"

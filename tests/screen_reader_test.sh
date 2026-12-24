@@ -19,7 +19,7 @@ fail() {
 for package in orca speech-dispatcher speech-dispatcher-espeak-ng; do
 	grep -qx "$package" config/package-lists/desktop.list.chroot || fail "$package is not in the package list"
 done
-grep -q 'Screen reader: press Meta+Alt+S' config/includes.chroot/usr/share/vesper/welcome/Main.qml ||
+grep -q 'Screen reader: Meta+Alt+S' config/includes.chroot/usr/share/vesper/welcome/Main.qml ||
 	fail 'Welcome does not say how to turn the screen reader on'
 [ -x "$hook" ] || fail 'the hook is not executable'
 
