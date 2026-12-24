@@ -1178,7 +1178,7 @@ welcome_case no-installer 1 '^Install Vesper in Welcome did not start the instal
 welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.079 of the middle: it is behind Welcome$'
 welcome_case installer-faded 1 '^the installer did not show over Welcome within 40s: .* in 0\.038 of the middle: it is behind Welcome$'
 welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.1974[0-9]* beside Welcome, less than '
-welcome_case installer-no-window 1 '^the window over Welcome is not the installer .* The guest says: calamares opened no window\. Open: org.vesper.welcome.qml '
+welcome_case installer-no-window 1 '^the window over Welcome is not the installer .* The guest says: calamares opened no window\. Open: org.vesper.welcome.qml \(active: Welcome to Vesper\) '
 welcome_case try-closes 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome.s window did not stay open for its Network page'
 welcome_case try-broken 1 '^Welcome did not close with Try it first and Start using Vesper'
 welcome_case installer-stays 1 '^the installer did not end.* The guest says: vesper-install still holds its lock 10s after'
@@ -1308,12 +1308,12 @@ for failure in 'not-enabled disabled and active' 'not-active enabled and failed'
      [ "$(tail -n 1 "$work/guest-lines")" = 'sh /tmp/v 5 vesper' ])
 done
 (launcher_failure=no-window boot_case 'no editor window' desktop desktop 1 \
-    '^file probe failed: the launcher did not open the file .* The guest says: the active window does not show vesperprobe-[0-9a-f]{12}\.txt\. Open: *; ')
+    '^file probe failed: the launcher did not open the file .* The guest says: the active window does not show vesperprobe-[0-9a-f]{12}\.txt\. Open: none ')
 # Both searches know the file: only the one that is switched on may open it.
 (launcher_failure=stale-vesper boot_case "the launcher missed the switch to Vesper's search" desktop desktop 1 \
-    '^file probe failed: the launcher did not open .* The guest says: the launcher got vesperprobe-[0-9a-f]{12}\.txt from org.kde.runners.baloo , not from org.vesper.Search ')
+    '^file probe failed: the launcher did not open .* The guest says: the launcher got vesperprobe-[0-9a-f]{12}\.txt from org.kde.runners.baloo, not from org.vesper.Search ')
 (launcher_failure=stale-baloo boot_case 'the launcher missed the switch back to Baloo' desktop desktop 1 \
-    '^file probe failed: the launcher did not open .* The guest says: the launcher got balooprobe-[0-9a-f]{12}\.txt from org.vesper.Search , not from org.kde.runners.baloo ')
+    '^file probe failed: the launcher did not open .* The guest says: the launcher got balooprobe-[0-9a-f]{12}\.txt from org.vesper.Search, not from org.kde.runners.baloo ')
 (launcher_failure=missing-result boot_case 'the launcher finds no file' desktop desktop 1 \
     '^file probe failed: the launcher did not open the file from the search in use \(file-vesper-results\.png\)')
 (launcher_failure=wrong-file boot_case 'the editor saves another file' desktop desktop 1 \

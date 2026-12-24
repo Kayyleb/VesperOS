@@ -87,7 +87,16 @@ listed() {
 
 # What a failure says about them.
 window_names() {
-    windows | awk '$4 != "shell" { $1 = $3 = ""; print }' | tr -s ' \n' ' ;'
+    windows | awk '
+        $4 != "shell" {
+            app = $2 " (" $4
+            $1 = $2 = $3 = $4 = ""
+            sub(/^ */, "")
+            sub(/ *$/, "")
+            printf "%s%s: %s)", separator, app, $0
+            separator = ", "
+        }
+        END { if (!separator) printf "none" }'
 }
 
 # The active window is one of app $1.
@@ -248,7 +257,8 @@ opened_by() {
     wait_for 20 shows_file "$2" || die "the active window does not show $2. Open: $(window_names)"
     kill "$monitor"
     asked=$(sed -n 's/.*"destination":"\([^"]*\)".*/\1/p' "$state/opened" | sort -u | tr '\n' ' ')
-    [ "$asked" = "$1 " ] || die "the launcher got $2 from ${asked:-nobody known}, not from $1"
+    asked=${asked% }
+    [ "$asked" = "$1" ] || die "the launcher got $2 from ${asked:-nobody known}, not from $1"
 }
 
 step_openvesper() {
