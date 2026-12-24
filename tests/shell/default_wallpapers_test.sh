@@ -4,7 +4,7 @@
 # boot test. All writes go to a
 # temporary directory.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 tool=tools/default-wallpapers.py
 finish=src/vesper-theme/wallpapers.sh
 work=$(mktemp -d)
@@ -342,7 +342,7 @@ image() { # a new package root with the generated wallpaper
 	mkdir -p "$root/usr/share/wallpapers" "$root/pictures" "$root/usr/share/sddm/themes/vesper"
 	cp -R src/vesper-theme/usr/share/wallpapers/Vesper "$root/usr/share/wallpapers/"
 	for svg in "$root"/usr/share/wallpapers/Vesper/contents/images*/*.svg; do
-		mv "$svg" "${svg%.svg}.png" # drawing them is in tests/gen_test.sh
+		mv "$svg" "${svg%.svg}.png" # drawing them is in tests/shell/gen_test.sh
 	done
 }
 install_them() { sh "$finish" "$root/usr/share" "$root/pictures" >"$work/log" 2>&1; }

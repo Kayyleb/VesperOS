@@ -4,7 +4,7 @@
 # the basic tools, so nothing on this machine is started. Everything is written in a
 # temporary directory.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$(pwd)
 cmd=$repo/config/includes.chroot/usr/local/bin/vesper-welcome
 share=$repo/config/includes.chroot/usr/share

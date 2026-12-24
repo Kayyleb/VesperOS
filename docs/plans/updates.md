@@ -85,7 +85,7 @@ higher); pre-releases use `~rc1`. The release number ("Vesper 0.4") lives in
 `vesper-desktop` and a release manifest listing every package and version. Publishing
 different bytes under an existing package, version and architecture is refused.
 
-**How a package is made** (`src/PACKAGE/debian`, `tools/build-deb.sh`, `make deb`, which
+**How a package is made** (`src/PACKAGE/debian`, `tools/build/build-deb.sh`, `make deb`, which
 builds every package with a `debian/` folder; the examples are `vesper-search`'s):
 
 - **Format `3.0 (quilt)`:** an `.orig` archive with the program, a second one
@@ -102,18 +102,18 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   package: their hashes must be the ones in its `.dsc`, and they must hold what the
   checkout does, or the build stops and asks for a new version.
 - **Raising the version is checked three times.** On every push CI compares the branch with
-  where it left `main` (`tools/deb-version.sh`; on `main`, with what it was before the push):
+  where it left `main` (`tools/build/deb-version.sh`; on `main`, with what it was before the push):
   changed code needs a higher version, changed packaging a higher revision, in Debian's order,
   one per pull request (only a warning until the first package is published). `ORIG_DIR` catches it when building.
   Publishing refuses different bytes under an existing version (step 4 of the order of
   work, not built yet); only that also sees a change that comes from the tools, such as a
   newer compiler.
 - **Fluent's version** is its release's date (`2026.07.27-1+deb13`), from the pin in
-  `tools/fetch-fluent.sh`: commit and SHA-256. A new pin needs a new version, a change to
+  `tools/build/fetch-fluent.sh`: commit and SHA-256. A new pin needs a new version, a change to
   Vesper's patches or its extra icon a new revision.
 - **`vesper-theme`'s source** also holds `design/tokens.json`, the generators and
   `default-wallpapers/`, which its files are made from; the build checks that they agree. So
-  a new color or picture needs a new version of it (`sh tools/new-version.sh vesper-theme
+  a new color or picture needs a new version of it (`sh tools/build/new-version.sh vesper-theme
   "What changed"` writes the entry).
 - **A newer Breeze** could need a file that the `vesper` login theme doesn't link to. There is
   no upper version limit on `sddm-theme-breeze` for that: apt would then hold Plasma back, or
@@ -135,7 +135,7 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   path is kept out of the program, so the same source gives the same bytes anywhere. CI
   unpacks the finished source package, builds it again with the network off and compares.
   A new entry needs a later date than the last one, even on the same day
-  (`tests/packages_test.sh`): Qt keeps compiled copies of QML files in the user's cache and
+  (`tests/shell/packages_test.sh`): Qt keeps compiled copies of QML files in the user's cache and
   goes on using the old one while the file's date is the same (tried on trixie).
 - **Licenses:** `debian/copyright` lists every crate, and other people's code inside crates,
   with their notices as they wrote them. `make deb-copyright` writes it after `Cargo.lock`
@@ -151,7 +151,7 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
 - **Few overrides:** debhelper does the rest. The one that matters: its scripts for user
   services are left out, because they would turn the service on for everyone.
 - **lintian** runs on every build, and an error fails it. No overrides so far.
-- **Into the image:** `tools/stage-debs.sh` takes exactly the version each changelog names.
+- **Into the image:** `tools/build/stage-debs.sh` takes exactly the version each changelog names.
   The package build fails if `config/includes.chroot` has a file the package owns, also behind
   a link to a folder, and the 0970 hook fails the image if a package's files, folders or links
   aren't the ones in its `.deb`, or if `/usr/local/bin` has a command of the same name, which
@@ -301,7 +301,7 @@ misses files that maintainer scripts create).
   Tried in a Plasma session on trixie:
   - The launcher: one that was opened before stays the old one until the next login; one
     that wasn't is the new one at its first use, opened by the old button. So what those two
-    files pass each other doesn't change (`tests/launcher_test.sh`).
+    files pass each other doesn't change (`tests/shell/launcher_test.sh`).
   - Settings: an open window stays the old one, the next one is new.
 - Security updates: see "Decisions".
 

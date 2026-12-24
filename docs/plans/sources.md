@@ -155,7 +155,7 @@ are built with live-build. Read in trixie's version (20250505+deb13u1, `source_d
 
 Fixing that from outside is more work than a script that reads the finished ISO.
 
-### The script: `tools/source-bundle.py`
+### The script: `tools/build/source-bundle.py`
 
 Python's standard library only, like the other tools; run in the trixie container. Two
 commands, because the first is cheap enough for every build and the second is not:
@@ -319,7 +319,7 @@ What the checks can't see:
 - **What plain text says.** The menus of GRUB and isolinux, and settings no package owns, are only
   checked to be text. `unowned.txt` lists those of the system for a person to read.
 - **What hooks, installation scripts and `mkinitramfs` make** (the lines `made` and `filled` in
-  `tools/source-bundle.known`, `MADE` in `initrd.py`): that the data is what the reason says.
+  `tools/build/source-bundle.known`, `MADE` in `initrd.py`): that the data is what the reason says.
   A kind of program or archive with first bytes the script doesn't know looks like data too.
 - Links in the initrd, the place on the ISO that `isolinux.bin`'s boot table points to, and what
   lies between files there and in the EFI disk image.
@@ -369,7 +369,7 @@ one (read in its source, not tried).
 - The build container has no git, so `make iso` writes these before it starts. A checkout
   with uncommitted changes gets `-dirty`; the release refuses it. So does one with ignored
   files in `config/` that the build didn't put there, since they reach the image too. What is
-  inside the files the build fetches or makes isn't checked here (`tools/build-id.sh`).
+  inside the files the build fetches or makes isn't checked here (`tools/build/build-id.sh`).
 - About This System shows `BUILD_ID` too (`/etc/xdg/kcm-about-distrorc`).
 - os-release belongs to the `vesper-branding` package (`updates.md`), whose updates bring a
   new version. `image.json` is therefore the reference, written by the image and owned by no
@@ -406,7 +406,7 @@ Each package's license is in /usr/share/doc/<package>/copyright.
 
 ## 6. Order of work
 
-Small PRs, each useful alone. Tests are `tests/*.sh` with small made-up inputs (a fake
+Small PRs, each useful alone. Tests are `tests/shell/*.sh` with small made-up inputs (a fake
 package database, fake `Sources`, a local folder as the server), so they run on macOS and
 Debian without network.
 
@@ -446,7 +446,7 @@ Debian without network.
    boot test reads it from the running system.
 4. **`source-bundle.py list`**, run in CI on each ISO (built 2026-12-22; `make sources`). What
    it finds goes to `dist/MANIFEST.json`, which CI keeps, and all problems are printed at
-   once. Files known to be harmless are in `tools/source-bundle.known`, each with its reason;
+   once. Files known to be harmless are in `tools/build/source-bundle.known`, each with its reason;
    the first run on a real ISO (2026-12-23: 1,779 packages, 1,063 sources, 29 seconds) added
    three. Where building it differed from the plan:
    - The system is read through a pipe (`unsquashfs -pf -`), every file once, without unpacking
@@ -490,7 +490,7 @@ Debian without network.
    before step 3 of `updates.md`, so nothing is packaged twice. It doesn't wait for steps 3
    to 7 here. *Tests:* unpacking the source package and building it with the network off
    gives the same `.deb` (`make deb-rebuild`, in CI on every push). To come with the others:
-   Fluent's `.orig` is the pinned archive, by SHA-256 (done, `tools/fetch-fluent.sh`); publishing a `.deb` without source is
+   Fluent's `.orig` is the pinned archive, by SHA-256 (done, `tools/build/fetch-fluent.sh`); publishing a `.deb` without source is
    refused (with the repository, step 4 there).
 
 Steps 1 to 6 and 8 don't depend on the storage or the domain, apart from the address in the

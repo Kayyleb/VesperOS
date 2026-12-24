@@ -3,7 +3,7 @@
 # on one, and their firmware leave the initrd; everything else stays.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 hook=$PWD/config/includes.chroot/etc/initramfs-tools/hooks/vesper-trim
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0

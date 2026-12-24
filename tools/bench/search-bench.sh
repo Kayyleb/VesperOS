@@ -1,7 +1,7 @@
 #!/bin/sh
 # search-bench.sh: time Vesper's file search (Baloo's KRunner runner, the one the launcher
 # uses) on this computer, cold and warm. Run it in a Vesper session as the user whose
-# files are indexed:   sh tools/search-bench.sh [rounds]
+# files are indexed:   sh tools/bench/search-bench.sh [rounds]
 #
 # Prints timings only (minimum, median, maximum in ms), never file names or the results,
 # so the output can be shared. "Cold" restarts the runner process before each query;

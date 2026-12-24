@@ -1,12 +1,12 @@
 #!/bin/sh
-# tools/source-bundle.py list on small made-up ISOs: a system with a few packages, Debian's
+# tools/build/source-bundle.py list on small made-up ISOs: a system with a few packages, Debian's
 # lists for them, pool/, boot files and a build log; then the same with one thing wrong at a
-# time (tests/source_bundle: world.py makes the ISO, cases.py breaks it). xorriso, unsquashfs,
+# time (tests/fixtures/source_bundle: world.py makes the ISO, cases.py breaks it). xorriso, unsquashfs,
 # grub-mkimage and gpgv are stand-ins; where the real xorriso and squashfs-tools are installed,
 # one more ISO is made and read with those. Debian's servers are a folder served on this
 # computer. Writes only to a temporary directory.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -102,7 +102,7 @@ if command -v mksquashfs >/dev/null 2>&1 && command -v unsquashfs >/dev/null 2>&
 else
 	echo 'note: xorriso and squashfs-tools are not installed; only stand-ins are used'
 fi
-REAL_PATH=$real_path PATH="$work/bin:$PATH" python3 -B tests/source_bundle/cases.py "$work" "$PWD"
+REAL_PATH=$real_path PATH="$work/bin:$PATH" python3 -B tests/fixtures/source_bundle/cases.py "$work" "$PWD"
 
 # CI checks every ISO it builds, with the source packages of the packages in it.
 grep -q 'pattern: "\*-source"' .github/workflows/build-iso.yml ||
@@ -165,7 +165,7 @@ chmod +x "$work/make/bin/docker" "$work/make/bin/apt-get" "$work/make/bin/python
 		[ ! -e dist/MANIFEST.json ] && [ ! -e dist/unowned.txt ] ||
 			{ echo "FAIL: make sources with ISO='$iso' left the last results" >&2; exit 1; }
 	done
-	[ "$(cat "$work/given.args")" = '-IB tools/source-bundle.py list x.iso --checkout -' ] ||
+	[ "$(cat "$work/given.args")" = '-IB tools/build/source-bundle.py list x.iso --checkout -' ] ||
 		{ echo "FAIL: make sources runs: python3 $(cat "$work/given.args")" >&2; exit 1; }
 	for fails in 'apt-get update' 'apt-get install' check; do
 		! FAILS="$fails" make sources ISO=x.iso >/dev/null 2>&1 ||

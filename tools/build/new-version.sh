@@ -2,7 +2,7 @@
 # new-version.sh PACKAGE "WHAT CHANGED": give one of Vesper's packages its next version, so
 # installed systems get the change:
 #
-#   sh tools/new-version.sh vesper-theme "New default wallpapers"
+#   sh tools/build/new-version.sh vesper-theme "New default wallpapers"
 #
 # Writes the entry at the top of src/PACKAGE/debian/changelog: 0.1.0-1+deb13 becomes
 # 0.1.1-1+deb13. One new version is enough for everything in a pull request. For a bigger step
@@ -16,12 +16,12 @@ die() {
 
 [ $# = 2 ] || { echo 'usage: new-version.sh PACKAGE "WHAT CHANGED"' >&2; exit 2; }
 package=$1
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 changelog=src/$package/debian/changelog
 [ -n "$package" ] && [ -f "$changelog" ] || die "there is no package named '$package'"
 case $package in
 vesper-search) die "vesper-search's version is also in Cargo.toml and Cargo.lock: change all three by hand" ;;
-vesper-icons-fluent) die "vesper-icons-fluent has the version of the Fluent release in tools/fetch-fluent.sh: change both by hand" ;;
+vesper-icons-fluent) die "vesper-icons-fluent has the version of the Fluent release in tools/build/fetch-fluent.sh: change both by hand" ;;
 esac
 text=$(printf '%s' "$2" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')
 [ -n "$text" ] || die 'say in a few words what changed'

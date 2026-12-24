@@ -3,7 +3,7 @@
 # (config/rootfs/excludes; docs/plans/sources.md says why). Where mksquashfs is installed, it makes
 # an image the way live-build does.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

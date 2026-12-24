@@ -132,7 +132,7 @@ falling back to any output; the dock's launcher is the only provider in our layo
   approximate: while KRunner replaces rows, an old row can briefly count. Enter pressed
   before the query finishes runs the first match when it does; a click on a row from an
   earlier query does nothing (the row it showed is about to be replaced).
-- `tools/search-bench.sh`, for the owner's laptop: times the Baloo runner over D-Bus
+- `tools/bench/search-bench.sh`, for the owner's laptop: times the Baloo runner over D-Bus
   (`org.kde.runners.baloo`, `/runner`, `Match`; the apps runner is in-process and has no
   D-Bus endpoint), cold (after `balooctl6` restarts) and warm, over a fixed query list, and
   prints aggregates only. Results go in this plan.
@@ -152,10 +152,10 @@ falling back to any output; the dock's launcher is the only provider in our layo
 
 ## Tests
 
-- **Static (`tests/launcher_test.sh`, Codex):** metadata (id, provides launchermenu, API
+- **Static (`tests/shell/launcher_test.sh`, Codex):** metadata (id, provides launchermenu, API
   version), imports limited to modules we ship, the explicit runners list, recent
   apps/docs off, history off, the 7-row cap, generated Tokens.qml matches the tokens.
-  `tests/gen_test.sh` (which pins both panels' widget lists) updated: the launcher first
+  `tests/shell/gen_test.sh` (which pins both panels' widget lists) updated: the launcher first
   in the dock, the search button in the top bar, no Kickoff.
 - **Build hook:** `private/kicker` (with the types we use, checked in its `qmltypes` or by
   loading a tiny QML file offscreen that instantiates `AppsModel` and `RunnerModel`),

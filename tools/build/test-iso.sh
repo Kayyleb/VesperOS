@@ -4,12 +4,12 @@
 # complete source beside it (docs/plans/sources.md). So ordinary builds upload no ISO, and one
 # started by hand uploads it encrypted (age) to the public keys in .github/test-iso-keys.txt.
 #
-#   sh tools/test-iso.sh key             make the key pair: the private half stays on this
+#   sh tools/build/test-iso.sh key             make the key pair: the private half stays on this
 #                                        computer, the public half goes into that file
-#   sh tools/test-iso.sh get [RUN]       download and decrypt the ISO of a build started by hand
+#   sh tools/build/test-iso.sh get [RUN]       download and decrypt the ISO of a build started by hand
 #                                        (default: the newest that worked)
-#   sh tools/test-iso.sh encrypt ISO     what the build runs: writes ISO.age
-#   sh tools/test-iso.sh check-key       what the build runs first: can it encrypt to every key?
+#   sh tools/build/test-iso.sh encrypt ISO     what the build runs: writes ISO.age
+#   sh tools/build/test-iso.sh check-key       what the build runs first: can it encrypt to every key?
 #
 # Needs age (brew install age, apt install age) and, for get, gh. Losing the private key only
 # means building the ISO again.
@@ -17,7 +17,7 @@
 set -eu
 
 private=${VESPER_TEST_ISO_KEY:-${XDG_CONFIG_HOME:-$HOME/.config}/vesper/test-iso.key}
-public=${VESPER_TEST_ISO_KEYS:-$(dirname "$0")/../.github/test-iso-keys.txt}
+public=${VESPER_TEST_ISO_KEYS:-$(dirname "$0")/../../.github/test-iso-keys.txt}
 workflow=build-iso.yml
 
 die() {
@@ -30,7 +30,7 @@ need() {
 
 have_key() {
 	grep -q '^age1' "$public" 2>/dev/null ||
-		die "no public key in $public, so no ISO can be uploaded. Run: sh tools/test-iso.sh key"
+		die "no public key in $public, so no ISO can be uploaded. Run: sh tools/build/test-iso.sh key"
 }
 
 case ${1:-} in
@@ -73,7 +73,7 @@ encrypt)
 get)
 	need age
 	need gh
-	[ -f "$private" ] || die "no private key at $private (made with: sh tools/test-iso.sh key)"
+	[ -f "$private" ] || die "no private key at $private (made with: sh tools/build/test-iso.sh key)"
 	run=${2:-$(gh run list --workflow "$workflow" --event workflow_dispatch --status success --limit 1 \
 		--json databaseId --jq '.[0].databaseId // empty')}
 	[ -n "$run" ] || die "no build started by hand yet. Start one: gh workflow run $workflow"

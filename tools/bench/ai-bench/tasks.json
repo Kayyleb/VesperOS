@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Synthetic quality tasks for tools/ai-bench.py. Each rule was written before any model ran. All names, places and numbers are invented.",
+  "note": "Synthetic quality tasks for tools/bench/ai-bench.py. Each rule was written before any model ran. All names, places and numbers are invented.",
   "tasks": [
     {
       "id": "tags-invoice",

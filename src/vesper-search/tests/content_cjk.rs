@@ -2,7 +2,7 @@
 //! Japanese, Thai) and in Korean, whose words carry endings: what is found, and what
 //! must not be. The documents are our own short sentences, written for this test; no
 //! native speaker has checked them. `-- --nocapture` prints the table that
-//! `docs/plans/content-search-cjk-results.md` shows.
+//! `docs/benchmarks/content-search-cjk-results.md` shows.
 
 mod common;
 

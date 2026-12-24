@@ -3,7 +3,7 @@
 # launcher entry, the permission and the icon. Fake apt-get, dpkg, qml6 and systemctl;
 # nothing on this machine is installed or started. All writes go to a temporary directory.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
 inc=$repo/config/includes.chroot
 hook=config/hooks/live/0250-brave.hook.chroot

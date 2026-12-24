@@ -33,7 +33,7 @@ floating dock, and light/dark plus five accents selectable in System Settings. T
    PNGs are not committed: a chroot hook renders the wallpaper SVGs with trixie's
    `rsvg-convert` during the image build, so the repo holds no binaries and no container is
    needed to regenerate. Plain `.svg` (not `.svgz`) to avoid gzip timestamps.
-3. Codex tests the generators in portable `tests/*.sh`, Claude reviews the tests.
+3. Codex tests the generators in portable `tests/shell/*.sh`, Claude reviews the tests.
 
 ## Work items
 

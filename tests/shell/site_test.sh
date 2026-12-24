@@ -5,7 +5,7 @@
 # no domain is baked in. The checker then runs on planted failures to prove it catches each.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0

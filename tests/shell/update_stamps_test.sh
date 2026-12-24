@@ -3,7 +3,7 @@
 # so systemd's ConditionNeedsUpdate= units (ldconfig.service) skip on a live boot.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 hook=$PWD/config/hooks/live/0990-update-stamps.hook.chroot
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0

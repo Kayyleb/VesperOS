@@ -14,7 +14,7 @@ write=$root/usr/lib/vesper/write-os-release
 [ -x "$write" ] || fail "no $write (package vesper-branding)"
 VESPER_ROOT=$root "$write"
 grep -q '^BUILD_ID="..*"$' "$root/usr/lib/os-release" ||
-	fail "no build_id in $root/usr/share/vesper/image.json (make iso runs tools/build-id.sh)"
+	fail "no build_id in $root/usr/share/vesper/image.json (make iso runs tools/build/build-id.sh)"
 
 # live-build puts a plain copy of Debian's in the place of this link while it builds the first
 # packages (bootstrap_debootstrap) and leaves it there.

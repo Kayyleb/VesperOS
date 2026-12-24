@@ -47,8 +47,8 @@ __pycache__/
 /dist/
 /config/packages.chroot/
 
-# Which commit the image is built from, written by tools/build-id.sh
+# Which commit the image is built from, written by tools/build/build-id.sh
 /config/includes.chroot/usr/share/vesper/image.json
 
-# tools/ai-bench.py output (results, raw logs, review sheet)
+# tools/bench/ai-bench.py output (results, raw logs, review sheet)
 /ai-bench-*/

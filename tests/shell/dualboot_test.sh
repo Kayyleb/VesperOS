@@ -5,7 +5,7 @@ work=$(mktemp -d)
 work=$(CDPATH='' cd "$work" && pwd -P)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 includes=$PWD/config/includes.chroot
 launcher=$includes/usr/local/bin/vesper-install
 job=$includes/usr/lib/calamares/modules/vesper-espcheck/main.py

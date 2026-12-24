@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -53,7 +53,7 @@ print("PASS: vesper.conf selects the vesper theme, breeze_cursors, and the token
 theme = read_ini(sys.argv[2])
 require(theme.get("General", "type", fallback="") == "image",
         "theme.conf must set [General] type=image")
-# The link src/vesper-theme/wallpapers.sh makes (tests/default_wallpapers_test.sh).
+# The link src/vesper-theme/wallpapers.sh makes (tests/shell/default_wallpapers_test.sh).
 # A bare name: with a path, saving System Settings' login page would delete it.
 expected = "login-background"
 require(theme.get("General", "background", fallback="") == expected,

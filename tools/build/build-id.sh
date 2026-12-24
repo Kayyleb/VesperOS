@@ -3,7 +3,7 @@
 # matched to its exact source (docs/plans/sources.md). `make iso` runs it on the build host,
 # before the image build: the build container has no git.
 #
-#   sh tools/build-id.sh [destination]   (default: the includes.chroot path below)
+#   sh tools/build/build-id.sh [destination]   (default: the includes.chroot path below)
 #
 # Writes one JSON object: version, build_id (VERSION-DATE-gCOMMIT, with -dirty for a checkout
 # with changes), the full commit, and the commit's date in UTC. Nothing about the person or
@@ -16,7 +16,7 @@
 # makes (Vesper's own .debs, also ones from VESPER_DEBS): those are known by name.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 dest=${1:-config/includes.chroot/usr/share/vesper/image.json}
 # An ID from an earlier build must not outlive a failure below.
 rm -f "$dest"

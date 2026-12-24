@@ -3,7 +3,7 @@
 # hook, on small made-up systems. tests/packages/vesper-branding.sh installs, updates and
 # removes the real package in CI.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 package=$PWD/src/vesper-branding
 hook=$PWD/config/hooks/live/0200-branding.hook.chroot
 work=$(mktemp -d)
@@ -77,7 +77,7 @@ sed 's/0\.1/0.2/' "$theirs" >"$root/usr/share/vesper/os-release"
 write
 is "$id"
 grep -qx 'VERSION_ID="0.2"' "$root/usr/lib/os-release" || fail 'an update kept the old version'
-# Without an image.json, and with one that isn't what tools/build-id.sh writes, there is no
+# Without an image.json, and with one that isn't what tools/build/build-id.sh writes, there is no
 # line, and never one that a shell would run.
 rm "$root/usr/share/vesper/image.json"
 write

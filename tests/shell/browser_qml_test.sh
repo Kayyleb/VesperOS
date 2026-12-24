@@ -1,7 +1,7 @@
 #!/bin/sh
 # The browser's first-use window under qmltestrunner, with a fake systemctl.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 # CI's settings-qml job sets VESPER_REQUIRE_QML_TESTS=1: there a missing runner is a failure.
 runner=/usr/lib/qt6/bin/qmltestrunner
@@ -24,7 +24,7 @@ export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACH
 export QML_XHR_ALLOW_FILE_READ=1
 mkdir -p "$HOME" "$TMPDIR" "$work/bin" "$work/app"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-cp config/includes.chroot/usr/share/vesper/browser/Main.qml tests/browser_qml/tst_Browser.qml "$work/app/"
+cp config/includes.chroot/usr/share/vesper/browser/Main.qml tests/qml/browser/tst_Browser.qml "$work/app/"
 
 export BROWSER_TEST_DIR="$work"
 cat >"$work/bin/systemctl" <<'FAKE'

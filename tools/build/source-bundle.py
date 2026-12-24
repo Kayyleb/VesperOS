@@ -2,7 +2,7 @@
 """Which source belongs to an ISO (docs/plans/sources.md).
 
 Usage: make sources [ISO=FILE]     (in a Debian container; CI runs it on every ISO)
-       python3 tools/source-bundle.py list ISO [--log build.log] [--checkout TAR] [--own dist]
+       python3 tools/build/source-bundle.py list ISO [--log build.log] [--checkout TAR] [--own dist]
                                       [--cache cache] [--output dist/MANIFEST.json] [--offline]
 
 Whoever hands out programs under the GPL also owes their exact source. "list" reads a
@@ -22,7 +22,7 @@ and SHA-256, and writes that to MANIFEST.json. It takes nothing on the image's w
 It prints everything it finds, not only the first problem. No source is downloaded; that will
 be "pack" (not written yet).
 
-Files that are there for a good reason are listed in tools/source-bundle.known. Beside the
+Files that are there for a good reason are listed in tools/build/source-bundle.known. Beside the
 manifest goes unowned.txt: every file no package owns, and why that is fine if we know it.
 
 Reading the ISO: xorriso unpacks it, then unsquashfs sends the whole system through a pipe
@@ -31,7 +31,7 @@ live-build's xz images too, but on one processor, and it would need a squashfs r
 own. The pipe uses every processor, needs neither root nor 6 GB of disk, and each file is
 read once. Needs: xorriso, unsquashfs (4.6), gpgv, debian-archive-keyring, zstd, grub-mkimage.
 
-The parts are in tools/sourcebundle: image (the ISO), debian (packages, lists, servers), own
+The parts are in tools/build/sourcebundle: image (the ISO), debian (packages, lists, servers), own
 (Vesper's packages), system, boot, initrd, and common (the problems and what to do about them).
 
 Exit status: 0 all accounted for, 1 problems found, 2 it couldn't do its work.
@@ -50,8 +50,8 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'tools'))
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / 'tools/build'))
 from sourcebundle.boot import Boot, boot_packages, check_iso, check_kernel  # noqa: E402
 from sourcebundle.common import NOT_CHECKED, Failure, Report, json_text, shown, text_of  # noqa: E402
 from sourcebundle.debian import Debian, Debs, Lists, Package, installed, lists_in_image, read_deb  # noqa: E402
@@ -102,7 +102,7 @@ def check_commit(files, commit, report):
         image = {}
     made_from, build_id = json_text(image, 'commit'), json_text(image, 'build_id')
     if not made_from or not build_id:
-        report.problem('commit', 'the image has no usable /usr/share/vesper/image.json (tools/build-id.sh writes it)')
+        report.problem('commit', 'the image has no usable /usr/share/vesper/image.json (tools/build/build-id.sh writes it)')
         return {}
     if made_from != commit:
         report.problem('commit', f'the image was built from {shown(made_from)}, not from {commit}')
@@ -260,7 +260,7 @@ def list_sources(args):
     try:
         repo = work / 'checkout'
         commit = checkout(args.checkout, repo)
-        known = Known(Path(args.known or repo / 'tools/source-bundle.known'))
+        known = Known(Path(args.known or repo / 'tools/build/source-bundle.known'))
         tree, checksum = unpack_iso(iso, work)
         size = iso.stat().st_size
         files = read_system(tree / 'live/filesystem.squashfs')
@@ -297,8 +297,8 @@ def list_sources(args):
 
     excused = packages.excused
     report.note('what this check cannot see (docs/plans/sources.md)', NOT_CHECKED)
-    report.note('lines in tools/source-bundle.known this ISO has no use for (remove them?)', known.unused())
-    report.note('source not listed on purpose (tools/source-bundle.known)',
+    report.note('lines in tools/build/source-bundle.known this ISO has no use for (remove them?)', known.unused())
+    report.note('source not listed on purpose (tools/build/source-bundle.known)',
                 [f'{one["name"]} {one["version"]}, needed by {", ".join(one["needed_by"])}: {one["reason"]}'
                  for one in excused])
     report.note("Vesper's own packages this ISO doesn't have", sorted(
@@ -334,7 +334,7 @@ def list_sources(args):
         return 1
     but = ', '.join(f'{one["name"]} {one["version"]}' for one in excused)
     print('\nsource-bundle: every program in the ISO has its source, as far as this check can see (above)' + (
-        f'; except what tools/source-bundle.known excuses: {but}' if but else ''))
+        f'; except what tools/build/source-bundle.known excuses: {but}' if but else ''))
     return 0
 
 

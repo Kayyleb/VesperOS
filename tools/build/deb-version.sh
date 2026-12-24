@@ -8,11 +8,11 @@
 # debian/changelog, and for vesper-search in Cargo.toml and Cargo.lock too; a change only in
 # debian/ a higher revision there. Higher in Debian's order (0.9 < 0.10, 1.0~rc1 < 1.0) than
 # the newest one where the branch left BASE: apt installs nothing else over it.
-# tests/packages_test.sh checks that the files agree.
+# tests/shell/packages_test.sh checks that the files agree.
 set -eu
 
 [ $# = 1 ] || { echo "usage: deb-version.sh BASE" >&2; exit 2; }
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 base=$(git merge-base "$1" HEAD)
 status=0
 
@@ -50,7 +50,7 @@ PY
 }
 
 # Fluent's .orig archive isn't in git, only which one it is.
-pin() { git show "$1:tools/fetch-fluent.sh" | grep -E '^(TAG|COMMIT|SHA256)='; }
+pin() { git show "$1:tools/build/fetch-fluent.sh" | grep -E '^(TAG|COMMIT|SHA256)='; }
 
 check() {
 	package=$1 dir=src/$1
@@ -58,11 +58,11 @@ check() {
 		echo "deb-version: $package is new"
 		return
 	fi
-	outside=$(sh tools/build-deb.sh outside "$package")
+	outside=$(sh tools/build/build-deb.sh outside "$package")
 	# shellcheck disable=SC2086 # one word per path
 	code=$(git diff --name-only "$base" HEAD -- $outside "$dir" ":(exclude)$dir/debian")
 	if [ "$package" = vesper-icons-fluent ] && [ "$(pin "$base")" != "$(pin HEAD)" ]; then
-		code=tools/fetch-fluent.sh
+		code=tools/build/fetch-fluent.sh
 	fi
 	packaging=$(git diff --name-only "$base" HEAD -- "$dir/debian")
 	old=$(version "$base" "$package")
@@ -76,7 +76,7 @@ check() {
 		case $package in
 		vesper-search) echo 'deb-version: in Cargo.toml and Cargo.lock too' >&2 ;;
 		vesper-icons-fluent) ;;
-		*) echo "deb-version: this writes it: sh tools/new-version.sh $package \"What changed\"" >&2 ;;
+		*) echo "deb-version: this writes it: sh tools/build/new-version.sh $package \"What changed\"" >&2 ;;
 		esac
 		status=1
 	elif [ -n "$packaging" ] && ! higher "$new" "$old"; then

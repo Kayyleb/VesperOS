@@ -13,7 +13,7 @@ EMPTY = digest(b'')
 
 
 class Known:
-    """tools/source-bundle.known: lines of KIND WHAT REASON, or copy WHAT FROM REASON."""
+    """tools/build/source-bundle.known: lines of KIND WHAT REASON, or copy WHAT FROM REASON."""
     WORDS = ('made', 'copy', 'filled', 'changed', 'diverted', 'no-source')
 
     def __init__(self, path):

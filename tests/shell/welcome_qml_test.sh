@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 # CI's settings-qml job sets VESPER_REQUIRE_QML_TESTS=1: there a missing part fails the
 # job instead of skipping the suite.
@@ -13,8 +13,8 @@ skip() {
     exit 0
 }
 
-if [ ! -f tests/welcome_qml/tst_Welcome.qml ]; then
-    skip "welcome QML tests (tests/welcome_qml/tst_Welcome.qml missing)"
+if [ ! -f tests/qml/welcome/tst_Welcome.qml ]; then
+    skip "welcome QML tests (tests/qml/welcome/tst_Welcome.qml missing)"
 fi
 runner=/usr/lib/qt6/bin/qmltestrunner
 if [ ! -x "$runner" ]; then
@@ -38,8 +38,8 @@ app=config/includes.chroot/usr/share/vesper/welcome
 # Welcome's own files beside each suite, as in the image.
 cp "$app"/*.qml "$app"/*.svg "$work/with/"
 cp "$app"/*.qml "$app"/*.svg "$work/without/"
-cp tests/welcome_qml/tst_Welcome.qml "$work/with/"
-cp tests/welcome_qml/tst_Fallback.qml "$work/without/"
+cp tests/qml/welcome/tst_Welcome.qml "$work/with/"
+cp tests/qml/welcome/tst_Fallback.qml "$work/without/"
 # The main button's colors in each color scheme we ship: its window, fill and text. The schemes
 # are among the image's own files, or in one of our packages.
 {
@@ -72,7 +72,7 @@ export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
 # or in a control that Main.qml uses in a way the style can't settle.
 suite() {
     status=0
-    "$runner" -input "$work/$1" -import "tests/welcome_qml/$2" -platform offscreen >"$work/$1.log" 2>&1 || status=$?
+    "$runner" -input "$work/$1" -import "tests/qml/welcome/$2" -platform offscreen >"$work/$1.log" 2>&1 || status=$?
     cat "$work/$1.log"
     [ "$status" = 0 ] || exit "$status"
     if grep -q 'Binding loop' "$work/$1.log"; then
@@ -83,7 +83,7 @@ suite() {
 }
 # With a fake plasma-nm module (the real one needs NetworkManager on the bus).
 suite with fake
-# With a plasma-nm module that doesn't load (tests/welcome_qml/broken, ahead of any real one
+# With a plasma-nm module that doesn't load (tests/qml/welcome/broken, ahead of any real one
 # on the import path): the Loader fails and Welcome must carry on.
 suite without broken
 

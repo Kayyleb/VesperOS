@@ -1,4 +1,4 @@
-"""A made-up Debian and a made-up ISO for tests/source_bundle_test.sh: World() is a good one, which
+"""A made-up Debian and a made-up ISO for tests/shell/source_bundle_test.sh: World() is a good one, which
 the cases then break. Every installed package has a .deb, and Debian's lists sign it."""
 import gzip
 import hashlib
@@ -22,7 +22,7 @@ import zlib
 from pathlib import Path
 
 WORK, REPO = Path(sys.argv[1]), Path(sys.argv[2])
-TOOL = REPO / 'tools/source-bundle.py'
+TOOL = REPO / 'tools/build/source-bundle.py'
 COMMIT = 'c0ffee' * 6 + 'c0de'
 BUILD = f'0.1-20270115-g{COMMIT[:12]}'
 ELF = b'\x7fELF\x02\x01\x01 a program: '
@@ -392,7 +392,7 @@ class World:
                     'Unpacking hello (1.0-1) over (1.0-0) ...\n')
         self.known = 'diverted /usr/lib/os-release our hook\nmade /usr/lib/os-release our hook\nmade /usr/lib/made/*.cache a hook\n'
         self.repo |= {'config/includes.chroot/usr/local/bin/vesper-x': b'#!/bin/sh\necho x\n',
-                      'tools/fetch-icons.sh': f'COMMIT=x\nSHA256={sha(UPSTREAM)}\n'.encode()}
+                      'tools/build/fetch-icons.sh': f'COMMIT=x\nSHA256={sha(UPSTREAM)}\n'.encode()}
 
     def initrd(self, inside, **options):
         """Another initrd, the same in the system and on the ISO."""

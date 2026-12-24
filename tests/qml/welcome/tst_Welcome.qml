@@ -2,9 +2,9 @@ import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.networkmanagement as PlasmaNM
-import "Schemes.js" as Schemes // Made by tests/welcome_qml_test.sh from the shipped color schemes.
+import "Schemes.js" as Schemes // Made by tests/shell/welcome_qml_test.sh from the shipped color schemes.
 
-// Welcome's window with a fake plasma-nm (tests/welcome_qml/fake): page lists, footer, keys,
+// Welcome's window with a fake plasma-nm (tests/qml/welcome/fake): page lists, footer, keys,
 // focus, names and the smallest window. Every test starts from reset().
 Item {
     Main {

@@ -2,7 +2,7 @@
 
 The test the owner approved before more of document search is built
 (`docs/plans/content-search.md`): do pairs of letters fix what step 1a found
-(`docs/plans/content-search-1a-results.md`)? Run on 2026-12-22 on a Mac (Apple M2 Pro,
+(`docs/benchmarks/content-search-1a-results.md`)? Run on 2026-12-22 on a Mac (Apple M2 Pro,
 macOS 27.2, its SQLite 3.54.0, warm cache), not on trixie.
 
 **Result: yes.** Every query of two letters or more was found, in at most 5.3 ms at the 95th
@@ -55,7 +55,7 @@ the first 1,000 about 90%; from memory, not checked against a source).
 
 1. `examples/cjk-bench.rs` compares four ways to index, on the 2,700 documents (377 MiB) in
    these languages out of 10,000. One table per language, without the text.
-2. `tools/content-bench.sh` runs the whole index, old code and new, on the same 10,000
+2. `tools/bench/content-bench.sh` runs the whole index, old code and new, on the same 10,000
    documents in all languages.
 
 ## Found, before and after

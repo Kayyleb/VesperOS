@@ -255,7 +255,7 @@ def panel_background(tokens, opacity):
 # light panel. The dock is translucent, so what is behind the bar depends on the
 # wallpaper; a 1 px backing in the window color (opaque) sits under it, so the bar always
 # meets 3:1 against its own edge, in every scheme, whatever the wallpaper
-# (tests/gen_test.sh). The bar is on the focus frame and on focus-hover, which Plasma
+# (tests/shell/gen_test.sh). The bar is on the focus frame and on focus-hover, which Plasma
 # uses for the active app under the pointer (before hover and focus).
 FOCUS_MARK = {"class": "ColorScheme-ButtonFocus", "opacity": 1, "height": 3, "gap": 1,
               "backing": "ColorScheme-Background", "backing_width": 1}

@@ -3,7 +3,7 @@
 # incoming connections and whose kernel has AppArmor on; fails anything else.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 check=$PWD/tests/boot/check-privacy.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0

@@ -1,4 +1,4 @@
-# What tools/source-bundle.py may find in an ISO without a source or a package of its own, and
+# What tools/build/source-bundle.py may find in an ISO without a source or a package of its own, and
 # why. Each line says KIND WHAT REASON. In a made path, * stays within a folder and ** doesn't.
 #
 #   made       a file no package owns, in a program folder, or an archive: a hook, or a package's

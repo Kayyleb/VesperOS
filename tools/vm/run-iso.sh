@@ -1,12 +1,12 @@
 #!/bin/sh
 # Boot an ISO in QEMU the way CI does: UEFI (OVMF), 4 GB, 2 CPUs, virtio graphics.
-# Usage: sh tools/run-iso.sh ISO
+# Usage: sh tools/vm/run-iso.sh ISO
 # Uses KVM when /dev/kvm is usable, otherwise software emulation (TCG, slow; on an
 # Apple Silicon Mac every x86 guest is emulated). Firmware comes from Debian's ovmf
 # package or from Homebrew's qemu. Firmware variables go to a temporary copy.
 set -eu
 
-[ "$#" -eq 1 ] && [ -f "$1" ] || { echo "usage: sh tools/run-iso.sh ISO" >&2; exit 2; }
+[ "$#" -eq 1 ] && [ -f "$1" ] || { echo "usage: sh tools/vm/run-iso.sh ISO" >&2; exit 2; }
 iso=$1
 command -v qemu-system-x86_64 >/dev/null || { echo "run-iso: qemu-system-x86_64 not installed" >&2; exit 1; }
 

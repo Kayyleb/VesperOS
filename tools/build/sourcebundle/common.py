@@ -1,4 +1,4 @@
-"""What the parts of tools/source-bundle.py share: the report, and small helpers."""
+"""What the parts of tools/build/source-bundle.py share: the report, and small helpers."""
 import collections
 import hashlib
 import re
@@ -18,12 +18,12 @@ KINDS = {
         "The exact version is neither in the image's source lists nor, now, on Debian's servers or "
         "snapshot.debian.org. If Debian released it within the last hours, run this again later. If "
         "it isn't Debian's, take the package out of the image. Only if no source is owed, add "
-        '"no-source NAME REASON" to tools/source-bundle.known.'),
+        '"no-source NAME REASON" to tools/build/source-bundle.known.'),
     'log': (
         "The build log doesn't say where the boot files come from",
         'The ISO has boot files no installed package lists; only build.log names their packages. '
         'Give the log of the same build with --log. If it is, live-build changed: see BOOT_STEPS '
-        'in tools/sourcebundle/boot.py.'),
+        'in tools/build/sourcebundle/boot.py.'),
     'deb': (
         "Debian packages that couldn't be compared with the original",
         "Every installed package is compared with the .deb Debian signed, from live-build's cache/ or "
@@ -31,7 +31,7 @@ KINDS = {
     'boot': (
         'Files on the ISO, outside the system, that nothing accounts for',
         "Find what puts or changes them there. If a new one belongs, add it to ISO_FILES in "
-        "tools/sourcebundle/boot.py with the source it comes from; one that isn't its package's file "
+        "tools/build/sourcebundle/boot.py with the source it comes from; one that isn't its package's file "
         "was changed after Debian built it."),
     'kernel': (
         "The kernel the ISO starts isn't the system's own",
@@ -42,7 +42,7 @@ KINDS = {
         'update-initramfs copies them from the system. One that is different now was copied from an '
         'older package (run update-initramfs after the last install) or put there by a hook in '
         '/etc/initramfs-tools or /usr/share/initramfs-tools. The few files that are made for it are in '
-        'MADE in tools/sourcebundle/initrd.py.'),
+        'MADE in tools/build/sourcebundle/initrd.py.'),
     'own': (
         "Vesper's own packages that aren't the ones their source packages give",
         'Each needs the .changes, .dsc and archives of the same build beside the .deb, in dist/ '
@@ -55,7 +55,7 @@ KINDS = {
     'program': (
         'Compiled programs or packages that no package owns',
         "Nobody can tell their source. Install them from a package, or don't ship them; "
-        "tools/source-bundle.known can't excuse them."),
+        "tools/build/source-bundle.known can't excuse them."),
     'firmware': (
         'Firmware that no package owns',
         'Something downloaded or copied it during the build. Use a Debian firmware package '
@@ -63,7 +63,7 @@ KINDS = {
     'unowned': (
         'Files in program folders, scripts and other code, and archives, that no package owns',
         'If one of our hooks or a package makes the file during installation, add '
-        '"made PATH REASON" to tools/source-bundle.known. If it is ours, it belongs in '
+        '"made PATH REASON" to tools/build/source-bundle.known. If it is ours, it belongs in '
         'config/includes.chroot. Otherwise find out where it comes from. Compiled Python (.pyc) is best '
         'removed at the end of the build. Icons in /var/lib/swcatalog/icons come from packages that aren\'t '
         'here: config/rootfs/excludes must keep them out.'),
@@ -72,16 +72,16 @@ KINDS = {
         "/var/lib/dpkg/info lists files, or holds installation scripts, that aren't in the .deb the "
         'package came from, or a file is moved (diverted) that no installation script of the package moves. '
         'Somebody rebuilt the package or edited the database. A diversion a hook of ours makes on purpose '
-        'needs "diverted PATH REASON" in tools/source-bundle.known.'),
+        'needs "diverted PATH REASON" in tools/build/source-bundle.known.'),
     'changed': (
         "Files that differ from their package's own",
         "A file in config/includes.chroot, a hook or a rebuild replaced them, so the package's source "
         'no longer matches. Put the original back. If a hook changes one on purpose, add "changed '
-        'PATH REASON" to tools/source-bundle.known (not for programs or firmware).'),
+        'PATH REASON" to tools/build/source-bundle.known (not for programs or firmware).'),
     'ours': (
         "Vesper's own files that differ from the commit",
         "The image's copy isn't the one in config/includes.chroot at the ISO's commit. If a hook edits "
-        'it on purpose, add "changed PATH REASON" to tools/source-bundle.known; otherwise build '
+        'it on purpose, add "changed PATH REASON" to tools/build/source-bundle.known; otherwise build '
         'again from a clean checkout.'),
     'pins': (
         "Source of Vesper's own parts that can't be pinned",
@@ -179,11 +179,11 @@ NOT_CHECKED = (
     "crates: vesper-search's build compares each with crates.io's checksum; here only the lists of checksums "
     'cargo left with them are',
     "settings, menus and other plain text that no package owns, on the ISO and in the system, settings in /etc that "
-    'were changed, and "changed" files in tools/source-bundle.known: read them in unowned.txt',
+    'were changed, and "changed" files in tools/build/source-bundle.known: read them in unowned.txt',
     "other files no package owns whose name and first bytes don't look like a program, code or an archive: they are in "
     'unowned.txt too',
     'data files that installation scripts, hooks and mkinitramfs make ("made" and "filled" in '
-    'tools/source-bundle.known, MADE in initrd.py): that they are what their reason says',
+    'tools/build/source-bundle.known, MADE in initrd.py): that they are what their reason says',
     "links and device files in the initrd, where isolinux.bin's boot table points, and what lies between files "
     'on the ISO and in the EFI disk image',
 )

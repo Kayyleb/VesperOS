@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d /tmp/vesper-settings.XXXXXXXX)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM

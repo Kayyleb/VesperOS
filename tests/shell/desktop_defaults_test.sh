@@ -5,7 +5,7 @@
 # rest (hidden files shown in Dolphin, Haruna and Elisa).
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
 inc=$repo/config/includes.chroot
 hook=$repo/config/hooks/live/0170-desktop-defaults.hook.chroot

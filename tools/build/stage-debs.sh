@@ -14,7 +14,7 @@ die() {
 
 [ $# = 1 ] || { echo "usage: stage-debs.sh FOLDER" >&2; exit 2; }
 from=$(cd "$1" && pwd)
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 new=$(mktemp -d)
 trap 'rm -rf "$new"' 0
 trap 'exit 1' HUP INT TERM

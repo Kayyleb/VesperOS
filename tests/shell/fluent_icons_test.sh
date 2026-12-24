@@ -1,12 +1,12 @@
 #!/bin/sh
-# The Fluent icons: tools/fetch-fluent.sh with a fake curl, the pinned version, and what
+# The Fluent icons: tools/build/fetch-fluent.sh with a fake curl, the pinned version, and what
 # src/vesper-icons-fluent/debian changes, tried on a small imitation of upstream's archive.
 # Written by Codex, reviewed by Claude; the package's part by Claude.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
-fetch=$repo/tools/fetch-fluent.sh
+fetch=$repo/tools/build/fetch-fluent.sh
 debian=$repo/src/vesper-icons-fluent/debian
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -148,16 +148,16 @@ version=$(sed -n '1s/^vesper-icons-fluent (\(.*\)-[0-9]*+deb13) .*/\1/p' "$debia
 [ -n "$version" ] && [ "$(printf %s "$tag" | tr - .)" = "$version" ] ||
     fail "the package is version '$version', the pinned release '$tag'"
 
-# tools/build-deb.sh makes that archive the package's .orig, or takes the published one.
+# tools/build/build-deb.sh makes that archive the package's .orig, or takes the published one.
 deb=$work/deb
-mkdir -p "$deb/tools" "$deb/src/vesper-icons-fluent" "$work/published"
-cp "$repo/tools/build-deb.sh" "$deb/tools/"
-cp fetch-fixture.sh "$deb/tools/fetch-fluent.sh"
+mkdir -p "$deb/tools/build" "$deb/src/vesper-icons-fluent" "$work/published"
+cp "$repo/tools/build/build-deb.sh" "$deb/tools/build/"
+cp fetch-fixture.sh "$deb/tools/build/fetch-fluent.sh"
 cp -R "$debian" "$deb/src/vesper-icons-fluent/"
 # On macOS there is no sha256sum.
 command -v sha256sum >/dev/null 2>&1 || printf '#!/bin/sh\nshasum -a 256 "$@"\n' > bin/sha256sum
 [ ! -e bin/sha256sum ] || chmod +x bin/sha256sum
-build_deb() { sh "$deb/tools/build-deb.sh" "$1" vesper-icons-fluent "$work/dist" >"$work/deb.log" 2>&1; }
+build_deb() { sh "$deb/tools/build/build-deb.sh" "$1" vesper-icons-fluent "$work/dist" >"$work/deb.log" 2>&1; }
 orig=vesper-icons-fluent_$version.orig.tar.gz
 export CURL_ARGS="$work/deb.curl" CURL_STATUS=0
 build_deb fetch || { cat "$work/deb.log" >&2; fail 'build-deb.sh fetch'; }
@@ -175,9 +175,9 @@ printf 'Checksums-Sha256:\n %s 1 %s\nFiles:\n' "$(sha256 "published/$orig")" "$o
 if build_deb fetch; then fail 'ORIG_DIR: accepted a published archive other than the pinned one'; fi
 grep -q 'published with other contents' "$work/deb.log" || fail 'ORIG_DIR: wrong message for another pin'
 unset ORIG_DIR
-sed 's/^TAG=.*/TAG=2026-09-01/' fetch-fixture.sh > "$deb/tools/fetch-fluent.sh"
+sed 's/^TAG=.*/TAG=2026-09-01/' fetch-fixture.sh > "$deb/tools/build/fetch-fluent.sh"
 if build_deb fetch; then fail 'accepted a new pin under the old version'; fi
-grep -q "tools/fetch-fluent.sh '2026-09-01'" "$work/deb.log" || fail 'a new pin: wrong message'
+grep -q "tools/build/fetch-fluent.sh '2026-09-01'" "$work/deb.log" || fail 'a new pin: wrong message'
 echo 'PASS: the archive becomes the .orig'
 
 # The patches: Breeze's icons as the fallback in the matching brightness, and no icon index

@@ -15,7 +15,7 @@ from world import (BIOS, BOOT_LISTED, BUILD, CACHE, COMMIT, CORE, DEBS, DISK, EA
                    in_image, initrd, listed, lists, sha, source, tarball)
 
 
-sys.path.insert(0, str(made_up.REPO / 'tools'))
+sys.path.insert(0, str(made_up.REPO / 'tools/build'))
 from sourcebundle.common import NOT_CHECKED
 
 def good(world, what):
@@ -225,13 +225,13 @@ if good(world.run(), 'an exception'):
                                              'reason': 'Because of a good reason.'}]:
         fail(f'the exception in the manifest: {world.manifest["without_source"]}')
     if 'hello 1.0-9, needed by hello: Because of a good reason.' not in world.out or \
-            not world.out.endswith('except what tools/source-bundle.known excuses: hello 1.0-9\n'):
+            not world.out.endswith('except what tools/build/source-bundle.known excuses: hello 1.0-9\n'):
         fail(f'the exception must be printed, and named in the last line:\n{world.out}')
 world = World()
 world.known += 'no-source other Not needed.\n'
 if good(world.run(), 'an exception nobody needs') and 'no-source other' not in world.out:
     fail('an unused exception must be mentioned')
-if "except what tools/source-bundle.known excuses" in world.out:
+if "except what tools/build/source-bundle.known excuses" in world.out:
     fail('an exception nobody needs must not count')
 for line in ('no-source hello', 'maybe /usr/x a reason', 'made usr/x a reason', 'no-source * a reason', 'changed /usr/bin/* a reason',
              'made /usr/lib/firmware/** a reason', 'changed /usr/lib/firmware/x a reason', 'copy /etc/x a-reason',
@@ -828,7 +828,7 @@ if good(world.run(), "a package of somebody else's archive, pinned") and {'name'
         next(one for one in world.manifest['own_sources'] if one['name'] == 'vesper-icons')['files']:
     fail("the pinned archive is not in the manifest")
 bad("a package of somebody else's archive, another one than pinned", somebody_elses(tarball({'icons-2/icon.svg': b'other'}, 'gz')),
-    r"vesper-icons_2\.orig\.tar\.xz isn't an archive that a tools/fetch-\*\.sh of this commit pins")
+    r"vesper-icons_2\.orig\.tar\.xz isn't an archive that a tools/build/fetch-\*\.sh of this commit pins")
 
 
 world = World()
@@ -1126,7 +1126,7 @@ impossible('no tools', lambda w: w.env.update(PATH='/nowhere'), 'xorriso is not 
 
 # The real lists: every line of the known files has a reason and parses, and the real pins hold.
 world = World()
-world.known = (REPO / 'tools/source-bundle.known').read_text() + 'made /usr/lib/made/*.cache a hook\n'
+world.known = (REPO / 'tools/build/source-bundle.known').read_text() + 'made /usr/lib/made/*.cache a hook\n'
 world.repo[LOCKED] = made_up.LOCK = (REPO / LOCKED).read_bytes()
 world.dist.clear()
 world.own('vesper-search', OWN_VERSION, {'vesper-search': SEARCH}, RUST, installed=False)

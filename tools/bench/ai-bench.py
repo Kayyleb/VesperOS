@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Measure Vesper's AI tiers on this machine (docs/plans/M4-ai.md, "Our own tests").
 
-Usage: python3 tools/ai-bench.py [--screen | --qualify] [--tier TIER] [options]
-       python3 tools/ai-bench.py --check-pins
-       python3 tools/ai-bench.py --clean
+Usage: python3 tools/bench/ai-bench.py [--screen | --qualify] [--tier TIER] [options]
+       python3 tools/bench/ai-bench.py --check-pins
+       python3 tools/bench/ai-bench.py --clean
 
-Runs the pinned llama.cpp server (tools/ai-bench.pins) on the models of one tier, with
+Runs the pinned llama.cpp server (tools/bench/ai-bench.pins) on the models of one tier, with
 Brave open on 10 local pages, and reports each gate as pass, fail, inconclusive or
 unmeasured. Writes ai-bench-<date>/ with results.json, summary.md and a .tar.gz of those
 two for sharing; raw logs stay in its raw/ folder and are never packed. Nothing is
@@ -3351,7 +3351,7 @@ def parse_args(argv=None):
     p.add_argument("--start-timeout", type=float, default=600, metavar="S")
     p.add_argument("--request-timeout", type=float, default=600, metavar="S")
     p.add_argument("--check-pins", action="store_true",
-                   help="validate tools/ai-bench.pins and print the URLs, then exit")
+                   help="validate tools/bench/ai-bench.pins and print the URLs, then exit")
     p.add_argument("--clean", action="store_true",
                    help="delete ~/.cache/vesper-ai-bench and exit")
     # For tests and development; any of these marks the run diagnostic.

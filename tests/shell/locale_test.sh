@@ -3,7 +3,7 @@
 # live-config's `locale-gen --keep-existing` has nothing to compile at boot.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 hook=$PWD/config/hooks/live/0110-locale.hook.chroot
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -9,7 +9,7 @@ export TMPDIR="$work"
 
 live_config=config/includes.chroot/usr/lib/live/config
 # live-config runs what is executable in this folder; the 0400-installer hook checks that the
-# built image has it (tests/installer_test.sh).
+# built image has it (tests/shell/installer_test.sh).
 component=$live_config/2000-vesper-session
 
 fail() {

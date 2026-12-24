@@ -4,7 +4,7 @@
 # line in Welcome that says how to turn it on.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 hook=$PWD/config/hooks/live/0480-screen-reader.hook.chroot
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0

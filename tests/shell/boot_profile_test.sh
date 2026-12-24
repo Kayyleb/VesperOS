@@ -4,7 +4,7 @@
 # system tools.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
 script=$repo/config/includes.chroot/usr/lib/vesper/boot-profile
 unit=$repo/config/includes.chroot/usr/lib/systemd/system/vesper-boot-profile.service

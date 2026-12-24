@@ -4,7 +4,7 @@
 # prefix='3' index. Prints Markdown: index size per MiB of text, query times, snippet
 # times. Nothing is read from your files; the corpus is generated.
 #
-#   sh tools/content-bench.sh [documents]      (default 10000)
+#   sh tools/bench/content-bench.sh [documents]      (default 10000)
 #
 # Needs cargo, about 10 GB free under $TMPDIR (default /tmp; on a tmpfs /tmp, point
 # TMPDIR at a disk) and, for 10,000 documents, tens of minutes. Run it on the target
@@ -14,7 +14,7 @@ set -eu
 docs=${1:-10000}
 case $docs in '' | *[!0123456789]*) echo "usage: $0 [documents]" >&2; exit 2 ;; esac
 
-here=$(cd "$(dirname "$0")/.." && pwd)
+here=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$here/src/vesper-search"
 cargo build --release --locked --example content-bench >&2
 bench=$here/src/vesper-search/target/release/examples/content-bench

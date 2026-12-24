@@ -1,9 +1,9 @@
 #!/bin/sh
-# tools/deb-copyright.py on made-up crates: what it writes, and that it stops rather than
+# tools/build/deb-copyright.py on made-up crates: what it writes, and that it stops rather than
 # guess. The real crates are read in CI's deb job, which compares the result with the
 # committed debian/copyright.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 root=$PWD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -56,7 +56,7 @@ script.NO_LICENSE_FILE = {"bare-4.0.0": "the bare authors"}
 script.main(Path(sys.argv[2]))
 PY
 copyright() {
-    python3 -I "$work/run.py" "$root/tools/deb-copyright.py" "$vendor" >"$work/copyright" 2>"$work/err"
+    python3 -I "$work/run.py" "$root/tools/build/deb-copyright.py" "$vendor" >"$work/copyright" 2>"$work/err"
 }
 refuses() {
     if copyright; then fail "accepted $1"; fi

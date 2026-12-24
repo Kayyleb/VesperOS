@@ -5,7 +5,7 @@ work=$(mktemp -d)
 work=$(CDPATH='' cd "$work" && pwd -P)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 export TMPDIR="$work" PYTHONDONTWRITEBYTECODE=1 HOME="$work/home" XDG_CACHE_HOME="$work/cache"
 mkdir -p "$HOME" "$XDG_CACHE_HOME"
 unset PYTHONOPTIMIZE

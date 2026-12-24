@@ -1,2 +1,2 @@
-# Public keys that test ISOs are encrypted to, one age1... line each (tools/test-iso.sh).
+# Public keys that test ISOs are encrypted to, one age1... line each (tools/build/test-iso.sh).
 # Public halves only: safe to publish. Without a key here no build uploads an ISO.

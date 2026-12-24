@@ -60,7 +60,7 @@ class Builds:
 
     def __init__(self, folder, repo):
         self.folder, self.repo, self.sources = folder, repo, {}
-        self.pins = {checksum for script in repo.glob('tools/fetch-*.sh')
+        self.pins = {checksum for script in repo.glob('tools/build/fetch-*.sh')
                      for checksum in re.findall(r'^SHA256=([0-9a-f]{64})$', script.read_text(), re.MULTILINE)}
         self.all = [Build(path) for path in sorted(folder.glob('*.changes'))]
         named = {control.parent.parent.name: control.read_text() for control in repo.glob('src/*/debian/control')}
@@ -106,7 +106,7 @@ class Builds:
         """The source package holds what this commit does: every file below src/NAME, and nothing else
         but files that are elsewhere in the commit (LICENSE, the generators) and the crates of its
         Cargo.lock. Where src/NAME has only debian/, the program is somebody else's archive, whose
-        checksum a tools/fetch-*.sh pins."""
+        checksum a tools/build/fetch-*.sh pins."""
         source = build.source[0]
         folder = self.repo / 'src' / source
         ours = {str(path.relative_to(folder)): path for path in folder.rglob('*') if path.is_file() and not path.is_symlink()}
@@ -123,7 +123,7 @@ class Builds:
             parts[part] += 1
             if part == 'orig' and not code:
                 if build.files[name]['sha256'] not in self.pins:
-                    yield f"{name} isn't an archive that a tools/fetch-*.sh of this commit pins"
+                    yield f"{name} isn't an archive that a tools/build/fetch-*.sh of this commit pins"
                 continue
             if not (self.folder / name).is_file():
                 continue  # reported already

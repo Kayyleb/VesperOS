@@ -1,4 +1,4 @@
-# Files tools/ai-bench.py may download, pinned so a reviewed commit fixes both the script
+# Files tools/bench/ai-bench.py may download, pinned so a reviewed commit fixes both the script
 # and what it runs. A file is used only if its size and SHA-256 match this list.
 #
 # One entry per line, fields separated by spaces:

@@ -14,7 +14,7 @@ then open the address it prints (http://localhost:8000 by default).
 `assets/` holds copies of `docs/screenshots/*.png` and `design/logo/*.svg`; copy them again
 when those change. Colors come from `design/tokens.json` (see `docs/DESIGN.md`).
 
-`tests/site_test.sh` checks that every link and image resolves to a local file, that nothing
+`tests/shell/site_test.sh` checks that every link and image resolves to a local file, that nothing
 is loaded from another host, that images have alt text and sizes, and that no domain is set.
 The `Site` workflow runs it on changes to this folder.
 
@@ -52,7 +52,7 @@ To switch, in this order, so the page is never offline:
    - changes the footer's "It is hosted on GitHub Pages" (`index.html`), the address in the
      root `README.md`, and this file;
    - adds the canonical and Open Graph addresses, and allows the domain in
-     `tests/site_test.sh`, which refuses every absolute address until then;
+     `tests/shell/site_test.sh`, which refuses every absolute address until then;
    - makes the `Site` workflow publish, instead of the page, a single page on GitHub Pages
      that links and forwards to the new domain, so old links keep working.
 4. **Later**, once old links no longer matter: remove the workflow's `deploy` job and choose

@@ -1,9 +1,9 @@
 #!/bin/sh
 # The launcher's window (LauncherWindow.qml) opened by the applet (main.qml), offscreen: a
 # query typed in it reaches KRunner's model. Plasma's own modules are stand-ins
-# (tests/launcher_qml/fake); Kirigami and Qt are the real ones.
+# (tests/qml/launcher/fake); Kirigami and Qt are the real ones.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 # CI's settings-qml job sets VESPER_REQUIRE_QML_TESTS=1: there a missing part fails the
 # job instead of skipping the suite.
@@ -30,7 +30,7 @@ export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACH
 mkdir -p "$HOME" "$TMPDIR" "$work/qml"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 ui=src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui
-cp "$ui"/*.qml tests/launcher_qml/tst_Launcher.qml "$work/qml/"
+cp "$ui"/*.qml tests/qml/launcher/tst_Launcher.qml "$work/qml/"
 
 # The one line a stand-in can't take: Plasmoid is an attached object, and QML alone can't
 # make one.
@@ -41,4 +41,4 @@ if [ "$(grep -cxF "$line" "$ui/main.qml")" -ne 1 ]; then
 fi
 grep -vxF "$line" "$ui/main.qml" >"$work/qml/main.qml"
 
-"$runner" -input "$work/qml" -import tests/launcher_qml/fake -platform offscreen
+"$runner" -input "$work/qml" -import tests/qml/launcher/fake -platform offscreen

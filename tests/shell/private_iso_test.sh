@@ -1,11 +1,11 @@
 #!/bin/sh
 # Test ISOs stay private: no workflow uploads one unless it is encrypted, and
-# tools/test-iso.sh makes the key, encrypts and fetches. Fake gh; age is faked too where it
+# tools/build/test-iso.sh makes the key, encrypts and fetches. Fake gh; age is faked too where it
 # isn't installed. All writes go to a temporary directory.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
-tool=$repo/tools/test-iso.sh
+tool=$repo/tools/build/test-iso.sh
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -28,7 +28,7 @@ from pathlib import Path
 BY_HAND = "github.event_name == 'workflow_dispatch'"
 # Vesper's own packages and their source packages (.dsc, .tar.* and what built them) are in
 # dist/; .tar.gz is Fluent's own archive. MANIFEST.json and unowned.txt hold names, versions and
-# checksums only (tools/source-bundle.py).
+# checksums only (tools/build/source-bundle.py).
 PLAIN = {'build.log', 'boot-shots/', 'install-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.gz',
          'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
 # The only commands that may name an ISO, each the whole of its step.
@@ -192,6 +192,11 @@ before=$(cksum <"$VESPER_TEST_ISO_KEY")
 sh "$tool" key >/dev/null || fail 'key again'
 [ "$(cksum <"$VESPER_TEST_ISO_KEY")" = "$before" ] || fail 'key again replaced the private key'
 [ "$(grep -c '^age1' "$VESPER_TEST_ISO_KEYS")" = 1 ] || fail 'key again listed the public key twice'
+# Without VESPER_TEST_ISO_KEYS, as in CI, the list is the repository's own, from any folder.
+mkdir -p "$work/copy/tools/build" "$work/copy/.github"
+cp "$tool" "$work/copy/tools/build/test-iso.sh"
+cp "$VESPER_TEST_ISO_KEYS" "$work/copy/.github/test-iso-keys.txt"
+(unset VESPER_TEST_ISO_KEYS && sh "$work/copy/tools/build/test-iso.sh" check-key) || fail "check-key with the repository's own list"
 # The list was thrown away or is another branch's: the public half comes back.
 grep -v '^age1' .github/test-iso-keys.txt >"$VESPER_TEST_ISO_KEYS" 2>/dev/null || : >"$VESPER_TEST_ISO_KEYS"
 sh "$tool" key >/dev/null || fail 'key with the public half missing'

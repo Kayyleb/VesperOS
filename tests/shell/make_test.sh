@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 makefile=$PWD/Makefile
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -17,7 +17,7 @@ check_iso() {
     expected=$1
     shift
     make -n -f "$makefile" run "$@" >"$work/run.out"
-    if ! grep -Fxq "sh tools/run-iso.sh \"$expected\"" "$work/run.out"; then
+    if ! grep -Fxq "sh tools/vm/run-iso.sh \"$expected\"" "$work/run.out"; then
         printf 'FAIL: make run did not select %s\n' "$expected" >&2
         cat "$work/run.out" >&2
         exit 1

@@ -1,7 +1,7 @@
 #!/bin/sh
 # fetch-fluent.sh FILE: downloads the pinned Fluent icon theme source (vinceliuice/
 # Fluent-icon-theme, GPL-3.0) to FILE, unless it is there already. It is the .orig archive of
-# the vesper-icons-fluent package (tools/build-deb.sh, make deb). Debian doesn't package
+# the vesper-icons-fluent package (tools/build/build-deb.sh, make deb). Debian doesn't package
 # Fluent, so Vesper pins one upstream commit and its archive's SHA-256; updating Fluent means
 # changing all three lines here, on purpose, and a new version in
 # src/vesper-icons-fluent/debian/changelog. Exits non-zero on any mismatch.

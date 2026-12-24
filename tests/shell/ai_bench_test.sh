@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-repo=$(cd "$(dirname "$0")/.." && pwd)
+repo=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' 0
 trap 'exit 1' HUP INT TERM
@@ -35,8 +35,9 @@ import unittest
 from unittest.mock import patch
 
 TMP = Path.cwd()
-TOOLS = Path(sys.argv.pop()) / "tools"
-FIXTURES = TOOLS.parent / "tests/ai_bench"
+REPO = Path(sys.argv.pop())
+TOOLS = REPO / "tools/bench"
+FIXTURES = REPO / "tests/fixtures/ai_bench"
 # Containers often run make test as root. Exercise the real normal-user CLI
 # there too, including when the checkout itself is in a root-only directory.
 if os.geteuid() == 0:

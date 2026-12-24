@@ -1,12 +1,12 @@
 #!/bin/sh
 # The 0470-network-claims hook: everything that starts by itself in the image must be known,
 # and nothing may add a request the privacy page doesn't mention. Runs against fake roots
-# made from tests/network_claims/image.txt, with a fake dpkg-query and apt-config.
+# made from tests/fixtures/network_claims/image.txt, with a fake dpkg-query and apt-config.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 hook=$PWD/config/hooks/live/0470-network-claims.hook.chroot
-image=$PWD/tests/network_claims/image.txt
+image=$PWD/tests/fixtures/network_claims/image.txt
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM

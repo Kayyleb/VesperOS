@@ -5,9 +5,9 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml", "docs/screenshots/**", "design/logo/**"]
+    paths: ["site/**", "tests/shell/site_test.sh", ".github/workflows/site.yml", "docs/screenshots/**", "design/logo/**"]
   pull_request:
-    paths: ["site/**", "tests/site_test.sh", ".github/workflows/site.yml", "docs/screenshots/**", "design/logo/**"]
+    paths: ["site/**", "tests/shell/site_test.sh", ".github/workflows/site.yml", "docs/screenshots/**", "design/logo/**"]
   workflow_dispatch:
 
 permissions:
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Check site/
-        run: sh tests/site_test.sh
+        run: sh tests/shell/site_test.sh
 
   deploy:
     # Only from main, and only once the check has passed.

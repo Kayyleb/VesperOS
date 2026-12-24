@@ -1,8 +1,8 @@
 #!/bin/sh
-# tools/build-id.sh in small git repositories of its own, and tests/boot/check-build-id.sh on
+# tools/build/build-id.sh in small git repositories of its own, and tests/boot/check-build-id.sh on
 # made-up boot reports. Writes only to a temporary directory.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -24,8 +24,8 @@ export GIT_AUTHOR_DATE='2027-01-14T23:30:00-0500' GIT_COMMITTER_DATE='2027-01-14
 image=config/includes.chroot/usr/share/vesper/image.json
 release=src/vesper-branding/usr/share/vesper/os-release
 checkout() { # NAME: a repository with the tool, the version and the .gitignore
-	mkdir -p "$work/$1/tools" "$work/$1/config/hooks/live" "$work/$1/${release%/*}"
-	cp tools/build-id.sh "$work/$1/tools/"
+	mkdir -p "$work/$1/tools/build" "$work/$1/config/hooks/live" "$work/$1/${release%/*}"
+	cp tools/build/build-id.sh "$work/$1/tools/build/"
 	cp config/hooks/live/0200-branding.hook.chroot "$work/$1/config/hooks/live/"
 	cp "$release" "$work/$1/$release"
 	cp .gitignore "$work/$1/"
@@ -33,7 +33,7 @@ checkout() { # NAME: a repository with the tool, the version and the .gitignore
 get() { # DIRECTORY KEY
 	python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$work/$1/$image" "$2"
 }
-make_id() { sh "$work/$1/tools/build-id.sh" >"$work/out" 2>&1 || fail "$1: $(cat "$work/out")"; }
+make_id() { sh "$work/$1/tools/build/build-id.sh" >"$work/out" 2>&1 || fail "$1: $(cat "$work/out")"; }
 
 checkout clean
 git -C "$work/clean" init -q
@@ -133,7 +133,7 @@ stops() { # WHAT MESSAGE [VARIABLE=VALUE...]
 	what=$1 message=$2
 	shift 2
 	echo old >"$work/clean/$image"
-	if env "$@" sh "$work/clean/tools/build-id.sh" >"$work/out" 2>&1; then fail "$what: accepted"; fi
+	if env "$@" sh "$work/clean/tools/build/build-id.sh" >"$work/out" 2>&1; then fail "$what: accepted"; fi
 	grep -Eq "$message" "$work/out" || fail "$what: no reason given: $(cat "$work/out")"
 	[ ! -e "$work/clean/$image" ] || fail "$what: an ID was left behind"
 }
@@ -166,13 +166,13 @@ make_id clean/config/archive
 
 checkout noversion
 sed 's/^VERSION_ID=.*/VERSION_ID="0 1"/' "$release" >"$work/noversion/$release"
-if sh "$work/noversion/tools/build-id.sh" >/dev/null 2>&1; then fail 'a version with a space must be refused'; fi
+if sh "$work/noversion/tools/build/build-id.sh" >/dev/null 2>&1; then fail 'a version with a space must be refused'; fi
 [ ! -e "$work/noversion/$image" ] || fail 'a refused version still wrote a file'
 
 # make iso writes it before the container starts, and after Vesper's packages are in place:
 # run it with each step replaced by one that writes its name down.
-mkdir -p "$work/iso/tools" "$work/iso/bin"
-for step in stage-debs build-id; do echo "echo $step >>steps" >"$work/iso/tools/$step.sh"; done
+mkdir -p "$work/iso/tools/build" "$work/iso/bin"
+for step in stage-debs build-id; do echo "echo $step >>steps" >"$work/iso/tools/build/$step.sh"; done
 printf '#!/bin/sh\necho "docker $1" >>steps\n' >"$work/iso/bin/docker"
 chmod +x "$work/iso/bin/docker"
 (unset MAKEFLAGS MFLAGS GNUMAKEFLAGS && cd "$work/iso" && : >steps && PATH="$work/iso/bin:$PATH" \
@@ -180,7 +180,7 @@ chmod +x "$work/iso/bin/docker"
 	fail "make iso with made-up steps: $(cat "$work/out")"
 steps=$(tr '\n' ' ' <"$work/iso/steps")
 [ "$steps" = 'stage-debs build-id docker run ' ] ||
-	fail "make iso must run tools/build-id.sh last before docker, not: $steps"
+	fail "make iso must run tools/build/build-id.sh last before docker, not: $steps"
 # live-build skips the stages an earlier build finished, unless they are cleaned away.
 sed -n '/^iso:/,/^$/p' Makefile | grep -q 'lb clean && lb config && lb build' || fail 'make iso must clean before it builds'
 

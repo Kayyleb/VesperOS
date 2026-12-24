@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 # CI's settings-qml job sets VESPER_REQUIRE_QML_TESTS=1: there a missing part fails the
 # job instead of skipping the suite.
@@ -13,8 +13,8 @@ skip() {
     exit 0
 }
 
-if [ ! -f tests/settings_qml/tst_FileSearch.qml ]; then
-    skip "settings QML tests (tests/settings_qml/tst_FileSearch.qml missing)"
+if [ ! -f tests/qml/settings/tst_FileSearch.qml ]; then
+    skip "settings QML tests (tests/qml/settings/tst_FileSearch.qml missing)"
 fi
 runner=/usr/lib/qt6/bin/qmltestrunner
 if [ ! -x "$runner" ]; then
@@ -33,9 +33,9 @@ export XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" PYTHONDONTWRITE
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
 mkdir -p "$HOME/chosen folder" "$TMPDIR" "$work/bin" "$work/qml" "$XDG_DATA_HOME/dbus-1/services"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-cp src/vesper-settings/usr/share/vesper/settings/*.qml tests/settings_qml/tst_FileSearch.qml \
-    tests/settings_qml/tst_VesperSwitch.qml tests/settings_qml/tst_Settings.qml "$work/qml/"
-cp tests/settings_qml/vesper-file-search "$work/bin/"
+cp src/vesper-settings/usr/share/vesper/settings/*.qml tests/qml/settings/tst_FileSearch.qml \
+    tests/qml/settings/tst_VesperSwitch.qml tests/qml/settings/tst_Settings.qml "$work/qml/"
+cp tests/qml/settings/vesper-file-search "$work/bin/"
 chmod +x "$work/bin/vesper-file-search"
 # The programs that tiles open (tst_Settings.qml).
 cat >"$work/bin/kcmshell6" <<'FAKE'
@@ -55,7 +55,7 @@ Exec=/usr/bin/env python3 -B -c "import dbus; dbus.SessionBus().get_object('org.
 SERVICE
 
 dbus-run-session -- sh -eu -s -- "$runner" <<'SESSION'
-python3 -B tests/settings_qml/service.py &
+python3 -B tests/qml/settings/service.py &
 service=$!
 trap 'kill "$service" 2>/dev/null || :; wait "$service" 2>/dev/null || :' 0
 tries=0

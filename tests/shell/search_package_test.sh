@@ -1,11 +1,11 @@
 #!/bin/sh
 # vesper-search's Debian package, as far as it can be checked without Debian's tools: the
-# files in src/vesper-search/debian, debian/rules and tools/build-deb.sh with stand-ins for
-# cargo, dh, dpkg and lintian. tests/packages_test.sh checks what all packages share, and how
+# files in src/vesper-search/debian, debian/rules and tools/build/build-deb.sh with stand-ins for
+# cargo, dh, dpkg and lintian. tests/shell/packages_test.sh checks what all packages share, and how
 # the Makefile and CI build them. The real build, lintian and the rebuild from source run in
 # CI's deb job.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -87,8 +87,8 @@ for need in ("kde-cli-tools,", "libsqlite3-0 (>= 3.42.0),", "${shlibs:Depends},"
 builds = re.search(r"^Build-Depends:\n((?: .*\n)+)", read("control"), re.M).group(1)
 builds = {re.match(r"[\w.+-]+", item.strip()).group() for item in builds.split(",") if item.strip()}
 builds = (builds - {"debhelper-compat"}) | {"debhelper", "build-essential", "lintian"}
-image = set(Path("tools/deb-build.Dockerfile").read_text().split())
-assert builds <= image, f"not in tools/deb-build.Dockerfile: {builds - image}"
+image = set(Path("tools/build/deb-build.Dockerfile").read_text().split())
+assert builds <= image, f"not in tools/build/deb-build.Dockerfile: {builds - image}"
 
 # Exactly the crates of Cargo.lock are in debian/copyright, and every license has a text.
 crates = {f"{p['name']}-{p['version']}" for p in lock if p["name"] != "vesper-search"}
@@ -102,9 +102,9 @@ for terms in re.findall(r"^Copyright: .*\n(?: .*\n)*License: (.*)$", copyright_,
 texts = re.findall(r"^License: (\S+)\n .", copyright_, re.M)
 assert set(texts) == used and len(texts) == len(used), set(texts) ^ used
 
-# What a person entered in tools/deb-copyright.py is what is in debian/copyright.
+# What a person entered in tools/build/deb-copyright.py is what is in debian/copyright.
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("deb_copyright", "tools/deb-copyright.py")
+spec = importlib.util.spec_from_file_location("deb_copyright", "tools/build/deb-copyright.py")
 script = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(script)
 inside = {files: terms for files, terms in stanzas.items() if files.count("/") > 1}
@@ -170,21 +170,21 @@ echo 'vesper-search 7.8.9, part of Vesper.' |
     diff -u - "$pkg/debian/vesper-search/usr/share/doc/vesper-search/README" || fail "the README"
 echo 'PASS: debian/rules'
 
-# tools/build-deb.sh in a small repository of its own, checked out with umask 077.
+# tools/build/build-deb.sh in a small repository of its own, checked out with umask 077.
 umask 077
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE ORIG_DIR
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 tree=$work/tree
 crate=$tree/src/vesper-search
 out=$work/out
-mkdir -p "$tree/tools" "$crate/src" "$tree/config/includes.chroot/usr/bin"
-cp tools/build-deb.sh "$tree/tools/"
+mkdir -p "$tree/tools/build" "$crate/src" "$tree/config/includes.chroot/usr/bin"
+cp tools/build/build-deb.sh "$tree/tools/build/"
 cp LICENSE "$tree/"
 cp -R src/vesper-search/debian src/vesper-search/data "$crate/"
 printf '[package]\nname = "vesper-search"\nversion = "0.2.0"\n' >"$crate/Cargo.toml"
 echo '# lock' >"$crate/Cargo.lock"
 echo 'fn main() {}' >"$crate/src/main.rs"
-echo 'print("notices")' >"$tree/tools/deb-copyright.py"
+echo 'print("notices")' >"$tree/tools/build/deb-copyright.py"
 echo notices >"$crate/debian/copyright"
 printf '/src/vesper-search/target/\n*.log\n.DS_Store\n' >"$tree/.gitignore"
 changelog() {
@@ -265,7 +265,7 @@ export REAL_TAR TMPDIR="$work/tmp" MODES="$work/modes" CRATE="$crate" CALLS="$wo
 export BREAK='' ERRORS='' ABSOLUTE='' CARGO_HOME="$work/persons-own"
 deb() {
     : >"$CALLS"
-    PATH=$work/bin:$PATH sh "$tree/tools/build-deb.sh" "$1" vesper-search "$out" >"$work/log" 2>&1
+    PATH=$work/bin:$PATH sh "$tree/tools/build/build-deb.sh" "$1" vesper-search "$out" >"$work/log" 2>&1
 }
 works() { deb "$1" || { cat "$work/log" >&2; fail "$1: $2"; }; }
 refuses() {

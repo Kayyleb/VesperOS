@@ -3,7 +3,7 @@ import QtTest
 
 // The first-use window (usr/share/vesper/browser/Main.qml): what it says for each status line,
 // that old results are ignored, retrying, and that it reads the status file by itself.
-// Run by tests/browser_qml_test.sh, which puts a fake systemctl first in PATH.
+// Run by tests/shell/browser_qml_test.sh, which puts a fake systemctl first in PATH.
 Item {
     Main {
         id: app

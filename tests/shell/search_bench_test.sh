@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-bench=$(cd "$(dirname "$0")/../tools" && pwd)/search-bench.sh
+bench=$(cd "$(dirname "$0")/../../tools/bench" && pwd)/search-bench.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM

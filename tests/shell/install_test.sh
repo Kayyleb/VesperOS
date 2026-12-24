@@ -8,7 +8,7 @@
 # too. Then hmp.py on a socket, install-guest.sh's checks on made-up systems, and
 # install-files.sh.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 repo=$PWD
 work=$(mktemp -d)
 work=$(CDPATH='' cd "$work" && pwd -P)
@@ -751,7 +751,7 @@ echo 'PASS: install-guest.sh notices each fault in a made-up system'
 
 # ---- install-files.sh ----
 files() { printf '%s\n' "$@" | sh tests/boot/install-files.sh; }
-if files README.md src/vesper-search/src/live.rs tests/dualboot_test.sh >/dev/null; then fail 'install-files.sh: other files'; fi
+if files README.md src/vesper-search/src/live.rs tests/shell/dualboot_test.sh >/dev/null; then fail 'install-files.sh: other files'; fi
 for file in config/includes.chroot/usr/share/vesper/welcome/Main.qml config/includes.chroot/usr/local/bin/vesper-welcome \
 	config/includes.chroot/usr/lib/systemd/system/vesper-boot-profile.service config/includes.chroot/usr/lib/vesper/raise-window \
 	tests/boot/publish.py; do

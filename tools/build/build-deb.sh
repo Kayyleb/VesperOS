@@ -2,7 +2,7 @@
 # build-deb.sh STEP PACKAGE [OUTDIR]: a Vesper package, .deb and source package, in OUTDIR
 # (default: .). A package is a folder of src/ with a debian/ folder in it. `make deb` and its
 # neighbours run this: files on this computer, the rest in the container of
-# tools/deb-build.Dockerfile. Only fetch and copyright need the network.
+# tools/build/deb-build.Dockerfile. Only fetch and copyright need the network.
 #
 #   outside    print what goes into the .orig archive from outside src/PACKAGE
 #   files      list in OUTDIR/PACKAGE.files what may go into the source package: what git
@@ -12,7 +12,7 @@
 #   fetch      write the source package's .orig archives: the package's files with what
 #              makes them (design/tokens.json, the generators, default-wallpapers/).
 #              vesper-search: also the crates of Cargo.lock, downloaded. vesper-icons-fluent:
-#              upstream's own archive, as pinned in tools/fetch-fluent.sh. With
+#              upstream's own archive, as pinned in tools/build/fetch-fluent.sh. With
 #              ORIG_DIR=folder, take them from that published source package instead, if they
 #              hold the same
 #   build      add src/PACKAGE/debian, run dpkg-buildpackage, then lintian, whose errors fail
@@ -36,7 +36,7 @@ case $step in
 outside | files | fetch | build | rebuild | copyright) ;;
 *) echo "usage: build-deb.sh outside|files|fetch|build|rebuild|copyright PACKAGE [OUTDIR]" >&2; exit 2 ;;
 esac
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 source=$root/src/$package
 [ -n "$package" ] && [ -f "$source/debian/changelog" ] || die "no package src/$package/debian"
 
@@ -74,9 +74,9 @@ vesper-search)
 		die "debian/changelog says '$version', Cargo.toml '$theirs'"
 	;;
 vesper-icons-fluent)
-	theirs=$(sed -n 's/^TAG=//p' "$root/tools/fetch-fluent.sh")
+	theirs=$(sed -n 's/^TAG=//p' "$root/tools/build/fetch-fluent.sh")
 	[ "$upstream" = "$(printf %s "$theirs" | tr - .)" ] ||
-		die "debian/changelog says '$version', tools/fetch-fluent.sh '$theirs'"
+		die "debian/changelog says '$version', tools/build/fetch-fluent.sh '$theirs'"
 	;;
 esac
 
@@ -150,7 +150,7 @@ reuse() {
 vendor_crates() {
 	CARGO_HOME=$work/cargo-home cargo vendor --locked --versioned-dirs \
 		--manifest-path "$source/Cargo.toml" "$work/vendor" >/dev/null
-	python3 "$root/tools/deb-copyright.py" "$work/vendor" >"$work/copyright"
+	python3 "$root/tools/build/deb-copyright.py" "$work/vendor" >"$work/copyright"
 }
 
 case $step in
@@ -214,9 +214,9 @@ fetch)
 			cp "$ORIG_DIR/$archive" "$out/$archive"
 		fi
 		# Downloads only what isn't there already, and checks it.
-		sh "$root/tools/fetch-fluent.sh" "$out/$archive"
+		sh "$root/tools/build/fetch-fluent.sh" "$out/$archive"
 		[ -z "${ORIG_DIR:-}" ] || cmp "$ORIG_DIR/$archive" "$out/$archive" ||
-			die "$archive was published with other contents than tools/fetch-fluent.sh pins"
+			die "$archive was published with other contents than tools/build/fetch-fluent.sh pins"
 		exit
 	fi
 	copy_files . "$work/$package-$upstream"

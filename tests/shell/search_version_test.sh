@@ -1,9 +1,9 @@
 #!/bin/sh
-# tools/deb-version.sh, in a throwaway repository: changed code needs a new version, changed
+# tools/build/deb-version.sh, in a throwaway repository: changed code needs a new version, changed
 # packaging a new revision, one is enough for a branch, and what others did on main since
 # doesn't count.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -20,8 +20,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 repo=$work/repo
 crate=$repo/src/vesper-search
-mkdir -p "$repo/tools" "$crate/src"
-cp tools/deb-version.sh tools/build-deb.sh "$repo/tools/"
+mkdir -p "$repo/tools/build" "$crate/src"
+cp tools/build/deb-version.sh tools/build/build-deb.sh "$repo/tools/build/"
 echo license >"$repo/LICENSE"
 echo one >"$crate/src/main.rs"
 g() { git -C "$repo" "$@"; }
@@ -34,9 +34,9 @@ version() {
       cat "$crate/debian/changelog" 2>/dev/null || :; } >"$work/new"
     mkdir -p "$crate/debian" && cp "$work/new" "$crate/debian/changelog"
 }
-passes() { sh "$repo/tools/deb-version.sh" main >"$work/log" 2>&1 || fail "refused $1"; }
+passes() { sh "$repo/tools/build/deb-version.sh" main >"$work/log" 2>&1 || fail "refused $1"; }
 refuses() {
-    if sh "$repo/tools/deb-version.sh" main >"$work/log" 2>&1; then fail "accepted $1"; fi
+    if sh "$repo/tools/build/deb-version.sh" main >"$work/log" 2>&1; then fail "accepted $1"; fi
     grep -Fq "$2" "$work/log" || fail "wrong message for $1"
 }
 branch() { g checkout -q -B "$1" main; }
@@ -93,7 +93,7 @@ refuses "a changelog without a version" "no version in the first line"
 g checkout -q main && g reset -q --hard HEAD~1
 
 # The order itself, and as dpkg has it where there is one.
-sed -n '/^higher() {/,/^}/p' tools/deb-version.sh >"$work/higher.sh"
+sed -n '/^higher() {/,/^}/p' tools/build/deb-version.sh >"$work/higher.sh"
 # shellcheck source=/dev/null
 . "$work/higher.sh"
 while read -r low high; do
@@ -132,16 +132,16 @@ g checkout -q main && g merge -q code
 before=$(g rev-parse HEAD)
 echo direct >"$crate/src/main.rs" && commit direct
 passes "main compared with itself, which can't see it"
-if sh "$repo/tools/deb-version.sh" "$before" >"$work/log" 2>&1; then fail "accepted a commit made on main without a new version"; fi
+if sh "$repo/tools/build/deb-version.sh" "$before" >"$work/log" 2>&1; then fail "accepted a commit made on main without a new version"; fi
 g reset -q --hard "$before"
 g checkout -q other
 passes "a branch from before main's new version"
 
-# A second package, whose code is an archive that is only named in tools/fetch-fluent.sh. Each
+# A second package, whose code is an archive that is only named in tools/build/fetch-fluent.sh. Each
 # package answers for itself, and one that is fine doesn't hide one that isn't.
 icons=$repo/src/vesper-icons-fluent/debian
 entry() { printf 'vesper-icons-fluent (%s) trixie; urgency=medium\n\n -- V <v@example.invalid>  date\n\n' "$1"; }
-pin() { printf '# %s\nTAG=2026-07-27\nCOMMIT=abc\nSHA256=%s\n' "$1" "$2" >"$repo/tools/fetch-fluent.sh"; }
+pin() { printf '# %s\nTAG=2026-07-27\nCOMMIT=abc\nSHA256=%s\n' "$1" "$2" >"$repo/tools/build/fetch-fluent.sh"; }
 branch icons && mkdir -p "$icons" && entry 2026.07.27-1+deb13 >"$icons/changelog" && pin comment 123 && commit icons
 passes "a new second package"
 g checkout -q main && g merge -q icons
@@ -159,5 +159,5 @@ grep -q 'vesper-search 0.1.1-1+deb13 needs a new version' "$work/log" || fail "n
 branch license2 && echo again >>"$repo/LICENSE" && commit license
 refuses "a changed LICENSE" "vesper-search 0.1.1-1+deb13 needs a new version"
 if grep -q 'vesper-icons-fluent.*needs' "$work/log"; then fail "LICENSE isn't in the icon package"; fi
-if sh "$repo/tools/deb-version.sh" nowhere >"$work/log" 2>&1; then fail "accepted a base that isn't there"; fi
+if sh "$repo/tools/build/deb-version.sh" nowhere >"$work/log" 2>&1; then fail "accepted a base that isn't there"; fi
 echo 'PASS: deb-version.sh'

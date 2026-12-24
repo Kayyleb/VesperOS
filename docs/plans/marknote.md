@@ -52,7 +52,7 @@ drops the Debian package.
   origin, with no update mask. Test that Discover offers and applies an update on an
   installed system, as a normal user.
 - **Desktop and tests.** The desktop file is still `org.kde.marknote.desktop`, so the dock
-  launcher is unchanged; `tests/gen_test.sh` requires the `marknote` Debian package for
+  launcher is unchanged; `tests/shell/gen_test.sh` requires the `marknote` Debian package for
   it, which becomes a check for the pinned Flatpak. Proprietary GPU drivers' GL extensions
   come from Flathub later, as for any Flatpak user.
 - **Notes stay ordinary files.** The Flatpak is granted the Documents folder

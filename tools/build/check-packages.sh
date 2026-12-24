@@ -5,7 +5,7 @@
 #
 # Runs as root inside a debian:trixie amd64 container (make check-packages does this).
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root inside debian:trixie (make check-packages)" >&2; exit 1; }
 . /etc/os-release

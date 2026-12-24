@@ -1,5 +1,5 @@
 # What building Vesper's own Debian packages needs: the Build-Depends of every
-# src/*/debian/control, plus lintian, Python and curl for tools/build-deb.sh. `make deb`
+# src/*/debian/control, plus lintian, Python and curl for tools/build/build-deb.sh. `make deb`
 # downloads the crates and Fluent's archive with this image, then builds with the network off.
 FROM debian:trixie
 RUN apt-get update \

@@ -2,7 +2,7 @@
 # The image's firmware: chosen by a list, not by live-build, and the 0480 hook fails the build
 # on anything more or less. Fake dpkg-query; writes only to a temporary directory.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 hook=config/hooks/live/0480-firmware.hook.chroot
 list=config/package-lists/firmware.list.chroot
 work=$(mktemp -d)

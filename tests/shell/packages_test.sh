@@ -1,10 +1,10 @@
 #!/bin/sh
 # What Vesper's own Debian packages (src/*/debian) share: their files, how the Makefile, CI and
-# the image build and install them, and tools/stage-debs.sh and the 0970 hook with stand-ins.
+# the image build and install them, and tools/build/stage-debs.sh and the 0970 hook with stand-ins.
 # Each package's real build, lintian, rebuild and installation run in CI's deb job
 # (tests/packages/PACKAGE.sh).
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -25,7 +25,7 @@ from pathlib import Path
 packages = sorted(p.parent.parent.name for p in Path("src").glob("*/debian/changelog"))
 assert packages == sorted(p.name for p in Path("src").iterdir() if not p.name.startswith(".")), "src/ without debian/"
 made = {}
-image = set(Path("tools/deb-build.Dockerfile").read_text().split())
+image = set(Path("tools/build/deb-build.Dockerfile").read_text().split())
 # Upstream authors whose address is in their own notices, copied as they are.
 UPSTREAM = {"vinceliuice@hotmail.com"}
 # Where trixie has the Plasma modules that our windows import (dpkg -S .../qml/org/kde/plasma/...).
@@ -85,7 +85,7 @@ for package in packages:
                   f"debian/{script}: must stop at an error and have debhelper's part")
 
     # Its source holds the scripts that make its files, with everything those import.
-    outside = subprocess.run(["sh", "tools/build-deb.sh", "outside", package], text=True,
+    outside = subprocess.run(["sh", "tools/build/build-deb.sh", "outside", package], text=True,
                              capture_output=True, check=True).stdout.split()
     check(all(Path(path).exists() for path in outside), f"not there: {outside}")
     scripts = re.findall(r"\btools/[\w/-]+\.py\b", read("rules"))
@@ -120,7 +120,7 @@ for package in packages:
     builds = re.search(r"^Build-Depends:\n((?: .*\n)+)", control, re.M).group(1)
     builds = {re.match(r"[\w.+-]+", item.strip()).group() for item in builds.split(",") if item.strip()}
     builds = (builds - {"debhelper-compat"}) | {"debhelper", "build-essential", "lintian"}
-    check(builds <= image, f"not in tools/deb-build.Dockerfile: {builds - image}")
+    check(builds <= image, f"not in tools/build/deb-build.Dockerfile: {builds - image}")
 
     # What it can't work without and no tool would notice.
     needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
@@ -157,21 +157,21 @@ plan = make("deb", "deb-rebuild", "deb-copyright")
 assert f"for p in {' '.join(packages)}; do" in plan, "make deb builds other packages than src/*/debian"
 assert "rm -f dist/${p}_* dist/$p-dbgsym_*;" in plan, "old packages would stay"
 # All packages' files are checked before anything slow.
-assert plan.index("\tsh tools/build-deb.sh files $p dist;") < plan.index("docker "), plan
+assert plan.index("\tsh tools/build/build-deb.sh files $p dist;") < plan.index("docker "), plan
 assert plan.count("build-deb.sh files") == 1 and plan.index("docker build") < plan.index("build-deb.sh fetch $p dist")
 assert '-e ORIG_DIR=""' in plan
 assert re.search(r'^\s*docker run .* -e ORIG_DIR="published" .*/build-deb.sh fetch ', make("deb", "ORIG_DIR=published"),
                  re.M), "make deb ORIG_DIR=... does nothing"
 steps = {m.group(2): "--network none" in m.group(1)
-         for m in re.finditer(r"^\s*docker run (.*) sh tools/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
+         for m in re.finditer(r"^\s*docker run (.*) sh tools/build/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
 assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
 assert "for p in vesper-search; do" in make("deb", "PACKAGES=vesper-search")
 
 # make iso builds them, or takes the ones it is given.
 plan = make("iso")
-assert 'sh tools/stage-debs.sh "dist"\n' in plan and "build-deb.sh build" in plan, plan
+assert 'sh tools/build/stage-debs.sh "dist"\n' in plan and "build-deb.sh build" in plan, plan
 plan = make("iso", "VESPER_DEBS=elsewhere")
-assert 'sh tools/stage-debs.sh "elsewhere"\n' in plan and "build-deb.sh" not in plan, plan
+assert 'sh tools/build/stage-debs.sh "elsewhere"\n' in plan and "build-deb.sh" not in plan, plan
 
 # CI builds, rebuilds, tries and uploads each; the ISO job installs those.
 workflow = Path(".github/workflows/build-iso.yml").read_text()
@@ -190,7 +190,7 @@ assert re.search(r"^    needs: \[.*\bdeb\b.*\]$", build, re.M)
 assert 'pattern: "*-deb"\n          merge-multiple: true\n          path: dist\n' in build
 assert "run: make iso VESPER_DEBS=dist\n" in build
 check = re.search(r"^  check:\n(.*?)^  \S", workflow, re.M | re.S).group(1)
-assert "fetch-depth: 0 " in check and 'run: sh tools/deb-version.sh "$BASE" ||' in check
+assert "fetch-depth: 0 " in check and 'run: sh tools/build/deb-version.sh "$BASE" ||' in check
 assert "BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}\n" in check
 # make lint reads the packages' scripts too.
 lint = subprocess.run(["make", "-n", "lint"], text=True, capture_output=True, check=True).stdout
@@ -207,15 +207,15 @@ echo 'PASS: package files, Makefile and CI agree'
 # vesper-theme's source package holds what makes its files, and only what git tracks.
 theme=$work/theme
 mkdir "$theme"
-outside=$(sh tools/build-deb.sh outside vesper-theme)
+outside=$(sh tools/build/build-deb.sh outside vesper-theme)
 # shellcheck disable=SC2086 # one word per path
-tar -cf - $outside src/vesper-theme tools/build-deb.sh | tar -xf - -C "$theme"
+tar -cf - $outside src/vesper-theme tools/build/build-deb.sh | tar -xf - -C "$theme"
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git -C "$theme" init -q
 printf '*.log\n*.heic\n' >"$theme/.gitignore"
 git -C "$theme" add -A
-deb() { sh "$theme/tools/build-deb.sh" "$1" vesper-theme "$work/out" >"$work/log" 2>&1; }
+deb() { sh "$theme/tools/build/build-deb.sh" "$1" vesper-theme "$work/out" >"$work/log" 2>&1; }
 deb files || { cat "$work/log" >&2; fail "build-deb.sh files vesper-theme"; }
 for want in LICENSE design/tokens.json default-wallpapers/README.md src/vesper-theme/debian/rules \
     src/vesper-theme/usr/share/wallpapers/Vesper/metadata.json; do
@@ -317,12 +317,12 @@ done
 rules || fail "debian/rules, after putting the files back"
 echo 'PASS: the theme package'\''s source'
 
-# tools/new-version.sh, on the copy.
-cp tools/new-version.sh "$theme/tools/"
+# tools/build/new-version.sh, on the copy.
+cp tools/build/new-version.sh "$theme/tools/build/"
 changelog=$theme/src/vesper-theme/debian/changelog
 printf 'vesper-theme (0.3.9-2+deb13) trixie; urgency=medium\n\n  * x\n\n -- Vesper <vesper@example.invalid>  Wed, 23 Dec 2026 00:00:00 +0000\n' >"$changelog"
 cp "$changelog" "$work/before"
-version() { sh "$theme/tools/new-version.sh" "$@" >"$work/log" 2>&1; }
+version() { sh "$theme/tools/build/new-version.sh" "$@" >"$work/log" 2>&1; }
 version vesper-theme "New default wallpapers: the lake at dawn and the same lake at night, seen from the hut & the \\ 100% bridge" ||
     { cat "$work/log" >&2; fail "new-version.sh"; }
 grep -q '0\.3\.10-1+deb13' "$work/log" || fail "new-version.sh must name the new version"
@@ -359,18 +359,18 @@ sed '1s/0\.3\.10-1/0.4.0~rc1-1/' "$work/before" >"$changelog"
 if version vesper-theme text; then fail "new-version.sh accepted a pre-release"; fi
 echo 'PASS: new-version.sh'
 
-# tools/stage-debs.sh in a small tree.
+# tools/build/stage-debs.sh in a small tree.
 tree=$work/tree
 debs=$work/debs
-mkdir -p "$tree/tools" "$debs" "$tree/config/packages.chroot"
-cp tools/stage-debs.sh "$tree/tools/"
+mkdir -p "$tree/tools/build" "$debs" "$tree/config/packages.chroot"
+cp tools/build/stage-debs.sh "$tree/tools/build/"
 for package in vesper-a vesper-b; do
     mkdir -p "$tree/src/$package/debian"
     printf '%s (2.0-1+deb13) trixie; urgency=medium\n\n  * x\n\n%s (1.0-1+deb13) trixie; urgency=medium\n' \
         "$package" "$package" >"$tree/src/$package/debian/changelog"
 done
 staged() { (cd "$tree/config/packages.chroot" && ls); }
-stage() { sh "$tree/tools/stage-debs.sh" "$debs" >"$work/log" 2>&1; }
+stage() { sh "$tree/tools/build/stage-debs.sh" "$debs" >"$work/log" 2>&1; }
 refuses() {
     if stage; then fail "stage-debs accepted $1"; fi
     grep -Fq "$2" "$work/log" || { cat "$work/log" >&2; fail "stage-debs: wrong message for $1"; }
@@ -392,7 +392,7 @@ stage || { cat "$work/log" >&2; fail stage-debs; }
 [ "$(staged | tr '\n' ' ')" = 'other_1_amd64.deb vesper-a_2.0-1+deb13_amd64.deb vesper-b_2.0-1+deb13_all.deb ' ] ||
     fail "staged: $(staged)"
 # The folder they go to, as the one they come from: the last build's packages again.
-again() { sh "$tree/tools/stage-debs.sh" "$tree/config/packages.chroot" >"$work/log" 2>&1; }
+again() { sh "$tree/tools/build/stage-debs.sh" "$tree/config/packages.chroot" >"$work/log" 2>&1; }
 echo older >"$tree/config/packages.chroot/vesper-a_0.9-1+deb13_amd64.deb"
 again || { cat "$work/log" >&2; fail "stage-debs deleted the packages it was given"; }
 [ "$(staged | tr '\n' ' ')" = 'other_1_amd64.deb vesper-a_2.0-1+deb13_amd64.deb vesper-b_2.0-1+deb13_all.deb ' ] &&
@@ -404,7 +404,7 @@ if again; then fail "stage-debs accepted a folder without vesper-b"; fi
     fail "stage-debs deleted a package it was given, and then stopped"
 echo b >"$debs/vesper-b_2.0-1+deb13_amd64.deb"
 refuses "two of a package" "2 .debs of vesper-b"
-if sh "$tree/tools/stage-debs.sh" "$work/nowhere" >/dev/null 2>&1; then fail "stage-debs accepted a missing folder"; fi
+if sh "$tree/tools/build/stage-debs.sh" "$work/nowhere" >/dev/null 2>&1; then fail "stage-debs accepted a missing folder"; fi
 echo 'PASS: stage-debs.sh'
 
 # The 0970 hook, with stand-ins for dpkg on an image with every package in it.

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=$(mktemp -d /tmp/vesper-gen.XXXXXXXX)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -1811,7 +1811,7 @@ python39_generators() {
 }
 
 # The package's script on a wallpaper whose contents/ is the given folder, without pictures
-# from default-wallpapers/ (tests/default_wallpapers_test.sh has those).
+# from default-wallpapers/ (tests/shell/default_wallpapers_test.sh has those).
 finish_wallpaper() {
     package=$(mktemp -d "$work/package.XXXXXXXX")
     mkdir -p "$package/share/wallpapers/Vesper" "$package/share/sddm/themes/vesper" "$package/pictures"

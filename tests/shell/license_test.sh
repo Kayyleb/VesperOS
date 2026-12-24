@@ -3,7 +3,7 @@
 # text, and what we ship (Plasma packages, vesper-search, the image) says GPL-3.0-or-later.
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
