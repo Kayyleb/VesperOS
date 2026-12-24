@@ -20,7 +20,9 @@
 # checks or the installer are running does nothing.
 #
 # A time zone already set in the live session becomes the one the installer's Location page
-# starts on, in place of our placeholder (/etc/calamares/modules/locale.conf).
+# starts on, in place of our placeholder (/etc/calamares/modules/locale.conf). The file as
+# shipped is kept beside it (locale.conf.shipped), and each start begins from that one, so a
+# zone that was set and taken back doesn't stay.
 #
 # Tests set VESPER_LIVE_MEDIUM (the live medium's mount point), VESPER_LOCALE_CONF and
 # VESPER_ZONE_TAB.
@@ -42,12 +44,19 @@ mounted=
 cleanup() {
 	if [ -n "$mounted" ]; then
 		# If the mount is busy, detach it lazily: the installer must not start with it.
-		{ sudo -n umount "$mounted" || sudo -n umount -l "$mounted"; } 2>/dev/null &&
+		# findmnt has the last word: a failed umount may only mean it was gone already.
+		if { sudo -n umount "$mounted" || sudo -n umount -l "$mounted"; } 2>/dev/null ||
+			gone "$mounted"; then
 			rmdir "$mounted" 2>/dev/null
-		mounted=
+			mounted=
+		fi
 	fi
-	[ -z "$tmp" ] || rmdir "$tmp" 2>/dev/null
-	tmp=
+	[ -z "$tmp" ] || [ -n "$mounted" ] || { rmdir "$tmp" 2>/dev/null; tmp=; }
+}
+# gone DIRECTORY: nothing is mounted there (findmnt says so with 1, and only with 1).
+gone() {
+	findmnt -rno SOURCE --mountpoint "$1" >/dev/null 2>&1
+	[ $? -eq 1 ]
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
@@ -106,6 +115,13 @@ for dev in $esps; do
 	fi
 done
 cleanup
+if [ -n "$mounted" ]; then
+	# The installer would change a partition that is in use. $dev is the last one looked at.
+	kdialog --title "Install Vesper" --error "Vesper looked at the EFI partition $dev and couldn't let go of it again, so it isn't safe to start the installer now.
+
+Nothing on this computer was changed. Restart it from the Vesper live system, then open \"Install Vesper\" again."
+	exit 1
+fi
 
 steps='To install Vesper beside it:
 1. In the installer, choose "Manual partitioning".
@@ -143,23 +159,30 @@ if [ -n "$msg" ]; then
 		--continue-label "Continue to the installer" || exit 0
 fi
 
+# replace FILE: standard input becomes FILE, in two steps, so the installer never reads half.
+replace() { sudo -n tee "$1.new" >/dev/null 2>&1 && sudo -n mv "$1.new" "$1" 2>/dev/null; }
+
 # use_live_zone: only a zone Calamares knows (it reads the same zone.tab, and takes New York
-# for any other), so the live session's own Etc/UTC changes nothing. The zone's name goes
-# into a file, never into a command. If anything fails, the page starts as it did.
+# for any other), so the live session's own Etc/UTC leaves the placeholder. The zone's name
+# goes into a file, never into a command. If anything fails, the page starts as it would have.
 use_live_zone() {
 	conf=${VESPER_LOCALE_CONF:-/etc/calamares/modules/locale.conf}
-	zone=$(timedatectl show --property=Timezone --value 2>/dev/null) || return 0
-	[ -n "$zone" ] && [ -f "$conf" ] || return 0
-	new=$(printf '%s\n' "$zone" | awk '
-		FILENAME == "-" { zone = $0; slash = index(zone, "/"); next }
-		FILENAME == ARGV[2] { if (slash > 1 && !/^#/ && $3 == zone) known = 1; next }
-		!known { exit }
-		/^region:/ { $0 = "region: \"" substr(zone, 1, slash - 1) "\"" }
-		/^zone:/ { $0 = "zone: \"" substr(zone, slash + 1) "\"" }
-		{ print }' - "${VESPER_ZONE_TAB:-/usr/share/zoneinfo/zone.tab}" "$conf" 2>/dev/null) || return 0
-	[ -n "$new" ] && [ "$new" != "$(cat "$conf")" ] || return 0
-	# In two steps, so the installer never reads half a file.
-	printf '%s\n' "$new" | sudo -n tee "$conf.new" >/dev/null 2>&1 && sudo -n mv "$conf.new" "$conf" 2>/dev/null
+	[ -f "$conf" ] || return 0
+	shipped=$conf
+	[ ! -f "$conf.shipped" ] || shipped=$conf.shipped
+	new=$(cat "$shipped") && [ -n "$new" ] || return 0
+	zone=$(timedatectl show --property=Timezone --value 2>/dev/null) || zone=
+	export zone
+	if awk '!/^#/ && $3 == ENVIRON["zone"] && index($3, "/") > 1 { known = 1 } END { exit !known }' \
+		"${VESPER_ZONE_TAB:-/usr/share/zoneinfo/zone.tab}" 2>/dev/null; then
+		new=$(awk 'BEGIN { zone = ENVIRON["zone"]; slash = index(zone, "/") }
+			/^region:/ { $0 = "region: \"" substr(zone, 1, slash - 1) "\"" }
+			/^zone:/ { $0 = "zone: \"" substr(zone, slash + 1) "\"" }
+			{ print }' "$shipped") && [ -n "$new" ] || return 0
+	fi
+	[ "$new" != "$(cat "$conf")" ] || return 0
+	[ -f "$conf.shipped" ] || replace "$conf.shipped" <"$conf" || return 0
+	printf '%s\n' "$new" | replace "$conf"
 	return 0
 }
 use_live_zone

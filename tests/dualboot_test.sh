@@ -54,6 +54,11 @@ case $tool in
     findmnt)
         if [ "$#" = 3 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = "$VESPER_LIVE_MEDIUM" ]; then
             printf '%s\n' "$medium_source"
+        elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = --mountpoint ] &&
+            [ "${4#"$TMPDIR"/}" != "$4" ]; then
+            # The launcher asks whether its probe is still mounted (a link, here).
+            [ -L "$4" ] || exit 1
+            echo /dev/probe
         elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = --mountpoint ]; then
             cat "$calls/sources"
             exit "$findmnt_status"
@@ -67,11 +72,21 @@ case $tool in
     sudo)
         [ "${1:-}" = -n ] || bad_call "$@"
         shift
-        # Besides mounts, only locale.conf is written, whole and then moved into place.
+        # Besides mounts, only locale.conf and its copy are written, whole and then moved
+        # into place.
         case $1:$# in
             mount:*|umount:*) exec "$@" ;;
-            tee:2) [ "$2" = "$VESPER_LOCALE_CONF.new" ] && [ "$tee_status" = 0 ] || exit 1; exec "$@" ;;
-            mv:3) [ "$2 $3" = "$VESPER_LOCALE_CONF.new $VESPER_LOCALE_CONF" ] || bad_call "$@"; exec "$@" ;;
+            tee:2)
+                case $2 in "$VESPER_LOCALE_CONF.new"|"$VESPER_LOCALE_CONF.shipped.new") ;; *) bad_call "$@" ;; esac
+                [ "$tee_status" = 0 ] || exit 1
+                exec "$@" ;;
+            mv:3)
+                case "$2 $3" in
+                    "$VESPER_LOCALE_CONF.new $VESPER_LOCALE_CONF") ;;
+                    "$VESPER_LOCALE_CONF.shipped.new $VESPER_LOCALE_CONF.shipped") ;;
+                    *) bad_call "$@" ;;
+                esac
+                exec "$@" ;;
             *) bad_call "$@" ;;
         esac ;;
     timedatectl)
@@ -104,13 +119,16 @@ case $tool in
         [ -L "$1" ] || bad_call "$@"
         if [ "$lazy" = 0 ]; then
             [ "$plain_umount_status" = 0 ] || exit "$plain_umount_status"
+        else
+            [ "$lazy_umount_status" = 0 ] || exit "$lazy_umount_status"
         fi
         rm "$1"
         mkdir "$1"
         printf '%s\n' "$1" >>"$calls/unmounted" ;;
     kdialog)
         while [ "$#" -gt 0 ]; do
-            if [ "$1" = --warningcontinuecancel ]; then
+            if [ "$1" = --warningcontinuecancel ] || [ "$1" = --error ]; then
+                printf '%s\n' "$1" >"$calls/kind"
                 printf '%s\n' "$2" >"$calls/message"
                 break
             fi
@@ -157,7 +175,8 @@ new_launcher_case() {
     dialog_status=0
     lsblk_status=0
     plain_umount_status=0
-    export medium_source dialog_status lsblk_status plain_umount_status
+    lazy_umount_status=0
+    export medium_source dialog_status lsblk_status plain_umount_status lazy_umount_status
     printf '%s  \n' /dev/sda /dev/sdz >"$disks/rows"
     printf '%s\n' "/dev/sdz1 /dev/sdz $linux_type" >>"$disks/rows"
     for log in devices mounted unmounted; do : >"$calls/$log"; done
@@ -205,7 +224,8 @@ launch() {
         [ ! -e "$calls/kdialog" ] || fail 'unexpected dialog'
     else
         [ "$(grep -cx kdialog "$calls/tools")" = 1 ] || fail 'expected one dialog'
-        [ -s "$calls/message" ] || fail 'expected --warningcontinuecancel with a message'
+        [ -s "$calls/message" ] && [ "$(cat "$calls/kind")" = --warningcontinuecancel ] ||
+            fail 'expected --warningcontinuecancel with a message'
     fi
     if [ "$choice" = cancel ]; then
         [ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares after Cancel'
@@ -289,6 +309,44 @@ printf '<%s>\n' -n umount "$mount_dir" -n umount "$mount_dir" -n umount -l "$mou
 tail -n 10 "$calls/sudo" >actual
 diff -u expected actual || fail 'expected two plain unmounts and a lazy unmount of the probe'
 
+# The probe can't be let go: Calamares must not start on a partition in use, and the mount
+# point stays, since what is under it is the partition's contents.
+new_launcher_case 'neither unmount works'
+partition /dev/sda1 "$gpt" debian
+partition /dev/sda2 "$gpt" empty
+plain_umount_status=1
+lazy_umount_status=1
+if run_launcher; then fail 'the launcher succeeded'; fi
+[ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
+[ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares with the probe still mounted'
+[ "$(cat "$calls/devices")" = /dev/sda1 ] || fail 'went on to the next partition'
+[ "$(cat "$calls/kind")" = --error ] || fail 'the dialog offers to continue'
+message_has /dev/sda1
+message_has 'Nothing on this computer was changed'
+message_has 'Restart'
+mount_dir=$(cat "$calls/mounted")
+[ -L "$mount_dir" ] || fail 'the probe mount is gone, so this tests nothing'
+unlink "$mount_dir"
+rmdir "${mount_dir%/*}"
+
+# umount fails because the mount is gone already (here: before the launcher asks).
+new_launcher_case 'already unmounted by something else'
+partition /dev/sda1 "$gpt" empty
+plain_umount_status=1
+lazy_umount_status=1
+cat >bin/umount-gone <<'SH'
+#!/bin/sh
+for dir do :; done
+[ ! -L "$dir" ] || { unlink "$dir"; mkdir "$dir"; }
+exit 32
+SH
+chmod +x bin/umount-gone
+ln -sf umount-gone bin/umount
+run_launcher || fail 'launcher returned non-zero'
+[ -e "$calls/calamares-install-debian" ] || fail 'did not start Calamares although nothing is mounted'
+[ -z "$(cd "$TMPDIR" && find . ! -name . -print)" ] || fail 'temporary mount directory leaked'
+ln -sf stub bin/umount
+
 new_launcher_case 'unreadable and Debian ESPs'
 partition /dev/sda1 "$gpt" unreadable
 partition /dev/sda2 "$gpt" debian
@@ -319,6 +377,12 @@ zone_case() {  # LIVE-ZONE REGION ZONE: what the installer reads.
     grep -vE '^(region|zone):' "$calls/locale.seen" | diff -u expected - || fail 'other lines of locale.conf changed'
     [ ! -e "$VESPER_LOCALE_CONF.new" ] || fail 'left locale.conf.new behind'
 }
+zone_case Europe/Berlin Europe Berlin
+# Opened again after the zone was taken back, the page starts as shipped.
+zone_case Etc/UTC Atlantic St_Helena
+cmp -s "$shipped_locale" "$VESPER_LOCALE_CONF" || fail 'locale.conf is not as shipped'
+zone_case Europe/Berlin Europe Berlin
+zone_case '' Atlantic St_Helena
 zone_case Europe/Berlin Europe Berlin
 zone_case America/Argentina/Buenos_Aires America Argentina/Buenos_Aires
 zone_case Atlantic/St_Helena Atlantic St_Helena
