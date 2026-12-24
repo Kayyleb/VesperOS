@@ -46,8 +46,7 @@ translations change, and Debian's one patch adds a build dependency.
 - **Build a Vesper app, from KDE's design, not a fork or KDE's distro hooks.** One QML
   window on `qml6` and Kirigami, like Vesper Settings, at `/usr/share/vesper/welcome/`,
   started by `/usr/local/bin/vesper-welcome`. No compiled code. Taken from KDE's Welcome
-  Center as design, written anew: its modes (live, first login), its footer (Skip or
-  Back, page dots, Next or Finish), its page layout (heading, one paragraph, content), its
+  Center as design, written anew: its modes (live, first login), its page dots, its
   use of plasma-nm's QML module (`org.kde.plasma.networkmanagement`, `NetworkStatus`,
   behind a Loader with a fallback) and the live installer button. No KDE file is copied
   (owner decision 8).
@@ -109,22 +108,28 @@ translations change, and Debian's one patch adds a build dependency.
 
 ## Pages
 
-Each page: a heading, one or two short paragraphs, at most two buttons. English only, as
+Every page has one layout, centered: a picture (the logo, or the icon of what the page is
+about), a large heading, one or two short lines, the page's own content if it has any (step
+3b's cards and swatches go here, between the lines and the buttons), then one main button in
+the accent color and at most one quiet alternative, which is only text. Below them Back (not
+on the first page) and the page dots. No two controls on a page do the same thing, so there is
+no Skip or Next beside a page's own buttons; a QML test checks that. The window is as large as
+its pages need and stays the same size, and the main button stays in place. English only, as
 Settings is today.
 
 ### Live session
 
-1. **Try or install.** "Welcome to Vesper. You're running it from the USB stick: try it,
-   or install it on this computer." **Install Vesper** (the same launcher as the desktop
-   icon, `calamares-install-debian.desktop`, which runs `vesper-install`) and **Keep
-   trying** (next page). The installer opens above Welcome, which stays open. If the
+1. **Try or install.** "Welcome to Vesper. Try it for as long as you like, or install it on
+   this computer. Changes you make now are lost when you shut down." (No "USB stick": it may be
+   a virtual machine.) **Install Vesper** (the same launcher as the desktop
+   icon, `calamares-install-debian.desktop`, which runs `vesper-install`), and quietly **Try
+   it first** (next page). In small print, how to turn the screen reader on. The installer opens above Welcome, which stays open. If the
    launcher is missing, the button is hidden and the page says the installer wasn't found
    (the desktop icon is a copy of the same launcher, so it would be missing too).
-2. **Network and offline.** Connection state from plasma-nm, updated live, and **Wi-Fi &
-   Network settings** (`kcmshell6 kcm_networkmanagement`). Then what works offline:
-   installing Vesper, every preinstalled app, the launcher and Settings; and what needs
-   the internet: Discover and Flathub, updates, the web. Changes made in the live session
-   are lost at shutdown. **Finish** closes it.
+2. **With or without internet.** "You can install Vesper and use its apps without internet.
+   Discover, updates and the web need it", and the connection state from plasma-nm, updated
+   live. **Start using Vesper** closes it; quietly, **Wi-Fi & Network settings** (`kcmshell6
+   kcm_networkmanagement`).
 
 No AI page, no appearance page and no app store page in the live session (M4: nothing AI
 runs there).
@@ -143,7 +148,7 @@ runs there).
    reached, and only `vesper-ai-tier --files-only` (M4 plan, "Before the choice, files
    only"): `/proc` and `/sys`, no llama.cpp, Vulkan or CUDA code. It shows each tier this
    computer can run, with what it does, its download and its disk space, and **Off** as an
-   equal card. Nothing is preselected. **Next** without a choice is allowed and keeps AI
+   equal card. Nothing is preselected. **Continue** without a choice is allowed and keeps AI
    unchosen (nothing runs; Settings offers it, without reminders). Choosing a tier records it through M4's
    command; M4 then checks the GPU backend and downloads when there is a network, and the
    page says so. On an unencrypted disk the page says the AI index is as readable as the
@@ -162,7 +167,7 @@ runs there).
    decision in the updates plan.
 7. **Tour.** The launcher (Meta, or the dock's first button; search apps, files and
    settings), the dock, the top bar (tray and clock), Settings (**Open Settings** runs
-   `vesper-settings`) and File Search. **Finish** closes it.
+   `vesper-settings`) and File Search. **Start using Vesper** closes it.
 
 ### The privacy statement
 
@@ -204,14 +209,16 @@ The rows are one list, `claims` in `Privacy.qml`. They are kept true three ways:
 - **Build hook** (`0470-network-claims`, a hook of its own), the main one: everything the
   image starts at boot, at login or on a schedule must be on an allowlist: units of every type
   that a `.wants`, `.requires` or `.upholds` folder or a drop-in starts (system and user, new
-  users' home included), autostart entries, cron jobs, and init scripts without a unit. Each
-  is marked "contacts no server", "only after the user asked", or tied to a row of `claims`
-  (`claim:updates` and `claim:clock` so far; step 3b names its rows the same, and checks that).
-  A package that brings a new one fails the build until someone looks at it. It doesn't follow
-  what those start in turn (a unit's own `Wants=`, D-Bus services, kded's modules). Also: the
-  connectivity package and `popularity-contest` are absent, apt downloads nothing by itself,
-  and KDE's usage data, automatic crash reports and time zone lookup (kded's `geotimezoned`,
-  which asks `geoip.kde.org`) are left at their default (off).
+  users' home included), autostart entries, cron jobs, init scripts without a unit, and the
+  scripts run when a network connects (NetworkManager's dispatcher, ifupdown) or at login
+  (Plasma's env and shutdown folders, `Xsession.d`, `profile.d`). Each is marked "contacts no
+  server", "only after the user asked", or tied to a row of `claims` (`claim:updates` and
+  `claim:clock` so far; step 3b names its rows the same, and checks that). A package that
+  brings a new one fails the build until someone looks at it. It doesn't follow what those
+  start in turn (a unit's own `Wants=`, D-Bus services, kded's modules). Also: the connectivity
+  package and `popularity-contest` are absent, apt downloads nothing by itself, and KDE's usage
+  data, automatic crash reports and time zone lookup (kded's `geotimezoned`, which asks
+  `geoip.kde.org`) are left at their default (off).
 - **Runtime, in the boot test:** the firewall's live rules, AppArmor and listening sockets
   (`tests/boot/check-privacy.sh`, PRs #39 and #45, done).
 - **Network capture**, on an installed disk (the updates plan's gate), not the live ISO:
@@ -270,11 +277,14 @@ the page says "connected to a network", never "online".
 - **Light and dark:** follows the color scheme, including a change made on the Look page.
 - **Motion:** only Kirigami's durations, so turning animations off in Plasma turns them
   off here.
-- **Size:** 36 by 30 grid units, clamped to 90% of `Screen.desktopAvailableWidth` and
+- **Size:** 34 by 28 grid units (or lines of text, once the font is larger than those), clamped to 90% of `Screen.desktopAvailableWidth` and
   `Screen.desktopAvailableHeight`; at least 22 by 20. On 1280x720 at 125% (1024x576
-  logical, less the top bar and dock) the window is about 920 by 410 and each page
-  scrolls. A QML test loads every page at 920 by 410 and checks that the footer and the
-  page's buttons stay inside the window.
+  logical, less the top bar and dock) the window is about 610 by 410. The words scroll when
+  they don't fit, and the picture gives way to them; the buttons, Back and the dots are outside
+  what scrolls. A QML test loads every page at three sizes, the minimum among them, and checks,
+  with the usual font and a large one, that they stay inside the window.
+- **Icon:** Welcome has its own (the logo's tile with its colors the other way round), and the
+  installer's carries a badge, so the dock doesn't show the launcher's icon three times.
 
 ## Steps (one PR each, each updating the README with what it ships)
 
@@ -348,13 +358,13 @@ Look page):
   the Tab order), and waits for the guest to report a
   `calamares` process. Calamares runs as root (Debian's `calamares-install-debian` starts
   it with `pkexec`), so the screenshot must show its window, and above Welcome:
-  at least 25% of a strip beside Welcome changes, which only the wider installer reaches (40%
-  measured in CI), and at least 1% of the middle of the screen, where Welcome is (6.4%
+  at least 20% of a strip beside Welcome changes, which only the wider installer reaches (30%
+  measured, more with window shadows), and at least 1% of the middle of the screen, where Welcome is (14%
   measured; both windows are light, so most pixels stay alike). The guest ends it with `sudo -n pkill -x calamares` (the live user has
   passwordless sudo, which `vesper-install` and Debian's wrapper already use), then
   waits until `vesper-install`'s lock in `$XDG_RUNTIME_DIR` is free again, so the
   wrapper has restored `/etc/fstab`;
-- Tab to **Keep trying**, Enter, then Tab to **Finish**, Enter, and takes the baseline of
+- Tab to **Try it first**, Enter, then Tab to **Start using Vesper**, Enter, and takes the baseline of
   the desktop;
 - later, starts `vesper-welcome --first-login` through KRunner, moves to the Look page
   with Alt+Right, picks an accent with the keyboard, has the guest confirm
