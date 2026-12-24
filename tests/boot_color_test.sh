@@ -529,6 +529,7 @@ class KRunner:
         text = self.text
         with (fixtures / "guest-lines").open("a") as log:
             print(text, file=log)
+        (fixtures / "line-at").write_text(str(now))
         step, garble, times = self.garbled.get(failure, (None, None, 0))
         if step and re.search(rf" {step}\b", text) and self.tries < times:
             self.tries += 1
@@ -1088,7 +1089,9 @@ typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
  for try in 1 2 3; do [ -s "$output/step-4-vesper-$try.png" ]; done
  if grep ' 4 ' "$output/guest-steps.log"; then exit 1; fi)
 (launcher_failure=step-hangs boot_case 'a step hangs' desktop desktop 1 \
-    '^file probe setup failed: .* The guest says: not done after 300s \(guest-report\.log\)$')
+    '^file probe setup failed: .* The guest says: not done after 300s \(guest-report\.log\)$'
+ # Its failure ends the wait at once.
+ [ "$(cat "$work/clock")" -eq "$(cat "$work/line-at")" ])
 (launcher_failure=late-switch boot_case 'the switch is late' desktop desktop 0 "${light_pass}$")
 (more_steps=yes launcher_failure=lost-keys boot_case 'keys lost in the edit, all of it again' desktop desktop 0 "${light_pass}$"
  grep -q '^::warning::the file check needed a second try' "$work/out"
