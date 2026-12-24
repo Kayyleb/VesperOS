@@ -41,17 +41,20 @@ bin=$work/bin
 mkdir -p "$bin"
 # apt-get: writes its arguments to calls, then does what $FAKE/plan's next line says.
 #   ok | offline | server | space | lock | deps (needs Debian's lists) | broken
-# "check" takes a line only if that is lock. $FAKE/NAME.state is what dpkg says of a package.
+# "check" takes a line only if that is lock; overtaken is a lock that it doesn't see coming. $FAKE/NAME.state is what dpkg says of a package.
 cat >"$bin/apt-get" <<'FAKE'
 #!/bin/sh
 action=
-for a in "$@"; do case $a in update) action=update ;; check) action=check ;; install) action=${action:-install} ;; --download-only) action=download ;; esac; done
+for a in "$@"; do case $a in update) action=update ;; check) action=check ;; install) action=${action:-install} ;; --download-only) action=download ;; --reinstall) action=reinstall ;; esac; done
 echo "$action $*" >>"$FAKE/calls"
 # As the real one: progress on descriptor 3 only when asked for.
 case " $* " in *' APT::Status-Fd=3 '*) ;; *) exec 3>/dev/null ;; esac
 for a in "$@"; do case $a in Dir::Etc::Preferences=*) cp "${a#*=}" "$FAKE/preferences.$action" ;; esac; done
 step=$(sed -n 1p "$FAKE/plan")
-[ "$action" != check ] || [ "$step" = lock ] || exit 0
+if [ "$action" = check ]; then
+	ls "$VESPER_ROOT/var/lib/vesper" >"$FAKE/seen.note.waiting"
+	[ "$step" = lock ] || exit 0
+fi
 sed 1d "$FAKE/plan" >"$FAKE/plan.new"; mv "$FAKE/plan.new" "$FAKE/plan"
 if [ "$action" = update ]; then
 	echo 'dlstatus:1:50.0:Retrieving file 1 of 1' >&3
@@ -62,14 +65,19 @@ ok) ;;
 offline) echo "E: Failed to fetch https://x  Could not resolve 'x'" >&2; exit 100 ;;
 server) echo "E: The repository 'https://x stable Release' is not signed." >&2; exit 100 ;;
 space) echo "E: You don't have enough free space in /var/cache/apt/archives/." >&2; exit 100 ;;
-lock) echo 'E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1 (x)' >&2; exit 100 ;;
+lock | overtaken) echo 'E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1 (x)' >&2; exit 100 ;;
 deps) echo 'E: Unable to correct problems, you have held broken packages.' >&2; exit 100 ;;
 broken)
 	if [ "$action" = install ]; then echo half-configured >"$FAKE/brave-origin.state"; echo triggers-pending >"$FAKE/menus.state"; fi
 	echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2; exit 100 ;;
 esac
 case $action in
+reinstall) # the packages named, and what was waiting for them
+	for package in "$@"; do
+		[ ! -e "$FAKE/$package.state" ] || echo installed >"$FAKE/$package.state"
+	done ;;
 download)
+	[ ! -e "$FAKE/on.download" ] || . "$FAKE/on.download"
 	echo 'dlstatus:1:42.7:Retrieving file 1 of 2 (3s remaining)' >&3
 	sleep 0.3; cp "$FAKE/run/status" "$FAKE/seen.download" ;;
 install)
@@ -77,6 +85,7 @@ install)
 	echo 'pmstatus:libfoo:amd64:nonsense' >&3
 	sleep 0.3; cp "$FAKE/run/status" "$FAKE/seen.install"
 	ls "$VESPER_ROOT/var/lib/vesper" >"$FAKE/seen.note"
+	cp "$FAKE/synced" "$FAKE/seen.synced"
 	mkdir -p "$VESPER_ROOT/usr/bin"; : >"$VESPER_ROOT/usr/bin/brave-origin-stable"
 	chmod +x "$VESPER_ROOT/usr/bin/brave-origin-stable"
 	echo installed >"$FAKE/brave-origin.state"; echo installed >"$FAKE/brave-keyring.state" ;;
@@ -112,10 +121,17 @@ case $1 in
 	done ;;
 --remove)
 	for package in "$@"; do :; done
+	# As the real one: not while Brave, unpacked, needs it.
+	if [ "$package" = brave-keyring ] && grep -qxE 'unpacked|half-configured|installed' "$FAKE/brave-origin.state" 2>/dev/null; then exit 1; fi
 	rm -f "${FAKE:?}/${package:?}.state"
 	[ "$package" != brave-origin ] || rm -f "${VESPER_ROOT:?}/usr/bin/brave-origin-stable" ;;
 *) echo "dpkg $*" >>"$FAKE/unexpected" ;;
 esac
+FAKE
+# sync: which files that are there it put on the disk.
+cat >"$bin/sync" <<'FAKE'
+#!/bin/sh
+for f in "$@"; do [ ! -f "$f" ] || basename "$f" >>"$FAKE/synced"; done
 FAKE
 chmod +x "$bin"/*
 
@@ -174,7 +190,8 @@ for step in download install; do
 done
 grep '^install' "$FAKE/calls" | grep -q -- ' --no-download ' || fail 'fresh install: the install step must use what was downloaded'
 ! grep -Eiq 'allow-(unauthenticated|insecure)|force-yes|trusted=yes' "$FAKE/calls" "$installer" || fail 'signature checks must stay on'
-same "$(cat "$FAKE/seen.note")|$(noted)" 'browser-installing|no' 'fresh install: noted on disk while it runs, and no longer'
+same "$(cat "$FAKE/seen.note")|$(noted)" 'browser-installing|no' 'fresh install: noted while it runs, and no longer'
+same "$(cat "$FAKE/seen.synced" 2>/dev/null)" browser-installing 'fresh install: the note must be on the disk before anything changes'
 # Brave's packages from Brave's server only, both times apt chooses; other settings stay.
 for step in download install; do
 	same "$(cat "$FAKE/preferences.$step")" 'Package: brave-origin brave-keyring
@@ -228,7 +245,7 @@ run_installer
 same "$(state)|$(actions)" 'run1 done|update download download download install ' 'waits for the lock'
 setup locked-first lock lock ok
 run_installer
-same "$(state)|$(cut -d ' ' -f 1 "$FAKE/calls" | tr '\n' ' ')" 'run1 done|check check check update download install ' 'waits for the lock before it looks at what is unfinished'
+same "$(state)|$(cut -d ' ' -f 1 "$FAKE/calls" | tr '\n' ' ')" 'run1 done|check check check update download check install ' 'waits for the lock before it looks at what is unfinished'
 same "$(cat "$FAKE/seen.update")" 'run1 wait' 'waits for the lock: the window is told'
 
 setup nokey
@@ -248,7 +265,7 @@ echo triggers-pending >"$FAKE/menus.state"
 : >"$FAKE/brave-origin.stuck"
 run_installer
 same "$(grep '^dpkg' "$FAKE/calls" | tr '\n' '|')" \
-	'dpkg --remove --force-remove-reinstreq brave-keyring|dpkg --configure -a|dpkg --remove --force-remove-reinstreq brave-origin|' \
+	'dpkg --remove --force-remove-reinstreq brave-keyring|dpkg --configure -a|dpkg --remove --force-remove-reinstreq brave-origin|dpkg --remove --force-remove-reinstreq brave-keyring|' \
 	'after an install cut short: repairs first'
 same "$(state)|$(cat "$FAKE/menus.state")|$(noted)" 'run1 done|installed|no' 'after an install cut short: status'
 # Cut off in the last moment: finished without the network.
@@ -268,6 +285,67 @@ same "$(state)|$(actions)|$(noted)" 'run1 done|dpkg update download install |no'
 setup fails-early ok ok space
 run_installer
 same "$(state)|$(noted)" 'run1 failed space|no' 'fails before dpkg: not noted'
+
+# Cut off while a package from Debian was unpacked, which dpkg --configure -a passes over.
+setup cut-short-dependency
+: >"$root/$note"
+echo half-installed >"$FAKE/libnew.state"
+run_installer
+same "$(state)|$(cat "$FAKE/libnew.state")|$(noted)" 'run1 done|installed|no' 'a dependency cut off while unpacking'
+grep '^reinstall' "$FAKE/calls" | grep -q -- ' --no-remove .* libnew$' || fail 'a dependency cut off while unpacking: apt must be given its name, and remove nothing'
+setup cut-short-dependency-offline offline
+: >"$root/$note"
+echo half-installed >"$FAKE/libnew.state"
+run_installer
+same "$(state)|$(noted)" 'run1 failed offline|noted' 'a dependency cut off, no network: tries again later'
+# The keyring can't be taken away while Brave, unpacked, needs it.
+for noted in no yes; do
+	setup "cut-short-keyring-$noted"
+	[ $noted = no ] || : >"$root/$note"
+	has_brave unpacked
+	echo half-installed >"$FAKE/brave-keyring.state"
+	: >"$FAKE/brave-origin.stuck"
+	run_installer
+	same "$(state)|$(actions)" 'run1 done|dpkg dpkg dpkg dpkg update download install ' "the keyring half unpacked and Brave waiting for it (noted: $noted)"
+done
+
+# Another program takes apt's lock just before the install: no note may stay while that
+# works, or its packages would count as ours if the power went.
+setup overtaken ok ok overtaken lock
+run_installer
+same "$(state)|$(noted)|$(actions)" 'run1 done|no|update download install install ' 'overtaken by another program'
+same "$(cat "$FAKE/seen.note.waiting")" '' 'overtaken by another program: noted as installing while waiting for it'
+setup overtaken-cut-short ok ok
+cat >"$FAKE/on.download" <<'SH'
+echo unpacked >"$FAKE/unrelated.state"
+SH
+run_installer
+same "$(state)|$(noted)|$(actions)" 'run1 failed pending|no|update download ' 'something was left unfinished during the download'
+same "$(cat "$FAKE/unrelated.state")" unpacked 'something was left unfinished during the download: it was set up'
+
+# The window's advice for all that, followed word for word: then Brave can be installed.
+advice=$(sed -n 's/^ *"pending": .* in a terminal with: \(sudo .*\)",$/\1/p' "$inc/usr/share/vesper/browser/Main.qml")
+[ -n "$advice" ] || fail 'the window has no advice for an update cut short'
+printf '#!/bin/sh\nprogram=$1; shift; exec sh "$SOURCE$program" "$@"\n' >"$bin/sudo"
+chmod +x "$bin/sudo"
+for left in half-installed unpacked half-configured triggers-pending; do
+	setup "advice-$left"
+	echo "$left" >"$FAKE/unrelated.state"
+	: >"$root/var/lib/dpkg/updates/0001"
+	run_installer
+	same "$(state)" 'run1 failed pending' "advice ($left): before"
+	rm "$FAKE/run/status"
+	PATH="$bin:$PATH" VESPER_ROOT="$root" RUNTIME_DIRECTORY="$FAKE/run" VESPER_LOCK_WAIT=0 SOURCE="$inc" sh -c "$advice" >"$FAKE/out" 2>&1 ||
+		fail "advice ($left): failed: $(cat "$FAKE/out")"
+	[ ! -e "$FAKE/run/status" ] || fail "advice ($left): wrote to the window's status file"
+	run_installer
+	same "$(state)" 'run1 done' "advice ($left): afterwards"
+done
+setup advice-stuck
+echo unpacked >"$FAKE/unrelated.state"
+: >"$FAKE/unrelated.stuck"
+run_installer --repair
+[ "$status" != 0 ] && grep -q 'Still not finished.*: unrelated ' "$FAKE/out" || fail "repair that didn't work: must say so: $(cat "$FAKE/out")"
 
 # Another program's update was cut short. Anyone at the computer can start this service, so
 # it must not run what those packages do when they are set up.
