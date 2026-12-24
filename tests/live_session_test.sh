@@ -137,6 +137,22 @@ state=$root/var/lib/live/config/vesper-session
     fail 'live-session component recorded completion after the kscreenlockerrc write failed'
 echo 'PASS: failed kscreenlockerrc write exits non-zero without recording completion'
 
+# The notifier's rewrite fails (a full RAM overlay): not done, and the entry is as it was.
+mkdir "$work/bin"
+printf '#!/bin/sh\necho half\nexit 2\n' >"$work/bin/awk"
+chmod +x "$work/bin/awk"
+root=$work/failed-notifier
+notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
+mkdir -p "$(dirname "$notifier")"
+cp "$work/org.kde.discover.notifier.desktop" "$notifier"
+if PATH="$work/bin:$PATH" VESPER_LIVE_ROOT="$root" sh "$component" >"$root/stdout" 2>&1; then
+    fail 'live-session component succeeded although the notifier rewrite failed'
+fi
+[ ! -e "$root/var/lib/live/config/vesper-session" ] ||
+    fail 'live-session component recorded completion after the notifier rewrite failed'
+cmp -s "$work/org.kde.discover.notifier.desktop" "$notifier" || fail 'a failed rewrite changed the notifier entry'
+echo 'PASS: a failed notifier rewrite exits non-zero without recording completion'
+
 python3 -I - "$work" <<'PY'
 import re
 import sys
