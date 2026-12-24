@@ -158,6 +158,7 @@ fn the_index_is_cleaned_only_on_ac_and_away() {
     c.wait_state("current");
     std::fs::remove_file(env.home().join("secret-plan.txt")).unwrap();
     c.wait_gone("secret-plan", "secret-plan.txt");
+    env.wait_unindexed("secret-plan.txt");
     stop(&env, d);
     let due = || {
         vesper_search::store::Store::open(&env.db())
@@ -200,6 +201,7 @@ fn vacuum_stops_when(act: impl FnOnce(&Client, &Stub, &Compositor, Daemon) -> Op
     c.wait_state("current");
     std::fs::remove_file(env.home().join("gone.txt")).unwrap();
     c.wait_gone("gone", "gone.txt");
+    env.wait_unindexed("gone.txt");
     stop(&env, d);
 
     let power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));

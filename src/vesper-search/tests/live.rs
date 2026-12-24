@@ -1416,3 +1416,65 @@ fn a_mount_above_a_root_wakes_its_waiting_retry() {
     assert_eq!(e.walks_queued(), 0);
     assert!(e.store.dirty().unwrap().is_empty());
 }
+
+#[test]
+fn a_checkpoint_blocked_at_start_is_tried_again() {
+    let t = TempDir::new();
+    let gone = t.file("home/gone");
+    let db = t.path("index.sqlite");
+    let p = Policy::default_for(&t.path("home"), b"");
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    drain(&mut e, &Never);
+    let reader = rusqlite::Connection::open(&db).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM entries;")
+        .unwrap();
+    // Deleted, and the daemon ends before the reader lets the WAL be emptied.
+    e.store.delete_subtree(id(&e, &gone)).unwrap();
+    drop(e);
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    assert!(e.needs_checkpoint, "still owed");
+    drop(reader);
+    e.flush_deleted().unwrap();
+    assert!(!e.needs_checkpoint);
+    assert_eq!(fs::metadata(t.path("index.sqlite-wal")).unwrap().len(), 0);
+    // With nothing owed, none is asked for.
+    drop(e);
+    assert!(!start(Store::open(&db).unwrap(), &p).needs_checkpoint);
+}
+
+#[test]
+fn a_folder_without_a_watch_is_read_again_later_and_later_until_it_has_one() {
+    let t = TempDir::new();
+    let gone = t.file("home/sub/gone");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let sub = id(&e, &t.path("home/sub"));
+    e.notify.outcomes.insert(sub, Watched::No);
+    e.routine_reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert!(e.unwatched.contains(&sub));
+    // Not owed, as the routine check isn't: the state says "current", and a restart checks.
+    assert_eq!((e.walks_queued(), e.walks_pending()), (1, 0));
+    assert!(!e.has_work(&Allow) && e.store.dirty().unwrap().is_empty());
+    let mut waits = Vec::new();
+    for _ in 0..9 {
+        waits.push(e.next_retry(&Allow).unwrap().as_secs_f64().round() as u64);
+        assert_eq!(e.next_retry(&Never), None);
+        e.retry_now();
+        drain(&mut e, &Allow);
+    }
+    assert_eq!(waits, [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
+
+    // No event tells of a delete there; the next look does, and adds the watch.
+    fs::remove_file(&gone).unwrap();
+    let new = t.file("home/sub/new");
+    e.notify.outcomes.insert(sub, Watched::Yes);
+    e.retry_now();
+    drain(&mut e, &Allow);
+    assert!(e.store.find(&gone).unwrap().is_none());
+    id(&e, &new);
+    assert!(e.unwatched.is_empty() && e.notify.watched.contains(&sub));
+    assert_eq!(e.walks_queued(), 0);
+    assert_eq!(id(&e, &t.path("home")), root);
+}

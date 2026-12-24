@@ -98,6 +98,13 @@ impl Job {
         }
     }
 
+    /// Makes it the retry after one that had been tried `tries` times before.
+    fn wait(&mut self, tries: u32) {
+        self.tries = tries + 1;
+        let wait = RETRY_FIRST.saturating_mul(1 << tries.min(6)).min(RETRY_MAX);
+        self.not_before = Some(Instant::now() + wait);
+    }
+
     fn due(&self, now: Instant) -> bool {
         self.not_before.is_none_or(|t| now >= t)
     }
@@ -245,7 +252,20 @@ impl<N: Notify> Engine<N> {
                 self.purge(id)?;
             }
         }
-        let known: Vec<PathBuf> = self.store.root_rows()?.into_iter().map(|(_, p)| p).collect();
+        let root_rows = self.store.root_rows()?;
+        // A root inside another is indexed once, as its own. If the outer one has it (it was
+        // indexed before it was made a root), those rows and their watches go: they would
+        // keep the folder from being watched, and its names from an exclusion's purge.
+        for root in self.rules.roots().to_vec() {
+            for (id, outer) in &root_rows {
+                if root != *outer && root.starts_with(outer) {
+                    if let Some(row) = self.store.find_below(*id, outer, &root)? {
+                        self.purge(row)?;
+                    }
+                }
+            }
+        }
+        let known: Vec<PathBuf> = root_rows.into_iter().map(|(_, p)| p).collect();
         let mut added = Vec::new();
         for root in self.rules.roots() {
             if self.rules.excludes(root) || known.contains(root) {
@@ -688,10 +708,6 @@ impl<N: Notify> Engine<N> {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
         }
-        if moved.replaced {
-            // A row deleted: its name leaves the WAL at the next checkpoint.
-            self.needs_checkpoint = true;
-        }
         // Its size and time, checked on disk; and whatever is at the old name now.
         self.hint(to, to_name)?;
         self.hint(from, name)?;
@@ -959,9 +975,7 @@ impl<N: Notify> Engine<N> {
             if !already {
                 self.serials += 1;
                 let mut retry = Job::new(self.serials, scope, self.overflows, false);
-                retry.tries = job.tries + 1;
-                let wait = RETRY_FIRST.saturating_mul(1 << job.tries.min(6)).min(RETRY_MAX);
-                retry.not_before = Some(Instant::now() + wait);
+                retry.wait(job.tries);
                 self.recovery.push(retry);
             }
         }
@@ -977,7 +991,52 @@ impl<N: Notify> Engine<N> {
             self.needs_checkpoint = true;
         }
         self.flush_deleted()?;
+        self.retry_unwatched(scope, job.tries)
+    }
+
+    /// Queues a walk of every root with a folder that has no watch, as no event tells of what
+    /// is deleted or made in one: when the gate allows, and each time later, as retries are.
+    /// It tries to add the watches again. A routine check, not a recovery: it is never done,
+    /// if the kernel's limit is too low. `scope` was walked just now, its `tries`th retry.
+    fn retry_unwatched(&mut self, scope: i64, tries: u32) -> Result<()> {
+        let mut roots = BTreeSet::new();
+        // Folders above an unwatched one looked at already.
+        let mut seen = BTreeSet::new();
+        for id in &self.unwatched {
+            let mut at = *id;
+            while seen.insert(at) {
+                match self.store.row(at)? {
+                    Some(row) if row.parent != 0 => at = row.parent,
+                    Some(_) => {
+                        roots.insert(at);
+                    }
+                    None => break,
+                }
+            }
+        }
+        for root in roots {
+            if self
+                .urgent
+                .iter()
+                .chain(&self.recovery)
+                .any(|j| j.walk.scope == root)
+            {
+                continue;
+            }
+            self.serials += 1;
+            let mut retry = Job::new(self.serials, root, self.overflows, true);
+            retry.wait(if root == scope { tries } else { 0 });
+            self.recovery.push(retry);
+        }
         Ok(())
+    }
+
+    /// Makes every retry due now (for tests).
+    #[doc(hidden)]
+    pub fn retry_now(&mut self) {
+        for job in &mut self.recovery {
+            job.not_before = None;
+        }
     }
 
     /// Walks every root again, at once (the user asked).

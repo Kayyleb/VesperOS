@@ -216,6 +216,7 @@ fn files_created_and_deleted_after_start_appear_and_go() {
     });
     fs::remove_file(&late).unwrap();
     wait("the deleted file to go", 12, || c.names("latecomer").is_empty());
+    env.wait_unindexed("latecomer-otter.txt");
     // A rename shows under the new name only.
     let kept = env.t.file("home/before-name.txt");
     c.wait_match("before-name", "before-name.txt");
@@ -223,6 +224,7 @@ fn files_created_and_deleted_after_start_appear_and_go() {
     wait("the rename", 12, || {
         c.names("after-name") == ["after-name.txt"] && c.names("before-name").is_empty()
     });
+    env.wait_unindexed("before-name.txt");
 }
 
 #[test]
@@ -328,6 +330,39 @@ fn roots_can_be_added_and_removed() {
     // Removing what isn't a root is fine, and changes nothing.
     c.ok("RemoveRoot", escape_path(&extra));
     assert_eq!(c.names("alpha"), ["alpha.txt"]);
+}
+
+#[test]
+fn an_indexed_folder_made_a_root_is_indexed_once_and_can_be_excluded() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = env.running(&["alpha.txt", "work/beta.txt", "work/private/secret-plan.txt"]);
+    c.wait_state("current");
+    let (work, private) = (env.home().join("work"), env.home().join("work/private"));
+    c.ok("AddRoot", work.to_str().unwrap());
+    let db =
+        rusqlite::Connection::open_with_flags(env.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let rows = |raw: &[u8]| -> i64 {
+        db.query_row("SELECT count(*) FROM entries WHERE raw = ?1", [raw], |r| r.get(0))
+            .unwrap()
+    };
+    wait("the new root to be walked", 20, || {
+        rows(work.as_os_str().as_encoded_bytes()) == 1 && c.names("secret-plan") == ["secret-plan.txt"]
+    });
+    c.wait_state("current");
+    assert_eq!(
+        (rows(b"work"), rows(b"secret-plan.txt")),
+        (0, 1),
+        "once, as a root"
+    );
+    c.ok("AddExclude", private.to_str().unwrap());
+    assert!(c.names("secret-plan").is_empty());
+    env.wait_unindexed("secret-plan.txt");
+    env.wait_unindexed("private");
+    // The new root has the watch.
+    env.t.file("home/work/later-gamma.txt");
+    c.wait_match("later-gamma", "later-gamma.txt");
+    fs::remove_file(work.join("beta.txt")).unwrap();
+    env.wait_unindexed("beta.txt");
 }
 
 #[test]

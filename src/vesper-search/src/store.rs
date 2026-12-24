@@ -35,8 +35,8 @@ const STALE_TRIGGERS: &str = "
 CREATE TEMP TRIGGER names_stale_ad AFTER DELETE ON main.entries BEGIN
     UPDATE meta SET value = 1 WHERE key = 'stale' AND value != 1;
 END;
-CREATE TEMP TRIGGER names_stale_au AFTER UPDATE OF lname ON main.entries
-    WHEN old.lname != new.lname BEGIN
+CREATE TEMP TRIGGER names_stale_au AFTER UPDATE OF raw ON main.entries
+    WHEN old.raw != new.raw BEGIN
     UPDATE meta SET value = 1 WHERE key = 'stale' AND value != 1;
 END;
 ";
@@ -1175,7 +1175,10 @@ impl Store {
             },
         };
         store.refresh_kinds()?;
-        store.checkpoint()?;
+        if !store.checkpoint()? {
+            // Still owed to whoever goes on writing (`take_deleted`).
+            store.note_deleted(1);
+        }
         Ok(store)
     }
 
@@ -1793,7 +1796,8 @@ impl Store {
         }
     }
 
-    /// Whether rows were deleted since the last call: their names stay in the WAL until
+    /// Whether rows were deleted or renamed since the last call, or `open` couldn't empty the
+    /// WAL: their names stay in the WAL until
     /// a checkpoint, so the caller owes one once the deletion is committed.
     pub fn take_deleted(&self) -> bool {
         self.deleted.replace(false)
@@ -2313,10 +2317,16 @@ impl Store {
             .map(|(id, raw)| (id, PathBuf::from(OsString::from_vec(raw))))
             .filter(|(_, root)| path.starts_with(root))
             .max_by_key(|(_, root)| root.components().count());
-        let Some((mut id, root)) = best else {
+        let Some((id, root)) = best else {
             return Ok(None);
         };
-        for part in path.strip_prefix(&root).unwrap_or(Path::new("")).components() {
+        self.find_below(id, &root, path)
+    }
+
+    /// The id of the row for `path` in the tree of the root row `id`, whose path is `root`,
+    /// whatever other root is nearer.
+    pub fn find_below(&self, mut id: i64, root: &Path, path: &Path) -> Result<Option<i64>> {
+        for part in path.strip_prefix(root).unwrap_or(Path::new("")).components() {
             match self.lookup(id, part.as_os_str().as_bytes())? {
                 Some(row) => id = row.id,
                 None => return Ok(None),
@@ -2469,6 +2479,8 @@ impl Store {
         else {
             return Ok(Moved { gone, replaced });
         };
+        // The old name leaves the disk as a deleted one does.
+        self.note_deleted(usize::from(self.raw_of(id)?.as_deref() != Some(raw)));
         let d = self.derive(raw, is_dir, size);
         self.conn
             .prepare_cached(
