@@ -14,9 +14,10 @@
 #   NUMBER| ...                its output and, if it failed, what the guest knows about it
 #   ok NUMBER STEP             or: failed NUMBER STEP: why
 # A line that arrived garbled does nothing: the step must be known, and its number the next
-# one. Typed again because its "begin" came late, it does nothing either.
+# one. Typed again because its "begin" came late, it does nothing either. No step's name is
+# the start of another's, so a line cut short can't run the wrong one.
 
-all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved baloo balooback openbaloo dark light report '
+all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved baloo isbaloo openbaloo dark light report '
 
 # shellcheck disable=SC2154  # nonce: see above.
 probe=vesperprobe-$nonce.txt
@@ -273,7 +274,7 @@ baloo_again() {
     [ "$now/$enabled/$active" = baloo/disabled/inactive ]
 }
 
-step_balooback() {
+step_isbaloo() {
     wait_for 15 baloo_again || die "vesper-file-search says '$now', and vesper-search.service is ${enabled:-unknown} and ${active:-unknown}"
 }
 
@@ -293,7 +294,17 @@ step_report() {
 # The probe file listed under another name: a key was lost while it was searched for. In the
 # index, with krunnerrc naming Vesper's search: the launcher didn't load it. Not in the index:
 # the daemon missed it. Neither: the editor didn't save.
+# The earlier steps' own output comes too: one of them may still be running, and what an app
+# that doesn't start prints there (a missing QML module) is not in the journal.
 diagnose() {
+    printf '\n'
+    earlier=1
+    while [ "$earlier" -lt "$number" ]; do
+        printf '$ step %s\n' "$earlier"
+        tail -n 40 "$file.$earlier/log"
+        printf '\n'
+        earlier=$((earlier + 1))
+    done
     echo '$ windows'
     windows 2>&1
     for command in \
@@ -336,7 +347,8 @@ say begin
 timeout 400 sh "$file" run "$number" "$step" >"$state/log" 2>&1
 status=$?
 if [ "$status" -ne 0 ] && [ "$step" != report ]; then diagnose >>"$state/log"; fi
-sed "s/^/$number| /" "$state/log" | send
+# Not sed: it leaves out the line end that the last line may lack.
+LC_ALL=C awk -v number="$number" '{ print number "| " $0 }' "$state/log" | send
 case $status in
     0) say ok ;;
     124) say failed 'not done after 400s' ;;
