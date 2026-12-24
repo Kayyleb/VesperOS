@@ -209,7 +209,9 @@ fn empty_orphans_and_either_sqlite_wal_magic_are_removed() {
         assert!(!side(&db, suffix).exists(), "{suffix}");
     }
     let wal = side(&db, "-wal");
-    fs::write(&wal, [0x37, 0x7f, 0x06, 0x83, 1]).unwrap();
+    let mut other_magic = sqlite_side_contents("-wal");
+    other_magic[3] = 0x83;
+    fs::write(&wal, other_magic).unwrap();
     store::remove_orphan_side_files(&db).unwrap();
     assert!(!wal.exists());
 }
@@ -296,6 +298,71 @@ fn side_files_of_zeros_are_sqlites() {
         fs::write(side(&db, suffix), vec![0; len]).unwrap();
         store::delete_index(&db, store::APPLICATION_ID).unwrap();
         assert!(!db.exists() && !side(&db, suffix).exists(), "{suffix}");
+    }
+}
+
+/// A WAL index whose header a crash left out, and a journal not synced yet.
+#[test]
+fn side_files_without_their_first_bytes_are_sqlites() {
+    let mut shm = vec![0u8; 32768];
+    shm[136..140].copy_from_slice(&1u32.to_ne_bytes());
+    let mut journal = sqlite_side_contents("-journal");
+    journal[..12].fill(0);
+    for (suffix, bytes) in [("-shm", shm), ("-journal", journal)] {
+        let t = TempDir::new();
+        let db = t.path("index.sqlite");
+        drop(Store::open(&db).unwrap());
+        fs::write(side(&db, suffix), &bytes).unwrap();
+        store::delete_index(&db, store::APPLICATION_ID).unwrap();
+        assert!(!side(&db, suffix).exists(), "{suffix}");
+    }
+}
+
+/// Files that begin as SQLite's do, or with zeros, and aren't: a disk image has no boot code,
+/// or its file system starts after 1 KiB or 32 KiB.
+#[test]
+fn a_disk_image_or_a_near_miss_under_a_side_files_name_stays() {
+    let zeros_then = |at: usize| {
+        let mut b = vec![0u8; 4 * 32768];
+        b[at..at + 5].copy_from_slice(b"image");
+        b
+    };
+    let mut wrong_version = sqlite_side_contents("-wal");
+    wrong_version[7] ^= 1;
+    let mut no_blocks = sqlite_side_contents("-shm");
+    no_blocks.push(0);
+    let mut no_sizes = sqlite_side_contents("-journal");
+    no_sizes[20..28].fill(0);
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        ("-wal", wrong_version),
+        ("-wal", sqlite_side_contents("-wal")[..8].to_vec()),
+        ("-shm", no_blocks),
+        ("-journal", no_sizes),
+    ];
+    for suffix in SIDE_FILES {
+        cases.extend([8, 446, 1080, 32768 + 1, 70_000].map(|at| (suffix, zeros_then(at))));
+    }
+    for (suffix, bytes) in cases {
+        let t = TempDir::new();
+        let db = t.path("index.sqlite");
+        drop(Store::open(&db).unwrap());
+        fs::write(side(&db, suffix), &bytes).unwrap();
+        let what = format!("{suffix}, {} bytes", bytes.len());
+        assert!(
+            matches!(
+                store::delete_index(&db, store::APPLICATION_ID),
+                Err(Error::NotAnIndex)
+            ),
+            "{what}"
+        );
+        assert!(
+            matches!(open_error(Store::open(&db)), Error::NotAnIndex),
+            "{what}"
+        );
+        assert!(
+            fs::read(side(&db, suffix)).unwrap() == bytes && db.exists(),
+            "{what}"
+        );
     }
 }
 

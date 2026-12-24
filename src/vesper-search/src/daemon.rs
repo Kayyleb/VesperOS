@@ -338,8 +338,12 @@ impl WriterThread {
             if !store::is_in(&db, &lock) {
                 continue;
             }
-            // Its name there, should the path itself become a link.
-            let name = db.file_name().unwrap_or_default().to_owned();
+            // Its name there: the path itself may be a link by now, to one of another name.
+            let name = store::follow_link(&db)
+                .map_err(|e| e.private())?
+                .file_name()
+                .unwrap_or_default()
+                .to_owned();
             store::remove_orphans_in(&lock, &name).map_err(|e| e.private())?;
             let store = Store::open_with(&db, Arc::clone(&self.setup.mime)).map_err(|e| e.private())?;
             match self.session(store, &index_watch, &mut policy)? {

@@ -508,7 +508,9 @@ fn with_held_writer(env: &Env) -> (Daemon, Client, PathBuf) {
     busenv::preload(&env.t, "hold_writer.c", &mut cmd);
     let d = env.spawn_logged(
         "held.log",
-        cmd.arg("daemon").env("VESPER_TEST_HOLD_WRITER", &hold),
+        cmd.arg("daemon")
+            .env("VESPER_TEST_HOLD_WRITER", &hold)
+            .env("VESPER_TEST_HOLD_LOCKED", hold.with_extension("locked")),
     );
     let c = env.client();
     wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
@@ -657,4 +659,64 @@ fn recovery_leaves_the_index_of_a_folder_it_hasnt_locked_alone() {
     let s = Store::open_read(&other).unwrap();
     assert_eq!(s.incarnation().unwrap(), incarnation);
     assert_eq!(s.open_scores(store::unix_now()).unwrap().len(), 1);
+}
+
+/// The link to the index's folder changes just after the writer locked the folder: the one it
+/// leads to now isn't locked, so the index there isn't opened before it is.
+#[test]
+fn an_index_is_opened_only_in_the_folder_that_is_locked() {
+    let Some(env) = Env::new() else { return };
+    let (db, name) = (env.db(), "index.sqlite");
+    let db_dir = db.parent().unwrap();
+    let (first, next) = (env.t.dir("first-index"), env.t.dir("next-index"));
+    fs::create_dir_all(db_dir.parent().unwrap()).unwrap();
+    symlink(&first, db_dir).unwrap();
+    let (d, c, hold) = with_held_writer(&env);
+    let other = next.join(name);
+    let incarnation = Store::open(&other).unwrap().incarnation().unwrap();
+    let lock = store::lock_writer(&other).unwrap();
+    let before = fs::read(&other).unwrap();
+
+    let hold = hold.with_extension("locked");
+    fs::write(&hold, "").unwrap();
+    fs::remove_file(first.join(name)).unwrap();
+    let held = env.t.path("hold-writer.locked.held");
+    wait("the writer to lock the old folder again", 20, || held.exists());
+    let new_link = env.t.path("new-index-link");
+    symlink(&next, &new_link).unwrap();
+    fs::rename(new_link, db_dir).unwrap();
+    fs::remove_file(&hold).unwrap();
+
+    wait("the writer to wait for the other lock", 20, || {
+        c.state() == "busy"
+    });
+    assert_eq!(fs::read(&other).unwrap(), before, "{}", d.logs());
+    assert_eq!(
+        fs::read_dir(&next).unwrap().count(),
+        1,
+        "SQLite had it open: {}",
+        d.logs()
+    );
+    drop(lock);
+    c.wait_match("keepme", "keepme.txt");
+    let s = Store::open_read(&other).unwrap();
+    assert_eq!(s.incarnation().unwrap(), incarnation);
+}
+
+#[test]
+fn off_deletes_an_index_whose_file_became_a_link_to_another_name() {
+    let Some(env) = Env::new() else { return };
+    let (d, c) = env.running(&["keepme.txt"]);
+    c.wait_state("current");
+    let moved = env.db().with_file_name("catalog");
+    fs::rename(env.db(), &moved).unwrap();
+    symlink("catalog", env.db()).unwrap();
+    wait("the daemon to notice", 20, || {
+        d.logs().contains("the index was removed; building it again")
+    });
+    c.wait_match("keepme", "keepme.txt");
+    c.wait_state("current");
+    c.ok("SetEnabled", false);
+    assert!(!moved.exists(), "{}", d.logs());
+    assert!(env.db().is_symlink(), "the link is the user's");
 }

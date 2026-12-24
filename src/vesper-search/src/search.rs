@@ -33,6 +33,9 @@ use crate::store::{Candidate, Named, Result, Store, unix_now};
 const CANDIDATES: i64 = 2000;
 /// At most this many pages of candidates per query (when many are filtered out).
 const CANDIDATE_PAGES: i64 = 10;
+/// At most this many exact names of each kind (`store::Named`) are looked up by themselves,
+/// in one read: enough unless thousands of newer files of the same name may not be shown.
+const EXACT: i64 = 5000;
 /// Name text this long, of letters and digits only, is also looked up as initials.
 const ACRONYM_LEN: std::ops::RangeInclusive<usize> = 2..=8;
 /// Trigrams of a query used to find typo candidates.
@@ -292,26 +295,20 @@ fn by_name(
     // are newer than any not read.
     if !read_all_starts {
         for named in [Named::Whole, Named::Stem] {
-            for page in 0..CANDIDATE_PAGES {
-                let shown = hits
-                    .iter()
-                    .filter(|h| found.get(&h.id).is_some_and(|r| r.named <= named));
-                if shown.count() >= limit {
-                    break;
-                }
-                let exact = store.named_where(q, named, f, CANDIDATES, page * CANDIDATES)?;
-                let more = exact.len() as i64 == CANDIDATES;
-                let new = exact.iter().any(|c| !found.contains_key(&c.id));
-                for c in exact {
-                    add(&mut found, c, 0, q);
-                }
-                if new {
-                    let ranked = found.values().cloned().collect();
-                    hits = resolve(store, ranked, within, scores, limit, keep, &mut seen)?;
-                }
-                if !more {
-                    break;
-                }
+            let shown = hits
+                .iter()
+                .filter(|h| found.get(&h.id).is_some_and(|r| r.named <= named));
+            if shown.count() >= limit {
+                break;
+            }
+            let exact = store.named_where(q, named, f, EXACT, 0)?;
+            let new = exact.iter().any(|c| !found.contains_key(&c.id));
+            for c in exact {
+                add(&mut found, c, 0, q);
+            }
+            if new {
+                let ranked = found.values().cloned().collect();
+                hits = resolve(store, ranked, within, scores, limit, keep, &mut seen)?;
             }
         }
     }
@@ -590,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_names_are_read_on_while_the_newer_ones_may_not_be_shown() {
+    fn an_exact_name_is_found_behind_newer_ones_that_may_not_be_shown() {
         let mut names: Vec<(String, i64)> = (0..2500).map(|i| (format!("budget.{i}"), i)).collect();
         names.extend((0..2500).map(|i| (format!("budget-{i}"), 10_000 + i)));
         let s = store_with(&names.iter().map(|(n, m)| (n.as_str(), *m)).collect::<Vec<_>>());

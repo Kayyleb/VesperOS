@@ -164,6 +164,8 @@ pub struct Engine<N: Notify> {
     overflows: u64,
     /// Folders without a watch: walked on each reconcile.
     pub unwatched: BTreeSet<i64>,
+    /// Those of them tried since `retry_unwatched` last looked.
+    newly_unwatched: BTreeSet<i64>,
     /// Rows were deleted and the WAL hasn't been emptied since: deleted names may still
     /// be in it. `flush_deleted` retries until it succeeds.
     pub needs_checkpoint: bool,
@@ -222,6 +224,7 @@ impl<N: Notify> Engine<N> {
             recovery: Vec::new(),
             overflows: 0,
             unwatched: BTreeSet::new(),
+            newly_unwatched: BTreeSet::new(),
             needs_checkpoint: false,
             paused: false,
             clean_failed: false,
@@ -275,11 +278,13 @@ impl<N: Notify> Engine<N> {
         // indexed before it was made a root), those rows and their watches go: they would
         // keep the folder from being watched, and its names from an exclusion's purge.
         let roots: Vec<PathBuf> = self.rules.roots().to_vec();
+        let mut shadowed = BTreeSet::new();
         for root in roots {
             for (id, outer) in &root_rows {
                 if root != *outer && root.starts_with(outer) {
                     if let Some(row) = self.store.find_below(*id, outer, &root)? {
                         self.purge(row)?;
+                        shadowed.insert(root.clone());
                     }
                 }
             }
@@ -287,7 +292,9 @@ impl<N: Notify> Engine<N> {
         let known: Vec<PathBuf> = root_rows.into_iter().map(|(_, p)| p).collect();
         let mut added = Vec::new();
         for root in self.rules.roots() {
-            if self.rules.excludes(root) || known.contains(root) {
+            // One in the index already, whose files were under the outer root, has no rows of
+            // its own yet: walked at once too, or its files are gone from searches meanwhile.
+            if self.rules.excludes(root) || known.contains(root) && !shadowed.contains(root) {
                 continue;
             }
             let id = self.store.upsert_root(root, generation)?;
@@ -366,6 +373,7 @@ impl<N: Notify> Engine<N> {
                 Watched::Yes => {}
                 Watched::No => {
                     self.unwatched.insert(id);
+                    self.newly_unwatched.insert(id);
                 }
                 Watched::Alias => {
                     let parent = self.store.row(id)?.map_or(0, |r| r.parent);
@@ -899,6 +907,7 @@ impl<N: Notify> Engine<N> {
         let mut watcher = Tracking {
             inner: &mut self.notify,
             unwatched: &mut self.unwatched,
+            newly: &mut self.newly_unwatched,
         };
         let stepped = job
             .walk
@@ -1013,39 +1022,43 @@ impl<N: Notify> Engine<N> {
         self.retry_unwatched(scope, job.tries)
     }
 
-    /// Queues a walk of every root with a folder that has no watch, as no event tells of what
-    /// is deleted or made in one: when the gate allows, and each time later, as retries are.
-    /// It tries to add the watches again. A routine check, not a recovery: it is never done,
-    /// if the kernel's limit is too low. `scope` was walked just now, its `tries`th retry.
+    /// Queues a walk of every root with a folder that just now got no watch, as no event tells
+    /// of what is deleted or made in one: when the gate allows, and each time later, as
+    /// retries are. It tries to add the watches again. A routine check, not a recovery: it is
+    /// never done, if the kernel's limit is too low. `scope` was walked just now, its `tries`th
+    /// retry.
+    ///
+    /// Only the folders tried since the last call are looked at: all the others' roots have
+    /// their walk queued, which tries every folder below again. (There can be very many, and
+    /// this runs after each walk, of one new folder too.)
     fn retry_unwatched(&mut self, scope: i64, tries: u32) -> Result<()> {
-        let mut roots = BTreeSet::new();
         // Folders above an unwatched one looked at already.
         let mut seen = BTreeSet::new();
-        for id in &self.unwatched {
-            let mut at = *id;
+        for id in std::mem::take(&mut self.newly_unwatched) {
+            let mut at = id;
             while seen.insert(at) {
                 match self.store.row(at)? {
                     Some(row) if row.parent != 0 => at = row.parent,
                     Some(_) => {
-                        roots.insert(at);
+                        let mut jobs = self.urgent.iter().chain(&self.recovery);
+                        match jobs.find(|j| j.walk.scope == at) {
+                            // Not begun: it will try the folder again.
+                            Some(j) if j.walk.generation == 0 => {}
+                            // It may have read past the folder: looked at again when it ends.
+                            Some(_) => {
+                                self.newly_unwatched.insert(at);
+                            }
+                            None => {
+                                self.serials += 1;
+                                let mut retry = Job::new(self.serials, at, self.overflows, true);
+                                retry.wait(if at == scope { tries } else { 0 });
+                                self.recovery.push(retry);
+                            }
+                        }
                     }
                     None => break,
                 }
             }
-        }
-        for root in roots {
-            if self
-                .urgent
-                .iter()
-                .chain(&self.recovery)
-                .any(|j| j.walk.scope == root)
-            {
-                continue;
-            }
-            self.serials += 1;
-            let mut retry = Job::new(self.serials, root, self.overflows, true);
-            retry.wait(if root == scope { tries } else { 0 });
-            self.recovery.push(retry);
         }
         Ok(())
     }
@@ -1216,6 +1229,7 @@ impl<N: Notify> Engine<N> {
 struct Tracking<'a, N: Notify> {
     inner: &'a mut N,
     unwatched: &'a mut BTreeSet<i64>,
+    newly: &'a mut BTreeSet<i64>,
 }
 
 impl<N: Notify> Watcher for Tracking<'_, N> {
@@ -1223,7 +1237,10 @@ impl<N: Notify> Watcher for Tracking<'_, N> {
         let w = self.inner.watch(dir, id);
         match w {
             Watched::Yes | Watched::Alias => self.unwatched.remove(&id),
-            Watched::No => self.unwatched.insert(id),
+            Watched::No => {
+                self.newly.insert(id);
+                self.unwatched.insert(id)
+            }
         };
         w
     }
