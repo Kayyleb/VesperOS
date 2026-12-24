@@ -130,6 +130,15 @@ impl Counters {
     fn set_state(&self, s: State) {
         self.state.store(s as u8, Ordering::Release);
     }
+
+    /// No index is open, so the last one's numbers and state say nothing: until a writer
+    /// publishes its own, `Status` reports "starting" (or that search is off) and zeroes.
+    pub fn reset(&self) {
+        self.set_state(State::Starting);
+        for n in [&self.walks, &self.unwatched, &self.unreadable, &self.overflows] {
+            n.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 /// From the bus thread to the writer.
@@ -257,7 +266,7 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
     let their_wake = Arc::clone(&wake);
     // Here, not in the thread: at idle priority it may not run for a while, and until then
     // `Status` would report the last writer's state ("current" with no index open).
-    setup.counters.set_state(State::Starting);
+    setup.counters.reset();
     let join = std::thread::Builder::new()
         .name("vesper-search writer".into())
         .spawn(move || {
@@ -388,7 +397,7 @@ impl WriterThread {
     /// sending either.
     fn release_reader(&mut self) -> Option<Cmd> {
         // First: "current" must mean that searches have an index to read.
-        self.setup.counters.set_state(State::Starting);
+        self.setup.counters.reset();
         self.setup.counters.epoch.store(0, Ordering::Release);
         self.note(Note::DropReader);
         loop {

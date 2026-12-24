@@ -502,6 +502,35 @@ fn unwatched_folders_reports_the_escaped_path_until_the_exclusion_reply() {
     db.execute_batch("ROLLBACK").unwrap();
 }
 
+#[test]
+fn off_leaves_none_of_the_last_index_numbers() {
+    let Some(env) = Env::new() else { return };
+    let folder = env.t.dir("home/watch");
+    env.t.file("home/alpha.txt");
+    let mut cmd = env.command();
+    busenv::preload(&env.t, "fail_watch.c", &mut cmd);
+    let _d = env.spawn_logged(
+        "watch.log",
+        cmd.arg("daemon").env("VESPER_TEST_UNWATCHED", &folder),
+    );
+    let c = env.client();
+    wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
+    c.wait_match("alpha", "alpha.txt");
+    c.wait_state("current");
+    // Paused, a queued walk stays queued.
+    c.control("Pause").unwrap();
+    c.control("Reindex").unwrap();
+    let number = |key: &str| c.status()[key].0.as_u64().unwrap();
+    wait("a queued walk and an unwatched folder", 20, || {
+        number("walks") > 0 && number("unwatched") == 1
+    });
+    c.ok("SetEnabled", false);
+    assert_eq!(c.state(), "off");
+    for key in ["walks", "unwatched", "unreadable", "overflows"] {
+        assert_eq!(number(key), 0, "{key}");
+    }
+}
+
 /// Hold a SQLite write transaction so the writer cannot finish the queued reindex
 /// or the Off behind it. The bus thread can still answer and read the WAL index.
 fn hold_reindex(env: &Env, c: &Client) -> rusqlite::Connection {

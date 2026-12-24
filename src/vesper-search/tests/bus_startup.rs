@@ -549,3 +549,58 @@ fn while_a_replaced_index_is_built_again_the_state_is_starting() {
     fs::rename(replacement, env.db()).unwrap();
     not_current_until_it_is(&c, &hold);
 }
+
+#[test]
+fn an_index_searches_cant_open_is_an_error_logged_once_until_it_opens() {
+    let Some(env) = Env::new() else { return };
+    env.t.dir("home");
+    env.t.file("home/keepme.txt");
+    // Not `running`: no search or `Status` may open the reader yet.
+    let d = env.daemon("reader.log");
+    wait("the index to be current", 20, || d.current_lines() > 0);
+    let said = || {
+        d.logs()
+            .lines()
+            .filter(|l| l.contains("searches can't open the index"))
+            .count()
+    };
+    let db = Connection::open(env.db()).unwrap();
+    db.execute_batch("PRAGMA application_id = 1").unwrap();
+    let c = env.client();
+    let s = c.status();
+    assert_eq!(s["state"].0.as_str(), Some("error"));
+    let reason = s["reason"].0.as_str().unwrap().to_string();
+    assert!(reason.starts_with("searches can't open the index: "), "{reason}");
+    // As Settings shows it: a sentence without a path.
+    assert!(
+        reason.len() <= 200 && !reason.contains(['/', '~', '\\']),
+        "{reason}"
+    );
+    for q in ["k", "ke", "kee", "keepme"] {
+        assert!(c.find(q).is_empty());
+    }
+    assert_eq!(c.state(), "error");
+    assert_eq!(said(), 1, "{}", d.logs());
+
+    // Another cause is said too, once.
+    db.execute_batch(&format!("PRAGMA application_id = {}", store::APPLICATION_ID))
+        .unwrap();
+    let schema: i64 = db
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0))
+        .unwrap();
+    let set_schema = |v: i64| {
+        db.execute("UPDATE meta SET value = ?1 WHERE key = 'schema'", [v])
+            .unwrap()
+    };
+    set_schema(schema - 1);
+    assert!(c.find("keepme").is_empty() && c.find("keepme").is_empty());
+    assert_eq!(said(), 2, "{}", d.logs());
+
+    // It opens again: found, and no error.
+    set_schema(schema);
+    assert_eq!(c.names("keepme"), ["keepme.txt"]);
+    c.wait_state("current");
+    assert!(!c.status().contains_key("reason"));
+    assert_eq!(said(), 2);
+    d.assert_private(&env, &["keepme"]);
+}
