@@ -460,7 +460,11 @@ fn a_deleted_text_leaves_no_letters_behind() {
         assert!(s.delete_text(1 + i as i64).unwrap());
     }
     assert!(s.checkpoint().unwrap());
-    c.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
+    // From a new connection: in SQLite 3.46 the check goes by what `c` read before the changes,
+    // and calls a sound index damaged. What `c` reads now is right.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
         .unwrap();
     let after = terms();
     assert!(after.iter().any(|t| t == "租房"));
