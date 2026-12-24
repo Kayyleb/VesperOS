@@ -7,7 +7,8 @@ ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 
 # The image installs vesper-search from config/packages.chroot/: the .deb named by
 # VESPER_DEB (CI passes the one its deb job built and tested), else one built now with
-# make deb, so an image never ships an older daemon than the checkout.
+# make deb, so an image never ships an older daemon than the checkout. The chosen package is
+# copied before the old ones there go: VESPER_DEB may name one of those.
 #
 # lb clean comes first: live-build skips the stages an earlier build finished, and that image
 # would be named after a commit it wasn't built from. It keeps the downloaded packages
@@ -16,8 +17,11 @@ ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 VESPER_DEB ?=
 iso:
 	@[ -n "$(VESPER_DEB)" ] || $(MAKE) deb
-	mkdir -p config/packages.chroot && rm -f config/packages.chroot/vesper-search_*.deb
-	deb="$(VESPER_DEB)"; cp "$${deb:-$$(ls dist/vesper-search_*_amd64.deb)}" config/packages.chroot/
+	mkdir -p config/packages.chroot
+	deb="$(VESPER_DEB)"; cp "$${deb:-$$(ls dist/vesper-search_*_amd64.deb)}" config/packages.chroot/vesper-search.part
+	rm -f config/packages.chroot/vesper-search_*.deb
+	deb="$(VESPER_DEB)"; deb="$${deb:-$$(ls dist/vesper-search_*_amd64.deb)}"; \
+		mv config/packages.chroot/vesper-search.part "config/packages.chroot/$${deb##*/}"
 	sh tools/fetch-fluent.sh
 	python3 tools/default-wallpapers.py
 	sh tools/build-id.sh
