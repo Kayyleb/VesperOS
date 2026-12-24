@@ -3,6 +3,21 @@ set -eu
 
 cd "$(dirname "$0")/../.."
 makefile=$PWD/Makefile
+
+# Every script and folder of tests/ and tools/ that the Makefile, CI and tools/build name is there:
+# some run only in a build started by hand, or an hour into one.
+cat Makefile .github/workflows/*.yml tools/build/*.sh tools/build/*.py tools/build/sourcebundle/*.py |
+    grep -oE '(^|[^A-Za-z0-9_/.-])(tests|tools)/[A-Za-z0-9_/.*-]+' | sed -e 's/^[^t]//' -e 's/\.$//' | sort -u |
+    {
+        count=0
+        while IFS= read -r path; do
+            count=$((count + 1))
+            # shellcheck disable=SC2086 # * stands for any file
+            ls -d $path >/dev/null 2>&1 || { echo "FAIL: something names $path, which isn't there" >&2; exit 1; }
+        done
+        [ "$count" -ge 30 ] || { echo "FAIL: found only $count paths" >&2; exit 1; }
+        echo "PASS: all $count paths to tests and tools exist"
+    }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
