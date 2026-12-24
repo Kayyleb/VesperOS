@@ -62,5 +62,6 @@ QML
 			QT_QUICK_BACKEND=software timeout 120 qml6 "$run/Load.qml" 2>&1 | grep -q 'PICTURE ok' ||
 			fail "Qt can't open $file"
 	done
+	rm -rf "${run:?}"
 fi
 echo "0152-default-wallpapers: $(ls -d "$all"/Vesper* | wc -l | tr -d ' ') to choose from, behind the login screen: $dark"
