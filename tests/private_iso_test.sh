@@ -26,10 +26,11 @@ import sys
 from pathlib import Path
 
 BY_HAND = "github.event_name == 'workflow_dispatch'"
-# vesper-search's package and its source package (.dsc, .tar.xz and what built them) are in dist/;
-# MANIFEST.json and unowned.txt hold names, versions and checksums only (tools/source-bundle.py).
-PLAIN = {'build.log', 'boot-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.xz',
-         'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
+# Vesper's own packages and their source packages (.dsc, .tar.* and what built them) are in
+# dist/; .tar.gz is Fluent's own archive. MANIFEST.json and unowned.txt hold names, versions and
+# checksums only (tools/source-bundle.py).
+PLAIN = {'build.log', 'boot-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.gz',
+         'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
 HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
 HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
             'EmbarkStudios/cargo-deny-action'}

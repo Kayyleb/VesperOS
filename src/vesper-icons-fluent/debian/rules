@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+icons = debian/vesper-icons-fluent/usr/share/icons
+
+%:
+	dh $@
+
+# Without color names upstream's installer makes the standard color only: Fluent,
+# Fluent-light and Fluent-dark, which share the files in three hidden folders.
+override_dh_auto_install:
+	bash install.sh -d $(CURDIR)/$(icons)
+# Upstream links a few icons (some search apps, muted microphones) to files it doesn't
+# have. Without those links the lookup goes on to Breeze's icon. A patch can't remove links.
+	find $(icons) -xtype l -print -delete
+# Fluent has Brave's icon but not Brave Origin's; the three themes share this folder. A
+# theme's icon wins over the one Brave's package adds to hicolor.
+	install -m 0644 debian/brave-origin.svg $(icons)/Fluent/scalable/apps/

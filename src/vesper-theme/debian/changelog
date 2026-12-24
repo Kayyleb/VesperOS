@@ -1,0 +1,6 @@
+vesper-theme (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First package. The login screen is a theme of its own, "vesper", instead of
+    settings added to Breeze's.
+
+ -- Vesper <vesper@example.invalid>  Wed, 23 Dec 2026 00:00:00 +0000

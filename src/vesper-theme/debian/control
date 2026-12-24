@@ -1,0 +1,28 @@
+Source: vesper-theme
+Section: kde
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+ librsvg2-bin,
+ python3,
+ qml-qt6,
+ qml6-module-qtquick,
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-theme
+Architecture: all
+# What the themes name: Breeze's cursors, widgets and window frames, the login screen the
+# "vesper" one is made of, the font and the icons. The desktop layout also puts Vesper's
+# launcher in the dock; that isn't a package yet.
+Depends:
+ breeze,
+ fonts-inter,
+ sddm-theme-breeze,
+ vesper-icons-fluent,
+ ${misc:Depends},
+Description: Vesper's look for KDE Plasma
+ The Vesper Light and Vesper Dark global themes with their dock and top bar,
+ ten color schemes, the Plasma theme, the wallpapers and the login screen.

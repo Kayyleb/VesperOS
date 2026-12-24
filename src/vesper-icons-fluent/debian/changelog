@@ -1,0 +1,7 @@
+vesper-icons-fluent (2026.07.27-1+deb13) trixie; urgency=medium
+
+  * First package: upstream's release 2026-07-27, installed as it was by the
+    image build before. Icons Fluent doesn't have come from Breeze, links to
+    missing files are left out, and Brave Origin has an icon.
+
+ -- Vesper <vesper@example.invalid>  Tue, 22 Dec 2026 00:00:00 +0000

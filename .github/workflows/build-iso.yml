@@ -29,8 +29,10 @@ jobs:
         run: make test
       # Only a warning until the first package is published: nobody can have an older one with
       # the same number yet. Then drop the "|| echo" (docs/plans/updates.md).
-      - name: Has a changed vesper-search package a new version?
-        run: sh tools/deb-version.sh origin/main || echo "::warning::vesper-search changed without a new version"
+      - name: Has a changed package a new version?
+        env: # on main itself: what this push added
+          BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
+        run: sh tools/deb-version.sh "$BASE" || echo "::warning::a package changed without a new version"
       - name: Generated files match design/tokens.json
         run: |
           make gen
@@ -61,53 +63,37 @@ jobs:
       - name: Format, lint and test
         run: make rust-check
 
-  # The .deb the ISO installs and its source package, built as `make deb` does: crates
-  # vendored from Cargo.lock, then dpkg-buildpackage and lintian in a trixie container
-  # with the network off. The source package must give the same .deb again. Installed and
-  # tried in a fresh trixie container before the ISO job takes it.
+  # Vesper's own packages (src/*/debian), each built as `make deb` does: what it needs is
+  # downloaded first, then dpkg-buildpackage and lintian run in a trixie container with the
+  # network off. The source package must give the same .deb again. Installed and tried in a
+  # fresh trixie container (tests/packages) before the ISO job takes it.
   deb:
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [vesper-icons-fluent, vesper-search, vesper-theme]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Build the .deb and its source package (network off)
-        run: make deb
+        run: make deb PACKAGES=${{ matrix.package }}
       - name: Rebuild the .deb from the source package (network off, same bytes)
-        run: make deb-rebuild
-      - name: Install the .deb and search a folder with it
-        run: |
-          docker run --rm -v "$PWD":/work -w /work debian:trixie sh -euc '
-            apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/vesper-search_*_amd64.deb >/dev/null
-            deb=$(ls dist/vesper-search_*_amd64.deb)
-            dpkg-deb -f "$deb" Depends | grep -F "libsqlite3-0 (>= 3.42.0)"
-            dpkg-deb -f "$deb" Depends | grep -F libdbus-1-3
-            grep -Fx X-KDE-PluginInfo-EnabledByDefault=false /usr/share/krunner/dbusplugins/vesper-search.desktop
-            test -f /usr/lib/systemd/user/vesper-search.service
-            # Newer than the 0.1.0 of earlier images; no conffiles or maintainer scripts,
-            # and the service is not turned on for anyone.
-            dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" gt 0.1.0
-            test "$(dpkg-deb --ctrl-tarfile "$deb" | tar -t | sort | tr "\n" " ")" = "./ ./control ./md5sums "
-            test -z "$(find /etc/systemd/user -name "vesper-search*")"
-            grep -Fx SystemdService=vesper-search.service /usr/share/dbus-1/services/org.vesper.Search.service
-            grep -q "^License: GPL-3.0-or-later" /usr/share/doc/vesper-search/copyright
-            grep -q "^Files: vendor/rusqlite-" /usr/share/doc/vesper-search/copyright
-            home=$(mktemp -d)
-            mkdir "$home/Docs" && touch "$home/Docs/Smoke Test.txt"
-            HOME=$home vesper-search index "$home"
-            HOME=$home vesper-search query smoke | grep -Fx "$home/Docs/Smoke Test.txt"
-            rm -rf "$home"'
+        run: make deb-rebuild PACKAGES=${{ matrix.package }}
+      - name: Install the .deb and try it
+        run: docker run --rm -v "$PWD":/work -w /work debian:trixie sh tests/packages/${{ matrix.package }}.sh dist
       - uses: actions/upload-artifact@v7
         with:
-          name: vesper-search-deb
+          name: ${{ matrix.package }}-deb
           path: dist/*.deb
           if-no-files-found: error
           retention-days: 7
-      # The .deb's source: the program, the crates and how it is built.
+      # The .deb's source: the program or upstream's archive, and how it is built.
       - uses: actions/upload-artifact@v7
         with:
-          name: vesper-search-source
+          name: ${{ matrix.package }}-source
           path: |
             dist/*.dsc
+            dist/*.tar.gz
             dist/*.tar.xz
             dist/*.buildinfo
             dist/*.changes
@@ -176,10 +162,11 @@ jobs:
           docker system prune -af
           df -h /
 
-      # The exact .deb the deb job built and tried; make iso copies it into the image.
+      # The exact .debs the deb jobs built and tried; make iso installs them in the image.
       - uses: actions/download-artifact@v7
         with:
-          name: vesper-search-deb
+          pattern: "*-deb"
+          merge-multiple: true
           path: dist
       # The source packages of Vesper's own packages, which make sources compares them with.
       - uses: actions/download-artifact@v7
@@ -190,7 +177,7 @@ jobs:
 
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
-        run: make iso VESPER_DEB="$(ls dist/vesper-search_*_amd64.deb)"
+        run: make iso VESPER_DEBS=dist
 
       - name: Upload build log
         if: always()

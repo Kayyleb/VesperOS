@@ -60,7 +60,7 @@ What the licenses say (checked in their text):
 | Boot files on the ISO (syslinux, GRUB, shim) | The same; no installed package lists them |
 | `Built-Using` and `Static-Built-Using` | The sources named there. Debian uses the first for code built into a package whose license needs its source kept (Policy 7.8); the second is mostly Rust crates |
 | `vesper-search` | Its code (in the repository) and the 38 crates in `Cargo.lock`. Their licenses are permissive, but the program as a whole is GPL and doesn't build without them |
-| Fluent icons (GPL-3.0) | The pinned archive (7 MB) and the hook that changes it |
+| Fluent icons (GPL-3.0) | The pinned archive (7 MB) and our changes: both are in the source package of `vesper-icons-fluent` |
 | Vesper's own code | The whole repository at the exact commit: design tokens and generators, not only what they generate |
 | How the image is made | `auto/`, `config/`, `Makefile`, `tools/` (in the repository), and the build log. live-build's source as well: a general tool, so probably not required, but tiny, and our boot menus started from its templates |
 
@@ -198,9 +198,9 @@ commands, because the first is cheap enough for every build and the second is no
 6. **Checks Vesper's own packages** (every `src/*/debian`, `vesper-search` first) against the
    source package built with each: `dist/` must have a `.changes` file of the installed version,
    every file it and its `.dsc` name must have the checksum they give, and what is installed must
-   be what that `.deb` holds, no more and no less. Its source archive must have the commit's
-   `Cargo.lock`. CI hands the build job both. A local build can pick
-   up an older `.deb` through `VESPER_DEB`; this catches it. The commit isn't written into the
+   be what that `.deb` holds, no more and no less. The source archives must hold the commit's
+   files, or be the ones it pins (Fluent). CI hands the build job both. A local build can pick
+   up an older `.deb` through `VESPER_DEBS` when its version is the same; this catches it. The commit isn't written into the
    package: that would change its bytes at every commit, which `updates.md` rules out.
 7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
    image of 621f101, 56,927 of 202,135 entries belong to no package, and eleven path rules
@@ -321,14 +321,15 @@ What the checks can't see:
     source and binary together. One source package each, since each has its own version.
     `vesper-search` is the first (done); how it is made, and why, is in `updates.md`, "How
     a package is made".
-  - `vesper-icons-fluent`: the pinned upstream archive, unchanged, is its `.orig.tar.gz`; our
-    changes are in `debian/`. `vesper-search`: the vendored crates are a second `.orig`
-    archive. Parts made from `design/tokens.json` carry it and the generators.
+  - `vesper-icons-fluent` (done): the pinned upstream archive, unchanged, is its
+    `.orig.tar.gz`; our changes are in `debian/`. `vesper-search`: the vendored crates are a second `.orig`
+    archive. Parts made from `design/tokens.json` carry it and the generators
+    (`vesper-theme`, done).
   - Publishing refuses a `.deb` without its source, and pruning keeps a source for three
     years after its `.deb` is gone. Only Vesper's packages, so it stays small (12 MB for
     each version of `vesper-search`).
   - The ISO's bundle holds these same source packages (`packages/`); Fluent's replaces
-    `fluent/` once it is one.
+    `fluent/` now that it is one.
 - A package we rebuild from Debian with changes counts as ours: our changed source goes in.
 
 ## 4. Knowing which commit an ISO came from
@@ -459,7 +460,7 @@ Debian without network.
    before step 3 of `updates.md`, so nothing is packaged twice. It doesn't wait for steps 3
    to 7 here. *Tests:* unpacking the source package and building it with the network off
    gives the same `.deb` (`make deb-rebuild`, in CI on every push). To come with the others:
-   Fluent's `.orig` is the pinned archive, by SHA-256; publishing a `.deb` without source is
+   Fluent's `.orig` is the pinned archive, by SHA-256 (done, `tools/fetch-fluent.sh`); publishing a `.deb` without source is
    refused (with the repository, step 4 there).
 
 Steps 1 to 6 and 8 don't depend on the storage or the domain, apart from the address in the
