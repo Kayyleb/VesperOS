@@ -1416,3 +1416,117 @@ fn a_mount_above_a_root_wakes_its_waiting_retry() {
     assert_eq!(e.walks_queued(), 0);
     assert!(e.store.dirty().unwrap().is_empty());
 }
+
+#[test]
+fn a_checkpoint_blocked_at_start_is_tried_again() {
+    let t = TempDir::new();
+    let gone = t.file("home/gone");
+    let db = t.path("index.sqlite");
+    let p = Policy::default_for(&t.path("home"), b"");
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    drain(&mut e, &Never);
+    let reader = rusqlite::Connection::open(&db).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM entries;")
+        .unwrap();
+    // Deleted, and the daemon ends before the reader lets the WAL be emptied.
+    e.store.delete_subtree(id(&e, &gone)).unwrap();
+    drop(e);
+    let mut e = start(Store::open(&db).unwrap(), &p);
+    assert!(e.needs_checkpoint, "still owed");
+    drop(reader);
+    e.flush_deleted().unwrap();
+    assert!(!e.needs_checkpoint);
+    assert_eq!(fs::metadata(t.path("index.sqlite-wal")).unwrap().len(), 0);
+    // With nothing owed, none is asked for.
+    drop(e);
+    assert!(!start(Store::open(&db).unwrap(), &p).needs_checkpoint);
+}
+
+#[test]
+fn a_folder_without_a_watch_is_read_again_later_and_later_until_it_has_one() {
+    let t = TempDir::new();
+    let gone = t.file("home/sub/gone");
+    let mut e = indexed(&t);
+    let root = id(&e, &t.path("home"));
+    let sub = id(&e, &t.path("home/sub"));
+    e.notify.outcomes.insert(sub, Watched::No);
+    e.routine_reconcile().unwrap();
+    drain(&mut e, &Allow);
+    assert!(e.unwatched.contains(&sub));
+    // Not owed, as the routine check isn't: the state says "current", and a restart checks.
+    assert_eq!((e.walks_queued(), e.walks_pending()), (1, 0));
+    assert!(!e.has_work(&Allow) && e.store.dirty().unwrap().is_empty());
+    let mut waits = Vec::new();
+    for _ in 0..9 {
+        waits.push(e.next_retry(&Allow).unwrap().as_secs_f64().round() as u64);
+        assert_eq!(e.next_retry(&Never), None);
+        e.retry_now();
+        drain(&mut e, &Allow);
+    }
+    assert_eq!(waits, [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
+
+    // No event tells of a delete there; the next look does, and adds the watch.
+    fs::remove_file(&gone).unwrap();
+    let new = t.file("home/sub/new");
+    e.notify.outcomes.insert(sub, Watched::Yes);
+    e.retry_now();
+    drain(&mut e, &Allow);
+    assert!(e.store.find(&gone).unwrap().is_none());
+    id(&e, &new);
+    assert!(e.unwatched.is_empty() && e.notify.watched.contains(&sub));
+    assert_eq!(e.walks_queued(), 0);
+    assert_eq!(id(&e, &t.path("home")), root);
+}
+
+#[test]
+fn many_renames_in_one_batch_are_paired_each_with_its_own() {
+    let t = TempDir::new();
+    let n = 3000;
+    for i in 0..n {
+        t.file(&format!("home/old-{i}"));
+    }
+    let (a, b) = (t.file("home/swap-a"), t.file("home/swap-b"));
+    let mut e = Engine::start(
+        Store::open_in_memory().unwrap(),
+        &Policy::default_for(&t.path("home"), b""),
+        FakeNotify::default(),
+        b"",
+        &[],
+    )
+    .unwrap();
+    while e.has_work(&Never) {
+        e.step(&Never, 1000).unwrap();
+    }
+    let root = id(&e, &t.path("home"));
+    let old: Vec<i64> = (0..n)
+        .map(|i| id(&e, &t.path(&format!("home/old-{i}"))))
+        .collect();
+    let swapped = (id(&e, &a), id(&e, &b));
+    // Two files exchanged, the halves at the two ends of the batch.
+    let mut events = pair_with_cookie(root, b"swap-a", root, b"swap-b", 1);
+    for i in 0..n {
+        let (from, to) = (format!("old-{i}"), format!("new-{i}"));
+        fs::rename(t.path("home").join(&from), t.path("home").join(&to)).unwrap();
+        events.extend(pair_with_cookie(
+            root,
+            from.as_bytes(),
+            root,
+            to.as_bytes(),
+            10 + i,
+        ));
+    }
+    let held = t.path("held");
+    fs::rename(&a, &held).unwrap();
+    fs::rename(&b, &a).unwrap();
+    fs::rename(&held, &b).unwrap();
+    events.extend(pair_with_cookie(root, b"swap-b", root, b"swap-a", 2));
+    let at = std::time::Instant::now();
+    apply(&mut e, events);
+    eprintln!("applied in {} ms", at.elapsed().as_millis());
+    for (i, old) in old.into_iter().enumerate() {
+        assert_eq!(id(&e, &t.path(&format!("home/new-{i}"))), old);
+    }
+    assert_eq!((id(&e, &a), id(&e, &b)), swapped, "each name kept its row");
+    assert_eq!(e.store.entry_count().unwrap(), i64::from(n) + 2);
+}

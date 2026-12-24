@@ -350,6 +350,9 @@ fn deleting_through_a_link_checks_the_real_folder_and_only_removes_target_files(
     let suffixes = ["-wal", "-shm", "-journal"];
     let real_sides = suffixes.map(|s| t.file(&format!("real/index.sqlite{s}")));
     let link_sides = suffixes.map(|s| t.file(&format!("link{s}")));
+    for (side, s) in real_sides.iter().zip(suffixes) {
+        fs::write(side, common::sqlite_side_contents(s)).unwrap();
+    }
 
     for side in link_sides.iter().chain(&real_sides) {
         fs::set_permissions(side, fs::Permissions::from_mode(0o600)).unwrap();
@@ -361,8 +364,8 @@ fn deleting_through_a_link_checks_the_real_folder_and_only_removes_target_files(
         Err(Error::UnsafeFolder)
     ));
     assert_eq!(fs::read(&db).unwrap(), before);
-    for side in &real_sides {
-        assert_eq!(fs::read(side).unwrap(), b"x");
+    for (side, s) in real_sides.iter().zip(suffixes) {
+        assert_eq!(fs::read(side).unwrap(), common::sqlite_side_contents(s));
     }
 
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -424,20 +427,20 @@ fn delete_index_only_deletes_an_index() {
 }
 
 #[test]
-fn a_failed_side_file_unlink_keeps_the_index_for_a_retry() {
+fn a_folder_under_a_side_files_name_keeps_the_index_for_a_retry() {
     for suffix in ["-wal", "-shm", "-journal"] {
         let t = TempDir::new();
         let db = t.path("index.sqlite");
         drop(Store::open(&db).unwrap());
         let before = fs::read(&db).unwrap();
-        // A directory cannot be unlinked as a file, even by root.
+        // Not a file of SQLite's: nothing is deleted.
         let side = t.path(&format!("index.sqlite{suffix}"));
         if side.exists() {
             fs::remove_file(&side).unwrap();
         }
         fs::create_dir(&side).unwrap();
         assert!(
-            matches!(delete_index(&db, APPLICATION_ID), Err(Error::Io(_))),
+            matches!(delete_index(&db, APPLICATION_ID), Err(Error::NotAnIndex)),
             "{suffix}"
         );
         assert_eq!(fs::read(&db).unwrap(), before);

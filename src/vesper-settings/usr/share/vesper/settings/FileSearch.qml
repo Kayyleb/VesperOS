@@ -764,6 +764,13 @@ Kirigami.ScrollablePage {
                                  : "The launcher uses Baloo again, but Vesper's search couldn't be stopped.",
                     retry: which
                 };
+            else if (code === 6)
+                switchNote = {
+                    type: Kirigami.MessageType.Warning,
+                    text: vesper ? "Vesper's search is selected, but the launcher couldn't be told. It uses it from your next login."
+                                 : "Baloo is selected, but the launcher couldn't be told. It uses it from your next login.",
+                    retry: which
+                };
             else if (code === 4)
                 switchNote = { type: Kirigami.MessageType.Error, text: "Another switch is in progress. Try again in a moment." };
             else if (code === 5)

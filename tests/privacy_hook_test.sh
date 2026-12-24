@@ -18,8 +18,9 @@ fail() {
 
 # Fakes on PATH. systemctl records its calls and answers is-enabled from $work/state-UNIT;
 # FAKE_ENABLE_FAILS=UNIT makes enabling that unit fail, and as the real one it refuses a
-# masked unit. dpkg-query reports $work/popcon-status, and exits 1 with no output when the
-# package isn't there (no such file), as the real one does.
+# masked unit. dpkg-query lists dpkg and, with $work/popcon-status, popularity-contest;
+# FAKE_DPKG=STATUS makes it print nothing and end with that status: the real one ends with 0
+# when the list is missing.
 mkdir "$work/bin"
 cat >"$work/bin/systemctl" <<'EOF'
 #!/bin/sh
@@ -39,10 +40,12 @@ esac
 EOF
 cat >"$work/bin/dpkg-query" <<'EOF'
 #!/bin/sh
-[ "$*" = "--root=$VESPER_ROOT -W -f=\${db:Status-Status} popularity-contest" ] || {
+[ "$*" = "--root=$VESPER_ROOT -W -f=\${db:Status-Status} \${Package}\\n" ] || {
     echo "dpkg-query $*" >>"$FAKE_WORK/unexpected"; exit 9; }
-[ -f "$FAKE_WORK/popcon-status" ] || { echo 'dpkg-query: no packages found' >&2; exit 1; }
-cat "$FAKE_WORK/popcon-status"
+[ -z "${FAKE_DPKG:-}" ] || exit "$FAKE_DPKG"
+echo 'installed dpkg'
+[ ! -f "$FAKE_WORK/popcon-status" ] || echo "$(cat "$FAKE_WORK/popcon-status") popularity-contest"
+echo 'installed zlib1g'
 EOF
 cat >"$work/bin/apt-get" <<'EOF'
 #!/bin/sh
@@ -132,4 +135,16 @@ expect_failure 'ufw static' 'ufw.service is static, not enabled'
 fresh
 export FAKE_PURGE_KEEPS=1
 expect_failure 'popularity-contest stays' 'popularity-contest is still installed'
+echo half-configured >"$work/popcon-status"
+expect_failure 'popularity-contest half removed' 'popularity-contest is still installed'
+echo config-files >"$work/popcon-status"
+run
+[ "$status" -eq 0 ] || fail "only its settings are left: $(cat "$work/err")"
 unset FAKE_PURGE_KEEPS
+
+for FAKE_DPKG in 0 2; do
+    export FAKE_DPKG
+    fresh
+    expect_failure "the package list cannot be read ($FAKE_DPKG)" 'cannot read the list of installed packages'
+done
+unset FAKE_DPKG

@@ -10,17 +10,18 @@
 #
 # A step answers on the second serial port, one line each:
 #   begin NUMBER STEP          it runs now, and will not be started again
-#   WORD NUMBER STEP           something on the way ("single", "page")
+#   WORD NUMBER STEP           something on the way ("single", "page"); it may add ": text"
 #   NUMBER| ...                its output and, if it failed, what the guest knows about it
 #   ok NUMBER STEP             or: failed NUMBER STEP: why
 # A line that arrived garbled does nothing: the step must be known, and its number the next
 # one. Typed again because its "begin" came late, it does nothing either. No step's name is
 # the start of another's, so a line cut short can't run the wrong one.
 
-all_steps=' welcome endinstaller reopen closed vesper newfile saved baloo isbaloo dark light report '
+all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved baloo isbaloo openbaloo dark light report '
 
 # shellcheck disable=SC2154  # nonce: see above.
 probe=vesperprobe-$nonce.txt
+baloo_probe=balooprobe-$nonce.txt
 file=$0
 
 # On a lock, so two steps' lines never mix.
@@ -48,18 +49,99 @@ wait_for() {
     done
 }
 
+# KWin's own list of the open windows, one a line: ID APP PID KIND TITLE. KIND is active, open
+# or, for Plasma's own (the desktop, the panels), shell. APP is the name of the app's desktop
+# file. A KWin script can list them; what it prints goes to the journal.
+windows() {
+    script=$(mktemp "$XDG_RUNTIME_DIR/windows.XXXXXX") || return 1
+    tag=${script##*/}
+    cat >"$script" <<JS
+for (const w of workspace.windowList()) {
+    const kind = !w.normalWindow && !w.dialog ? "shell" : w === workspace.activeWindow ? "active" : "open";
+    console.info("$tag", w.internalId, w.desktopFileName || w.resourceClass || "-", w.pid, kind, w.caption);
+}
+console.info("$tag", "end");
+JS
+    id=$(kwin /Scripting org.kde.kwin.Scripting loadScript ss "$script" "$tag" | sed -n 's/^i \([0-9]*\)$/\1/p')
+    if [ -n "$id" ]; then
+        kwin "/Scripting/Script$id" org.kde.kwin.Script run >/dev/null
+        kwin /Scripting org.kde.kwin.Scripting unloadScript s "$tag" >/dev/null
+    fi
+    rm -f "$script"
+    if [ -z "$id" ] || ! wait_for 5 listed; then
+        echo 'KWin did not list its windows' >&2
+        return 1
+    fi
+    printf '%s\n' "$list" | sed -n "/$tag end\$/d; s/^.*$tag //p"
+}
+
+kwin() {
+    busctl --user call org.kde.KWin "$@"
+}
+
+# As root: the live user can't always read the journal.
+listed() {
+    list=$(sudo -n journalctl -b --since=-2min -o cat --no-pager | grep -F "$tag ")
+    case $list in *"$tag end"*) ;; *) return 1 ;; esac
+}
+
+# What a failure says about them.
+window_names() {
+    windows | awk '
+        $4 != "shell" {
+            app = $2 " (" $4
+            $1 = $2 = $3 = $4 = ""
+            sub(/^ */, "")
+            sub(/ *$/, "")
+            printf "%s%s: %s)", separator, app, $0
+            separator = ", "
+        }
+        END { if (!separator) printf "none" }'
+}
+
+# The active window is one of app $1.
+is_active() {
+    [ "$(windows | awk '$4 == "active" { print $2 }')" = "$1" ]
+}
+
+# App $1 has no window. (No list is no answer.)
+is_closed() {
+    open=$(windows) || return 1
+    printf '%s\n' "$open" | awk -v app="$1" '$2 == app { found = 1 } END { exit found }'
+}
+
+welcome=org.vesper.welcome.qml
+
+# The IDs of Welcome's windows.
+welcome_ids() {
+    windows | awk -v app="$welcome" '$2 == app { print $1 }'
+}
+
+# Remember Welcome's window for step_finish; there must be exactly one.
+one_welcome() {
+    ids=$(welcome_ids)
+    [ "$(printf '%s\n' "$ids" | grep -c .)" -eq 1 ] && printf '%s\n' "$ids" >"$file.welcome"
+}
+
 installer_runs() {
     pgrep -x calamares >/dev/null
+}
+
+# A window of the calamares process itself.
+installer_window() {
+    pids=$(pgrep -x calamares | tr '\n' ' ')
+    windows | awk -v pids=" $pids" '$4 != "shell" && index(pids, " " $3 " ") { found = 1 } END { exit !found }'
 }
 
 # Welcome started again must raise the open window, not open a second one. Then wait for the
 # installer, which the harness starts from Welcome by keyboard.
 step_welcome() {
     timeout 20 vesper-welcome || die "vesper-welcome, started again, did not raise the open window and exit"
-    windows=$(pgrep -xc qml6)
-    [ "$windows" = 1 ] || die "starting Welcome again left $windows windows (qml6), not one"
+    one_welcome || die "starting Welcome again left $(printf '%s\n' "$ids" | grep -c .) Welcome windows, not one"
     say single
     wait_for 120 installer_runs || die 'calamares did not start'
+    say installer
+    wait_for 40 installer_window || die "calamares opened no window. Open: $(window_names)"
 }
 
 # End the installer, and wait until vesper-install has cleaned up after it.
@@ -74,11 +156,52 @@ step_reopen() {
     sudo -n pkill -x calamares
     pkill -x kcmshell6
     vesper-welcome &
+    wait_for 20 one_welcome || die "Welcome did not open again. Open: $(window_names)"
 }
 
-step_closed() {
+# "Try it first" was pressed: the same Welcome window must still be open, and have the
+# keyboard. The harness presses "Start using Vesper" only when this says so, and only that may
+# close it. (The live session's Welcome has two pages, and the harness saw it leave the first.)
+step_finish() {
+    wait_for 10 is_active "$welcome" && [ "$(welcome_ids)" = "$(cat "$file.welcome")" ] ||
+        die "Welcome's window did not stay open for its Network page. Open: $(window_names)"
+    say open
+    wait_for 15 is_closed "$welcome" || die 'Welcome is still open'
     [ -e "$XDG_RUNTIME_DIR/vesper-welcome.lock" ] || die 'Welcome never took its lock'
-    flock -w 5 "$XDG_RUNTIME_DIR/vesper-welcome.lock" true || die 'Welcome is still open'
+    flock -w 5 "$XDG_RUNTIME_DIR/vesper-welcome.lock" true || die 'Welcome closed, but still holds its lock'
+}
+
+# Say $1 once the active window is one of app $2, and $1closed once that app has none.
+watch_app() {
+    wait_for 100 is_active "$2" || die "the active window is not $2's. Open: $(window_names)"
+    say "$1"
+    wait_for 60 is_closed "$2" || die "$2 did not close. Open: $(window_names)"
+    say "${1}closed"
+}
+
+# An app of the Development category has the active window: sets $app. (Tests set VESPER_APPS.)
+development_app() {
+    app=$(windows | awk '$4 == "active" { print $2 }')
+    grep -Eqs '^Categories=(.*;)?Development(;|$)' "${VESPER_APPS:-/usr/share/applications}/$app.desktop"
+}
+
+# The panels hold what Vesper puts in them. Then watch the apps that the harness opens by
+# keyboard, each in its own way: Konsole from the launcher's search, the file manager from the
+# dock (Meta+1, its first app) and whatever comes first under Development in the launcher's
+# grid. One step for all, so that no KRunner comes between them.
+step_apps() {
+    widgets=$(busctl --user call org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell evaluateScript s \
+        'panels().forEach(panel => print(panel.location + " " + panel.widgets().map(widget => widget.type).join(" ") + " "))')
+    for widget in org.vesper.searchbutton org.kde.plasma.systemtray org.kde.plasma.digitalclock \
+        org.vesper.launcher org.kde.plasma.icontasks; do
+        case $widgets in *" $widget "*) ;; *) die "the panels have no $widget: $widgets" ;; esac
+    done
+    say panels
+    watch_app konsole org.kde.konsole
+    watch_app dock org.kde.dolphin
+    wait_for 60 development_app || die "no Development app has the active window. Open: $(window_names)"
+    say grid "$app"
+    wait_for 60 is_closed "$app" || die "$app did not close. Open: $(window_names)"
 }
 
 # Open Settings and wait until its File Search page has read which search is in use: every
@@ -89,6 +212,7 @@ open_settings() {
     rm -f "$lock"
     vesper-settings &
     wait_for 180 test -e "$lock" || die 'the File Search page did not read which search is in use'
+    wait_for 10 is_active org.vesper.settings.qml || die "Settings is not the active window. Open: $(window_names)"
     say page
 }
 
@@ -110,7 +234,39 @@ search_is() {
 
 step_newfile() {
     wait_for 15 search_is vesper || die "vesper-file-search says '$(vesper-file-search 2>&1)', not vesper"
-    echo original >~/"$probe" && [ -f ~/"$probe" ] || die "can't write $probe"
+    # The second is for Baloo, later: it has until then to index it.
+    for name in "$probe" "$baloo_probe"; do
+        echo original >~/"$name" && [ -f ~/"$name" ] || die "can't write $name"
+    done
+}
+
+shows_file() {
+    windows | awk -v name="$1" '$4 == "active" && index($0, name) { found = 1 } END { exit !found }'
+}
+
+# The harness searches for file $2 in the launcher and opens it. Both searches would find it,
+# so see on the session bus whom the launcher asks to open the result: only $1 may be.
+opened_by() {
+    timeout 100 busctl --user monitor --json=short \
+        --match "type='method_call',interface='org.kde.krunner1',member='Run'" >"$state/opened" &
+    monitor=$!
+    sleep 1
+    kill -0 "$monitor" || die "can't watch the session bus"
+    say watching
+    wait_for 60 test -s "$state/opened" || die "the launcher opened no result for $2"
+    wait_for 20 shows_file "$2" || die "the active window does not show $2. Open: $(window_names)"
+    kill "$monitor"
+    asked=$(sed -n 's/.*"destination":"\([^"]*\)".*/\1/p' "$state/opened" | sort -u | tr '\n' ' ')
+    asked=${asked% }
+    [ "$asked" = "$1" ] || die "the launcher got $2 from ${asked:-nobody known}, not from $1"
+}
+
+step_openvesper() {
+    opened_by org.vesper.Search "$probe"
+}
+
+step_openbaloo() {
+    opened_by org.kde.runners.baloo "$baloo_probe"
 }
 
 step_saved() {
@@ -159,6 +315,8 @@ diagnose() {
         printf '\n'
         earlier=$((earlier + 1))
     done
+    echo '$ windows'
+    windows 2>&1
     for command in \
         'pgrep -af "vesper|qml6|calamares|krunner|plasmashell"' \
         'systemctl --user --no-pager --failed' \
@@ -168,7 +326,7 @@ diagnose() {
         "cat ~/$probe" \
         "vesper-search query $probe" \
         'vesper-search ctl status' \
-        'journalctl --user -b -n 80 --no-pager'; do
+        "sudo -n journalctl -b -n 80 --no-pager _UID=$(id -u)"; do
         printf '$ %s\n' "$command"
         timeout 10 sh -c "$command" 2>&1
     done
@@ -196,13 +354,13 @@ if [ -n "${3:-}" ]; then pkill -f /usr/share/vesper/browser/Main.qml; fi
 say begin
 
 # Apps it opened go on running when it ends. A step that hangs is ended.
-timeout 300 sh "$file" run "$number" "$step" >"$state/log" 2>&1
+timeout 400 sh "$file" run "$number" "$step" >"$state/log" 2>&1
 status=$?
 if [ "$status" -ne 0 ] && [ "$step" != report ]; then diagnose >>"$state/log"; fi
 # Not sed: it leaves out the line end that the last line may lack.
 LC_ALL=C awk -v number="$number" '{ print number "| " $0 }' "$state/log" | send
 case $status in
     0) say ok ;;
-    124) say failed 'not done after 300s' ;;
+    124) say failed 'not done after 400s' ;;
     *) say failed "$(cat "$state/why" 2>/dev/null || echo "ended with status $status")" ;;
 esac

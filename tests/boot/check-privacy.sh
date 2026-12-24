@@ -11,7 +11,9 @@
 # reported, not checked. Nothing may listen on a non-loopback address, apart from DHCP
 # clients, at either of two samples (`ss -Htulnp`: "== listening" about 20 s after the
 # desktop appears, "== listening-late" 100 s later, for services that start slowly), and
-# KDE Connect's daemon must not run ("== kdeconnectd"): nobody has allowed it.
+# KDE Connect's daemon must not run ("== kdeconnectd"): nobody has allowed it. A sample that
+# couldn't be taken fails too: ss must have ended well ("ss: exit 0") and printed nothing but
+# sockets (it can exit with 0 after "Cannot open netlink socket").
 set -eu
 
 [ "$#" -eq 1 ] || { echo 'usage: check-privacy.sh REPORT' >&2; exit 2; }
@@ -85,6 +87,11 @@ for s in listening listening-late; do
 		inside && /^== / { ended = 1; exit }
 		$0 == name { inside = 1 }
 		END { exit !ended }' || bad "the $s section is cut short"
+	[ "$(printf '%s\n' "$listening" | tail -n 1)" = 'ss: exit 0' ] || bad "the $s sockets could not be read (no \"ss: exit 0\")"
+	listening=$(printf '%s\n' "$listening" | grep -v '^ss: exit 0$' || :)
+	odd=$(printf '%s\n' "$listening" | awk 'NF && !($1 ~ /^(tcp|udp)$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /:[0-9]+$/ && NF >= 6)')
+	[ -z "$odd" ] || bad "not a list of sockets ($s):
+$odd"
 	exposed=$(printf '%s\n' "$listening" | awk '
 		NF < 5 { next }
 		{
@@ -103,7 +110,11 @@ done
 # It would be up by the second sample however it was started: by autostart, or over D-Bus
 # by Plasma's system tray.
 if kdeconnectd=$(section kdeconnectd); then
-	[ "$kdeconnectd" = 'not running' ] || bad "KDE Connect's daemon runs though nobody allowed it: $kdeconnectd"
+	case $kdeconnectd in
+	'not running') ;;
+	running) bad "KDE Connect's daemon runs though nobody allowed it" ;;
+	*) bad "cannot tell whether KDE Connect's daemon runs: $kdeconnectd" ;;
+	esac
 else
 	bad 'the report has no kdeconnectd section'
 fi

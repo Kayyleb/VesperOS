@@ -1,7 +1,11 @@
 #!/bin/sh
 # Installs Brave Origin from Brave's apt repository (vesper-browser-install.service, as root).
 # Takes no input, so starting it can be allowed without a password; apt checks the package
-# against Brave's signing key (Signed-By in brave-browser-release.sources).
+# against Brave's signing key (Signed-By in brave-browser-release.sources), and Brave's
+# packages are taken from no other repository, even if one offers a newer version.
+#
+# It finishes what an install of its own left half done, and nothing else: anyone can start
+# it, and what other packages do when they are set up is for an administrator to decide.
 #
 # Progress goes to $RUNTIME_DIRECTORY/status, one line: RUN STATE [DETAIL]
 #   RUN       this run's id, so the window can tell it from an earlier run
@@ -10,26 +14,41 @@
 #   download  DETAIL is the percentage
 #   install   DETAIL is the percentage
 #   done
-#   failed    DETAIL is offline, server, space or install
+#   failed    DETAIL is offline, server, space, pending (another installation or update was cut
+#             short; an administrator has to finish it) or install
 #
-# Tests set VESPER_ROOT (prefixes every path) and VESPER_LOCK_WAIT (seconds between tries).
+# With --repair, for an administrator in a terminal: finish what any installation or update
+# left half done, which the service doesn't do ("pending" above; the window names the command).
+# There apt and dpkg show what they do and ask their questions. The service has nobody to ask:
+# a settings file that was changed on this computer stays as it is.
+#
+# Tests set VESPER_ROOT (prefixes every path), VESPER_LOCK_WAIT (seconds between tries) and
+# VESPER_LOCK_TRIES (how many).
 set -u
 
 root=${VESPER_ROOT:-}
 dir=${RUNTIME_DIRECTORY:-$root/run/vesper-browser}
 run=${INVOCATION_ID:-$$}
-brave=$root/usr/bin/brave-origin-stable
+mode=${1:-}
+installing=$root/var/lib/vesper/browser-installing # while it installs; see browser-state
 source=$root/etc/apt/sources.list.d/brave-browser-release.sources
 key=$root/usr/share/keyrings/brave-browser-archive-keyring.gpg
 spare_key=$root/usr/share/vesper/browser/brave-browser-archive-keyring.gpg
 lock_wait=${VESPER_LOCK_WAIT:-5}
-export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+lock_tries=${VESPER_LOCK_TRIES:-120}
+export LC_ALL=C
+[ "$mode" = --repair ] || export DEBIAN_FRONTEND=noninteractive
 
+told=
 say() {
+	if [ "$mode" = --repair ]; then # in a terminal, with no window waiting
+		[ "$1$told" != wait ] || { told=yes; echo 'Waiting for another program that is installing or updating software.' >&2; }
+		return 0
+	fi
 	printf '%s %s\n' "$run" "$*" >"$dir/status.new" && mv "$dir/status.new" "$dir/status"
 }
 
-if [ "${1:-}" = --stopped ]; then
+if [ "$mode" = --stopped ]; then
 	case $(cat "$dir/status" 2>/dev/null) in
 	"$run done" | "$run failed "*) ;;
 	*) say failed install ;;
@@ -43,23 +62,31 @@ fail() {
 	exit 1
 }
 
-installed() {
-	[ -x "$brave" ] &&
-		[ "$(dpkg-query -W -f='${db:Status-Status}' brave-origin 2>/dev/null)" = installed ]
+state() { sh "$root/usr/lib/vesper/browser-state" "$1"; }
+
+finish() {
+	say 'done'
+	exit 0
 }
 
 tmp=$(mktemp -d) || fail install
 trap 'rm -rf "$tmp"' EXIT
 
+# Another program holds apt's or dpkg's locks, says the last run.
+busy() {
+	grep -Eq 'Could not get lock|Unable to (acquire|lock)|(lock was|database is) locked by another process' "$tmp/log"
+}
+
 # aptget COMMAND...: run apt-get, turning its progress into status lines (not for update: it
 # reports reading the package list as a download, even offline). While another program holds
-# apt's locks, wait for it (up to about ten minutes).
+# apt's locks, wait for it (up to about ten minutes; with patience=1, not at all).
+patience=$lock_tries
 aptget() {
 	tries=0
 	while :; do
 		# apt's progress comes on descriptor 3; its messages go to the journal and to $tmp/log.
 		{
-			apt-get -q -o APT::Status-Fd=3 "$@" 3>&1 >"$tmp/out" 2>"$tmp/err"
+			apt-get -q -o APT::Status-Fd=3 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold "$@" 3>&1 >"$tmp/out" 2>"$tmp/err"
 			echo "exit $?"
 		} | while IFS=: read -r kind _ percent _; do
 			percent=${percent%%.*}
@@ -74,9 +101,9 @@ aptget() {
 		cat "$tmp/log"
 		code=$(cat "$tmp/exit" 2>/dev/null)
 		[ "$code" != 0 ] || return 0
-		grep -Eq 'Could not get lock|Unable to (acquire|lock)' "$tmp/log" || return 1
+		busy || return 1
 		tries=$((tries + 1))
-		[ "$tries" -lt 120 ] || return 1
+		[ "$tries" -lt "$patience" ] || return 1
 		say wait
 		sleep "$lock_wait"
 	done
@@ -93,22 +120,117 @@ reason() {
 	fi
 }
 
-say prepare
-# An install cut short (a power cut) can leave Brave's packages half installed, which apt
-# doesn't repair: clear them away. Then finish whatever else was left half set up.
-for package in brave-origin brave-keyring; do
-	case $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) in
-	'' | installed | not-installed | config-files) ;;
-	*) dpkg --remove --force-remove-reinstreq "$package" ;;
-	esac
-done
-[ -z "$(dpkg --audit 2>/dev/null)" ] || dpkg --configure -a
-VESPER_ROOT=$root sh "$root/usr/lib/vesper/browser-entry"
+# ours STATUS...: which of Brave's two packages has one of these dpkg states.
+ours() {
+	for package in brave-origin brave-keyring; do
+		case " $* " in
+		*" $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) "*) echo "$package" ;;
+		esac
+	done
+}
+drop() {
+	for package in $(ours "$@"); do dpkg --remove --force-remove-reinstreq "$package"; done
+}
 
-if installed; then
-	say 'done'
+# Brave's two packages from Brave's server only; anything else as this computer is set up
+# (the last part is its own /etc/apt/preferences, which these take the place of).
+host=$(sed -n 's#^URIs: *https*://\([^/: ]*\).*#\1#p' "$source")
+[ -n "$host" ] || fail install
+{
+	printf 'Package: brave-origin brave-keyring\nPin: origin %s\nPin-Priority: 995\n\n' "$host"
+	printf 'Package: brave-origin brave-keyring\nPin: version *\nPin-Priority: -1\n\n'
+	cat "$root/etc/apt/preferences" 2>/dev/null
+} >"$tmp/preferences"
+from_brave() { aptget install -y --no-install-recommends -o "Dir::Etc::Preferences=$tmp/preferences" "$@" brave-origin; }
+
+# Other packages cut off while they were unpacked, one per line.
+cut_off() {
+	dpkg-query -W -f='${db:Status-Status} ${binary:Package}\n' | sed -n 's/^half-installed //p' | grep -vxE 'brave-(origin|keyring)'
+}
+
+# Everything unfinished but Brave's two packages, on one line.
+unfinished_others() { state unfinished | grep -vxE 'brave-(origin|keyring)' | tr '\n' ' '; }
+
+# repair APT DPKG...: finish everything that is unfinished, whoever left it. APT runs apt-get,
+# DPKG... dpkg.
+repair() {
+	apt=$1
+	shift
+	# Half unpacked can't be set up, nor repaired by apt.
+	drop half-installed
+	"$@" --configure -a
+	# dpkg passes over other packages cut off while they were unpacked, and apt's --fix-broken
+	# alone does too: they have to be named. apt takes its own copy, if it still has one.
+	# Packages that miss another one are mended by --fix-broken.
+	half=$(cut_off)
+	# shellcheck disable=SC2086  # package names, one word each
+	[ -z "$(unfinished_others)" ] || "$apt" install -y --reinstall --fix-broken --no-remove --no-install-recommends \
+		-o "Dir::Etc::Preferences=$tmp/preferences" $half
+}
+
+if [ "$mode" = --repair ]; then
+	[ -n "$root" ] || [ "$(id -u)" = 0 ] || { echo 'browser-install: run this with sudo' >&2; exit 1; }
+	# Quiet: it would tell you to run what this runs next.
+	aptget check >/dev/null || ! busy || { echo 'Another program is still installing software. Run this again when it has finished.' >&2; exit 1; }
+	apt_here() { apt-get -o "DPkg::Lock::Timeout=$((lock_tries * lock_wait))" "$@"; }
+	repair apt_here dpkg || {
+		# One package apt has no source for, installed from a file, stops it from mending the
+		# others. So fetch them one by one, past apt's plan.
+		mkdir "$tmp/debs"
+		for package in $(cut_off); do
+			(cd "$tmp/debs" && apt-get -q -o APT::Sandbox::User=root download "$package")
+		done
+		set -- "$tmp"/debs/*.deb
+		[ ! -e "$1" ] || dpkg --unpack "$@"
+		dpkg --configure -a
+	}
+	sh "$root/usr/lib/vesper/browser-entry"
+	left=$(unfinished_others)
+	if [ -n "$left" ]; then
+		printf '\nStill not finished (the messages above say why): %s\n' "$left"
+		for package in $(cut_off); do
+			if apt-get download --print-uris "$package" >/dev/null 2>&1; then
+				echo "- $package has to be downloaded again, and that didn't work (see above). Check the internet connection."
+			else
+				echo "- $package didn't come from a software source, so it can't be downloaded again. If you have its file:"
+				echo "      sudo dpkg -i FILE"
+				echo "  If not, remove it:"
+				echo "      sudo dpkg --remove --force-remove-reinstreq $package"
+			fi
+		done
+		echo "Then run this again: sudo $0 --repair"
+		exit 1
+	fi >&2
+	echo 'All software is set up. The browser can be installed now: open it again.'
 	exit 0
 fi
+
+say prepare
+sh "$root/usr/lib/vesper/browser-entry"
+! state installed || finish
+
+# Wait for a program that is installing something now: what it is doing looks unfinished. What
+# else the check finds (dpkg was cut off) is dealt with below.
+aptget check || ! busy || fail install
+if [ -e "$installing" ]; then
+	# Our own install was cut short. Others can wait for it too (menus, icons), so finish all:
+	# there was nothing unfinished when it began.
+	repair aptget dpkg --force-confdef --force-confold || fail "$(reason pending)"
+else
+	# Brave alone, for instance after its update was cut short.
+	drop half-installed
+	half=$(ours unpacked half-configured)
+	# shellcheck disable=SC2086  # package names, one word each
+	[ -z "$half" ] || dpkg --force-confdef --force-confold --configure $half
+fi
+sh "$root/usr/lib/vesper/browser-entry"
+left=$(unfinished_others)
+[ -z "$left" ] || echo "browser-install: not set up completely, and not by this service: $left" >&2
+! state installed || finish
+# apt would set those up along with Brave.
+[ -z "$left" ] || fail pending
+# Both here: the keyring can't go while Brave, unpacked, still needs it.
+drop half-installed unpacked half-configured
 
 # The key belongs to the brave-keyring package once that is installed, and goes when Brave is
 # removed for good. The image's own copy brings it back.
@@ -119,7 +241,7 @@ fi
 aptget update -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=0 \
 	-o "Dir::Etc::SourceList=$source" -o Dir::Etc::SourceParts=/dev/null || fail "$(reason server)"
 
-get() { aptget install -y --no-install-recommends --download-only brave-origin; }
+get() { from_brave --download-only; }
 if ! get; then
 	# A newer Brave may need a Debian package the image lacks; for that, read every list.
 	[ "$(reason server)" = server ] || fail "$(reason server)"
@@ -129,8 +251,31 @@ if ! get; then
 fi
 
 say install 0
-aptget install -y --no-install-recommends --no-download brave-origin || fail "$(reason install)"
-installed || fail install
+# The note goes on the disk before anything is changed, so it is there after a power cut. It
+# claims all that is unfinished as ours, so it is written only when nothing is, and never
+# stays while another program is at work: if one was quicker, wait for it and look again.
+rounds=0
+while :; do
+	aptget check || ! busy || fail install
+	[ -z "$(state unfinished)" ] || fail pending
+	mkdir -p "$(dirname "$installing")" && true >"$installing" && sync "$installing" "$(dirname "$installing")" || fail install
+	patience=1
+	! from_brave --no-download || break
+	patience=$lock_tries
+	if ! busy; then
+		why=$(reason install)
+		sh "$root/usr/lib/vesper/browser-entry"
+		fail "$why"
+	fi
+	rm -f "$installing"
+	rounds=$((rounds + 1))
+	[ "$rounds" -lt "$lock_tries" ] || fail install
+	# Here, as apt-get check doesn't see every lock: not the one on the downloaded packages.
+	say wait
+	sleep "$lock_wait"
+done
+sh "$root/usr/lib/vesper/browser-entry"
+state installed || fail install
 # The download (over 100 MB) isn't needed again.
 rm -f "$root"/var/cache/apt/archives/brave-origin_*.deb "$root"/var/cache/apt/archives/brave-keyring_*.deb
-say 'done'
+finish

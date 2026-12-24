@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::TempDir;
+use common::{TempDir, sqlite_side_contents};
 use rusqlite::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,17 +16,6 @@ fn side(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
-}
-
-fn sqlite_side_contents(suffix: &str) -> Vec<u8> {
-    let mut bytes = match suffix {
-        "-wal" => 0x377f0682u32.to_be_bytes().to_vec(),
-        "-shm" => 3_007_000u32.to_ne_bytes().to_vec(),
-        "-journal" => vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
-        _ => panic!("unknown side file {suffix}"),
-    };
-    bytes.extend_from_slice(b"payload");
-    bytes
 }
 
 fn make_side_files(db: &Path) {
@@ -220,7 +209,9 @@ fn empty_orphans_and_either_sqlite_wal_magic_are_removed() {
         assert!(!side(&db, suffix).exists(), "{suffix}");
     }
     let wal = side(&db, "-wal");
-    fs::write(&wal, [0x37, 0x7f, 0x06, 0x83, 1]).unwrap();
+    let mut other_magic = sqlite_side_contents("-wal");
+    other_magic[3] = 0x83;
+    fs::write(&wal, other_magic).unwrap();
     store::remove_orphan_side_files(&db).unwrap();
     assert!(!wal.exists());
 }
@@ -262,4 +253,135 @@ fn private_open_errors_hide_the_path_and_path_free_errors_keep_their_message() {
     ] {
         assert_eq!(err.private(), err.to_string());
     }
+}
+
+#[test]
+fn a_users_file_under_a_side_files_name_stays_and_so_does_the_index() {
+    for suffix in SIDE_FILES {
+        let t = TempDir::new();
+        let db = t.path("catalog");
+        drop(Store::open(&db).unwrap());
+        let index = fs::read(&db).unwrap();
+        let mine = side(&db, suffix);
+        fs::write(&mine, b"my own notes").unwrap();
+        // Others that are SQLite's: refusing one keeps them all.
+        let other = side(&db, if suffix == "-wal" { "-shm" } else { "-wal" });
+        fs::write(&other, b"").unwrap();
+        let kept = |what: &str| {
+            assert_eq!(fs::read(&mine).unwrap(), b"my own notes", "{suffix}: {what}");
+            assert_eq!(fs::read(&db).unwrap(), index, "{suffix}: {what}");
+            assert!(other.exists(), "{suffix}: {what}");
+        };
+        let refused = |r: store::Result<()>| matches!(r, Err(Error::NotAnIndex));
+        assert!(refused(store::delete_index(&db, store::APPLICATION_ID)));
+        kept("delete");
+        assert!(refused(vesper_search::delete_index_now(&db)));
+        kept("off");
+        // SQLite itself would delete the journal, or write over the others.
+        assert!(refused(Store::open(&db).map(drop)));
+        kept("open");
+        fs::remove_file(&mine).unwrap();
+        vesper_search::delete_index_now(&db).unwrap();
+        assert!(!db.exists() && !other.exists());
+    }
+}
+
+#[test]
+fn side_files_of_zeros_are_sqlites() {
+    // What a crash can leave: a header not written yet.
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    for (suffix, len) in [("-wal", 4096), ("-shm", 32768), ("-journal", 512)] {
+        drop(Store::open(&db).unwrap());
+        fs::write(side(&db, suffix), vec![0; len]).unwrap();
+        drop(Store::open(&db).unwrap());
+        fs::write(side(&db, suffix), vec![0; len]).unwrap();
+        store::delete_index(&db, store::APPLICATION_ID).unwrap();
+        assert!(!db.exists() && !side(&db, suffix).exists(), "{suffix}");
+    }
+}
+
+/// A WAL index whose header a crash left out, and a journal not synced yet.
+#[test]
+fn side_files_without_their_first_bytes_are_sqlites() {
+    let mut shm = vec![0u8; 32768];
+    shm[136..140].copy_from_slice(&1u32.to_ne_bytes());
+    let mut journal = sqlite_side_contents("-journal");
+    journal[..12].fill(0);
+    for (suffix, bytes) in [("-shm", shm), ("-journal", journal)] {
+        let t = TempDir::new();
+        let db = t.path("index.sqlite");
+        drop(Store::open(&db).unwrap());
+        fs::write(side(&db, suffix), &bytes).unwrap();
+        store::delete_index(&db, store::APPLICATION_ID).unwrap();
+        assert!(!side(&db, suffix).exists(), "{suffix}");
+    }
+}
+
+/// Files that begin as SQLite's do, or with zeros, and aren't: a disk image has no boot code,
+/// or its file system starts after 1 KiB or 32 KiB.
+#[test]
+fn a_disk_image_or_a_near_miss_under_a_side_files_name_stays() {
+    let zeros_then = |at: usize| {
+        let mut b = vec![0u8; 4 * 32768];
+        b[at..at + 5].copy_from_slice(b"image");
+        b
+    };
+    let mut wrong_version = sqlite_side_contents("-wal");
+    wrong_version[7] ^= 1;
+    let mut no_blocks = sqlite_side_contents("-shm");
+    no_blocks.push(0);
+    let mut no_sizes = sqlite_side_contents("-journal");
+    no_sizes[20..28].fill(0);
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        ("-wal", wrong_version),
+        ("-wal", sqlite_side_contents("-wal")[..8].to_vec()),
+        ("-shm", no_blocks),
+        ("-journal", no_sizes),
+    ];
+    for suffix in SIDE_FILES {
+        cases.extend([8, 446, 1080, 32768 + 1, 70_000].map(|at| (suffix, zeros_then(at))));
+    }
+    for (suffix, bytes) in cases {
+        let t = TempDir::new();
+        let db = t.path("index.sqlite");
+        drop(Store::open(&db).unwrap());
+        fs::write(side(&db, suffix), &bytes).unwrap();
+        let what = format!("{suffix}, {} bytes", bytes.len());
+        assert!(
+            matches!(
+                store::delete_index(&db, store::APPLICATION_ID),
+                Err(Error::NotAnIndex)
+            ),
+            "{what}"
+        );
+        assert!(
+            matches!(open_error(Store::open(&db)), Error::NotAnIndex),
+            "{what}"
+        );
+        assert!(
+            fs::read(side(&db, suffix)).unwrap() == bytes && db.exists(),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn deleting_in_a_folder_follows_the_folder_not_its_path() {
+    let t = TempDir::new();
+    let (a, b) = (t.dir("a"), t.dir("b"));
+    let link = t.path("link");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let db = link.join("index.sqlite");
+    drop(Store::open(&db).unwrap());
+    let lock = store::lock_writer(&db).unwrap();
+    assert!(store::is_in(&db, &lock));
+    drop(Store::open(&b.join("index.sqlite")).unwrap());
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    assert!(!store::is_in(&db, &lock));
+    let name = std::ffi::OsStr::new("index.sqlite");
+    store::delete_index_in(&lock, name, store::APPLICATION_ID).unwrap();
+    assert!(!a.join("index.sqlite").exists());
+    assert!(b.join("index.sqlite").exists());
 }

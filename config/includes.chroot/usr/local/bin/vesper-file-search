@@ -20,7 +20,10 @@
 # failed (run the same command again to retry); 4 another switch is running, so nothing
 # was switched (or, with no argument, nothing could be read); 5 the switch failed and
 # putting the runners back couldn't be confirmed, so the switch may be incomplete (run it
-# again). Never both runners on, whatever the exit code.
+# again); 6 the switch is made, but the launcher couldn't be told, so it keeps the old
+# search until the next login (run the same command again to retry; that also retries
+# starting or stopping the service, which may have failed too). Never both runners on,
+# whatever the exit code.
 set -eu
 
 # Where the runners' plugin files are (an override for the tests).
@@ -58,9 +61,11 @@ turn() {
 # (about half were lost on a busy trixie machine), and then the launcher has no file search
 # until the next login. busctl waits until its signal is sent. Sent for a runner that is
 # already selected too, so choosing it again repairs a launcher that missed a change.
+told=yes
 tell() {
-	busctl --user emit /krunnerrc org.kde.kconfig.notify ConfigChanged 'a{saay}' 1 Plugins 0 ||
-		echo "vesper-file-search: couldn't tell the launcher; it uses the change from the next login" >&2
+	busctl --user emit /krunnerrc org.kde.kconfig.notify ConfigChanged 'a{saay}' 1 Plugins 0 && return
+	echo "vesper-file-search: couldn't tell the launcher; it uses the change from the next login" >&2
+	told=no
 }
 
 # The lock file, if the user's runtime folder can hold it: sets $file.
@@ -111,9 +116,14 @@ status() {
 # it runs. The switch stands if this fails (D-Bus activation still starts the service at
 # the first search), but the exit code tells Settings so it can offer to retry.
 service() {
-	systemctl --user "$@" vesper-search.service && return
-	echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
-	exit 3
+	failed=0
+	systemctl --user "$@" vesper-search.service || {
+		echo "vesper-file-search: couldn't $1 vesper-search.service for this session" >&2
+		failed=3
+	}
+	# Said first: the launcher still searching the old way is what the user would notice.
+	[ "$told" = yes ] || failed=6
+	exit "$failed"
 }
 
 # One switch at a time, from Settings (each window) or a terminal: two at once could

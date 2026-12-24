@@ -5,14 +5,19 @@
 #   Brave is installed                     the stand-in goes away
 #   Brave is not, nor any other browser    the stand-in comes back, so the dock's browser
 #                                          button and links keep working
+#   Brave's installation was cut short     the stand-in stays: opening it repairs Brave
 #   another browser took over              left as it is
 # "Another browser" is one from a package, which registers itself as x-www-browser.
+# It also takes away browser-install's note that it is installing once nothing is left to do.
 # Tests set VESPER_ROOT.
 root=${VESPER_ROOT:-}
 entry=$root/usr/local/share/applications/brave-origin.desktop
 copy=$root/usr/share/vesper/browser/brave-origin.desktop
+installing=$root/var/lib/vesper/browser-installing
+state() { sh "$root/usr/lib/vesper/browser-state" "$1"; }
 
-if [ -x "$root/usr/bin/brave-origin-stable" ]; then
+if [ -e "$installing" ] && left=$(state unfinished) && [ -z "$left" ]; then rm -f "$installing"; fi
+if state installed; then
 	rm -f "$entry"
 elif [ ! -e "$entry" ] && [ -f "$copy" ] &&
 	[ "$(readlink "$root/etc/alternatives/x-www-browser")" = /usr/local/bin/vesper-browser ]; then

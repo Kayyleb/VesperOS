@@ -8,7 +8,7 @@ use common::{Allow, FakeNotify, TempDir, changed, drain};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use vesper_search::content::{self, Identity};
-use vesper_search::live::{Engine, Never, QUIET, QUIET_MOST};
+use vesper_search::live::{Engine, Event, Never, QUIET, QUIET_MOST};
 use vesper_search::policy::Policy;
 use vesper_search::query::parse;
 use vesper_search::search;
@@ -778,4 +778,61 @@ fn a_failed_clean_up_is_left_for_the_next_start() {
     assert!(e.store.find(&home.join("later.txt")).unwrap().is_some());
     drop(e);
     assert!(may_clean(&engine(&t), NOW));
+}
+
+/// A renamed file's old name is owed a checkpoint and a clean-up as a deleted one's is, a
+/// change of case only too: `lname`, which the search index holds, stays the same then.
+#[test]
+fn an_old_name_goes_after_a_rename_to_an_unused_one() {
+    for new_name in ["merger.odt", "zq-secret-offer.odt"] {
+        let t = TempDir::new();
+        let db = t.path("index.sqlite");
+        let old = t.file("home/Zq-Secret-Offer.odt");
+        let mut e = engine(&t);
+        let root = e.store.find(&t.path("home")).unwrap().unwrap();
+        let id = e.store.find(&old).unwrap().unwrap();
+        assert!(e.store.checkpoint().unwrap());
+        assert_eq!(meta(&db, "stale"), Some(0));
+        assert!(!e.needs_checkpoint && in_files(&db, b"Zq-Secret-Offer") > 0);
+        let reader = raw(&db);
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM entries;")
+            .unwrap();
+
+        std::fs::rename(&old, t.path("home").join(new_name)).unwrap();
+        if old.exists() {
+            eprintln!("skipped {new_name}: this disk ignores case, so the old name is there still");
+            continue;
+        }
+        let (name, to) = (b"Zq-Secret-Offer.odt".to_vec(), new_name.as_bytes().to_vec());
+        e.queue(vec![
+            Event::MovedFrom {
+                dir: root,
+                name,
+                cookie: 7,
+            },
+            Event::MovedTo {
+                dir: root,
+                name: to,
+                cookie: 7,
+            },
+        ]);
+        e.apply().unwrap();
+        assert_eq!(e.store.raw_of(id).unwrap().unwrap(), new_name.as_bytes());
+        assert!(e.needs_checkpoint, "{new_name}: owed while a reader blocks it");
+        assert_eq!(meta(&db, "stale"), Some(1), "{new_name}");
+        drop(reader);
+        e.flush_deleted().unwrap();
+        assert!(!e.needs_checkpoint);
+        assert!(may_clean(&e, NOW));
+        let ended = loop {
+            if let Some(ended) = e.clean(NOW, || false).unwrap() {
+                break ended;
+            }
+        };
+        assert_eq!(ended, Rewrite::Done);
+        assert!(!e.needs_checkpoint);
+        assert_eq!(in_files(&db, b"Zq-Secret-Offer"), 0, "{new_name}");
+        sound(&db);
+    }
 }

@@ -27,9 +27,10 @@ from pathlib import Path
 
 BY_HAND = "github.event_name == 'workflow_dispatch'"
 # Vesper's own packages and their source packages (.dsc, .tar.* and what built them) are in
-# dist/; .tar.gz is Fluent's own archive.
+# dist/; .tar.gz is Fluent's own archive. MANIFEST.json and unowned.txt hold names, versions and
+# checksums only (tools/source-bundle.py).
 PLAIN = {'build.log', 'boot-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.gz',
-         'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes'}
+         'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
 HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
 HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
             'EmbarkStudios/cargo-deny-action'}
@@ -72,7 +73,7 @@ def problems(text):
         uses, run = step.get('uses', '').split('@')[0].split(' ')[0], step.get('run', '')
         if 'test-iso.sh encrypt' in run:
             encrypted = step.get('if') == BY_HAND
-        elif 'boot-smoke.sh' not in run and re.search(r'\.iso\b|squashfs|\bbinary/', run):
+        elif 'boot-smoke.sh' not in run and re.search(r'\.iso\b|squashfs(?!-tools)|\bbinary/', run):
             yield f'a script handles the ISO: {run[:60]}'
         if re.search(r'gh release|curl[^\n]* (-T|--upload-file|-F|--form|-d|--data\S*) |\bscp\b|\brsync\b', run):
             yield f'a script sends files away: {run[:60]}'
@@ -106,6 +107,7 @@ planted 'a plain ISO' 's/\*\.iso\.age/*.iso/'
 for path in . './**' '"**"' 'vesper-*' 'binary/' 'binary/live/filesystem.squashfs' '${{ github.workspace }}'; do
 	planted "path $path" "s|path: build\\.log|path: $path|"
 done
+planted 'everything beside the list of sources' 's|^            dist/MANIFEST\.json|            dist/|'
 planted 'a list of paths' 's/path: build\.log/path: |\
             build.log\
             */'
@@ -114,10 +116,13 @@ planted 'no condition' "s/^        if: github.event_name == 'workflow_dispatch'\
 planted 'pushes too' "s/== 'workflow_dispatch'\$/== 'workflow_dispatch' || github.event_name == 'push'/"
 planted 'another action' 's/uses: actions\/upload-artifact@/uses: ncipollo\/release-action@/'
 planted 'a copy among the screenshots' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: cp *.iso boot-shots\//'
+planted 'the system taken out of the ISO' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: cp build\/live\/filesystem.squashfs dist\//'
 planted 'an upload by curl' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: curl -T thing https:\/\/example.invalid/'
 # A build started by hand must stop at once without a key, not after an hour.
 sed -n '/^  check:/,/^  [a-z-]*:$/p' "$flow" | grep -q 'test-iso\.sh check-key' ||
 	fail 'the first job must check for a key when a build is started by hand'
+sed -n '/^  check:/,/^  [a-z-]*:$/p' "$flow" | awk '/apt-get install.* age( |$)/ { age = 1 } /test-iso\.sh check-key/ { found = age } END { exit !found }' ||
+	fail 'the first job must install age before it checks the key with it'
 
 # ---- the tool ----
 bin=$work/bin
@@ -130,9 +135,11 @@ if [ "$1" = -y ]; then sed -n 's/^AGE-SECRET-KEY-/age1/p' "$2"; else echo "AGE-S
 FAKE
 	cat >"$bin/age" <<'FAKE'
 #!/bin/sh
-# age --encrypt --recipients-file KEYS --output OUT IN | --decrypt --identity KEY --output OUT IN
+# age --encrypt --recipients-file KEYS [--output OUT IN] | --decrypt --identity KEY --output OUT IN
 case $1 in
---encrypt) { grep '^age1' "$3"; echo --; rev "$6"; } >"$5" ;;
+--encrypt)
+	! grep -v -e '^age1[0-9][0-9]*$' -e '^#' -e '^$' "$3" >&2 || exit 1
+	{ grep '^age1' "$3"; echo --; rev ${6:+"$6"}; } >"${5:-/dev/stdout}" ;;
 --decrypt)
 	grep -qx "$(sed -n 's/^AGE-SECRET-KEY-/age1/p' "$3")" "$6" || exit 1
 	sed '1,/^--$/d' "$6" | rev >"$5" ;;
@@ -146,6 +153,7 @@ case "$1 $2" in
 'run list') cat "$FAKE_GH/newest" ;;
 'run download')
 	[ -e "$FAKE_GH/vesper.iso.age" ] || exit 1
+	case " $* " in *" --name $(cat "$FAKE_GH/name") "*) ;; *) echo 'no artifact matches' >&2; exit 1 ;; esac
 	while [ "$1" != --dir ]; do shift; done
 	cp "$FAKE_GH/vesper.iso.age" "$2/" ;;
 esac
@@ -154,6 +162,10 @@ chmod +x "$bin"/*
 export PATH="$bin:$PATH" FAKE_GH="$work/gh"
 export VESPER_TEST_ISO_KEY="$work/home/test-iso.key" VESPER_TEST_ISO_KEYS="$work/keys.txt"
 mkdir "$FAKE_GH"
+# The name the workflow uploads under: the fake gh knows no other.
+sed -n '/uses: actions\/upload-artifact/,/path:/p' .github/workflows/build-iso.yml |
+	awk '$1 == "name:" { name = $2 } /path: "\*\.iso\.age"/ { print name }' >"$FAKE_GH/name"
+[ -s "$FAKE_GH/name" ] || fail 'cannot tell what build-iso.yml calls the encrypted ISO'
 grep -v '^age1' .github/test-iso-keys.txt >"$VESPER_TEST_ISO_KEYS" || :
 cd "$work/away"
 printf 'not really an ISO\n' >vesper.iso
@@ -178,11 +190,23 @@ sh "$tool" key >/dev/null || fail 'key with the public half missing'
 [ "$(grep -c '^age1' "$VESPER_TEST_ISO_KEYS")" = 1 ] || fail 'the public half did not come back'
 
 sh "$tool" check-key || fail 'check-key'
+# Every key in the list must be one age can use, not just look like one.
+cp "$VESPER_TEST_ISO_KEYS" "$work/keys.kept"
+for bad in age1invalid age1; do
+	echo "$bad" >"$VESPER_TEST_ISO_KEYS"
+	if sh "$tool" check-key 2>"$work/err"; then fail "check-key accepted $bad"; fi
+	grep -q "^test-iso: age can't use the keys" "$work/err" || fail "check-key must explain ($bad): $(cat "$work/err")"
+	{ cat "$work/keys.kept"; echo age1invalid; } >"$VESPER_TEST_ISO_KEYS"
+	if sh "$tool" check-key 2>/dev/null; then fail 'check-key accepted a list with one bad key'; fi
+done
+cp "$work/keys.kept" "$VESPER_TEST_ISO_KEYS"
 sh "$tool" encrypt vesper.iso || fail 'encrypt'
 ! grep -q 'really an ISO' vesper.iso.age || fail 'the encrypted ISO holds the plain one'
 mv vesper.iso.age "$FAKE_GH/"
 echo 4242 >"$FAKE_GH/newest"
-fetched=$(sh "$tool" get 2>/dev/null) || fail 'get'
+# Under an ordinary umask, the decrypted ISO must still be its owner's alone.
+fetched=$(umask 022 && sh "$tool" get 2>/dev/null) || fail 'get'
+case $(ls -l test-4242.iso) in -rw-------*) ;; *) fail "other people can read the fetched ISO: $(ls -l test-4242.iso)" ;; esac
 [ "$fetched" = test-4242.iso ] || fail 'get must name the ISO after its run'
 cmp -s vesper.iso test-4242.iso || fail 'the fetched ISO must be the one encrypted'
 # live-build's clean, which make iso runs, removes NAME*.iso.

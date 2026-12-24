@@ -132,6 +132,9 @@ struct Bus<'a> {
     table: Arc<MimeTable>,
     /// The read connection, and the writer epoch it was opened in.
     reader: Option<(u64, Store)>,
+    /// Why the index can't be opened for searches, though the writer has it open (no names
+    /// or paths). None once it can.
+    reader_error: Option<String>,
     writer: Option<Writer>,
     setup: WriterSetup,
     notes: Receiver<Note>,
@@ -228,6 +231,7 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         mountinfo,
         table,
         reader: None,
+        reader_error: None,
         writer: None,
         setup,
         notes,
@@ -781,6 +785,8 @@ impl Bus<'_> {
             match note {
                 Note::DropReader => {
                     self.reader = None;
+                    // Rows of the index that goes: in the next they are other folders.
+                    self.unwatched.clear();
                     if let Some(w) = &self.writer {
                         w.send(Cmd::ReaderDropped);
                     }
@@ -802,6 +808,7 @@ impl Bus<'_> {
                     self.off_sent = false;
                     self.reader = None;
                     self.unwatched.clear();
+                    self.counters.reset();
                     if let Err(e) = &result {
                         eprintln!("vesper-search: can't delete the index: {e}");
                     }
@@ -832,17 +839,32 @@ impl Bus<'_> {
     }
 
     /// Opens the read connection if the writer has the index open and it isn't open
-    /// already (in this epoch).
+    /// already (in this epoch). A failure is logged once, not at every search that tries
+    /// again, until the reason changes or it opens.
     fn ensure_reader(&mut self) {
         let epoch = self.counters.epoch.load(Ordering::Acquire);
         if epoch == 0 || self.off_sent {
             self.reader = None;
+            self.reader_error = None;
             return;
         }
         if self.reader.as_ref().is_some_and(|(e, _)| *e == epoch) {
             return;
         }
-        self.reader = Store::open_beside_writer(&self.setup.db).ok().map(|s| (epoch, s));
+        match Store::open_beside_writer(&self.setup.db) {
+            Ok(s) => {
+                self.reader = Some((epoch, s));
+                self.reader_error = None;
+            }
+            Err(e) => {
+                self.reader = None;
+                let why = e.private();
+                if self.reader_error.as_ref() != Some(&why) {
+                    eprintln!("vesper-search: searches can't open the index: {why}");
+                    self.reader_error = Some(why);
+                }
+            }
+        }
     }
 
     fn matches(&mut self, query: &str) -> Result<Vec<MatchTuple>, ()> {
@@ -998,6 +1020,9 @@ impl Bus<'_> {
     }
 
     fn status(&mut self) -> PropMap {
+        // Read before the reader is opened: with "current" the index is there to be opened.
+        let writer_state = self.counters.state();
+        self.ensure_reader();
         let (state, reason) = if self.off_sent {
             ("deleting", None)
         } else {
@@ -1009,12 +1034,18 @@ impl Bus<'_> {
                         .then(|| "the home folder is on a network filesystem".to_string()),
                 ),
                 PolicyState::Good(_) => match &self.writer {
-                    Some(_) => (self.counters.state().name(), None),
+                    // Whatever the writer does, searches find nothing.
+                    Some(_) if self.reader_error.is_some() => (
+                        "error",
+                        self.reader_error
+                            .as_ref()
+                            .map(|why| format!("searches can't open the index: {why}")),
+                    ),
+                    Some(_) => (writer_state.name(), None),
                     None => ("error", Some("indexing could not start".to_string())),
                 },
             }
         };
-        self.ensure_reader();
         let (entries, folders) = match &self.reader {
             Some((_, s)) => (s.entry_count().unwrap_or(0), s.folder_count().unwrap_or(0)),
             None => (0, 0),

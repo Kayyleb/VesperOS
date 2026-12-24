@@ -93,6 +93,7 @@ first builds Vesper's own packages and runs `tools/stage-debs.sh dist` and
 ```sh
 make iso      # build vesper-*.iso, replacing the last one (10-40 minutes the first time)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
+make sources  # find the exact source of every program in the newest ISO (also in CI)
 make test     # run the tests (also: make lint)
 make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitHub
 make deb      # build Vesper's own packages (vesper-search is Rust; also: make rust-check)

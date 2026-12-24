@@ -76,6 +76,12 @@ SQLite (decision 1), in WAL mode, written by one writer thread only; queries rea
 4. The typo fallback, only if 1 to 3 found nothing that may be shown (so excluded exact
    matches can't hide a visible typo match).
 
+Before all of them come exact names: files and folders whose whole name is the text, or
+whose name without its extension is (`budget` for `budget.ods`), with the same folding and
+filters. Pages of name starts are newest first, so an old exact name can lie behind
+thousands of newer names: when name starts are left unread, exact names are looked up by
+themselves on the name index. Among exact names, opened files are first, then whole names.
+
 Within a tier, recently modified files come first, then shorter names. Name starts and
 substring matches are each read in pages of 2,000, newest first. Further pages (at most
 10) are read only while a page could still add a result that may be shown, which
@@ -531,6 +537,11 @@ plasma-workspace 6.3.
   writer has published a ready epoch, which it does once `Store::open` returns. Before
   it closes, deletes or reopens the index, the writer clears the epoch, asks the bus
   thread to drop its reader and waits for the answer.
+  Files are only ever deleted in the folder that is locked, through its open descriptor:
+  a link on the way may lead to another folder by then, whose index is another process's.
+  Side files go only if they are SQLite's (their first bytes); with any other file under
+  one of those names nothing is deleted, and the index isn't opened for writing either,
+  because SQLite deletes a `-journal` it can't read.
 - **Starting:** `RequestName` with `DO_NOT_QUEUE` first; if another instance has the name,
   exit 0. A policy file that doesn't parse leaves the index untouched and the bus up in
   the `error` state (Settings shows the line; `ResetPolicy` writes the default). With
@@ -594,7 +605,8 @@ plasma-workspace 6.3.
   - `Status() → a{sv}`: `state` (`indexing`, `waiting` for AC and idle, `current`,
     `paused`, `off`, `deleting`, `busy`, `error`), `entries` and `folders` (counted when
     asked), `unwatched`, `unreadable`, `walks`, `overflows`, and `reason` (why it is
-    off or in error: home on a network filesystem, the policy's bad line).
+    off or in error: home on a network filesystem, the policy's bad line, or that searches
+    can't open the index). The numbers are 0 while no index is open.
   - `Policy() → a{sv}`: `enabled`, `hidden`, `roots`, `excludes`, as written in the file,
     paths in its escaped form.
   - `SetEnabled(b)`, `SetHidden(b)`, `AddRoot(s)`, `AddExclude(s)` take plain paths (what
@@ -909,7 +921,8 @@ focus returns to the tile. Baloo's own page stays one button away.
 - The helper's result is shown as plain messages chosen by the page, not its raw
   output (which can include `systemctl` text with paths). The helper gains distinct
   exit codes: the runner switch failed (nothing changed), or the switch worked but
-  starting or stopping the service didn't (shown as a warning with Retry).
+  starting or stopping the service didn't, or the running launcher couldn't be told and
+  keeps the old search until the next login (both shown as a warning with Retry).
 - The helper takes a lock (`flock` on a file in `$XDG_RUNTIME_DIR`) around its two
   writes, so two switches at once (two windows, or the CLI) can't leave both runners on.
 - While Baloo is in use: one line (Vesper's image indexes file names only, which users
