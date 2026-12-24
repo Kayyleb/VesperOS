@@ -156,10 +156,20 @@ sed 's/^VERSION_ID=.*/VERSION_ID="0 1"/' config/hooks/live/0200-branding.hook.ch
 if sh "$work/noversion/tools/build-id.sh" >/dev/null 2>&1; then fail 'a version with a space must be refused'; fi
 [ ! -e "$work/noversion/$image" ] || fail 'a refused version still wrote a file'
 
-# make iso writes it before the container starts.
-awk '/^iso:/ { on = 1; next } /^[^[:space:]#]/ { on = 0 }
-	on && /^\tsh tools\/build-id\.sh$/ { id = 1 }
-	on && /^\tdocker run / { exit !id }' Makefile || fail 'make iso must run tools/build-id.sh before docker'
+# make iso writes it before the container starts, and after everything that changes config/:
+# run it with each step replaced by one that writes its name down.
+mkdir -p "$work/iso/tools" "$work/iso/bin"
+for step in fetch-fluent build-id; do echo "echo $step >>steps" >"$work/iso/tools/$step.sh"; done
+echo 'print("wallpapers", file=open("steps", "a"))' >"$work/iso/tools/default-wallpapers.py"
+printf '#!/bin/sh\necho "docker $1" >>steps\n' >"$work/iso/bin/docker"
+chmod +x "$work/iso/bin/docker"
+: >"$work/iso/vesper-search_1_amd64.deb"
+(unset MAKEFLAGS MFLAGS GNUMAKEFLAGS && cd "$work/iso" && : >steps && PATH="$work/iso/bin:$PATH" \
+	make -f "$repo/Makefile" iso VESPER_DEB=vesper-search_1_amd64.deb) >"$work/out" 2>&1 ||
+	fail "make iso with made-up steps: $(cat "$work/out")"
+steps=$(tr '\n' ' ' <"$work/iso/steps")
+[ "$steps" = 'fetch-fluent wallpapers build-id docker run ' ] ||
+	fail "make iso must run tools/build-id.sh last before docker, not: $steps"
 # live-build skips the stages an earlier build finished, unless they are cleaned away.
 sed -n '/^iso:/,/^$/p' Makefile | grep -q 'lb clean && lb config && lb build' || fail 'make iso must clean before it builds'
 
