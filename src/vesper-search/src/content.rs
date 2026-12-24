@@ -45,8 +45,8 @@ use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 use crate::query::{Filters, Query};
 use crate::search::{Hit, Within, under};
 use crate::store::{
-    self, Error, Existing, Result, Store, check_folder, check_owner, conditions, create_file, existing,
-    fold_char, follow_link, phrase, remove_stale_staging,
+    self, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, conditions,
+    create_file, existing, fold_char, follow_link, phrase, remove_stale_staging,
 };
 
 /// SQLite's `application_id` for a content index ("VSC1").
@@ -148,15 +148,11 @@ CREATE TABLE pending(id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL);
 CREATE INDEX pending_mtime ON pending(mtime);
 ";
 
-/// Whether deleted words may still be page keys in the index (`meta`'s `stale`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stale {
-    No = 0,
-    /// Texts were deleted since the last clean-up began.
-    Owed = 1,
-    /// A clean-up is under way, and none was deleted since it began.
-    Cleaning = 2,
-}
+/// The FTS5 index of the texts, for [`Store::clean_index`].
+const TEXTS: FtsIndex = FtsIndex {
+    schema: "content",
+    table: "texts",
+};
 
 /// The id of a one-letter text that [`Store::clean_index`] adds while it works. No `docs`
 /// row has it (they number from 1), so no search shows it, and one left by a crash is
@@ -731,23 +727,6 @@ impl Store {
 
     // ---- Writing ----
 
-    /// Runs `f` whole or not at all: in a savepoint, so inside the caller's transaction or
-    /// as its own.
-    fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.conn.execute_batch("SAVEPOINT content_write")?;
-        let r = f().and_then(|v| {
-            self.conn.execute_batch("RELEASE content_write")?;
-            Ok(v)
-        });
-        if r.is_err() {
-            // Fails harmlessly when SQLite has rolled back the whole transaction itself.
-            let _ = self
-                .conn
-                .execute_batch("ROLLBACK TO content_write; RELEASE content_write");
-        }
-        r
-    }
-
     /// Stores the text of entry `entry` (a file read with `identity`, extractor group
     /// `group` at version `version`), replacing any it had: its first [`MAX_TEXT`]
     /// bytes, after [`normalize`]. Text without a word stores no text, only the row.
@@ -851,72 +830,40 @@ impl Store {
             .prepare_cached("DELETE FROM content.bodies WHERE id = ?1")?
             .execute([id])?;
         self.note_deleted(n);
-        self.set_stale(Stale::Owed)
-    }
-
-    fn set_stale(&self, stale: Stale) -> Result<()> {
-        self.conn
-            .prepare_cached(
-                "INSERT INTO content.meta(key, value) VALUES ('stale', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )?
-            .execute([stale as i64])?;
-        Ok(())
+        self.set_stale(&TEXTS, true)
     }
 
     /// Whether deleted words may still be in the index as page keys, so that
     /// [`Store::clean_index`] has work to do.
     pub fn index_stale(&self) -> Result<bool> {
-        Ok(content_meta(&self.conn, "stale")?.unwrap_or(0) != Stale::No as i64)
+        Ok(self.fts_state(&TEXTS)?.any())
     }
 
-    /// Takes the last traces of deleted words out of the index, one step per call, and
-    /// returns whether more is left: call it until false, then [`Store::checkpoint`]. Nothing
-    /// to do unless a text was deleted since it last finished.
+    /// One step, about `pages` pages, of taking the last traces of deleted words out of the
+    /// index: call it while it says [`Cleaning::More`], then [`Store::checkpoint`]. Nothing to
+    /// do unless a text was deleted since it last finished. How it works: `Store::clean_fts`.
     ///
-    /// FTS5's secure-delete takes a word out of its page but leaves the page's key (the
-    /// word that began it, or as many letters as tell it from the one before) in
-    /// `texts_idx`. Only writing the page again makes a new key, so this merges the whole
-    /// index into one segment with FTS5's own `merge`, about `pages` pages of 4 KiB per step.
     /// For a file of 1 GiB that is under 10 s of work, and 1.4 GiB written to the WAL and up
     /// to as much again to the file (`docs/plans/content-search-cjk-results.md`). So run it
-    /// when idle, after many deletes rather than each, and with no texts waiting: one stored
-    /// or deleted halfway makes it start again. A crash halfway loses nothing; the next call
-    /// begins again.
-    ///
-    /// A step always finishes the word it is at, so one with a huge list of places makes it
-    /// long: 387 ms and a WAL of 99 MiB with 150 documents of one repeated letter.
-    pub fn clean_index(&self, pages: u32) -> Result<bool> {
-        self.atomic(|| {
-            let stale = content_meta(&self.conn, "stale")?.unwrap_or(0);
-            if stale == Stale::No as i64 {
-                return Ok(false);
-            }
-            if stale != Stale::Cleaning as i64 {
-                // FTS5 leaves an index of one segment as it is, so there must be another.
-                self.delete_text_row(FILLER)?;
+    /// when idle, after many deletes rather than each. Texts stored between steps don't
+    /// disturb it. [`Cleaning::Owed`] means traces are left for the next clean-up, a week
+    /// later, not at once: `clean_fts` caps the work of one, which means nothing if the next
+    /// follows on it.
+    pub fn clean_index(&self, pages: u32) -> Result<Cleaning> {
+        self.clean_fts(
+            &TEXTS,
+            pages,
+            || {
                 self.conn
                     .execute("INSERT INTO content.bodies(id, text) VALUES (?1, 'x')", [FILLER])?;
                 self.conn.execute(
                     "INSERT INTO content.texts(rowid, text) VALUES (?1, 'x')",
                     [FILLER],
                 )?;
-                self.set_stale(Stale::Cleaning)?;
-            }
-            let changes =
-                || -> Result<i64> { Ok(self.conn.query_row("SELECT total_changes()", [], |r| r.get(0))?) };
-            let before = changes()?;
-            self.conn
-                .prepare_cached("INSERT INTO content.texts(texts, rank) VALUES ('merge', ?1)")?
-                .execute([-i64::from(pages.max(1))])?;
-            // FTS5's documented sign that nothing was left to merge.
-            let more = changes()? - before >= 2;
-            if !more {
-                self.delete_text_row(FILLER)?;
-                self.set_stale(Stale::No)?;
-            }
-            Ok(more)
-        })
+                Ok(())
+            },
+            || self.delete_text_row(FILLER),
+        )
     }
 
     /// Deletes entry `entry`'s text and its row, and takes it off the queue. True if it
