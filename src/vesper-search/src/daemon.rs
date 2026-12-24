@@ -20,7 +20,7 @@ use crate::inotify::Inotify;
 use crate::live::{Engine, Gate, Notify, STEP};
 use crate::mime::MimeTable;
 use crate::policy::Policy;
-use crate::store::{self, Store};
+use crate::store::{self, Rewrite, Store};
 
 /// How long events wait before they are applied together.
 const BATCH: Duration = Duration::from_secs(2);
@@ -203,6 +203,13 @@ impl EventFd {
         let mut n: u64 = 0;
         // SAFETY: reads 8 bytes into a valid u64; non-blocking.
         unsafe { libc::read(self.0.as_raw_fd(), (&mut n as *mut u64).cast(), 8) };
+    }
+
+    /// Whether a wake hasn't been drained yet.
+    pub fn waits(&self) -> bool {
+        let mut fd = [poll_fd(self.raw(), libc::POLLIN)];
+        // SAFETY: a valid array of one pollfd; doesn't wait.
+        unsafe { libc::poll(fd.as_mut_ptr(), 1, 0) > 0 }
     }
 
     pub fn raw(&self) -> RawFd {
@@ -463,6 +470,11 @@ impl WriterThread {
             // A retry waiting for its time, and the next pruning of faded opens.
             let prune_in = PRUNE_EVERY.saturating_sub(pruned.elapsed());
             let wait = engine.next_retry(&gate).map_or(prune_in, |d| d.min(prune_in));
+            // And the next part of cleaning the index.
+            let clean_in = engine
+                .clean_in(&gate, store::unix_now())
+                .map_err(|e| e.private())?;
+            let wait = clean_in.map_or(wait, |d| d.min(wait));
             let timeout = {
                 let ms = wait.as_millis().min(i32::MAX as u128) as i32;
                 if timeout < 0 { ms } else { timeout.min(ms) }
@@ -536,6 +548,27 @@ impl WriterThread {
                         engine.status.errors,
                         engine.unwatched.len()
                     );
+                }
+            }
+            // One part each time round, so events, commands and the end of idle are seen
+            // between them.
+            let now = store::unix_now();
+            if engine.clean_in(&gate, now).map_err(|e| e.private())? == Some(Duration::ZERO) {
+                // The long part stops when the user is back, on battery, or any command waits
+                // (stopping, turning search off).
+                let (gate, wake) = (Conditions(Arc::clone(&gate.0)), Arc::clone(&self.wake));
+                match engine.clean(now, move || !gate.may_recover() || wake.waits()) {
+                    Ok(None) => {}
+                    Ok(Some(Rewrite::Done)) => {
+                        eprintln!("vesper-search: cleaned the index of deleted names")
+                    }
+                    Ok(Some(Rewrite::Stopped)) => {
+                        eprintln!("vesper-search: cleaning the index was stopped")
+                    }
+                    Ok(Some(Rewrite::NoSpace)) => {
+                        eprintln!("vesper-search: not enough disk space to clean the index")
+                    }
+                    Err(e) => eprintln!("vesper-search: can't clean the index: {}", e.private()),
                 }
             }
         };
