@@ -390,14 +390,26 @@ Path("probe.log").touch()
 welcome_open, calamares, settings_open, settings_tried, appearance = (
     guest / name for name in ("welcome-open", "calamares-running", "settings-open", "settings-tried", "appearance"))
 browser_open = guest / "browser-open"  # It takes the keyboard.
-welcome_open.touch()
+welcome_open.write_text("{welcome-1}")
+app_window = guest / "app-window"  # "ID APP PID" and a title: the app in front.
+opened_from = guest / "opened-from"  # Whom the launcher asked to open a file.
+applications = guest / "applications"
+applications.mkdir()
+(applications / "org.kde.ark.desktop").write_text("[Desktop Entry]\nCategories=Qt;KDE;Utility;\n")
+(applications / "org.kde.kate.desktop").write_text("[Desktop Entry]\nCategories=Qt;KDE;Development;TextEditor;\n")
 appearance.write_text("light")
 for lock in ("vesper-install", "vesper-welcome"):
     (runtime / f"{lock}.lock").touch()
 search_lock = runtime / "vesper-file-search.lock"
 for program, body in {
     # Shorter than the limits the steps count in: those must outlast a slow test machine.
-    "sleep": '[ -e "$GUEST/probe.log" ] || kill "$PPID"; exec /bin/sleep 0.2',
+    # But where a step is to give up by itself, soon.
+    "sleep": """
+        [ -e "$GUEST/probe.log" ] || kill "$PPID"
+        case $FAILURE in
+            installer-no-window | try-closes | welcome-stays | no-window) exec /bin/sleep 0.02 ;;
+        esac
+        exec /bin/sleep 0.2""",
     "timeout": """
         case "$FAILURE $*" in 'step-hangs '*' newfile') exit 124 ;; esac
         shift
@@ -407,6 +419,8 @@ for program, body in {
             '-n tee /dev/ttyS1') awk '{ printf "%s\\r\\n", $0 }' >>"$GUEST/probe.log" ;;
             '-n pkill -x calamares') pkill -x calamares ;;
             '-n install '*) shift; exec "$@" ;;
+            '-n journalctl -b --since='*) cat "$GUEST/kwin-journal" ;;
+            '-n journalctl '*) shift; exec "$@" ;;
             *) exit 2 ;;
         esac""",
     "flock": """
@@ -417,7 +431,46 @@ for program, body in {
             '-w 5 '*'/vesper-welcome.lock true') [ ! -e "$GUEST/welcome-open" ] ;;
             *) exit 2 ;;
         esac""",
-    "vesper-welcome": '[ $# = 0 ] && touch "$GUEST/welcome-open"',
+    "vesper-welcome": '[ -e "$GUEST/welcome-open" ] || echo "{welcome-$$}" >"$GUEST/welcome-open"',
+    # KWin: a script lists the windows, the one in front first; the panels are always there.
+    # The session bus: the launcher's calls to open a result.
+    "busctl": """
+        window() {
+            echo "js: $tag $* " | sed "s/ KIND / $kind /" >>"$GUEST/kwin-journal"
+            kind=open
+        }
+        case "$*" in
+            *' loadScript ss '*)
+                [ "$FAILURE" != kwin-silent ] || { echo 'i -1'; exit; }
+                echo "$8" >"$GUEST/kwin-tag"
+                echo 'i 7' ;;
+            *' /Scripting/Script7 org.kde.kwin.Script run')
+                read -r tag <"$GUEST/kwin-tag"
+                kind=active
+                if [ -e "$GUEST/app-window" ]; then window "$(cat "$GUEST/app-window")"; fi
+                if [ -e "$GUEST/settings-open" ]; then window '{settings} org.vesper.settings.qml 30 KIND Settings'; fi
+                if [ -e "$GUEST/calamares-running" ] && [ "$FAILURE" != installer-no-window ]; then
+                    window '{installer} calamares 4242 KIND Installer'
+                fi
+                if [ -e "$GUEST/welcome-open" ]; then
+                    window "$(cat "$GUEST/welcome-open") org.vesper.welcome.qml 20 KIND Welcome to Vesper"
+                    if [ "$FAILURE" = second-window ]; then window '{more} org.vesper.welcome.qml 21 KIND Welcome to Vesper'; fi
+                fi
+                kind=shell
+                window '{panel} plasmashell 10 KIND'
+                echo "js: $tag end" >>"$GUEST/kwin-journal" ;;
+            *' unloadScript s '*) ;;
+            *' evaluateScript s '*)
+                clock=org.kde.plasma.digitalclock
+                if [ "$FAILURE" = no-clock ]; then clock=; fi
+                echo "s \\"top org.vesper.searchbutton org.kde.plasma.systemtray $clock bottom org.vesper.launcher org.kde.plasma.icontasks \\"" ;;
+            '--user monitor '*"interface='org.kde.krunner1',member='Run'")
+                rm -f "$GUEST/opened-from"
+                until [ -e "$GUEST/opened-from" ]; do sleep 1; done
+                printf '{"type":"method_call","destination":"%s","member":"Run"}\\n' "$(cat "$GUEST/opened-from")"
+                exec /bin/sleep 5 ;;
+            *) exit 2 ;;
+        esac""",
     "vesper-settings": """
         case $FAILURE in
             settings-never | late-settings | report-lost) echo 'stub-settings: a module is not installed' >&2 ;;
@@ -450,8 +503,7 @@ for program, body in {
         esac""",
     "pgrep": """
         case "$*" in
-            '-x calamares') [ -e "$GUEST/calamares-running" ] ;;
-            '-xc qml6') if [ "$FAILURE" = second-window ] || [ -e "$GUEST/browser-open" ]; then echo 2; else echo 1; fi ;;
+            '-x calamares') [ -e "$GUEST/calamares-running" ] && echo 4242 ;;
             '-af '*) echo "stub-pgrep $*" ;;
             *) exit 2 ;;
         esac""",
@@ -469,7 +521,7 @@ for program, body in {
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
 guest_env = dict(os.environ, HOME=str(home), PATH=f"{guest_bin}:/usr/bin:/bin", GUEST=str(guest),
-                 XDG_RUNTIME_DIR=str(runtime), FAILURE=failure)
+                 XDG_RUNTIME_DIR=str(runtime), VESPER_APPS=str(applications), FAILURE=failure)
 
 
 def said():
@@ -478,9 +530,14 @@ def said():
 
 def wait_real(done):
     """The harness's waits run on the fake clock and are over in moments."""
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 9  # The harness waits 10 s for a key's answer.
     while not done() and time.monotonic() < deadline:
         time.sleep(0.05)
+
+
+def heard(word):
+    """Wait until the running step has seen what the screen shows now."""
+    wait_real(lambda: krunner.done() or any(line.split()[0] == word for line in said()))
 
 
 def choose(search):
@@ -559,18 +616,21 @@ class KRunner:
         settings_tried.unlink(missing_ok=True)
         was_open = welcome_open.exists()
         self.process = subprocess.Popen(words, env=guest_env, cwd=home, stdin=subprocess.DEVNULL)
-        if "welcome" in words[-1]:
-            wait_real(lambda: self.done() or any(line.startswith("single ") for line in said()))
-        else:
-            wait_real(lambda: self.done() or settings_tried.exists())
+        # Until it is over, or waits for what the harness does next.
+        name = re.search(r" (\w+)(?: \d)?$", words[-1] if words[1] == "-c" else text)
+        word = {"welcome": "single", "finish": "open", "apps": "panels", "openvesper": "watching",
+                "openbaloo": "watching"}.get(name and name[1])
+        words_said = len([line for line in said() if line.split()[0] == word])
+        wait_real(lambda: self.done() or settings_tried.exists() or
+                  len([line for line in said() if line.split()[0] == word]) > words_said)
         if welcome_open.exists() and not was_open:
             welcome.page = welcome.focus = 0
         if appearance.read_text() == "dark":
             screen.dark_at = screen.dark_at or now
         if "newfile" in words and failure == "late-setup":
-            (fixtures / "clock").write_text("418")
+            (fixtures / "clock").write_text("598")
         if "vesper" in words and failure == "late-settings":
-            (fixtures / "clock").write_text("355")
+            (fixtures / "clock").write_text("535")
 
     def done(self):
         return self.process.poll() is not None
@@ -619,10 +679,14 @@ class Welcome:
                 self.start_installer(now)
             elif action == "try" and failure == "try-broken":
                 pass
+            elif action == "try" and failure == "try-closes":
+                welcome_open.unlink()
             elif action in ("try", "back"):
                 self.page, self.focus = 1 - self.page, 0
-            elif action == "finish" and failure != "welcome-stays":
-                welcome_open.unlink()
+            elif action == "finish":
+                if failure != "welcome-stays":
+                    welcome_open.unlink()
+                wait_real(krunner.done)
 
     def frame(self, now):
         if calamares.exists():
@@ -678,15 +742,27 @@ class Settings:
 
 
 class Screen:
-    """The desktop with the launcher, Konsole and the editor."""
+    """The desktop with the dock, the launcher and the apps they open."""
 
     def __init__(self):
-        self.launcher = self.konsole = self.editor = self.closed = None
+        self.launcher = self.konsole = self.editor = self.app = self.closed = None
+        self.chip = 0  # The launcher's category; it stays when the launcher closes.
         self.opens = self.launches = self.files = self.dark_at = 0
         self.log_keys = True
         self.exit_text = ""
 
+    def show(self, app, title):
+        """KWin knows the window from now on."""
+        app_window.write_text(f"{{app}} {app} 50 KIND {title}\n")
+
+    def open_app(self, app, word):
+        self.app = word
+        self.show(app, "An app")
+        if failure not in ("grid-other",):
+            heard(word)
+
     def close(self, now, what):
+        app_window.unlink(missing_ok=True)
         self.closed = (now, what)
 
     def probe(self):
@@ -708,11 +784,19 @@ class Screen:
             self.editor_key(key, char, now)
         elif self.konsole:
             self.konsole_key(key, char, now)
+        elif self.app:
+            assert key == "alt-f4", key
+            self.close(now, "app")
+            wait_real(krunner.done) if self.app == "grid" else heard(self.app + "closed")
+            self.app = None
+        elif key == "meta_l-1":
+            if failure != "dock-dead":
+                self.open_app("org.kde.dolphin", "dock")
         else:
             assert char or key in ("esc", "ret", "ctrl-a", "ctrl-s"), key
 
     def probes(self):
-        return list(home.glob("vesperprobe-*.txt"))
+        return list(home.glob("*probe-*.txt"))
 
     def launcher_key(self, key, char, now):
         text = self.launcher["text"]
@@ -726,15 +810,36 @@ class Screen:
         elif key == "ret" and self.probes():
             assert now - self.launcher["typed"] >= 5
             self.files += 1
-            if text == self.probe().name and failure != "missing-result":
+            if (home / text).is_file() and failure != "missing-result":
                 self.launcher = None
+                search = "vesper" if "=true" in config.read_text() else "baloo"
+                if failure == f"stale-{search}":  # The launcher missed the switch.
+                    search = "baloo" if search == "vesper" else "vesper"
                 if failure != "no-window":
-                    self.editor = {"opened": now, "text": self.probe().read_text()}
+                    self.editor = {"opened": now, "text": (home / text).read_text()}
+                    self.show("org.kde.kwrite", f"{text} - KWrite")
+                opened_from.write_text({"vesper": "org.vesper.Search", "baloo": "org.kde.runners.baloo"}[search])
+                wait_real(krunner.done)
+        elif key == "tab":
+            if failure == "tab-lost" and not self.chip:
+                self.chip = -1
+            else:
+                self.chip = 1
+        elif key == "ret" and not text:
+            assert self.chip == 1
+            if failure != "grid-dead":
+                self.launcher = None
+                self.open_app("org.kde.ark" if failure == "grid-other" else "org.kde.kate", "grid")
         elif key == "ret":
             assert now - self.launcher["typed"] >= 8
             self.launches += 1
             if text == "konsole":
                 self.launcher, self.konsole = None, {"opened": now}
+                if failure == "other-terminal":  # It has Konsole's colors.
+                    self.show("org.example.terminal", "A terminal")
+                else:
+                    self.show("org.kde.konsole", "~ : bash - Konsole")
+                    heard("konsole")
         elif key != "ctrl-s":
             assert char and now - self.launcher["opened"] >= 2, key
             if failure == "launch-lost" and self.opens == 2 and char == "s":
@@ -746,6 +851,7 @@ class Screen:
             if self.exit_text == "exit":
                 self.konsole, self.log_keys = None, False
                 self.close(now, "after")
+                heard("konsoleclosed")
                 if failure == "after":
                     self.log_keys = True
             self.exit_text, self.exits = "", True
@@ -758,7 +864,7 @@ class Screen:
 
     def editor_key(self, key, char, now):
         if key == "ctrl-a":
-            assert now - self.editor["opened"] >= 5
+            assert now - self.editor["opened"] >= 4
             self.editor["text"] = ""
         elif key == "ctrl-s":
             text = self.editor["text"]
@@ -766,7 +872,7 @@ class Screen:
             target = home / "other.txt" if failure == "wrong-file" else self.probe()
             target.write_text((text[:9] if failure == "lost-keys" and self.files == 1 else text) + "\n")
         elif key == "alt-f4":
-            assert re.fullmatch(r"ok \d+ saved", said()[-1]), said()
+            assert re.fullmatch(r"ok \d+ (saved|openbaloo)", said()[-1]), said()
             self.editor = None
             self.close(now, "editor")
         elif char:
@@ -783,10 +889,12 @@ class Screen:
                 # "search": typing changed nothing on screen.
                 return {"search": "dim-" + suffix, "small": "search-small",
                         "dismissed": suffix}.get(failure, "search-" + suffix)
+            if self.chip == 1 and not text and not self.probes():
+                return "search-" + suffix
             blocked = {"open": 1, "reopen": 2}.get(failure) == self.opens
             dim = text or now - self.launcher["opened"] >= 2 and not blocked
             return ("dim-" if dim else "half-") + suffix
-        if self.editor:
+        if self.editor or self.app:
             return "konsole"
         if self.konsole:
             shown = now - self.konsole["opened"] >= 4 and failure != "launch"
@@ -802,7 +910,7 @@ class Screen:
 
 
 krunner, welcome, settings, screen = KRunner(), Welcome(), Settings(), Screen()
-controls = ("alt-f2", "alt-f4", "alt-left", "alt-right", "ctrl-a", "ctrl-s", "esc", "meta_l", "ret", "tab")
+controls = ("meta_l-1", "alt-f2", "alt-f4", "alt-left", "alt-right", "ctrl-a", "ctrl-s", "esc", "meta_l", "ret", "tab")
 symbols = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
            "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
            "shift-7": "&", "shift-backslash": "|", "semicolon": ";", "equal": "=",
@@ -931,7 +1039,7 @@ boot_case() {
     esac
     : >"$work/keys.expected"
     case $reason in
-        'UI checks exceeded the boot duration'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded their deadline'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|"the top bar or the dock is not Vesper's"*|'searching for Konsole opened '*|'Meta+1 did not '*|'Enter in the launcher'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -972,7 +1080,7 @@ boot_case() {
 # What the guest said in a run that passed, without the steps' output: every step began once,
 # in this order, and ended well. A second try may add steps.
 check_steps() {
-    set -- welcome endinstaller closed vesper newfile saved baloo isbaloo
+    set -- welcome endinstaller finish apps vesper newfile openvesper saved baloo isbaloo openbaloo
     if [ -n "${dark_after:-}" ]; then set -- "$@" dark; fi
     if [ "${boot_seconds:-31}" -ge 420 ]; then set -- "$@" light; fi
     n=0
@@ -980,12 +1088,15 @@ check_steps() {
         n=$((n + 1))
         echo "begin $n $step"
         case $step in
-            welcome) echo "single $n $step" ;;
+            welcome) printf '%s\n' "single $n $step" "installer $n $step" ;;
+            finish) echo "open $n $step" ;;
+            apps) printf "%s $n $step\n" panels konsole konsoleclosed dock dockclosed 'grid'; ;;
+            openvesper | openbaloo) echo "watching $n $step" ;;
             vesper | baloo) echo "page $n $step" ;;
         esac
         echo "ok $n $step"
     done >"$work/steps.expected"
-    grep -v '^[0-9][0-9]*|' "$output/guest-steps.log" >"$work/steps"
+    grep -v '^[0-9][0-9]*|' "$output/guest-steps.log" | sed 's/^\(grid .*\): org.kde.kate$/\1/' >"$work/steps"
     if [ -z "${more_steps:-}" ]; then diff -u "$work/steps.expected" "$work/steps"; fi
     if grep -v '^[0-9][0-9]*|' "$output/guest-steps.log" | sort | uniq -d | grep .; then
         echo "FAIL: $name: the guest did these twice" >&2
@@ -993,9 +1104,11 @@ check_steps() {
     fi
 }
 
-# The first Esc recovery finishes 2 + 8 + 3 = 13 s after the empty desktop appears.
+# The first Esc recovery finishes 2 + 8 + 3 = 13 s after the empty desktop appears; then the
+# step that watches the apps is started, in 2 + 2 + 2 s.
 check_launch() {
-    recovered_at=$(($(cat "$work/desktop-at") + 13))
+    recovered_at=$(($(cat "$work/desktop-at") + 19))
+    if [ "${launcher_failure:-}" = no-clock ]; then return; fi
     printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
     if [ "${launcher_failure:-}" = reopen ]; then
         cmp "$work/half-$suffix.png" "$output/launcher-reopened.png"
@@ -1015,6 +1128,7 @@ check_launch() {
         return
     fi
     cmp "$work/konsole.png" "$output/launcher-launched.png"
+    if [ "${launcher_failure:-}" = other-terminal ]; then return; fi
     printf 'sendkey %s\n' e x i t ret >>"$work/keys.expected"
     case ${launcher_failure:-} in
         after | exit-lost) printf 'sendkey %s\n' e x i t ret >>"$work/keys.expected" ;;
@@ -1033,7 +1147,7 @@ check_keys() {
     printf 'PASS: %s\n' "$name"
 }
 
-light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, indexed file opened and saved, switched in Settings and back'
+light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, dock and app grid opened apps \(org\.kde\.kate\), indexed file opened and saved, switched in Settings and back'
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
 if grep '^::warning' "$work/out"; then echo 'FAIL: a clean run warns' >&2; exit 1; fi
@@ -1060,11 +1174,13 @@ warned 'closing Welcome'
 welcome_case welcome-not-shown 1 '^Welcome did not open at login within 90s'
 welcome_case welcome-mode 1 '^Welcome did not open with the live pages and the installer'
 welcome_case welcome-no-focus 1 '^Welcome does not have the keyboard at login'
-welcome_case second-window 1 '^starting Welcome again did not leave exactly one window\. The guest says: starting Welcome again left 2 windows'
+welcome_case second-window 1 '^starting Welcome again did not leave exactly one window\. The guest says: starting Welcome again left 2 Welcome windows, not one'
 welcome_case no-installer 1 '^Install Vesper in Welcome did not start the installer'
 welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.079 of the middle: it is behind Welcome$'
 welcome_case installer-faded 1 '^the installer did not show over Welcome within 40s: .* in 0\.038 of the middle: it is behind Welcome$'
 welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.1974[0-9]* beside Welcome, less than '
+welcome_case installer-no-window 1 '^the window over Welcome is not the installer .* The guest says: calamares opened no window\. Open: org.vesper.welcome.qml \(active: Welcome to Vesper\) '
+welcome_case try-closes 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome.s window did not stay open for its Network page'
 welcome_case try-broken 1 '^Welcome did not close with Try it first and Start using Vesper'
 welcome_case installer-stays 1 '^the installer did not end.* The guest says: vesper-install still holds its lock 10s after'
 welcome_case welcome-stays 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome is still open'
@@ -1088,11 +1204,11 @@ typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
  typed welcome 2
  cmp "$work/konsole.png" "$output/step-1-welcome-1.png")
 (launcher_failure=line-lost boot_case 'the line that opens Settings loses a key' desktop desktop 0 "${light_pass}$"
- typed_again vesper step-4-vesper-1.png
+ typed_again vesper step-5-vesper-1.png
  typed vesper 2
- cmp "$work/desktop.png" "$output/step-4-vesper-1.png")
+ cmp "$work/desktop.png" "$output/step-5-vesper-1.png")
 (launcher_failure=line-lost-twice boot_case 'a line starts its step at the third try' desktop desktop 0 "${light_pass}$"
- typed_again newfile step-5-newfile-2.png
+ typed_again newfile step-6-newfile-2.png
  typed newfile 3)
 (launcher_failure=number-doubled boot_case "a step's number arrives doubled" desktop desktop 0 "${light_pass}$"
  typed newfile 2)
@@ -1100,18 +1216,18 @@ typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
 (launcher_failure=begins-late boot_case 'a step begins only when its line is typed again' desktop desktop 0 "${light_pass}$"
  typed newfile 2)
 (launcher_failure=line-always-lost boot_case 'a step never starts' desktop desktop 1 \
-    '^the guest never started "vesper": its line was typed into KRunner three times \(step-4-vesper-\*\.png\)$'
+    '^the guest never started "vesper": its line was typed into KRunner three times \(step-5-vesper-\*\.png\)$'
  typed vesper 3
- for try in 1 2 3; do [ -s "$output/step-4-vesper-$try.png" ]; done
- if grep ' 4 ' "$output/guest-steps.log"; then exit 1; fi)
+ for try in 1 2 3; do [ -s "$output/step-5-vesper-$try.png" ]; done
+ if grep ' 5 ' "$output/guest-steps.log"; then exit 1; fi)
 (launcher_failure=step-hangs boot_case 'a step hangs' desktop desktop 1 \
-    '^file probe setup failed: .* The guest says: not done after 300s \(guest-report\.log\)$'
+    '^file probe setup failed: .* The guest says: not done after 400s \(guest-report\.log\)$'
  # Its failure ends the wait at once.
  [ "$(cat "$work/clock")" -eq "$(cat "$work/line-at")" ])
 (launcher_failure=late-switch boot_case 'the switch is late' desktop desktop 0 "${light_pass}$")
 (more_steps=yes launcher_failure=lost-keys boot_case 'keys lost in the edit, all of it again' desktop desktop 0 "${light_pass}$"
  grep -q '^::warning::the file check needed a second try' "$work/out"
- [ -f "$output/file-results-1.png" ])
+ [ -f "$output/file-vesper-results-1.png" ])
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
 boot_case 'idle lock screen at the end' desktop lock-screen 1 \
     '^desktop lost: final\.png top bar rows are 1\.0 bare sky'
@@ -1143,6 +1259,24 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 (launcher_failure=exit-lost boot_case 'a key lost in Konsole' desktop desktop 0 "${light_pass}$"
  warned 'closing Konsole')
 
+# What a window is, KWin says, not its colors.
+(launcher_failure=no-clock boot_case 'the top bar has no clock' desktop desktop 1 \
+    "^the top bar or the dock is not Vesper's.* The guest says: the panels have no org.kde.plasma.digitalclock: ")
+(launcher_failure=other-terminal boot_case "another terminal with Konsole's colors" desktop desktop 1 \
+    '^searching for Konsole opened another app \(launcher-launched\.png\)'
+ cmp "$work/konsole.png" "$output/launcher-launched.png"
+ grep -q '^{app} org.example.terminal 50 active ' "$output/guest-report.log")
+(launcher_failure=kwin-silent boot_case 'KWin does not answer' desktop desktop 1 \
+    '^starting Welcome again did not leave exactly one window')
+(launcher_failure=dock-dead boot_case 'the dock opens nothing' desktop desktop 1 \
+    "^Meta\\+1 did not open the dock's first app, the file manager \\(dock-app\\.png\\)")
+(launcher_failure=grid-dead boot_case "the launcher's grid opens nothing" desktop desktop 1 \
+    "^Enter in the launcher's grid did not open an app of the category")
+(launcher_failure=grid-other boot_case "the launcher's grid opens an app of another category" desktop desktop 1 \
+    "^Enter in the launcher's grid did not open an app of the category")
+(launcher_failure=tab-lost boot_case 'a key lost while choosing a category' desktop desktop 0 "${light_pass}$"
+ warned 'choosing a category in the launcher')
+
 (launcher_failure=no-page boot_case 'no File Search page marker' desktop desktop 1 \
     '^the File Search page did not open or did not read')
 (launcher_failure=search-lost boot_case "a key lost in Settings' search field" desktop desktop 0 "${light_pass}$"
@@ -1153,47 +1287,49 @@ report_has() { grep -Fxq -- "$1" "$output/guest-report.log" || { echo "FAIL: $na
 (launcher_failure=settings-never boot_case 'Settings never opens' desktop desktop 1 \
     '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
  typed vesper 1
+ grep -q '^stub-journal -b -n 80 --no-pager _UID=' "$output/guest-report.log"
  # Its step is still running: what it printed comes from the report step.
  report_has 'stub-settings: a module is not installed'
- report_has 'stub-journal --user -b -n 80 --no-pager'
  grep -q '^--- the guest reported' "$work/boot.log")
 # Also when the report starts just before the deadline, and with nothing but the earlier
 # answers when even that can't be asked for.
 (boot_seconds=420 launcher_failure=late-settings boot_case 'Settings never opens, near the deadline' desktop desktop 1 \
     '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
  report_has 'stub-settings: a module is not installed'
- [ "$(cat "$work/clock")" -ge 420 ])
+ [ "$(cat "$work/clock")" -ge 600 ])
 (launcher_failure=report-lost boot_case 'the guest gives no report' desktop desktop 1 \
     '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
  typed report 3
- report_has 'begin 4 vesper')
+ report_has 'begin 5 vesper')
 for failure in 'not-enabled disabled and active' 'not-active enabled and failed'; do
     (launcher_failure=${failure%% *} boot_case "$failure before search" desktop desktop 1 \
         "^switch failed: .*not enabled and running .*before any search.* The guest says: vesper-search\\.service is ${failure#* } "
      report_has 'stub-systemctl --user --no-pager --lines=20 status vesper-search.service'
      # The last thing it did: nothing was typed afterwards, and no search made.
-     [ "$(tail -n 1 "$work/guest-lines")" = 'sh /tmp/v 4 vesper' ])
+     [ "$(tail -n 1 "$work/guest-lines")" = 'sh /tmp/v 5 vesper' ])
 done
-(launcher_failure=no-window boot_case 'no editor window' desktop desktop 1 '^file probe failed: editor frame')
-for failure in missing-result wrong-file; do
-    (launcher_failure=$failure boot_case "$failure" desktop desktop 1 \
-        '^file probe failed: .* The guest says: vesperprobe-[0-9a-f]{12}\.txt does not hold what was typed'
-     report=$output/guest-report.log
-     grep -Eq 'vesperprobe-[0-9a-f]{12}\.txt$' "$report"
-     report_has original
-     report_has 'vesper-searchEnabled=true'
-     report_has 'stub-journal --user -b -n 80 --no-pager'
-     if [ "$failure" = missing-result ]; then
-         if grep -q stub-index "$report"; then exit 1; fi
-     else
-         grep -Eq '^stub-index query vesperprobe-[0-9a-f]{12}\.txt$' "$report"
-         report_has 'stub-index ctl status'
-     fi)
-done
+(launcher_failure=no-window boot_case 'no editor window' desktop desktop 1 \
+    '^file probe failed: the launcher did not open the file .* The guest says: the active window does not show vesperprobe-[0-9a-f]{12}\.txt\. Open: none ')
+# Both searches know the file: only the one that is switched on may open it.
+(launcher_failure=stale-vesper boot_case "the launcher missed the switch to Vesper's search" desktop desktop 1 \
+    '^file probe failed: the launcher did not open .* The guest says: the launcher got vesperprobe-[0-9a-f]{12}\.txt from org.kde.runners.baloo, not from org.vesper.Search ')
+(launcher_failure=stale-baloo boot_case 'the launcher missed the switch back to Baloo' desktop desktop 1 \
+    '^file probe failed: the launcher did not open .* The guest says: the launcher got balooprobe-[0-9a-f]{12}\.txt from org.vesper.Search, not from org.kde.runners.baloo ')
+(launcher_failure=missing-result boot_case 'the launcher finds no file' desktop desktop 1 \
+    '^file probe failed: the launcher did not open the file from the search in use \(file-vesper-results\.png\)')
+(launcher_failure=wrong-file boot_case 'the editor saves another file' desktop desktop 1 \
+    '^file probe failed: .* The guest says: vesperprobe-[0-9a-f]{12}\.txt does not hold what was typed'
+ report=$output/guest-report.log
+ grep -Eq 'vesperprobe-[0-9a-f]{12}\.txt$' "$report"
+ report_has original
+ report_has 'vesper-searchEnabled=true'
+ grep -q '^stub-journal -b -n 80 --no-pager _UID=' "$report"
+ grep -Eq '^stub-index query vesperprobe-[0-9a-f]{12}\.txt$' "$report"
+ report_has 'stub-index ctl status')
 
 (profile=partial boot_case 'boot report cut short' desktop desktop 0 "$light_pass")
 (profile=partial launcher_failure=no-window boot_case 'boot report cut short, failing boot' desktop desktop 1 \
-    '^file probe failed: editor frame')
+    '^file probe failed: the launcher did not open the file ')
 
 dark_pass="${light_pass}, dark mode after [0-9]+s$"
 dark_after=7 boot_case 'dark after a while' desktop desktop 0 "${light_pass}, dark mode after 1[0-9]s$" '#27384A'
@@ -1223,6 +1359,6 @@ for second in $(seq 0 30 420); do
 done
 
 (boot_seconds=420 launcher_failure=late-setup boot_case 'index wait would exceed CI deadline' desktop desktop 1 \
-    '^UI checks exceeded the boot duration$'
- [ "$(cat "$work/clock")" -eq 418 ]
- [ ! -e "$output/file-launcher.png" ])
+    '^UI checks exceeded their deadline$'
+ [ "$(cat "$work/clock")" -eq 598 ]
+ [ ! -e "$output/file-vesper-launcher.png" ])
