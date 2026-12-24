@@ -76,6 +76,12 @@ SQLite (decision 1), in WAL mode, written by one writer thread only; queries rea
 4. The typo fallback, only if 1 to 3 found nothing that may be shown (so excluded exact
    matches can't hide a visible typo match).
 
+Before all of them come exact names: files and folders whose whole name is the text, or
+whose name without its extension is (`budget` for `budget.ods`), with the same folding and
+filters. Pages of name starts are newest first, so an old exact name can lie behind
+thousands of newer names: when name starts are left unread, exact names are looked up by
+themselves on the name index. Among exact names, opened files are first, then whole names.
+
 Within a tier, recently modified files come first, then shorter names. Name starts and
 substring matches are each read in pages of 2,000, newest first. Further pages (at most
 10) are read only while a page could still add a result that may be shown, which
@@ -594,7 +600,8 @@ plasma-workspace 6.3.
   - `Status() → a{sv}`: `state` (`indexing`, `waiting` for AC and idle, `current`,
     `paused`, `off`, `deleting`, `busy`, `error`), `entries` and `folders` (counted when
     asked), `unwatched`, `unreadable`, `walks`, `overflows`, and `reason` (why it is
-    off or in error: home on a network filesystem, the policy's bad line).
+    off or in error: home on a network filesystem, the policy's bad line, or that searches
+    can't open the index). The numbers are 0 while no index is open.
   - `Policy() → a{sv}`: `enabled`, `hidden`, `roots`, `excludes`, as written in the file,
     paths in its escaped form.
   - `SetEnabled(b)`, `SetHidden(b)`, `AddRoot(s)`, `AddExclude(s)` take plain paths (what

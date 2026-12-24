@@ -264,6 +264,31 @@ pub struct Candidate {
     pub kinds: i64,
 }
 
+/// How much of a name a text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Named {
+    /// All of it.
+    Whole,
+    /// All but the extension (a file's: `ext_of`).
+    Stem,
+    /// Part of it, or nothing.
+    Part,
+}
+
+impl Candidate {
+    /// How much of this name the folded `text` is.
+    pub fn named(&self, text: &str) -> Named {
+        let rest = self.lname.strip_prefix(text);
+        if rest == Some("") {
+            Named::Whole
+        } else if !self.ext.is_empty() && rest.and_then(|r| r.strip_prefix('.')) == Some(&self.ext) {
+            Named::Stem
+        } else {
+            Named::Part
+        }
+    }
+}
+
 /// The columns of a [`Candidate`], from `entries e`.
 const CANDIDATE: &str = "e.id, e.lname, e.is_dir, e.mtime, e.size, e.ext, e.kinds";
 
@@ -882,6 +907,11 @@ fn candidate(r: &rusqlite::Row<'_>) -> rusqlite::Result<Candidate> {
 pub enum Lookup {
     /// Name starts: `?1` and `?2` bound the name, `?3` and `?4` are limit and offset.
     Prefix,
+    /// Whole names: `?1` and `?2` are the name, `?3` and `?4` limit and offset.
+    Whole,
+    /// Names without their extension: `?1` is the text and a dot, `?2` the text and the
+    /// character after a dot, `?3` and `?4` are limit and offset.
+    Stem,
     /// Substrings: `?1` the FTS5 phrase, `?2` and `?3` limit and offset.
     Substring,
     /// Initials starts: `?1` and `?2` bound the initials, `?3` and `?4` are limit and
@@ -898,7 +928,7 @@ impl Lookup {
     /// lookup's own parameters). `Newest` gives one stream's SQL and the stream keys.
     fn sql(self, filters: &Filters) -> (String, Vec<Value>) {
         let (cond, values) = match self {
-            Lookup::Prefix | Lookup::Acronym => conditions(filters, 5),
+            Lookup::Prefix | Lookup::Whole | Lookup::Stem | Lookup::Acronym => conditions(filters, 5),
             Lookup::Substring => conditions(filters, 4),
             Lookup::Trigrams => conditions(filters, 3),
             Lookup::Newest => return newest_sql(filters).unwrap_or_default(),
@@ -907,6 +937,17 @@ impl Lookup {
             Lookup::Prefix => format!(
                 "SELECT {CANDIDATE} FROM entries e
                  WHERE e.lname >= ?1 AND e.lname < ?2 AND e.parent != 0{cond}
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
+            ),
+            Lookup::Whole => format!(
+                "SELECT {CANDIDATE} FROM entries e
+                 WHERE e.lname >= ?1 AND e.lname <= ?2 AND e.parent != 0{cond}
+                 ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
+            ),
+            Lookup::Stem => format!(
+                "SELECT {CANDIDATE} FROM entries e
+                 WHERE e.lname >= ?1 AND e.lname < ?2 AND e.parent != 0
+                     AND e.ext != '' AND length(e.lname) = length(?1) + length(e.ext){cond}
                  ORDER BY e.mtime DESC, length(e.lname), e.id LIMIT ?3 OFFSET ?4"
             ),
             Lookup::Acronym => format!(
@@ -1909,6 +1950,26 @@ impl Store {
         self.range_where(Lookup::Prefix, prefix, filters, limit, offset)
     }
 
+    /// Entries of which the folded `text` is the whole name, or the name without its
+    /// extension ([`Candidate::named`]), newest first, keeping only entries that pass
+    /// `filters` (all but `in:`).
+    pub fn named_where(
+        &self,
+        text: &str,
+        named: Named,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
+        let (lookup, from, to) = match named {
+            Named::Whole => (Lookup::Whole, text.to_string(), text.to_string()),
+            // The names from "text." up to those starting with the next character, "/".
+            Named::Stem => (Lookup::Stem, format!("{text}."), format!("{text}/")),
+            Named::Part => return Ok(Vec::new()),
+        };
+        self.between(lookup, from, to, filters, limit, offset)
+    }
+
     /// Entries whose initials (see [`initials_of`]) start with `text`, newest first,
     /// keeping only entries that pass `filters` (all but `in:`).
     pub fn acronym_where(
@@ -1932,13 +1993,20 @@ impl Store {
     ) -> Result<Vec<Candidate>> {
         // U+10FFFF sorts after every character that can follow the prefix.
         let upper = format!("{prefix}\u{10FFFF}");
+        self.between(lookup, prefix.to_string(), upper, filters, limit, offset)
+    }
+
+    fn between(
+        &self,
+        lookup: Lookup,
+        from: String,
+        to: String,
+        filters: &Filters,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Candidate>> {
         let (sql, mut values) = lookup.sql(filters);
-        let mut all: Vec<Value> = vec![
-            prefix.to_string().into(),
-            upper.into(),
-            limit.into(),
-            offset.into(),
-        ];
+        let mut all: Vec<Value> = vec![from.into(), to.into(), limit.into(), offset.into()];
         all.append(&mut values);
         self.candidates(&sql, params_from_iter(all))
     }
@@ -2890,8 +2958,10 @@ mod tests {
     fn filters_never_take_over_the_name_lookups() {
         let s = Store::open_in_memory_with(table()).unwrap();
         let f = crate::query::parse("ext:pdf;odt type:document file:").filters;
-        let prefix = s.query_plan(Lookup::Prefix, &f).unwrap().join("\n");
-        assert!(prefix.contains("entries_lname"), "{prefix}");
+        for lookup in [Lookup::Prefix, Lookup::Whole, Lookup::Stem] {
+            let plan = s.query_plan(lookup, &f).unwrap().join("\n");
+            assert!(plan.contains("SEARCH e USING INDEX entries_lname"), "{plan}");
+        }
         let sub = s.query_plan(Lookup::Substring, &f).unwrap().join("\n");
         assert!(sub.contains("VIRTUAL TABLE"), "{sub}");
     }

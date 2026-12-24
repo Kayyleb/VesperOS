@@ -7,11 +7,15 @@
 //! 3. The name contains it.
 //! 4. Only when 0 to 3 find nothing that may be shown: names within a typo or two.
 //!
-//! A name found several ways keeps its best tier. Within a tier: fewer typos, then files
-//! opened from search more often and more recently (step 2d-3, when the user turned it
-//! on; `store::decayed`), then newer, then shorter names. Opened files whose names match
-//! are read as candidates too, so one opened daily is found however old it is. Opens
-//! never move a file to another tier. Filters (`query`) are conditions on every
+//! Before all of them comes a file or folder whose whole name is the text, or whose name
+//! without its extension is, however many newer names start with it too. Of two unopened
+//! ones, the whole name is first.
+//!
+//! A name found several ways keeps its best tier. Within a tier (and among exact names):
+//! fewer typos, then files opened from search more often and more recently (step 2d-3, when
+//! the user turned it on; `store::decayed`), then newer, then shorter names. Opened files
+//! whose names match are read as candidates too, so one opened daily is found however old it
+//! is. Opens never move a file to another tier, or before an exact name. Filters (`query`) are conditions on every
 //! candidate lookup; a query of filters alone lists their matches newest first, opens
 //! not counted.
 
@@ -22,7 +26,7 @@ use std::path::{Path, PathBuf};
 use crate::fuzzy::{allowed_typos, substring_distance, trigrams};
 pub use crate::query::MAX_QUERY;
 use crate::query::{Filters, Query, parse};
-use crate::store::{Candidate, Result, Store, unix_now};
+use crate::store::{Candidate, Named, Result, Store, unix_now};
 
 /// Candidates read per query before ranking. A common short query can match far more
 /// names; the tiers above fill the results long before these run out.
@@ -53,6 +57,7 @@ struct Ranked {
     c: Candidate,
     tier: u8,
     typos: usize,
+    named: Named,
 }
 
 /// The tier of a name `lname` found by a lookup whose own tier is `found`: better when
@@ -67,12 +72,22 @@ fn text_tier(lname: &str, q: &str, found: u8) -> u8 {
     }
 }
 
-/// Adds a candidate found with `tier`, or lowers the tier of one found before.
-fn add(found: &mut HashMap<i64, Ranked>, c: Candidate, tier: u8) {
+/// Adds a candidate found with `tier` for the text `q`, or lowers the tier of one found
+/// before.
+fn add(found: &mut HashMap<i64, Ranked>, c: Candidate, tier: u8, q: &str) {
     match found.get_mut(&c.id) {
         Some(r) => r.tier = r.tier.min(tier),
         None => {
-            found.insert(c.id, Ranked { c, tier, typos: 0 });
+            let named = c.named(q);
+            found.insert(
+                c.id,
+                Ranked {
+                    c,
+                    tier,
+                    typos: 0,
+                    named,
+                },
+            );
         }
     }
 }
@@ -207,6 +222,7 @@ fn by_name(
     // Whether each lookup still reads pages. Trigram matching needs 3 characters, so
     // shorter text finds name starts and initials only.
     let mut want_starts = true;
+    let mut read_all_starts = false;
     let mut want_acronyms = acronym;
     let mut want_contains = len >= 3;
     // Opened files that match, in the tier the lookups below would give them.
@@ -214,7 +230,7 @@ fn by_name(
         for (c, by_initials) in store.opened_where(q, f, len >= 3, acronym)? {
             if scores.contains_key(&c.id) {
                 let tier = text_tier(&c.lname, q, if by_initials { 2 } else { 3 });
-                add(&mut found, c, tier);
+                add(&mut found, c, tier, q);
             }
         }
     }
@@ -226,8 +242,9 @@ fn by_name(
         if want_starts {
             let starts = store.prefix_where(q, f, CANDIDATES, offset)?;
             more_starts = starts.len() as i64 == CANDIDATES;
+            read_all_starts = !more_starts;
             for c in starts {
-                add(&mut found, c, 0);
+                add(&mut found, c, 0, q);
             }
         }
         if want_acronyms {
@@ -235,7 +252,7 @@ fn by_name(
             more_acronyms = initials.len() as i64 == CANDIDATES;
             for c in initials {
                 let tier = text_tier(&c.lname, q, 2);
-                add(&mut found, c, tier);
+                add(&mut found, c, tier, q);
             }
         }
         if want_contains {
@@ -243,7 +260,7 @@ fn by_name(
             more_contains = contains.len() as i64 == CANDIDATES;
             for c in contains {
                 let tier = text_tier(&c.lname, q, 3);
-                add(&mut found, c, tier);
+                add(&mut found, c, tier, q);
             }
         }
         hits = resolve(
@@ -270,6 +287,35 @@ fn by_name(
         }
     }
 
+    // Newer names that only start with the text may have kept an exact name out of the pages
+    // read. It is looked for by itself, unless as many exact ones are shown already: those
+    // are newer than any not read.
+    if !read_all_starts {
+        for named in [Named::Whole, Named::Stem] {
+            for page in 0..CANDIDATE_PAGES {
+                let shown = hits
+                    .iter()
+                    .filter(|h| found.get(&h.id).is_some_and(|r| r.named <= named));
+                if shown.count() >= limit {
+                    break;
+                }
+                let exact = store.named_where(q, named, f, CANDIDATES, page * CANDIDATES)?;
+                let more = exact.len() as i64 == CANDIDATES;
+                let new = exact.iter().any(|c| !found.contains_key(&c.id));
+                for c in exact {
+                    add(&mut found, c, 0, q);
+                }
+                if new {
+                    let ranked = found.values().cloned().collect();
+                    hits = resolve(store, ranked, within, scores, limit, keep, &mut seen)?;
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+    }
+
     // The typo fallback runs when nothing can be shown, not merely when nothing matched:
     // exact matches that are all excluded or deleted must not hide a visible typo match.
     // It is best effort: a typo can leave a name sharing no trigram with the query
@@ -283,7 +329,12 @@ fn by_name(
     for c in store.any_trigram_where(&trigrams(q, TYPO_TRIGRAMS), f, CANDIDATES)? {
         let typos = substring_distance(&pattern, &c.lname.chars().collect::<Vec<_>>());
         if typos <= max {
-            fuzzy.push(Ranked { c, tier: 4, typos });
+            fuzzy.push(Ranked {
+                c,
+                tier: 4,
+                typos,
+                named: Named::Part,
+            });
         }
     }
     resolve(store, fuzzy, within, scores, limit, keep, &mut seen)
@@ -320,7 +371,8 @@ pub(crate) fn under(id: i64, cache: &HashMap<i64, (i64, Vec<u8>)>, within: &With
     false
 }
 
-/// Sorts candidates (tier, typos, open score, newest, shortest name) and returns the
+/// Sorts candidates (exact names before the others; then tier, typos, open score, the whole
+/// name before the name without its extension, newest, shortest name) and returns the
 /// first `limit` that `in:` and `keep` allow, with their paths.
 fn resolve(
     store: &Store,
@@ -333,10 +385,12 @@ fn resolve(
 ) -> Result<Vec<Hit>> {
     ranked.sort_by_key(|r| {
         (
+            r.named == Named::Part,
             r.tier,
             r.typos,
             // Scores are finite and not negative, so their bits sort as they do.
             Reverse(scores.get(&r.c.id).copied().unwrap_or(0.0).to_bits()),
+            r.named,
             Reverse(r.c.mtime),
             r.c.lname.chars().count(),
             r.c.id,
@@ -411,7 +465,7 @@ mod tests {
     fn newer_first_within_a_tier_then_shorter() {
         let s = store_with(&[("notes-old.txt", 100), ("notes-new.txt", 200), ("notes.txt", 100)]);
         assert_eq!(
-            names(&search(&s, "notes", 10, &all).unwrap()),
+            names(&search(&s, "note", 10, &all).unwrap()),
             ["notes-new.txt", "notes.txt", "notes-old.txt"]
         );
     }
@@ -513,6 +567,143 @@ mod tests {
             names(&hits),
             ["photo-02999.jpg", "photo-02998.jpg", "photo-02997.jpg"]
         );
+    }
+
+    /// `exact` (old) with 2,500 newer names that start with the same text: more than a page.
+    fn crowded(exact: &[&str], newer: &str) -> Store {
+        let mut names: Vec<(String, i64)> = exact.iter().map(|n| (n.to_string(), 1)).collect();
+        names.extend((0..2500).map(|i| (format!("{newer}{i}.txt"), 100 + i)));
+        tree(&names.iter().map(|(n, m)| (n.as_str(), *m)).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn an_exact_name_is_first_however_many_newer_names_match() {
+        let s = crowded(&["budget.ods", "Budget/"], "budget-");
+        // The whole name (the folder), then the name without its extension.
+        let hits = find(&s, "budget");
+        assert_eq!(hits.len(), 20);
+        assert_eq!(hits[..3], ["Budget", "budget.ods", "budget-2499.txt"]);
+        assert_eq!(find(&s, "BUDGET.ods"), ["budget.ods"]);
+        // Only the exact name's place changed: the rest are newest first.
+        assert_eq!(hits[19], "budget-2482.txt");
+        assert_eq!(find(&s, "budge")[0], "budget-2499.txt");
+    }
+
+    #[test]
+    fn exact_names_are_read_on_while_the_newer_ones_may_not_be_shown() {
+        let mut names: Vec<(String, i64)> = (0..2500).map(|i| (format!("budget.{i}"), i)).collect();
+        names.extend((0..2500).map(|i| (format!("budget-{i}"), 10_000 + i)));
+        let s = store_with(&names.iter().map(|(n, m)| (n.as_str(), *m)).collect::<Vec<_>>());
+        let keep = |p: &Path| p.ends_with("budget.0") || p.to_string_lossy().contains("budget-");
+        let hits = search(&s, "budget", 2, &keep).unwrap();
+        assert_eq!(super::tests::names(&hits), ["budget.0", "budget-2499"]);
+    }
+
+    #[test]
+    fn short_text_finds_exact_names_first_too() {
+        assert_eq!(find(&crowded(&["a.txt"], "a"), "a")[0], "a.txt");
+        assert_eq!(find(&crowded(&["ab/"], "ab"), "ab")[0], "ab");
+    }
+
+    #[test]
+    fn exact_names_are_folded_as_the_search_folds() {
+        // Final and other sigma, capital or not.
+        let s = crowded(&["Λόγος.txt"], "λόγος-");
+        for q in ["λόγος", "ΛΌΓΟΣ", "λόγοσ"] {
+            assert_eq!(find(&s, q)[0], "Λόγος.txt", "{q}");
+        }
+        let s = crowded(&["İzmir/"], "izmir ");
+        for q in ["izmir", "İZMİR", "Izmir"] {
+            assert_eq!(find(&s, q)[0], "İzmir", "{q}");
+        }
+    }
+
+    #[test]
+    fn the_whole_name_is_before_a_name_with_one_more_extension() {
+        let s = tree(&[("notes.txt", 1), ("notes.txt.bak", 9), ("notes.txt-old", 10)]);
+        assert_eq!(
+            find(&s, "notes.txt"),
+            ["notes.txt", "notes.txt.bak", "notes.txt-old"]
+        );
+        // A folder has no extension, and a name's first dot isn't its extension's.
+        let s = tree(&[("v1.2/", 1), ("v1.old.txt", 2), ("v1-new.txt", 3)]);
+        assert_eq!(find(&s, "v1"), ["v1-new.txt", "v1.old.txt", "v1.2"]);
+    }
+
+    #[test]
+    fn exact_names_keep_the_filters_and_what_may_be_shown() {
+        let mut names: Vec<(String, i64)> = vec![
+            ("work/".into(), 1),
+            ("work/plan.pdf".into(), 2),
+            ("plan.pdf".into(), 3),
+            ("plan/".into(), 4),
+        ];
+        names.extend((0..2500).map(|i| (format!("work/plan {i}.pdf"), 100 + i)));
+        let s = tree(&names.iter().map(|(n, m)| (n.as_str(), *m)).collect::<Vec<_>>());
+        assert_eq!(
+            find(&s, "plan in:work")[..2],
+            ["work/plan.pdf", "work/plan 2499.pdf"]
+        );
+        assert_eq!(find(&s, "plan ext:pdf")[..2], ["plan.pdf", "work/plan.pdf"]);
+        assert_eq!(find(&s, "plan folder:"), ["plan"]);
+        let keep = |p: &Path| p.starts_with("/home/me/work");
+        assert_eq!(
+            rel(&search(&s, "plan", 2, &keep).unwrap()),
+            ["work/plan.pdf", "work/plan 2499.pdf"]
+        );
+    }
+
+    #[test]
+    fn opens_order_exact_names_and_then_the_others() {
+        let s = crowded(
+            &["report.pdf", "report.odt", "report/", "report-2023.ods"],
+            "report ",
+        );
+        let now = unix_now();
+        for name in ["report.pdf", "report-2023.ods"] {
+            let id = s.find(&Path::new("/home/me").join(name)).unwrap().unwrap();
+            assert!(s.record_open(id, now).unwrap());
+        }
+        assert_eq!(
+            find(&s, "report")[..5],
+            [
+                "report.pdf",
+                "report",
+                "report.odt",
+                "report-2023.ods",
+                "report 2499.txt"
+            ]
+        );
+        let off = search_query(&s, &parse("report"), 20, &all, false).unwrap();
+        assert_eq!(
+            rel(&off)[..4],
+            ["report", "report.pdf", "report.odt", "report 2499.txt"]
+        );
+    }
+
+    #[test]
+    fn the_lookups_and_named_agree_on_exact_names() {
+        let s = tree(&[
+            ("a", 1),
+            ("A/", 2),
+            ("a.b", 3),
+            ("a.b.c", 9),
+            ("a.b/", 9),
+            ("a.", 9),
+            ("a..b", 9),
+            ("ab", 9),
+            ("a.ß", 4),
+        ]);
+        for q in ["a", "a.", "a.b", "a..b"] {
+            for named in [Named::Whole, Named::Stem] {
+                let by_lookup = s.named_where(q, named, &Filters::default(), 100, 0).unwrap();
+                let mut all = s.prefix(q, 100, 0).unwrap();
+                all.retain(|c| c.named(q) == named);
+                let ids = |v: &[Candidate]| v.iter().map(|c| c.id).collect::<Vec<_>>();
+                assert_eq!(ids(&by_lookup), ids(&all), "{q} {named:?}");
+                assert!(named == Named::Stem || !all.is_empty(), "{q}");
+            }
+        }
     }
 
     #[test]
@@ -678,8 +869,8 @@ mod tests {
         assert_eq!(
             find(&s, "return in:\"tax returns\""),
             [
-                "old tax/Tax Returns/return-old.pdf",
-                "Tax Returns/2024/return.pdf"
+                "Tax Returns/2024/return.pdf",
+                "old tax/Tax Returns/return-old.pdf"
             ]
         );
         // The item's own name doesn't count; nested matches give one result each.
