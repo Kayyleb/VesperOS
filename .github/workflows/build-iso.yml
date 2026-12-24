@@ -184,6 +184,13 @@ jobs:
           merge-multiple: true
           path: dist
 
+      # Before the ISO, which takes ten minutes: a tool the tests lack should not cost those.
+      - name: Install QEMU and UEFI firmware
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf
+          for tool in qemu-system-x86_64 qemu-img python3; do command -v "$tool"; done
+
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
         run: make iso VESPER_DEBS=dist
@@ -223,11 +230,6 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --settle --name-match=kvm
-
-      - name: Install QEMU and UEFI firmware
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf
 
       - name: Boot ISO in QEMU
         if: false # TEMPORARY
