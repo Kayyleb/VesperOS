@@ -210,3 +210,26 @@ pub fn stored_opens(db: &rusqlite::Connection) -> Vec<(i64, f64, i64)> {
         .collect::<rusqlite::Result<_>>()
         .unwrap()
 }
+
+/// A side file as SQLite writes it: its header, with something after it.
+#[allow(dead_code)]
+pub fn sqlite_side_contents(suffix: &str) -> Vec<u8> {
+    let big = |numbers: &[u32]| -> Vec<u8> { numbers.iter().flat_map(|n| n.to_be_bytes()).collect() };
+    let mut bytes = match suffix {
+        // Magic, version, page size, checkpoints, salts, checksum.
+        "-wal" => big(&[0x377f0682, 3_007_000, 4096, 0, 1, 2, 3, 4]),
+        "-shm" => 3_007_000u32.to_ne_bytes().to_vec(),
+        // Magic, records, checksum, pages, sector size, page size.
+        "-journal" => {
+            let mut b = vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+            b.extend(big(&[0, 7, 1, 512, 4096]));
+            b
+        }
+        _ => panic!("unknown side file {suffix}"),
+    };
+    bytes.extend_from_slice(b"payload");
+    if suffix == "-shm" {
+        bytes.resize(32768, 0);
+    }
+    bytes
+}

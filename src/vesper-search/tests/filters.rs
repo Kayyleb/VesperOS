@@ -101,9 +101,9 @@ fn each_filter_narrows_the_name_matches_and_keeps_their_tiers() {
     assert_eq!(
         q("report"),
         named(&[
-            ("reports", 0),
             ("report.png", 0),
             ("report.pdf", 0),
+            ("reports", 0),
             ("annual-report.odp", 1),
             ("unreported.pdf", 3),
         ])
@@ -566,7 +566,7 @@ fn opened_candidates_obey_filters_and_visibility() {
     );
     assert_eq!(
         t.find("report in:Work"),
-        ["Work/reports", "Work/report.png", "Work/report.pdf"]
+        ["Work/report.png", "Work/report.pdf", "Work/reports"]
     );
     assert_eq!(
         t.hits("report ext:pdf", 10, &|p| !p.ends_with("Other/report.pdf")),

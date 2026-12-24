@@ -641,6 +641,8 @@ Item {
             function test_helperFailures_data() {
                 return [
                     {tag: "service", code: 3, text: "The launcher now uses Vesper's search, but its service couldn't be started."},
+                    {tag: "launcher not told", code: 6,
+                     text: "Vesper's search is selected, but the launcher couldn't be told. It uses it from your next login."},
                     {tag: "write", code: 1, text: "Couldn't switch the launcher's file search."},
                     {tag: "lock", code: 4, text: "Another switch is in progress. Try again in a moment."},
                     {tag: "incomplete", code: 5,
@@ -655,10 +657,10 @@ Item {
                 settled()
                 verify(shown(row.text))
                 verify(!shown("/private/helper-"))
-                const retry = row.code === 3 || row.code === 5
+                const retry = [3, 5, 6].includes(row.code)
                 compare(page.switchNote.type, retry ? Kirigami.MessageType.Warning : Kirigami.MessageType.Error)
-                // The fake helper switches only for 0 and 3.
-                const switched = row.code === 3
+                // The fake helper switches only for 0, 3 and 6.
+                const switched = [3, 6].includes(row.code)
                 compare(page.choice, switched ? "vesper" : "baloo")
                 traffic(0, [helper(), helper("vesper"), helper()].concat(switched ? reads() : []))
                 verify(!!inlineAction("Retry") === retry, "Retry offered for " + row.code)

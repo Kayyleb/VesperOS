@@ -130,6 +130,15 @@ impl Counters {
     fn set_state(&self, s: State) {
         self.state.store(s as u8, Ordering::Release);
     }
+
+    /// No index is open, so the last one's numbers and state say nothing: until a writer
+    /// publishes its own, `Status` reports "starting" (or that search is off) and zeroes.
+    pub fn reset(&self) {
+        self.set_state(State::Starting);
+        for n in [&self.walks, &self.unwatched, &self.unreadable, &self.overflows] {
+            n.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 /// From the bus thread to the writer.
@@ -255,6 +264,9 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
     let (tx, rx) = std::sync::mpsc::channel();
     let wake = Arc::new(EventFd::new()?);
     let their_wake = Arc::clone(&wake);
+    // Here, not in the thread: at idle priority it may not run for a while, and until then
+    // `Status` would report the last writer's state ("current" with no index open).
+    setup.counters.reset();
     let join = std::thread::Builder::new()
         .name("vesper-search writer".into())
         .spawn(move || {
@@ -321,18 +333,34 @@ impl WriterThread {
             // Before opening: a removal or replacement from here on is seen.
             let index_watch =
                 IndexWatch::new(&db).map_err(|e| format!("can't watch the index folder: {e}"))?;
-            store::remove_orphan_side_files(&db).map_err(|e| e.private())?;
+            // A link on the way to the index was changed since it was locked: what is there
+            // now is another process's, perhaps. Lock that.
+            if !store::is_in(&db, &lock) {
+                continue;
+            }
+            // Its name there: the path itself may be a link by now, to one of another name.
+            let name = store::follow_link(&db)
+                .map_err(|e| e.private())?
+                .file_name()
+                .unwrap_or_default()
+                .to_owned();
+            store::remove_orphans_in(&lock, &name).map_err(|e| e.private())?;
             let store = Store::open_with(&db, Arc::clone(&self.setup.mime)).map_err(|e| e.private())?;
             match self.session(store, &index_watch, &mut policy)? {
                 Ended::Stop => return Ok(()),
                 Ended::Off => {
                     // Side files too, even without a main file: a WAL left alone holds
                     // names and opens.
-                    let r = store::delete_index(&db, store::APPLICATION_ID)
-                        .and_then(|()| store::remove_orphan_side_files(&db))
-                        .map_err(|e| e.private());
+                    let mut r = store::delete_index_in(&lock, &name, store::APPLICATION_ID)
+                        .and_then(|()| store::remove_orphans_in(&lock, &name));
+                    let moved = !store::is_in(&db, &lock);
                     drop(lock);
-                    self.note(Note::Deleted(r));
+                    if moved {
+                        // Another folder is at the path now: no index there either, once
+                        // that one is locked.
+                        r = r.and_then(|()| crate::delete_index_now(&db));
+                    }
+                    self.note(Note::Deleted(r.map_err(|e| e.private())));
                     return Ok(());
                 }
                 Ended::Gone => {
@@ -340,7 +368,14 @@ impl WriterThread {
                     // A file renamed over the index is discarded too: SQLite leaves the
                     // old index's WAL when its file has moved, and that WAL would join
                     // whatever is at the name now. The index is rebuilt from the disk.
-                    if let Err(e) = store::delete_index(&db, store::APPLICATION_ID) {
+                    // All in the folder that is locked. If the path leads elsewhere now, an
+                    // index left in the old one stays: its folder was moved, or a link was.
+                    let r = if store::is_in(&db, &lock) {
+                        store::delete_index_in(&lock, &name, store::APPLICATION_ID)
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(e) = r.and_then(|()| store::remove_orphans_in(&lock, &name)) {
                         eprintln!("vesper-search: can't clear the index: {}", e.private());
                     }
                     drop(lock);
@@ -384,6 +419,8 @@ impl WriterThread {
     /// `Stop` or `Off` also ends the wait: the bus thread drops its reader before
     /// sending either.
     fn release_reader(&mut self) -> Option<Cmd> {
+        // First: "current" must mean that searches have an index to read.
+        self.setup.counters.reset();
         self.setup.counters.epoch.store(0, Ordering::Release);
         self.note(Note::DropReader);
         loop {
