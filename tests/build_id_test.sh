@@ -107,6 +107,19 @@ done
 make_id clean
 [ "$(get clean build_id)" = "$want" ] || fail "strays removed: $(cat "$work/out")"
 
+# A new picture counts, however its extension is spelled: tools/default-wallpapers.py takes
+# them all. git on Linux tells .JPG from .jpg.
+git -C "$work/clean" config core.ignoreCase false
+for picture in light.jpg light.JPG Dark.Jpeg 'two words.PNG'; do
+	leave "default-wallpapers/$picture"
+	make_id clean
+	[ "$(get clean build_id)" = "$want-dirty" ] || fail "a new wallpaper, $picture: $(get clean build_id)"
+	rm "$work/clean/default-wallpapers/$picture"
+done
+leave default-wallpapers/.DS_Store default-wallpapers/photo.heic
+make_id clean
+[ "$(get clean build_id)" = "$want" ] || fail "files the wallpaper script never takes: $(cat "$work/out")"
+
 # A second work tree, where .git is a file.
 git -C "$work/clean" worktree add -q --detach "$work/tree"
 make_id tree
@@ -156,10 +169,18 @@ sed 's/^VERSION_ID=.*/VERSION_ID="0 1"/' "$release" >"$work/noversion/$release"
 if sh "$work/noversion/tools/build-id.sh" >/dev/null 2>&1; then fail 'a version with a space must be refused'; fi
 [ ! -e "$work/noversion/$image" ] || fail 'a refused version still wrote a file'
 
-# make iso writes it before the container starts.
-awk '/^iso:/ { on = 1; next } /^[^[:space:]#]/ { on = 0 }
-	on && /^\tsh tools\/build-id\.sh$/ { id = 1 }
-	on && /^\tdocker run / { exit !id }' Makefile || fail 'make iso must run tools/build-id.sh before docker'
+# make iso writes it before the container starts, and after Vesper's packages are in place:
+# run it with each step replaced by one that writes its name down.
+mkdir -p "$work/iso/tools" "$work/iso/bin"
+for step in stage-debs build-id; do echo "echo $step >>steps" >"$work/iso/tools/$step.sh"; done
+printf '#!/bin/sh\necho "docker $1" >>steps\n' >"$work/iso/bin/docker"
+chmod +x "$work/iso/bin/docker"
+(unset MAKEFLAGS MFLAGS GNUMAKEFLAGS && cd "$work/iso" && : >steps && PATH="$work/iso/bin:$PATH" \
+	make -f "$repo/Makefile" iso VESPER_DEBS=debs) >"$work/out" 2>&1 ||
+	fail "make iso with made-up steps: $(cat "$work/out")"
+steps=$(tr '\n' ' ' <"$work/iso/steps")
+[ "$steps" = 'stage-debs build-id docker run ' ] ||
+	fail "make iso must run tools/build-id.sh last before docker, not: $steps"
 # live-build skips the stages an earlier build finished, unless they are cleaned away.
 sed -n '/^iso:/,/^$/p' Makefile | grep -q 'lb clean && lb config && lb build' || fail 'make iso must clean before it builds'
 
@@ -187,6 +208,30 @@ report "$want" "$want" "$other" >"$work/report"
 refused 'an image.json for another commit'
 report "$want" "$want-dirty" "$commit" >"$work/report"
 refused 'an image.json that differs from os-release'
+# One identity, in one place each. changed SED: the good report, changed.
+changed() {
+	report "$want" "$want" "$commit" | tr -d '\r' | sed "$1" >"$work/report"
+	if report "$want" "$want" "$commit" | tr -d '\r' | cmp -s - "$work/report"; then fail "[$1] changed nothing"; fi
+}
+again() { sed "s/^{.*/&~$1/;y/~/\n/" "$work/good" >"$work/report"; }
+report "$want" "$want" "$commit" | tr -d '\r' >"$work/good"
+again 'BUILD_ID="other"'
+refused 'a second BUILD_ID'
+sed "s/^BUILD_ID=\"$want\"/&~BUILD_ID=\"other\"/;y/~/\n/;s/\"build_id\": \"[^\"]*\"/\"build_id\": \"other\"/" "$work/good" >"$work/report"
+grep -q '"build_id": "other"' "$work/report" || fail 'the report was not changed'
+refused 'a second BUILD_ID that image.json names'
+again 'BUILD_ID=other'
+refused 'a second BUILD_ID without quotes'
+again '{"build_id": "other"}'
+refused 'a second image.json'
+changed 's/^{/{"build_id": "other", /'
+refused 'a build_id given twice'
+changed 's/, "date"/, "note": "\\"commit\\": \\"x\\"", "date"/'
+check || fail "refuses one more key: $(cat "$work/out")"
+changed 's/"build_id": "[^"]*", "commit": "[^"]*"/"note": "x"/'
+refused 'an image.json without the two'
+changed 's/}$//'
+refused 'an image.json cut short'
 printf '== image\n== cmdline\n' >"$work/report"
 refused 'an image without an identity'
 
