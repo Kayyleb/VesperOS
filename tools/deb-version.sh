@@ -7,8 +7,8 @@
 # Changed code (what goes into the .orig archives) needs a higher upstream version in
 # debian/changelog, and for vesper-search in Cargo.toml and Cargo.lock too; a change only in
 # debian/ a higher revision there. Higher in Debian's order (0.9 < 0.10, 1.0~rc1 < 1.0) than
-# the newest one in BASE: apt installs nothing else over it. tests/packages_test.sh checks that
-# the files agree.
+# the newest one where the branch left BASE: apt installs nothing else over it.
+# tests/packages_test.sh checks that the files agree.
 set -eu
 
 [ $# = 1 ] || { echo "usage: deb-version.sh BASE" >&2; exit 2; }
