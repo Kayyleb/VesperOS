@@ -71,8 +71,10 @@ for theme in Fluent-light Fluent-dark; do
 done
 [ ! -e /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] && [ ! -L /etc/apt/trusted.gpg.d/brave-browser-release.gpg ] ||
 	fail "Brave's key is in trusted.gpg.d, trusted for every apt source"
+packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n') && printf '%s\n' "$packages" | grep -qx 'installed dpkg' ||
+	fail "cannot read the list of installed packages"
 for other in firefox-esr konqueror brave-origin brave-browser; do
-	! dpkg-query -W -f '${Status}\n' "$other" 2>/dev/null | grep -q '^install ok installed$' ||
+	! printf '%s\n' "$packages" | grep -vE '^(config-files|not-installed) ' | grep -q " $other\$" ||
 		fail "$other is installed; the image should have no browser, only the way to get Brave Origin"
 done
 

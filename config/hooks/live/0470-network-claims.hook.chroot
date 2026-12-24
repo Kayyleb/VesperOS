@@ -131,9 +131,11 @@ found=$(
 	for job in "$root"/var/spool/cron/crontabs/*; do
 		[ ! -e "$job" ] || printf 'cron crontabs/%s\n' "${job##*/}"
 	done
-	# /etc/crontab: as Debian ships it, it only runs the folders above.
-	[ ! -f "$root/etc/crontab" ] || ! grep -E '^[[:space:]]*[0-9*@]' "$root/etc/crontab" |
-		grep -qvE 'run-parts --report /etc/cron\.(hourly|daily|weekly|monthly|yearly)' || echo 'cron crontab'
+	# /etc/crontab: as Debian ships it, it only runs the folders above. The whole line counts:
+	# another command could follow on the same one.
+	[ ! -f "$root/etc/crontab" ] || ! grep -vE '^[[:space:]]*(#|$|SHELL=/bin/sh$|PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin$)' "$root/etc/crontab" |
+		grep -qvE '^[0-9]+[[:space:]]+[0-9*]+[[:space:]]+[0-9*]+[[:space:]]+\*[[:space:]]+[0-9*]+[[:space:]]+root[[:space:]]+(cd / && run-parts --report /etc/cron\.hourly|test -x /usr/sbin/anacron \|\| \{ cd / && run-parts --report /etc/cron\.(daily|weekly|monthly); \})$' ||
+		echo 'cron crontab'
 	for script in "$root"/etc/rc[S2345].d/S??*; do
 		[ -e "$script" ] || [ -L "$script" ] || continue
 		name=${script##*/S??}
@@ -157,7 +159,14 @@ result=$(printf '%s\n--\n%s\n' "$list" "$found" | awk '
 unknown=$(printf '%s\n' "$result" | sed -n 's/^unknown /  /p')
 [ -z "$unknown" ] || bad "these start by themselves and are not in this hook's list. Find out whether each uses the network, then add it (and a row to the privacy page if it does):
 $unknown"
-missing=$(printf '%s\n' "$result" | sed -n 's/^missing /  /p')
+missing=$(
+	printf '%s\n' "$result" | sed -n 's/^missing /  /p'
+	# A link to a unit that isn't there starts nothing.
+	printf '%s\n' "$list" | awk '$1 ~ /^claim:/ && $2 != "autostart" { for (i = 3; i <= NF && $i != "-"; i++) print $1, $2, $i }' |
+		while read -r claim scope name; do
+			[ -f "$root/usr/lib/systemd/$scope/$name" ] || printf '  %s %s %s (no such unit)\n' "$claim" "$scope" "$name"
+		done
+)
 [ -z "$missing" ] || bad "rows of the privacy page with nothing behind them in the image:
 $missing"
 
@@ -170,8 +179,14 @@ periodic=$(printf '%s\n' "$dump" | grep -iE '^APT::Periodic::(Update-Package-Lis
 [ -z "$periodic" ] || bad "apt downloads by itself: $periodic"
 
 # NetworkManager's connectivity check: a request to a server at every connection.
-status=$(dpkg-query ${root:+--root="$root"} -W -f='${db:Status-Status}' network-manager-config-connectivity-debian 2>/dev/null) || :
-[ "$status" != installed ] || bad 'network-manager-config-connectivity-debian is installed'
+# Looked up in the whole list: asked about one package, dpkg-query says "not found" also when
+# it can't read the list at all.
+if ! packages=$(dpkg-query ${root:+--root="$root"} -W -f='${db:Status-Status} ${Package}\n') ||
+	! printf '%s\n' "$packages" | grep -qx 'installed dpkg'; then
+	bad 'cannot read the list of installed packages'
+fi
+! printf '%s\n' "$packages" | grep -vE '^(config-files|not-installed) ' | grep -q ' network-manager-config-connectivity-debian$' ||
+	bad 'network-manager-config-connectivity-debian is installed'
 for conf in "$root/etc/NetworkManager/NetworkManager.conf" "$root"/etc/NetworkManager/conf.d/*.conf "$root"/usr/lib/NetworkManager/conf.d/*.conf; do
 	[ -f "$conf" ] || continue
 	! awk '/^[[:space:]]*\[/ { on = ($0 ~ /^[[:space:]]*\[connectivity\]/) } on && /^[[:space:]]*uri[[:space:]]*=[[:space:]]*[^[:space:]]/ { hit = 1 } END { exit !hit }' "$conf" ||

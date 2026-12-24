@@ -31,13 +31,14 @@ mkdir -p "$bin"
 cat >"$bin/apt-get" <<'SH'
 #!/bin/sh
 echo "$*" >>"$FAKE_LOG"
-[ "$*" = 'purge -y plasma-welcome' ] && echo deinstall >"$FAKE_STATUS"
+[ "$*" = 'purge -y plasma-welcome' ] && echo not-installed >"$FAKE_STATUS"
 SH
-# Answers only the exact question the hook must ask about plasma-welcome.
+# Answers only the exact question the hook must ask, with plasma-welcome's state in the list.
 cat >"$bin/dpkg-query" <<'SH'
 #!/bin/sh
-[ "$*" = '-W -f=${db:Status-Status} plasma-welcome' ] || { echo "dpkg-query: unexpected $*" >&2; exit 1; }
-cat "$FAKE_STATUS"
+[ "$*" = '-W -f=${db:Status-Status} ${Package}\n' ] || { echo "dpkg-query: unexpected $*" >&2; exit 1; }
+[ -z "${FAKE_DPKG:-}" ] || exit "$FAKE_DPKG"
+printf 'installed dpkg\n%s plasma-welcome\n' "$(cat "$FAKE_STATUS")"
 SH
 # mask, as systemctl does it offline: a link to /dev/null.
 cat >"$bin/systemctl" <<'SH'
@@ -155,8 +156,16 @@ grep -q 'plasma-welcome is still installed' "$work/still-installed.err" || fail 
 cat >"$bin/apt-get" <<'SH'
 #!/bin/sh
 echo "$*" >>"$FAKE_LOG"
-[ "$*" = 'purge -y plasma-welcome' ] && echo deinstall >"$FAKE_STATUS"
+[ "$*" = 'purge -y plasma-welcome' ] && echo not-installed >"$FAKE_STATUS"
 SH
+
+for FAKE_DPKG in 0 2; do # the real one ends with 0 when the list is missing
+	export FAKE_DPKG
+	root=$(make_root "dpkg$FAKE_DPKG")
+	if run_hook "dpkg$FAKE_DPKG"; then fail 'hook passed though the package list cannot be read'; fi
+	grep -q 'cannot read the list' "$work/dpkg$FAKE_DPKG.err" || fail 'no message for the package list'
+done
+unset FAKE_DPKG
 
 root=$(make_root no-mask)
 export FAKE_NO_MASK=1
@@ -197,6 +206,24 @@ breaks no-gate 'missing /usr/lib/vesper/kdeconnect-daemon' rm usr/lib/vesper/kde
 breaks no-autostart 'missing .*kdeconnect.daemon.desktop' rm etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
 breaks another-start 'something else starts kdeconnectd' \
 	cp usr/share/dbus-1/services/org.kde.kdeconnect.service usr/share/dbus-1/services/org.example.other.service
+# A systemd user unit, however it runs it and wherever it is; systemd's lines aren't Exec=.
+n=0
+while IFS='|' read -r file line; do
+	n=$((n + 1))
+	# shellcheck disable=SC2016 # for the shell inside
+	breaks "unit$n" 'something else starts kdeconnectd' \
+		sh -c 'mkdir -p "$(dirname "$1")" && printf "[Service]\n%s\n%s\n" "$2" "$3" >"$1"' sh "$file" "${line%%~*}" "${line#*~}"
+done <<'EOF'
+usr/lib/systemd/user/phone.service|ExecStart=/usr/bin/kdeconnectd~
+usr/lib/systemd/user/phone.service|ExecStart = -/usr/bin/kdeconnectd --replace~
+usr/lib/systemd/user/phone.service|ExecStart=/usr/bin/env ~/usr/bin/kdeconnectd
+etc/systemd/user/plasma-core.target.d/phone.conf|ExecStartPost=/bin/sh -c "kdeconnectd &"~
+usr/local/lib/systemd/user/phone.service|ExecStartPre=/usr/bin/kdeconnectd~
+EOF
+root=$(make_root comment)
+mkdir -p "$root/usr/lib/systemd/user"
+printf '[Service]\n# not /usr/bin/kdeconnectd\nExecStart=/usr/lib/vesper/kdeconnect-daemon\n' >"$root/usr/lib/systemd/user/phone.service"
+run_hook comment || { cat "$work/comment.err" >&2; fail 'hook failed on a unit that only mentions kdeconnectd'; }
 breaks no-sms 'missing .*sms.desktop' rm usr/share/applications/org.kde.kdeconnect.sms.desktop
 
 root=$(make_root dbus)

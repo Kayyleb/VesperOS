@@ -20,9 +20,11 @@ fail() {
 mkdir "$work/bin"
 cat >"$work/bin/dpkg-query" <<'EOF'
 #!/bin/sh
-[ "$*" = "--root=$VESPER_ROOT -W -f=\${db:Status-Status} network-manager-config-connectivity-debian" ] || exit 9
-[ -n "${FAKE_CONNECTIVITY:-}" ] || exit 1
-printf '%s' "$FAKE_CONNECTIVITY"
+[ "$*" = "--root=$VESPER_ROOT -W -f=\${db:Status-Status} \${Package}\\n" ] || exit 9
+[ -z "${FAKE_DPKG:-}" ] || exit "$FAKE_DPKG"
+echo 'installed dpkg'
+[ -z "${FAKE_CONNECTIVITY:-}" ] || echo "$FAKE_CONNECTIVITY network-manager-config-connectivity-debian"
+echo 'installed zlib1g'
 EOF
 # What the real one prints, from $work/apt; without the file it fails.
 cat >"$work/bin/apt-config" <<EOF
@@ -37,14 +39,19 @@ good=$work/good
 grep '^/' "$image" | while IFS= read -r path; do
 	mkdir -p "$good$(dirname "$path")"
 	case $path in
-		*/systemd/*) ln -s "/nowhere/${path##*/}" "$good$path" ;;
+		*/systemd/*) # a link to its unit, as systemctl enable makes them
+			scope=${path#*/systemd/}
+			unit=/usr/lib/systemd/${scope%%/*}/${path##*/}
+			mkdir -p "$good$(dirname "$unit")"
+			[ -e "$good$unit" ] || printf '[Unit]\nDescription=%s\n' "${path##*/}" >"$good$unit"
+			ln -s "$unit" "$good$path" ;;
 		*) printf '[Desktop Entry]\nType=Application\n' >"$good$path" ;;
 	esac
 done
 mkdir -p "$good/etc/skel" "$good/etc/NetworkManager/conf.d" "$good/usr/lib/NetworkManager/conf.d" "$good/etc/rc5.d" \
 	"$good/usr/lib/systemd/system/systemd-logind.service.d"
 ln -s /dev/null "$good/etc/systemd/system/fwupd-refresh.timer"
-printf 'SHELL=/bin/sh\n# m h dom mon dow user command\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n25 6\t* * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }\n' >"$good/etc/crontab"
+printf 'SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n# m h dom mon dow user command\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n25 6\t* * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }\n47 6\t* * 7\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }\n52 6\t1 * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }\n#\n' >"$good/etc/crontab"
 # An init script with a unit isn't run as a script; a drop-in may name what is known, and targets.
 ln -s ../init.d/ufw "$good/etc/rc5.d/S01ufw"
 : >"$good/usr/lib/systemd/system/ufw.service"
@@ -72,15 +79,26 @@ run_hook() {
 	PATH="$work/bin:$PATH" VESPER_ROOT="$root" FAKE_CONNECTIVITY="${connectivity:-}" sh "$hook" >"$work/out" 2>&1
 }
 
+# Everything in the image: names, what the files hold, and where the links lead.
+snapshot() {
+	(cd "$root" && find . | LC_ALL=C sort && find . -type f -exec cksum {} + | LC_ALL=C sort &&
+		find . -type l | LC_ALL=C sort | while IFS= read -r link; do echo "$link $(readlink "$link")"; done) | cksum
+}
 new_root ours
-before=$(find "$root" | sort | cksum)
+before=$(snapshot)
+echo '# changed in place' >>"$root/etc/crontab"
+[ "$before" != "$(snapshot)" ] || fail 'the test would not notice a changed file'
+cp "$good/etc/crontab" "$root/etc/crontab"
+ln -sf /dev/zero "$root/etc/systemd/system/fwupd-refresh.timer"
+[ "$before" != "$(snapshot)" ] || fail 'the test would not notice a changed link'
+ln -sf /dev/null "$root/etc/systemd/system/fwupd-refresh.timer"
 run_hook || { cat "$work/out" >&2; fail 'rejected an image like ours'; }
 # Targets, and the masked firmware timer, don't count; a unit linked twice counts once.
 count=$(grep '^/' "$image" | sed 's|^/etc/cron\.|cron cron.|; s|.*/systemd/\([a-z]*\)/.*/|\1 |; s|.*/autostart/|autostart |' |
 	grep -Ev '\.target$|fwupd-refresh|^/etc/crontab$' | LC_ALL=C sort -u | wc -l | tr -d ' ')
 [ "$count" -gt 100 ] || fail "image.txt gave only $count names"
 grep -q ": $count things start by themselves, all known" "$work/out" || fail "expected $count: $(cat "$work/out")"
-[ "$before" = "$(find "$root" | sort | cksum)" ] || fail 'the hook changed the image'
+[ "$before" = "$(snapshot)" ] || fail 'the hook changed the image'
 for f in config/includes.chroot/etc/xdg/autostart/*.desktop; do
 	grep -qx "/etc/xdg/autostart/${f##*/}" "$image" || fail "${f##*/} is not in image.txt"
 done
@@ -145,6 +163,23 @@ reject "a user's crontab" '  cron crontabs/root'
 new_root crontab
 echo '@daily root curl https://example.org' >>"$root/etc/crontab"
 reject 'an extra line in /etc/crontab' '  cron crontab'
+# Another command on one of Debian's own lines, before or after what belongs there.
+n=0
+while IFS='|' read -r from to; do
+	n=$((n + 1))
+	new_root "crontab$n"
+	sed "s#$from#$to#" "$good/etc/crontab" >"$root/etc/crontab"
+	! cmp -s "$good/etc/crontab" "$root/etc/crontab" || fail "crontab $from: nothing changed"
+	reject "$to in /etc/crontab" '  cron crontab'
+done <<'EOF'
+cron.hourly$|cron.hourly; curl https://example.org
+cd / .. run-parts --report /etc/cron.hourly|curl https://example.org; cd / \&\& run-parts --report /etc/cron.hourly
+cron.daily; }|cron.daily; curl https://example.org; }
+cron.daily; }|cron.daily; } ; curl https://example.org
+cron.weekly;|cron.weekly.other;
+^PATH=|PATH=/home/somebody:
+root.test -x /usr/sbin/anacron|nobody test -x /usr/sbin/anacron
+EOF
 new_root init
 ln -s ../init.d/phoned "$root/etc/rc5.d/S20phoned"
 reject 'an init script without a unit' '  init phoned'
@@ -163,6 +198,9 @@ new_root norow
 rm "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop" "$root/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"
 reject 'rows of the privacy page with nothing behind them' 'claim:updates autostart org.kde.discover.notifier.desktop' \
 	'claim:clock system systemd-timesyncd.service'
+new_root clockless
+rm "$root/usr/lib/systemd/system/systemd-timesyncd.service"
+reject 'a row of the privacy page whose unit is gone, with only the link left' 'claim:clock system systemd-timesyncd.service (no such unit)'
 root=$work/empty
 mkdir "$root"
 reject 'an empty tree' 'is this the image?'
@@ -187,7 +225,15 @@ reject "NetworkManager's connectivity check in its main file" 'NetworkManager.co
 new_root package
 connectivity=installed
 reject 'the package that turns it on' 'network-manager-config-connectivity-debian is installed'
+connectivity=half-configured
+reject 'the package that turns it on, half set up' 'network-manager-config-connectivity-debian is installed'
 connectivity=
+for FAKE_DPKG in 0 2; do # the real one ends with 0 when the list is missing
+	export FAKE_DPKG
+	new_root "dpkg$FAKE_DPKG"
+	reject "a package list that cannot be read ($FAKE_DPKG)" 'cannot read the list of installed packages'
+done
+unset FAKE_DPKG
 # KDE takes everything but false, no, off and 0 as on.
 n=0
 while IFS='|' read -r file group line; do
