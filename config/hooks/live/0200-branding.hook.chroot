@@ -16,6 +16,10 @@ VESPER_ROOT=$root "$write"
 grep -q '^BUILD_ID="..*"$' "$root/usr/lib/os-release" ||
 	fail "no build_id in $root/usr/share/vesper/image.json (make iso runs tools/build-id.sh)"
 
+# live-build puts a plain copy of Debian's in the place of this link while it builds the first
+# packages (bootstrap_debootstrap) and leaves it there.
+ln -sf ../usr/lib/os-release "$root/etc/os-release"
+
 # Fail the build here, not at first boot, if something replaced it.
 grep -qx 'ID=vesper' "$root/etc/os-release" || fail "/etc/os-release is not Vesper's"
 # LOGO names the app icon (tools/gen/logo.py), shown by About this System.

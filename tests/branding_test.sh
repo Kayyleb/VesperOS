@@ -150,9 +150,12 @@ system no-logo "$id"
 grep -v '^LOGO=' "$theirs" >"$root/usr/share/vesper/os-release"
 refuses 'os-release without its logo' 'no LOGO=vesper'
 system etc "$id"
+# live-build leaves a plain copy of Debian's in the link's place.
 rm "$root/etc/os-release"
 echo ID=debian >"$root/etc/os-release"
-refuses 'another /etc/os-release' "is not Vesper's"
+run || fail "the hook refuses live-build's copy of os-release: $(cat "$work/log")"
+is "$id"
+[ "$(readlink "$root/etc/os-release")" = ../usr/lib/os-release ] || fail "the hook doesn't put the /etc/os-release link back"
 system no-package "$id"
 rm "$root/usr/lib/vesper/write-os-release"
 refuses 'an image without the package' '(package vesper-branding)'
