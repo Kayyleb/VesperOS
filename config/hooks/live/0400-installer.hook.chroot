@@ -102,6 +102,14 @@ order=$(awk '/^  - (bootloader|shellprocess@vesper_efi_fallback|shellprocess@ves
 [ "$order" = "bootloader shellprocess@vesper_efi_fallback shellprocess@vesper_cleanup umount " ] ||
 	fail "Vesper steps are not between bootloader and umount in $settings (order: $order)"
 
+# The live session's settings (no lock or sleep during an install), which the cleanup step
+# removes from the installed system by name. live-config runs every file in that folder.
+session=/usr/lib/live/config/2000-vesper-session
+[ -x "$root/usr/bin/live-config" ] && [ -x "$root$session" ] ||
+	fail "the live session would not run $root$session"
+grep -q "\"rm -f $session\"" "$cal/modules/shellprocess_vesper_cleanup.conf" ||
+	fail "the cleanup step does not remove $session"
+
 # bootloader.conf: install GRUB to EFI/vesper. Calamares' grubcfg already writes
 # GRUB_DISTRIBUTOR="Vesper", and Debian's grub-efi postinst re-runs grub-install into
 # EFI/<first word of GRUB_DISTRIBUTOR, lowercased> on every GRUB update, so this keeps

@@ -8,6 +8,8 @@ trap 'exit 1' HUP INT TERM
 export TMPDIR="$work"
 
 live_config=config/includes.chroot/usr/lib/live/config
+# live-config runs what is executable in this folder; the 0400-installer hook checks that the
+# built image has it (tests/installer_test.sh).
 component=$live_config/2000-vesper-session
 
 fail() {
@@ -15,16 +17,12 @@ fail() {
     exit 1
 }
 
-case $component in
-    "$live_config"/[0-9][0-9][0-9][0-9]-?*) ;;
-    *) fail "unexpected live-config component path: $component" ;;
-esac
 entry=$(git ls-files -s -- "$component")
 [ "${entry%% *}" = 100755 ] || fail "$component is not executable in the Git index"
 IFS= read -r shebang <"$component"
 [ "$shebang" = '#!/bin/sh' ] || fail "$component must start with #!/bin/sh"
 sh -n "$component"
-echo 'PASS: live-config location, Git mode, shebang and shell syntax'
+echo 'PASS: Git mode of the live-config component, shebang and shell syntax'
 
 # Read the resolved variable from make without running lint or expanding the shell glob.
 scripts=$(make -s --no-print-directory -f Makefile -f - print-test-scripts <<'MAKE'

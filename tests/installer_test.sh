@@ -37,9 +37,11 @@ printf '\177ELF\000\377Building partition information map\000mapping for\000moun
 mkdir -p "$baseline/usr/share/zoneinfo"
 printf '# tzdb\nSH\t-1555-00542\tAtlantic/St_Helena\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\n' \
     >"$baseline/usr/share/zoneinfo/zone.tab"
-mkdir -p "$baseline/usr/bin"
-touch "$baseline/usr/bin/kdialog"
-chmod +x "$baseline/usr/bin/kdialog"
+session=usr/lib/live/config/2000-vesper-session
+mkdir -p "$baseline/usr/bin" "$baseline/$(dirname "$session")"
+cp -p "$includes/$session" "$baseline/$session"
+touch "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
+chmod +x "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
 
 # Exercise the real renderer when available. Otherwise supply a blank PNG with
 # the SVG's dimensions so the hook can still be tested without librsvg.
@@ -657,6 +659,11 @@ EOF
         internet-quoted) printf '    also:\n        -  "internet"  # comment\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
         internet-inline) printf '    check: [ storage, internet, ram ]\n' >>"$target/etc/calamares/modules/welcome.conf" ;;
         internet-last) printf "    check: [storage,'internet']\\n" >>"$target/etc/calamares/modules/welcome.conf" ;;
+        session-not-executable) chmod -x "$target/$session" ;;
+        session-renamed) mv "$target/$session" "$target/${session%/*}/2100-vesper-session" ;;
+        session-not-cleaned)
+            sed '/2000-vesper-session/d' "$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf" \
+                >"$target/etc/calamares/modules/shellprocess_vesper_cleanup.conf" ;;
         plan-conf-without-when) echo --- >"$target/etc/calamares/modules/vesper-espcheck-plan.conf" ;;
         other-log-texts)
             LC_ALL=C sed 's/mountPoint:/mount_point:/' "$target/$partition_module" >"$work/module.edited"
@@ -888,6 +895,13 @@ for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc"
     etc/calamares/modules/vesper-espcheck-plan.conf; do
     run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"
 done
+for case in session-not-executable session-renamed; do
+    run_case "installer: rejects an image whose live session would not be set up ($case)" \
+        reject_hook "$case" "the live session would not run"
+done
+run_case 'installer: requires live-config' reject_hook missing-helper 'the live session would not run' usr/bin/live-config
+run_case 'installer: rejects a cleanup that leaves the live-session component' \
+    reject_hook session-not-cleaned 'the cleanup step does not remove'
 run_case 'installer: rejects a plan check that is not told to be one' reject_hook plan-conf-without-when 'vesper-espcheck-plan.conf'
 run_case "installer: rejects a Calamares without its partition module" reject_hook missing-helper \
     "Calamares' partition module no longer logs" "$partition_module"
