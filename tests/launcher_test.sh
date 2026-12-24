@@ -433,6 +433,8 @@ for runner in ('krunner_services', 'krunner_systemsettings', 'calculator', 'krun
     plugins[qt / 'plugins/kf6/krunner' / (runner + '.so')] = runner
 baloo = Path('usr/share/krunner/dbusplugins/plasma-runner-baloosearch.desktop')
 plugins[baloo] = baloo.name
+indexer = Path('etc/xdg/autostart/baloo_file.desktop')
+plugins[indexer] = indexer.name
 vesper_runner = Path('usr/share/krunner/dbusplugins/vesper-search.desktop')
 plugins[vesper_runner] = vesper_runner.name
 for relative in plugins:

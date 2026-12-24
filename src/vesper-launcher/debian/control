@@ -11,10 +11,13 @@ Rules-Requires-Root: no
 
 Package: vesper-launcher
 Architecture: all
-# The QML modules it imports (Plasma's own, some of them private, are in plasma-workspace),
-# the search plugins it asks (settings: systemsettings; sleep and power: powerdevil; the rest:
-# plasma-workspace) and its icon (vesper-branding).
+# The QML modules it imports (Plasma's own, some of them private, are in plasma-workspace and
+# plasma-desktoptheme), the search plugins it asks (settings: systemsettings; sleep and power:
+# powerdevil; the rest: plasma-workspace), Baloo's file index (baloo6), which only Dolphin
+# would bring otherwise, and its icon (vesper-branding).
 Depends:
+ baloo6,
+ plasma-desktoptheme,
  plasma-workspace,
  powerdevil,
  qml6-module-org-kde-coreaddons,
