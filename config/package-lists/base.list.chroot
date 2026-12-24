@@ -20,8 +20,8 @@ btrfs-progs
 snapper
 systemd-oomd
 
-# Installer
-calamares
+# Installer. It brings calamares itself: named here, that would count as wanted for its own sake,
+# and stay on installed systems when the installer removes this package from them.
 calamares-settings-debian
 # The "Install Vesper" launcher's warning dialog (vesper-install).
 kdialog

@@ -868,5 +868,26 @@ run_case 'installer: normalises an indented fallback key' fallback_key_variant '
 run_case 'installer: normalises a capitalised fallback value' fallback_key_variant 'installEFIFallback: True' capitalised
 run_case 'installer: appends a missing fallback key' fallback_key_variant '' absent
 run_case 'installer: cleanup module removes installer helpers, the live-session component and every shipped file under /etc/live in the target chroot' check_cleanup_module
+# The packages step removes calamares-settings-debian from the installed system, and autoremove
+# what only it needed. A package we list by name is wanted for its own sake, and stays.
+check_installer_leaves() {
+    for list in "${1:-config/package-lists}"/*.list.chroot; do list_packages "$list"; done >"$work/chroot.packages"
+    if grep -qx calamares "$work/chroot.packages"; then
+        echo 'calamares is listed by name, so it stays on installed systems' >&2
+        return 1
+    fi
+    grep -qx calamares-settings-debian "$work/chroot.packages"
+}
+run_case 'installer: calamares itself is not listed, so it leaves with its settings' check_installer_leaves
+notices_listed_calamares() {
+    for line in calamares 'kdialog calamares' '  calamares  # the installer'; do
+        rm -rf "$work/lists"
+        mkdir "$work/lists"
+        cp config/package-lists/*.list.chroot "$work/lists/"
+        printf '%s\n' "$line" >>"$work/lists/desktop.list.chroot"
+        if check_installer_leaves "$work/lists" 2>/dev/null; then echo "not noticed: $line" >&2; return 1; fi
+    done
+}
+run_case 'installer: notices calamares anywhere on a line of a package list' notices_listed_calamares
 run_case 'installer: EFI fallback module runs one required command in the target chroot' check_efi_fallback_module
 exit "$failed"

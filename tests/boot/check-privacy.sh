@@ -1,7 +1,8 @@
 #!/bin/sh
 # Check the privacy defaults in a booted image, from the guest's boot report
 # (/usr/lib/vesper/boot-profile, which the CI boot test saves as boot-shots/boot-profile.txt).
-# Usage: check-privacy.sh REPORT
+# Usage: check-privacy.sh REPORT [installed]
+# "installed": the report is from an installed system, where AppArmor's profiles must be loaded.
 #
 # Fails unless the report's first "== firewall" section (`ufw status verbose`, run as root
 # in the guest) says the firewall is active and denies incoming connections, the kernel's
@@ -16,7 +17,10 @@
 # sockets (it can exit with 0 after "Cannot open netlink socket").
 set -eu
 
-[ "$#" -eq 1 ] || { echo 'usage: check-privacy.sh REPORT' >&2; exit 2; }
+case $#:${2-} in
+1: | 2:installed) ;;
+*) echo 'usage: check-privacy.sh REPORT [installed]' >&2; exit 2 ;;
+esac
 report=$1
 [ -f "$report" ] || { echo "check-privacy: no report at $report" >&2; exit 1; }
 
@@ -69,6 +73,10 @@ fi
 
 if apparmor=$(section apparmor); then
 	printf '%s\n' "$apparmor" | grep -qx 'lsm: Yes' || bad 'AppArmor is not enabled in the kernel'
+	if [ "${2-}" = installed ]; then
+		printf '%s\n' "$apparmor" | grep -qx 'apparmor.service: active' || bad 'AppArmor is not running'
+		printf '%s\n' "$apparmor" | grep -qxE 'profiles: [1-9][0-9]*' || bad 'AppArmor has no profiles loaded'
+	fi
 else
 	bad 'the report has no apparmor section'
 fi

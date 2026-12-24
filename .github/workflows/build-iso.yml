@@ -13,6 +13,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      install: ${{ steps.install.outputs.needed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,6 +42,15 @@ jobs:
           test -z "$(git status --porcelain)" || { echo "run make gen and commit the result"; exit 1; }
       - name: Check package lists resolve on trixie
         run: make check-packages
+      # About 15 minutes, so not for every push: on main, by hand, and when a branch changes
+      # something that installing or starting from the disk depends on.
+      - name: Does this need the install test?
+        id: install
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] ||
+            sh tests/boot/install-files.sh origin/main; then
+            echo needed=yes >>"$GITHUB_OUTPUT"
+          fi
 
   # vesper-search (src/vesper-search) with trixie's own Rust (1.85): format, lint, tests.
   rust:
@@ -178,6 +189,13 @@ jobs:
           merge-multiple: true
           path: dist
 
+      # Before the ISO, which takes ten minutes: a tool the tests lack should not cost those.
+      - name: Install QEMU and UEFI firmware
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf
+          for tool in qemu-system-x86_64 qemu-img python3; do command -v "$tool"; done
+
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
         run: make iso VESPER_DEBS=dist
@@ -235,11 +253,6 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --settle --name-match=kvm
 
-      - name: Install QEMU and UEFI firmware
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf
-
       - name: Boot ISO in QEMU
         run: |
           sh tests/boot/boot-smoke.sh "$(ls -1 *.iso | head -n 1)" boot-shots 420 '#eceef1' '#17181b'
@@ -261,6 +274,28 @@ jobs:
 
       - name: Check the firewall and AppArmor in the booted image
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt
+
+      # The installer on an empty disk, encrypted, and the installed system from there. In this
+      # job, because the ISO must not leave the runner (see above).
+      - name: Install to a disk and start from it
+        if: needs.check.outputs.install == 'yes'
+        timeout-minutes: 45
+        run: sh tests/boot/install-test.sh "$(ls -1 *.iso | head -n 1)" install-shots
+
+      - name: Upload the install test's screenshots and logs
+        if: always() && needs.check.outputs.install == 'yes'
+        uses: actions/upload-artifact@v7
+        with:
+          name: install-shots
+          path: install-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Check the installed system's firewall, AppArmor and commit
+        if: needs.check.outputs.install == 'yes'
+        run: |
+          sh tests/boot/check-privacy.sh install-shots/installed-profile.txt installed
+          sh tests/boot/check-build-id.sh install-shots/installed-profile.txt "$GITHUB_SHA"
 
       - name: Everything in the ISO has its source
         if: ${{ !cancelled() }}
