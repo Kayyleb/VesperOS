@@ -311,9 +311,7 @@ same "$(key Exec)" vesper-welcome "entry Exec (no arguments: every page, nothing
 same "$(key Terminal)" false "entry Terminal"
 same "$(key Icon)" vesper-welcome "entry Icon"
 same "$(akey Icon)" vesper-welcome "autostart Icon"
-for icon in vesper vesper-welcome; do # The first page's picture, and Welcome's own icon.
-	[ -f "$share/icons/hicolor/scalable/apps/$icon.svg" ] || fail "the icon $icon.svg is not shipped"
-done
+[ -f "$share/icons/hicolor/scalable/apps/vesper-welcome.svg" ] || fail "the icon vesper-welcome.svg is not shipped"
 case $(key Categories) in System\;*) ;; *) fail "entry Categories: $(key Categories)" ;; esac
 for word in welcome tour install "getting started"; do
 	case ";$(key Keywords)" in *";$word;"*) ;; *) fail "entry Keywords lack [$word]" ;; esac

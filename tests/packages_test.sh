@@ -19,10 +19,12 @@ import os
 import re
 import subprocess
 import sys
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 packages = sorted(p.parent.parent.name for p in Path("src").glob("*/debian/changelog"))
 assert packages == sorted(p.name for p in Path("src").iterdir() if not p.name.startswith(".")), "src/ without debian/"
+made = {}
 image = set(Path("tools/deb-build.Dockerfile").read_text().split())
 # Upstream authors whose address is in their own notices, copied as they are.
 UPSTREAM = {"vinceliuice@hotmail.com"}
@@ -54,10 +56,36 @@ for package in packages:
     control = read("control")
     check(re.findall(r"^Source: (.*)$", control, re.M) == [package], "the source package's name")
     check(re.findall(r"^Package: (.*)$", control, re.M) == [package], "one binary package of the same name")
-    # Not /usr/local, and nothing in /etc that dpkg would ask about.
+    # A new version's date is later than the one before: files are dated by the changelog, and
+    # Qt goes on using the compiled copy it keeps of a QML file while that file's date is the same.
+    dates = [parsedate_to_datetime(date) for date in re.findall(r"^ -- .*>  (.*)$", read("changelog"), re.M)]
+    check(len(dates) == len(entries) and dates == sorted(set(dates), reverse=True), "changelog dates must go up")
+
+    # Not /usr/local, and nothing in /etc that dpkg would ask about, but for GRUB, which reads
+    # its settings nowhere else.
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
-            check(not re.search(r"(^|\s)/?(etc|usr/local)\b", read(name), re.M), f"debian/{name}: only /usr")
+            check(not re.search(r"(^|\s)/?(etc|usr/local)\b", read(name), re.M) or package == "vesper-branding",
+                  f"debian/{name}: only /usr")
+    etc = [str(p.relative_to(debian.parent)) for p in debian.parent.glob("etc/**/*") if p.is_file()]
+    check(etc == (["etc/default/grub.d/vesper.cfg"] if package == "vesper-branding" else []), f"files in /etc: {etc}")
+    for script in ("preinst", "postinst", "prerm", "postrm"):
+        if (debian / script).exists():
+            check(re.search(r"^set -e$", read(script), re.M) and read(script).endswith("\n#DEBHELPER#\n"),
+                  f"debian/{script}: must stop at an error and have debhelper's part")
+
+    # Its source holds the scripts that make its files, with everything those import.
+    outside = subprocess.run(["sh", "tools/build-deb.sh", "outside", package], text=True,
+                             capture_output=True, check=True).stdout.split()
+    check(all(Path(path).exists() for path in outside), f"not there: {outside}")
+    scripts = re.findall(r"\btools/[\w/-]+\.py\b", read("rules"))
+    scripts += [f"tools/gen/{name}.py" for name in re.findall(r"\S+:(\w+)(?= |$)", read("rules"), re.M)]
+    for script in scripts:
+        check(script in outside, f"the source package leaves out {script}")
+        for module in re.findall(r"^(?:import|from) (\w+)", Path(script).read_text(), re.M):
+            needs = f"tools/gen/{module}.py"
+            check(not Path(needs).is_file() or needs in outside, f"the source package leaves out {needs}")
+    made[package] = len(scripts)
 
     # The project's address only, never one of our people's.
     for path in debian.rglob("*"):
@@ -87,6 +115,8 @@ for package in packages:
             check(read(f"patches/{name}").startswith("Description: "), f"{name} has no description")
 
     check(Path(f"tests/packages/{package}.sh").is_file(), "no installation test in tests/packages")
+
+assert (made["vesper-theme"], made["vesper-branding"]) == (5, 1), made
 
 # The Makefile: the file list is made on this computer; only fetching has the network.
 def make(*args):
@@ -161,22 +191,6 @@ for want in LICENSE design/tokens.json default-wallpapers/README.md src/vesper-t
     src/vesper-theme/usr/share/wallpapers/Vesper/metadata.json; do
     grep -Fqx "$want" "$work/out/vesper-theme.files" || fail "vesper-theme's source package leaves out $want"
 done
-# Every script it runs, with everything those import.
-python3 -I - "$work/out/vesper-theme.files" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-files = set(Path(sys.argv[1]).read_text().split("\n"))
-rules = Path("src/vesper-theme/debian/rules").read_text()
-runs = {f"tools/gen/{name}.py" for name in re.findall(r"\S+:(\w+)(?= |$)", rules, re.M)} | {"tools/default-wallpapers.py"}
-assert len(runs) == 5, runs
-for script in sorted(runs):
-    assert script in files, f"the source package leaves out {script}"
-    for module in re.findall(r"^(?:import|from) (\w+)", Path(script).read_text(), re.M):
-        needs = f"tools/gen/{module}.py"
-        assert not Path(needs).is_file() or needs in files, f"the source package leaves out {needs}"
-PY
 picture() { # FILE [hidden]: a 1x1 PNG, with a comment in it if asked
     python3 -I - "$@" <<'PY'
 import struct, sys, zlib

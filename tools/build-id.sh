@@ -7,7 +7,7 @@
 #
 # Writes one JSON object: version, build_id (VERSION-DATE-gCOMMIT, with -dirty for a checkout
 # with changes), the full commit, and the commit's date in UTC. Nothing about the person or
-# the computer building it. The 0200-branding hook copies build_id to os-release.
+# the computer building it. The vesper-branding package copies build_id to os-release.
 # Without a .git here (an unpacked archive) build_id is VERSION-unknown; a git that fails in
 # a checkout stops the build. A direct `lb build` needs this script run first too.
 #
@@ -20,9 +20,9 @@ cd "$(dirname "$0")/.."
 dest=${1:-config/includes.chroot/usr/share/vesper/image.json}
 # An ID from an earlier build must not outlive a failure below.
 rm -f "$dest"
-version=$(sed -n 's/^VERSION_ID="\(.*\)"$/\1/p' config/hooks/live/0200-branding.hook.chroot)
+version=$(sed -n 's/^VERSION_ID="\(.*\)"$/\1/p' src/vesper-branding/usr/share/vesper/os-release)
 case $version in
-'' | *[!0-9A-Za-z.~+]*) echo "build-id: no usable VERSION_ID in 0200-branding ('$version')" >&2; exit 1 ;;
+'' | *[!0-9A-Za-z.~+]*) echo "build-id: no usable VERSION_ID in src/vesper-branding/usr/share/vesper/os-release ('$version')" >&2; exit 1 ;;
 esac
 
 # Files in config/ that .gitignore names are left out of git's list, but still go into the

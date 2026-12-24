@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+	/usr/lib/vesper/write-os-release
+	# The boot menu's settings (/etc/default/grub.d/vesper.cfg) only count once GRUB's menu is
+	# written again. Image builds and live systems have no menu. A failure here is GRUB's, and
+	# no reason to stop an update: the menu that is there goes on working.
+	if [ -e /boot/grub/grub.cfg ] && command -v update-grub >/dev/null; then
+		update-grub || echo "vesper-branding: update-grub failed; the boot menu keeps its old settings" >&2
+	fi
+fi
+
+#DEBHELPER#

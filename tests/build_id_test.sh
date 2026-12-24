@@ -22,10 +22,12 @@ export GIT_COMMITTER_NAME='Secret Person' GIT_COMMITTER_EMAIL=secret@example.inv
 export GIT_AUTHOR_DATE='2027-01-14T23:30:00-0500' GIT_COMMITTER_DATE='2027-01-14T23:30:00-0500'
 
 image=config/includes.chroot/usr/share/vesper/image.json
+release=src/vesper-branding/usr/share/vesper/os-release
 checkout() { # NAME: a repository with the tool, the version and the .gitignore
-	mkdir -p "$work/$1/tools" "$work/$1/config/hooks/live"
+	mkdir -p "$work/$1/tools" "$work/$1/config/hooks/live" "$work/$1/${release%/*}"
 	cp tools/build-id.sh "$work/$1/tools/"
 	cp config/hooks/live/0200-branding.hook.chroot "$work/$1/config/hooks/live/"
+	cp "$release" "$work/$1/$release"
 	cp .gitignore "$work/$1/"
 }
 get() { # DIRECTORY KEY
@@ -38,7 +40,7 @@ git -C "$work/clean" init -q
 git -C "$work/clean" add -A
 git -C "$work/clean" commit -q -m one
 commit=$(git -C "$work/clean" rev-parse HEAD)
-version=$(sed -n 's/^VERSION_ID="\(.*\)"$/\1/p' config/hooks/live/0200-branding.hook.chroot)
+version=$(sed -n 's/^VERSION_ID="\(.*\)"$/\1/p' "$release")
 want=$version-20270115-g$(printf '%s' "$commit" | cut -c1-12)
 make_id clean
 [ "$(get clean build_id)" = "$want" ] || fail "clean: $(get clean build_id), expected $want"
@@ -163,8 +165,7 @@ make_id clean/config/archive
 [ "$(get clean/config/archive build_id)" = "$version-unknown" ] || fail "archive: $(get clean/config/archive build_id)"
 
 checkout noversion
-sed 's/^VERSION_ID=.*/VERSION_ID="0 1"/' config/hooks/live/0200-branding.hook.chroot \
-	>"$work/noversion/config/hooks/live/0200-branding.hook.chroot"
+sed 's/^VERSION_ID=.*/VERSION_ID="0 1"/' "$release" >"$work/noversion/$release"
 if sh "$work/noversion/tools/build-id.sh" >/dev/null 2>&1; then fail 'a version with a space must be refused'; fi
 [ ! -e "$work/noversion/$image" ] || fail 'a refused version still wrote a file'
 

@@ -1,20 +1,20 @@
 #!/bin/sh
 # build-deb.sh STEP PACKAGE [OUTDIR]: a Vesper package, .deb and source package, in OUTDIR
-# (default: .). A package is a folder of src/ with a debian/ folder in it: vesper-search,
-# vesper-icons-fluent and vesper-theme. `make deb` and its neighbours run this: files on this computer, the
-# rest in the container of tools/deb-build.Dockerfile. Only fetch and copyright need the
-# network.
+# (default: .). A package is a folder of src/ with a debian/ folder in it. `make deb` and its
+# neighbours run this: files on this computer, the rest in the container of
+# tools/deb-build.Dockerfile. Only fetch and copyright need the network.
 #
 #   outside    print what goes into the .orig archive from outside src/PACKAGE
 #   files      list in OUTDIR/PACKAGE.files what may go into the source package: what git
 #              tracks (in an unpacked archive without .git: everything but hidden files and
 #              target/). Stops on a file git doesn't know and on a symbolic link, so a private
 #              file is never packed, and leaves out one that was deleted
-#   fetch      write the source package's .orig archives. vesper-theme: its files with what
+#   fetch      write the source package's .orig archives: the package's files with what
 #              makes them (design/tokens.json, the generators, default-wallpapers/).
-#              vesper-search: the program, and the crates of Cargo.lock, downloaded. vesper-icons-fluent: upstream's own archive,
-#              as pinned in tools/fetch-fluent.sh. With ORIG_DIR=folder, take them from that
-#              published source package instead, if they hold the same
+#              vesper-search: also the crates of Cargo.lock, downloaded. vesper-icons-fluent:
+#              upstream's own archive, as pinned in tools/fetch-fluent.sh. With
+#              ORIG_DIR=folder, take them from that published source package instead, if they
+#              hold the same
 #   build      add src/PACKAGE/debian, run dpkg-buildpackage, then lintian, whose errors fail
 #              the build. A file that config/includes.chroot has too also fails it: that
 #              folder is copied over the installed packages
@@ -41,6 +41,9 @@ source=$root/src/$package
 [ -n "$package" ] && [ -f "$source/debian/changelog" ] || die "no package src/$package/debian"
 
 case $package in
+vesper-branding)
+	outside='LICENSE design/tokens.json tools/gen/logo.py tools/gen/tokens.py tools/gen/wallpaper.py'
+	;;
 vesper-icons-fluent) outside= ;;
 vesper-theme)
 	outside='LICENSE default-wallpapers design/tokens.json tools/default-wallpapers.py tools/gen/colorschemes.py

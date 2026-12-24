@@ -371,9 +371,10 @@ one (read in its source, not tried).
   files in `config/` that the build didn't put there, since they reach the image too. What is
   inside the files the build fetches or makes isn't checked here (`tools/build-id.sh`).
 - About This System shows `BUILD_ID` too (`/etc/xdg/kcm-about-distrorc`).
-- **Later:** once os-release belongs to the `vesper-branding` package (`updates.md`), an
-  update would overwrite `BUILD_ID`. `image.json` is therefore the reference, written by the
-  image and owned by no package; that package's step decides how os-release keeps its line.
+- os-release belongs to the `vesper-branding` package (`updates.md`), whose updates bring a
+  new version. `image.json` is therefore the reference, written by the image and owned by no
+  package: the package copies `BUILD_ID` from it each time it writes os-release. So an updated
+  system says "Vesper 0.5" and still which image it was installed from.
 - Releases are built from `v*` tags that can't be moved (a tag ruleset; already planned
   in `updates.md`).
 

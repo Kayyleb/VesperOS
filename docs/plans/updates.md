@@ -60,7 +60,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo | as now |
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
-| `vesper-branding` | Logo icons, the os-release divert and `LOGO=`, GRUB settings | `base-files` |
+| `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
@@ -133,6 +133,9 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
 - **Dates come from the changelog**, not the clock or the commit, and the build folder's
   path is kept out of the program, so the same source gives the same bytes anywhere. CI
   unpacks the finished source package, builds it again with the network off and compares.
+  A new entry needs a later date than the last one, even on the same day
+  (`tests/packages_test.sh`): Qt keeps compiled copies of QML files in the user's cache and
+  goes on using the old one while the file's date is the same (tried on trixie).
 - **Licenses:** `debian/copyright` lists every crate, and other people's code inside crates,
   with their notices as they wrote them. `make deb-copyright` writes it after `Cargo.lock`
   changes, and the build fails if it is out of date. An unknown license, a crate that names
@@ -158,7 +161,7 @@ Rules:
 - Programs move from `/usr/local/bin` to `/usr/bin` or `/usr/lib/vesper` (packages never
   own `/usr/local`).
 - Files go under `/usr` wherever the program reads them from there. `/etc` only for what
-  must be there, declared as conffiles (debhelper does that; `vesper-search` has none).
+  must be there, declared as conffiles (debhelper does that; so far only GRUB's setting).
 - **No file another package owns, and no editing other packages' files.**
   - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
     now, because apt needs both before it can resolve `brave-origin`. On the installed
@@ -172,14 +175,22 @@ Rules:
     selected in `/usr/lib/sddm/sddm.conf.d/` so the login-screen settings page overrides it (done in
     PR #28 for today's settings). Tested with the real greeter: Vesper's background shows,
     and a theme the user picks wins.
-  - GRUB: only `/etc/default/grub.d/vesper.cfg`, then `update-grub` in `postinst` when
+  - GRUB (done): only `/etc/default/grub.d/vesper.cfg`, then `update-grub` in `postinst` when
     `/boot/grub/grub.cfg` exists, and again on purge. Never `GRUB_DISTRIBUTOR`: the
     installer sets it, and grub's postinst picks the EFI folder from it.
-- os-release: diverted by the package: `dpkg-divert --package vesper-branding --rename
-  --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`, kept on
-  upgrade, removed in `postrm` on remove and on a failed first install (`abort-install`).
-  Tested: after a Debian point release updates `base-files`, removing `vesper-branding`
-  restores the newest Debian file. `/etc/os-release` (base-files' symlink) is left alone.
+- os-release (done): diverted by the package: `dpkg-divert --package vesper-branding
+  --no-rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`,
+  kept on upgrade, removed in `postrm` on remove and on a failed first install
+  (`abort-install`). Debian's file is copied aside, not renamed: dpkg warns against a rename
+  for an essential package, and so there is an os-release at every moment.
+  `/etc/os-release` (base-files' symlink) is left alone.
+  - **`BUILD_ID`** names the image, not the package. So the package holds os-release without
+    it (`/usr/share/vesper/os-release`), and `/usr/lib/vesper/write-os-release` writes the
+    real file: that text plus the ID from `/usr/share/vesper/image.json`, which the image
+    wrote and no package owns. `postinst` runs it, and the `0200` hook once in the image.
+  - Tested on a booted system: the update of `base-files` from 13.8+deb13u7 to u8 leaves
+    Vesper's file alone, an update of `vesper-branding` keeps `BUILD_ID`, and purging it
+    restores the newest Debian file.
 - The Flathub remote ships in `/usr/share/flatpak/remotes.d/` (a vendor default the
   user's `/etc` can override); no network in a maintainer script.
 - What a hook does at build time moves into the package build (rendering, fetching) or
@@ -344,8 +355,8 @@ release could change them on installed machines.
 3. `vesper-search` has a `debian/` folder and a source package (done; step 8 of
    `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
-   files, with the boot test unchanged: `vesper-icons-fluent` and `vesper-theme` first (both
-   done), then `vesper-branding`, the launcher and Settings, then `vesper-defaults`. Each gets its
+   files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme` and
+   `vesper-branding` first (done), then the launcher and Settings, then `vesper-defaults`. Each gets its
    `Depends` and the ownership checks from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.

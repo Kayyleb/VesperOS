@@ -1,40 +1,34 @@
 #!/bin/sh
-# Branding. Keeps ID_LIKE=debian so tooling still recognizes the base.
+# Branding: what the vesper-branding package (src/vesper-branding) can't do by itself, and a
+# check of what it did.
 #
-# /etc/os-release is a symlink to /usr/lib/os-release, which the base-files
-# package owns. Writing through the symlink would be undone by the next
-# base-files upgrade, so divert Debian's copy aside and install ours in its place.
+# The package was installed before /usr/share/vesper/image.json came into the image, so its
+# os-release doesn't say yet which commit the image was built from (BUILD_ID): it is written
+# once more here. Idempotent.
 set -e
 # VESPER_ROOT (default empty) prefixes every path; tests use it.
 root=${VESPER_ROOT:-}
+fail() { echo "0200-branding: $*" >&2; exit 1; }
 
-dpkg-divert ${root:+--root "$root"} --local --rename --divert /usr/lib/os-release.debian \
-	--add /usr/lib/os-release
+write=$root/usr/lib/vesper/write-os-release
+[ -x "$write" ] || fail "no $write (package vesper-branding)"
+VESPER_ROOT=$root "$write"
+grep -q '^BUILD_ID="..*"$' "$root/usr/lib/os-release" ||
+	fail "no build_id in $root/usr/share/vesper/image.json (make iso runs tools/build-id.sh)"
 
-cat > "$root/usr/lib/os-release" <<'EOF'
-PRETTY_NAME="Vesper 0.1 (Debian 13 base)"
-NAME="Vesper"
-VERSION_ID="0.1"
-VERSION="0.1"
-ID=vesper
-ID_LIKE=debian
-LOGO=vesper
-HOME_URL="https://example.invalid/vesper"
-VERSION_CODENAME=trixie
-EOF
-
-# BUILD_ID says which commit this image was built from (tools/build-id.sh writes image.json).
-image=$root/usr/share/vesper/image.json
-id=$(sed -n 's/.*"build_id": "\([0-9A-Za-z.~+-]*\)".*/\1/p' "$image" 2>/dev/null) || true
-[ -n "$id" ] || { echo "0200-branding: no build_id in $image (make iso runs tools/build-id.sh)" >&2; exit 1; }
-printf 'BUILD_ID="%s"\n' "$id" >>"$root/usr/lib/os-release"
+# live-build puts a plain copy of Debian's in the place of this link while it builds the first
+# packages (bootstrap_debootstrap) and leaves it there.
 ln -sf ../usr/lib/os-release "$root/etc/os-release"
 
 # Fail the build here, not at first boot, if something replaced it.
-grep -qx 'ID=vesper' "$root/etc/os-release"
+grep -qx 'ID=vesper' "$root/etc/os-release" || fail "/etc/os-release is not Vesper's"
 # LOGO names the app icon (tools/gen/logo.py), shown by About this System.
-grep -qx 'LOGO=vesper' "$root/etc/os-release"
-[ -f "$root/usr/share/icons/hicolor/scalable/apps/vesper.svg" ]
+grep -qx 'LOGO=vesper' "$root/etc/os-release" || fail 'no LOGO=vesper in /etc/os-release'
+[ -f "$root/usr/share/icons/hicolor/scalable/apps/vesper.svg" ] || fail 'the icon vesper.svg is missing'
+# Debian's os-release is kept aside for the package, and by it: a diversion made by hand
+# would stay when the package goes.
+owner=$(dpkg-divert ${root:+--root "$root"} --listpackage /usr/lib/os-release)
+[ "$owner" = vesper-branding ] || fail "os-release is diverted by '$owner', not by vesper-branding"
 
 # The live session's hostname comes from the hostname= boot option (auto/config);
 # this is the default for installed systems.

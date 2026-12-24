@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+os=/usr/lib/os-release
+case $1 in
+remove | abort-install)
+	# Debian's os-release goes back, in one step, in its newest version.
+	rm -f "$os.vesper-new" "$os.debian.new"
+	[ ! -e "$os.debian" ] || mv -f "$os.debian" "$os"
+	dpkg-divert --package vesper-branding --no-rename --remove "$os"
+	;;
+purge)
+	# dpkg has just removed the boot menu's settings: write the menu without them.
+	if [ -e /boot/grub/grub.cfg ] && command -v update-grub >/dev/null; then
+		update-grub || echo "vesper-branding: update-grub failed; the boot menu keeps its old settings" >&2
+	fi
+	;;
+esac
+
+#DEBHELPER#
