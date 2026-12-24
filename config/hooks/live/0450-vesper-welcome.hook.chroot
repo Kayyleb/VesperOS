@@ -19,7 +19,8 @@ fail() {
 	exit 1
 }
 
-for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$entry" "$autostart"; do
+for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$pages/mark-light.svg" "$pages/mark-dark.svg" \
+	"$entry" "$autostart"; do
 	[ -f "$f" ] || fail "missing $f"
 done
 for prog in usr/local/bin/vesper-welcome usr/lib/vesper/raise-window; do
@@ -58,6 +59,9 @@ for module in QtQuick/Controls QtQuick/Layouts QtQuick/Window org/kde/kirigami \
 	found=$(find "$root"/usr/lib/*/qt6/qml/$module -maxdepth 0 -type d 2>/dev/null | head -n 1)
 	[ -n "$found" ] || fail "missing QML module $module"
 done
+# What draws the logo (mark-light.svg, mark-dark.svg).
+found=$(find "$root"/usr/lib/*/qt6/plugins/imageformats -name 'libqsvg.so' 2>/dev/null | head -n 1)
+[ -n "$found" ] || fail "missing Qt's SVG image plugin (libqsvg.so)"
 found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plasma_engine_executable.so' 2>/dev/null | head -n 1)
 [ -n "$found" ] || fail "missing Plasma's executable engine (plasma_engine_executable.so)"
 
@@ -69,7 +73,7 @@ found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plas
 if [ -z "$root" ]; then
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
-	cp "$pages"/*.qml "$tmp/"
+	cp "$pages"/*.qml "$pages"/*.svg "$tmp/"
 	cat >"$tmp/Load.qml" <<'QML'
 import QtQuick
 Main {
@@ -89,6 +93,10 @@ QML
 		if printf '%s\n' "$out" | grep -q 'network=-1\.'; then
 			printf '%s\n' "$out" >&2
 			fail "plasma-nm's NetworkStatus did not load (output above)"
+		fi
+		if printf '%s\n' "$out" | grep -q 'mark-[a-z]*\.svg'; then
+			printf '%s\n' "$out" >&2
+			fail "the logo did not load (output above)"
 		fi
 	done
 fi
