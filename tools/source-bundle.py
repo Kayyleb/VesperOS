@@ -283,7 +283,7 @@ def list_sources(args):
         explained = check_ours(files, owned, repo / 'config/includes.chroot', known, report)
         explained.update(dict.fromkeys(packages.lists.proven, 'signed by Debian'))
         # Those on the ISO are the system's, so all are here.
-        initrds = {path: file for path, file in files.items() if path.startswith('/boot/initrd') and file.kind == 'R'}
+        initrds = {path: file for path, file in files.items() if re.fullmatch('/boot/initrd[^/]*', path) and file.kind == 'R'}
         for path, file in {file.digest: (path, file) for path, file in initrds.items()}.values():
             try:
                 lines += check_initrd(file.data, files, report)

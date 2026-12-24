@@ -4,7 +4,7 @@ import lzma
 import re
 import struct
 
-from .common import FIRMWARE, Failure, digest, run, shown
+from .common import FIRMWARE, Failure, code_kind, digest, run, shown
 
 # How a compressed archive starts, and what unpacks it. Python has no zstd before 3.14.
 PACKED = (
@@ -134,7 +134,7 @@ def check_initrd(data, files, report):
             continue
         if not contents:
             lines.append(f'initrd:{shown(path)}\tempty')
-        elif any(name.fullmatch(path) and what.fullmatch(contents) for name, what in MADE):
+        elif not code_kind(path, contents) and any(name.fullmatch(path) and what.fullmatch(contents) for name, what in MADE):
             lines.append(f'initrd:{shown(path)}\tmade by mkinitramfs')
         else:
             report.problem('initrd', f'{shown(path)} ({len(contents):,} bytes)')

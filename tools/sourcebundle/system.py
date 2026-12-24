@@ -98,6 +98,18 @@ class Owned:
         return text_of(file.data).splitlines() if file and file.data else []
 
 
+def script_words(script):
+    """The words of a script, with its plain NAME=value settings filled in."""
+    values = collections.defaultdict(set)
+    for name, value in re.findall(r'''^\s*(\w+)=["']?([\w./+:-]*)["']?\s*$''', script, re.MULTILINE):
+        values[name].add(value)
+
+    def filled(match):
+        known = values[match[1] or match[2]]
+        return next(iter(known)) if len(known) == 1 else match[0]
+    return set(re.split(r'''[\s"';|&()]+''', re.sub(r'\$(?:\{(\w+)\}|(\w+))', filled, script)))
+
+
 def check_diversions(owned, packages, known, report):
     """Every moved file is moved by a package's own installation script, or by a hook of ours on
     purpose: the image's list of diversions decides whose file is whose."""
@@ -109,6 +121,8 @@ def check_diversions(owned, packages, known, report):
         elif by in by_name:
             # The script has the name, or finds it among the package's own files; and the new name.
             contents, name = by_name[by].contents, os.path.basename(path)
+            if {path, target} <= script_words(contents.diverts):
+                continue
             ending = os.path.basename(target).replace(name, '').strip('.') or os.path.basename(target)
             if ending in contents.diverts and (name in contents.diverts or '/usr' + path in contents.files):
                 continue

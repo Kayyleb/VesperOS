@@ -132,6 +132,9 @@ class Builds:
             except (tarfile.TarError, EOFError, OSError, lzma.LZMAError) as error:
                 yield f'{name}: cannot read it: {error}'
                 continue
+            if part != 'debian' and len(tops := {path.partition('/')[0] for path in held}) > 1:
+                yield f'{name} has {len(tops)} folders at the top, not one'
+                continue
             if part == 'orig-vendor':
                 yield from (f'{name}: {wrong}' for wrong in vendored(held, locks))
                 continue

@@ -178,7 +178,10 @@ NOT_CHECKED = (
     "code inside a Debian package that Debian didn't name in Built-Using",
     "crates: vesper-search's build compares each with crates.io's checksum; here only the lists of checksums "
     'cargo left with them are',
-    "settings, menus and other plain text that no package owns, on the ISO and in the system: read them in unowned.txt",
+    "settings, menus and other plain text that no package owns, on the ISO and in the system, settings in /etc that "
+    'were changed, and "changed" files in tools/source-bundle.known: read them in unowned.txt',
+    "other files no package owns whose name and first bytes don't look like a program, code or an archive: they are in "
+    'unowned.txt too',
     'data files that installation scripts, hooks and mkinitramfs make ("made" and "filled" in '
     'tools/source-bundle.known, MADE in initrd.py): that they are what their reason says',
     "links and device files in the initrd, where isolinux.bin's boot table points, and what lies between files "

@@ -608,6 +608,10 @@ world.initrd(INSIDE, pack=lambda data: lzma.compress(data) + bytes(8) + lzma.com
 good(world.run(), 'two archives packed with xz')
 if not all(line in world.out for line in NOT_CHECKED):
     fail(f'a clean report must say what the check cannot see:\n{world.out}')
+for what, name, contents in (('a program', 'usr/lib/modules/6.1/modules.dep.bin', ELF + b'evil'),
+                             ('an archive', 'usr/lib/modules/6.1/modules.alias', b'\xfd7zXZ\0evil')):
+    bad(f"{what} under the name of depmod's list", inside({name: contents}), NOT_OURS + '/' + name.replace('.', r'\.'))
+bad('a folder called like an initrd', put('/boot/initrd.d/tool', ELF + b'mine'), '/boot/initrd.d/tool')
 bad('a second initrd in the system', put('/boot/initrd.img-9', initrd(inside=dict(INSIDE, tool=ELF + b'only here'))), NOT_OURS + '/tool')
 bad('something else called initrd', put('/boot/initrd.old', b'text'), '/boot/initrd.old: .*cannot read')
 world = World()
@@ -772,6 +776,7 @@ bad('a file more in a crate', crates_with(lambda c: c.update({ZBUS + 'build.rs':
 bad('a file less in a crate', crates_with(lambda c: c.pop(ZBUS + 'src/lib.rs')), VENDOR + "zbus-5.1.0's files aren't those")
 bad('a link in a crate', crates_with(lambda c: c.update({ZBUS + 'src/more.rs': ('link', 'lib.rs')})), VENDOR + "zbus-5.1.0's files aren't those")
 bad('a crate more', crates_with(lambda c: c.update({'vendor/evil-1/src/lib.rs': b'evil'})), VENDOR + 'evil-1 is not in Cargo.lock')
+bad('a second folder beside the crates', crates_with(lambda c: c.update({'evil/zbus-5.1.0/src/lib.rs': b'evil'})), VENDOR[:-2] + ' has 2 folders at the top')
 bad('no crates', crates_with(lambda c: (c.clear(), c.update({'vendor': None}))), VENDOR + 'zbus-5.1.0 is missing')
 bad('a crate without its list', crates_with(lambda c: c.pop(SUMS)), VENDOR + 'zbus-5.1.0 has no usable .cargo-checksum.json')
 bad('crates that are no list', crates_with(lambda c: c.update({SUMS: b'[]'})), VENDOR + 'zbus-5.1.0 has no usable .cargo-checksum.json')
@@ -1025,6 +1030,27 @@ world.package('merged', '1', {'/usr/lib/libmerged.so.1': ELF + b'merged'}, 'Sour
               scripts={'preinst': b'#!/bin/sh\nfor f in $LIBS; do dpkg-divert --divert "$f.usr-is-merged" "$f"; done\n'})
 world.files['/var/lib/dpkg/diversions'] += b'/lib/libmerged.so.1\n/lib/libmerged.so.1.usr-is-merged\nmerged\n'
 good(world.run(), 'a script that finds the names')
+# luit's script has its paths in variables.
+LUIT = b'''#! /bin/sh
+if [ upgrade != "$1" ] || dpkg --compare-versions "$2" ge 2.0-1; then
+	THIS=luit
+	MAN=/usr/share/man/man1
+	dpkg-divert --package $THIS --add --rename \\
+		--divert $MAN/$THIS.x11-utils.1.gz $MAN/$THIS.1.gz
+fi
+'''
+
+
+def luit(world, target='/usr/share/man/man1/luit.x11-utils.1.gz'):
+    world.package('luit', '2', {'/usr/share/man/man1/luit.1.gz': b'\x1f\x8bluit'}, 'Source: hello (1.0-1)\n', scripts={'preinst': LUIT})
+    world.files['/var/lib/dpkg/diversions'] += f'/usr/share/man/man1/luit.1.gz\n{target}\nluit\n'.encode()
+
+
+world = World()
+luit(world)
+good(world.run(), 'a script with its paths in variables')
+bad('a new name its variables do not give', lambda w: luit(w, '/usr/share/man/man1/luit.other.1.gz'),
+    MOVED + '/usr/share/man/man1/luit.1.gz is moved to /usr/share/man/man1/luit.other.1.gz by luit')
 bad('a file moved by a hook nobody mentioned', lambda w: setattr(w, 'known', w.known.replace('diverted /usr/lib/os-release our hook\n', '')),
     MOVED + '/usr/lib/os-release is moved to /usr/lib/os-release.debian by a hook')
 bad('something else in the format file', put('/var/lib/dpkg/info/format', b'#!/bin/sh\n'), MOVED + '/var/lib/dpkg/info/format belongs to no')
