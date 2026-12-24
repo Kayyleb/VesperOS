@@ -312,8 +312,40 @@ ln -s "$work/private" "$crate/src/main.rs"
 refuses fetch "a file that became a link after files ran" "src/main.rs is a symbolic link"
 rm "$crate/src/main.rs"
 mv "$work/main.rs" "$crate/src/"
+# Nor is a linked folder: src/, with the same files elsewhere.
+swap() { # a link in place of src/, or the folder back
+    if [ -L "$crate/src" ]; then
+        rm "$crate/src"
+        mv "$work/moved-src" "$crate/src"
+    else
+        mv "$crate/src" "$work/moved-src"
+        ln -s "$work/moved-src" "$crate/src"
+    fi
+}
+works files "a checkout before a folder becomes a link"
+swap
+refuses fetch "a folder that became a link after files ran" "src/vesper-search/src is a symbolic link"
+refuses files "a linked folder" "src/vesper-search/src"
+echo /src/vesper-search/src >>"$tree/.gitignore"
+refuses files "a linked folder that git ignores" "src/vesper-search/src is a symbolic link"
+git -C "$tree" rm -q -r -f --cached src/vesper-search/src
+refuses files "a linked folder that git ignores and doesn't track" "src/vesper-search/src is a symbolic link"
+swap
+printf '/src/vesper-search/target/\n*.log\n.DS_Store\n' >"$tree/.gitignore"
+git -C "$tree" add -A
+works files "a checkout with its folder back"
+# A linked target/, on a bigger disk say, isn't packed anyway.
+mv "$crate/target" "$work/moved-target"
+ln -s "$work/moved-target" "$crate/target"
+echo /src/vesper-search/target >>"$tree/.gitignore"
+works files "a linked target/"
+rm "$crate/target"
+mv "$work/moved-target" "$crate/target"
 mv "$tree/.git" "$work/git"
 linked src/outside.rs "$work/private"
+swap
+refuses files "a linked folder in an unpacked archive" "src/vesper-search/src is a symbolic link"
+swap
 echo 'gitdir: /nonexistent' >"$tree/.git"
 refuses files "a checkout git can't read" ""
 rm "$tree/.git" "$crate/build.log"

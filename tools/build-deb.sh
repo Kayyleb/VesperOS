@@ -81,9 +81,18 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 umask 022
 
-# A link is refused, not followed: what it points to may be a private file of this computer's.
+# plain PATH: refuse a link, also one among the folders PATH is in, instead of following it:
+# what it points to may be a private file of this computer's.
 plain() {
-	[ ! -L "$root/$1" ] || die "$1 is a symbolic link; put the file itself there (debian/links makes links in a package)"
+	path=$1
+	while :; do
+		[ ! -L "$root/$path" ] ||
+			die "$path is a symbolic link; put what it points to there (debian/links makes links in a package)"
+		case $path in
+		*/*) path=${path%/*} ;;
+		*) break ;;
+		esac
+	done
 }
 
 # copy_files FROM TO: the listed files below FROM (a path in the repository) into TO. With .
@@ -142,7 +151,16 @@ vendor_crates() {
 
 case $step in
 files)
-	# Bad pictures first: one with a place and time in it must be cleaned before git add.
+	# Links first, also those git ignores, for which it would leave files out without a word.
+	for want in $outside "src/$package"; do
+		plain "$want"
+		[ -e "$root/$want" ] || die "$want is missing; $package is made from it"
+	done
+	# shellcheck disable=SC2086 # one word per path
+	(cd "$root" && find $outside "src/$package" \( -name '.*' -o -path "src/$package/target" \) \
+		-prune -o -type l -print) >"$work/links"
+	while IFS= read -r file; do plain "$file"; done <"$work/links"
+	# Bad pictures next: one with a place and time in it must be cleaned before git add.
 	[ "$package" != vesper-theme ] || python3 "$root/tools/default-wallpapers.py" --check
 	if [ -e "$root/.git" ]; then
 		# shellcheck disable=SC2086 # one word per path
@@ -170,9 +188,13 @@ files)
 	else
 		# shellcheck disable=SC2086
 		(cd "$root" && find $outside "src/$package" \( -name '.*' -o -path "src/$package/target" \) \
-			-prune -o \( -type f -o -type l \) -print) >"$work/list"
+			-prune -o -type f -print) >"$work/list"
 	fi
 	while IFS= read -r file; do plain "$file"; done <"$work/list"
+	for want in $outside "src/$package/debian"; do
+		awk -v want="$want" '$0 == want || index($0, want "/") == 1 { found = 1 } END { exit !found }' \
+			"$work/list" || die "git tracks nothing of $want; $package is made from it"
+	done
 	cp "$work/list" "$out/$package.files"
 	;;
 copyright)

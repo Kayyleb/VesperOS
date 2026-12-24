@@ -207,6 +207,40 @@ if deb files; then fail "a picture with hidden data: must stop"; fi
 grep -q 'misty lake.png holds hidden data' "$work/log" || fail "must say what is wrong with the picture"
 if grep -q 'git add' "$work/log"; then fail "must not advise to add a picture with hidden data"; fi
 rm "$lake"
+# design/ as a link to a folder elsewhere: not followed, whatever git knows of it, and never
+# left out without a word.
+refuses() { # STEP WHAT MESSAGE
+    if deb "$1"; then fail "build-deb.sh $1 accepts $2"; fi
+    grep -Fq "$3" "$work/log" || { cat "$work/log" >&2; fail "build-deb.sh $1: wrong message for $2"; }
+}
+deb files || { cat "$work/log" >&2; fail "build-deb.sh files, before design/ becomes a link"; }
+mv "$theme/design" "$work/design"
+ln -s "$work/design" "$theme/design"
+refuses fetch "design/, a link since files ran" "design is a symbolic link"
+refuses files "a linked design/" "design is a symbolic link"
+git -C "$theme" add -A
+refuses files "a linked design/ that git tracks" "design is a symbolic link"
+rm "$theme/design"
+git -C "$theme" add -A
+refuses files "a source without design/" "design/tokens.json is missing"
+mv "$work/design" "$theme/design"
+git -C "$theme" add -A
+mv "$theme/design/tokens.json" "$work/tokens.json"
+refuses files "a deleted design/tokens.json" "design/tokens.json is missing"
+mv "$work/tokens.json" "$theme/design/"
+git -C "$theme" rm -q -f --cached design/tokens.json
+echo tokens.json >>"$theme/.gitignore"
+refuses files "a design/tokens.json that git ignores" "git tracks nothing of design/tokens.json"
+printf '*.log\n*.heic\n' >"$theme/.gitignore"
+git -C "$theme" add -A
+mv "$theme/.git" "$work/theme.git"
+mv "$theme/design" "$work/design"
+ln -s "$work/design" "$theme/design"
+refuses files "a linked design/ in an unpacked archive" "design is a symbolic link"
+rm "$theme/design"
+mv "$work/design" "$theme/design"
+deb files || { cat "$work/log" >&2; fail "build-deb.sh files in an unpacked archive"; }
+mv "$work/theme.git" "$theme/.git"
 # What goes into the .orig, with stand-ins: only the list of files is of interest.
 mkdir "$work/fakes"
 real_tar=$(command -v tar)
