@@ -6,5 +6,5 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 # The logo is the one this source makes from design/tokens.json.
 override_dh_auto_build:
-	python3 tools/gen/logo.py --out debian/generated/logo --icons debian/generated/icons
+	python3 tools/gen/logo.py --skip-welcome --out debian/generated/logo --icons debian/generated/icons
 	diff -r debian/generated/icons usr/share/icons/hicolor/scalable/apps
