@@ -419,12 +419,15 @@ for program, body in {
         esac""",
     "vesper-welcome": '[ $# = 0 ] && touch "$GUEST/welcome-open"',
     "vesper-settings": """
-        [ "$FAILURE" = settings-never ] && echo 'stub-settings: no window' >&2 || touch "$GUEST/settings-open"
+        case $FAILURE in
+            settings-never | late-settings | report-lost) echo 'stub-settings: a module is not installed' >&2 ;;
+            *) touch "$GUEST/settings-open" ;;
+        esac
         touch "$GUEST/settings-tried" """,
     "vesper-appearance": """
         [ "$1" = --mode ] || exit 2
         [ "$FAILURE $2" != 'dark-fails dark' ] || { echo 'stub-appearance: no scheme' >&2; exit 1; }
-        printf %s "$2" >"$GUEST/appearance" """,
+        printf %s "$2" | tee "$GUEST/appearance" """,  # Its output has no line end.
     "vesper-file-search": """
         [ "$#" = 0 ] || exit 2
         if [ "$FAILURE" = late-switch ] && [ ! -e "$GUEST/read-twice" ]; then
@@ -495,6 +498,7 @@ class KRunner:
                "line-lost": ("vesper", lambda text: text.replace(" vesper", " vespr"), 1),
                "line-lost-twice": ("newfile", lambda text: "" if text.endswith("2") else text.replace("/tmp/v", "/tmpv"), 2),
                "line-always-lost": ("vesper", lambda text: text.replace(" vesper", " vespe"), 9),
+               "report-lost": ("report", lambda text: text.replace(" report", " repot"), 9),
                "number-doubled": ("newfile", lambda text: re.sub(r"v (\d)", r"v \1\1", text), 1)}
 
     def __init__(self):
@@ -565,6 +569,8 @@ class KRunner:
             screen.dark_at = screen.dark_at or now
         if "newfile" in words and failure == "late-setup":
             (fixtures / "clock").write_text("418")
+        if "vesper" in words and failure == "late-settings":
+            (fixtures / "clock").write_text("353")
 
     def done(self):
         return self.process.poll() is not None
@@ -905,7 +911,7 @@ boot_case() {
             exit 1
         }
     rm -f "$work/qemu-args"
-    if [ "$expected_reason" = '^UI checks exceeded the boot duration$' ]; then
+    if [ "${boot_seconds:-31}" -ge 420 ] && [ "$expected_status" -ne 0 ]; then
         [ ! -e "$output/final.png" ]
     else
         cmp "$work/$final_frame.png" "$output/final.png"
@@ -966,7 +972,7 @@ boot_case() {
 # What the guest said in a run that passed, without the steps' output: every step began once,
 # in this order, and ended well. A second try may add steps.
 check_steps() {
-    set -- welcome endinstaller closed vesper newfile saved baloo balooback
+    set -- welcome endinstaller closed vesper newfile saved baloo isbaloo
     if [ -n "${dark_after:-}" ]; then set -- "$@" dark; fi
     if [ "${boot_seconds:-31}" -ge 420 ]; then set -- "$@" light; fi
     n=0
@@ -1063,6 +1069,16 @@ welcome_case try-broken 1 '^Welcome did not close with Try it first and Start us
 welcome_case installer-stays 1 '^the installer did not end.* The guest says: vesper-install still holds its lock 10s after'
 welcome_case welcome-stays 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome is still open'
 
+# A line cut short must not run another step.
+steps=$(sed -n "s/^all_steps='\(.*\)'$/\1/p" tests/boot/guest-steps.sh)
+[ "$(echo "$steps" | wc -w)" -ge 11 ]
+for step in $steps; do
+    grep -q "^step_$step() {" tests/boot/guest-steps.sh || { echo "FAIL: no step_$step" >&2; exit 1; }
+    for other in $steps; do
+        case $other in "$step"?*) echo "FAIL: step $step is the start of $other" >&2; exit 1 ;; esac
+    done
+done
+
 # A step whose line arrives garbled starts nothing: it is typed again, with a warning, and
 # runs once. typed NAME COUNT: how often its line was typed.
 typed_again() { grep -q "^::warning::the guest did not start \"$1\" within 15s: typing its line again ($2)" "$work/out"; }
@@ -1137,8 +1153,20 @@ report_has() { grep -Fxq -- "$1" "$output/guest-report.log" || { echo "FAIL: $na
 (launcher_failure=settings-never boot_case 'Settings never opens' desktop desktop 1 \
     '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
  typed vesper 1
+ # Its step is still running: what it printed comes from the report step.
+ report_has 'stub-settings: a module is not installed'
  report_has 'stub-journal --user -b -n 80 --no-pager'
  grep -q '^--- the guest reported' "$work/boot.log")
+# Also when the report starts just before the deadline, and with nothing but the earlier
+# answers when even that can't be asked for.
+(boot_seconds=420 launcher_failure=late-settings boot_case 'Settings never opens, near the deadline' desktop desktop 1 \
+    '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
+ report_has 'stub-settings: a module is not installed'
+ [ "$(cat "$work/clock")" -ge 420 ])
+(launcher_failure=report-lost boot_case 'the guest gives no report' desktop desktop 1 \
+    '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
+ typed report 3
+ report_has 'begin 4 vesper')
 for failure in 'not-enabled disabled and active' 'not-active enabled and failed'; do
     (launcher_failure=${failure%% *} boot_case "$failure before search" desktop desktop 1 \
         "^switch failed: .*not enabled and running .*before any search.* The guest says: vesper-search\\.service is ${failure#* } "
