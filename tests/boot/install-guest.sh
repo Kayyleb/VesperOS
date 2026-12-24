@@ -8,11 +8,15 @@
 # It only looks; the installer is driven by keyboard from outside. It answers on the second
 # serial port, a line each:
 #   on: WORD          reached, see live and installed below
+#   lost: WORD        never reached; nothing follows but what it knows about it
 #   ok: CHECK         installed system: this check passed
 #   bad: CHECK: why   it did not
 #   | ...             anything worth knowing, for whoever reads the log
 # In the live system the third port carries Calamares' own log while it is written. Calamares
-# doesn't log passwords (3.3.14); the harness looks for them all the same.
+# doesn't log passwords (3.3.14); the harness looks for them in everything all the same,
+# before it shows or keeps any of it.
+#
+# A check that can't look fails: what a command says counts only if the command worked.
 #
 # Tests set GUEST_ROOT and use functions of it with stand-ins.
 # shellcheck disable=SC2154  # user, password, passphrase: see above.
@@ -51,11 +55,15 @@ progress() {
 
 live() {
 	say 'on: live'
-	wait_for 240 live_welcome || { say 'bad: live: Welcome did not open'; journalctl -b --no-pager | tail -n 200 | tell; }
+	if ! wait_for 240 live_welcome; then
+		say 'lost: welcome'
+		journalctl -b --no-pager | tail -n 200 | tell
+		return
+	fi
 	say 'on: welcome'
 	wait_for 600 runs calamares || return
 	say 'on: calamares'
-	wait_for 60 test -s "$calamares_log" || say 'bad: live: Calamares writes no log'
+	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
 	tail -n +1 -F "$calamares_log" 2>/dev/null >>"$root/dev/ttyS2" &
 	seconds=0
 	while runs calamares; do
@@ -76,17 +84,39 @@ check() {
 	if why=$("check_$1" 2>&1); then
 		say "ok: $1"
 	else
-		say "bad: $1: $(printf '%s' "$why" | head -n 1)"
-		printf '%s\n' "$why" | tail -n +2 | tell
+		# What wrong said, and then the rest: a command's own words may have come first.
+		say "bad: $1: $(printf '%s\n' "$why" | sed -n 's/^wrong: //p')"
+		printf '%s\n' "$why" | grep -v '^wrong: ' | tell
 	fi
 }
 
 wrong() {
-	printf '%s\n' "$*"
+	printf 'wrong: %s\n' "$*"
 	exit 1
 }
 
-names() { find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '; }
+# nothing WHAT TEXT PATTERN: no line of TEXT may match.
+nothing() {
+	found=$(printf '%s\n' "$2" | grep -E -- "$3")
+	case $? in
+	1) ;;
+	0) wrong "$1: $found" ;;
+	*) wrong "could not look for: $1" ;;
+	esac
+}
+
+# read_all FILE...: those that are there; one that can't be read is an error.
+read_all() {
+	for file; do
+		[ -e "$file" ] || continue
+		cat "$file" || return 1
+	done
+}
+
+names() {
+	[ -d "$1" ] || return 1
+	find "$1" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ' '
+}
 
 as_user() {
 	runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" \
@@ -95,29 +125,32 @@ as_user() {
 
 # Only the person's own account, and it has to log in.
 check_accounts() (
-	people=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }' "$root/etc/passwd" | tr '\n' ' ')
-	[ "$people" = "$user " ] || wrong "the accounts are: $people"
-	homes=$(names "$root/home")
+	people=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }' "$root/etc/passwd") || wrong 'cannot read the accounts'
+	[ "$people" = "$user" ] || wrong "the accounts are: $(printf '%s' "$people" | tr '\n' ' ')"
+	homes=$(names "$root/home") || wrong 'cannot read /home'
 	[ "$homes" = "$user " ] || wrong "in /home: $homes"
-	# The sections SDDM reads automatic logins from, in all its files.
-	auto=$(cat "$root"/usr/lib/sddm/sddm.conf.d/* "$root"/etc/sddm.conf.d/* "$root/etc/sddm.conf" 2>/dev/null |
-		awk '/^\[/ { inside = $0 == "[Autologin]" } inside && /^User=./')
+	# The section SDDM reads automatic logins from, in all its files.
+	conf=$(read_all "$root"/usr/lib/sddm/sddm.conf.d/* "$root"/etc/sddm.conf.d/* "$root/etc/sddm.conf") || wrong "cannot read SDDM's settings"
+	[ -n "$conf" ] || wrong 'SDDM has no settings at all'
+	auto=$(printf '%s\n' "$conf" | awk '/^\[/ { inside = $0 == "[Autologin]" } inside && /^User=./')
 	[ -z "$auto" ] || wrong "someone is logged in automatically: $auto"
 )
 
 check_sudo() (
-	free=$(grep -rsE '^[^#]*NOPASSWD' "$root/etc/sudoers" "$root/etc/sudoers.d")
-	[ -z "$free" ] || wrong "sudo without a password: $free"
-	! runuser -u "$user" -- sudo -k -n true 2>/dev/null || wrong 'sudo does not ask for the password'
+	rules=$(read_all "$root/etc/sudoers" "$root"/etc/sudoers.d/*) && [ -n "$rules" ] || wrong "cannot read sudo's rules"
+	nothing 'sudo without a password' "$rules" '^[^#]*NOPASSWD'
+	# It must refuse because it wants the password, not for any other reason.
+	said=$(LC_ALL=C runuser -u "$user" -- sudo -k -n true 2>&1) && wrong 'sudo does not ask for the password'
+	case $said in *'password is required'*) ;; *) wrong "sudo fails without asking: $said" ;; esac
 	[ "$(printf '%s\n' "$password" | runuser -u "$user" -- sudo -k -S -p '' id -u 2>/dev/null)" = 0 ] ||
 		wrong 'sudo does not take the password'
 )
 
 check_installer_gone() (
+	packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n') || wrong 'cannot read the packages'
+	printf '%s\n' "$packages" | grep -qx 'installed dpkg' || wrong 'the list of packages lacks dpkg itself'
+	nothing 'still installed' "$packages" '^installed (calamares.*|live-(boot|config|tools).*)$'
 	left=
-	for package in calamares calamares-settings-debian live-boot live-config live-config-systemd live-tools; do
-		[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" != installed ] || left="$left $package"
-	done
 	for file in usr/local/bin/vesper-install usr/lib/calamares/modules/vesper-espcheck \
 		usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
 		usr/share/applications/calamares-install-debian.desktop; do
@@ -128,39 +161,59 @@ check_installer_gone() (
 )
 
 check_identity() (
-	. "$root/etc/os-release"
-	[ "$ID" = vesper ] || wrong "os-release says ID=$ID"
+	id=$(sed -n 's/^ID=//p' "$root/etc/os-release") || wrong 'cannot read os-release'
+	[ "$id" = vesper ] || wrong "os-release says ID=$id"
 	[ "$(cat "$root/etc/hostname")" = vesper ] || wrong "the computer's name is $(cat "$root/etc/hostname")"
-	! grep -q 'boot=live' "$root/proc/cmdline" || wrong 'this is the live system'
+	cmdline=$(cat "$root/proc/cmdline") && [ -n "$cmdline" ] || wrong 'cannot read the kernel command line'
+	nothing 'this is the live system' "$cmdline" 'boot=live'
 )
 
 # Encrypted root and swap, unlocked with one question, and the key that does that is nobody
 # else's to read.
 check_encryption() (
-	source=$(findmnt -nro SOURCE /)
+	source=$(findmnt -nro SOURCE /) || wrong 'cannot tell where / is'
 	[ "$(lsblk -ndo TYPE "$source")" = crypt ] || wrong "/ is on $source, which is not encrypted"
-	for swap in $(swapon --noheadings --raw --show=NAME); do
-		case $(lsblk -ndo TYPE "$swap"):$swap in
-		crypt:* | *:*zram*) ;;
-		*) wrong "swap on $swap is not encrypted" ;;
-		esac
+	swaps=$(swapon --noheadings --raw --show=NAME) || wrong 'cannot list the swap'
+	disk=
+	for swap in $swaps; do
+		case $swap in /dev/zram[0-9]*) continue ;; esac # in memory
+		[ "$(lsblk -ndo TYPE "$swap")" = crypt ] || wrong "swap on $swap is not encrypted"
+		disk=$swap
 	done
-	swapon --noheadings --raw --show=NAME | grep -qv zram || wrong 'no swap on the disk is on'
-	asked=$(journalctl -b --no-pager -o cat | grep -ciE 'enter passphrase|unlock the disk|unlock disk')
-	[ "$asked" = 0 ] || wrong "a passphrase was asked for again after GRUB ($asked lines in the journal)"
+	[ -n "$disk" ] || wrong 'no swap on the disk is on'
+	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
+	nothing 'a passphrase was asked for again after GRUB' "$journal" '[Ee]nter passphrase|unlock (the )?disk'
+	initrds=0
 	for key in "$root"/crypto_keyfile.bin "$root"/boot/initrd.img-*; do
-		[ ! -e "$key" ] || case $(stat -c '%u %a' "$key") in
+		[ -e "$key" ] || continue
+		case $key in */initrd.img-*) initrds=$((initrds + 1)) ;; esac
+		mode=$(stat -c '%u %a' "$key") || wrong "cannot read who may open $key"
+		case $mode in
 		'0 '?00 | '0 0') ;;
-		*) wrong "others can read $key ($(stat -c '%U %a' "$key")), which can open the disk" ;;
+		*) wrong "others can read $key ($mode), which can open the disk" ;;
 		esac
 	done
+	[ "$initrds" -gt 0 ] || wrong 'there is no initrd in /boot'
 )
 
-# The secrets themselves, in any file that is likely to have caught them.
+# The secrets themselves, in any file that is likely to have caught them, and in the journal.
 check_no_secrets() (
-	files=$(printf '%s\n%s\n' "$passphrase" "$password" |
-		grep -rlF -f - "$root/var/log" "$root/etc" "$root/root" "$root/home" "$root/tmp" "$root/var/tmp" 2>/dev/null)
-	[ -z "$files" ] || wrong "the passphrase or password is in: $(printf '%s' "$files" | tr '\n' ' ')"
+	secrets=$(printf '%s\n%s\n' "$passphrase" "$password")
+	set --
+	for dir in var/log etc root home tmp var/tmp; do
+		[ -d "$root/$dir" ] || wrong "there is no /$dir"
+		set -- "$@" "$root/$dir"
+	done
+	said=$(printf '%s\n' "$secrets" | LC_ALL=C grep -rlF -f - "$@" 2>&1)
+	case $? in
+	1) ;;
+	# Files come and go while it looks; anything else it can't read is an error.
+	2) said=$(printf '%s\n' "$said" | grep -v ': No such file or directory$') ;;
+	esac
+	[ -z "$said" ] || wrong "the passphrase or password is in (or could not be looked for): $(printf '%s' "$said" | tr '\n' ' ')"
+	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
+	printf '%s\n' "$journal" | grep -qF -e "$passphrase" -e "$password"
+	[ $? -eq 1 ] || wrong 'the passphrase or password is in the journal'
 )
 
 # As /usr/lib/vesper/efi-fallback describes: Vesper's entry was used, EFI/BOOT is Vesper's
@@ -169,45 +222,65 @@ check_boot_files() (
 	[ "$(findmnt -nro FSTYPE /boot/efi)" = vfat ] || wrong 'the EFI partition is not mounted'
 	efi=$root/boot/efi/EFI
 	# FAT doesn't tell upper and lower case apart, and Linux may show either.
-	[ "$(names "$efi" | tr '[:upper:]' '[:lower:]')" = 'boot vesper ' ] || wrong "in EFI: $(names "$efi")"
+	folders=$(names "$efi") || wrong 'cannot read the EFI partition'
+	[ "$(printf %s "$folders" | tr '[:upper:]' '[:lower:]')" = 'boot vesper ' ] || wrong "in EFI: $folders"
 	cmp -s "$efi/vesper/shimx64.efi" "$root/usr/lib/shim/shimx64.efi.signed" || wrong 'EFI/vesper has another shim'
-	for pair in BOOTX64.EFI:shimx64.efi grubx64.efi:grubx64.efi mmx64.efi:mmx64.efi fbx64.efi:fbx64.efi; do
-		cmp -s "$efi/BOOT/${pair%:*}" "$efi/vesper/${pair#*:}" || wrong "EFI/BOOT/${pair%:*} is not EFI/vesper/${pair#*:}"
+	record=
+	for pair in BOOTX64.EFI:shimx64.efi GRUBX64.EFI:grubx64.efi MMX64.EFI:mmx64.efi FBX64.EFI:fbx64.efi; do
+		name=${pair%:*}
+		file=$efi/BOOT/$name
+		[ -e "$file" ] || file=$efi/BOOT/${pair#*:} # where names do matter, in the test's test
+		cmp -s "$file" "$efi/vesper/${pair#*:}" || wrong "EFI/BOOT/$name is not EFI/vesper/${pair#*:}"
+		sum=$(sha256sum <"$file") || wrong "cannot read EFI/BOOT/$name"
+		record="$record${sum%% *} $name
+"
 	done
-	[ "$(names "$efi/BOOT" | wc -w)" -eq 4 ] || wrong "in EFI/BOOT: $(names "$efi/BOOT")"
-	[ "$(wc -l <"$efi/vesper/fallback.sha256")" -eq 4 ] || wrong 'the record does not have four files'
+	files=$(names "$efi/BOOT") || wrong 'cannot read EFI/BOOT'
+	[ "$(printf %s "$files" | wc -w)" -eq 4 ] || wrong "in EFI/BOOT: $files"
+	[ "$(printf %s "$record" | sort)" = "$(sort "$efi/vesper/fallback.sha256")" ] || wrong 'the record is not of what is in EFI/BOOT'
 	before=$(cat "$efi"/*/* | sha256sum)
-	said=$(sh "$root/usr/lib/vesper/efi-fallback" refresh 2>&1)
+	said=$(sh "$root/usr/lib/vesper/efi-fallback" refresh 2>&1) || wrong "a refresh fails: $said"
 	[ -z "$said" ] || wrong "a refresh without an update says: $said"
 	[ "$(cat "$efi"/*/* | sha256sum)" = "$before" ] || wrong 'a refresh without an update changed something'
-	debconf-show grub-efi-amd64 2>/dev/null | grep -q 'force_efi_extra_removable: false' ||
-		wrong 'GRUB updates would write EFI/BOOT themselves'
-	entry=$(efibootmgr | sed -n 's/^BootCurrent: //p')
-	efibootmgr | grep -qi "^Boot$entry\* vesper" || wrong "the firmware started: $(efibootmgr | grep "^Boot$entry")"
+	debconf=$(debconf-show grub-efi-amd64 2>/dev/null) || wrong "cannot read GRUB's settings"
+	printf '%s\n' "$debconf" | grep -q 'force_efi_extra_removable: false' || wrong 'GRUB updates would write EFI/BOOT themselves'
+	entries=$(efibootmgr) || wrong "cannot read the firmware's entries"
+	entry=$(printf '%s\n' "$entries" | sed -n 's/^BootCurrent: //p')
+	[ -n "$entry" ] || wrong 'the firmware does not say what it started'
+	printf '%s\n' "$entries" | grep -qi "^Boot$entry\* vesper" ||
+		wrong "the firmware started: $(printf '%s\n' "$entries" | grep "^Boot$entry")"
 )
 
 check_packages() (
 	out=$(dpkg --audit) && [ -z "$out" ] || wrong "dpkg --audit: $out"
-	half=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | grep -vE '^(ii|rc|hi) ')
+	packages=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n') || wrong 'cannot read the packages'
+	printf '%s\n' "$packages" | grep -qx 'ii  dpkg' || wrong 'the list of packages lacks dpkg itself'
+	half=$(printf '%s\n' "$packages" | awk '!/^(ii|rc|hi) /')
 	[ -z "$half" ] || wrong "half installed: $half"
-	apt-get check >/dev/null 2>&1 || wrong "apt-get check: $(apt-get check 2>&1 | tail -n 3)"
+	out=$(apt-get check 2>&1) || wrong "apt-get check: $(printf '%s\n' "$out" | tail -n 3)"
 	# The medium was a package source during the install.
-	left=$(grep -rhsE '^[^#]*(file:|cdrom:|/run/live)' "$root/etc/apt/sources.list" "$root/etc/apt/sources.list.d")
-	[ -z "$left" ] || wrong "still a package source: $left"
-	grep -qE '^deb .* trixie main contrib non-free-firmware$' "$root/etc/apt/sources.list" || wrong 'no Debian in sources.list'
+	sources=$(read_all "$root/etc/apt/sources.list" "$root"/etc/apt/sources.list.d/*) || wrong 'cannot read the package sources'
+	nothing 'still a package source' "$sources" '^[^#]*(file:|cdrom:|/run/live)'
+	printf '%s\n' "$sources" | grep -qE '^deb .* trixie main contrib non-free-firmware$' || wrong 'no Debian in sources.list'
 )
 
 # Welcome opens by itself only in the live session for now (vesper-welcome --autostart).
 check_welcome() (
-	! pgrep -f /usr/share/vesper/welcome/Main.qml >/dev/null || wrong 'Welcome opened'
-	! grep -qsx Shown=1 "$root/home/$user/.config/vesper-welcomerc" || wrong 'Welcome counts as seen, though it never opened'
+	pgrep -f /usr/share/vesper/welcome/Main.qml >/dev/null
+	case $? in
+	1) ;;
+	0) wrong 'Welcome opened' ;;
+	*) wrong 'cannot tell whether Welcome is open' ;;
+	esac
+	seen=$(read_all "$root/home/$user/.config/vesper-welcomerc") || wrong "cannot read Welcome's file"
+	nothing 'Welcome counts as seen, though it never opened' "$seen" '^Shown=1$'
 )
 
 check_units() (
 	state=$(timeout 180 systemctl is-system-running --wait)
-	[ "$state" = running ] || wrong "the system is $state
+	[ "$state" = running ] || wrong "the system is ${state:-not answering}
 $(systemctl --failed --no-legend --plain)"
-	failed=$(as_user systemctl --user --failed --no-legend --plain)
+	failed=$(as_user systemctl --user --failed --no-legend --plain) || wrong "the session's services do not answer"
 	[ -z "$failed" ] || wrong "failed in the session: $failed"
 )
 
@@ -216,12 +289,36 @@ desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
 checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
 
+# Logins that SDDM has refused since the start.
+refusals() { journalctl -b -t sddm-helper --no-pager -o cat | grep -c 'pam_unix(sddm:auth): authentication failure'; }
+
+# The login screen is there and nobody is logged in: the only place for the password.
+login_screen() { greeter && ! desktop; }
+
+give_up() {
+	say "lost: $1"
+	journalctl -b --no-pager | tail -n 200 | tell
+	exit
+}
+
 installed() {
 	say 'on: installed'
-	wait_for 120 greeter || say 'bad: greeter: the login screen did not start'
+	wait_for 120 login_screen || give_up greeter
 	sleep 3
+	login_screen || give_up greeter
 	say 'on: greeter'
-	wait_for 300 desktop || { say 'bad: desktop: nobody logged in'; journalctl -b --no-pager | tail -n 200 | tell; }
+	refused=0
+	left=300
+	until desktop; do
+		[ "$left" -gt 0 ] || give_up desktop
+		left=$((left - 1))
+		sleep 1
+		count=$(refusals)
+		if [ "$count" -gt "$refused" ] && login_screen; then
+			refused=$count
+			say 'on: refused'
+		fi
+	done
 	say 'on: desktop'
 	sleep 20 # Welcome would have opened, and the session's services have started or failed.
 	for name in $checks; do check "$name"; done

@@ -16,29 +16,35 @@
 #    boot-profile writes the report that check-privacy.sh and check-build-id.sh read
 #    (OUTDIR/installed-profile.txt).
 #
-# Name, password and passphrase are made up for each run. They are typed from a file that is
-# deleted at the end, never shown on a command line or in a message, and the run fails if one
-# turns up in OUTDIR.
+# Name, password and passphrase are made up for each run, and typed from a file that is
+# deleted at the end. OUTDIR is public in CI, and so is the log. So while it runs this prints
+# only its own words, no picture is taken while a password could be seen, and OUTDIR is filled
+# at the very end (publish.py), with what the guest and the installer said, once neither
+# secret is in any of it. The password is typed only at the login screen, and a second time
+# only after SDDM has refused it.
 #
 # Not tried here: real firmware, Secure Boot, BIOS, other languages and keyboards, a network
 # during the install, "Install alongside" and "Replace a partition" (they need the mouse),
-# hibernation.
+# hibernation. It needs /dev/kvm: without it GRUB alone would take half an hour.
 #
 # OUTDIR: a screenshot of every page and every 30 s (NN-name.png), timings.txt,
 # live-status.txt and installed-status.txt (the guest's answers), calamares.txt,
-# live-serial.txt and installed-serial.txt, installed-profile.txt.
+# live-serial.txt and installed-serial.txt, installed-profile.txt; reason.txt if it failed.
 #
-# Tests set OVMF_DIR and INSTALL_TEST_HMP (what sends the keys).
+# Tests set OVMF_DIR, INSTALL_TEST_HMP (what sends the keys) and INSTALL_TEST_KVM.
 set -u
 
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 hmp=${INSTALL_TEST_HMP:-$here/hmp.py}
+kvm=${INSTALL_TEST_KVM:-/dev/kvm}
+# What install-guest.sh must have checked on the installed system. Its own list says what it
+# does; this one says what counts, so that neither can lose a check alone.
+required='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
 reason='unexpected error'
 pid=
 tmp=
 out=
 shots=0
-last_shot=
 phase=setup
 started=0
 shot_due=0
@@ -47,13 +53,16 @@ private=
 
 now() { date +%s; }
 since() { echo $(($(now) - started)); }
+# note, warn and fail are shown at once, so nothing the guest said may be in them. That goes
+# in fail's second argument, which is kept and shown only once it has been looked through.
 note() {
 	echo "install-test: $*" >&2
-	[ -z "$out" ] || echo "$*" >>"$out/timings.txt"
+	[ -z "$tmp" ] || echo "$*" >>"$tmp/public/timings.txt"
 }
 warn() { echo "::warning::install test: $1"; }
 fail() {
 	reason=$1
+	[ -z "${2:-}" ] || printf '%s\n' "$2" >"$tmp/public/reason.txt"
 	exit 1
 }
 
@@ -67,21 +76,20 @@ finish() {
 		[ "$code" -eq 0 ] || (shot failure) || :
 		stop_machine
 	fi
+	note "result: $reason"
 	if [ -n "$tmp" ]; then
-		for file in "$tmp"/*.raw; do
-			[ ! -f "$file" ] || tr -d '\r' <"$file" >"$out/$(basename "$file" .raw).txt"
+		cd "$tmp" || exit 1
+		for file in *.raw; do
+			[ ! -f "$file" ] || plain <"$file" >"public/${file%.raw}.txt"
 		done
-		if [ -s "$tmp/secrets" ] && caught=$(grep -rlF -f "$tmp/secrets" "$out"); then
-			printf '%s\n' "$caught" | while IFS= read -r file; do
-				echo 'emptied: the passphrase or password was in here' >"$file"
-			done
+		if ! python3 -I "$here/publish.py" secrets public "$out"; then
+			echo 'install-test: failed: what the run left could not be published as it is' >&2
 			code=1
-			reason="the passphrase or password was in $(printf '%s\n' "$caught" | sed 's,.*/,,' | tr '\n' ' '); $reason"
 		fi
+		if [ -f "$out/reason.txt" ]; then sed 's/^/| /' "$out/reason.txt" >&2; fi
 		cd /
 		rm -rf "${tmp:?}"
 	fi
-	note "result: $reason"
 	exit "$code"
 }
 trap finish 0
@@ -108,15 +116,17 @@ secret() {
 	monitor "text $letters"
 }
 
-# No picture while $private is set: a lost Tab has put a password where it can be read.
+# No picture while $private is set: a password could be in it. One that fails is no reason to
+# stop: the machine may just have turned itself off, and the next key would tell.
 shot() {
 	shot_due=$(($(now) + 30))
 	[ -z "$private" ] || return 0
 	shots=$((shots + 1))
-	last_shot=$(printf '%02d-%s.png' "$shots" "$1")
 	# A plain name: the monitor would need quotes for others.
-	monitor 'do screendump frame.png -f png'
-	mv "$tmp/frame.png" "$out/$last_shot" || warn "no screenshot $last_shot"
+	if echo 'do screendump frame.png -f png' | python3 -I "$hmp" "$tmp/$phase.sock" "$pid" 2>/dev/null; then
+		mv "$tmp/frame.png" "$tmp/public/$(printf '%02d-%s.png' "$shots" "$1")" 2>/dev/null && return 0
+	fi
+	warn "no screenshot $shots ($1)"
 }
 
 # ---- waiting ----
@@ -127,16 +137,23 @@ has() { tail -c "+$((from + 1))" "$tmp/$1.raw" | plain | grep -aEq -- "$2"; }
 # The firmware and GRUB write to every port, and their last codes for colors and the cursor
 # stand before the guest's first word, on the same line.
 escape=$(printf '\033')
-plain() { tr -d '\r' | LC_ALL=C sed "s/$escape\[[0-9;?=]*[A-Za-z]//g" 2>/dev/null; } # grep -q may stop reading
+plain() { tr -d '\r' 2>/dev/null | LC_ALL=C sed "s/$escape\[[0-9;?=]*[A-Za-z]//g" 2>/dev/null; } # grep -q may stop reading
 
-# await SECONDS NAME PATTERN: wait for it. Stops at once if the installer gives up.
+# await SECONDS NAME PATTERN: wait for it. Stops at once if the installer or the guest gives up.
 await() {
 	end=$(($(now) + $1))
 	until has "$2" "$3"; do
-		alive || fail "QEMU ended by itself ($phase; see $phase-qemu.txt)"
+		if ! alive; then
+			! has "$2" "$3" || return 0 # its last words
+			fail "QEMU ended by itself ($phase; see $phase-qemu.txt)"
+		fi
 		if [ "$phase" = live ] && grep -aq 'ERROR: Installation failed' "$tmp/calamares.raw"; then
 			sleep 10 # The guest sends the journal.
-			fail "the installer failed: $(grep -a -A 6 'ERROR: Installation failed' "$tmp/calamares.raw" | tr -d '\r' | tr '\n' ' ')"
+			fail 'the installer failed' "$(plain <"$tmp/calamares.raw" | grep -a -A 6 'ERROR: Installation failed')"
+		fi
+		if plain <"$tmp/$phase-status.raw" | grep -aq '^lost: '; then
+			sleep 5
+			fail "the guest waited in vain ($phase-status.txt)" "$(plain <"$tmp/$phase-status.raw" | grep -a '^lost: ')"
 		fi
 		[ "$(now)" -lt "$end" ] || return 1
 		[ "$(now)" -lt "$shot_due" ] || shot wait
@@ -165,16 +182,10 @@ UNIT
 	) || fail 'cannot prepare the unit'
 	wants=$(printf '[Unit]\nWants=vesper-install-test.service\n' |
 		python3 -I -c 'import base64, sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')
-	if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-		set -- "$@" -enable-kvm -cpu host
-	else
-		warn 'no /dev/kvm: this will take hours'
-		set -- "$@" -accel tcg
-	fi
 	started=$(now)
 	shot_due=$((started + 30))
 	from=0
-	qemu-system-x86_64 "$@" -machine q35 -m 4096 -smp 4 \
+	qemu-system-x86_64 "$@" -enable-kvm -cpu host -machine q35 -m 4096 -smp 4 \
 		-drive "if=pflash,format=raw,readonly=on,file=$firmware" \
 		-drive if=pflash,format=raw,file=vars.fd \
 		-drive file=disk.qcow2,format=qcow2,if=virtio,cache=unsafe,discard=unmap \
@@ -185,7 +196,7 @@ UNIT
 		-fw_cfg name=opt/org.vesper.install-test,file=guest.sh \
 		-smbios "type=11,value=io.systemd.credential.binary:systemd.extra-unit.vesper-install-test.service=$unit" \
 		-smbios "type=11,value=io.systemd.credential.binary:systemd.unit-dropin.multi-user.target~install-test=$wants" \
-		</dev/null >/dev/null 2>"$out/$phase-qemu.txt" &
+		</dev/null >/dev/null 2>"$tmp/public/$phase-qemu.txt" &
 	pid=$!
 }
 
@@ -316,7 +327,7 @@ users() {
 # The plan Calamares logged for its Summary page: this disk and no other, a new EFI partition,
 # and everything else encrypted.
 check_plan() {
-	tr -d '\r' <"$tmp/calamares.raw" | python3 -I -c '
+	planned=$(plain <"$tmp/calamares.raw" | python3 -I -c '
 import re, sys
 text = sys.stdin.read().rpartition("Building partition information map")[2]
 disks = re.findall(r"partitions on \"(.*?)\"", text)
@@ -330,8 +341,9 @@ for block in text.split("mapping for ")[1:]:
         found.append(row)
 want = [["/boot/efi", "fat32", "fat32", "true"], ["/", "ext4", "luks", "true"], ["", "linuxswap", "luks", "true"]]
 if disks != ["/dev/vda"] or found != want:
-    sys.exit(f"the installer plans {found} on {disks}")
-' || fail 'the plan on the Summary page is not the one asked for (calamares.txt)'
+    print(f"the installer plans {found} on {disks}")
+' 2>&1)
+	[ -z "$planned" ] || fail 'the plan on the Summary page is not the one asked for (calamares.txt)' "$planned"
 }
 
 # ---- the run ----
@@ -340,8 +352,9 @@ for tool in qemu-system-x86_64 qemu-img python3; do
 	command -v "$tool" >/dev/null || fail "$tool is missing"
 done
 iso=$(CDPATH='' cd "$(dirname "$1")" && pwd)/$(basename "$1")
+[ -r "$kvm" ] && [ -w "$kvm" ] || fail 'no /dev/kvm: this test is not made for software emulation'
 mkdir -p "$2" && out=$(CDPATH='' cd "$2" && pwd) || fail 'cannot create OUTDIR'
-: >"$out/timings.txt"
+[ -z "$(ls -A "$out")" ] || fail 'OUTDIR is not empty'
 firmware=
 for suffix in _4M ''; do
 	code=${OVMF_DIR:-/usr/share/OVMF}/OVMF_CODE$suffix.fd
@@ -352,7 +365,7 @@ for suffix in _4M ''; do
 	fi
 done
 [ -n "$firmware" ] || fail 'no UEFI firmware (package ovmf)'
-tmp=$(mktemp -d) && chmod 700 "$tmp" && cd "$tmp" || fail 'no temporary directory'
+tmp=$(mktemp -d) && chmod 700 "$tmp" && cd "$tmp" && mkdir public || fail 'no temporary directory'
 cp "$vars" vars.fd && chmod u+w vars.fd && ln -s "$iso" live.iso &&
 	qemu-img create -q -f qcow2 disk.qcow2 40G || fail 'cannot prepare the machine'
 # None that look alike, and enough of them for the installer's password check.
@@ -436,32 +449,43 @@ need 150 installed-status '^on: greeter$' 'no login screen'
 note "installed: login screen after $(since) s"
 sleep 3
 shot login
-for try in 1 2 3 none; do
-	[ "$try" != none ] || fail 'the password did not open the desktop'
+# The guest says when SDDM refuses a login, and only then is the password typed again. If it
+# says nothing, Enter may have been lost: that is safe to press again anywhere.
+logged_in=$(($(now) + 300))
+tries=0
+while :; do
+	tries=$((tries + 1))
+	[ "$tries" -le 3 ] || fail 'the login screen refused the password three times'
 	private=yes
 	secret password
-	keys ret
-	! await 40 installed-status '^on: desktop$' || break
+	mark installed-status
+	while :; do
+		keys ret
+		! await 40 installed-status '^on: (desktop|refused)$' || break
+		[ "$(now)" -lt "$logged_in" ] || fail 'no desktop within 5 minutes of the password'
+	done
+	! has installed-status '^on: desktop$' || break
+	warn 'the login screen refused the password; typing it once more'
+	sleep 3
 	keys ctrl-a backspace
-	private=
-	shot not-logged-in
 done
-# A late desktop may have got a second try's keys, and shown them.
-[ "$try" = 1 ] || keys ctrl-a backspace esc
+from=0
 private=
 note "installed: desktop after $(since) s"
 sleep 15
 shot desktop
 need 700 installed-status '^on: end$' 'the checks on the installed system did not finish'
-shot end
 await_end 120 || fail 'the installed system did not turn off'
 note "installed: off after $(since) s"
 
-answers=$(cat live-status.raw installed-status.raw | plain | grep -aE '^(ok|bad): ')
-printf '%s\n' "$answers" >&2
-bad=$(printf '%s\n' "$answers" | grep '^bad: ' | tr '\n' ' ')
-[ -z "$bad" ] || fail "$bad(installed-status.txt)"
-wanted=$(sed -n "s/^checks='\(.*\)'$/\1/p" "$here/install-guest.sh" | wc -w)
-[ "$(printf '%s\n' "$answers" | grep -c '^ok: ')" -eq "$wanted" ] ||
-	fail "not all $wanted checks on the installed system answered (installed-status.txt)"
+# Each check that counts, exactly once, on the installed system's own port; nothing else there
+# may have failed either.
+answers=$(plain <installed-status.raw | grep -aE '^(ok|bad)(:|$)')
+for name in $required; do
+	[ "$(printf '%s\n' "$answers" | grep -cE "^(ok|bad): $name(:|\$)")" -eq 1 ] || fail "the check \"$name\" did not answer exactly once" "$answers"
+	if printf '%s\n' "$answers" | grep -qx "ok: $name"; then note "installed: $name is right"; fi
+done
+[ "$(printf '%s\n' "$answers" | grep -c .)" -eq "$(echo "$required" | wc -w)" ] || fail 'a check answered that is not on the list' "$answers"
+bad=$(printf '%s\n' "$answers" | grep '^bad')
+[ -z "$bad" ] || fail 'the installed system is not as it should be (installed-status.txt)' "$bad"
 reason='pass, installed and started from the disk'
