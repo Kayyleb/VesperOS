@@ -422,4 +422,12 @@ notices "icons without GTK's index" "in $image/usr/share/icons/Fluent-dark"
 touch -t 202501010000 "$work/kept"
 mv "$work/kept" "$image/usr/share/icons/Fluent-dark/icon-theme.cache"
 notices "an index older than its icons" "in $image/usr/share/icons/Fluent-dark"
+# As GTK does, it looks at the folder's time only: not older is enough, whatever is inside.
+dark=$image/usr/share/icons/Fluent-dark
+echo icon >"$dark/new icon"
+touch -t 202501010000 "$dark"
+hook || { cat "$work/log" >&2; fail "the hook refuses an index as old as its folder"; }
+: >"$dark/icon-theme.cache"
+touch -t 202501010000 "$dark"
+notices "an empty index" "in $dark"
 echo 'PASS: the image check'
