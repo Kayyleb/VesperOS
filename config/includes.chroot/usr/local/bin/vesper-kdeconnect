@@ -10,28 +10,40 @@
 # While it is off, opening it asks. Allow: one admin prompt opens its ports (1714-1764) to
 # private and link-local networks only, and from then on it starts at login. Not Now:
 # nothing starts and nothing changes, and it asks again the next time it is opened.
-# /usr/lib/vesper/kdeconnect-daemon keeps the daemon from starting any other way.
+#
+# It is on for a user only while two things say so, and /usr/lib/vesper/kdeconnect-daemon
+# checks both: the user's own file (~/.config/vesper/kdeconnect-allowed), which needs no
+# password to take away, and the firewall's side, which kdeconnect-allow keeps for each user.
 
+lib=${VESPER_LIB:-/usr/lib/vesper} # for tests
 allowed=${XDG_CONFIG_HOME:-$HOME/.config}/vesper/kdeconnect-allowed
 app=kdeconnect-app
 title='KDE Connect'
 
+sorry() {
+	kdialog --title "$title" --sorry "$1"
+	exit 1
+}
+stop() { pkill -u "$(id -u)" -x kdeconnectd; }
+
 case ${1:-} in
 --off)
-	[ -e "$allowed" ] || {
+	if [ ! -e "$allowed" ] && ! "$lib/kdeconnect-daemon" --firewall-open; then
 		kdialog --title "$title" --msgbox 'KDE Connect is already off.'
 		exit 0
-	}
+	fi
 	kdialog --title "$title" --yes-label 'Turn Off' --no-label 'Cancel' --yesno \
-		"Turn KDE Connect off? Your phone won't be able to reach this computer, and the firewall will block KDE Connect's connections again. Paired phones are remembered." || exit 0
+		"Turn KDE Connect off? Your phone won't be able to reach this computer, and the firewall will block KDE Connect's connections again, unless someone else on this computer uses it. Paired phones are remembered." || exit 0
 	rm -f "$allowed"
-	pkill -u "$(id -u)" -x kdeconnectd
-	pkexec /usr/lib/vesper/kdeconnect-allow --remove || {
-		kdialog --title "$title" --sorry \
-			"KDE Connect is off, but the firewall still allows its connections. To block them too, run in a terminal: sudo /usr/lib/vesper/kdeconnect-allow --remove"
-		exit 1
-	}
-	exit 0
+	stop
+	if pkexec "$lib/kdeconnect-allow" --remove; then
+		# Without the firewall's side it can't start again, even if the file wouldn't go.
+		[ ! -e "$allowed" ] || stop
+		exit 0
+	fi
+	[ ! -e "$allowed" ] ||
+		sorry "KDE Connect is still on: $allowed can't be removed, and the firewall was not changed."
+	sorry "KDE Connect is off, but the firewall still allows its connections. To block them too, turn it off once more, or run in a terminal: sudo $lib/kdeconnect-allow --remove $(id -un)"
 	;;
 --sms)
 	app=kdeconnect-sms
@@ -39,19 +51,22 @@ case ${1:-} in
 	;;
 esac
 
-if [ ! -e "$allowed" ]; then
+if ! "$lib/kdeconnect-daemon" --allowed; then
 	# Anything but Allow (Not Now, a closed dialog, one that couldn't open) leaves it off.
 	kdialog --title "$title" --yes-label 'Allow' --no-label 'Not Now' --yesno \
 		"KDE Connect links this computer with your phone. While it is on, it tells other devices on every network you join this computer's name, and Vesper's firewall lets devices on local networks connect to it (ports 1714 to 1764).
 
 Allow KDE Connect? It will also start when you log in. To turn it off again, right-click it in the launcher." || exit 0
-	if ! pkexec /usr/lib/vesper/kdeconnect-allow; then
-		kdialog --title "$title" --sorry 'The firewall was not changed, so KDE Connect stays off.'
-		exit 1
+	# Everything that can fail here fails before the firewall is touched.
+	mkdir -p "$(dirname "$allowed")" && : >"$allowed.new" ||
+		sorry "KDE Connect stays off: $allowed can't be written."
+	if ! pkexec "$lib/kdeconnect-allow"; then
+		rm -f "$allowed.new"
+		sorry 'The firewall was not changed, so KDE Connect stays off.'
 	fi
-	mkdir -p "$(dirname "$allowed")" && : >"$allowed" || {
-		kdialog --title "$title" --sorry "KDE Connect stays off: $allowed can't be written."
-		exit 1
+	mv -f "$allowed.new" "$allowed" || {
+		pkexec "$lib/kdeconnect-allow" --remove
+		sorry "KDE Connect stays off: $allowed can't be written."
 	}
 fi
 

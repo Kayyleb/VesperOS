@@ -112,7 +112,6 @@ grep -qx 'Name\[fr\]=KDE Connect' "$copy" || fail 'the copy lost its translation
 grep -qx 'TryExec=vesper-kdeconnect' "$copy" || fail "the copy's TryExec still names kdeconnect-app"
 cmp -s "$root/usr/share/applications/org.kde.kdeconnect.app.desktop" "$work/entry.orig" ||
 	fail "the hook changed Debian's own KDE Connect entry"
-cmp -s "$copy" /dev/null && fail 'empty copy'
 grep -qx 'Actions=Settings;VesperOff;' "$copy" || fail "the copy's actions are: $(grep '^Actions=' "$copy")"
 [ "$(tail -n 3 "$copy")" = '[Desktop Action VesperOff]
 Name=Turn Off KDE Connect
@@ -216,171 +215,293 @@ grep -qx 'Exec=vesper-kdeconnect %U' "$root/usr/local/share/applications/org.kde
 	fail 'a /usr/bin/kdeconnect-app Exec was not routed with its arguments'
 echo 'PASS: hook 0170 fails the build when a step does not take'
 
-# --- kdeconnect-daemon: nothing starts until the user has allowed it. ---
-home=$work/home-gate
-mkdir -p "$home"
-printf '#!/bin/sh\necho started >>"%s/started"\n' "$home" >"$work/fake-daemon"
-chmod +x "$work/fake-daemon"
-# start [--autostart]: its exit status.
-start() {
-	st=0
-	env -u XDG_CONFIG_HOME HOME="$home" VESPER_KDECONNECTD="$work/fake-daemon" sh "$gate" "$@" || st=$?
-	echo "$st"
-}
-[ "$(start)" = 1 ] || fail 'gate: over D-Bus it must exit 1 (after 0, D-Bus waits 25 s)'
-[ "$(start --autostart)" = 0 ] || fail 'gate: at login it must exit 0'
-[ ! -e "$home/started" ] || fail 'gate: the daemon started though nobody allowed it'
-mkdir -p "$home/.config/vesper"
-: >"$home/.config/vesper/kdeconnect-allowed"
-[ "$(start)$(start --autostart)" = 00 ] || fail 'gate: failed once allowed'
-[ "$(cat "$home/started")" = 'started
-started' ] || fail 'gate: the daemon did not start once allowed'
-service=$inc/usr/local/share/dbus-1/services/org.kde.kdeconnect.service
-grep -qx 'Exec=/usr/lib/vesper/kdeconnect-daemon' "$service" || fail 'the D-Bus service does not run the gate'
-echo 'PASS: kdeconnect-daemon starts the daemon only once it is allowed'
-
-# --- vesper-kdeconnect, with fake kdialog, pkexec, pkill and apps. ---
+# --- KDE Connect: the real wrapper, gate and helper together, for two users and one
+# firewall. Fake kdialog, pkexec (runs the helper as root), pkill, apps, ufw, id and flock.
 wbin=$work/wbin
-mkdir -p "$wbin"
+machine=$work/machine
+grants=$machine/var/lib/vesper/kdeconnect
+mkdir -p "$wbin" "$machine/etc/default"
+echo 'IPV6=yes' >"$machine/etc/default/ufw"
 cat >"$wbin/kdialog" <<'SH'
 #!/bin/sh
 echo "kdialog $*" | tr '\n' ' ' >>"$FAKE_LOG"
 echo >>"$FAKE_LOG"
+[ -z "${FAKE_ON_ASK:-}" ] || eval "$FAKE_ON_ASK"
 case $* in *--yesno*) exit "$FAKE_ANSWER" ;; esac
 SH
+# FAKE_PKEXEC: what the admin prompt ends with; 0 runs the program as root.
 cat >"$wbin/pkexec" <<'SH'
 #!/bin/sh
-echo "pkexec $*" >>"$FAKE_LOG"
-exit "$FAKE_PKEXEC"
+echo "pkexec $(basename "$1")${2:+ $2}" >>"$FAKE_LOG"
+[ "$FAKE_PKEXEC" = 0 ] || exit "$FAKE_PKEXEC"
+PKEXEC_UID=$(id -u) FAKE_ROOT=1 sh "$@" 2>>"$FAKE_LOG.helper" || exit 1
+[ -z "${FAKE_AFTER_PKEXEC:-}" ] || eval "$FAKE_AFTER_PKEXEC"
 SH
 for prog in pkill kdeconnect-app kdeconnect-sms; do
 	printf '#!/bin/sh\necho "%s $*" >>"$FAKE_LOG"\n' "$prog" >"$wbin/$prog"
 done
-chmod +x "$wbin"/*
-
-# wrap NAME ANSWER PKEXEC [ARGUMENTS]: run the wrapper as user NAME (answer 0 = the yes
-# button, 1 = the no button); its status in $st, what it ran (without dialogs) in $ran.
-wrap() {
-	h=$work/home-$1 answer=$2 pk=$3
-	shift 3
-	mkdir -p "$h"
-	: >"$h/log"
-	st=0
-	HOME=$h XDG_CONFIG_HOME='' PATH="$wbin:$PATH" FAKE_LOG=$h/log FAKE_ANSWER=$answer FAKE_PKEXEC=$pk \
-		sh "$wrapper" "$@" || st=$?
-	ran=$(grep -v '^kdialog ' "$h/log" || :)
-}
-allowed() { [ -e "$work/home-$1/.config/vesper/kdeconnect-allowed" ]; }
-
-# Allow, and the admin prompt succeeds: marked first, then the app opens with its arguments.
-wrap allow 0 0 --device x
-[ "$st" = 0 ] || fail 'allow: wrapper failed'
-[ "$ran" = 'pkexec /usr/lib/vesper/kdeconnect-allow
-kdeconnect-app --device x' ] || fail "allow: ran: $ran"
-allowed allow || fail 'allow: not marked as allowed'
-# Not asked again.
-wrap allow 1 1
-[ "$(cat "$work/home-allow/log")" = 'kdeconnect-app ' ] || fail "allow: second run: $(cat "$work/home-allow/log")"
-wrap allow 1 1 --sms +123
-[ "$ran" = 'kdeconnect-sms +123' ] || fail "allow: --sms ran: $ran"
-
-# The admin prompt is cancelled, or ufw fails: off, with a message, and the app not opened.
-wrap cancel 0 126
-[ "$st" != 0 ] || fail 'cancel: reported success'
-[ "$ran" = 'pkexec /usr/lib/vesper/kdeconnect-allow' ] || fail "cancel: ran: $ran"
-! allowed cancel || fail 'cancel: marked as allowed though the firewall was not changed'
-grep -q 'kdialog .*--sorry' "$work/home-cancel/log" || fail 'cancel: no message'
-
-# Not Now, a closed dialog, or one that couldn't open: nothing runs, and it asks again.
-for answer in 1 2 254; do
-	for args in '' --sms; do
-		# shellcheck disable=SC2086 # no argument, or one
-		wrap no "$answer" 0 $args
-		[ "$st" = 0 ] || fail "no ($answer): wrapper failed"
-		[ -z "$ran" ] || fail "no ($answer $args): ran: $ran"
-		! allowed no || fail "no ($answer): marked as allowed"
-		grep -q 'kdialog .*--yesno' "$work/home-no/log" || fail "no ($answer): did not ask"
-	done
-done
-
-# The choice can't be recorded: off, and it says so.
-mkdir -p "$work/home-full/.config"
-: >"$work/home-full/.config/vesper"
-wrap full 0 0 2>/dev/null
-[ "$st" != 0 ] || fail 'full: reported success'
-[ "$ran" = 'pkexec /usr/lib/vesper/kdeconnect-allow' ] || fail "full: ran: $ran"
-
-# Turning it off: the mark goes, the daemon stops, the rules go.
-wrap allow 1 0 --off
-[ -z "$ran" ] || fail "off, cancelled: ran: $ran"
-allowed allow || fail 'off, cancelled: no longer allowed'
-wrap allow 0 0 --off
-[ "$ran" = "pkill -u $(id -u) -x kdeconnectd
-pkexec /usr/lib/vesper/kdeconnect-allow --remove" ] || fail "off: ran: $ran"
-! allowed allow || fail 'off: still allowed'
-# Again: already off, nothing runs.
-wrap allow 0 0 --off
-[ -z "$ran" ] || fail "off twice: ran: $ran"
-# The admin prompt is cancelled while turning it off: off anyway, and it says what is left.
-wrap left 0 0
-wrap left 0 126 --off
-! allowed left || fail 'left: still allowed'
-grep -q 'kdialog .*firewall still allows' "$work/home-left/log" || fail 'left: no message about the firewall'
-echo 'PASS: vesper-kdeconnect starts nothing until it is allowed, and can turn it off again'
-
-# --- kdeconnect-allow, with fake id and ufw. ---
-abin=$work/abin
-mkdir -p "$abin" "$work/etc-root/etc/default"
-echo 'IPV6=yes' >"$work/etc-root/etc/default/ufw"
-printf '#!/bin/sh\n[ "$1" = -u ] && echo "$FAKE_UID"\n' >"$abin/id"
-# ufw keeps its rules in a file, and refuses the one for $FAKE_REFUSES.
-cat >"$abin/ufw" <<'SH'
+# Users: root 0, one 1001, two 1002, and whatever $work/users adds or replaces.
+printf 'root 0\none 1001\ntwo 1002\n' >"$work/users"
+cat >"$wbin/id" <<'SH'
 #!/bin/sh
-echo "$*" >>"$FAKE_LOG"
+who=${2:-${FAKE_USER:?}}
+[ -n "${2:-}" ] || [ -z "${FAKE_ROOT:-}" ] || who=root
+line=$(awk -v w="$who" '$1 == w || $2 == w { print; exit }' "$FAKE_USERS")
+[ -n "$line" ] || { echo "id: '$who': no such user" >&2; exit 1; }
+case $1 in -u) echo "${line#* }" ;; -un) echo "${line% *}" ;; *) exit 9 ;; esac
+SH
+# ufw keeps its rules in a file, as "ufw show added" prints them. It refuses to add the rule
+# for $FAKE_REFUSES and to delete the one for $FAKE_KEEPS; a rule that isn't there is no error.
+cat >"$wbin/ufw" <<'SH'
+#!/bin/sh
+[ -n "${FAKE_ROOT:-}" ] || { echo 'ERROR: You need to be root to run this script' >&2; exit 1; }
+[ "$*" = 'show added' ] || echo "$*" >>"$FAKE_LOG.ufw"
+[ ! -e "$FAKE_RULES.broken" ] || exit 1
+last=$(for last; do :; done; echo "$last")
 case $* in
+'show added') echo "Added user rules (see 'ufw status' for running firewall):"; cat "$FAKE_RULES" ;;
 "allow from ${FAKE_REFUSES:-none} "*) exit 1 ;;
-allow*) echo "$*" >>"$FAKE_RULES" ;;
-"delete allow"*) shift; grep -vxF "$*" "$FAKE_RULES" >"$FAKE_RULES.new"; mv "$FAKE_RULES.new" "$FAKE_RULES" ;;
+"delete allow from ${FAKE_KEEPS:-none} "*) exit 1 ;;
+"allow from "*" to any app KDE Connect")
+	rule="ufw allow from $3 to any app '$last'"
+	if grep -qxF "$rule" "$FAKE_RULES"; then echo 'Skipping adding existing rule'; else sleep "${FAKE_SLOW:-0}"; echo "$rule" >>"$FAKE_RULES"; fi ;;
+"delete allow from "*" to any app KDE Connect")
+	grep -vxF "ufw allow from $4 to any app '$last'" "$FAKE_RULES" >"$FAKE_RULES.new.$$"
+	sleep "${FAKE_SLOW:-0}"
+	mv "$FAKE_RULES.new.$$" "$FAKE_RULES" ;;
 *) exit 2 ;;
 esac
 SH
-chmod +x "$abin"/*
-uid=0 refuses=
-helper() {
-	: >"$work/ufw.log"
-	PATH="$abin:$PATH" FAKE_UID=$uid FAKE_LOG=$work/ufw.log FAKE_RULES=$work/rules \
-		FAKE_REFUSES=$refuses VESPER_ROOT=$work/etc-root sh "$allow" "$@" 2>/dev/null
-}
+cat >"$wbin/flock" <<'SH'
+#!/bin/sh
+exec python3 -I -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)' "$1"
+SH
+printf '#!/bin/sh\necho started >>"%s/started"\n' "$work" >"$work/fake-daemon"
+chmod +x "$wbin"/* "$work/fake-daemon"
 : >"$work/rules"
-uid=1000
-if helper; then fail 'kdeconnect-allow ran as a normal user'; fi
-[ ! -s "$work/ufw.log" ] || fail 'kdeconnect-allow called ufw as a normal user'
-uid=0
-helper || fail 'kdeconnect-allow failed as root'
-expected="allow from 10.0.0.0/8 to any app KDE Connect
-allow from 172.16.0.0/12 to any app KDE Connect
-allow from 192.168.0.0/16 to any app KDE Connect
-allow from 169.254.0.0/16 to any app KDE Connect
-allow from fe80::/10 to any app KDE Connect
-allow from fd00::/8 to any app KDE Connect"
-[ "$(cat "$work/rules")" = "$expected" ] || fail "ufw rules were:
-$(cat "$work/rules")"
-helper --remove || fail 'kdeconnect-allow --remove failed'
-[ ! -s "$work/rules" ] || fail "rules left after --remove: $(cat "$work/rules")"
-# One rule is refused, first, in the middle or last: none stays.
-for net in 10.0.0.0/8 192.168.0.0/16 fd00::/8; do
-	refuses=$net
-	if helper; then fail "kdeconnect-allow passed though ufw refused $net"; fi
-	[ ! -s "$work/rules" ] || fail "rules left after ufw refused $net: $(cat "$work/rules")"
+
+# as USER COMMAND...: run it as that user, on the shared machine.
+as() {
+	user=$1
+	shift
+	h=$work/home-$user
+	mkdir -p "$h"
+	env -u XDG_CONFIG_HOME -u PKEXEC_UID -u SUDO_UID HOME="$h" PATH="$wbin:$PATH" FAKE_USER="$user" FAKE_USERS="$work/users" \
+		FAKE_LOG="$h/log" FAKE_ANSWER="${answer:-0}" FAKE_PKEXEC="${prompt:-0}" FAKE_RULES="$work/rules" FAKE_SLOW="${slow:-0}" \
+		FAKE_REFUSES="${refuses:-}" FAKE_KEEPS="${keeps:-}" FAKE_ON_ASK="${on_ask:-}" FAKE_AFTER_PKEXEC="${after_pkexec:-}" \
+		VESPER_ROOT="$machine" VESPER_LIB="$inc/usr/lib/vesper" VESPER_KDECONNECTD="$work/fake-daemon" "$@"
+}
+# wrap USER ANSWER PROMPT [ARGUMENTS]: vesper-kdeconnect as USER (answer 0 = the yes button, 1 =
+# the no button); its status in $st, what it ran (without dialogs) in $ran.
+wrap() {
+	who=$1 answer=$2 prompt=$3
+	shift 3
+	mkdir -p "$work/home-$who"
+	: >"$work/home-$who/log"
+	st=0
+	as "$who" sh "$wrapper" "$@" 2>"$work/err" || st=$?
+	ran=$(grep -v '^kdialog ' "$work/home-$who/log" || :)
+}
+said() { grep -q "kdialog .*$2" "$work/home-$1/log" || fail "$3: did not say \"$2\": $(cat "$work/home-$1/log")"; }
+# daemon USER [--autostart]: does the daemon start? Prints its status and "started" if it did.
+daemon() {
+	rm -f "$work/started"
+	st=0
+	who=$1
+	shift
+	as "$who" sh "$gate" "$@" || st=$?
+	echo "$st$(cat "$work/started" 2>/dev/null)"
+}
+# on USER, off USER: allowed or not, both ways the daemon starts.
+on() { [ "$(daemon "$1") $(daemon "$1" --autostart)" = '0started 0started' ] || fail "$2: the daemon does not start for $1"; }
+off() { [ "$(daemon "$1") $(daemon "$1" --autostart)" = '1 0' ] || fail "$2: the daemon starts for $1 (or a wrong status)"; }
+all_rules=$(for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fe80::/10 fd00::/8; do
+	echo "ufw allow from $net to any app 'KDE Connect'"
+done)
+opened() { [ "$(cat "$work/rules")" = "$all_rules" ] || fail "$1: the rules are: $(cat "$work/rules")"; }
+closed() { [ ! -s "$work/rules" ] || fail "$1: rules left: $(cat "$work/rules")"; }
+mark=.config/vesper/kdeconnect-allowed
+
+off one 'at first'
+# Allow, and the admin prompt succeeds: the app opens with its arguments.
+wrap one 0 0 --device x
+[ "$st" = 0 ] || fail "allow: wrapper failed: $(cat "$work/err")"
+[ "$ran" = 'pkexec kdeconnect-allow
+kdeconnect-app --device x' ] || fail "allow: ran: $ran"
+on one allow
+opened allow
+off two 'allowed for one'
+[ "$(ls "$work/home-one/.config/vesper")" = kdeconnect-allowed ] || fail 'allow: left something else in ~/.config/vesper'
+# Not asked again.
+wrap one 1 1
+[ "$(cat "$work/home-one/log")" = 'kdeconnect-app ' ] || fail "allow: second run: $(cat "$work/home-one/log")"
+wrap one 1 1 --sms +123
+[ "$ran" = 'kdeconnect-sms +123' ] || fail "allow: --sms ran: $ran"
+
+# The second user is asked too. One turning it off must not close the other's firewall.
+wrap two 1 0
+[ "$st$ran" = 0 ] || fail "two, not now: status and what ran: $st $ran"
+off two 'two, not now'
+wrap two 0 0
+on two 'two, allow'
+opened 'two allow'
+wrap one 1 0 --off
+[ -z "$ran" ] || fail "off, cancelled: ran: $ran"
+on one 'off, cancelled'
+wrap one 0 0 --off
+[ "$ran" = 'pkill -u 1001 -x kdeconnectd
+pkexec kdeconnect-allow --remove' ] || fail "off: ran: $ran"
+off one 'one off'
+on two 'one off'
+opened 'one off, two still on'
+# Again: already off, nothing runs.
+wrap one 0 0 --off
+[ -z "$ran" ] || fail "off twice: ran: $ran"
+said one 'already off' 'off twice'
+wrap two 0 0 --off
+off two 'two off'
+closed 'both off'
+[ "$(ls "$grants")" = lock ] || fail "both off: still remembered: $(ls "$grants")"
+
+# The admin prompt is cancelled, or a rule is refused: off, with a message, the app not opened.
+wrap one 0 126
+[ "$st" != 0 ] || fail 'cancel: reported success'
+[ "$ran" = 'pkexec kdeconnect-allow' ] || fail "cancel: ran: $ran"
+off one cancel
+said one 'firewall was not changed' cancel
+for refuses in 10.0.0.0/8 192.168.0.0/16 fd00::/8; do
+	wrap one 0 0
+	[ "$st" != 0 ] || fail "ufw refuses $refuses: reported success"
+	off one "ufw refuses $refuses"
+	closed "ufw refuses $refuses"
 done
-# ufw's IPv6 support off: it refuses IPv6 rules, so only the IPv4 ones are asked for.
-echo 'IPV6=no' >"$work/etc-root/etc/default/ufw"
+refuses=
+# Not Now, a closed dialog, or one that couldn't open: nothing runs, and it asks again.
+for no in 1 2 254; do
+	for args in '' --sms; do
+		# shellcheck disable=SC2086 # no argument, or one
+		wrap one "$no" 0 $args
+		[ "$st$ran" = 0 ] || fail "no ($no $args): status and what ran: $st $ran"
+		off one "no ($no)"
+		said one --yesno "no ($no)"
+	done
+done
+
+# The choice can't be recorded: found out before the firewall is touched.
+mv "$work/home-one/.config" "$work/kept"
+: >"$work/home-one/.config"
+wrap one 0 0
+[ "$st" != 0 ] && [ -z "$ran" ] || fail "not recorded: status $st, ran: $ran"
+said one "can't be written" 'not recorded'
+rm "$work/home-one/.config"
+mv "$work/kept" "$work/home-one/.config"
+closed 'not recorded'
+# Or only after it was opened: closed again.
+after_pkexec='[ ! -e "$HOME/.config/vesper/kdeconnect-allowed.new" ] || rm "$HOME/.config/vesper/kdeconnect-allowed.new"'
+wrap one 0 0
+after_pkexec=
+[ "$st" != 0 ] || fail 'not recorded, late: reported success'
+[ "$ran" = 'pkexec kdeconnect-allow
+pkexec kdeconnect-allow --remove' ] || fail "not recorded, late: ran: $ran"
+closed 'not recorded, late'
+off one 'not recorded, late'
+
+# Turning it off when the user's file can't be removed: the firewall's side still ends it.
+wrap one 0 0
+rm "$work/home-one/$mark"
+mkdir "$work/home-one/$mark" # rm -f can't
+wrap one 0 0 --off
+[ "$st" = 0 ] || fail 'off, file stays: failed'
+off one 'off, file stays'
+closed 'off, file stays'
+[ "$(printf '%s\n' "$ran" | grep -c pkill)" = 2 ] || fail "off, file stays: the daemon may have come back before the firewall's side was gone"
+# Neither works: it is still on, and says so.
+as one env FAKE_ROOT=1 PKEXEC_UID=1001 sh "$allow" || fail 'kdeconnect-allow'
+wrap one 0 126 --off
+[ "$st" != 0 ] || fail 'off, nothing works: reported success'
+said one 'still on' 'off, nothing works'
+rmdir "$work/home-one/$mark"
+# Only the admin prompt is cancelled: off anyway, says what is left, and off again finishes it.
+: >"$work/home-one/$mark"
+on one 'on again'
+wrap one 0 126 --off
+[ "$st" != 0 ] || fail 'off, prompt cancelled: reported success'
+off one 'off, prompt cancelled'
+said one 'firewall still allows.*--remove one' 'off, prompt cancelled'
+opened 'off, prompt cancelled'
+keeps=192.168.0.0/16
+wrap one 0 0 --off
+[ "$st" != 0 ] || fail 'off, a rule stays: reported success'
+[ "$(cat "$work/rules")" = "ufw allow from 192.168.0.0/16 to any app 'KDE Connect'" ] || fail "off, a rule stays: $(cat "$work/rules")"
+keeps=
+wrap one 0 0 --off
+[ "$st" = 0 ] || fail 'off, at last: failed'
+closed 'off, at last'
+echo 'PASS: KDE Connect is on only for a user who allowed it, and the firewall follows, for two users'
+
+# --- kdeconnect-allow by itself. ---
+# helper ARGUMENTS: run as root by an administrator in a terminal.
+helper() { as one env FAKE_ROOT=1 sh "$allow" "$@" 2>/dev/null; }
+rm -f "$work/home-one/log.ufw"
+if as one sh "$allow" one 2>/dev/null; then fail 'kdeconnect-allow ran as a normal user'; fi
+for args in '' --remove --bogus '--remove one two' nobody-here; do
+	# shellcheck disable=SC2086 # several arguments
+	if helper $args; then fail "kdeconnect-allow accepted: $args"; fi
+done
+[ ! -e "$work/home-one/log.ufw" ] || fail "kdeconnect-allow called ufw: $(cat "$work/home-one/log.ufw")"
+helper one && helper one || fail 'kdeconnect-allow one, twice'
+opened 'twice'
+helper --remove one && helper --remove one || fail 'kdeconnect-allow --remove one, twice'
+closed 'twice'
+# Rules the administrator made are not ours to remove, whatever their number.
+echo "ufw allow from 192.168.0.0/16 to any app 'KDE Connect'" >"$work/rules"
+cp "$work/rules" "$work/rules.theirs"
+helper one || fail "the administrator's rule: kdeconnect-allow failed"
+[ "$(sort "$work/rules")" = "$(printf '%s\n' "$all_rules" | sort)" ] || fail "the administrator's rule: $(cat "$work/rules")"
+helper --remove one
+cmp -s "$work/rules" "$work/rules.theirs" || fail "the administrator's rule: afterwards: $(cat "$work/rules")"
+: >"$work/rules"
+# IPv6 support turned off in between: what was added is still taken out.
+helper one
+echo 'IPV6=no' >"$machine/etc/default/ufw"
+helper --remove one || fail '--remove failed with IPV6=no'
+closed 'IPV6=no'
 refuses=fe80::/10
-helper || fail 'kdeconnect-allow failed with IPV6=no'
-[ "$(cat "$work/rules")" = "$(printf '%s\n' "$expected" | head -n 4)" ] || fail 'IPV6=no: wrong rules'
-if helper --bogus; then fail 'kdeconnect-allow accepted an unknown argument'; fi
-[ ! -s "$work/ufw.log" ] || fail 'kdeconnect-allow called ufw for an unknown argument'
-echo 'PASS: kdeconnect-allow is root only, local networks only, all or nothing, and undoes itself'
+helper one || fail 'kdeconnect-allow failed with IPV6=no'
+refuses=
+[ "$(cat "$work/rules")" = "$(printf '%s\n' "$all_rules" | head -n 4)" ] || fail 'IPV6=no: wrong rules'
+helper --remove one
+echo 'IPV6=yes' >"$machine/etc/default/ufw"
+# Somebody whose account is gone needs no rules, and a later account with the same number
+# has not allowed anything.
+helper one && helper two || fail 'one and two'
+printf 'root 0\none 1001\nthree 1002\n' >"$work/users"
+mkdir -p "$work/home-three/.config/vesper"
+: >"$work/home-three/$mark"
+off three 'a new account with an old number'
+helper --remove one || fail '--remove one, two is gone'
+closed 'two is gone'
+printf 'root 0\none 1001\ntwo 1002\n' >"$work/users"
+# ufw doesn't work: nobody is let in.
+: >"$work/rules.broken"
+if helper one; then fail 'kdeconnect-allow passed though ufw does not work'; fi
+rm "$work/rules.broken"
+[ ! -e "$grants/1001" ] || fail 'ufw does not work: remembered as allowed'
+# At the same moment, one on and two off: never two on without rules.
+for n in 1 2 3; do
+	helper two
+	slow=0.05
+	helper one &
+	helper --remove two
+	wait
+	slow=0
+	opened "at the same moment ($n)"
+	helper --remove one
+	closed "at the same moment, then off ($n)"
+done
+echo 'PASS: kdeconnect-allow is root only, local networks only, all or nothing, and removes only its own rules'
+service=$inc/usr/local/share/dbus-1/services/org.kde.kdeconnect.service
+grep -qx 'Exec=/usr/lib/vesper/kdeconnect-daemon' "$service" || fail 'the D-Bus service does not run the gate'
 
 # --- The files behind the rest. ---
 profile=$inc/etc/ufw/applications.d/vesper-kdeconnect
