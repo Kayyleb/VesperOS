@@ -415,21 +415,27 @@ start_step() {
 }
 
 # What the guest knows about the step that failed: its output, the services and the journal.
-# A step still running can't say: ask with another one. In a subshell, as a failure here must
-# not replace the real one.
+# A step still running can't say: ask with another one, also when the run's time is up. If that
+# fails too, keep all that the guest said. In subshells, as a failure here must not replace the
+# real one.
 guest_report() (
+    ui_deadline=
     if [ -z "$guest_word" ]; then
-        start_step report
-        step_says ok 60
+        ( start_step report && step_says ok 60 ) || :
+        step_number=$((step_number + 1))
     fi
     tr -d '\r' <probe.log | sed -n "s/^$step_number| //p" >artifacts/guest-report.log
+    [ -s artifacts/guest-report.log ] || tr -d '\r' <probe.log >artifacts/guest-report.log
     { echo '--- the guest reported (guest-report.log):'; cat artifacts/guest-report.log; echo '---'; } >&2
 )
 
 # End the run: $1 is what the test saw, then what the guest says about it.
 step_failed() {
+    rm -f artifacts/guest-report.log
     guest_report || :
-    fail "$1${guest_word:+. The guest says: $guest_word} (guest-report.log)"
+    report=
+    if [ -s artifacts/guest-report.log ]; then report=' (guest-report.log)'; fi
+    fail "$1${guest_word:+. The guest says: $guest_word}$report"
 }
 
 # Whether part of the screen in frame $1 differs from Welcome's first page
@@ -831,7 +837,7 @@ if [ -n "$expect_color" ]; then
     switch_file_search baloo
     # Vesper's runner is off now, so typing this in KRunner can't start the service.
     step_says ok 10 || step_failed 'the guest did not finish after the File Search page opened'
-    start_step balooback
+    start_step isbaloo
     step_says ok 60 ||
         step_failed 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still enabled or running'
     reason="$reason, switched in Settings and back"
