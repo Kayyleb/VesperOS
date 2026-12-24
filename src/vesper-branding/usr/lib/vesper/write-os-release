@@ -6,7 +6,8 @@
 #
 # vesper-branding's postinst runs this, and the image build once more, because image.json
 # comes into the image after the packages. The finished file replaces the old one in one step:
-# there is an os-release at every moment.
+# there is an os-release at every moment. It is flushed to the disk first: some file systems
+# (XFS) can otherwise leave an empty file after a power cut.
 set -eu
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.
@@ -19,4 +20,5 @@ id=
 cat "$root/usr/share/vesper/os-release" >"$new"
 [ -z "$id" ] || printf 'BUILD_ID="%s"\n' "$id" >>"$new"
 chmod 644 "$new"
+sync "$new"
 mv -f "$new" "$root/usr/lib/os-release"

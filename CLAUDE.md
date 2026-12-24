@@ -122,12 +122,13 @@ wrote the change (tests), say so in the body: "Written by Codex, reviewed by Cla
 
 ### Private notes
 
-`docs/notes/` holds the owner's private project notes (git-ignored, on the owner's Mac
-only): decisions, design choices, gotchas and open questions, one topic per short `.md`
-file with an index in `docs/notes/README.md`. When a decision is made or revisited, update
-the matching note in the same session. Keep notes short; add a new file rather than
-growing one note too far. Codex and subagent prompts must say not to read `docs/notes/`
-(Codex sends what it reads to OpenAI).
+The owner's private project notes live in their Obsidian vault, outside this repo:
+`~/obsidian-vault/Projects/VesperOS/`, with `VesperOS.md` beside that folder as the front page.
+It is the default place for project information: status, decisions, design choices, gotchas and
+open questions. Look there first, and when a decision is made or revisited, update the matching
+note in the same session. The vault syncs itself to a private GitHub repo; never put keys or
+tokens in it. Keep notes short; add a new note rather than growing one too far. Codex and
+subagent prompts must say not to read `~/obsidian-vault` (Codex sends what it reads to OpenAI).
 
 ## Useful commands
 

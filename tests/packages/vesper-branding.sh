@@ -68,6 +68,7 @@ bad=$(dpkg-query -L vesper-branding | grep -v -e '^/usr' -e '^/etc$' -e '^/etc/d
 [ -z "$bad" ] || fail "unexpected files: $bad"
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
+grep -qx ID=debian $os.debian || fail "an upgrade overwrote Debian's os-release: $(cat $os.debian)"
 grep -qx 'BUILD_ID="0.1-20260101-g0123456789ab"' $os || fail 'an upgrade lost BUILD_ID'
 
 # An update brings Vesper's new version and keeps the commit the image was built from. It
