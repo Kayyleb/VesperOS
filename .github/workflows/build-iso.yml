@@ -20,7 +20,7 @@ jobs:
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
       - name: Install test tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age xorriso squashfs-tools zstd
       # A build started by hand uploads its ISO encrypted: without keys age can use, stop here.
       - name: Check the test ISO keys (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
@@ -168,6 +168,12 @@ jobs:
           pattern: "*-deb"
           merge-multiple: true
           path: dist
+      # The source packages of Vesper's own packages, which make sources compares them with.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: "*-source"
+          merge-multiple: true
+          path: dist
 
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
@@ -179,6 +185,23 @@ jobs:
         with:
           name: build-log
           path: build.log
+          if-no-files-found: ignore
+
+      # The exact source of every program in the ISO, and nothing in it without one. A gap fails
+      # the build in the last step, so that the boot test still runs and has its say.
+      - name: Find the source of everything in the ISO
+        id: sources
+        continue-on-error: true
+        timeout-minutes: 15
+        run: make sources
+      - name: Upload the list of sources
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: source-manifest
+          path: |
+            dist/MANIFEST.json
+            dist/unowned.txt
           if-no-files-found: ignore
 
       # Anyone with a GitHub account can download a public repository's artifacts, and an ISO
@@ -235,3 +258,13 @@ jobs:
 
       - name: Check the firewall and AppArmor in the booted image
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt
+
+      - name: Everything in the ISO has its source
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.sources.outcome }}
+        run: |
+          [ "$OUTCOME" = success ] || {
+            echo "No ($OUTCOME): see the step \"Find the source of everything in the ISO\" above"
+            exit 1
+          }

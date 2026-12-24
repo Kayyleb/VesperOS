@@ -27,9 +27,10 @@ from pathlib import Path
 
 BY_HAND = "github.event_name == 'workflow_dispatch'"
 # Vesper's own packages and their source packages (.dsc, .tar.* and what built them) are in
-# dist/; .tar.gz is Fluent's own archive.
+# dist/; .tar.gz is Fluent's own archive. MANIFEST.json and unowned.txt hold names, versions and
+# checksums only (tools/source-bundle.py).
 PLAIN = {'build.log', 'boot-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.gz',
-         'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes'}
+         'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
 HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
 HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
             'EmbarkStudios/cargo-deny-action'}
@@ -72,7 +73,7 @@ def problems(text):
         uses, run = step.get('uses', '').split('@')[0].split(' ')[0], step.get('run', '')
         if 'test-iso.sh encrypt' in run:
             encrypted = step.get('if') == BY_HAND
-        elif 'boot-smoke.sh' not in run and re.search(r'\.iso\b|squashfs|\bbinary/', run):
+        elif 'boot-smoke.sh' not in run and re.search(r'\.iso\b|squashfs(?!-tools)|\bbinary/', run):
             yield f'a script handles the ISO: {run[:60]}'
         if re.search(r'gh release|curl[^\n]* (-T|--upload-file|-F|--form|-d|--data\S*) |\bscp\b|\brsync\b', run):
             yield f'a script sends files away: {run[:60]}'
@@ -106,6 +107,7 @@ planted 'a plain ISO' 's/\*\.iso\.age/*.iso/'
 for path in . './**' '"**"' 'vesper-*' 'binary/' 'binary/live/filesystem.squashfs' '${{ github.workspace }}'; do
 	planted "path $path" "s|path: build\\.log|path: $path|"
 done
+planted 'everything beside the list of sources' 's|^            dist/MANIFEST\.json|            dist/|'
 planted 'a list of paths' 's/path: build\.log/path: |\
             build.log\
             */'
@@ -114,6 +116,7 @@ planted 'no condition' "s/^        if: github.event_name == 'workflow_dispatch'\
 planted 'pushes too' "s/== 'workflow_dispatch'\$/== 'workflow_dispatch' || github.event_name == 'push'/"
 planted 'another action' 's/uses: actions\/upload-artifact@/uses: ncipollo\/release-action@/'
 planted 'a copy among the screenshots' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: cp *.iso boot-shots\//'
+planted 'the system taken out of the ISO' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: cp build\/live\/filesystem.squashfs dist\//'
 planted 'an upload by curl' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: curl -T thing https:\/\/example.invalid/'
 # A build started by hand must stop at once without a key, not after an hour.
 sed -n '/^  check:/,/^  [a-z-]*:$/p' "$flow" | grep -q 'test-iso\.sh check-key' ||
