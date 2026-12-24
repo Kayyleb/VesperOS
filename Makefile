@@ -32,14 +32,17 @@ iso:
 # Find the exact source of everything in the newest ISO, right after make iso (it reads
 # build.log, live-build's cache/ and Vesper's packages in dist/), and write dist/MANIFEST.json
 # and dist/unowned.txt. Fails if something has none, or if the ISO isn't from the current
-# commit (docs/plans/sources.md).
+# commit (docs/plans/sources.md), whose files it gets from git, not from the working tree.
+# First the last ISO's results go, so that they can't pass for this one's.
 sources:
+	rm -f dist/MANIFEST.json dist/unowned.txt
 	@[ -n "$(ISO)" ] || { echo "no .iso here; run make iso first" >&2; exit 1; }
-	docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
-		apt-get update -qq && \
-		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-			python3 xorriso squashfs-tools gpgv debian-archive-keyring ca-certificates >/dev/null && \
-		python3 -I tools/source-bundle.py list "$$1" --commit "$$2"' sh "$(ISO)" "$$(git rev-parse HEAD)"
+	git archive HEAD config src tools | \
+	docker run --rm -i --platform=linux/amd64 -v "$(CURDIR)":/work -w /work $(IMAGE) sh -c '\
+		{ apt-get update -qq && \
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 xorriso \
+			squashfs-tools gpgv debian-archive-keyring ca-certificates zstd grub-common >/dev/null; } </dev/null && \
+		python3 -IB tools/source-bundle.py list "$$1" --checkout -' sh "$(ISO)"
 
 # Regenerate color schemes, wallpaper SVGs, global themes, installer branding, the Plasma theme and the boot splash from design/tokens.json (Python stdlib only).
 # Outputs are committed; CI fails if running this changes any file.

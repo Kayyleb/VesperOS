@@ -24,7 +24,7 @@ jobs:
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
       - name: Install test tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age xorriso squashfs-tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age xorriso squashfs-tools zstd
       - name: Run tests
         run: make test
       # Only a warning until the first package is published: nobody can have an older one with
@@ -273,7 +273,11 @@ jobs:
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt
 
       - name: Everything in the ISO has its source
-        if: ${{ !cancelled() && steps.sources.outcome != 'success' && steps.sources.outcome != 'skipped' }}
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.sources.outcome }}
         run: |
-          echo 'No: see the step "Find the source of everything in the ISO" above'
-          exit 1
+          [ "$OUTCOME" = success ] || {
+            echo "No ($OUTCOME): see the step \"Find the source of everything in the ISO\" above"
+            exit 1
+          }
