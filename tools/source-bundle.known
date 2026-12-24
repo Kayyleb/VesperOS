@@ -20,6 +20,7 @@ made     /usr/local/share/applications/org.kde.kdeconnect.sms.desktop  0170-desk
 changed  /usr/share/applications/calamares-install-debian.desktop  0400-installer: "Install Vesper"
 changed  /usr/share/calamares/helpers/calamares-sources-final  0400-installer: keeps contrib for installed systems
 changed  /etc/calamares/branding/vesper/branding.desc  0400-installer fills in the version
+changed  /usr/share/wallpapers/Vesper/metadata.json  0152-default-wallpapers: the default picture's own, if default-wallpapers/ has one
 
 # Packages' installation scripts, and our hooks that run the same programs
 made     /usr/lib/locale/locale-archive  locale-gen (0110-locale), from the locales package's files

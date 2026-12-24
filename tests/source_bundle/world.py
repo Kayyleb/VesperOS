@@ -175,8 +175,10 @@ def mkimage(modules, platform, efi_name, network=None):
         return (folder.parent / 'core').read_bytes()
 
 
-# The packages the boot files come from. xorriso looks for the four bytes at 64 of isolinux.bin.
-SHIM, GRUB, BIOS, MBR = b'MZ shim', b'MZ signed grub', bytes(range(64)) + b'\xfb\xc0\x78\x70' + bytes(range(200)) * 20, bytes(range(1, 109)) * 4
+# The packages the boot files come from. xorriso looks for the four bytes at
+# 64 of isolinux.bin and the first 32 of isohdpfx.bin.
+SHIM, GRUB, BIOS, MBR = b'MZ shim', b'MZ signed grub', bytes(range(64)) + b'\xfb\xc0\x78\x70' + bytes(range(200)) * 20, \
+    b'\x33\xed' + b'\x90' * 30 + bytes(range(1, 101)) * 4
 MODULES = {'/usr/lib/grub/x86_64-efi/tar.mod': ELF + b'tar', '/usr/lib/grub/x86_64-efi/part_gpt.mod': ELF + b'gpt',
            '/usr/lib/grub/x86_64-efi/fs.lst': b'tar\n'}
 MODULES_32 = {'/usr/lib/grub/i386-efi/tar.mod': ELF + b'tar32', '/usr/lib/grub/i386-efi/part_msdos.mod': ELF + b'msdos32'}

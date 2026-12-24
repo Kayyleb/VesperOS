@@ -167,7 +167,10 @@ commands, because the first is cheap enough for every build and the second is no
    (from `build.log`; the ISO doesn't record them).
 2. Turns each into source name and version. They often differ from the package's own: 1,475
    of 1,799 installed packages have another source name and 241 another version (checked).
-   The `Source` field gives both. Adds `Built-Using` and `Static-Built-Using`.
+   The `Source` field gives both. Adds `Built-Using` and `Static-Built-Using`. **Nothing here is
+   taken on the image's word:** an installed package must be in Debian's signed package lists
+   by name, version and architecture, and the fields are read there; for Vesper's own, from
+   the `.deb` its build left.
 3. Looks each one up in the `Sources` indexes **inside the ISO** (`/var/lib/apt/lists`;
    trixie, updates, security, backports). live-build fetches them as its last step on the
    system and leaves them there (read in `chroot_archives`; the build log shows the
@@ -182,16 +185,21 @@ commands, because the first is cheap enough for every build and the second is no
    SHA-256. **Fails** on a package with no source, unless it is on a short exceptions list
    in the repository, each entry with its reason. `vesper-search` maps to its own source
    package.
-5. **Checks the kernel on the ISO:** the kernel and initrd in `live/` must be byte for byte
-   the files in the squashfs's `/boot`, and that kernel a package in the database.
-   live-build copies them from there. Other boot files must be in known paths, and byte for
-   byte a file of the packages they come from, where that can be compared: those in `pool/` or
-   in live-build's `cache/`, whose own checksums must be in Debian's signed lists. No program
-   may hide under the name of a text or picture.
+5. **Checks what starts the computer:**
+   - The kernel and initrd in `live/` must be byte for byte the files in the squashfs's `/boot`,
+     and that kernel a package's. live-build copies them from there.
+   - **Inside the initrd**, in every archive it is made of, each program, script, driver and
+     firmware file must be a file of the system. The processor updates, which packages' hooks
+     join into two files, must consist of the system's.
+   - Other boot files must be in known paths, and byte for byte a file of the packages they come
+     from. The GRUB images live-build makes itself are made again from the package's modules
+     and compared. The EFI disk image is read by path: only checked loaders, and live-build's
+     start script. No program may hide under the name of a text or picture.
 6. **Checks Vesper's own packages** (every `src/*/debian`, `vesper-search` first) against the
    source package built with each: `dist/` must have a `.changes` file of the installed version,
    every file it and its `.dsc` name must have the checksum they give, and what is installed must
-   be what that `.deb` holds, file by file. CI hands the build job both. A local build can pick
+   be what that `.deb` holds, no more and no less. Its source archive must have the commit's
+   `Cargo.lock`. CI hands the build job both. A local build can pick
    up an older `.deb` through `VESPER_DEB`; this catches it. The commit isn't written into the
    package: that would change its bytes at every commit, which `updates.md` rules out.
 7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
@@ -202,16 +210,20 @@ commands, because the first is cheap enough for every build and the second is no
    - anything under `/usr/lib/firmware` no package owns (the Broadcom files);
    - other regular files no package owns in program and library folders (`/usr/bin`,
      `/usr/sbin`, `/usr/lib*`, `/usr/libexec`, `/usr/local`, `/usr/games`, `/opt`, `/srv`), and
-     scripts (`#!`) anywhere, outside a short list: what `config/includes.chroot` holds and
-     what our hooks make.
+     scripts (`#!`) and code by its name (QML, JavaScript, Python, compiled Python too) anywhere,
+     outside a short list of what hooks and installation scripts make;
+   - files of `config/includes.chroot` that aren't in the image as the ISO's commit has them
+     (read with `git archive`, not from the working tree).
 
    Every unowned file is in `unowned.txt`, beside the manifest, with the reason if we know it.
-8. **Checks files a package does own** against dpkg's own checksums
-   (`/var/lib/dpkg/info/*.md5sums`), to catch one that was overwritten: `includes.chroot` is
-   copied over the packages and wins silently. Files we change on purpose are on the same
-   list, by exact name, and never programs or firmware; diversions (os-release) are followed.
-   A file without a checksum (a link that became a file, a deleted `.md5sums`) fails if it is
-   a program, firmware or in a program folder. Settings in `/etc` may be changed.
+8. **Compares every installed package with its `.deb`**, taken from live-build's `cache/` or
+   Debian's servers and proven by the checksum in Debian's signed lists: files, links, and the
+   installation scripts and lists in dpkg's database. That catches a file that was overwritten
+   (`includes.chroot` is copied over the packages and wins silently) and a package somebody
+   built again under Debian's version. A `.deb` that can't be had fails the check. Files we
+   change on purpose are on the same list, by exact name, and never programs or firmware;
+   diversions (os-release) are followed. Settings in `/etc` may be changed, unless they are
+   scripts or programs.
 
 **`pack MANIFEST`** (releases only):
 
@@ -290,15 +302,9 @@ What the checks can't see:
 
 - Code built into a Debian package that Debian didn't record in `Built-Using`. We rely on
   Debian there (its policy requires it where a license does).
-- **What is inside the initrd.** It must be the system's own, but `list` doesn't unpack it: a hook
-  that put something of its own into it would pass. `update-initramfs` makes it from
-  installed packages during the build.
-- **Boot files made during the build**, which no package has: the 32-bit EFI loader
-  (`grub-mkimage`), the start of the ISO (`isohdpfx.bin`), and the EFI partition
-  `boot/grub/efi.img`, where only the two signed loaders are looked for. Where live-build's
-  `cache/` is gone, other boot files can't be compared either; the report names them.
-- **A changed file whose checksum in dpkg's database was changed too.** The checks find
-  mistakes, not somebody hiding something. Vesper's own packages are compared with their `.deb`.
+- **Settings and lists `mkinitramfs` writes** into the initrd, and links in it. `unowned.txt`
+  names the files. The place on the ISO that `isolinux.bin`'s boot table points to isn't
+  checked either, nor deleted files in the EFI disk image.
 - Programs inside archives, and code in unowned files that are neither compiled, nor scripts,
   nor in a program folder. `unowned.txt` lists those for a person to read.
 
@@ -419,6 +425,10 @@ Debian without network.
    - Links in `/usr/lib/firmware` to a package's file are fine: `regulatory.db` is one.
    - Boot files: the packages come from `build.log`, their sources from the signed `Packages`
      lists. All 14 in a real log have one.
+   - Codex's review (2026-12-23) got a clean report for a rebuilt Debian package, an extra
+     program in our own package and one in the initrd, because the image's own database was
+     believed. Hence the comparison with the `.deb`s. A test system of 1,131 packages took 78
+     seconds, 163 of the `.deb`s fetched, with no false alarm.
    - Questions to Debian's servers may take five minutes in all, and a server that times out
      isn't asked again, so that the report always comes.
    - Crates have a checksum in the manifest but no size: `Cargo.lock` doesn't have it.
