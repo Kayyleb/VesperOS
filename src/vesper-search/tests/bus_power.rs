@@ -228,7 +228,9 @@ fn vacuum_stops_when(act: impl FnOnce(&Client, &Stub, &Compositor, Daemon) -> Op
     assert!(!said().contains("cleaned the index"), "{}", said());
     if let Some(mut d) = left {
         d.alive();
-        c.wait_match("file 7", "file 7.txt");
+        // The whole name: "file 7" matches 111 names, of which the 20 newest are shown, and
+        // "file 7.txt" is an older one when the clock's second changed while they were made.
+        c.wait_match("file 7.txt", "file 7.txt");
         stop(&env, d);
     }
     let s = vesper_search::store::Store::open(&env.db()).unwrap();
