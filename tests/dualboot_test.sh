@@ -57,6 +57,10 @@ case $tool in
         elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = --mountpoint ]; then
             cat "$calls/sources"
             exit "$findmnt_status"
+        elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = TARGET ] && [ "$3" = --source ]; then
+            # Where a partition is mounted already, if it is.
+            [ -s "$calls/targets" ] || exit 1
+            cat "$calls/targets"
         else
             bad_call "$@"
         fi ;;
@@ -427,6 +431,7 @@ values = {}
 debug = []
 warnings = []
 globalstorage = SimpleNamespace(value=values.get)
+job = SimpleNamespace(configuration={})
 utils = SimpleNamespace(debug=debug.append, warning=warnings.append)
 PY
 
@@ -552,6 +557,168 @@ config.mkdir()
 check("directory named grub.cfg", settings, findmnt=True, success=True)
 PY
 echo 'PASS: Calamares validates firmware, selected device, mount and Debian GRUB paths'
+
+# The same job before the partition step, on the installer's plan. The log is Calamares
+# 3.3.14's own (a real run on trixie, manual partitioning with an existing ESP), so a parser
+# that only understands made-up lines fails.
+new_case 'Calamares ESP check on the plan'
+new_launcher_case 'Calamares ESP check on the plan'
+cat >"$work/real.log" <<'LOG'
+=== START CALAMARES 3.3.14
+2026-12-24 - 00:29:50 [6]: QVariantList FillGlobalStorageJob::createPartitionList() const
+2026-12-24 - 00:29:50 [6]:     Building partition information map 
+2026-12-24 - 00:29:50 [6]:     .. partitions on "/dev/nbd0" 
+2026-12-24 - 00:29:50 [6]:     ..  mapping for "/dev/nbd0p1" "/dev/nbd0p1" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$a9c76673" 
+     parttype :   "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" 
+     partattrs :   "0" 
+     mountPoint: :   "/boot/efi" 
+     fs: :   "fat32" 
+     fsName :   "fat32" 
+     filesystem-uuid (uuid) :   "FSUUID$a36efaa4" 
+     claimed :   "false" 
+2026-12-24 - 00:29:50 [6]:     ..  mapping for "/dev/nbd0p2" "/dev/nbd0p2" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$cf95e1a8" 
+     parttype :   "0FC63DAF-8483-4772-8E79-3D69D8477DE4" 
+     partattrs :   "0" 
+     mountPoint: :   "" 
+     fs: :   "ext4" 
+     fsName :   "ext4" 
+     filesystem-uuid (uuid) :   "FSUUID$8983d4b5" 
+     claimed :   "false" 
+2026-12-24 - 00:29:50 [6]:     ..  mapping for "" "New Partition" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$5e412875" 
+     parttype :   "" 
+     partattrs :   "0" 
+     mountPoint: :   "/" 
+     fs: :   "ext4" 
+     fsName :   "ext4" 
+     filesystem-uuid (uuid) :   "FSUUID$651dd2ea" 
+     claimed :   "true" 
+2026-12-24 - 00:29:50 [2]: WARNING (Qt): QLayout: Attempting to add QLayout "" to QWidget "", which already has a layout
+2026-12-24 - 00:29:55 [6]:     .. Job 5 "Create new 55806MiB partition on /dev/nbd0 (nbd0)" +wt 0.166667 tot.wt 1.66667 
+2026-12-24 - 00:29:55 [6]:     Starting job "vesper-espcheck" ( 1 / 8 ) 
+LOG
+python3 -IB - "$job" "$work" <<'PY'
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+job, work = map(Path, sys.argv[1:])
+sys.path.insert(0, str(work / "python"))
+import libcalamares as cal
+
+spec = importlib.util.spec_from_file_location("espcheck", job)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+calls, disks, tmp = work / "calls", work / "disks", work / "tmp"
+real = (work / "real.log").read_text()
+log = work / "session.log"
+start = "=== START CALAMARES 3.3.14\n"
+for name, config in (("sda1", "EFI/debian/grub.cfg"), ("sda3", "EFI/Microsoft/x"), ("nbd0p1", "efi/Debian/GRUB.CFG")):
+    path = disks / name / config
+    path.parent.mkdir(parents=True)
+    path.touch()
+
+
+def plan(*rows):
+    """A partition list as Calamares logs it: (device, mount point, will be formatted)."""
+    text = "2026-12-24 - 00:29:50 [6]:     Building partition information map \n"
+    for device, mount_point, claimed in rows:
+        text += ('2026-12-24 - 00:29:50 [6]:     ..  mapping for "%s" "%s" \n     partlabel :   "" \n'
+                 '     mountPoint: :   "%s" \n     fs: :   "fat32" \n     claimed :   "%s" \n'
+                 % (device, device or "New Partition", mount_point, str(claimed).lower()))
+    return text + "2026-12-24 - 00:29:50 [6]:     Something else \n"
+
+
+def check(label, text, *, choice="manual", looked=(), targets="", **values):
+    """Run the job on this log. looked: the devices it may mount."""
+    cal.job.configuration = {"when": "plan"}
+    cal.values.clear()
+    cal.values.update({"firmwareType": "efi", "efiSystemPartition": "/boot/efi",
+                       "partitionChoices": {"install": choice, "swap": "none"}, **values})
+    for name in ("devices", "mounted", "unmounted", "tools"):
+        (calls / name).write_text("")
+    (calls / "targets").write_text(targets)
+    if text is None:
+        log.unlink(missing_ok=True)
+    else:
+        log.write_text(text)
+    with patch.object(module, "log_file", return_value=str(log)):
+        result = module.run()
+    assert not (calls / "errors").exists(), (label, (calls / "errors").read_text())
+    assert (calls / "devices").read_text().split() == list(looked), (label, (calls / "devices").read_text())
+    assert (calls / "mounted").read_text() == (calls / "unmounted").read_text(), (label, "left a mount")
+    assert not list(tmp.iterdir()), (label, "left a directory")
+    return result
+
+
+def passes(label, *args, **kwargs):
+    result = check(label, *args, **kwargs)
+    assert result is None, (label, result)
+
+
+def refused(label, *args, **kwargs):
+    title, message = check(label, *args, **kwargs)
+    assert "Nothing on your disks was changed" in title, (label, title)
+    assert "Manual partitioning" in message and "Install Vesper" in message, (label, message)
+    # The later check's words, true only once the disks may have changed.
+    assert "may already have" not in message and "estart" not in message, (label, message)
+    return message
+
+
+debian, windows, root = ("/dev/sda1", "/boot/efi", False), ("/dev/sda3", "/boot/efi", False), ("", "/", True)
+idle = ("/dev/sda1", "", False)
+
+message = refused("a real log, reusing Debian's ESP", real, looked=["/dev/nbd0p1"])
+assert "/dev/nbd0p1" in message and "Debian" in message, message
+passes("a real log, a new ESP", real.replace('"/boot/efi"', '""').replace('"/" ', '"/boot/efi" '))
+for choice in ("manual", "replace", "alongside"):
+    refused(choice + ", Debian's ESP", start + plan(debian, root), choice=choice, looked=["/dev/sda1"])
+    passes(choice + ", Windows' ESP", start + plan(idle, windows, root), choice=choice, looked=["/dev/sda3"])
+passes("a new ESP beside Debian's", start + plan(idle, ("", "/boot/efi", True), root))
+passes("Debian's ESP, to be formatted", start + plan(("/dev/sda1", "/boot/efi", True), root))
+passes("erase", start + plan(("", "/boot/efi", True), root), choice="erase")
+passes("erase, no list", start, choice="erase")
+passes("BIOS", None, firmwareType="bios")
+refused("unknown firmware", start + plan(windows, root), firmwareType="other")
+
+# Going back to choose again leaves the earlier lists in the log.
+refused("chose Debian's last", start + plan(windows, root) + plan(debian, root), looked=["/dev/sda1"])
+passes("chose Debian's first", start + plan(debian, root) + plan(windows, root), looked=["/dev/sda3"])
+# Nor does a list from an earlier run of the installer count.
+refused("only an earlier run's list", start + plan(windows, root) + start)
+
+refused("no list", start)
+refused("no log", None)
+refused("a list cut short", start + plan(windows, root).split("     claimed")[0])
+refused("no choice recorded", start, partitionChoices=None)
+refused("an unknown mount point for the ESP", start + plan(windows, root), efiSystemPartition=None)
+refused("no ESP", start + plan(idle, root))
+refused("two ESPs", start + plan(debian, windows, root))
+refused("an ESP that can't be read", start + plan(("/dev/sdb9", "/boot/efi", False), root), looked=["/dev/sdb9"])
+
+# A partition that is already mounted is read where it is.
+mounted = work / "already mounted"
+mounted.symlink_to(disks / "sda1")
+target = str(mounted).replace(" ", "\\x20") + "\n"
+refused("Debian's ESP, already mounted", start + plan(debian, root), targets=target)
+passes("Windows' ESP, already mounted", start + plan(windows, root), targets=str(disks / "sda3") + "\n")
+
+# Without its config the job is the later check, which wants a mounted target.
+cal.job.configuration = {}
+assert module.run()[0] == module.TITLE
+
+if os.path.isdir("/proc/self/fd"):
+    with open(log, "w"):
+        assert module.log_file() == str(log)
+PY
+echo 'PASS: Calamares refuses a planned ESP with a Debian boot loader before a disk changes'
 
 esp=$VESPER_ROOT/boot/efi
 packages=$VESPER_ROOT/usr/lib

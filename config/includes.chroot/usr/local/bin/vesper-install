@@ -5,14 +5,14 @@
 # Debian's signed GRUB always reads EFI/debian/grub.cfg on its own EFI partition (ESP) if
 # that file exists. If Vesper is installed to an ESP that already has one (Debian, or a
 # leftover), the computer starts Debian's menu and Vesper is never reached. The installer
-# reuses an existing ESP in its automatic modes, and only shows the layout once it starts
-# writing, so the check runs here, before anything is changed. It is read-only: each ESP
+# reuses an existing ESP in its automatic modes, so the warning comes here, before anyone has
+# made a choice. The check is read-only: each ESP
 # is mounted read-only in a temp dir and unmounted again. The live medium's own disk is
 # skipped (its boot partition has an EFI/debian/grub.cfg of its own).
 #
 # If it finds one, or can't read an ESP, a dialog explains how to give Vesper its own
-# ESP, with Continue and Cancel. The installer's vesper-espcheck step checks again once
-# the disks are mounted.
+# ESP, with Continue and Cancel. The installer's vesper-espcheck step refuses such an ESP
+# before it changes a disk, and looks again once the disks are mounted.
 #
 # One copy runs at a time. On a slow live system the first click can seem to do nothing;
 # a second copy would then race the first for the same mounts and report the ESP as

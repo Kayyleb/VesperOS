@@ -57,9 +57,10 @@ case $version in *[!0-9A-Za-z.~+-]*) fail "unexpected VERSION_ID '$version'" ;; 
 edit "$brand/branding.desc" "s/@VERSION@/$version/g"
 ! grep -q '@VERSION@' "$brand/branding.desc" || fail "@VERSION@ left in branding.desc"
 
-# settings.conf: use the Vesper branding, and run two steps on the installed system
-# before Calamares unmounts it (after the bootloader step): the UEFI fallback boot
-# path (shellprocess_vesper_efi_fallback.conf) and the cleanup of live-session files.
+# settings.conf: use the Vesper branding, define Vesper's own steps (instances:), and run
+# two of them on the installed system before Calamares unmounts it (after the bootloader
+# step): the UEFI fallback boot path (shellprocess_vesper_efi_fallback.conf) and the
+# cleanup of live-session files.
 settings=$cal/settings.conf
 edit "$settings" 's/^branding: debian$/branding: vesper/'
 if ! grep -qx '  - shellprocess@vesper_cleanup' "$settings"; then
@@ -72,8 +73,8 @@ fi
 if ! grep -qx 'instances:' "$settings"; then
 	cat >> "$settings" <<'EOF'
 
-# Vesper: UEFI fallback boot path, and remove live-session-only files from the
-# installed system.
+# Vesper: UEFI fallback boot path, remove live-session-only files from the installed
+# system, and check the plan before a disk is changed.
 instances:
 - id: vesper_efi_fallback
   module: shellprocess
@@ -81,6 +82,9 @@ instances:
 - id: vesper_cleanup
   module: shellprocess
   config: shellprocess_vesper_cleanup.conf
+- id: plan
+  module: vesper-espcheck
+  config: vesper-espcheck-plan.conf
 EOF
 fi
 grep -qx 'branding: vesper' "$settings" || fail "branding not set in $settings"
@@ -136,24 +140,38 @@ if [ "$(grep -c '^[[:space:]]*installEFIFallback:' "$bootloader")" -ne 1 ] ||
 fi
 [ -x "$root/usr/lib/vesper/efi-fallback" ] || fail "missing $root/usr/lib/vesper/efi-fallback"
 
-# settings.conf: the vesper-espcheck job checks the EFI partition right after the
-# installer mounts it and before anything is copied (it stops an install whose EFI
-# partition has Debian's GRUB config: usr/lib/calamares/modules/vesper-espcheck).
+# settings.conf: the vesper-espcheck job stops an install whose EFI partition has Debian's
+# GRUB config (usr/lib/calamares/modules/vesper-espcheck). It runs first of all, on the
+# installer's plan, while no disk has changed yet, and again right after the installer
+# mounts the partition and before anything is copied.
 [ "$(grep -c '^  - mount$' "$settings")" -eq 1 ] || fail "no single '  - mount' step in $settings"
 if ! grep -qx '  - vesper-espcheck' "$settings"; then
-	awk '{ print } $0 == "  - mount" { print "  - vesper-espcheck" }' "$settings" >"$settings.tmp"
+	awk '$0 == "- exec:" { print; print "  - vesper-espcheck@plan"; next }
+		{ print } $0 == "  - mount" { print "  - vesper-espcheck" }' "$settings" >"$settings.tmp"
 	cat "$settings.tmp" >"$settings"
 	rm "$settings.tmp"
 fi
-[ "$(grep -c '^  - vesper-espcheck$' "$settings")" -eq 1 ] ||
-	fail "vesper-espcheck step not added exactly once in $settings"
+for step in vesper-espcheck vesper-espcheck@plan; do
+	[ "$(grep -c "^  - $step\$" "$settings")" -eq 1 ] ||
+		fail "$step step not added exactly once in $settings"
+done
 order=$(awk '/^- exec:$/ { on = 1; next } /^- / { on = 0 }
-	on && /^  - / { sub(/^  - /, ""); printf "%s ", $0; if (++n == 4) exit }' "$settings")
-[ "$order" = "partition mount vesper-espcheck unpackfs " ] ||
-	fail "install steps don't start partition, mount, vesper-espcheck, unpackfs in $settings (order: $order)"
+	on && /^  - / { sub(/^  - /, ""); printf "%s ", $0; if (++n == 5) exit }' "$settings")
+[ "$order" = "vesper-espcheck@plan partition mount vesper-espcheck unpackfs " ] ||
+	fail "install steps don't start vesper-espcheck@plan, partition, mount, vesper-espcheck, unpackfs in $settings (order: $order)"
 for f in module.desc main.py; do
 	[ -f "$root/usr/lib/calamares/modules/vesper-espcheck/$f" ] ||
 		fail "missing $root/usr/lib/calamares/modules/vesper-espcheck/$f"
+done
+grep -qx 'when: plan' "$cal/modules/vesper-espcheck-plan.conf" 2>/dev/null ||
+	fail "no 'when: plan' in $cal/modules/vesper-espcheck-plan.conf"
+# The first check reads the plan from these texts in the installer's log. Without them it
+# would refuse every install that keeps a disk's contents.
+for module in "$root"/usr/lib/*/calamares/modules/partition/libcalamares_viewmodule_partition.so; do
+	for text in 'Building partition information map' 'mapping for' 'mountPoint:' claimed; do
+		LC_ALL=C grep -qF "$text" "$module" 2>/dev/null ||
+			fail "Calamares' partition module no longer logs '$text' (vesper-espcheck reads it): $module"
+	done
 done
 
 # welcome.conf: Vesper has no support, known-issues or release-notes pages yet.

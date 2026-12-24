@@ -119,7 +119,8 @@ computer's boot menu next to the other system.
   If Windows uses BitLocker, have the recovery key ready before installing.
 - **Debian (and systems that use Debian's boot loader):** Vesper needs its own EFI
   partition, because Debian's signed GRUB always opens Debian's menu. "Install Vesper"
-  warns when it finds one. In the installer choose **Manual partitioning**, create a
+  warns when it finds one, and the installer refuses to share it before it changes
+  anything on the disk. In the installer choose **Manual partitioning**, create a
   512 MiB FAT32 partition with mount point `/boot/efi` and the `boot` flag, and leave the
   existing EFI partition unmounted and unformatted.
 - Pick which system to start from the computer's boot menu (often F12, F11 or Esc).

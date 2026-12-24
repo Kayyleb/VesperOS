@@ -54,8 +54,8 @@ Results:
 
 Calamares can't create a second ESP in its automatic modes: "Install alongside" and "Replace
 a partition" reuse an existing ESP, and offer a chooser when there are several. Calamares
-publishes the partition layout only when installation starts, after the confirmation. So a
-job can't check it before the disk is changed.
+publishes the partition layout to jobs only at the end of the partition step, after the
+disk has changed. Its log has the same layout before that, from the Summary page (step 2).
 
 1. **Warn before the installer opens.**
    - The "Install Vesper" icon runs a small `vesper-install` wrapper. It finds every ESP
@@ -70,9 +70,27 @@ job can't check it before the disk is changed.
    - It changes nothing on disk, and works with AI and network off.
    - Wording: "An EFI partition with a Debian boot loader". The dialog doesn't claim which
      system owns it.
-2. **Backstop job, `vesper-espcheck`.**
-   - A Calamares Python job, in the exact order `partition → mount → vesper-espcheck →
-     unpackfs`. The hook asserts that order, and that the job appears exactly once.
+2. **Refuse a bad choice before the disk changes: `vesper-espcheck@plan`** (2026-12-24, from
+   Codex's review; before that only the backstop below refused, after "Install alongside"
+   had already shrunk a partition).
+   - The same Python job as the backstop, first in the exec sequence, before `partition`.
+   - Calamares 3.3.14 gives a job there only the kind of install (`partitionChoices`). The
+     layout is in its log: the Summary page calls `FillGlobalStorageJob`'s description,
+     which logs every partition's device (empty if new), mount point and "claimed" (will be
+     formatted), at every debug level. The job reads the last such list of this run.
+   - It mounts the chosen ESP read-only and refuses it if it holds `EFI/debian/grub.cfg` or
+     can't be read. It also refuses no ESP, two ESPs, and a list it can't find. A new ESP,
+     one that will be formatted, and "Erase disk" pass.
+   - The message says that nothing on the disks was changed, and gives the manual steps.
+   - The hook fails the build if Calamares' partition module no longer has the log's texts.
+   - Checked with trixie's Calamares 3.3.14 on a scratch disk in a VM (arm64, partition and
+     mount steps only): "Install alongside" and manual reuse of Debian's ESP are refused
+     with the partition table and ESP byte-identical; a second, clean ESP, a new ESP and
+     "Erase disk" go through both checks.
+
+   **Backstop, `vesper-espcheck`.**
+   - In the exact order `vesper-espcheck@plan → partition → mount → vesper-espcheck →
+     unpackfs`. The hook asserts that order, and that each appears exactly once.
    - It finds the `partitions[]` row whose `mountPoint` is `/boot/efi`, and checks with
      `findmnt` that this device is the one mounted under `rootMountPoint/boot/efi`.
    - It fails if:
@@ -87,9 +105,21 @@ job can't check it before the disk is changed.
    - Today `installEFIFallback` (Debian's Calamares config) and our `vesper_efi_fallback`
      step write `EFI/BOOT/BOOTX64.EFI` even on a shared ESP. On a Windows disk that
      replaces the copy Windows uses after an NVRAM reset.
-   - New rule: set `installEFIFallback: false`. Write the fallback (and keep
-     `force_efi_extra_removable` for upgrades) only when `EFI/BOOT/BOOTX64.EFI` is absent
-     or already Vesper's shim.
+   - Rule: set `installEFIFallback: false`, and `force_efi_extra_removable` false, so
+     neither Calamares nor a GRUB or shim update writes `EFI/BOOT`.
+     `/usr/lib/vesper/efi-fallback` does, only when the whole folder is Vesper's: empty or
+     missing, or every file in it has the checksum Vesper recorded for it in
+     `EFI/vesper/fallback.sha256` on the same ESP.
+   - The same signed shim in `BOOTX64.EFI` proves nothing: another system has the same shim
+     with its own GRUB beside it. A missing `BOOTX64.EFI` beside other files doesn't either.
+     (Until 2026-12-24 both counted as Vesper's; found by Codex's review.)
+   - After each apt run a hook refreshes a set that is still Vesper's. If another system has
+     taken it (Windows installed later), the record goes and Vesper never writes there again.
+   - Reinstalling Vesper on the same ESP finds the record and updates the set. An ESP from a
+     Vesper before 2026-12-24 has no record, so its old set stays; its `fbx64.efi` still
+     starts the new `EFI/vesper`.
+   - On firmware that only starts `EFI/BOOT`, a Vesper that left another system's set alone
+     can't be started. That is the price of not breaking the other system; the log says so.
    - The step's errors stop the install instead of being ignored.
 4. **The manual path.** Calamares lets the user create the ESP and continue.
    - `grub-install --efi-directory=/boot/efi` targets the mounted partition.
@@ -115,8 +145,8 @@ Tests (Codex):
   - passes on an empty ESP, `EFI/ubuntu` and `EFI/Microsoft`;
   - skips BIOS installs.
 - Fallback rule:
-  - writes when `EFI/BOOT` is absent or holds Vesper's shim;
-  - leaves a foreign `BOOTX64.EFI` byte-for-byte unchanged.
+  - writes when `EFI/BOOT` is absent, empty or matches Vesper's record;
+  - leaves any other set byte-for-byte unchanged, at install and after a GRUB update.
 - Hook: the exact sequence order, and `installEFIFallback: false`.
 
 VM (Claude), in the order users will meet it:
@@ -157,8 +187,8 @@ Debian 13's official nocloud image as the existing system, disk grown to 40 GB):
 8. Found and fixed: a slow first double-click on "Install Vesper" plus a second one ran
    two launchers that raced for the same mount, and the warning called the clean ESP
    unreadable. The launcher now holds a flock until the installer exits.
-Follow-up (from Codex's PR review, not in this PR): the fallback decision is made once, at
-install time. If `EFI/BOOT` was empty then and Windows is installed later on the same ESP,
+Follow-up (from Codex's PR review; fixed 2026-12-24, step 3): the fallback decision was
+made once, at install time. If `EFI/BOOT` was empty then and Windows is installed later on the same ESP,
 GRUB package updates still rewrite the fallback, because debconf
 `force_efi_extra_removable` stays true. Windows keeps booting from its own entry; only its
 NVRAM-reset fallback is lost. Fix later with a check before each GRUB update (apt
