@@ -165,11 +165,12 @@ initramfs_conf() {
 		grep -E '^(MODULES|COMPRESS|COMPRESSLEVEL)='
 }
 
-# What the initrd holds: MB by folder, three levels deep or one level below a firmware
-# or drivers folder, largest first.
+# What each initrd holds, after a line with its name: MB by folder, three levels deep or
+# one level below a firmware or drivers folder, largest first.
 initrd_contents() {
 	for f in "$root"/run/live/medium/live/initrd.img-*; do
 		[ -f "$f" ] || continue
+		echo "image ${f##*/}"
 		lsinitramfs -l "$f" 2>/dev/null | awk '
 			$1 ~ /^-/ {
 				n = split($NF, p, "/")
@@ -188,11 +189,12 @@ initrd_contents() {
 	done
 }
 
-# Whether the initrd has drivers ordinary computers boot with, and the data-centre ones
-# vesper-trim takes out. tests/boot/check-initrd.sh reads it.
+# Whether each initrd has drivers ordinary computers boot with, and the data-centre ones
+# vesper-trim takes out. tests/boot/check-initrd.sh reads both.
 initrd_modules() {
 	for f in "$root"/run/live/medium/live/initrd.img-*; do
 		[ -f "$f" ] || continue
+		echo "image ${f##*/}"
 		lsinitramfs "$f" 2>/dev/null | awk '
 			/\.ko(\.[a-z]+)?$/ { m = $0; sub(/.*\//, "", m); sub(/\.ko(\.[a-z]+)?$/, "", m); gsub(/-/, "_", m); has[m] = 1 }
 			END {
