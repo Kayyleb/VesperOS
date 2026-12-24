@@ -25,6 +25,8 @@ while IFS= read -r file; do
 		tools/gen/installer.py) ;;
 	# Starting from the disk: boot loader, kernel, initramfs, encryption.
 	config/includes.chroot/usr/lib/vesper/efi-fallback | config/includes.chroot/etc/default/grub* | \
+		config/includes.chroot/usr/lib/vesper/disk-unlock | config/includes.chroot/usr/share/initramfs-tools/* | \
+		config/includes.chroot/usr/lib/systemd/sleep.conf.d/* | \
 		config/includes.chroot/etc/grub.d/* | config/includes.chroot/etc/initramfs-tools/* | \
 		config/includes.chroot/etc/crypttab* | config/includes.chroot/etc/cryptsetup* | \
 		config/includes.chroot/etc/kernel/* | config/includes.chroot/etc/apt/apt.conf.d/* | \
@@ -43,7 +45,7 @@ while IFS= read -r file; do
 		config/includes.chroot/usr/share/applications/org.vesper.welcome.* | config/hooks/live/0450-* | \
 		src/vesper-welcome/*) ;;
 	# What this test is made of.
-	tests/boot/install-* | tests/boot/hmp.py | tests/boot/check-privacy.sh | tests/boot/check-build-id.sh | \
+	tests/boot/install-* | tests/boot/hmp.py | tests/boot/frame_color.py | tests/boot/check-privacy.sh | tests/boot/check-build-id.sh | \
 		tests/boot/publish.py | config/includes.chroot/usr/lib/vesper/boot-profile | \
 		config/includes.chroot/usr/lib/systemd/system/vesper-boot-profile.service | config/hooks/live/0460-* | \
 		config/hooks/live/0100-* | .github/workflows/build-iso.yml) ;;

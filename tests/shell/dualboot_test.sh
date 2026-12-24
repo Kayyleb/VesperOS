@@ -48,6 +48,10 @@ case $tool in
             exit "$lsblk_status"
         elif [ "$#" = 3 ] && [ "$1" = -rnpo ] && [ "$2" = PKNAME ] && [ "$3" = "$medium_source" ]; then
             awk -v source="$3" '$1 == source {print $2}' "$disks/rows"
+        elif [ "$#" = 3 ] && [ "$1" = -dnro ] && [ "$2" = PTTYPE ]; then
+            printf %s "$3" >"$calls/asked"
+            [ -s "$calls/table" ] || exit 1
+            cat "$calls/table"
         else
             bad_call "$@"
         fi ;;
@@ -535,6 +539,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 job, work = map(Path, sys.argv[1:])
@@ -553,6 +558,10 @@ target.mkdir(parents=True)
 row = {"mountPoint": esp, "device": device}
 settings = dict(firmwareType="efi", efiSystemPartition=esp, rootMountPoint=str(root), partitions=[row])
 findmnt_args = ["-rno", "SOURCE", "--mountpoint", str(target)]
+
+
+real_check_mounts = module.check_mounts
+module.check_mounts = lambda partitions, root: None  # / and /boot have their own cases below
 
 
 def check(label, values, *, success=False, findmnt=False, sources=(device,), status=0):
@@ -578,7 +587,8 @@ def check(label, values, *, success=False, findmnt=False, sources=(device,), sta
         return result[1]
 
 
-check("BIOS", {"firmwareType": "bios"}, success=True)
+check("BIOS", {"firmwareType": "bios", "rootMountPoint": str(root)}, success=True)
+check("BIOS, not mounted", {"firmwareType": "bios"})
 check("unknown firmware", dict(settings, firmwareType="other"))
 for key in ("firmwareType", "rootMountPoint", "efiSystemPartition"):
     check("missing " + key, {k: v for k, v in settings.items() if k != key})
@@ -647,6 +657,49 @@ for error in (FileNotFoundError(errno.ENOENT, "file disappeared"), OSError(errno
 config.unlink()
 config.mkdir()
 check("directory named grub.cfg", settings, findmnt=True, success=True)
+
+# / and /boot: what findmnt says is mounted where, on UEFI and BIOS alike.
+module.check_mounts = real_check_mounts
+plain = [{"mountPoint": "/", "device": "/dev/sda3"}, {"mountPoint": "/boot", "device": "/dev/sda2"}]
+secret = [{"mountPoint": "/", "device": "/dev/sda3", "luksMapperName": "luks-1", "luksPassphrase": "s3cret"}, plain[1]]
+unused = {"mountPoint": "", "device": "/dev/sdb1"}
+opened = {"": "/dev/mapper/luks-1", "/boot": "/dev/sda2"}
+
+
+def mounts(label, partitions, mounted, wrong=None):
+    """mounted: {place below the target: what findmnt prints for it}; wrong: part of the reason."""
+    def findmnt(args, **kwargs):
+        assert args[:4] == ["findmnt", *findmnt_args[:3]] and args[4].startswith(str(root)), (label, args)
+        source = mounted.get(args[4][len(str(root)):], "")
+        return SimpleNamespace(returncode=0 if source else 1, stdout=source + "\n")
+
+    cal.values.clear()
+    cal.values.update(firmwareType="bios", rootMountPoint=str(root), partitions=partitions)
+    cal.warnings.clear()
+    with patch.object(module.subprocess, "run", side_effect=findmnt):
+        result = module.run()
+        cal.values.update(firmwareType="efi", efiSystemPartition=esp, partitions=[*partitions, row])
+        mounted[esp] = device
+        same = module.run()
+    if wrong is None:
+        assert result is None and same is None, (label, result, same)
+        return
+    assert result == same and wrong in result[1], (label, result, same)
+    assert result[0] == module.MOUNT_TITLE and "Restart the computer" in result[1], (label, result)
+    assert "s3cret" not in "".join(result) + "".join(cal.warnings), label
+
+
+mounts("plain", [unused, *plain], {"": "/dev/sda3", "/boot": "/dev/sda2"})
+mounts("no /boot of its own", [plain[0]], {"": "/dev/sda3"})
+mounts("Btrfs", plain, {"": "/dev/sda3[/@]", "/boot": "/dev/sda2"})
+mounts("encrypted", secret, dict(opened))
+mounts("/boot was not mounted", secret, {"": "/dev/mapper/luks-1"}, "/dev/sda2 isn't mounted at")
+mounts("/ was not mounted", secret, {"/boot": "/dev/sda2"}, "/dev/mapper/luks-1 isn't mounted at")
+mounts("another /boot", secret, dict(opened, **{"/boot": "/dev/sdb2"}), "/dev/sdb2 is mounted at")
+mounts("the encrypted partition itself", secret, dict(opened, **{"": "/dev/sda3"}), "/dev/sda3 is mounted at")
+mounts("two on /boot", secret, dict(opened, **{"/boot": "/dev/sda2\n/dev/sdb2"}), "More than one file system")
+mounts("two for /boot", [*secret, plain[1]], dict(opened), "mount point /boot, not 2")
+mounts("nothing for /", [plain[1]], dict(opened), "mount point /, not 0")
 PY
 echo 'PASS: Calamares validates firmware, selected device, mount and Debian GRUB paths'
 
@@ -719,19 +772,29 @@ for name, config in (("sda1", "EFI/debian/grub.cfg"), ("sda3", "EFI/Microsoft/x"
 
 
 def plan(*rows):
-    """A partition list as Calamares logs it: (device, mount point, will be formatted)."""
+    """A partition list as Calamares logs it: (device, mount point, will be formatted), and
+    "secret" for an encrypted one. A text starts another disk."""
     text = "2026-12-24 - 00:29:50 [6]:     Building partition information map \n"
-    for device, mount_point, claimed in rows:
+    if not isinstance(rows[0], str):
+        rows = ("/dev/sda", *rows)
+    for row in rows:
+        if isinstance(row, str):
+            text += '2026-12-24 - 00:29:50 [6]:     .. partitions on "%s" \n' % row
+            continue
+        device, mount_point, claimed, *secret = row
         text += ('2026-12-24 - 00:29:50 [6]:     ..  mapping for "%s" "%s" \n     partlabel :   "" \n'
                  '     mountPoint: :   "%s" \n     fs: :   "fat32" \n     claimed :   "%s" \n'
                  % (device, device or "New Partition", mount_point, str(claimed).lower()))
+        if secret:
+            text += '     luksMapperName: :   "" \n'
     return text + "2026-12-24 - 00:29:50 [6]:     Something else \n"
 
 
-def check(label, text, *, choice="manual", looked=(), targets="", busy=0, **values):
+def check(label, text, *, choice="manual", looked=(), targets="", busy=0, table="gpt", **values):
     """Run the job on this log. looked: the devices it may mount; busy: how many times
     unmounting fails."""
     os.environ["umount_busy"] = str(busy)
+    (calls / "table").write_text(table)
     (calls / "umounts").write_text("")
     cal.job.configuration = {"when": "plan"}
     cal.values.clear()
@@ -777,7 +840,7 @@ idle = ("/dev/sda1", "", False)
 
 message = refused("a real log, reusing Debian's ESP", real, looked=["/dev/nbd0p1"])
 assert "/dev/nbd0p1" in message and "Debian" in message, message
-passes("a real log, a new ESP", real.replace('"/boot/efi"', '""').replace('"/" ', '"/boot/efi" '))
+passes("a real log, that ESP formatted", real.replace('claimed :   "false"', 'claimed :   "true"', 1))
 for choice in ("manual", "replace", "alongside"):
     refused(choice + ", Debian's ESP", start + plan(debian, root), choice=choice, looked=["/dev/sda1"])
     passes(choice + ", Windows' ESP", start + plan(idle, windows, root), choice=choice, looked=["/dev/sda3"])
@@ -793,7 +856,43 @@ message = refused("erase, with an ESP chosen on another disk before", both, choi
 assert "another disk" in message and "/dev/sda1" in message, message
 refused("erase, but the plan reuses Debian's ESP", start + plan(debian, root), choice="erase", looked=["/dev/sda1"])
 refused("erase, but the plan has no ESP", start + plan(idle, root), choice="erase")
-passes("BIOS", None, firmwareType="bios")
+passes("BIOS, erase, no log", None, choice="erase", firmwareType="bios")
+refused("BIOS, no log", None, firmwareType="bios")
+passes("BIOS, no ESP", start + plan(root), firmwareType="bios", efiSystemPartition=None)
+
+# Encryption, on UEFI and BIOS: GRUB must not have to open the disk.
+efi, boot, closed = ("", "/boot/efi", True), ("", "/boot", True), ("", "/", True, "secret")
+for firmware in ("efi", "bios"):
+    for choice in ("erase", "manual", "replace", "alongside"):
+        label = firmware + ", " + choice
+        passes(label + ", encrypted", start + plan(efi, boot, closed), choice=choice, firmwareType=firmware)
+        passes(label + ", not encrypted", start + plan(efi, boot, root), choice=choice, firmwareType=firmware)
+        for rows in ((efi, closed), (efi, ("", "/boot", True, "secret"), closed)):
+            message = refused(label + ", encrypted without /boot", start + plan(*rows), choice=choice, firmwareType=firmware)
+            assert "mount point /boot" in message and "not encrypted" in message, message
+    passes("an encrypted /home as well", start + plan(efi, boot, closed, ("", "/home", True, "secret")), firmwareType=firmware)
+    # What an earlier system left on / or /boot must go. Other partitions may keep theirs.
+    for rows in ((("/dev/sda2", "/boot", False), closed), (("/dev/sda2", "/boot/", False), root),
+                 (boot, ("/dev/sda3", "/", False, "secret")), (("/dev/sda3", "/", False),)):
+        message = refused("keeps what is there", start + plan(efi, *rows), firmwareType=firmware)
+        assert "would keep what is on it" in message and "/dev/sda" in message and "Format" in message, message
+    passes("formats what is there", start + plan(efi, ("/dev/sda2", "/boot", True), ("/dev/sda3", "/", True, "secret")),
+           firmwareType=firmware)
+    passes("keeps /home", start + plan(efi, boot, closed, ("/dev/sda4", "/home", False)), firmwareType=firmware)
+    message = refused("two /boot", start + plan("/dev/sda", efi, boot, closed, "/dev/sdb", ("/dev/sdb1", "/boot", True)),
+                      choice="erase", firmwareType=firmware)
+    assert "/dev/sdb1" in message and "another disk" in message, message
+    refused("two /", start + plan(efi, boot, closed, root), firmwareType=firmware)
+    refused("no /", start + plan(efi, boot), firmwareType=firmware)
+    # An old partition table, or none that can be read, has no sure room for two more.
+    for table in ("dos", ""):
+        for choice in ("replace", "alongside"):
+            message = refused("an old table", start + plan("/dev/sdb", idle, "/dev/sda", efi, boot, closed),
+                              choice=choice, table=table, firmwareType=firmware)
+            assert "/dev/sda" in message and "primary" in message, message
+            assert (calls / "asked").read_text() == "/dev/sda", "asked about another disk"
+        for choice in ("erase", "manual"):
+            passes("an old table, " + choice, start + plan(efi, boot, closed), choice=choice, table=table, firmwareType=firmware)
 refused("unknown firmware", start + plan(windows, root), firmwareType="other")
 
 # Going back to choose again leaves the earlier lists in the log.
@@ -826,7 +925,7 @@ passes("Windows' ESP, already mounted", start + plan(windows, root), targets=str
 
 # Without its config the job is the later check, which wants a mounted target.
 cal.job.configuration = {}
-assert module.run()[0] == module.TITLE
+assert module.run()[0] == module.MOUNT_TITLE
 
 if os.path.isdir("/proc/self/fd"):
     with open(log, "w"):

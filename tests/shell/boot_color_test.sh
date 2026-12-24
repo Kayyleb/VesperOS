@@ -270,6 +270,41 @@ if diff_of desktop signature >"$work/out" 2>"$work/error" || [ -s "$work/out" ];
     echo 'FAIL: --diff accepted a file that is not a PNG' >&2
     exit 1
 fi
+# --lines: a text console's lines, and 0 for anything else.
+python3 -I - "$work" <<'PY'
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+
+def frame(name, height, *lit):
+    """200 wide and black, with gray from column 0: (first row, rows, pixels)."""
+    rows = [bytes(601)] * height
+    for top, count, wide in lit:
+        rows[top:top + count] = [b"\0" + b"\xaa" * wide * 3 + bytes(600 - wide * 3)] * count
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    (Path(sys.argv[1]) / (name + ".png")).write_bytes(
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 200, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+text = [(2, 10, 20), (18, 10, 30), (34, 10, 20)]
+frame("lines-none", 400)
+frame("lines-three", 400, *text)
+frame("lines-cursor", 400, *text, (62, 2, 8))
+frame("lines-last", 400, *text, (390, 10, 20))
+frame("lines-box", 400, *text, (100, 61, 1))
+frame("lines-picture", 400, *text, (100, 60, 60))
+PY
+for case in 'none 0' 'three 3' 'cursor 3' 'last 4' 'box 0' 'picture 0'; do
+    set -- $case
+    actual=$(python3 -I tests/boot/frame_color.py --lines "$work/lines-$1.png")
+    [ "$actual" = "$2" ] || { echo "FAIL: --lines for $1 says $actual, not $2" >&2; exit 1; }
+done
+echo 'PASS: --lines counts lines of text, not the cursor, a menu in a box or a picture'
 echo 'PASS: --diff reports the changed-pixel share, compares channels strictly above 24, rejects mismatched frames'
 
 ovmf=$work/ovmf
