@@ -221,7 +221,9 @@ commands, because the first is cheap enough for every build and the second is no
    installation scripts and lists in dpkg's database. That catches a file that was overwritten
    (`includes.chroot` is copied over the packages and wins silently) and a package somebody
    built again under Debian's version. A `.deb` that can't be had fails the check. Files we
-   change on purpose are on the same list, by exact name, and never programs or firmware;
+   change on purpose are on the same list, by exact name, and never programs or firmware, and
+   so are the data files a package ships empty for its installation script to fill (aspell's
+   word lists), whose `.deb` must have them empty;
    diversions (os-release) are followed. Settings in `/etc` may be changed, unless they are
    scripts or programs.
 
@@ -237,8 +239,8 @@ commands, because the first is cheap enough for every build and the second is no
 ```
 debian/       Debian source packages, one folder each
 vesper/       git archive of the exact commit
-packages/     source packages of Vesper's own packages (vesper-search, with its crates)
-fluent/       the pinned icon archive
+packages/     source packages of Vesper's own packages: vesper-search with its crates,
+              vesper-icons-fluent with the pinned icon archive, and the others
 build/        build.log, live-build's version, the builder image's digest
 MANIFEST.json
 README        how to rebuild a package, vesper-search and the ISO
@@ -328,8 +330,7 @@ What the checks can't see:
   - Publishing refuses a `.deb` without its source, and pruning keeps a source for three
     years after its `.deb` is gone. Only Vesper's packages, so it stays small (12 MB for
     each version of `vesper-search`).
-  - The ISO's bundle holds these same source packages (`packages/`); Fluent's replaces
-    `fluent/` now that it is one.
+  - The ISO's bundle holds these same source packages (`packages/`).
 - A package we rebuild from Debian with changes counts as ours: our changed source goes in.
 
 ## 4. Knowing which commit an ISO came from
@@ -429,7 +430,8 @@ Debian without network.
    - Codex's review (2026-12-23) got a clean report for a rebuilt Debian package, an extra
      program in our own package and one in the initrd, because the image's own database was
      believed. Hence the comparison with the `.deb`s. A test system of 1,131 packages took 78
-     seconds, with part of the `.deb`s fetched, and no false alarm.
+     seconds, with part of the `.deb`s fetched, and no false alarm. The next real ISO (1,821
+     packages, 51 seconds) gave 23 files to explain, all of them aspell's word lists.
    - Questions to Debian's servers may take five minutes in all, and a server that times out
      isn't asked again, so that the report always comes.
    - Crates have a checksum in the manifest but no size: `Cargo.lock` doesn't have it.
