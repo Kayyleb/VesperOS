@@ -123,7 +123,11 @@ shot() {
 # The guest's serial ports, each a file: live-status and so on. mark NAME: only what comes
 # after this counts for has and await.
 mark() { from=$(wc -c <"$tmp/$1.raw"); }
-has() { tail -c "+$((from + 1))" "$tmp/$1.raw" | tr -d '\r' | grep -aEq -- "$2"; }
+has() { tail -c "+$((from + 1))" "$tmp/$1.raw" | plain | grep -aEq -- "$2"; }
+# The firmware and GRUB write to every port, and their last codes for colors and the cursor
+# stand before the guest's first word, on the same line.
+escape=$(printf '\033')
+plain() { tr -d '\r' | LC_ALL=C sed "s/$escape\[[0-9;?=]*[A-Za-z]//g"; }
 
 # await SECONDS NAME PATTERN: wait for it. Stops at once if the installer gives up.
 await() {
@@ -453,7 +457,7 @@ shot end
 await_end 120 || fail 'the installed system did not turn off'
 note "installed: off after $(since) s"
 
-answers=$(cat live-status.raw installed-status.raw | tr -d '\r' | grep -aE '^(ok|bad): ')
+answers=$(cat live-status.raw installed-status.raw | plain | grep -aE '^(ok|bad): ')
 printf '%s\n' "$answers" >&2
 bad=$(printf '%s\n' "$answers" | grep '^bad: ' | tr '\n' ' ')
 [ -z "$bad" ] || fail "$bad(installed-status.txt)"

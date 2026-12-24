@@ -233,7 +233,7 @@ def press(name):
                 write("serial", "Slot 0 opened")
                 state["page"] = "greeter"
                 if fault != "asks-again":
-                    write("status", "on: installed", "on: greeter")
+                    write("status", "\x1b[0m\x1b[30m\x1b[40m\x1b[2J\x1b[001;001H\x1b[0m\x1b[37m\x1b[40mon: installed", "on: greeter")
             else:
                 write("serial", "error: access denied.")
         elif page == "greeter" and entered == state["disk"]["password"]:
