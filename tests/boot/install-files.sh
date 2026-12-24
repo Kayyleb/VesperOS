@@ -2,13 +2,20 @@
 # Does a change need the install test (install-test.sh)? It takes too long for every push, so
 # CI runs it on main, in builds started by hand, and for branches that change one of these.
 #
-#   git diff --name-only BASE... | sh tests/boot/install-files.sh
+#   sh tests/boot/install-files.sh BASE      what this branch changed since it left BASE
+#   ... | sh tests/boot/install-files.sh     a list of files
 #
-# Prints the files that ask for it, and fails if there are none. tests/install_test.sh fails
+# Prints the files that ask for it, and fails if there are none. If git can't say what
+# changed, the test is needed. tests/install_test.sh fails
 # when a file whose name says installer, boot loader, disk or login is not covered here, or a
 # package that ships such files.
 set -eu
 
+if [ $# -gt 0 ]; then
+	changed=$(git diff --name-only "$1...HEAD") || { echo "git can't compare with $1"; exit 0; }
+	printf '%s\n' "$changed" | sh "$0"
+	exit
+fi
 while IFS= read -r file; do
 	case $file in
 	# The installer, what it installs from and what it runs.
@@ -30,9 +37,16 @@ while IFS= read -r file; do
 		src/vesper-theme/usr/share/sddm/*) ;;
 	# The package with the boot files.
 	src/vesper-branding/*) ;;
+	# Welcome, whose first button starts the installer, and how it opens at login.
+	config/includes.chroot/usr/local/bin/vesper-welcome | config/includes.chroot/usr/share/vesper/welcome/* | \
+		config/includes.chroot/usr/lib/vesper/raise-window | config/includes.chroot/etc/xdg/autostart/* | \
+		config/includes.chroot/usr/share/applications/org.vesper.welcome.* | config/hooks/live/0450-* | \
+		src/vesper-welcome/*) ;;
 	# What this test is made of.
 	tests/boot/install-* | tests/boot/hmp.py | tests/boot/check-privacy.sh | tests/boot/check-build-id.sh | \
-		config/includes.chroot/usr/lib/vesper/boot-profile | .github/workflows/build-iso.yml) ;;
+		tests/boot/publish.py | config/includes.chroot/usr/lib/vesper/boot-profile | \
+		config/includes.chroot/usr/lib/systemd/system/vesper-boot-profile.service | config/hooks/live/0460-* | \
+		config/hooks/live/0100-* | .github/workflows/build-iso.yml) ;;
 	*) continue ;;
 	esac
 	echo "$file"

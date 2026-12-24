@@ -48,7 +48,7 @@ jobs:
         id: install
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] ||
-            git diff --name-only origin/main...HEAD | sh tests/boot/install-files.sh; then
+            sh tests/boot/install-files.sh origin/main; then
             echo needed=yes >>"$GITHUB_OUTPUT"
           fi
 
@@ -294,7 +294,7 @@ jobs:
       - name: Check the installed system's firewall, AppArmor and commit
         if: needs.check.outputs.install == 'yes'
         run: |
-          sh tests/boot/check-privacy.sh install-shots/installed-profile.txt
+          sh tests/boot/check-privacy.sh install-shots/installed-profile.txt installed
           sh tests/boot/check-build-id.sh install-shots/installed-profile.txt "$GITHUB_SHA"
 
       - name: Everything in the ISO has its source
