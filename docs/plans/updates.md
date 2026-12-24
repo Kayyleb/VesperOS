@@ -61,7 +61,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
-| `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `vesper-branding` (its icon) |
+| `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | the KDE settings pages its tiles open |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
