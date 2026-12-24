@@ -871,12 +871,23 @@ run_case 'installer: cleanup module removes installer helpers, the live-session 
 # The packages step removes calamares-settings-debian from the installed system, and autoremove
 # what only it needed. A package we list by name is wanted for its own sake, and stays.
 check_installer_leaves() {
-    if grep -rqE '^calamares$' config/package-lists/*.list.chroot; then
+    for list in "${1:-config/package-lists}"/*.list.chroot; do list_packages "$list"; done >"$work/chroot.packages"
+    if grep -qx calamares "$work/chroot.packages"; then
         echo 'calamares is listed by name, so it stays on installed systems' >&2
         return 1
     fi
-    grep -qx calamares-settings-debian config/package-lists/base.list.chroot
+    grep -qx calamares-settings-debian "$work/chroot.packages"
 }
 run_case 'installer: calamares itself is not listed, so it leaves with its settings' check_installer_leaves
+notices_listed_calamares() {
+    for line in calamares 'kdialog calamares' '  calamares  # the installer'; do
+        rm -rf "$work/lists"
+        mkdir "$work/lists"
+        cp config/package-lists/*.list.chroot "$work/lists/"
+        printf '%s\n' "$line" >>"$work/lists/desktop.list.chroot"
+        if check_installer_leaves "$work/lists" 2>/dev/null; then echo "not noticed: $line" >&2; return 1; fi
+    done
+}
+run_case 'installer: notices calamares anywhere on a line of a package list' notices_listed_calamares
 run_case 'installer: EFI fallback module runs one required command in the target chroot' check_efi_fallback_module
 exit "$failed"
