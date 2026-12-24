@@ -255,6 +255,9 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
     let (tx, rx) = std::sync::mpsc::channel();
     let wake = Arc::new(EventFd::new()?);
     let their_wake = Arc::clone(&wake);
+    // Here, not in the thread: at idle priority it may not run for a while, and until then
+    // `Status` would report the last writer's state ("current" with no index open).
+    setup.counters.set_state(State::Starting);
     let join = std::thread::Builder::new()
         .name("vesper-search writer".into())
         .spawn(move || {
@@ -384,6 +387,8 @@ impl WriterThread {
     /// `Stop` or `Off` also ends the wait: the bus thread drops its reader before
     /// sending either.
     fn release_reader(&mut self) -> Option<Cmd> {
+        // First: "current" must mean that searches have an index to read.
+        self.setup.counters.set_state(State::Starting);
         self.setup.counters.epoch.store(0, Ordering::Release);
         self.note(Note::DropReader);
         loop {

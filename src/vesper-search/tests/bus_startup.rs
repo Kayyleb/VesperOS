@@ -4,12 +4,12 @@
 mod busenv;
 mod common;
 
-use busenv::{ERR, Env, exited_cleanly, wait};
+use busenv::{Client, Daemon, ERR, Env, exited_cleanly, wait};
 use common::output_with_timeout;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use vesper_search::policy::Policy;
 use vesper_search::runner::parse_id;
@@ -495,4 +495,57 @@ fn an_index_replaced_by_rename_is_noticed_and_serves_matches_again() {
             .any(|i| i.text == "keepme.txt" && ![old, supplied].contains(&parse_id(&i.id).unwrap().0))
     });
     c.wait_state("current");
+}
+
+/// The daemon with one indexed file, its writer thread held while the returned file exists
+/// (`hold_writer.c`).
+fn with_held_writer(env: &Env) -> (Daemon, Client, PathBuf) {
+    env.t.dir("home");
+    env.t.file("home/keepme.txt");
+    let hold = env.t.path("hold-writer");
+    let mut cmd = env.command();
+    busenv::preload(&env.t, "hold_writer.c", &mut cmd);
+    let d = env.spawn_logged(
+        "held.log",
+        cmd.arg("daemon").env("VESPER_TEST_HOLD_WRITER", &hold),
+    );
+    let c = env.client();
+    wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
+    c.wait_match("keepme", "keepme.txt");
+    c.wait_state("current");
+    (d, c, hold)
+}
+
+/// Waits until the writer is held; then the state must not be the last writer's, and once let
+/// go, "current" means that searches find files.
+fn not_current_until_it_is(c: &Client, hold: &Path) {
+    wait("the writer to be held", 20, || {
+        hold.with_extension("held").exists()
+    });
+    assert!(c.find("keepme").is_empty(), "no index is open");
+    assert_eq!(c.state(), "starting");
+    fs::remove_file(hold).unwrap();
+    c.wait_state("current");
+    assert_eq!(c.names("keepme"), ["keepme.txt"]);
+}
+
+#[test]
+fn turned_on_again_the_state_is_starting_until_the_new_index_is_ready() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c, hold) = with_held_writer(&env);
+    c.ok("SetEnabled", false);
+    fs::write(&hold, "").unwrap();
+    c.ok("SetEnabled", true);
+    not_current_until_it_is(&c, &hold);
+}
+
+#[test]
+fn while_a_replaced_index_is_built_again_the_state_is_starting() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c, hold) = with_held_writer(&env);
+    let replacement = env.t.path("replacement.sqlite");
+    drop(Store::open(&replacement).unwrap());
+    fs::write(&hold, "").unwrap();
+    fs::rename(replacement, env.db()).unwrap();
+    not_current_until_it_is(&c, &hold);
 }
