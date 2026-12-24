@@ -313,7 +313,7 @@ fn a_corrupt_index_is_deleted_and_rebuilt() {
         *b = 0xA5;
     }
     fs::write(&db, &bytes).unwrap();
-    fs::write(t.path("index.sqlite-wal"), b"stale").unwrap();
+    fs::write(t.path("index.sqlite-wal"), common::sqlite_side_contents("-wal")).unwrap();
     let store = Store::open(&db).unwrap();
     assert_eq!(store.entry_count().unwrap(), 0);
     let f = t.file("home/rebuilt-file.txt");
@@ -632,9 +632,13 @@ fn delete_index_removes_the_database_and_its_side_files() {
         let store = Store::open(&db).unwrap();
         store.begin_crawl().unwrap();
     }
-    fs::write(t.path("index.sqlite-wal"), b"x").unwrap();
-    fs::write(t.path("index.sqlite-shm"), b"x").unwrap();
-    fs::write(t.path("index.sqlite-journal"), b"x").unwrap();
+    for s in ["-wal", "-shm", "-journal"] {
+        fs::write(
+            t.path(&format!("index.sqlite{s}")),
+            common::sqlite_side_contents(s),
+        )
+        .unwrap();
+    }
     vesper_search::store::delete_index(&db, vesper_search::store::APPLICATION_ID).unwrap();
     for f in [
         "index.sqlite",

@@ -210,3 +210,16 @@ pub fn stored_opens(db: &rusqlite::Connection) -> Vec<(i64, f64, i64)> {
         .collect::<rusqlite::Result<_>>()
         .unwrap()
 }
+
+/// What SQLite writes at the start of a side file, with something after it.
+#[allow(dead_code)]
+pub fn sqlite_side_contents(suffix: &str) -> Vec<u8> {
+    let mut bytes = match suffix {
+        "-wal" => 0x377f0682u32.to_be_bytes().to_vec(),
+        "-shm" => 3_007_000u32.to_ne_bytes().to_vec(),
+        "-journal" => vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        _ => panic!("unknown side file {suffix}"),
+    };
+    bytes.extend_from_slice(b"payload");
+    bytes
+}

@@ -537,6 +537,11 @@ plasma-workspace 6.3.
   writer has published a ready epoch, which it does once `Store::open` returns. Before
   it closes, deletes or reopens the index, the writer clears the epoch, asks the bus
   thread to drop its reader and waits for the answer.
+  Files are only ever deleted in the folder that is locked, through its open descriptor:
+  a link on the way may lead to another folder by then, whose index is another process's.
+  Side files go only if they are SQLite's (their first bytes); with any other file under
+  one of those names nothing is deleted, and the index isn't opened for writing either,
+  because SQLite deletes a `-journal` it can't read.
 - **Starting:** `RequestName` with `DO_NOT_QUEUE` first; if another instance has the name,
   exit 0. A policy file that doesn't parse leaves the index untouched and the bus up in
   the `error` state (Settings shows the line; `ResetPolicy` writes the default). With

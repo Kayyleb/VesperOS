@@ -88,7 +88,8 @@ fn started_with_search_off_the_daemon_deletes_the_index() {
     env.t.file("home/doc-one.txt");
     index_home(&env);
     for suffix in ["-wal", "-shm"] {
-        fs::write(format!("{}{suffix}", env.db().display()), b"left").unwrap();
+        let left = common::sqlite_side_contents(suffix);
+        fs::write(format!("{}{suffix}", env.db().display()), left).unwrap();
     }
     write_policy(&env, |p| p.enabled = false);
     let _d = env.daemon("daemon.log");
@@ -603,4 +604,57 @@ fn an_index_searches_cant_open_is_an_error_logged_once_until_it_opens() {
     assert!(!c.status().contains_key("reason"));
     assert_eq!(said(), 2);
     d.assert_private(&env, &["keepme"]);
+}
+
+/// The link to the index's folder is changed to a folder with an index of its own, which
+/// another process is writing: nothing there may be touched until that lock is free, and then
+/// that index is used, not made anew.
+#[test]
+fn recovery_leaves_the_index_of_a_folder_it_hasnt_locked_alone() {
+    let Some(env) = Env::new() else { return };
+    let (db, name) = (env.db(), "index.sqlite");
+    let db_dir = db.parent().unwrap();
+    let (first, next) = (env.t.dir("first-index"), env.t.dir("next-index"));
+    fs::create_dir_all(db_dir.parent().unwrap()).unwrap();
+    symlink(&first, db_dir).unwrap();
+    let (d, c) = env.running(&["keep.txt"]);
+    c.wait_state("current");
+    c.ok("SetRememberOpens", true);
+
+    let other = next.join(name);
+    let made = env
+        .command()
+        .args(["index", "--db"])
+        .arg(&other)
+        .arg(env.home())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let incarnation = {
+        let s = Store::open(&other).unwrap();
+        let keep = s.find(&env.home().join("keep.txt")).unwrap().unwrap();
+        assert!(s.record_open(keep, store::unix_now()).unwrap());
+        assert!(s.checkpoint().unwrap());
+        s.incarnation().unwrap()
+    };
+    let lock = store::lock_writer(&other).unwrap();
+    let before = fs::read(&other).unwrap();
+
+    let new_link = env.t.path("new-index-link");
+    symlink(&next, &new_link).unwrap();
+    fs::rename(new_link, db_dir).unwrap();
+    // The old index goes; its WAL, with names in it, is the daemon's to clear up.
+    assert!(first.join(format!("{name}-wal")).exists());
+    fs::remove_file(first.join(name)).unwrap();
+    wait("the writer to wait for the lock", 20, || c.state() == "busy");
+    assert!(other.exists(), "the other process's index is gone: {}", d.logs());
+    assert_eq!(fs::read(&other).unwrap(), before);
+    assert_eq!(fs::read_dir(&first).unwrap().count(), 0, "{}", d.logs());
+    drop(lock);
+
+    c.wait_match("keep", "keep.txt");
+    c.wait_state("current");
+    let s = Store::open_read(&other).unwrap();
+    assert_eq!(s.incarnation().unwrap(), incarnation);
+    assert_eq!(s.open_scores(store::unix_now()).unwrap().len(), 1);
 }

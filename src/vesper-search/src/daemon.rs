@@ -333,18 +333,30 @@ impl WriterThread {
             // Before opening: a removal or replacement from here on is seen.
             let index_watch =
                 IndexWatch::new(&db).map_err(|e| format!("can't watch the index folder: {e}"))?;
-            store::remove_orphan_side_files(&db).map_err(|e| e.private())?;
+            // A link on the way to the index was changed since it was locked: what is there
+            // now is another process's, perhaps. Lock that.
+            if !store::is_in(&db, &lock) {
+                continue;
+            }
+            // Its name there, should the path itself become a link.
+            let name = db.file_name().unwrap_or_default().to_owned();
+            store::remove_orphans_in(&lock, &name).map_err(|e| e.private())?;
             let store = Store::open_with(&db, Arc::clone(&self.setup.mime)).map_err(|e| e.private())?;
             match self.session(store, &index_watch, &mut policy)? {
                 Ended::Stop => return Ok(()),
                 Ended::Off => {
                     // Side files too, even without a main file: a WAL left alone holds
                     // names and opens.
-                    let r = store::delete_index(&db, store::APPLICATION_ID)
-                        .and_then(|()| store::remove_orphan_side_files(&db))
-                        .map_err(|e| e.private());
+                    let mut r = store::delete_index_in(&lock, &name, store::APPLICATION_ID)
+                        .and_then(|()| store::remove_orphans_in(&lock, &name));
+                    let moved = !store::is_in(&db, &lock);
                     drop(lock);
-                    self.note(Note::Deleted(r));
+                    if moved {
+                        // Another folder is at the path now: no index there either, once
+                        // that one is locked.
+                        r = r.and_then(|()| crate::delete_index_now(&db));
+                    }
+                    self.note(Note::Deleted(r.map_err(|e| e.private())));
                     return Ok(());
                 }
                 Ended::Gone => {
@@ -352,7 +364,14 @@ impl WriterThread {
                     // A file renamed over the index is discarded too: SQLite leaves the
                     // old index's WAL when its file has moved, and that WAL would join
                     // whatever is at the name now. The index is rebuilt from the disk.
-                    if let Err(e) = store::delete_index(&db, store::APPLICATION_ID) {
+                    // All in the folder that is locked. If the path leads elsewhere now, an
+                    // index left in the old one stays: its folder was moved, or a link was.
+                    let r = if store::is_in(&db, &lock) {
+                        store::delete_index_in(&lock, &name, store::APPLICATION_ID)
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(e) = r.and_then(|()| store::remove_orphans_in(&lock, &name)) {
                         eprintln!("vesper-search: can't clear the index: {}", e.private());
                     }
                     drop(lock);

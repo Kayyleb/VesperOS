@@ -8,11 +8,11 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -215,7 +215,7 @@ impl fmt::Display for Error {
             Error::NotAnIndex => {
                 write!(
                     f,
-                    "the index file exists and is not a vesper-search index; left it alone"
+                    "the index file, or one beside it, exists and is not a vesper-search index; left it alone"
                 )
             }
             Error::InUse => write!(
@@ -607,24 +607,46 @@ fn random_i64() -> i64 {
 /// Deletes the index and the files SQLite keeps beside it. Close every connection to
 /// it first. Only an index with the application id `id` is deleted ([`APPLICATION_ID`]
 /// for the names index, `content::APPLICATION_ID` for the content index; anything else:
-/// `NotAnIndex`), and its side files go first, so an interrupted delete can be finished
-/// by calling this again. With no index there, nothing is touched.
+/// `NotAnIndex`), and only with side files that are SQLite's: with any other file under
+/// one of their names, nothing is. The side files go first, so an interrupted delete can be
+/// finished by calling this again. With no index there, nothing is touched.
 pub fn delete_index(path: &Path, id: i32) -> Result<()> {
     let path = follow_link(path)?;
-    match existing(&path, id)? {
-        Existing::Nothing => return Ok(()),
-        Existing::Empty | Existing::Other => return Err(Error::NotAnIndex),
-        Existing::Ours => {}
+    match open_folder(&path) {
+        Ok(folder) => delete_index_in(&folder, name_of(&path)?, id),
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
-    check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
-    check_owner(&path)?;
-    for suffix in SIDE_FILES.iter().chain(&[""]) {
-        match fs::remove_file(with_suffix(&path, suffix)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+}
+
+/// [`delete_index`] of the index called `name` in this very folder ([`lock_writer`]'s),
+/// wherever its path leads by now.
+pub fn delete_index_in(folder: &File, name: &OsStr, id: i32) -> Result<()> {
+    match look(folder, name)? {
+        Found::Nothing => return Ok(()),
+        Found::Other => return Err(Error::NotAnIndex),
+        Found::File(f, uid) => {
+            if !matches!(kind_of(&f, id)?, Existing::Ours) {
+                return Err(Error::NotAnIndex);
+            }
+            check_folder_is(&folder.metadata()?)?;
+            if uid != euid() {
+                return Err(Error::UnsafeFolder);
+            }
         }
     }
-    Ok(())
+    let sides = SIDE_FILES.map(|suffix| with_suffix(Path::new(name), suffix));
+    for (side, suffix) in sides.iter().zip(SIDE_FILES) {
+        match look(folder, side.as_os_str())? {
+            Found::Nothing => {}
+            Found::File(f, uid) if uid == euid() && looks_like_sqlite(&f, suffix) => {}
+            _ => return Err(Error::NotAnIndex),
+        }
+    }
+    for side in &sides {
+        unlink_in(folder, side.as_os_str())?;
+    }
+    unlink_in(folder, name)
 }
 
 /// With no index at `path`, removes side files left beside it (from an index deleted
@@ -633,39 +655,105 @@ pub fn delete_index(path: &Path, id: i32) -> Result<()> {
 /// id: it acts only when there is no file at all.)
 pub fn remove_orphan_side_files(path: &Path) -> Result<()> {
     let path = follow_link(path)?;
-    let Some(dir) = path.parent() else {
-        return Err(Error::NotAnIndex);
-    };
-    check_folder(dir)?;
-    if !matches!(existing(&path, APPLICATION_ID)?, Existing::Nothing) {
+    remove_orphans_in(&open_folder(&path)?, name_of(&path)?)
+}
+
+/// [`remove_orphan_side_files`] of the index called `name` in this very folder.
+pub fn remove_orphans_in(folder: &File, name: &OsStr) -> Result<()> {
+    check_folder_is(&folder.metadata()?)?;
+    if !matches!(look(folder, name)?, Found::Nothing) {
         return Ok(());
     }
     for suffix in SIDE_FILES {
-        let side = with_suffix(&path, suffix);
-        match fs::symlink_metadata(&side) {
-            Ok(m) if m.is_file() && looks_like_sqlite(&side, suffix) => {
-                check_owner(&side)?;
-                match fs::remove_file(&side) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
+        let side = with_suffix(Path::new(name), suffix);
+        // Anything else under that name isn't SQLite's: leave it, and creating the
+        // index will refuse.
+        if let Found::File(f, uid) = look(folder, side.as_os_str())? {
+            if looks_like_sqlite(&f, suffix) {
+                if uid != euid() {
+                    return Err(Error::UnsafeFolder);
                 }
+                unlink_in(folder, side.as_os_str())?;
             }
-            // Anything else under that name isn't SQLite's: leave it, and creating the
-            // index will refuse.
-            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The name and the folder of the index at `path` (absolute, not a link).
+pub(crate) fn name_of(path: &Path) -> Result<&OsStr> {
+    path.file_name().ok_or(Error::NotAnIndex)
+}
+
+fn open_folder(path: &Path) -> Result<File> {
+    Ok(File::open(path.parent().ok_or(Error::NotAnIndex)?)?)
+}
+
+/// Whether the index at `path` is in `folder`: a link on the way there may have been changed
+/// since `folder` was opened, or the folder moved.
+pub fn is_in(path: &Path, folder: &File) -> bool {
+    let there = follow_link(path).and_then(|p| Ok(open_folder(&p)?.metadata()?));
+    match (there, folder.metadata()) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// What a name in a folder is.
+enum Found {
+    Nothing,
+    /// A regular file, and its owner.
+    File(File, u32),
+    /// A folder, a link, a device.
+    Other,
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+/// Opens `name` in `folder` for reading, without following a link or waiting for a pipe.
+fn look(folder: &File, name: &OsStr) -> Result<Found> {
+    let name = c_name(name)?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: a valid descriptor and C string.
+    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOENT) => Ok(Found::Nothing),
+            // A link, or a socket.
+            Some(libc::ELOOP | libc::ENXIO | libc::EOPNOTSUPP) => Ok(Found::Other),
+            _ => Err(e.into()),
+        };
+    }
+    // SAFETY: a new descriptor no one else owns.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let m = file.metadata()?;
+    Ok(if m.is_file() {
+        Found::File(file, m.uid())
+    } else {
+        Found::Other
+    })
+}
+
+fn unlink_in(folder: &File, name: &OsStr) -> Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: a valid descriptor and C string.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e.into());
         }
     }
     Ok(())
 }
 
 /// Whether a side file holds what SQLite writes there (or nothing), so a file of the
-/// user's that happens to share the name is never removed.
-fn looks_like_sqlite(side: &Path, suffix: &str) -> bool {
-    use std::io::Read;
+/// user's that happens to share the name is never removed. A file of zeros is SQLite's too:
+/// it writes a journal's header last, and a crash can leave a WAL or its index so.
+fn looks_like_sqlite(mut f: &File, suffix: &str) -> bool {
     let mut head = [0u8; 8];
-    let Ok(mut f) = File::open(side) else {
-        return false;
-    };
     let mut n = 0;
     while n < head.len() {
         match f.read(&mut head[n..]) {
@@ -674,7 +762,7 @@ fn looks_like_sqlite(side: &Path, suffix: &str) -> bool {
             Err(_) => return false,
         }
     }
-    if n == 0 {
+    if head == [0; 8] {
         return true;
     }
     match suffix {
@@ -692,6 +780,21 @@ fn looks_like_sqlite(side: &Path, suffix: &str) -> bool {
     }
 }
 
+/// Refuses an index (`NotAnIndex`) with a file beside it, under a side file's name, that isn't
+/// SQLite's: opened for writing, SQLite would write over a `-wal` or `-shm` and take a
+/// `-journal` for its own, and delete it.
+fn check_side_files(path: &Path) -> Result<()> {
+    let folder = open_folder(path)?;
+    for suffix in SIDE_FILES {
+        match look(&folder, name_of(&with_suffix(path, suffix))?)? {
+            Found::Nothing => {}
+            Found::File(f, _) if looks_like_sqlite(&f, suffix) => {}
+            _ => return Err(Error::NotAnIndex),
+        }
+    }
+    Ok(())
+}
+
 /// Takes the writer lock for the index at `path`: an exclusive `flock` on its folder,
 /// held until the returned handle is dropped. The daemon and the `index` command take
 /// it, so only one process writes an index. `InUse` if another holds it.
@@ -699,8 +802,7 @@ pub fn lock_writer(path: &Path) -> Result<File> {
     // The folder of the file SQLite will open (a link at `path` followed once, as in
     // `open`), so two paths to one index take one lock.
     let path = follow_link(path)?;
-    let dir = path.parent().ok_or(Error::NotAnIndex)?;
-    let folder = File::open(dir)?;
+    let folder = open_folder(&path)?;
     // SAFETY: a plain flock on a descriptor we own.
     if unsafe { libc::flock(folder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let e = io::Error::last_os_error();
@@ -816,7 +918,10 @@ fn euid() -> u32 {
 /// its side files between our checks. Only the folder holding the index is checked,
 /// not the ones above it (as ssh does for its own folder).
 pub(crate) fn check_folder(dir: &Path) -> Result<()> {
-    let m = fs::metadata(dir)?;
+    check_folder_is(&fs::metadata(dir)?)
+}
+
+fn check_folder_is(m: &fs::Metadata) -> Result<()> {
     let owner_ok = m.uid() == euid() || m.uid() == 0;
     let mode = m.mode();
     let shared = mode & 0o022 != 0 && mode & 0o1000 == 0;
@@ -859,11 +964,15 @@ pub(crate) enum Existing {
 
 /// What `path` holds, `Ours` only for a SQLite database with the application id `id`.
 pub(crate) fn existing(path: &Path, id: i32) -> io::Result<Existing> {
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Existing::Nothing),
         Err(e) => return Err(e),
     };
+    kind_of(&file, id)
+}
+
+fn kind_of(mut file: &File, id: i32) -> io::Result<Existing> {
     let mut header = [0u8; 72];
     let mut n = 0;
     while n < header.len() {
@@ -1057,7 +1166,7 @@ impl Store {
         let store = match existing(&path, APPLICATION_ID)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Nothing => Self::create(&path, &mime)?,
-            Existing::Ours => match Self::open_ours(&path, &mime) {
+            Existing::Ours => match check_side_files(&path).and_then(|()| Self::open_ours(&path, &mime)) {
                 Err(e) if e.needs_rebuild() => {
                     delete_index(&path, APPLICATION_ID)?;
                     Self::create(&path, &mime)?
