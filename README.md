@@ -87,9 +87,8 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 There is no download yet; the first public release will come with its complete source. Until
 then, build the ISO yourself (Docker, Python 3 and about 15 GB of free disk; `make iso`
-first builds Vesper's own packages and runs `tools/stage-debs.sh dist`,
-`tools/default-wallpapers.py` and `tools/build-id.sh`, which a direct `lb build` needs run
-first, too):
+first builds Vesper's own packages and runs `tools/stage-debs.sh dist` and
+`tools/build-id.sh`, which a direct `lb build` needs run first, too):
 
 ```sh
 make iso      # build vesper-*.iso, replacing the last one (10-40 minutes the first time)
@@ -138,6 +137,7 @@ computer's boot menu next to the other system.
 | `config/` | Package lists, build hooks, and files copied into the image |
 | `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them) (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and Settings, File Search or `vesper-file-search vesper` switches to it for a trial and starts the service) |
 | `src/vesper-icons-fluent/` | How the [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons become a package: upstream's release, pinned in `tools/fetch-fluent.sh`, with Vesper's changes |
+| `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
 | `tools/` | Generators and helper scripts |

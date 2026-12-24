@@ -64,7 +64,7 @@ fonts-noto
 fonts-noto-color-emoji
 # Icons: Fluent, not in Debian; from our own package, vesper-icons-fluent (src/).
 
-# Renders the wallpaper SVGs to PNG during the build (0150-wallpaper hook)
+# Draws the installer's pictures (0400 hook) and the boot menu's background (live-build)
 librsvg2-bin
 # The pages its Bluetooth, Display, Power and About tiles open (otherwise only
 # Recommends of plasma-desktop).

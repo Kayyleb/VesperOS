@@ -6,4 +6,5 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential debhelper cargo rustc libsqlite3-dev libdbus-1-dev pkgconf \
       lintian python3 xz-utils ca-certificates curl \
+      librsvg2-bin qml-qt6 qml6-module-qtquick \
  && rm -rf /var/lib/apt/lists/*

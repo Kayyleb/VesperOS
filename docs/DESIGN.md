@@ -27,6 +27,9 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 (hover, scrim, shadow, selection alpha), the window surfaces and the semantic colors
 (link, visited, negative, neutral, positive). Change a value there, then run `make gen`:
 
+The files the look is made of are in `src/vesper-theme/usr`, which becomes the `vesper-theme`
+package.
+
 - `tools/gen/logo.py` writes the logo (below): the mark for light and dark backgrounds and
   the app icon, in `design/logo/` and as the `vesper` icon (os-release `LOGO`, the dock's
   launcher button). The other generators draw the mark from the same tokens.
@@ -34,7 +37,7 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
   text color falls under 4.5:1 contrast against its background.
 - `tools/gen/wallpaper.py` writes the `Vesper` wallpaper package as SVGs, one per screen
-  size for light and dark; the image build renders them to PNG. Pictures in
+  size for light and dark; the build of the `vesper-theme` package renders them to PNG. Pictures in
   `default-wallpapers/` take its place as the default (see the README there).
 - `tools/gen/lookandfeel.py` writes the Vesper Light and Vesper Dark global themes and
   their desktop layout (top bar and dock).

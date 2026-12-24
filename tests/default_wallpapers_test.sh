@@ -1,11 +1,12 @@
 #!/bin/sh
 # default-wallpapers/: the pictures there now, tools/default-wallpapers.py on made-up ones, the
-# hook that installs them, and the live session's switch for the boot test. All writes go to a
+# script that adds them to the vesper-theme package, and the live session's switch for the
+# boot test. All writes go to a
 # temporary directory.
 set -eu
 cd "$(dirname "$0")/.."
 tool=tools/default-wallpapers.py
-hook=config/hooks/live/0152-default-wallpapers.hook.chroot
+finish=src/vesper-theme/wallpapers.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -221,6 +222,9 @@ PY
 			folder
 			python3 "$tool" --source "$src" --add "$work/turned.$format" --name "my photo" >"$work/log" 2>&1 ||
 				{ fail "--add ($format, orientation $1): $(cat "$work/log")"; continue; }
+			# Its last line is the next command, as it must be typed here.
+			(cd / && eval "set -- $(tail -n 1 "$work/log")" && cd "$OLDPWD" && [ "$1 $2" = 'git add' ] && [ -f "$3" ]) ||
+				fail "--add doesn't end with the git add command: $(tail -n 1 "$work/log")"
 			sips -s format bmp "$src/my photo.jpg" --out "$work/result.bmp" >/dev/null 2>&1
 			[ "$(python3 -I "$work/bands.py" read "$work/result.bmp")" = "$2" ] ||
 				fail "--add ($format, orientation $1) shows $(python3 -I "$work/bands.py" read "$work/result.bmp"), expected $2"
@@ -234,69 +238,91 @@ else
 	echo 'SKIP: --add (it needs macOS)'
 fi
 
-# ---- the hook ----
-image() { # a new image root with the generated wallpaper
+# ---- the package ----
+image() { # a new package root with the generated wallpaper
 	n=$((n + 1))
 	root=$work/root$n
-	mkdir -p "$root/usr/share/wallpapers" "$root/usr/src/vesper" "$root/usr/share/sddm/themes/breeze"
-	cp -R config/includes.chroot/usr/share/wallpapers/Vesper "$root/usr/share/wallpapers/"
+	mkdir -p "$root/usr/share/wallpapers" "$root/pictures" "$root/usr/share/sddm/themes/vesper"
+	cp -R src/vesper-theme/usr/share/wallpapers/Vesper "$root/usr/share/wallpapers/"
 	for svg in "$root"/usr/share/wallpapers/Vesper/contents/images*/*.svg; do
-		mv "$svg" "${svg%.svg}.png" # as the 0150 hook leaves them
+		mv "$svg" "${svg%.svg}.png" # drawing them is in tests/gen_test.sh
 	done
 }
-install_them() { VESPER_ROOT="$root" sh "$hook" >"$work/log" 2>&1; }
-login() { readlink "$root/usr/share/sddm/themes/breeze/login-background"; }
+install_them() { sh "$finish" "$root/usr/share" "$root/pictures" >"$work/log" 2>&1; }
+login() { readlink "$root/usr/share/sddm/themes/vesper/login-background"; }
 
 image
-mkdir "$root/usr/src/vesper/wallpapers"
-install_them || fail "hook, empty folder: $(cat "$work/log")"
-[ "$(ls "$root/usr/share/wallpapers")" = Vesper ] || fail 'hook, empty folder: the wallpapers changed'
-[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "hook, empty folder: login screen $(login)"
-[ -s "$root/usr/share/sddm/themes/breeze/login-background" ] || fail 'hook, empty folder: the login link leads nowhere'
+install_them || fail "package, empty folder: $(cat "$work/log")"
+[ "$(ls "$root/usr/share/wallpapers")" = Vesper ] || fail 'package, empty folder: the wallpapers changed'
+[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "package, empty folder: login screen $(login)"
+[ -s "$root/usr/share/sddm/themes/vesper/login-background" ] || fail 'package, empty folder: the login link leads nowhere'
 
 folder
 make_picture "$src/light.jpg" jpg 3840 2160
 make_picture "$src/dark.jpg" jpg 2560 1600
 make_picture "$src/lake.png" png 100 100
 image
-out=$root/usr/src/vesper/wallpapers
-run || fail 'hook: cannot make packages'
-install_them || fail "hook, own pictures: $(cat "$work/log")"
-[ "$(ls "$root/usr/share/wallpapers" | tr '\n' ' ')" = 'Vesper Vesper-lake VesperMoon ' ] || fail "hook, own pictures: $(ls "$root/usr/share/wallpapers")"
-[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/2560x1600.jpg ] || fail "hook, own pictures: login screen $(login)"
-cmp -s "$src/light.jpg" "$root/usr/share/wallpapers/Vesper/contents/images/3840x2160.jpg" || fail 'hook: the default is not the picture'
-python3 -I - "$root/usr/share/wallpapers/VesperMoon" <<'PY' || fail 'hook: the generated wallpaper'
+out=$root/pictures
+run || fail 'package: cannot make packages'
+install_them || fail "package, own pictures: $(cat "$work/log")"
+[ "$(ls "$root/usr/share/wallpapers" | tr '\n' ' ')" = 'Vesper Vesper-lake VesperMoon ' ] || fail "package, own pictures: $(ls "$root/usr/share/wallpapers")"
+[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/2560x1600.jpg ] || fail "package, own pictures: login screen $(login)"
+cmp -s "$src/light.jpg" "$root/usr/share/wallpapers/Vesper/contents/images/3840x2160.jpg" || fail 'package: the default is not the picture'
+python3 -I - "$root/usr/share/wallpapers/VesperMoon" <<'PY' || fail 'package: the generated wallpaper'
 import json, pathlib, sys
 moon = pathlib.Path(sys.argv[1])
 plugin = json.load(open(moon / "metadata.json"))["KPlugin"]
 assert (plugin["Id"], plugin["Name"]) == ("VesperMoon", "Vesper Moon"), plugin
 assert (moon / "contents/images_dark/3840x2160.png").is_file()
 PY
-before=$(cd "$root" && find . | sort)
-install_them || fail "hook, second run: $(cat "$work/log")"
-[ "$(cd "$root" && find . | sort)" = "$before" ] || fail 'hook, second run: something changed'
 
 # Two names must not collide, and sizes are numbers (3840 is more than 960).
 image
-mkdir -p "$root/usr/src/vesper/wallpapers/Vesper-lake/contents" "$root/usr/share/wallpapers/Vesper-lake"
-if install_them; then fail 'hook: replaced a wallpaper that is there'; fi
-grep -q 'named Vesper-lake already' "$work/log" || fail 'hook: must name the wallpaper that is there'
+mkdir -p "$root/pictures/Vesper-lake/contents" "$root/usr/share/wallpapers/Vesper-lake"
+if install_them; then fail 'package: replaced a wallpaper that is there'; fi
+grep -q 'named Vesper-lake already' "$work/log" || fail 'package: must name the wallpaper that is there'
 image
-mkdir "$root/usr/src/vesper/wallpapers"
-echo small >"$root/usr/share/wallpapers/Vesper/contents/images_dark/960x540.png"
-install_them || fail "hook, sizes: $(cat "$work/log")"
-[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "hook, sizes: login screen $(login)"
+for sub in images images_dark; do echo small >"$root/usr/share/wallpapers/Vesper/contents/$sub/960x540.png"; done
+install_them || fail "package, sizes: $(cat "$work/log")"
+[ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "package, sizes: login screen $(login)"
 
 image
-if install_them; then fail 'hook: accepted a build without tools/default-wallpapers.py'; fi
-grep -q 'make iso runs' "$work/log" || fail 'hook: must say what is missing'
+mv "$root/pictures" "$root/elsewhere"
+if install_them; then fail 'package: accepted a build without tools/default-wallpapers.py'; fi
+if python3 "$tool" >"$work/log" 2>&1; then fail 'no --out: must say so'; fi
+grep -q -- '--out is needed' "$work/log" || fail 'no --out: must say so'
+
+# ---- Qt opens every picture ----
+mkdir "$work/qt"
+cat >"$work/qt/qml6" <<'FAKE'
+#!/bin/sh
+file=$(sed -n 's|^ *source: "file://\(.*\)"$|\1|p' "$1")
+echo "$file" >>"$OPENED"
+if [ -f "$file" ] && ! grep -q broken "$file"; then echo 'qml: PICTURE ok'; else echo 'qml: PICTURE bad'; fi
+FAKE
+printf '#!/bin/sh\nshift\nexec "$@"\n' >"$work/qt/timeout"
+chmod +x "$work/qt/qml6" "$work/qt/timeout"
+checks() { : >"$work/opened"; OPENED="$work/opened" PATH="$work/qt:$PATH" sh src/vesper-theme/check-pictures.sh "$1" >"$work/log" 2>&1; }
+image
+mkdir -p "$root/usr/share/wallpapers/Vesper-misty lake/contents/images"
+echo fine >"$root/usr/share/wallpapers/Vesper-misty lake/contents/images/1x1.jpg"
+checks "$root/usr/share" || fail "check-pictures refuses good pictures: $(cat "$work/log")"
+(cd "$root/usr/share" && pwd && find wallpapers -name '*x*.*g' | sort) | sed '1h;1d;G;s|\(.*\)\n\(.*\)|\2/\1|' >"$work/want"
+sort "$work/opened" | diff "$work/want" - >&2 || fail 'check-pictures must open every picture'
+[ "$(wc -l <"$work/opened")" -eq 11 ] || fail "check-pictures opened $(wc -l <"$work/opened") pictures, not 11"
+echo broken >"$root/usr/share/wallpapers/Vesper/contents/images_dark/1440x900.png"
+if checks "$root/usr/share"; then fail 'check-pictures accepts a broken picture'; fi
+grep -q 'open .*images_dark/1440x900.png' "$work/log" || fail 'check-pictures must name the broken picture'
+mkdir -p "$work/none/wallpapers"
+if checks "$work/none"; then fail 'check-pictures accepts a package without any picture'; fi
 
 # ---- the wiring ----
-awk '/^iso:/ { on = 1; next } /^[^[:space:]#]/ { on = 0 }
-	on && /default-wallpapers\.py$/ { made = 1 }
-	on && /build-id\.sh$/ { exit !made }' Makefile || fail 'make iso must run default-wallpapers.py before build-id.sh'
-[ -e "$(echo config/hooks/live/0160-*)" ] || fail 'no 0160 hook: check the order again'
-grep -qx 'Image=Vesper' config/includes.chroot/usr/share/plasma/look-and-feel/org.vesper.desktop/contents/defaults ||
+rules=src/vesper-theme/debian/rules
+awk '/^\tpython3 tools\/default-wallpapers\.py --source default-wallpapers --out debian\/pictures$/ { made = 1 }
+	made && /^\tsh wallpapers\.sh \$\(share\) debian\/pictures$/ { finished = 1 }
+	finished && /^\tsh check-pictures\.sh \$\(share\)$/ { checked = 1 }
+	END { exit !checked }' $rules || fail 'the package must make the wallpapers, add them and let Qt open them'
+grep -qx 'Image=Vesper' src/vesper-theme/usr/share/plasma/look-and-feel/org.vesper.desktop/contents/defaults ||
 	fail 'the default wallpaper is not the Vesper package'
 
 # The live session shows the generated wallpaper in the boot test, and only there.

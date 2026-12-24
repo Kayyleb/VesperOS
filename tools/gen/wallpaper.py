@@ -7,7 +7,7 @@ Writes DIR/metadata.json, DIR/contents/images/WxH.svg (light) and
 DIR/contents/images_dark/WxH.svg (dark), one per size in tokens.wallpaper.sizes.
 Each SVG is the 1440x900 prototype scene cropped like CSS "xMidYMid slice"
 (scaled to cover, centered) so it renders at exactly WxH with no stretching.
-The image build turns each SVG into WxH.png (config/hooks/live/0150-wallpaper.hook.chroot);
+The vesper-theme package's build turns each SVG into WxH.png (src/vesper-theme/wallpapers.sh);
 Plasma then picks images_dark by itself when the color scheme is dark.
 Stale WxH.svg files in those directories are removed.
 """
@@ -20,7 +20,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tokens as T  # noqa: E402
 
-OUT = os.path.join(T.ROOT, "config", "includes.chroot", "usr", "share", "wallpapers", "Vesper")
+OUT = os.path.join(T.ROOT, "src", "vesper-theme", "usr", "share", "wallpapers", "Vesper")
 SIZE_NAME = re.compile(r"^\d+x\d+\.svg$")
 
 

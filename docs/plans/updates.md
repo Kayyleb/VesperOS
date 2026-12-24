@@ -58,7 +58,7 @@ pattern for the rest ("How a package is made", below):
 | Package | Holds | Depends on (examples) |
 |---|---|---|
 | `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo | as now |
-| `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build), a `vesper` SDDM theme | `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
+| `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icons, the os-release divert and `LOGO=`, GRUB settings | `base-files` |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports |
@@ -101,7 +101,7 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   package: their hashes must be the ones in its `.dsc`, and they must hold what the
   checkout does, or the build stops and asks for a new version.
 - **Raising the version is checked three times.** On every push CI compares the branch with
-  where it left `main` (`tools/deb-version.sh`): changed code needs a new version, changed
+  where it left `main` (`tools/deb-version.sh`; on `main`, with what it was before the push): changed code needs a new version, changed
   packaging a new revision, one per pull request (only a warning until the first package
   is published). `ORIG_DIR` catches it when building.
   Publishing refuses different bytes under an existing version (step 4 of the order of
@@ -110,6 +110,16 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
 - **Fluent's version** is its release's date (`2026.07.27-1+deb13`), from the pin in
   `tools/fetch-fluent.sh`: commit and SHA-256. A new pin needs a new version, a change to
   Vesper's patches or its extra icon a new revision.
+- **`vesper-theme`'s source** also holds `design/tokens.json`, the generators and
+  `default-wallpapers/`, which its files are made from; the build checks that they agree. So
+  a new color or picture needs a new version of it (`sh tools/new-version.sh vesper-theme
+  "What changed"` writes the entry).
+- **A newer Breeze** could need a file that the `vesper` login theme doesn't link to. There is
+  no upper version limit on `sddm-theme-breeze` for that: apt would then hold Plasma back, or
+  remove `vesper-theme` and with it the whole look. Without the file, SDDM falls back
+  to its plain built-in login screen (tried with the real greeter). Trixie keeps Plasma 6.3, and
+  `tests/packages/vesper-theme.sh`, which compares the theme with Breeze's real files, fails
+  before a rebuild for a newer Plasma (backports, Debian 14) is published.
 - **Folders and links:** dpkg never turns a folder into a link, or a link into a folder, when
   it upgrades a package; it leaves what is there. Fluent is mostly links, so compare a new
   release's with the old one's. A change needs `debian/maintscript` (`dir_to_symlink`,
@@ -153,8 +163,9 @@ Rules:
     ufw's debconf question in the image before ufw is configured. A package's `postinst`
     would be too late for that.
   - The login screen: a `vesper` SDDM theme that inherits Breeze (Breeze's background
-    is read from its own theme folder, which Vesper must not write to), selected in
-    `/usr/lib/sddm/sddm.conf.d/` so the login-screen settings page overrides it (done in
+    is read from its own theme folder, which Vesper must not write to; SDDM has no
+    inheritance, so the theme is links to Breeze's files and a `theme.conf` of its own),
+    selected in `/usr/lib/sddm/sddm.conf.d/` so the login-screen settings page overrides it (done in
     PR #28 for today's settings). Tested with the real greeter: Vesper's background shows,
     and a theme the user picks wins.
   - GRUB: only `/etc/default/grub.d/vesper.cfg`, then `update-grub` in `postinst` when
@@ -300,9 +311,10 @@ Every release, in CI:
    installed-disk fixture kept (CI artifacts expire after days), the first one before the
    second release needs it.
 
-Weekly, without a release: the launcher and Settings checks (`0430`, `0420`) run against
-current trixie, because the launcher uses Plasma's private `kicker` module and a Debian
-point release could change it on installed machines.
+Weekly, without a release: the launcher and Settings checks (`0430`, `0420`) and
+`tests/packages/vesper-theme.sh` run against current trixie, because the launcher uses
+Plasma's private `kicker` module and the login screen Breeze's files, and a Debian point
+release could change them on installed machines.
 
 ### 6. Debian releases
 
@@ -328,8 +340,8 @@ point release could change it on installed machines.
 3. `vesper-search` has a `debian/` folder and a source package (done; step 8 of
    `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
-   files, with the boot test unchanged: `vesper-icons-fluent` (done) and `vesper-theme` first,
-   then `vesper-branding`, the launcher and Settings, then `vesper-defaults`. Each gets its
+   files, with the boot test unchanged: `vesper-icons-fluent` and `vesper-theme` first (both
+   done), then `vesper-branding`, the launcher and Settings, then `vesper-defaults`. Each gets its
    `Depends` and the ownership checks from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.
