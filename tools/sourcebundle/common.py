@@ -181,7 +181,8 @@ NOT_CHECKED = (
     "settings, menus and other plain text that no package owns, on the ISO and in the system: read them in unowned.txt",
     'data files that installation scripts, hooks and mkinitramfs make ("made" and "filled" in '
     'tools/source-bundle.known, MADE in initrd.py): that they are what their reason says',
-    "links and device files in the initrd, and the ISO's space between its files",
+    "links and device files in the initrd, where isolinux.bin's boot table points, and what lies between files "
+    'on the ISO and in the EFI disk image',
 )
 
 

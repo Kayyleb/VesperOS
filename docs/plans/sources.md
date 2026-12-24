@@ -190,23 +190,32 @@ commands, because the first is cheap enough for every build and the second is no
      and that kernel a package's. live-build copies them from there.
    - **Inside the initrd**, in every archive it is made of, each program, script, driver and
      firmware file must be a file of the system. The processor updates, which packages' hooks
-     join into two files, must consist of the system's.
+     join into two files, must consist of the system's. The 15 files `mkinitramfs` writes are
+     known by name and form; any other is an error. So for every initrd in the system's `/boot`.
    - Other boot files must be in known paths, and byte for byte a file of the packages they come
      from. The GRUB images live-build makes itself are made again from the package's modules
      and compared. The EFI disk image is read by path: only checked loaders, and live-build's
-     start script. No program may hide under the name of a text or picture.
+     start script. A file that comes from no package
+     must be what its name says: plain text without a script's first line, a whole PNG picture, a
+     boot catalog, or a packed copy of the list beside it.
 6. **Checks Vesper's own packages** (every `src/*/debian`, `vesper-search` first) against the
    source package built with each: `dist/` must have a `.changes` file of the installed version,
    every file it and its `.dsc` name must have the checksum they give, and what is installed must
    be what that `.deb` holds, no more and no less. The source archives must hold the commit's
-   files, or be the ones it pins (Fluent). CI hands the build job both. A local build can pick
+   files, or be the ones it pins (Fluent); one of a kind the script doesn't know is an error. The
+   crates must be those of `Cargo.lock`, with its checksums, and the files each crate's own list
+   has. Every program in `src/` with a `Cargo.toml` is treated so, and must name Rust's source in
+   `Static-Built-Using`. CI hands the build job both. A local build can pick
    up an older `.deb` through `VESPER_DEBS` when its version is the same; this catches it. The commit isn't written into the
    package: that would change its bytes at every commit, which `updates.md` rules out.
 7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
    image of 621f101, 56,927 of 202,135 entries belong to no package, and eleven path rules
    explain all but 272. So `list` fails only on what could be a program or firmware, and
    reports the rest:
-   - any compiled program or library (ELF) no package owns, wherever it is;
+   - any compiled program or library no package owns, wherever it is: Linux's (ELF), Windows' and
+     EFI's, static libraries, Java, WebAssembly and others, by their first bytes;
+   - any archive, packed file or disk image no package owns, since a program could be inside. apt's
+     lists pass if they are the ones Debian signed; the few others are on the short list below;
    - anything under `/usr/lib/firmware` no package owns (the Broadcom files);
    - other regular files no package owns in program and library folders (`/usr/bin`,
      `/usr/sbin`, `/usr/lib*`, `/usr/libexec`, `/usr/local`, `/usr/games`, `/opt`, `/srv`), and
@@ -224,7 +233,8 @@ commands, because the first is cheap enough for every build and the second is no
    change on purpose are on the same list, by exact name, and never programs or firmware, and
    so are the data files a package ships empty for its installation script to fill (aspell's
    word lists), whose `.deb` must have them empty;
-   diversions (os-release) are followed. Settings in `/etc` may be changed, unless they are
+   diversions (os-release) are followed, if the package's own installation script makes them or
+   the list names them. Settings in `/etc` may be changed, unless they are
    scripts or programs.
 
 **`pack MANIFEST`** (releases only):
@@ -304,11 +314,28 @@ What the checks can't see:
 
 - Code built into a Debian package that Debian didn't record in `Built-Using`. We rely on
   Debian there (its policy requires it where a license does).
-- **Settings and lists `mkinitramfs` writes** into the initrd, and links in it. `unowned.txt`
-  names the files. The place on the ISO that `isolinux.bin`'s boot table points to isn't
-  checked either, nor deleted files in the EFI disk image.
-- Programs inside archives, and code in unowned files that are neither compiled, nor scripts,
-  nor in a program folder. `unowned.txt` lists those for a person to read.
+- **A crate changed together with its own list of checksums.** cargo compares the download with
+  `Cargo.lock` when the source package is made; here only the lists it left can be compared.
+- **What plain text says.** The menus of GRUB and isolinux, and settings no package owns, are only
+  checked to be text. `unowned.txt` lists those of the system for a person to read.
+- **What hooks, installation scripts and `mkinitramfs` make** (the lines `made` and `filled` in
+  `tools/source-bundle.known`, `MADE` in `initrd.py`): that the data is what the reason says.
+  A kind of program or archive with first bytes the script doesn't know looks like data too.
+- Links in the initrd, the place on the ISO that `isolinux.bin`'s boot table points to, and what
+  lies between files there and in the EFI disk image.
+
+Every report ends its information with this list in short, so a pass never claims more.
+
+**The app store's pictures stay out of the image** (`config/rootfs/excludes`). apt downloads
+Debian's archives of app icons, and AppStream unpacks them: 5,208 pictures from 1,961 packages,
+1,921 of which aren't in the ISO, so we would hand out their artwork without its source. No hook
+can remove them: live-build runs `apt-get update` once more after the last hook, which brings
+them back (seen in the build log). So they are left out when the image is packed, and `list`
+fails if they are there. On an installed or live system they come back by themselves with the
+next `apt update`, or when Discover refreshes (at its start, if the last time is over an hour
+ago), also when Debian's lists haven't changed; tried on trixie, 23 MB. Until then, and without
+a network, Discover shows the icon theme's picture for a program if it has one, else a general
+one (read in its source, not tried).
 
 ### Security updates and the Vesper repository
 

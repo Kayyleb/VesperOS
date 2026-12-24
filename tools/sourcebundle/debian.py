@@ -232,6 +232,8 @@ def lists_in_image(files, arch, lists, report):
         # The others too, translations and the app store's: apt keeps them packed or not.
         names = {prefix + name.replace('/', '_'): checksum for name, (checksum, _) in signed.items()}
         for name, data in here.items():
+            if '_dep11_icons-' in name:
+                continue  # signed, but they must not be here (config/rootfs/excludes)
             if name in names and digest(data) == names[name]:
                 lists.proven.add(folder + name)
             elif name in names and not name.endswith(('_Sources', '_Packages')):

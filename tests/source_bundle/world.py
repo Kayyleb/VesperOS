@@ -258,7 +258,7 @@ BOOT_LISTED = [listed({**POOL, **CACHE}[name][0], data) for name, data in DEBS.i
 OTHER_SOURCES = {'contrib': [('contributed', '1')], 'non-free-firmware': [('blobs', '1')]}  # the rest of trixie
 
 
-def lists(sources, binaries, suites=None, other=None):
+def lists(sources, binaries, suites=None, other=None, icons=False):
     """{suite/file: bytes} as on Debian's servers, InRelease signed by the stand-in's rules. other:
     trixie's packages in contrib and non-free-firmware."""
     made = {}
@@ -270,6 +270,8 @@ def lists(sources, binaries, suites=None, other=None):
                 content[f'{component}/source/Sources'] = '\n'.join(source(*one) for one in OTHER_SOURCES[component])
                 content[f'{component}/binary-amd64/Packages'] = '\n'.join(packages)
             content |= {'main/i18n/Translation-en': 'Package: hello\n', 'main/dep11/Components-amd64.yml.gz': gzip.compress(b'apps', mtime=0)}
+        if suite == 'trixie' and icons:
+            content['main/dep11/icons-64x64.tar.gz'] = gzip.compress(b'icons', mtime=0)
         rows = ''
         for name, text in content.items():
             data = text if isinstance(text, bytes) else text.encode()

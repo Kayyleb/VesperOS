@@ -12,8 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 import world as made_up
 from world import (BIOS, BOOT_LISTED, BUILD, CACHE, COMMIT, CORE, DEBS, DISK, EARLY, ELF, GRUB, INSIDE, KERNEL, LOCK, MBR,
                    OWN_VERSION, REPO, RUST, SHIM, SOURCES, WORK, Server, World, binary, boot_table, cpio, deb, fail, fat,
-                   initrd, listed, lists, sha, source, tarball)
+                   in_image, initrd, listed, lists, sha, source, tarball)
 
+
+sys.path.insert(0, str(made_up.REPO / 'tools'))
+from sourcebundle.common import NOT_CHECKED
 
 def good(world, what):
     if world.code != 0:
@@ -595,6 +598,8 @@ bad('a program in an archive with sums', lambda w: w.initrd(INSIDE, pack=lambda 
 world = World()
 world.initrd(INSIDE, pack=lambda data: lzma.compress(data) + bytes(8) + lzma.compress(cpio({'etc/nsswitch.conf': b'hosts: files dns\n'})) + bytes(4))
 good(world.run(), 'two archives packed with xz')
+if not all(line in world.out for line in NOT_CHECKED):
+    fail(f'a clean report must say what the check cannot see:\n{world.out}')
 bad('a second initrd in the system', put('/boot/initrd.img-9', initrd(inside=dict(INSIDE, tool=ELF + b'only here'))), NOT_OURS + '/tool')
 bad('something else called initrd', put('/boot/initrd.old', b'text'), '/boot/initrd.old: .*cannot read')
 world = World()
@@ -838,6 +843,8 @@ world.known += 'made /var/log/packed.xz a log\n'
 good(world.run(), 'an archive somebody explained')
 bad('a setting replaced by an archive', lambda w: (w.package('conf', '1', {'/etc/conf': b'a=1'}, 'Source: hello (1.0-1)\n', scripts={'conffiles': b'/etc/conf\n'}), put('/etc/conf', SECRET)(w)),
     r"differ from their package's own.*\n +/etc/conf")
+bad('the archive they come in', lambda w: w.files.update(in_image(lists(w.sources, w.binaries, other=w.other, icons=True))),
+    r'and archives, that no package owns.*\n +/var/lib/apt/lists/.*_main_dep11_icons-64x64\.tar\.gz')
 bad('icons of other packages', put('/var/lib/swcatalog/icons/debian-trixie-main/64x64/x.png', made_up.PICTURE), r'/var/lib/swcatalog/icons/debian-trixie-main/64x64/x\.png', 'config/rootfs/excludes')
 bad('a program the list tries to excuse', lambda w: (put('/usr/lib/made/a.cache', ELF)(w)), r'/usr/lib/made/a\.cache')
 bad('unowned firmware', put('/usr/lib/firmware/b43/ucode5.fw', b'x'), r'Firmware that no package owns.*\n +/usr/lib/firmware/b43/ucode5\.fw')
