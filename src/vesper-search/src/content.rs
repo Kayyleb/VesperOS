@@ -13,8 +13,9 @@
 //!   what snippets are cut from.
 //! - `texts`: the FTS5 index of the same documents (rowid = `docs.id`), without their text.
 //!   It gets [`index_text`]: letters of scripts written without spaces, and Hangul, as
-//!   overlapping pairs. A text is taken out by giving FTS5 the same words again, so both
-//!   functions may change only with [`SCHEMA_VERSION`].
+//!   overlapping pairs, folded as names and queries are (`store::fold_char`). A text is
+//!   taken out by giving FTS5 the same words again, so both functions may change only with
+//!   [`SCHEMA_VERSION`].
 //!
 //!   Secure delete is on in SQLite and in FTS5, so a deleted document's text, and its
 //!   words' places in the index, leave the file (and, after a checkpoint, the WAL). One
@@ -53,9 +54,9 @@ use crate::store::{
 pub const APPLICATION_ID: i32 = 0x5653_4331;
 
 /// Bumped when the content schema changes; an index with another version is rebuilt
-/// (its text is lost and read again). 2: pairs of letters, and the text in `bodies`. It has
-/// changed since without a new number, as no release has made an index yet.
-pub const SCHEMA_VERSION: i64 = 2;
+/// (its text is lost and read again). 2: pairs of letters, and the text in `bodies`. 3: folded
+/// here before the tokenizer folds.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The Unicode versions that decide where [`index_text`] splits (Rust's and the
 /// normalization crate's), as one number kept in `meta`. A build with others could split a
@@ -294,14 +295,17 @@ fn token_char(c: char) -> bool {
 }
 
 /// Whether FTS5 can have `c` as it is: not a letter for pairs, not a character
-/// [`plain`] changes, and in a word for FTS5 just when it is one for [`token_char`].
+/// [`plain`] changes, in a word for FTS5 just when it is one for [`token_char`], and folded
+/// by FTS5 as [`fold_char`] folds it, or folded already.
 fn as_is(c: char) -> bool {
     // Where the two agree on every character (a test asks FTS5): Latin, Greek, Cyrillic,
     // Devanagari, and most punctuation and symbols.
     matches!(c as u32,
-        0..=0x377 | 0x3A3..=0x52F | 0x900..=0x983 | 0x1E00..=0x1EFF | 0x2000..=0x2064
+        0..=0x377 | 0x3A3..=0x527 | 0x900..=0x983 | 0x1E00..=0x1EFF | 0x2000..=0x2064
         | 0x20A0..=0x20B9 | 0x2100..=0x2189 | 0x2190..=0x23F3 | 0x2500..=0x26FF | 0x2701..=0x2B4C)
-        || token_char(c) && !(spaceless(c) || hangul(c) || other_width(c) || selector(c))
+        || token_char(c)
+            && !(spaceless(c) || hangul(c) || other_width(c) || selector(c))
+            && fold_char(c).eq([c])
 }
 
 /// Text as the content index stores it, the same for documents and queries so they always
@@ -429,7 +433,9 @@ fn units(text: &str) -> impl Iterator<Item = Unit> + '_ {
 /// So any piece of two letters or more is a phrase of pairs. After a word (`2026年度`) a
 /// run's first letter also stands alone, `2026 年 年度 度`, so that `2026年` is a phrase
 /// too, not the slow start of every pair with `年`. Full-width Latin and half-width Katakana
-/// become ordinary letters. The tokenizer then folds case and removes Latin diacritics.
+/// become ordinary letters. Case is folded here ([`fold_char`]), as names and queries are:
+/// the tokenizer folds too, but goes by older Unicode tables, without the capitals of
+/// Georgian, say. It then removes Latin diacritics.
 ///
 /// Prepared text rather than a tokenizer of our own: FTS5's tokenizer interface is C only
 /// (none in rusqlite), so it would be unsafe code reading untrusted text, and every program
@@ -460,7 +466,7 @@ fn index_text(body: &str) -> Cow<'_, str> {
     if let Some(l) = last.filter(|l| l.letter) {
         out.push_str(&plain(&body[l.start..l.end]));
     }
-    Cow::Owned(out)
+    Cow::Owned(out.chars().flat_map(fold_char).collect())
 }
 
 /// The longest prefix of `text` of at most `max` bytes that ends on a character.
@@ -1618,7 +1624,7 @@ mod tests {
         assert_eq!(indexed("東"), "東");
         // Punctuation and spaces end a run; words of other scripts stay whole.
         assert_eq!(indexed("東京。都 市"), "東京 京 都 市");
-        assert_eq!(indexed("在Excel中用2026年"), "在 Excel 中 中用 用 2026 年 年");
+        assert_eq!(indexed("在Excel中用2026年"), "在 excel 中 中用 用 2026 年 年");
         assert_eq!(indexed("中 state-of-the-art 2nd"), "中 state of the art 2nd");
         // Marks stay on their letter.
         assert_eq!(indexed("ที่นี่"), "ที่นี่ นี่");
@@ -1713,6 +1719,46 @@ mod tests {
         assert!(split.len() > 1000);
     }
 
+    /// Every letter with another case: its text gives FTS5 the same words as the folded text
+    /// does, which is what a query is ([`crate::query::parse`]).
+    #[test]
+    fn a_text_and_its_folded_form_give_fts5_the_same_words() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE t USING fts5(x, tokenize=\"{TOKENIZE}\");
+             CREATE VIRTUAL TABLE words USING fts5vocab(t, instance); BEGIN"
+        ))
+        .unwrap();
+        let cased: Vec<char> = (0..=0x10FFFF)
+            .filter_map(char::from_u32)
+            .filter(|&c| token_char(c) && !fold_char(c).eq([c]))
+            .collect();
+        assert!(cased.len() > 1300, "{}", cased.len());
+        let mut st = c.prepare("INSERT INTO t(rowid, x) VALUES (?1, ?2)").unwrap();
+        for (i, ch) in cased.iter().enumerate() {
+            let text = normalize(&format!("a{ch}b {ch}"));
+            let folded = normalize(&crate::store::fold_str(&format!("a{ch}b {ch}")));
+            st.execute(params![2 * i as i64, index_text(&text)]).unwrap();
+            st.execute(params![2 * i as i64 + 1, index_text(&folded)])
+                .unwrap();
+        }
+        let mut words = vec![Vec::new(); 2 * cased.len()];
+        let mut st = c
+            .prepare("SELECT doc, term FROM words ORDER BY doc, offset")
+            .unwrap();
+        let mut rows = st.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            words[r.get::<_, i64>(0).unwrap() as usize].push(r.get::<_, String>(1).unwrap());
+        }
+        let apart: Vec<_> = cased
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| words[2 * i] != words[2 * i + 1])
+            .map(|(i, c)| (format!("U+{:04X}", *c as u32), &words[2 * i], &words[2 * i + 1]))
+            .collect();
+        assert!(apart.is_empty(), "{} of {}: {apart:?}", apart.len(), cased.len());
+    }
+
     /// Exactly what the tokenizer got before there were pairs.
     #[test]
     fn text_without_such_letters_goes_to_the_tokenizer_as_it_is() {
@@ -1742,7 +1788,7 @@ mod tests {
     fn other_widths_are_indexed_as_ordinary_letters() {
         assert_eq!(
             indexed("ＡＢＣ１２ ﾌﾟﾘﾝﾀｰ ｶﾞ"),
-            "ABC12 プ プリ リン ンタ ター ー ガ"
+            "abc12 プ プリ リン ンタ ター ー ガ"
         );
         // Only widths: what NFKC would also change stays.
         assert_eq!(indexed("ﬁle x² Ⅳ"), "ﬁle x² Ⅳ");
@@ -1768,7 +1814,7 @@ mod tests {
         assert_eq!(match_expr("東京・大阪").as_deref(), Some("\"東京 京 大阪\""));
         // One letter after a word is a part of its own; alone it is left out until the next
         // makes it a pair, and the word before it isn't a prefix.
-        assert_eq!(match_expr("Excel表").as_deref(), Some("\"Excel 表\""));
+        assert_eq!(match_expr("Excel表").as_deref(), Some("\"excel 表\""));
         assert_eq!(match_expr("5月").as_deref(), Some("\"5 月\""));
         assert_eq!(
             match_expr("2026年5月1日").as_deref(),

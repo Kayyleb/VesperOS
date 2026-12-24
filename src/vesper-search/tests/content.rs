@@ -987,6 +987,27 @@ fn a_reader_refuses_another_database_and_another_schema() {
     assert!(!reader.has_content());
 }
 
+#[test]
+fn capitals_the_tokenizer_doesnt_know_are_found() {
+    let mut x = Index::new();
+    // Georgian and Cherokee capitals, and a Latin one of Unicode 12.
+    for (i, text) in ["ᲗᲑᲘᲚᲘᲡᲘ", "ꭰꭱꭲ ꭳꭴꭵ", "Ꞻlaf"].iter().enumerate() {
+        let id = x.doc(&format!("{i}.txt"), text);
+        let file = vec![format!("{i}.txt")];
+        for q in [text.to_string(), text.to_lowercase(), text.to_uppercase()] {
+            assert_eq!(x.find(&q), file, "{q}");
+        }
+        assert!(!snippet_of(&x, text).is_empty());
+        // Taken out again whole.
+        assert!(x.s.delete_text(id).unwrap());
+        assert!(x.find(text).is_empty());
+    }
+    let c = raw(&x.content_path());
+    c.execute_batch("CREATE VIRTUAL TABLE temp.words USING fts5vocab(main, texts, row)")
+        .unwrap();
+    assert_eq!(number(&c, "SELECT count(*) FROM temp.words"), 0);
+}
+
 // ---- Re-keying after a names rebuild ----
 
 /// A file for the re-key tests: name, device, inode, modification time.
