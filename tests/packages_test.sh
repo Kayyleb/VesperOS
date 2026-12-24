@@ -311,6 +311,17 @@ stage || { cat "$work/log" >&2; fail stage-debs; }
 [ "$(ls "$left")" = own ] || fail "stage-debs must remove the old icon archive, and only that: $(ls "$left")"
 [ "$(staged | tr '\n' ' ')" = 'other_1_amd64.deb vesper-a_2.0-1+deb13_amd64.deb vesper-b_2.0-1+deb13_all.deb ' ] ||
     fail "staged: $(staged)"
+# The folder they go to, as the one they come from: the last build's packages again.
+again() { sh "$tree/tools/stage-debs.sh" "$tree/config/packages.chroot" >"$work/log" 2>&1; }
+echo older >"$tree/config/packages.chroot/vesper-a_0.9-1+deb13_amd64.deb"
+again || { cat "$work/log" >&2; fail "stage-debs deleted the packages it was given"; }
+[ "$(staged | tr '\n' ' ')" = 'other_1_amd64.deb vesper-a_2.0-1+deb13_amd64.deb vesper-b_2.0-1+deb13_all.deb ' ] &&
+    [ "$(cat "$tree/config/packages.chroot/"vesper-?_2*)" = "a
+b" ] || fail "staged again: $(staged)"
+mv "$tree/config/packages.chroot/vesper-b_2.0-1+deb13_all.deb" "$work/"
+if again; then fail "stage-debs accepted a folder without vesper-b"; fi
+[ -f "$tree/config/packages.chroot/vesper-a_2.0-1+deb13_amd64.deb" ] ||
+    fail "stage-debs deleted a package it was given, and then stopped"
 echo b >"$debs/vesper-b_2.0-1+deb13_amd64.deb"
 refuses "two of a package" "2 .debs of vesper-b"
 if sh "$tree/tools/stage-debs.sh" "$work/nowhere" >/dev/null 2>&1; then fail "stage-debs accepted a missing folder"; fi
