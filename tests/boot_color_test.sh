@@ -407,7 +407,7 @@ for program, body in {
     "sleep": """
         [ -e "$GUEST/probe.log" ] || kill "$PPID"
         case $FAILURE in
-            installer-no-window | try-closes | no-window) exec /bin/sleep 0.02 ;;
+            installer-no-window | try-closes | welcome-stays | no-window) exec /bin/sleep 0.02 ;;
         esac
         exec /bin/sleep 0.2""",
     "timeout": """
@@ -683,8 +683,9 @@ class Welcome:
                 welcome_open.unlink()
             elif action in ("try", "back"):
                 self.page, self.focus = 1 - self.page, 0
-            elif action == "finish" and failure != "welcome-stays":
-                welcome_open.unlink()
+            elif action == "finish":
+                if failure != "welcome-stays":
+                    welcome_open.unlink()
                 wait_real(krunner.done)
 
     def frame(self, now):

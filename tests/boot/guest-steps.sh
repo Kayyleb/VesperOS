@@ -166,7 +166,7 @@ step_finish() {
     wait_for 10 is_active "$welcome" && [ "$(welcome_ids)" = "$(cat "$file.welcome")" ] ||
         die "Welcome's window did not stay open for its Network page. Open: $(window_names)"
     say open
-    wait_for 40 is_closed "$welcome" || die 'Welcome is still open'
+    wait_for 15 is_closed "$welcome" || die 'Welcome is still open'
     [ -e "$XDG_RUNTIME_DIR/vesper-welcome.lock" ] || die 'Welcome never took its lock'
     flock -w 5 "$XDG_RUNTIME_DIR/vesper-welcome.lock" true || die 'Welcome closed, but still holds its lock'
 }

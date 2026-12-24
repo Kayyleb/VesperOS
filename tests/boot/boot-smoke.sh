@@ -560,7 +560,7 @@ check_welcome() {
         start_step finish
         step_says open 20 || continue
         press_keys tab ret  # "Start using Vesper".
-        if step_says ok 20; then
+        if step_says ok 40; then  # The guest gives up sooner, and says why.
             finished=yes
             break
         fi
