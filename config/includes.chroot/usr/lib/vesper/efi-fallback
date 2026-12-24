@@ -1,0 +1,205 @@
+#!/bin/sh
+# efi-fallback: keeps the UEFI fallback boot path (EFI/BOOT/BOOTX64.EFI) for Vesper, but
+# only when the whole of EFI/BOOT is Vesper's own.
+#
+#   efi-fallback install FIRMWARE ESP   near the end of the install, in the installed system
+#                                       (chroot), from the shellprocess@vesper_efi_fallback
+#                                       step; FIRMWARE is "efi" or "bios", ESP the EFI
+#                                       partition's mount point (/boot/efi)
+#   efi-fallback refresh [ESP]          on the installed system, after each apt run
+#                                       (/etc/apt/apt.conf.d/91vesper-efi-fallback)
+#
+# Vesper starts from its own firmware entry and its own folder, EFI/vesper. Firmware that
+# loses its entries (an NVRAM reset, some firmware updates), or never keeps any, starts
+# EFI/BOOT/BOOTX64.EFI instead. There Vesper puts the four files Debian's grub-install
+# --force-extra-removable would: shim, GRUB, MokManager and shim's fallback (fbx64.efi),
+# which recreates the entry for EFI/vesper and boots it.
+#
+# On an EFI partition shared with another system, EFI/BOOT is usually that system's, and it
+# needs it after an NVRAM reset. The files work as a set: shim starts the GRUB or fbx64.efi
+# next to it. The same signed shim is in Debian's and other systems' sets, so BOOTX64.EFI
+# alone doesn't say whose the set is, nor does a missing one say there is none. So Vesper
+# writes a record, EFI/vesper/fallback.sha256, of what it put there. EFI/BOOT is Vesper's if
+# it holds nothing, or only files with a name and checksum in that record. Anything else is
+# left exactly as it is. The record is on the EFI partition, so a reinstalled Vesper knows
+# its own files.
+#
+# The GRUB and shim packages would rewrite EFI/BOOT on every update without looking, so they
+# are told not to (force_efi_extra_removable false), and "refresh" does it after them. If
+# another system has taken EFI/BOOT since (Windows installed later), refresh drops the
+# record and Vesper never writes there again. It acts only while EFI/vesper holds this
+# system's own loaders: two Vespers on one EFI partition share that folder and the record, and
+# the one that updated it last looks after the fallback.
+#
+# install stops the installation if Vesper's own entry isn't in place. A fallback that can't be
+# written (a full EFI partition) is left out, and the log says so: the entry is enough to
+# start. VESPER_ROOT (default empty) prefixes the paths;
+# tests use it with a stub debconf-set-selections.
+set -eu
+
+usage() {
+	echo "usage: efi-fallback install FIRMWARE ESP | refresh [ESP]" >&2
+	exit 2
+}
+say() { echo "efi-fallback: $*"; }
+fail() {
+	say "$*" >&2
+	exit 1
+}
+mode=${1:-}
+case $mode:$# in
+install:3) firmware=$2 esp=$3 ;;
+refresh:1 | refresh:2) firmware=efi esp=${2:-/boot/efi} ;;
+*) usage ;;
+esac
+root=${VESPER_ROOT:-}
+
+if [ "$firmware" != efi ]; then
+	say "$firmware install, nothing to do"
+	exit 0
+fi
+
+# lookup DIRECTORY NAME: the entry called NAME (given in capitals), if any. FAT ignores
+# case, but tests may not run on FAT.
+lookup() {
+	for entry in "$1"/*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		if [ "$(upper "$entry")" = "$2" ]; then
+			printf '%s\n' "$entry"
+			return 0
+		fi
+	done
+	return 1
+}
+upper() { basename "$1" | tr '[:lower:]' '[:upper:]'; }
+
+# line FILE [NAME]: its line in the record, "CHECKSUM NAME".
+line() {
+	sum=$(sha256sum <"$1") || return 1
+	printf '%s %s\n' "${sum%% *}" "${2:-$(upper "$1")}"
+}
+
+# whose: "nobody" if EFI/BOOT isn't there or is empty, "vesper" if every entry in it is in
+# the record, else "other" (also when something can't be read).
+whose() {
+	answer=nobody
+	[ -n "$boot" ] || { echo $answer; return 0; }
+	[ -d "$boot" ] && ls "$boot" >/dev/null 2>&1 || { echo other; return 0; }
+	for entry in "$boot"/* "$boot"/.[!.]* "$boot"/..?*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		answer=vesper
+		if ! [ -f "$entry" ] || [ -L "$entry" ] || ! [ -f "$record" ] ||
+			! known=$(line "$entry" 2>/dev/null) || ! grep -qxF -- "$known" "$record"; then
+			echo other
+			return 0
+		fi
+	done
+	echo $answer
+}
+
+# Name in EFI/BOOT and the package file it is a copy of, as in Debian's grub-install. The
+# shim and GRUB are needed; the others are extras. shim is last: it is what the firmware
+# starts, so it comes when the files it starts are there.
+shim=/usr/lib/shim/shimx64.efi.signed
+grub=/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed
+pairs="GRUBX64.EFI:$grub MMX64.EFI:/usr/lib/shim/mmx64.efi.signed
+	FBX64.EFI:/usr/lib/shim/fbx64.efi.signed BOOTX64.EFI:$shim"
+
+# entry_is_ours: EFI/vesper has this system's shim and GRUB.
+entry_is_ours() {
+	[ -n "$vesper" ] && [ -s "$root$shim" ] && [ -s "$root$grub" ] &&
+		own=$(lookup "$vesper" SHIMX64.EFI) && cmp -s "$own" "$root$shim" &&
+		own=$(lookup "$vesper" GRUBX64.EFI) && cmp -s "$own" "$root$grub"
+}
+
+# behind: does a file in EFI/BOOT differ from the package's?
+behind() {
+	for pair in $pairs; do
+		[ -s "$root${pair#*:}" ] || continue
+		old=$(lookup "$boot" "${pair%%:*}") && cmp -s "$root${pair#*:}" "$old" || return 0
+	done
+	return 1
+}
+
+# fill OWNER: copy the loaders to EFI/BOOT. The new files are complete in EFI/vesper before
+# the first one moves, and the record knows both old and new until the last has, so a power
+# cut half way leaves a set that is still known as Vesper's. Returns 1 if something fails;
+# set -e doesn't work in a function whose result is asked for.
+fill() {
+	trap 'rm -f "$vesper"/vesper-new.*' 0
+	if [ "$1" = nobody ]; then
+		: >"$vesper/vesper-new.sum" || return 1
+	else
+		cat "$record" >"$vesper/vesper-new.sum" || return 1
+	fi
+	for pair in $pairs; do
+		new=$root${pair#*:}
+		[ -s "$new" ] || continue
+		cp "$new" "$vesper/vesper-new.${pair%%:*}" || return 1
+		line "$new" "${pair%%:*}" >>"$vesper/vesper-new.sum" || return 1
+	done
+	if [ -z "$boot" ]; then
+		boot=$efi/BOOT
+		mkdir "$boot" || return 1
+	fi
+	sync || return 1
+	mv -f "$vesper/vesper-new.sum" "$record" || return 1
+	sync
+	for pair in $pairs; do
+		[ -f "$vesper/vesper-new.${pair%%:*}" ] || continue
+		old=$(lookup "$boot" "${pair%%:*}") || case ${pair%%:*} in
+		BOOTX64.EFI) old=$boot/BOOTX64.EFI ;;
+		*) old=$boot/$(printf '%s' "${pair%%:*}" | tr '[:upper:]' '[:lower:]') ;;
+		esac
+		mv -f "$vesper/vesper-new.${pair%%:*}" "$old" || return 1
+	done
+	# If this fails the record still knows the old files as well, which does no harm.
+	for entry in "$boot"/*; do line "$entry" || return 1; done >"$vesper/vesper-new.sum" || return 1
+	mv -f "$vesper/vesper-new.sum" "$record" || return 1
+	sync
+}
+
+[ -d "$root$esp" ] || {
+	[ "$mode" = install ] || exit 0
+	fail "no EFI partition at $root$esp"
+}
+boot='' vesper=''
+if efi=$(lookup "$root$esp" EFI); then
+	boot=$(lookup "$efi" BOOT) || boot=
+	vesper=$(lookup "$efi" VESPER) || vesper=
+fi
+record=$vesper/fallback.sha256
+
+if [ "$mode" = refresh ]; then
+	# Quiet when there is nothing to do: no record, an entry that isn't this system's (or not
+	# yet: grub-install failed), or no change.
+	entry_is_ours && [ -f "$record" ] || exit 0
+	if [ -n "$boot" ] && [ -d "$boot" ]; then behind || exit 0; fi
+	owner=$(whose)
+	if [ "$owner" = vesper ]; then
+		fill vesper || fail "EFI/BOOT could not be updated; Vesper starts from its own entry (EFI/vesper)"
+		say "EFI/BOOT updated with Vesper's new boot loader"
+	else
+		rm -f "$record"
+		say "EFI/BOOT is no longer Vesper's; it is left as it is from now on"
+	fi
+	exit 0
+fi
+
+# install. The bootloader step has just put Vesper's own files in EFI/vesper; without them
+# Vesper's firmware entry starts nothing.
+for file in "$root$shim" "$root$grub"; do [ -s "$file" ] || fail "missing $file"; done
+entry_is_ours || fail "Vesper's own boot loader is not in $root$esp/EFI/vesper"
+echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean false' | debconf-set-selections
+owner=$(whose)
+if [ "$owner" = other ]; then
+	rm -f "$record"
+	say "$esp/EFI/BOOT has files Vesper didn't put there; all of it is left as it is."
+	say "Vesper starts from its own entry in the computer's boot menu (EFI/vesper). On a computer" \
+		"that only starts EFI/BOOT, the other system starts instead."
+elif fill "$owner"; then
+	say "EFI/BOOT set up for Vesper"
+else
+	say "EFI/BOOT could not be written (is the EFI partition full?); it is left out."
+	say "Vesper starts from its own entry in the computer's boot menu (EFI/vesper)."
+fi
