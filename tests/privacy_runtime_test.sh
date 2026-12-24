@@ -107,6 +107,16 @@ fails no-rules 'no firewall-rules section'
 { cat "$work/good"; printf '== firewall\nStatus: inactive\n'; } >"$work/twice"
 passes twice
 
+# On an installed system the service has loaded its profiles.
+report disk "$good_fw" "$(printf 'lsm: Yes\napparmor.service: active\nprofiles: 105')"
+sh "$check" "$work/disk" installed >"$work/out" 2>&1 || { cat "$work/out" >&2; fail 'disk: should pass'; }
+for state in 'inactive 105' 'active 0' 'active' 'failed 0'; do
+	report disk "$good_fw" "$(printf 'lsm: Yes\napparmor.service: %s\nprofiles: %s' "${state%% *}" "${state#* }")"
+	if sh "$check" "$work/disk" installed >"$work/out" 2>&1; then fail "installed, AppArmor $state: should fail"; fi
+	passes disk
+done
+if sh "$check" "$work/good" live >/dev/null 2>&1; then fail 'took an unknown word for "installed"'; fi
+
 report no-lsm "$good_fw" "$(printf 'lsm: No - disabled at boot.\napparmor.service: inactive')"
 fails no-lsm 'AppArmor is not enabled'
 
