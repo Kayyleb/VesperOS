@@ -303,13 +303,15 @@ done
 
 # ---- the desktop entry and the app id ----
 key() { sed -n "s/^$1=//p" "$entry"; }
+akey() { sed -n "s/^$1=//p" "$autostart"; }
 same "$(sed -n '1p' "$entry")" "[Desktop Entry]" "entry header"
 same "$(key Type)" Application "entry Type"
 same "$(key Name)" "Welcome to Vesper" "entry Name"
 same "$(key Exec)" vesper-welcome "entry Exec (no arguments: every page, nothing recorded)"
 same "$(key Terminal)" false "entry Terminal"
-same "$(key Icon)" vesper "entry Icon"
-[ -f src/vesper-branding/usr/share/icons/hicolor/scalable/apps/vesper.svg ] || fail "the icon vesper.svg is not shipped"
+same "$(key Icon)" vesper-welcome "entry Icon"
+same "$(akey Icon)" vesper-welcome "autostart Icon"
+[ -f "$share/icons/hicolor/scalable/apps/vesper-welcome.svg" ] || fail "the icon vesper-welcome.svg is not shipped"
 case $(key Categories) in System\;*) ;; *) fail "entry Categories: $(key Categories)" ;; esac
 for word in welcome tour install "getting started"; do
 	case ";$(key Keywords)" in *";$word;"*) ;; *) fail "entry Keywords lack [$word]" ;; esac
@@ -339,7 +341,6 @@ same "$(grep -c 'visible: true' "$qml")" 0 "the window is never made visible ear
 # reopens the last session's windows, so logging out with Welcome open doesn't bring it back.
 [ -f "$autostart" ] || fail "no autostart entry named after the app id"
 same "$(basename "$autostart")" "$(basename "$entry")" "autostart entry name"
-akey() { sed -n "s/^$1=//p" "$autostart"; }
 same "$(sed -n '1p' "$autostart")" "[Desktop Entry]" "autostart header"
 same "$(akey Type)" Application "autostart Type"
 same "$(akey Exec)" "vesper-welcome --autostart" "autostart Exec"
@@ -360,7 +361,7 @@ image=$work/image
 qt=usr/lib/x86_64-linux-gnu/qt6
 mkdir -p "$image/usr/share/vesper/welcome" "$image/usr/share/applications" "$image/usr/local/bin" "$image/usr/bin" \
 	"$image/etc/xdg/autostart" "$image/usr/lib/vesper"
-cp "$share"/vesper/welcome/*.qml "$image/usr/share/vesper/welcome/"
+cp "$share"/vesper/welcome/*.qml "$share"/vesper/welcome/*.svg "$image/usr/share/vesper/welcome/"
 cp "$entry" "$image/usr/share/applications/"
 cp "$autostart" "$image/etc/xdg/autostart/"
 cp "$lib/raise-window" "$image/usr/lib/vesper/"
@@ -379,6 +380,8 @@ for module in QtQuick/Controls QtQuick/Layouts QtQuick/Window org/kde/kirigami \
 done
 mkdir -p "$image/$qt/plugins/plasma5support/dataengine"
 : >"$image/$qt/plugins/plasma5support/dataengine/plasma_engine_executable.so"
+mkdir -p "$image/$qt/plugins/imageformats"
+: >"$image/$qt/plugins/imageformats/libqsvg.so"
 
 snapshot() { (cd "$image" && find . | sort | while read -r f; do [ -f "$f" ] && cksum <"$f" | sed "s|^|$f |" || echo "$f"; done); }
 # hook [EXPECTED TEXT]: with no text the hook must pass; with text it must fail and say it.
@@ -399,7 +402,8 @@ hook() {
 }
 hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
-	usr/share/vesper/welcome/NetworkProbe.qml usr/share/applications/org.vesper.welcome.qml.desktop \
+	usr/share/vesper/welcome/NetworkProbe.qml usr/share/vesper/welcome/mark-light.svg \
+	usr/share/vesper/welcome/mark-dark.svg "$qt/plugins/imageformats/libqsvg.so" usr/share/applications/org.vesper.welcome.qml.desktop \
 	usr/local/bin/vesper-welcome usr/local/bin/vesper-settings usr/local/bin/vesper-install \
 	"$installer" etc/xdg/autostart/org.vesper.welcome.qml.desktop usr/lib/vesper/raise-window usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
 	usr/bin/kwriteconfig6 usr/bin/kcmshell6 usr/bin/kioclient \
