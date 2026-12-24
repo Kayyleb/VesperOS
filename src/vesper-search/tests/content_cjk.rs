@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use vesper_search::content::{self, Budget, Identity};
 use vesper_search::query::parse;
-use vesper_search::store::{Stat, Store};
+use vesper_search::store::{Cleaning, Stat, Store};
 
 /// (file, language, text)
 const DOCS: &[(&str, &str, &str)] = &[
@@ -610,6 +610,12 @@ fn traces(db: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// That a test has something to clean: SQLite before 3.55 leaves traces of what is deleted.
+/// Later ones may leave none; then the rest of the test still holds, with less to show.
+fn leaves_traces(any: bool) {
+    assert!(any || rusqlite::version_number() >= 3_055_000, "nothing to clean");
+}
+
 /// FTS5's secure-delete leaves a deleted word that began a page of the index as the page's
 /// key. `clean_index` takes those out too, in steps, and nothing of the words is left in the
 /// file; also in an index of one segment, after a delete or a crash halfway, and at once
@@ -640,8 +646,13 @@ fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
             assert!(s.delete_text(i).unwrap());
         }
     };
-    // Up to 10,000 steps of 16 pages; how many it took.
-    let clean = || (1..10_000).find(|_| !s.clean_index(16).unwrap()).unwrap();
+    // Steps of 16 pages until nothing is left, in one clean-up or, if one ended with traces
+    // left, more; how many steps it took.
+    let clean = || {
+        (1..10_000)
+            .find(|_| s.clean_index(16).unwrap() == Cleaning::Clean)
+            .unwrap()
+    };
     let sound = || {
         assert!(!s.index_stale().unwrap());
         assert!(s.checkpoint().unwrap());
@@ -686,7 +697,7 @@ fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
     assert!(!s.index_stale().unwrap());
     delete(201, 301);
     for _ in 0..steps {
-        assert!(s.clean_index(16).unwrap());
+        assert_eq!(s.clean_index(16).unwrap(), Cleaning::More);
     }
     delete(301, 401);
     assert!(!traces(&db).is_empty());
@@ -706,12 +717,61 @@ fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
         .unwrap();
     assert_eq!(segments, 1);
     s.delete_text(500).unwrap();
-    assert!(!traces(&db).is_empty());
-    assert!(s.clean_index(1).unwrap());
+    leaves_traces(!traces(&db).is_empty());
+    assert_eq!(s.clean_index(1).unwrap(), Cleaning::More);
     s.detach_content().unwrap();
     s.attach_content(&db).unwrap();
     assert!(s.index_stale().unwrap());
     clean();
     sound();
     assert_eq!(s.content_totals().unwrap().0, 360);
+}
+
+/// Texts stored between steps, each a new segment of the index, don't make the merge begin
+/// again: it ends as soon as alone and leaves no trace.
+#[test]
+fn texts_stored_between_its_steps_dont_disturb_a_clean_up() {
+    let t = TempDir::new();
+    let db = t.path("content.sqlite");
+    let s = Store::open(&t.path("index.sqlite")).unwrap();
+    s.attach_content(&db).unwrap();
+    let id = Identity::default();
+    let mut words = Words(3);
+    s.begin().unwrap();
+    for i in 1..200 {
+        let (start, han) = if i % 10 == 0 {
+            ("qz", 0x5000)
+        } else {
+            ("a", 0x6000)
+        };
+        s.put_text(i, &id, "text", 1, &words.text(start, han)).unwrap();
+    }
+    s.commit().unwrap();
+    s.delete_text(1).unwrap();
+    let alone = (1..10_000)
+        .find(|_| s.clean_index(16).unwrap() != Cleaning::More)
+        .unwrap();
+    for i in (10..200).step_by(10) {
+        s.delete_text(i).unwrap();
+    }
+    leaves_traces(!traces(&db).is_empty());
+    let mut steps = 1;
+    let ended = loop {
+        match s.clean_index(16).unwrap() {
+            Cleaning::More => steps += 1,
+            ended => break ended,
+        }
+        assert!(
+            steps < 2 * alone,
+            "no end after {steps} steps, {alone} undisturbed"
+        );
+        s.put_text(1000 + steps as i64, &id, "text", 1, "one more")
+            .unwrap();
+    };
+    assert_eq!(ended, Cleaning::Clean);
+    assert!(s.checkpoint().unwrap());
+    assert_eq!(traces(&db), Vec::<Vec<u8>>::new());
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
+        .unwrap();
 }

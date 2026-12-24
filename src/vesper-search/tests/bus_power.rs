@@ -76,11 +76,13 @@ fn stop(env: &Env, mut d: Daemon) {
 
 /// Starts the daemon with the stand-in compositor and waits for its name.
 fn daemon_with(env: &Env, compositor: &Compositor) -> Daemon {
+    started(env, compositor, &mut env.command())
+}
+
+fn started(env: &Env, compositor: &Compositor, cmd: &mut std::process::Command) -> Daemon {
     let mut d = env.spawn_logged(
         "daemon2.log",
-        env.command()
-            .arg("daemon")
-            .env("WAYLAND_DISPLAY", &compositor.path),
+        cmd.arg("daemon").env("WAYLAND_DISPLAY", &compositor.path),
     );
     let client = env.client();
     wait("the daemon's bus name", 20, || {
@@ -145,6 +147,127 @@ fn changes_made_while_stopped_are_found_only_on_ac_and_away() {
     power.emit(power_changed(true));
     wait_flag(&c, "on_ac", false);
     drop(d);
+}
+
+/// The index is cleaned of the traces deleted names left (`Store::clean_names`) under the same
+/// conditions, and says so without a name.
+#[test]
+fn the_index_is_cleaned_only_on_ac_and_away() {
+    let Some(env) = Env::new() else { return };
+    let (d, c) = env.running(&["first.txt", "secret-plan.txt"]);
+    c.wait_state("current");
+    std::fs::remove_file(env.home().join("secret-plan.txt")).unwrap();
+    c.wait_gone("secret-plan", "secret-plan.txt");
+    stop(&env, d);
+    let due = || {
+        vesper_search::store::Store::open(&env.db())
+            .unwrap()
+            .names_due(vesper_search::store::unix_now())
+            .unwrap()
+    };
+    assert!(due());
+    let power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(true));
+    let compositor = Compositor::start(&env.t);
+    let d = daemon_with(&env, &compositor);
+    compositor.wait_asks(1);
+    compositor.idled();
+    wait_flag(&c, "idle", true);
+    c.wait_state("current");
+    stays(&c, "on_ac", false);
+    let said = "cleaned the index of deleted names";
+    assert!(!d.logs().contains(said), "on battery");
+    power.emit(power_changed(false));
+    // After a minute without a new name (`live::QUIET`).
+    wait("the clean-up", 100, || d.logs().contains(said));
+    c.wait_state("current");
+    d.assert_private(&env, &["secret-plan"]);
+    stop(&env, d);
+    assert!(!due());
+    let bytes = std::fs::read(env.db()).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"secret-plan"));
+}
+
+/// A daemon in the middle of writing the index's file anew, held there until it is woken
+/// (`hold_vacuum.c`); then `act`. It stops at once, the index is as it was, and the rest of the
+/// clean-up is still to be done.
+fn vacuum_stops_when(act: impl FnOnce(&Client, &Stub, &Compositor, Daemon) -> Option<Daemon>) {
+    let Some(env) = Env::new() else { return };
+    // Enough for VACUUM to ask: SQLite does so every 1,000 steps of one statement.
+    let files: Vec<String> = (0..2000).map(|i| format!("file {i}.txt")).collect();
+    let mut names: Vec<&str> = files.iter().map(String::as_str).collect();
+    names.push("gone.txt");
+    let (d, c) = env.running(&names);
+    c.wait_state("current");
+    std::fs::remove_file(env.home().join("gone.txt")).unwrap();
+    c.wait_gone("gone", "gone.txt");
+    stop(&env, d);
+
+    let power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let marker = env.t.path("in-vacuum");
+    let mut cmd = env.command();
+    busenv::preload(&env.t, "hold_vacuum.c", &mut cmd);
+    cmd.env("VESPER_TEST_IN_VACUUM", &marker);
+    let mut d = started(&env, &compositor, &mut cmd);
+    let log = env.t.path("daemon2.log");
+    compositor.wait_asks(1);
+    wait_flag(&c, "on_ac", true);
+    compositor.idled();
+    // After a minute without a new name (`live::QUIET`).
+    wait("VACUUM", 100, || {
+        d.alive();
+        marker.exists()
+    });
+    let acted = Instant::now();
+    let left = act(&c, &power, &compositor, d);
+    let said = || std::fs::read_to_string(&log).unwrap();
+    wait("VACUUM to stop", 10, || {
+        said().contains("cleaning the index was stopped")
+    });
+    assert!(acted.elapsed() < Duration::from_secs(10));
+    assert!(!said().contains("cleaned the index"), "{}", said());
+    if let Some(mut d) = left {
+        d.alive();
+        c.wait_match("file 7", "file 7.txt");
+        stop(&env, d);
+    }
+    let s = vesper_search::store::Store::open(&env.db()).unwrap();
+    assert!(s.rewrite_due().unwrap(), "tried again later");
+    let c = rusqlite::Connection::open(env.db()).unwrap();
+    let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(ok, "ok");
+}
+
+#[test]
+fn writing_the_index_anew_stops_when_the_user_is_back() {
+    vacuum_stops_when(|_, _, compositor, d| {
+        compositor.resumed();
+        Some(d)
+    });
+}
+
+#[test]
+fn writing_the_index_anew_stops_when_the_power_goes() {
+    vacuum_stops_when(|_, power, _, d| {
+        power.emit(power_changed(true));
+        Some(d)
+    });
+}
+
+#[test]
+fn writing_the_index_anew_stops_for_a_command() {
+    vacuum_stops_when(|c, _, _, d| {
+        c.control("Pause").unwrap();
+        Some(d)
+    });
+}
+
+#[test]
+fn writing_the_index_anew_stops_when_the_daemon_is_stopped() {
+    vacuum_stops_when(|_, _, _, mut d| {
+        assert!(exited_cleanly(d.signal(libc::SIGTERM)), "{}", d.logs());
+        None
+    });
 }
 
 #[test]
