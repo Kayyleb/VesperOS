@@ -1,3 +1,10 @@
+vesper-search (0.1.0-2+deb13) trixie; urgency=medium
+
+  * Name the source of the Rust standard library that is in the program
+    (Static-Built-Using).
+
+ -- Vesper <vesper@example.invalid>  Wed, 23 Dec 2026 00:00:00 +0000
+
 vesper-search (0.1.0-1+deb13) trixie; urgency=medium
 
   * First version built from a Debian source package, which holds the crates it

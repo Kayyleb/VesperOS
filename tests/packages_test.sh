@@ -129,7 +129,9 @@ assert "rm -f dist/${p}_* dist/$p-dbgsym_*;" in plan, "old packages would stay"
 # All packages' files are checked before anything slow.
 assert plan.index("\tsh tools/build-deb.sh files $p dist;") < plan.index("docker "), plan
 assert plan.count("build-deb.sh files") == 1 and plan.index("docker build") < plan.index("build-deb.sh fetch $p dist")
-assert '-e ORIG_DIR=""' in plan, "make deb ORIG_DIR=... would do nothing"
+assert '-e ORIG_DIR=""' in plan
+assert re.search(r'^\s*docker run .* -e ORIG_DIR="published" .*/build-deb.sh fetch ', make("deb", "ORIG_DIR=published"),
+                 re.M), "make deb ORIG_DIR=... does nothing"
 steps = {m.group(2): "--network none" in m.group(1)
          for m in re.finditer(r"^\s*docker run (.*) sh tools/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
 assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
@@ -219,6 +221,40 @@ if deb files; then fail "a picture with hidden data: must stop"; fi
 grep -q 'misty lake.png holds hidden data' "$work/log" || fail "must say what is wrong with the picture"
 if grep -q 'git add' "$work/log"; then fail "must not advise to add a picture with hidden data"; fi
 rm "$lake"
+# design/ as a link to a folder elsewhere: not followed, whatever git knows of it, and never
+# left out without a word.
+refuses() { # STEP WHAT MESSAGE
+    if deb "$1"; then fail "build-deb.sh $1 accepts $2"; fi
+    grep -Fq "$3" "$work/log" || { cat "$work/log" >&2; fail "build-deb.sh $1: wrong message for $2"; }
+}
+deb files || { cat "$work/log" >&2; fail "build-deb.sh files, before design/ becomes a link"; }
+mv "$theme/design" "$work/design"
+ln -s "$work/design" "$theme/design"
+refuses fetch "design/, a link since files ran" "design is a symbolic link"
+refuses files "a linked design/" "design is a symbolic link"
+git -C "$theme" add -A
+refuses files "a linked design/ that git tracks" "design is a symbolic link"
+rm "$theme/design"
+git -C "$theme" add -A
+refuses files "a source without design/" "design/tokens.json is missing"
+mv "$work/design" "$theme/design"
+git -C "$theme" add -A
+mv "$theme/design/tokens.json" "$work/tokens.json"
+refuses files "a deleted design/tokens.json" "design/tokens.json is missing"
+mv "$work/tokens.json" "$theme/design/"
+git -C "$theme" rm -q -f --cached design/tokens.json
+echo tokens.json >>"$theme/.gitignore"
+refuses files "a design/tokens.json that git ignores" "git tracks nothing of design/tokens.json"
+printf '*.log\n*.heic\n' >"$theme/.gitignore"
+git -C "$theme" add -A
+mv "$theme/.git" "$work/theme.git"
+mv "$theme/design" "$work/design"
+ln -s "$work/design" "$theme/design"
+refuses files "a linked design/ in an unpacked archive" "design is a symbolic link"
+rm "$theme/design"
+mv "$work/design" "$theme/design"
+deb files || { cat "$work/log" >&2; fail "build-deb.sh files in an unpacked archive"; }
+mv "$work/theme.git" "$theme/.git"
 # What goes into the .orig, with stand-ins: only the list of files is of interest.
 mkdir "$work/fakes"
 real_tar=$(command -v tar)
@@ -434,4 +470,12 @@ notices "icons without GTK's index" "in $image/usr/share/icons/Fluent-dark"
 touch -t 202501010000 "$work/kept"
 mv "$work/kept" "$image/usr/share/icons/Fluent-dark/icon-theme.cache"
 notices "an index older than its icons" "in $image/usr/share/icons/Fluent-dark"
+# As GTK does, it looks at the folder's time only: not older is enough, whatever is inside.
+dark=$image/usr/share/icons/Fluent-dark
+echo icon >"$dark/new icon"
+touch -t 202501010000 "$dark"
+hook || { cat "$work/log" >&2; fail "the hook refuses an index as old as its folder"; }
+: >"$dark/icon-theme.cache"
+touch -t 202501010000 "$dark"
+notices "an empty index" "in $dark"
 echo 'PASS: the image check'
