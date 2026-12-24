@@ -260,7 +260,8 @@ COMPRESS=zstd
 COMPRESSLEVEL=19' ] || fail "fw_cfg: initramfs settings were:
 $conf"
 contents=$(awk '/^== initrd-contents$/ { on = 1; next } /^== / { on = 0 } on' "$report")
-[ "$contents" = '     9.0 total (uncompressed)
+[ "$contents" = 'image initrd.img-6.12
+     9.0 total (uncompressed)
      4.0 usr/lib/firmware/nvidia
      3.0 usr/lib/firmware/amdgpu
      1.0 usr/lib/modules/6.12/kernel/drivers/gpu
@@ -268,7 +269,7 @@ contents=$(awk '/^== initrd-contents$/ { on = 1; next } /^== / { on = 0 } on' "$
      0.5 .' ] || fail "fw_cfg: initrd contents were:
 $contents"
 modules=$(awk '/^== initrd-modules$/ { on = 1; next } /^== / { on = 0 } on' "$report" | tr '\n' ' ')
-[ "$modules" = 'nvme yes ahci no xhci_pci yes usb_storage no e1000e no r8169 no nfp no liquidio no cxgb4 no bnx2x no qed no csiostor no ' ] ||
+[ "$modules" = 'image initrd.img-6.12 nvme yes ahci no xhci_pci yes usb_storage no e1000e no r8169 no nfp no liquidio no cxgb4 no bnx2x no qed no csiostor no ' ] ||
     fail "fw_cfg: initrd modules were: $modules"
 grep -Fxq 'cpu some avg10=1.00 avg60=0.50 avg300=0.10 total=1' "$report" || fail 'fw_cfg: no pressure'
 grep -Fxq 'Default: deny (incoming), allow (outgoing), disabled (routed)' "$report" || fail 'fw_cfg: no firewall status'

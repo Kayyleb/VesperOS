@@ -27,3 +27,11 @@ execute_after_dh_installdocs:
 # No maintainer scripts: debhelper's would turn the service on for every user. Each user
 # chooses (vesper-file-search), and D-Bus starts it when asked.
 override_dh_installsystemduser:
+
+# The program holds Rust's standard library: name the source of the package it comes from
+# here, in its exact version. A Rust that no package owns stops the build.
+override_dh_gencontrol:
+	set -e; \
+	std=$$(dpkg-query -S "$$(rustc --print target-libdir)/libstd-*.rlib"); \
+	std=$$(dpkg-query -W -f '$${source:Package} (= $${source:Version})' "$${std%%: *}"); \
+	dh_gencontrol -- -V"rust:Static-Built-Using=$$std"
