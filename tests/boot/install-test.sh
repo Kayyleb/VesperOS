@@ -94,8 +94,15 @@ monitor() {
 }
 keys() { echo "keys $*" | monitor; }
 words() { echo "text $*" | monitor; }
-# secret NAME: type the password or passphrase from the file only this script reads.
-secret() { sed -n "s/^$1=/text /p" "$tmp/typed" | monitor; }
+# secret NAME [start|last]: type the password or passphrase from the file only this script
+# reads: all of it, all but its last letter, or that one.
+secret() {
+	case ${2:-} in
+	start) sed -n "s/^$1=\(.*\).\$/text \1/p" "$tmp/typed" ;;
+	last) sed -n "s/^$1=.*\(.\)\$/text \1/p" "$tmp/typed" ;;
+	*) sed -n "s/^$1=/text /p" "$tmp/typed" ;;
+	esac | monitor
+}
 
 shot() {
 	shots=$((shots + 1))
@@ -213,8 +220,9 @@ partitions() {
 	for try in 1 2 3 none; do
 		[ "$try" != none ] || fail 'the installer did not take "Erase disk"'
 		# While nothing is chosen Alt+N does nothing on this page. So if the first one was
-		# lost, on the page before, the next one makes up for it.
-		keys alt-n
+		# lost, on the page before, the next one makes up for it. Escape closes the list that
+		# the space bar has opened there; it does nothing else.
+		keys esc alt-n
 		sleep 3
 		shot partitions
 		keys alt-v tab spc
@@ -236,10 +244,14 @@ partitions() {
 		mark calamares
 		secret passphrase
 		keys tab
-		secret passphrase
+		# Calamares takes the two as soon as they are the same, and is deaf for a moment
+		# then. If that is before the last letter, the first one lacks it.
+		secret passphrase start
+		sleep 1
+		if ! has calamares 'InstallChoice Config::Erase "erase"'; then secret passphrase last; else mark calamares; fi
 		! await 10 calamares 'InstallChoice Config::Erase "erase"' || break
 		shot passphrases-differ
-		keys shift-tab ctrl-a
+		keys ctrl-a backspace shift-tab ctrl-a backspace
 	done
 	sleep 2
 	shot encrypted
