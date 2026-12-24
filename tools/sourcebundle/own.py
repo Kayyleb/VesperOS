@@ -8,6 +8,9 @@ from .common import digest, sha256
 from .debian import read_deb, stanzas
 
 HASH = re.compile(r'[0-9a-f]{64}')
+# A Rust program has Rust's standard library inside, so its .deb must name that source
+# (Static-Built-Using, debian/rules). This one was made before ours did.
+NO_RUST_SOURCE = ('vesper-search', '0.1.0-1+deb13')
 
 
 class Build:
@@ -87,6 +90,11 @@ class Builds:
             # The .deb says what was built into it, whatever dpkg's database says.
             package.source, package.built_using, package.unreadable = deb.source, deb.built_using, deb.unreadable
             package.file, package.contents = deb.file, deb.contents
+            if (self.repo / 'src' / build.source[0] / 'Cargo.lock').is_file() and not package.name.endswith('-dbgsym') and \
+                    any(code == 'program' for _, _, code in deb.contents.files.values()) and \
+                    not any(name.startswith('rustc') for name, _ in deb.built_using) and build.source != NO_RUST_SOURCE:
+                report.problem('own', f"{what} holds a Rust program but doesn't name the source of Rust's standard library "
+                               '(Static-Built-Using)')
             entry = self.sources.setdefault(build.source, {
                 'name': build.source[0], 'version': build.source[1], 'needed_by': [], 'files': list(build.files.values())})
             entry['needed_by'] = sorted({*entry['needed_by'], package.name})

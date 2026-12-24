@@ -215,13 +215,14 @@ def initrd(early=EARLY, inside=INSIDE, pack=gzip.compress):
 
 
 INITRD = initrd()
-OWN_VERSION = '0.1.0-1+deb13'
+OWN_VERSION, RUST = '0.1.0-2+deb13', 'Static-Built-Using: rustc (= 1.85.1+dfsg1-1+deb13u1)\n'
 
 SOURCES = {
     'trixie': [('hello', '1.0-1'), ('foo', '1:2.3-4'), ('foo', '1:2.2-1'), ('rusty', '0.1-1'), ('glue', '3-1'),
                ('rust-a', '1.0-2'), ('rust-b', '2.0-1'), ('dpkg', '1.22'), ('base-files', '13.8'), ('linux', '6.1-1'),
                ('linux-signed-amd64', '6.1+1'), ('syslinux', '3:6.04-1'), ('grub2', '2.12-9'), ('shim', '16.1-2'),
-               ('grub-efi-amd64-signed', '1+2.12+9'), ('shim-signed', '1.51'), ('hello', '1.0-2'), ('initramfs-tools', '0.1')],
+               ('grub-efi-amd64-signed', '1+2.12+9'), ('shim-signed', '1.51'), ('hello', '1.0-2'), ('initramfs-tools', '0.1'),
+               ('rustc', '1.85.1+dfsg1-1+deb13u1')],
     'trixie-updates': [], 'trixie-security': [('wget', '1')], 'trixie-backports': [('hello', '3.0-1~bpo13+1')],
 }
 BOOT_LISTED = [listed({**POOL, **CACHE}[name][0], data) for name, data in DEBS.items()]
@@ -293,7 +294,7 @@ class World:
         self.package('initramfs-tools', '0.1', {'/usr/share/initramfs-tools/init': INSIDE['init'], **UCODE})
         self.package('grub-common', '2.12-9', {'/usr/share/grub/unicode.pf2': b'font'}, 'Source: grub2\n')
         self.own('vesper-search', OWN_VERSION, {'vesper-search': {'/usr/bin/vesper-search': ELF + b'search',
-                                                                  '/usr/share/vs/link': ('link', 'x')}})
+                                                                  '/usr/share/vs/link': ('link', 'x')}}, RUST)
         self.status.append('Package: gone\nStatus: deinstall ok config-files\nVersion: 9-9\nArchitecture: amd64\n')
         # os-release is diverted, as the 0200 hook does.
         self.files['/usr/lib/os-release.debian'] = self.files['/usr/lib/os-release']

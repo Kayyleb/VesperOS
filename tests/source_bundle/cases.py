@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import world as made_up
 from world import (BIOS, BOOT_LISTED, BUILD, CACHE, COMMIT, CORE, DEBS, DISK, EARLY, ELF, GRUB, INSIDE, KERNEL, LOCK, MBR,
-                   OWN_VERSION, REPO, SHIM, SOURCES, WORK, Server, World, binary, boot_table, cpio, deb, fail, fat,
+                   OWN_VERSION, REPO, RUST, SHIM, SOURCES, WORK, Server, World, binary, boot_table, cpio, deb, fail, fat,
                    initrd, listed, lists, sha, source, tarball)
 
 
@@ -67,7 +67,8 @@ def check_good(world):
     want = {('hello', '1.0-1'), ('foo', '1:2.3-4'), ('foo', '1:2.2-1'), ('rusty', '0.1-1'), ('glue', '3-1'),
             ('rust-a', '1.0-2'), ('rust-b', '2.0-1'), ('dpkg', '1.22'), ('base-files', '13.8'), ('linux', '6.1-1'),
             ('linux-signed-amd64', '6.1+1'), ('syslinux', '3:6.04-1'), ('grub2', '2.12-9'), ('shim', '16.1-2'),
-            ('grub-efi-amd64-signed', '1+2.12+9'), ('shim-signed', '1.51'), ('initramfs-tools', '0.1')}
+            ('grub-efi-amd64-signed', '1+2.12+9'), ('shim-signed', '1.51'), ('initramfs-tools', '0.1'),
+            ('rustc', '1.85.1+dfsg1-1+deb13u1')}
     if got != want:
         fail(f'sources: too many {got - want}, too few {want - got}')
     by_key = {(one['name'], one['version']): one for one in manifest['sources']}
@@ -81,6 +82,9 @@ def check_good(world):
         fail(f'libfoo1: {packages["libfoo1"]}')
     if packages['vesper-search']['source'] != {'name': 'vesper-search', 'version': OWN_VERSION}:
         fail(f'vesper-search: {packages["vesper-search"]}')
+    if packages['vesper-search']['built_using'] != [{'name': 'rustc', 'version': '1.85.1+dfsg1-1+deb13u1'}] or \
+            by_key['rustc', '1.85.1+dfsg1-1+deb13u1']['needed_by'] != ['vesper-search']:
+        fail("the source of Rust's standard library")
     ours = manifest['own_sources']
     if [(one['name'], one['version'], one['needed_by']) for one in ours] != [('vesper-search', OWN_VERSION, ['vesper-search'])] or \
             {one['name']: one['sha256'] for one in ours[0]['files']} != {
@@ -593,7 +597,7 @@ def built_as(files):
     """dist/ has a build of the same version with these files; the image has another one."""
     def change(world):
         world.dist.clear()
-        world.own('vesper-search', OWN_VERSION, {'vesper-search': files}, installed=False)
+        world.own('vesper-search', OWN_VERSION, {'vesper-search': files}, RUST, installed=False)
     return change
 
 
@@ -611,19 +615,19 @@ def themes(world):
               'Built-Using: glue (= 3-1)\nStatic-Built-Using: rust-a (= 1.0-2)\n')
 
 
-bad('another version than built', older, r'vesper-search 0\.1\.0-1\+deb13: not built with a source package in dist/ \(versions there: 0\.2\.0-1\)', 'make deb')
+bad('another version than built', older, r'vesper-search 0\.1\.0-2\+deb13: not built with a source package in dist/ \(versions there: 0\.2\.0-1\)', 'make deb')
 bad('no build at all', lambda w: w.dist.clear(), 'versions there: none')
 bad('the same version from other source', built_as(dict(SEARCH, **{'/usr/bin/vesper-search': ELF + b'other'})),
     r"differ from their package's own.*\n +/usr/bin/vesper-search", 'its md5sums differs', only=2)
 bad('a build without the program', built_as({'/usr/share/vs/link': ('link', 'x')}), r'no package owns.*\n +/usr/bin/vesper-search',
-    'vesper-search 0.1.0-1.deb13: lists /usr/bin/vesper-search, which its .deb does not have', only=None)
+    'vesper-search 0.1.0-2.deb13: lists /usr/bin/vesper-search, which its .deb does not have', only=None)
 bad('a program more than the build has', installed_too('/usr/bin/extra-search-helper', ELF + b'extra'),
     r'no package owns.*\n +/usr/bin/extra-search-helper', 'lists /usr/bin/extra-search-helper, which its .deb does not have', 'its md5sums differs', only=3)
-bad('a file of ours missing', lambda w: w.files.pop('/usr/share/vs/link'), 'vesper-search 0.1.0-1.deb13: /usr/share/vs/link is not in the image')
+bad('a file of ours missing', lambda w: w.files.pop('/usr/share/vs/link'), 'vesper-search 0.1.0-2.deb13: /usr/share/vs/link is not in the image')
 bad('another link in the package', lambda w: w.files.update({'/usr/share/vs/link': ('link', 'y')}), r"differ from their package's own.*\n +/usr/share/vs/link")
 bad('a missing archive', dist('.orig.', None), r'vesper-search_0\.1\.0\.orig\.tar\.xz is missing', "doesn't have the Cargo.lock", only=2)
 bad('a changed archive', dist('.orig.', b'other'), r"orig\.tar\.xz isn't the file its checksum is for", 'orig.tar.xz: cannot read it', only=None)
-bad('a changed .deb beside it', dist('vesper-search_0.1.0-1+deb13_amd64.deb', DEBS['pool/main/s/shim/shim-signed_1.51+16.1-2_amd64.deb'], f'vesper-search_{OWN_VERSION}_amd64.deb'), 'versions there: none')
+bad('a changed .deb beside it', dist('vesper-search_0.1.0-2+deb13_amd64.deb', DEBS['pool/main/s/shim/shim-signed_1.51+16.1-2_amd64.deb'], f'vesper-search_{OWN_VERSION}_amd64.deb'), 'versions there: none')
 bad('no .dsc', dist('.dsc', None), r'\.dsc is missing', '\\.dsc is for None', 'names no source archive', "doesn't have the Cargo.lock", only=4)
 bad('our program overwritten', put('/usr/bin/vesper-search', ELF + b'mine'), r"differ from their package's own.*\n +/usr/bin/vesper-search")
 bad('one of several packages of ours differs', lambda w: (themes(w), w.files.update({'/usr/share/icons/c': b'x'})), r'/usr/share/icons/c \(vesper-cursors 2-1\)')
@@ -643,20 +647,33 @@ world.iso['pool/main/v/v.deb'] = world.dist[f'vesper-search_{OWN_VERSION}_amd64.
 good(world.run(), 'our package in pool/')
 bad('another build of ours in pool/', on_iso('pool/main/v/v.deb', deb(binary('vesper-search', OWN_VERSION), {'/x': b'x'})), 'v.deb is another file than in dist/')
 # The Rust library inside our program: the .deb names its source, whatever dpkg's database says.
-bad('Static-Built-Using of ours that Debian does not have', lambda w: w.own('vesper-rust', '1-1', {'vesper-rust': {'/usr/share/r': b'r'}}, 'Static-Built-Using: rustc (= 1.85.0-1)\n'),
-    r'rustc 1\.85\.0-1, needed by vesper-rust')
-world = World()
-world.iso['pool/main/v/dbg.deb'] = world.dist[f'vesper-search-dbgsym_{OWN_VERSION}_amd64.deb']
-good(world.run(), 'our debug symbols in pool/')
-bad('a package called ours that is not', lambda w: w.package('vesper-extra', '1', {'/usr/share/extra': b'x'}, signed=False), r'vesper-extra 1 \(amd64\), installed: ' + FOREIGN)
-bad('another Cargo.lock in the source archive', lambda w: w.repo.update({'src/vesper-search/Cargo.lock': LOCK.replace(b'5.1.0', b'5.2.0')}),
-    "its source archive doesn't have the Cargo.lock of this commit")
+def search_as(version, extra):
+    """vesper-search installed and built as this version, with these control fields."""
+    def change(world):
+        no_search(world)
+        world.dist.clear()
+        world.own('vesper-search', version, {'vesper-search': SEARCH}, extra)
+    return change
 
 
 def no_search(world):
     world.status = [one for one in world.status if 'vesper-search' not in one]
     for path in [path for path in world.files if 'vesper-search' in path or path == '/usr/share/vs/link']:
         del world.files[path]
+
+
+bad("a Rust program that doesn't name Rust's source", search_as('0.1.0-3+deb13', ''), "0.1.0-3.deb13 holds a Rust program but doesn't name the source")
+bad('a Rust program that names another source', search_as('0.1.0-3+deb13', 'Static-Built-Using: glue (= 3-1)\n'), "holds a Rust program but doesn't name the source")
+bad('a version of Rust that Debian does not have', search_as('0.1.0-3+deb13', 'Static-Built-Using: rustc (= 1.85.1+dfsg1-1)\n'), r'rustc 1\.85\.1\+dfsg1-1, needed by vesper-search')
+world = World()
+search_as('0.1.0-1+deb13', '')(world)
+good(world.run(), 'the one version from before')
+world = World()
+world.iso['pool/main/v/dbg.deb'] = world.dist[f'vesper-search-dbgsym_{OWN_VERSION}_amd64.deb']
+good(world.run(), 'our debug symbols in pool/')
+bad('a package called ours that is not', lambda w: w.package('vesper-extra', '1', {'/usr/share/extra': b'x'}, signed=False), r'vesper-extra 1 \(amd64\), installed: ' + FOREIGN)
+bad('another Cargo.lock in the source archive', lambda w: w.repo.update({'src/vesper-search/Cargo.lock': LOCK.replace(b'5.1.0', b'5.2.0')}),
+    "its source archive doesn't have the Cargo.lock of this commit")
 
 
 world = World()
@@ -863,7 +880,7 @@ world = World()
 world.known = (REPO / 'tools/source-bundle.known').read_text() + 'made /usr/lib/made/*.cache a hook\n'
 world.repo[LOCKED] = made_up.LOCK = (REPO / LOCKED).read_bytes()
 world.dist.clear()
-world.own('vesper-search', OWN_VERSION, {'vesper-search': SEARCH}, installed=False)
+world.own('vesper-search', OWN_VERSION, {'vesper-search': SEARCH}, RUST, installed=False)
 if good(world.run(), "the repository's own lists"):
     names = re.findall('^name = ', world.repo[LOCKED].decode(), re.M)
     if len(world.manifest['crates']) != len(names) - 1:
