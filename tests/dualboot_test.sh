@@ -59,6 +59,10 @@ case $tool in
             # The launcher asks whether its probe is still mounted (a link, here).
             [ -L "$4" ] || exit 1
             echo /dev/probe
+        elif [ "$*" = '-rno TARGET,SOURCE -t vfat' ]; then
+            # Mounts there already: someone's stick, and what earlier checks left.
+            echo '/media/user/stick /dev/sdq1'
+            cat "$calls/left" 2>/dev/null || :
         elif [ "$#" = 4 ] && [ "$1" = -rno ] && [ "$2" = SOURCE ] && [ "$3" = --mountpoint ]; then
             cat "$calls/sources"
             exit "$findmnt_status"
@@ -107,21 +111,16 @@ case $tool in
         [ -d "$fixture" ] || exit 1
         rmdir "$2"
         ln -s "$fixture" "$2"
-        printf '%s\n' "$2" >>"$calls/mounted" ;;
+        printf '%s\n' "$2" >>"$calls/mounted"
+        # Someone logs out just now: the launcher gets the signal while it waits for mount.
+        [ -z "${signal_in_mount:-}" ] || kill -TERM "$(cat "$calls/launcher.pid")" ;;
     umount)
-        lazy=0
-        if [ "$#" = 2 ] && [ "$1" = -l ]; then
-            lazy=1
-            shift
-        fi
-        [ "$#" = 1 ] || bad_call "$@"
+        [ "$#" = 1 ] || bad_call "$@"  # Not umount -l: the partition stays in use.
         case $1 in "$TMPDIR"/*) ;; *) bad_call "$@" ;; esac
         [ -L "$1" ] || bad_call "$@"
-        if [ "$lazy" = 0 ]; then
-            [ "$plain_umount_status" = 0 ] || exit "$plain_umount_status"
-        else
-            [ "$lazy_umount_status" = 0 ] || exit "$lazy_umount_status"
-        fi
+        # Busy the first umount_busy times.
+        echo x >>"$calls/umounts"
+        [ "$(wc -l <"$calls/umounts" | tr -d ' ')" -gt "$umount_busy" ] || exit 32
         rm "$1"
         mkdir "$1"
         printf '%s\n' "$1" >>"$calls/unmounted" ;;
@@ -146,11 +145,12 @@ case $tool in
             unset contending_launcher VESPER_INSTALL_LOCKED
             calls="$calls/contender" "$launcher" "$@"
         fi ;;
+    sleep) ;;
     debconf-set-selections) cat >>"$calls/$tool.stdin" ;;
 esac
 SH
 chmod +x bin/stub
-for tool in lsblk findmnt sudo timedatectl mount umount kdialog calamares-install-debian grub-install debconf-set-selections; do
+for tool in lsblk findmnt sudo timedatectl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
     ln -s stub "bin/$tool"
 done
 
@@ -174,9 +174,8 @@ new_launcher_case() {
     medium_source=/dev/sdz1
     dialog_status=0
     lsblk_status=0
-    plain_umount_status=0
-    lazy_umount_status=0
-    export medium_source dialog_status lsblk_status plain_umount_status lazy_umount_status
+    umount_busy=0
+    export medium_source dialog_status lsblk_status umount_busy
     printf '%s  \n' /dev/sda /dev/sdz >"$disks/rows"
     printf '%s\n' "/dev/sdz1 /dev/sdz $linux_type" >>"$disks/rows"
     for log in devices mounted unmounted; do : >"$calls/$log"; done
@@ -299,23 +298,20 @@ launch continue /dev/sda1
 message_has "couldn't check"
 message_has /dev/sda1
 
-new_launcher_case 'lazy unmount after failed probe unmount'
+# Something looked at the new mount for a moment.
+new_launcher_case 'busy at first'
 partition /dev/sda1 "$gpt" empty
-plain_umount_status=1
-launch continue /dev/sda1
-grep -F "couldn't check" "$calls/message" | grep -Fq /dev/sda1 || fail 'wrong unreadable device'
-mount_dir=$(cat "$calls/mounted")
-printf '<%s>\n' -n umount "$mount_dir" -n umount "$mount_dir" -n umount -l "$mount_dir" >expected
-tail -n 10 "$calls/sudo" >actual
-diff -u expected actual || fail 'expected two plain unmounts and a lazy unmount of the probe'
+partition /dev/sda2 "$gpt" empty
+umount_busy=3
+launch silent /dev/sda1 /dev/sda2
+[ "$(grep -c '^<umount>$' "$calls/sudo")" = 5 ] || fail 'expected three unmounts that fail and two that work'
 
-# The probe can't be let go: Calamares must not start on a partition in use, and the mount
-# point stays, since what is under it is the partition's contents.
-new_launcher_case 'neither unmount works'
+# The probe can't be let go: Calamares must not start on a partition in use. The mount stays
+# where it can be seen: umount -l would only hide that the partition is in use.
+new_launcher_case 'the unmount never works'
 partition /dev/sda1 "$gpt" debian
 partition /dev/sda2 "$gpt" empty
-plain_umount_status=1
-lazy_umount_status=1
+umount_busy=99
 if run_launcher; then fail 'the launcher succeeded'; fi
 [ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
 [ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares with the probe still mounted'
@@ -326,14 +322,46 @@ message_has 'Nothing on this computer was changed'
 message_has 'Restart'
 mount_dir=$(cat "$calls/mounted")
 [ -L "$mount_dir" ] || fail 'the probe mount is gone, so this tests nothing'
-unlink "$mount_dir"
-rmdir "${mount_dir%/*}"
+
+# Opened again, it doesn't mistake the partition for free: the kernel would let it mount and
+# unmount the same one a second time.
+for left in "$mount_dir" "$TMPDIR/vesper-espcheck.abc123"; do
+    new_launcher_case "still in use from before (${left##*/})"
+    [ -L "$left" ] || ln -s "$mount_dir" "$left"
+    echo "$left /dev/sda1" >"$calls/left"
+    partition /dev/sda1 "$gpt" empty
+    umount_busy=99
+    if run_launcher; then fail 'the launcher succeeded'; fi
+    [ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
+    [ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares'
+    [ ! -s "$calls/devices" ] || fail 'mounted it again'
+    [ "$(cat "$calls/kind")" = --error ] || fail 'the dialog offers to continue'
+    message_has /dev/sda1
+done
+new_launcher_case 'in use before, free now'
+echo "$mount_dir /dev/sda1" >"$calls/left"
+partition /dev/sda1 "$gpt" empty
+run_launcher || fail 'launcher returned non-zero'
+[ ! -e "$calls/errors" ] || fail "$(cat "$calls/errors")"
+[ -e "$calls/calamares-install-debian" ] || fail 'did not start Calamares'
+[ ! -L "$mount_dir" ] || fail 'did not unmount what was left'
+[ "$(cat "$calls/devices")" = /dev/sda1 ] || fail 'did not check the partition again'
+rmdir "$mount_dir" "${mount_dir%/*}"
+unlink "$TMPDIR/vesper-espcheck.abc123"
+
+new_launcher_case 'a signal while the probe is being mounted'
+partition /dev/sda1 "$gpt" debian
+status=0
+signal_in_mount=1 sh -c 'echo $$ >"$calls/launcher.pid"; exec "$0"' "$launcher" || status=$?
+[ "$status" = 130 ] || fail "the signal did not stop the launcher: $status"
+[ -s "$calls/mounted" ] || fail 'nothing was mounted, so this tests nothing'
+diff "$calls/mounted" "$calls/unmounted" || fail 'left the probe mounted'
+[ -z "$(cd "$TMPDIR" && find . ! -name . -print)" ] || fail 'temporary mount directory leaked'
+[ ! -e "$calls/calamares-install-debian" ] || fail 'started Calamares'
 
 # umount fails because the mount is gone already (here: before the launcher asks).
 new_launcher_case 'already unmounted by something else'
 partition /dev/sda1 "$gpt" empty
-plain_umount_status=1
-lazy_umount_status=1
 cat >bin/umount-gone <<'SH'
 #!/bin/sh
 for dir do :; done
@@ -457,7 +485,7 @@ rm bin/flock
     partition /dev/sda1 "$gpt" debian
     # Allow the fixture and launcher commands without borrowing the host PATH.
     mkdir no-flock
-    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sort tr; do
+    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sort tr wc; do
         ln -s "$(command -v "$tool")" "no-flock/$tool"
     done
     export XDG_RUNTIME_DIR="$runtime_dir" PATH="$work/bin:$work/no-flock"
@@ -700,8 +728,11 @@ def plan(*rows):
     return text + "2026-12-24 - 00:29:50 [6]:     Something else \n"
 
 
-def check(label, text, *, choice="manual", looked=(), targets="", **values):
-    """Run the job on this log. looked: the devices it may mount."""
+def check(label, text, *, choice="manual", looked=(), targets="", busy=0, **values):
+    """Run the job on this log. looked: the devices it may mount; busy: how many times
+    unmounting fails."""
+    os.environ["umount_busy"] = str(busy)
+    (calls / "umounts").write_text("")
     cal.job.configuration = {"when": "plan"}
     cal.values.clear()
     cal.values.update({"firmwareType": "efi", "efiSystemPartition": "/boot/efi",
@@ -713,10 +744,15 @@ def check(label, text, *, choice="manual", looked=(), targets="", **values):
         log.unlink(missing_ok=True)
     else:
         log.write_text(text)
-    with patch.object(module, "log_file", return_value=str(log)):
+    with patch.object(module, "log_file", return_value=str(log)), patch.object(module.time, "sleep"):
         result = module.run()
     assert not (calls / "errors").exists(), (label, (calls / "errors").read_text())
     assert (calls / "devices").read_text().split() == list(looked), (label, (calls / "devices").read_text())
+    if busy > 9:  # Left where it can be seen, and where vesper-install looks for it.
+        mounted = Path((calls / "mounted").read_text().strip())
+        assert mounted.is_symlink() and mounted.name.startswith("vesper-espcheck."), (label, mounted)
+        mounted.unlink()
+        return result
     assert (calls / "mounted").read_text() == (calls / "unmounted").read_text(), (label, "left a mount")
     assert not list(tmp.iterdir()), (label, "left a directory")
     return result
@@ -727,12 +763,12 @@ def passes(label, *args, **kwargs):
     assert result is None, (label, result)
 
 
-def refused(label, *args, **kwargs):
+def refused(label, *args, restart=False, **kwargs):
     title, message = check(label, *args, **kwargs)
     assert "Nothing on your disks was changed" in title, (label, title)
     assert "Manual partitioning" in message and "Install Vesper" in message, (label, message)
     # The later check's words, true only once the disks may have changed.
-    assert "may already have" not in message and "estart" not in message, (label, message)
+    assert "may already have" not in message and ("estart" in message) == restart, (label, message)
     return message
 
 
@@ -749,6 +785,14 @@ passes("a new ESP beside Debian's", start + plan(idle, ("", "/boot/efi", True), 
 passes("Debian's ESP, to be formatted", start + plan(("/dev/sda1", "/boot/efi", True), root))
 passes("erase", start + plan(("", "/boot/efi", True), root), choice="erase")
 passes("erase, no list", start, choice="erase")
+passes("erase, no log", None, choice="erase")
+# Manual on one disk, then back and "Erase disk" on another: the first disk's mount point and
+# changes are still in the plan (Calamares only reverts the disk that is erased).
+both = start + plan(debian, ("", "/boot/efi", True), root)
+message = refused("erase, with an ESP chosen on another disk before", both, choice="erase")
+assert "another disk" in message and "/dev/sda1" in message, message
+refused("erase, but the plan reuses Debian's ESP", start + plan(debian, root), choice="erase", looked=["/dev/sda1"])
+refused("erase, but the plan has no ESP", start + plan(idle, root), choice="erase")
 passes("BIOS", None, firmwareType="bios")
 refused("unknown firmware", start + plan(windows, root), firmwareType="other")
 
@@ -766,6 +810,12 @@ refused("an unknown mount point for the ESP", start + plan(windows, root), efiSy
 refused("no ESP", start + plan(idle, root))
 refused("two ESPs", start + plan(debian, windows, root))
 refused("an ESP that can't be read", start + plan(("/dev/sdb9", "/boot/efi", False), root), looked=["/dev/sdb9"])
+
+# The check itself must let go of the partition before the disk changes.
+passes("busy for a moment", start + plan(windows, root), looked=["/dev/sda3"], busy=3)
+for rows in (windows, debian):
+    message = refused("busy for good", start + plan(rows, root), looked=[rows[0]], busy=99, restart=True)
+    assert "let go" in message and "Restart the computer" in message, message
 
 # A partition that is already mounted is read where it is.
 mounted = work / "already mounted"

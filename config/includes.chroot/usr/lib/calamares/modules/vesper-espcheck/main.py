@@ -23,8 +23,9 @@
 # the log always has these lines, whatever the debug level). So the first job reads the last
 # list there: each partition's device (empty for a new one), mount point, and whether it will
 # be formatted ("claimed"). The build fails if Calamares no longer has those texts (the
-# 0400-installer hook). Erasing a disk always makes a new ESP and needs no list; for the
-# other kinds, no list means no install.
+# 0400-installer hook). Without a list, only "Erase disk" goes on, which always makes a new
+# ESP. With one it is checked too: a mount point given to another disk's partition in Manual
+# mode, before going back and choosing "Erase disk" on this one, is still in the plan.
 #
 # On UEFI both also check that exactly one partition is the ESP, and the second that it is
 # the one mounted under the target. They skip only BIOS installs.
@@ -33,6 +34,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
 
 import libcalamares
 
@@ -143,6 +145,22 @@ def planned_partitions(log):
     return rows or None
 
 
+class StillMounted(Exception):
+    """The partition is in use by our own mount."""
+
+
+def release(directory):
+    """Unmount it. Something may be looking at a new mount for a moment, so try for two
+    seconds. Never lazily (umount -l): that hides the mount, but the partition stays in use,
+    and the partition step would fail on it half way through."""
+    for attempt in range(6):
+        if attempt:
+            time.sleep(0.4)
+        if subprocess.run(["umount", directory], stderr=subprocess.DEVNULL, timeout=30).returncode == 0:
+            return
+    raise StillMounted(directory)
+
+
 def device_has_debian_grub(device):
     """has_debian_grub for a partition, mounted read-only for a moment if it isn't mounted."""
     found = subprocess.run(["findmnt", "-rno", "TARGET", "--source", device],
@@ -152,24 +170,25 @@ def device_has_debian_grub(device):
     if found.returncode == 0 and targets:
         # -r writes a space in a path as \x20.
         return has_debian_grub(re.sub(r"\\x([0-9a-f]{2})", lambda m: chr(int(m[1], 16)), targets[0]))
-    with tempfile.TemporaryDirectory(prefix="vesper-espcheck.") as directory:
+    # vesper-install knows the name: it won't start the installer while this is mounted.
+    directory = tempfile.mkdtemp(prefix="vesper-espcheck.")
+    try:
         subprocess.run(["mount", "-o", "ro,nodev,nosuid,noexec", "-t", "vfat", device, directory],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-        try:
-            return has_debian_grub(directory)
-        finally:
-            if subprocess.run(["umount", directory], timeout=30).returncode != 0:
-                subprocess.run(["umount", "-l", directory], check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        os.rmdir(directory)
+        raise
+    try:
+        return has_debian_grub(directory)
+    finally:
+        release(directory)
+        os.rmdir(directory)
 
 
 def check_plan(gs):
     esp_mount = gs.value("efiSystemPartition")
     if not esp_mount:
         return refuse("The installer didn't say where the EFI partition goes.")
-    if (gs.value("partitionChoices") or {}).get("install") == "erase":
-        libcalamares.utils.debug("vesper-espcheck@plan: erasing the disk makes a new EFI partition")
-        return None
-
     try:
         with open(log_file(), encoding="utf-8", errors="replace") as log:
             plan = planned_partitions(log.read())
@@ -177,13 +196,18 @@ def check_plan(gs):
         libcalamares.utils.warning("vesper-espcheck@plan: {}".format(error))
         plan = None
     if plan is None:
+        if (gs.value("partitionChoices") or {}).get("install") == "erase":
+            libcalamares.utils.debug("vesper-espcheck@plan: erasing the disk makes a new EFI partition")
+            return None
         return refuse("Vesper couldn't check which EFI partition the installer would use.")
 
     rows = [p for p in plan if norm(p["mountPoint"]) == norm(esp_mount)]
     if not rows:
         return refuse("No partition has the mount point {}, so Vesper couldn't start.".format(esp_mount))
     if len(rows) > 1:
-        return refuse("More than one partition has the mount point {}: {}.".format(
+        return refuse("More than one partition has the mount point {}: {}. A choice made for "
+                      "another disk before going back can cause this; it is gone when you open "
+                      "\"Install Vesper\" again.".format(
             esp_mount, ", ".join(p["device"] or "a new one" for p in rows)))
     device = rows[0]["device"]
     if not device or rows[0]["claimed"]:
@@ -191,6 +215,9 @@ def check_plan(gs):
         return None
     try:
         debian = device_has_debian_grub(device)
+    except StillMounted:
+        return refuse("Vesper looked at the EFI partition {} and couldn't let go of it again. Restart "
+                      "the computer from the Vesper live system first.".format(device))
     except (OSError, subprocess.SubprocessError) as error:
         libcalamares.utils.warning("vesper-espcheck@plan: {}".format(error))
         return refuse("Vesper couldn't read the EFI partition {} to check it.".format(device))
