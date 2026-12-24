@@ -274,7 +274,8 @@ impl<N: Notify> Engine<N> {
         // A root inside another is indexed once, as its own. If the outer one has it (it was
         // indexed before it was made a root), those rows and their watches go: they would
         // keep the folder from being watched, and its names from an exclusion's purge.
-        for root in self.rules.roots().to_vec() {
+        let roots: Vec<PathBuf> = self.rules.roots().to_vec();
+        for root in roots {
             for (id, outer) in &root_rows {
                 if root != *outer && root.starts_with(outer) {
                     if let Some(row) = self.store.find_below(*id, outer, &root)? {

@@ -257,7 +257,8 @@ fn off_leaves_a_missing_state_folder_absent_and_finishes_partial_deletion() {
         drop(Store::open(&db).unwrap());
         for suffix in ["-wal", "-shm", "-journal"] {
             if !partial || suffix == "-journal" {
-                fs::write(folder.join(format!("index.sqlite{suffix}")), b"fixture").unwrap();
+                let side = folder.join(format!("index.sqlite{suffix}"));
+                fs::write(side, common::sqlite_side_contents(suffix)).unwrap();
             }
         }
         let keep = t.file("state/vesper/search/unrelated");
