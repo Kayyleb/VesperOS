@@ -84,6 +84,6 @@ Type: Inter. Icons: the Fluent icon theme
 ([vinceliuice/Fluent-icon-theme](https://github.com/vinceliuice/Fluent-icon-theme),
 GPL-3.0) is the default: `Fluent-light` (dark panel icons, for the light top bar) in
 light mode and `Fluent-dark` in dark mode. It isn't packaged in Debian, so Vesper makes a
-package of a pinned upstream release (`src/vesper-icons-fluent`, `tools/fetch-fluent.sh`), and
+package of a pinned upstream release (`src/vesper-icons-fluent`, `tools/build/fetch-fluent.sh`), and
 it inherits Breeze for icons it doesn't draw. It replaced Papirus (Milestone 1's first
 choice) on 2026-12-16.

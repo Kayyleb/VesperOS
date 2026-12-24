@@ -3,7 +3,7 @@ Upstream-Name: Fluent icon theme
 Source: https://github.com/vinceliuice/Fluent-icon-theme
 Comment:
  The source package's .orig archive is upstream's, unchanged: the commit and SHA-256 in
- Vesper's tools/fetch-fluent.sh. Vesper's changes are in debian/.
+ Vesper's tools/build/fetch-fluent.sh. Vesper's changes are in debian/.
  .
  Upstream gives the whole theme under the GPL (COPYING) and names the icon themes it
  took icons from (AUTHORS); both are in /usr/share/doc/vesper-icons-fluent. Some symbolic

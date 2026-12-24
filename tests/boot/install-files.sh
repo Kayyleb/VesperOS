@@ -6,7 +6,7 @@
 #   ... | sh tests/boot/install-files.sh     a list of files
 #
 # Prints the files that ask for it, and fails if there are none. If git can't say what
-# changed, the test is needed. tests/install_test.sh fails
+# changed, the test is needed. tests/shell/install_test.sh fails
 # when a file whose name says installer, boot loader, disk or login is not covered here, or a
 # package that ships such files.
 set -eu

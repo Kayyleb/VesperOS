@@ -326,7 +326,7 @@ GRUB (a few MB), so two Vesper kernels fit.
 
 ### Tests (option B)
 
-Codex (`tests/*.sh`, no VM):
+Codex (`tests/shell/*.sh`, no VM):
 - the shellprocess config parses and is in the sequence before `umount`, and `bootloader`
   is skipped on UEFI;
 - `luksbootkeyfile` is absent;

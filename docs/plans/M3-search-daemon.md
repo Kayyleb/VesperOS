@@ -31,7 +31,7 @@ Baloo works (M2 uses it), but for Vesper it has limits we can't change from outs
 - **No room for M4.** Semantic search needs our own store next to the names (embeddings,
   tags).
 
-The M2 benchmark (`tools/search-bench.sh`) gives the baseline to beat on the owner's
+The M2 benchmark (`tools/bench/search-bench.sh`) gives the baseline to beat on the owner's
 laptop. The switch only happens if `vesper-search` is at least as fast.
 
 ## Approach
@@ -307,7 +307,7 @@ config files.
   - the package carries the crates' license notices in `/usr/share/doc/vesper-search/`;
   - the ISO job waits for the Rust job and installs the exact `.deb` it tested (from
     `config/packages.chroot/`).
-  - (2c, as built) `make deb` builds a toolchain image (`tools/deb-build.Dockerfile`),
+  - (2c, as built) `make deb` builds a toolchain image (`tools/build/deb-build.Dockerfile`),
     vendors with the network on (`build-deb.sh fetch`), then builds with
     `--network none`: since Milestone 5 a proper Debian package with its source package
     (`docs/plans/updates.md`, "How a package is made"). CI's `deb` job runs the
@@ -1005,7 +1005,7 @@ explicit check for `kcm_baloofile.so` (the page's button still opens it), and ch
 `FileSearch.qml`, `vesper-file-search`, `flock`, and the D-Bus and dialog QML modules.
 
 **Tests.**
-- `tests/settings_test.sh`: the tile list and `open()` changes, the hook's new checks
+- `tests/shell/settings_test.sh`: the tile list and `open()` changes, the hook's new checks
   (with `kcm_baloofile` still required), the offscreen loads staging every sibling QML
   file, and the helper's exit codes and lock.
 - A QML test in CI, in a trixie container: `qmltestrunner` (`qt6-declarative-dev-tools`,
@@ -1122,7 +1122,7 @@ explicit check for `kcm_baloofile.so` (the page's button still opens it), and ch
     sandbox and the cgroup are tested with a real user manager in the booted image. An
     error reply contains no query.
   - **Logging:** a run with debug logging on contains no query text or paths.
-- **`tests/*.sh`** (POSIX `sh`, as now):
+- **`tests/shell/*.sh`** (POSIX `sh`, as now):
   - the unit, its sandbox options, the D-Bus plugin and service files;
   - the launcher's file-runner setting;
   - the settings page's D-Bus calls.

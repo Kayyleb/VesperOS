@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<!-- Synthetic test page for tools/bench/ai-bench.py. Version 1. No third-party content. -->
+<title>Bench page 09: Dashboard</title>
+<link rel="icon" href="data:,">
+<style>
+body { font: 16px/1.5 sans-serif; margin: 2rem auto; max-width: 52rem; color: #27272a; background: #fafafa; }
+h1 { font-size: 1.6rem; } .card { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; padding: 1rem; margin: .6rem 0; }
+
+</style></head>
+<body>
+<h1>Dashboard</h1>
+<div class="card"><b>Window</b> <span>628</span></div><div class="card"><b>Ledger</b> <span>274</span></div><div class="card"><b>Signal</b> <span>191</span></div><div class="card"><b>Pebble</b> <span>693</span></div><div class="card"><b>Harbor</b> <span>347</span></div><div class="card"><b>Compass</b> <span>475</span></div><div class="card"><b>Thistle</b> <span>620</span></div><div class="card"><b>Meadow</b> <span>343</span></div><div class="card"><b>River</b> <span>959</span></div>
+<script>
+// Tell the page server this page has loaded (the bench waits for all ten).
+window.addEventListener("load", function () { fetch("/loaded?p=09").catch(function () {}); });
+setInterval(function () { var s = document.querySelectorAll('.card span');
+  for (var i = 0; i < s.length; i++) s[i].textContent = Math.floor(Math.random() * 1000); }, 1000);
+</script>
+</body></html>

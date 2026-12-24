@@ -36,7 +36,7 @@ In a terminal, in the project folder:
    several pictures:
 
    ```sh
-   sh tools/new-version.sh vesper-theme "New default wallpapers"
+   sh tools/build/new-version.sh vesper-theme "New default wallpapers"
    ```
 
    This writes an entry at the top of `src/vesper-theme/debian/changelog`: version

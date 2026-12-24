@@ -26,7 +26,7 @@ jobs:
       # A build started by hand uploads its ISO encrypted: without keys age can use, stop here.
       - name: Check the test ISO keys (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
-        run: sh tools/test-iso.sh check-key
+        run: sh tools/build/test-iso.sh check-key
       - name: Run tests
         run: make test
       # Only a warning until the first package is published: nobody can have an older one with
@@ -34,7 +34,7 @@ jobs:
       - name: Has a changed package a new version?
         env: # on main itself: what this push added
           BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
-        run: sh tools/deb-version.sh "$BASE" || echo "::warning::a package changed without a new version"
+        run: sh tools/build/deb-version.sh "$BASE" || echo "::warning::a package changed without a new version"
       - name: Generated files match design/tokens.json
         run: |
           make gen
@@ -125,8 +125,8 @@ jobs:
   # private session bus, offscreen, with Plasma's real D-Bus QML module and executable
   # engine (plasma-workspace), a fake vesper-search daemon (python3-dbus, with python3-gi
   # for its main loop) and a fake switch helper. Welcome to Vesper's window is tested here
-  # too (tests/welcome_qml_test.sh): a fake plasma-nm module, no bus needed. And so is the
-  # launcher's search field (tests/launcher_qml_test.sh), with fakes for Plasma's modules.
+  # too (tests/shell/welcome_qml_test.sh): a fake plasma-nm module, no bus needed. And so is the
+  # launcher's search field (tests/shell/launcher_qml_test.sh), with fakes for Plasma's modules.
   settings-qml:
     runs-on: ubuntu-latest
     # The suite takes about two minutes; a hang (a dialog left open) must not run for hours.
@@ -149,18 +149,18 @@ jobs:
             dbus-daemon python3 python3-dbus python3-gi
       # The check job runs this without Qt; here its window really opens (offscreen).
       - name: Load the Settings window
-        run: sh tests/settings_test.sh
+        run: sh tests/shell/settings_test.sh
       - name: Test the File Search page
-        run: sh tests/settings_qml_test.sh
+        run: sh tests/shell/settings_qml_test.sh
       # Welcome to Vesper, with a fake plasma-nm module (and without one).
       - name: Test the Welcome window
-        run: sh tests/welcome_qml_test.sh
+        run: sh tests/shell/welcome_qml_test.sh
       - name: Test the launcher's search field
-        run: sh tests/launcher_qml_test.sh
+        run: sh tests/shell/launcher_qml_test.sh
 
       # The window shown while Brave Origin installs itself, with a fake systemctl.
       - name: Test the browser's first-use window
-        run: sh tests/browser_qml_test.sh
+        run: sh tests/shell/browser_qml_test.sh
 
   build:
     needs: [check, rust, rust-deny, deb, settings-qml]
@@ -227,12 +227,12 @@ jobs:
 
       # Anyone with a GitHub account can download a public repository's artifacts, and an ISO
       # needs its source beside it (docs/plans/sources.md). So ordinary builds upload none,
-      # and one started by hand uploads it encrypted to the owner (tools/test-iso.sh get).
+      # and one started by hand uploads it encrypted to the owner (tools/build/test-iso.sh get).
       - name: Encrypt the ISO (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends age
-          sh tools/test-iso.sh encrypt "$(ls ./*.iso)"
+          sh tools/build/test-iso.sh encrypt "$(ls ./*.iso)"
       - name: Upload the encrypted ISO (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7

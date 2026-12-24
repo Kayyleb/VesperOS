@@ -19,7 +19,7 @@
 ## Milestone 2: launcher and search
 - [x] Launcher widget (QML): search bar, category chips, app grid, results list
 - [x] Wired to Baloo and KRunner
-- [ ] Measure search latency on a real home folder (`tools/search-bench.sh` on the owner's laptop)
+- [ ] Measure search latency on a real home folder (`tools/bench/search-bench.sh` on the owner's laptop)
 
 ## Milestone 3: own index
 - [ ] Rust indexing daemon, incremental, idle and plugged-in only
@@ -34,7 +34,7 @@
 
 ## Milestone 4: optional AI
 Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
-- [ ] Measure the tiers on real machines (the plan's test table; `tools/ai-bench.py`)
+- [ ] Measure the tiers on real machines (the plan's test table; `tools/bench/ai-bench.py`)
 - [ ] Tier detection and the AI choice at first login after install (nothing runs before it)
 - [ ] Model manager (signed manifest; download, verify, swap, remove)
 - [ ] Semantic search and file tagging, from the Basic tier up

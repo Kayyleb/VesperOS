@@ -1,0 +1,77 @@
+# What tools/build/source-bundle.py may find in an ISO without a source or a package of its own, and
+# why. Each line says KIND WHAT REASON. In a made path, * stays within a folder and ** doesn't.
+#
+#   made       a file no package owns, in a program folder, or an archive: a hook, or a package's
+#              installation script, makes it from things that do have a source
+#   copy       a file no package owns that is a copy of a package's: copy PATH FROM REASON, both
+#              exact; the two are compared
+#   filled     a data file a package ships empty, for an installation script to fill; its exact
+#              path. That it is empty in the .deb is checked
+#   changed    a package's file, or one in config/includes.chroot, that one of our hooks changes
+#              on purpose; its exact path
+#   diverted   a package's file that one of our hooks has dpkg keep under another name; its exact
+#              path. Those a package's own installation script moves need no line
+#   no-source  a source package we owe no source for and can't list (none today); its exact
+#              name. The report names each one, also in its last line
+#
+# Files that are as in config/includes.chroot at the ISO's commit need no line. Compiled programs
+# and firmware can't be excused here. Add a line only once you know what makes the file, and say so.
+
+# Our hooks
+made     /usr/lib/os-release  0200-branding writes it; Debian's own is os-release.debian beside it
+diverted /usr/lib/os-release  0200-branding, to put Vesper's in its place
+made     /usr/local/share/applications/org.kde.kdeconnect.app.desktop  0170-desktop-defaults, from KDE Connect's own entry
+made     /usr/local/share/applications/org.kde.kdeconnect.sms.desktop  0170-desktop-defaults, from KDE Connect's own entry
+changed  /usr/share/applications/calamares-install-debian.desktop  0400-installer: "Install Vesper"
+changed  /usr/share/calamares/helpers/calamares-sources-final  0400-installer: keeps contrib for installed systems
+changed  /etc/calamares/branding/vesper/branding.desc  0400-installer fills in the version
+
+# Packages' installation scripts, and our hooks that run the same programs
+made     /usr/lib/locale/locale-archive  locale-gen (0110-locale), from the locales package's files
+made     /usr/lib/modules/*/modules.alias  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.alias.bin  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.builtin.alias.bin  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.builtin.bin  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.dep  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.dep.bin  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.devname  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.softdep  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.symbols  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.symbols.bin  depmod's index of the kernel package's own modules
+made     /usr/lib/modules/*/modules.weakdep  depmod's index of the kernel package's own modules
+made     /usr/lib/udev/hwdb.bin  systemd-hwdb, from the packages' files in /usr/lib/udev/hwdb.d
+made     /usr/lib/*/gdk-pixbuf-2.0/*/loaders.cache  gdk-pixbuf's index of installed image loaders
+made     /usr/lib/*/gio/modules/giomodule.cache  GLib's index of installed modules
+made     /usr/lib/*/gtk-3.0/*/immodules.cache  GTK's index of installed input methods
+made     /usr/lib/*/graphviz/config6a  "dot -c" lists graphviz's own plugins, when libgvc6 is installed
+made     /usr/lib/*/vlc/plugins/plugins.dat  vlc-cache-gen's index of VLC's own plugins
+made     /usr/local/share/applications/mimeinfo.cache  update-desktop-database, from the launcher entries we put there
+copy     /etc/ufw/after.init  /usr/share/ufw/after.init  ufw's installation script
+copy     /etc/ufw/before.init  /usr/share/ufw/before.init  ufw's installation script
+made     /var/log/apt/eipp.log.xz  apt's own record of its last calculation, packed
+
+# aspell's English word lists: aspell-autobuildhash (run when dictionaries are installed) makes them
+# from the aspell-en package's own /usr/share/aspell/*.cwl.gz; en.compat says which format they have
+filled   /var/lib/aspell/en-common.rws  aspell-autobuildhash, from en-common.cwl.gz
+filled   /var/lib/aspell/en-variant_0.rws  aspell-autobuildhash, from en-variant_0.cwl.gz
+filled   /var/lib/aspell/en-variant_1.rws  aspell-autobuildhash, from en-variant_1.cwl.gz
+filled   /var/lib/aspell/en-variant_2.rws  aspell-autobuildhash, from en-variant_2.cwl.gz
+filled   /var/lib/aspell/en-w_accents-only.rws  aspell-autobuildhash, from en-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en-wo_accents-only.rws  aspell-autobuildhash, from en-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_AU-variant_0.rws  aspell-autobuildhash, from en_AU-variant_0.cwl.gz
+filled   /var/lib/aspell/en_AU-variant_1.rws  aspell-autobuildhash, from en_AU-variant_1.cwl.gz
+filled   /var/lib/aspell/en_AU-w_accents-only.rws  aspell-autobuildhash, from en_AU-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_AU-wo_accents-only.rws  aspell-autobuildhash, from en_AU-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_CA-variant_0.rws  aspell-autobuildhash, from en_CA-variant_0.cwl.gz
+filled   /var/lib/aspell/en_CA-variant_1.rws  aspell-autobuildhash, from en_CA-variant_1.cwl.gz
+filled   /var/lib/aspell/en_CA-w_accents-only.rws  aspell-autobuildhash, from en_CA-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_CA-wo_accents-only.rws  aspell-autobuildhash, from en_CA-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ise-w_accents-only.rws  aspell-autobuildhash, from en_GB-ise-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ise-wo_accents-only.rws  aspell-autobuildhash, from en_GB-ise-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ize-w_accents-only.rws  aspell-autobuildhash, from en_GB-ize-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-ize-wo_accents-only.rws  aspell-autobuildhash, from en_GB-ize-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en_GB-variant_0.rws  aspell-autobuildhash, from en_GB-variant_0.cwl.gz
+filled   /var/lib/aspell/en_GB-variant_1.rws  aspell-autobuildhash, from en_GB-variant_1.cwl.gz
+filled   /var/lib/aspell/en_US-w_accents-only.rws  aspell-autobuildhash, from en_US-w_accents-only.cwl.gz
+filled   /var/lib/aspell/en_US-wo_accents-only.rws  aspell-autobuildhash, from en_US-wo_accents-only.cwl.gz
+filled   /var/lib/aspell/en.compat  aspell-autobuildhash: the format of these lists
