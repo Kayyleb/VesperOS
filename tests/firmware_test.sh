@@ -36,11 +36,34 @@ for other in config/hooks/live/*.hook.chroot; do
 done
 [ -n "$after" ] || fail "no $hook"
 
-# Every listed package is one the hook wants.
+# What apt installs for a list (standard input): its packages and what they depend on or
+# recommend, without the blocked ones. "brings" is from trixie's package index (2026-12-23).
+# The hook's own list plays no part, so a package dropped from ours is missing here too.
+brings='firmware-libertas firmware-marvell-prestera
+firmware-linux firmware-linux-free firmware-linux-nonfree intel-microcode amd64-microcode
+firmware-linux-free firmware-carl9170 firmware-ath9k-htc
+firmware-linux-nonfree firmware-misc-nonfree firmware-amd-graphics intel-microcode amd64-microcode
+firmware-misc-nonfree firmware-nvidia-graphics firmware-intel-graphics firmware-intel-misc firmware-mediatek'
+blocked=$(sed -n 's/^Package: //p' config/apt/preferences | tr '\n' ' ')
+resolve() {
+	{ printf '%s\n' "$brings"; echo; grep '^[a-z]'; } | awk -v blocked=" $blocked " '
+		!listed && NF == 0 { listed = 1; next }
+		!listed { n[$1] = NF; for (i = 2; i <= NF; i++) needs[$1, i] = $i; next }
+		{ queue[++last] = $1 }
+		END {
+			for (at = 1; at <= last; at++) {
+				p = queue[at]
+				if (p in seen || index(blocked, " " p " ")) continue
+				seen[p] = 1
+				print p
+				for (i = 2; i <= n[p]; i++) queue[++last] = needs[p, i]
+			}
+		}' | sort
+}
+resolve <"$list" >"$work/resolved"
 wanted=$(sed -n "/^wanted='/,/'\$/p" "$hook" | sed "s/^wanted=//; s/'//g" | tr ' ' '\n' | sed '/^$/d')
-for package in $(grep '^[a-z]' "$list"); do
-	printf '%s\n' "$wanted" | grep -qx -- "$package" || fail "the hook doesn't check for $package"
-done
+printf '%s\n' "$wanted" | sort | diff - "$work/resolved" >&2 ||
+	fail "the hook (<) doesn't want what the package list (>) installs"
 
 # A fake dpkg-query that answers only the exact question: this image, status and name, all
 # three patterns. The hook hides dpkg-query's errors, so a wrong question is noted in a file.
@@ -60,11 +83,11 @@ FAKE
 chmod +x "$work/bin/dpkg-query"
 export FAKE_PACKAGES="$work/packages"
 n=0
-reset() { # a fresh image with exactly the chosen firmware
+reset() { # a fresh image with the firmware the package list brings
 	n=$((n + 1))
 	root=$work/root$n
 	mkdir -p "$root/usr/lib/firmware/brcm"
-	{ printf '%s\n' "$wanted" | sed 's/^/installed /'; echo 'installed bash'; echo 'config-files firmware-ivtv'; } >"$FAKE_PACKAGES"
+	{ sed 's/^/installed /' "$work/resolved"; echo 'installed bash'; echo 'config-files firmware-ivtv'; } >"$FAKE_PACKAGES"
 }
 run() {
 	status=0
@@ -81,6 +104,12 @@ run
 [ "$status" = 0 ] || fail "the hook refuses the chosen firmware: $(cat "$work/out")"
 grep -q "$(printf '%s\n' "$wanted" | wc -l | tr -d ' ') packages" "$work/out" || fail 'the hook counts wrong'
 
+# A package dropped from the list. (Those that another one brings anyway don't matter.)
+for package in firmware-iwlwifi firmware-sof-signed firmware-linux; do
+	reset
+	grep -vx -- "$package" "$list" | resolve | sed 's/^/installed /' >"$FAKE_PACKAGES"
+	refused "a list without $package" 'is missing'
+done
 for package in firmware-iwlwifi intel-microcode bluez-firmware; do
 	reset
 	sed "s/^installed $package\$/not-installed $package/" "$FAKE_PACKAGES" >"$work/new" && mv "$work/new" "$FAKE_PACKAGES"
