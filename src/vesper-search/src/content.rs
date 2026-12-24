@@ -661,7 +661,7 @@ impl Store {
         match existing(&path, APPLICATION_ID)? {
             Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
             Existing::Nothing => create_content(&path, incarnation, prefix)?,
-            Existing::Ours => check_side_files(&path)?,
+            Existing::Ours => {}
         }
         match self.attach_ours(&path) {
             Err(e) if e.needs_rebuild() => {
@@ -676,6 +676,7 @@ impl Store {
 
     fn attach_ours(&self, path: &Path) -> Result<()> {
         check_owner(path)?;
+        check_side_files(path)?;
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
         // The path's bytes, so any path works; SQLite reads them as its text.
         self.conn.execute(
