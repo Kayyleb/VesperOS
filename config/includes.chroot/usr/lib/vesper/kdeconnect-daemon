@@ -1,15 +1,36 @@
 #!/bin/sh
-# Starts KDE Connect's daemon, but only for a user who has allowed it (vesper-kdeconnect
-# writes the file below). The daemon announces the computer's name and listens on every
-# network it joins, so nothing may start it before that. Both ways it is started come
-# through here: D-Bus (/usr/local/share/dbus-1/services/org.kde.kdeconnect.service) and
-# login (hook 0170 points the autostart entry here, with --autostart).
+# Starts KDE Connect's daemon, but only for a user who has allowed it. The daemon announces
+# the computer's name and listens on every network it joins, so nothing may start it before
+# that. Both ways it is started come through here: D-Bus
+# (/usr/local/share/dbus-1/services/org.kde.kdeconnect.service) and login (hook 0170 points
+# the autostart entry here, with --autostart).
+#
+# Allowed means both: the user said yes (the file vesper-kdeconnect writes), and the
+# firewall was opened for this user (the one kdeconnect-allow writes, holding the user's
+# name, so a later account with the same number doesn't inherit it).
+#
+#   kdeconnect-daemon --allowed         only says whether it is allowed
+#   kdeconnect-daemon --firewall-open   only says whether the firewall was opened for this user
 #
 # Not allowed: exit 1, which D-Bus reports to the caller at once (after exit 0 it would
 # wait 25 s for the name); at login exit 0, so no unit counts as failed.
-# VESPER_KDECONNECTD (default /usr/bin/kdeconnectd) is for tests.
+# VESPER_ROOT and VESPER_KDECONNECTD (default /usr/bin/kdeconnectd) are for tests.
 
-if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/vesper/kdeconnect-allowed" ]; then
+grant=${VESPER_ROOT:-}/var/lib/vesper/kdeconnect/$(id -u)
+open() { [ -f "$grant" ] && [ "$(cat "$grant")" = "$(id -un)" ]; }
+allowed() { [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/vesper/kdeconnect-allowed" ] && open; }
+
+case ${1:-} in
+--allowed)
+	allowed
+	exit
+	;;
+--firewall-open)
+	open
+	exit
+	;;
+esac
+if allowed; then
 	exec "${VESPER_KDECONNECTD:-/usr/bin/kdeconnectd}"
 fi
 [ "${1:-}" = --autostart ] && exit 0
