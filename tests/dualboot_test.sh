@@ -816,10 +816,12 @@ new_loaders() {
     printf 'mok\000%s' "$1" >"$packages/shim/mmx64.efi.signed"
     printf 'fallback\000%s' "$1" >"$packages/shim/fbx64.efi.signed"
 }
-own_entry() {
-    mkdir -p "$esp/EFI/vesper"
-    cp "$packages/shim/shimx64.efi.signed" "$esp/EFI/vesper/shimx64.efi"
-    cp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$esp/EFI/vesper/grubx64.efi"
+own_entry() { # In the folder that is there, as on FAT: this disk may tell efi from EFI.
+    own=$esp/EFI/vesper
+    [ ! -d "$esp/efi" ] || own=$esp/efi/vesper
+    mkdir -p "$own"
+    cp "$packages/shim/shimx64.efi.signed" "$own/shimx64.efi"
+    cp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$own/grubx64.efi"
 }
 new_esp() {
     [ ! -e "$esp" ] || rm -r "$esp"
@@ -861,6 +863,13 @@ run_fallback install efi /boot/efi
 expect_status 1
 no_calls
 [ ! -e "$esp/EFI" ] || fail 'wrote to an ESP without a Vesper entry'
+
+new_case 'an older shim in the entry of Vesper'
+own_entry
+echo old >"$own/shimx64.efi"
+run_fallback install efi /boot/efi
+expect_status 1
+[ ! -e "$esp/EFI/BOOT" ] || fail 'set up a fallback for an entry that is not this Vesper'
 
 for state in absent empty; do
     new_case "fallback is $state"
@@ -949,12 +958,12 @@ left_alone() {
     installed
     grep -q 'left as it is' "$work/fallback.log" || fail "the log doesn't say so"
     [ "$(boot_set)" = "$before" ] || fail 'the install changed EFI/BOOT'
-    new_loaders "${1:-6}"
+    new_loaders 6
     run_fallback refresh
     expect_status 0
     [ "$(boot_set)" = "$before" ] || fail 'a GRUB update changed EFI/BOOT'
-    [ ! -e "$record" ] || fail "a record claims another system's files"
-    [ -s "$esp/EFI/vesper/shimx64.efi" ] || fail "Vesper's own boot loader is gone"
+    [ ! -e "$own/${record##*/}" ] || fail "a record claims another system's files"
+    [ -s "$own/shimx64.efi" ] || fail "Vesper's own boot loader is gone"
 }
 foreign() { mkdir -p "$esp/$(dirname "$1")"; printf 'foreign\000%s\377' "$1" >"$esp/$1"; }
 
@@ -962,8 +971,6 @@ for path in EFI/BOOT/BOOTX64.EFI efi/boot/bootx64.efi EFI/Boot/bootx64.efi; do
     new_case "preserve foreign loader at $path"
     new_loaders 5
     new_esp
-    own_entry
-    rm -rf "$esp/EFI/BOOT"
     foreign "$path"
     left_alone
 done

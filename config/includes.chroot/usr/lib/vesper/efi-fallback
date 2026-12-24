@@ -58,7 +58,7 @@ fi
 # lookup DIRECTORY NAME: the entry called NAME (given in capitals), if any. FAT ignores
 # case, but tests may not run on FAT.
 lookup() {
-	for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+	for entry in "$1"/*; do
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		if [ "$(upper "$entry")" = "$2" ]; then
 			printf '%s\n' "$entry"
