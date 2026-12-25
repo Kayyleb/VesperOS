@@ -325,6 +325,15 @@ check_neighbour() (
 	[ -n "$(menu_entry)" ] || wrong "the other system is not in Vesper's boot menu"
 )
 
+# Partitions that don't start on a whole MiB. A disk reads and writes 4 KiB at a time, or more, and
+# one that starts in between can be slower. Every tool starts them on a whole MiB, Calamares with
+# our patch (src/calamares).
+off_grid() {
+	for start in "$root"/sys/class/block/vda*/start; do
+		sector=$(cat "$start") && [ $((sector % 2048)) -eq 0 ] || echo "not aligned: $start ${sector:-unknown}"
+	done
+}
+
 # What GRUB calls the entry that starts Windows' boot loader.
 menu_entry() {
 	awk '/^menuentry / { id = ""; if (match($0, /osprober-efi-[^\047 ]*/)) id = substr($0, RSTART, RLENGTH) }
@@ -414,11 +423,7 @@ installed() {
 		apt-mark showmanual | grep -E 'calamares|live-|kdialog'
 	} 2>&1 | tell
 	if [ -n "${neighbour_table:-}" ]; then
-		# A disk reads and writes 4 KiB at a time, or more, and a partition that starts in between can
-		# be slower. Every tool starts them on a whole MiB, Calamares with our patch (src/calamares).
-		for start in /sys/class/block/vda*/start; do
-			[ $(($(cat "$start") % 2048)) -eq 0 ] || say "| not aligned: $start $(cat "$start")"
-		done
+		off_grid | tell
 		# Next time, and only then, GRUB starts the other system, as if it had been picked in the menu.
 		grub-reboot "$(menu_entry)" 2>&1 | tell
 	fi

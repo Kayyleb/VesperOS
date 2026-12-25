@@ -1250,6 +1250,19 @@ TABLE
         mv "$guest/other" "$grub"
         bad neighbour "not in Vesper's boot menu"
         unmounted menu ;;
+    grid)
+        off_grid() { sh -c '. "$0"; off_grid' "${harness:-$repo/tests/boot}/install-guest.sh"; }
+        [ -n "$(off_grid 2>/dev/null)" ] || fail 'no partitions at all count as aligned'
+        for part in 1:2048 2:206848 3:239616 5:66512896; do
+            mkdir -p "$guest/sys/class/block/vda${part%:*}"
+            echo "${part#*:}" >"$guest/sys/class/block/vda${part%:*}/start"
+        done
+        [ -z "$(off_grid)" ] || fail "aligned partitions: $(off_grid)"
+        # Where Calamares put it without the patch, and one on the 4 KiB grid only.
+        for sector in 66510850 66512904; do
+            echo "$sector" >"$guest/sys/class/block/vda5/start"
+            [ "$(off_grid)" = "not aligned: $guest/sys/class/block/vda5/start $sector" ] || fail "sector $sector: $(off_grid)"
+        done ;;
     boot)
         good_answer boot_files
         touch "$efi/EFI/vesper/fallback.sha256"
@@ -1292,7 +1305,7 @@ beside_cases() {
     job beside_refused menu-fallback "did not start from Vesper's menu"
     job beside_refused forgotten-entry 'the firmware has not forgotten Vesper'
     job beside_refused maker 'cannot make the disk with another system on it'
-    for group in tables boot volumes menu BOOT-changed BOOT-missing BOOT-added Microsoft-changed Microsoft-missing Microsoft-added; do
+    for group in tables boot grid volumes menu BOOT-changed BOOT-missing BOOT-added Microsoft-changed Microsoft-missing Microsoft-added; do
         job neighbour_guest "$group"
     done
     job beside_mutant 'no click picked' install-test.sh 's/-device virtio-tablet-pci //'
@@ -1312,6 +1325,7 @@ beside_cases() {
     job caught_mutant install-guest.sh '/umount "\$at"/d' 'cannot open partition 4' neighbour_guest tables
     job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/private=yes/:/' 'took a picture that shows a secret' \
         beside_pass slow-users
+    job caught_mutant install-guest.sh 's/sector % 2048/sector % 1/' 'sector 66510850' neighbour_guest grid
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }
 # Each manifest entry starts a fresh shell with its own temporary directory and clock.
