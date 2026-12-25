@@ -330,6 +330,8 @@ What removes a text:
   file at every change event, not only the row. A test for it comes with 2a.
 - **Damage found while deleting texts** is an error of `checkpoint`, which would end the writer's
   whole session, file names included. Step 2a must catch it and make the content index again.
+- **After attaching and after a re-key** texts may wait to be deleted, and nothing starts that by
+  itself: step 2a calls `take_deleted` right after both and sets `needs_checkpoint` by it.
 - Taking texts out is slow (45 s for 500 documents with 28 MiB of text), so `checkpoint` does a
   little per call and says that more is left; the writer does its other work in between.
 - At every start, on any power: each `docs` row is `lstat`ed through its path from
