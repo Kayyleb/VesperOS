@@ -1,0 +1,6 @@
+vesper-launcher (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First package: the launcher in the dock and the search button in the top
+    bar, which were copied into the image before.
+
+ -- Vesper <vesper@example.invalid>  Wed, 23 Dec 2026 00:00:00 +0000

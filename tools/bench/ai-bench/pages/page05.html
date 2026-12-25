@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<!-- Synthetic test page for tools/bench/ai-bench.py. Version 1. No third-party content. -->
+<title>Bench page 05: Animated banner</title>
+<link rel="icon" href="data:,">
+<style>
+body { font: 16px/1.5 sans-serif; margin: 2rem auto; max-width: 52rem; color: #27272a; background: #fafafa; }
+h1 { font-size: 1.6rem; } .card { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; padding: 1rem; margin: .6rem 0; }
+@keyframes slide { from { transform: translateX(0) } to { transform: translateX(30rem) } } .dot { width: 40px; height: 40px; border-radius: 50%; background: #a78bfa; animation: slide 3s ease-in-out infinite alternate; }
+</style></head>
+<body>
+<h1>Animated banner</h1>
+<div class="card"><div class="dot"></div></div><p>Timber ledger mosaic summit lumen timber morning aurora compass harbor lumen window. Morning lantern thistle orchard copper ledger cedar pebble ribbon valley river. Paper ribbon harbor timber winter marble quiet orchard aurora.</p>
+<script>
+// Tell the page server this page has loaded (the bench waits for all ten).
+window.addEventListener("load", function () { fetch("/loaded?p=05").catch(function () {}); });
+
+</script>
+</body></html>

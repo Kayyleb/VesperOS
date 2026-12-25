@@ -2,7 +2,7 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: vesper-search
 Source: https://github.com/Kayyleb/VesperOS
 Comment:
- Written by tools/deb-copyright.py from the crates in vendor/; run make deb-copyright
+ Written by tools/build/deb-copyright.py from the crates in vendor/; run make deb-copyright
  after changing Cargo.lock.
  .
  vendor/ holds every crate of Cargo.lock, also those for other systems (Windows, WebAssembly)

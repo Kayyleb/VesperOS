@@ -1,0 +1,81 @@
+#!/bin/sh
+# The installer's two steps for an encrypted disk, run inside the installed system. Both do
+# nothing if / is not encrypted. The installer removes this file at the end.
+#
+#   disk-unlock crypttab   after Calamares wrote /etc/crypttab. With an unencrypted /boot it
+#                          gives the line of / no options. Give it "luks,discard": without
+#                          discard an SSD is never told which space is free.
+#   disk-unlock check      after the initrd was made: every one must be able to ask for the
+#                          passphrase and open /, and there must be no key file, on the disk
+#                          or in an initrd. The initrds are on the unencrypted /boot.
+#
+# Any failure ends with an error, which stops the install.
+#
+# Tests set VESPER_ROOT (default empty), which prefixes every path.
+set -eu
+
+root=${VESPER_ROOT:-}
+crypttab=$root/etc/crypttab
+key=crypto_keyfile.bin # Calamares' name for it
+
+fail() {
+	echo "disk-unlock: $*" >&2
+	exit 1
+}
+
+# The name of the opened disk that / is on, without /dev/mapper/. Empty if not encrypted.
+root_name() {
+	source=$(findmnt -nvro SOURCE /) && [ -n "$source" ] || fail 'cannot tell where / is'
+	type=$(lsblk -ndro TYPE "$source") && [ -n "$type" ] || fail "cannot tell what $source is"
+	[ "$type" != crypt ] || echo "${source#/dev/mapper/}"
+}
+
+# The options on the line of $1. Fails unless there is one such line, it names the disk by
+# UUID, and the passphrase is asked for ("none").
+options_of() {
+	awk -v name="$1" '
+		$1 == name { n++; if ($2 ~ /^UUID=[0-9a-f-]+$/ && $3 == "none" && NF <= 4) { good++; options = $4 } }
+		END { if (n != 1 || good != 1) exit 1; print options }' "$2"
+}
+
+complete_crypttab() {
+	options_of "$1" "$crypttab" >/dev/null || fail "no single line for $1 without a key in $crypttab"
+	awk -v name="$1" '$1 == name { print $1, $2, $3, "luks,discard"; next } { print }' "$crypttab" >"$crypttab.new"
+	cat "$crypttab.new" >"$crypttab"
+	rm "$crypttab.new"
+}
+
+check() {
+	[ "$(options_of "$1" "$crypttab")" = luks,discard ] || fail "the line for $1 in $crypttab is not complete"
+	[ ! -e "$root/$key" ] || fail "there is a key to the disk in /$key"
+	mountpoint -q "$root/boot" || fail '/boot is not a partition of its own'
+	tmp=$(mktemp -d "$root/var/tmp/vesper-unlock.XXXXXX")
+	trap 'rm -rf "${tmp:?}"' 0
+	images=0
+	for image in "$root"/boot/initrd.img-*; do
+		[ -f "$image" ] || continue
+		images=$((images + 1))
+		at=$tmp/$images
+		unmkinitramfs "$image" "$at" || fail "cannot read $image"
+		# With processor updates in front, the initrd proper is in main.
+		[ ! -d "$at/main" ] || at=$at/main
+		for file in cryptroot/crypttab scripts/local-top/cryptroot usr/sbin/cryptsetup \
+			usr/lib/cryptsetup/askpass usr/bin/setupcon; do
+			[ -s "$at/$file" ] || fail "$image has no $file: it could not ask for the passphrase"
+		done
+		[ "$(options_of "$1" "$at/cryptroot/crypttab")" = luks,discard ] ||
+			fail "$image does not say how to open $1"
+		left=$(find "$tmp/$images" -name "$key" -o -path '*/cryptroot/keyfiles/*')
+		[ -z "$left" ] || fail "$image has a key to the disk in it"
+		rm -rf "${tmp:?}/$images"
+	done
+	[ "$images" -gt 0 ] || fail 'there is no initrd in /boot'
+}
+
+[ $# -eq 1 ] || fail 'usage: disk-unlock crypttab|check'
+name=$(root_name)
+case $1 in
+crypttab) [ -z "$name" ] || complete_crypttab "$name" ;;
+check) [ -z "$name" ] || check "$name" ;;
+*) fail 'usage: disk-unlock crypttab|check' ;;
+esac

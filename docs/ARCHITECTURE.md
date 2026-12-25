@@ -6,7 +6,7 @@
 |---|---|---|
 | Base | Debian 13 stable | Newer Plasma or Mesa from Backports when needed |
 | Image build | live-build in a Debian container, run by GitHub Actions | `make iso` locally |
-| Installer | Calamares | Full-disk encryption offered |
+| Installer | Calamares | Disk encryption on by default |
 | Desktop | KDE Plasma 6, Wayland | Built-in accent colors and light/dark |
 | Shell | Custom Plasma look-and-feel, QML launcher widget, floating panel as dock | Qt 6, QML, some C++ |
 | Search | Phase 1: Baloo + KRunner. Phase 2: Rust indexing daemon (Tantivy or SQLite FTS5) as a systemd user service | Exposed over D-Bus |

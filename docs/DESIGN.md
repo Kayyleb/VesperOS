@@ -28,11 +28,13 @@ The values live in `design/tokens.json`, which also holds the prototype-only tok
 (link, visited, negative, neutral, positive). Change a value there, then run `make gen`:
 
 The files the look is made of are in `src/vesper-theme/usr`, which becomes the `vesper-theme`
-package.
+package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` package.
 
 - `tools/gen/logo.py` writes the logo (below): the mark for light and dark backgrounds and
   the app icon, in `design/logo/` and as the `vesper` icon (os-release `LOGO`, the dock's
-  launcher button), and the marks again beside Welcome's window. The other generators draw the mark from the same tokens.
+  launcher button), and Welcome's own icon and marks (below). The other generators draw the
+  mark from the same tokens. Only the `vesper` icon belongs to `vesper-branding`; Welcome's
+  pictures stay with Welcome, in `config/includes.chroot` until it is a package.
 - `tools/gen/colorschemes.py` writes ten Plasma color schemes,
   `Vesper{Light,Dark}{Neutral,Sage,Amber,Rose,Blue}.colors`, and refuses to write any if a
   text color falls under 4.5:1 contrast against its background.
@@ -57,7 +59,7 @@ On: the track is filled with the accent and the knob sits at the end of it in th
 color. Off: a faint track (the text color at 0.18 in light mode, 0.16 in dark:
 `switch_off` in the tokens) with a white knob at the start. Every accent keeps on and off
 at least 3:1 apart; Amber in light mode is the closest (3.13:1). Drawn by
-`config/includes.chroot/usr/share/vesper/settings/VesperSwitch.qml`.
+`src/vesper-settings/usr/share/vesper/settings/VesperSwitch.qml`.
 
 ## Logo
 
@@ -82,6 +84,6 @@ Type: Inter. Icons: the Fluent icon theme
 ([vinceliuice/Fluent-icon-theme](https://github.com/vinceliuice/Fluent-icon-theme),
 GPL-3.0) is the default: `Fluent-light` (dark panel icons, for the light top bar) in
 light mode and `Fluent-dark` in dark mode. It isn't packaged in Debian, so Vesper makes a
-package of a pinned upstream release (`src/vesper-icons-fluent`, `tools/fetch-fluent.sh`), and
+package of a pinned upstream release (`src/vesper-icons-fluent`, `tools/build/fetch-fluent.sh`), and
 it inherits Breeze for icons it doesn't draw. It replaced Papirus (Milestone 1's first
 choice) on 2026-12-16.

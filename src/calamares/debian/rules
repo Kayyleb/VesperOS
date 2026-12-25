@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+
+# Hardening options, see: https://wiki.debian.org/Hardening
+export DEB_BUILD_MAINT_OPTIONS=hardening=+all
+
+# Help makes build paths reproducible
+export DEB_BUILD_MAINT_OPTIONS=buildinfo=+path
+
+%:
+	dh $@ --with kf6
+
+# Vesper: the last setting keeps the build folder's path out of the programs, so that the same
+# source gives the same bytes anywhere.
+override_dh_auto_configure:
+	dh_auto_configure -- -DWEBVIEW_FORCE_WEBKIT=1 -DKDE_INSTALL_USE_QT_SYS_PATHS=ON \
+		-DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
+
+# Some test don't work well, we don't need to run them at package build time.
+override_dh_auto_test:

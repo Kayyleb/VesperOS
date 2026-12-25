@@ -5,7 +5,8 @@
 # then opens it with the links it was given.
 #
 # Closing the window doesn't stop the installation; Brave just doesn't open by itself then.
-# Opened again meanwhile, it adds its links to the ones waiting and raises the window.
+# Opened again meanwhile, it adds its links to the ones waiting and raises the window. They
+# wait in $XDG_RUNTIME_DIR/vesper-browser.links, which goes when the window does.
 #
 # Tests set VESPER_BRAVE, VESPER_QML, VESPER_STATUS and VESPER_LIB.
 set -u
@@ -23,9 +24,7 @@ installing() {
 	return 1
 }
 
-# The program is there before the package is fully set up, so an installation that is still
-# running counts as not installed.
-if [ -x "$brave" ] && ! installing; then
+if "$lib/browser-state" installed; then
 	exec "$brave" "$@"
 fi
 
@@ -44,27 +43,42 @@ keep() {
 	done
 }
 
-# One window at a time: this shell holds the lock on descriptor 9 until the window closes.
-exec 9>>"$XDG_RUNTIME_DIR/vesper-browser.lock"
+# One window at a time: the shell that shows it holds the lock on descriptor 9 until it closes.
+# The lock on 8 is held only for moments, by whoever looks at the links or at who has the
+# window: so no link is added just before the file is emptied, or just after it is read.
+exec 9>>"$XDG_RUNTIME_DIR/vesper-browser.lock" 8>>"$XDG_RUNTIME_DIR/vesper-browser.links.lock"
+flock 8
 if ! flock -n 9; then
 	keep "$@"
+	exec 8>&- 9>&-
 	"$lib/raise-window" org.vesper.browser.qml
 	exit 0
 fi
-: >"$links"
+rm -f "$links"
+# The window before this one may have finished the job a moment ago.
+if "$lib/browser-state" installed; then
+	exec "$brave" "$@" 8>&- 9>&-
+fi
+trap 'rm -f "$links"' EXIT
+trap 'exit 1' HUP INT TERM
 keep "$@"
+flock -u 8
 
 # The window reads the service's status file. 10: Brave is ready. Anything else: it was closed.
 # It is told which run's result is old news, so it doesn't show last time's error.
 stale=
 installing || stale=$(cut -d ' ' -f 1 "$status" 2>/dev/null)
-QML_XHR_ALLOW_FILE_READ=1 qml6 "$qml" -- "--stale=$stale" 9>&-
-[ "$?" = 10 ] || exit 0
-[ -x "$brave" ] || { echo "vesper-browser: $brave is missing" >&2; exit 1; }
+QML_XHR_ALLOW_FILE_READ=1 qml6 "$qml" -- "--stale=$stale" 8>&- 9>&-
+ended=$?
+flock 8
+[ "$ended" = 10 ] || exit 0
+"$lib/browser-state" installed || { echo 'vesper-browser: Brave Origin is not installed after all' >&2; exit 1; }
 
 set --
-while IFS= read -r link; do
-	set -- "$@" "$link"
-done <"$links"
+if [ -e "$links" ]; then
+	while IFS= read -r link; do
+		set -- "$@" "$link"
+	done <"$links"
+fi
 rm -f "$links"
-exec "$brave" "$@" 9>&-
+exec "$brave" "$@" 8>&- 9>&-

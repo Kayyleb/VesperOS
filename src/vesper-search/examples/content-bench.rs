@@ -1,5 +1,5 @@
 //! content-bench: measures the content index (step 1a of the content-search plan) on a
-//! generated corpus. Not a test: `tools/content-bench.sh` runs it, in release mode.
+//! generated corpus. Not a test: `tools/bench/content-bench.sh` runs it, in release mode.
 //!
 //!     content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced]
 //!

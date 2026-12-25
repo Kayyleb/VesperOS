@@ -67,7 +67,9 @@ called **Vesper**.
   nobody has looked at. KDE Connect stays off
   until you open it and allow it; that opens its ports to local networks only, and its
   right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
-  its profiles in a live session), and disk encryption offered in the installer.
+  its profiles in a live session), and disk encryption, on by default in the installer (all
+  but a small `/boot` with the kernel). It asks for the passphrase at startup in the keyboard layout
+  you installed with. Vesper doesn't hibernate; sleep works as usual.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests
@@ -77,7 +79,7 @@ called **Vesper**.
   already there.
 
 Planned next: optional on-device AI. To help choose its hardware tiers,
-`python3 tools/ai-bench.py` measures local models on a Linux machine and writes a report
+`python3 tools/bench/ai-bench.py` measures local models on a Linux machine and writes a report
 that stays on the machine unless you share it. Vesper's own parts don't update on an
 installed system yet (Debian's, Brave's and Flathub's do): reinstall from a new ISO for
 now. The plan to fix that is in [`docs/plans/updates.md`](docs/plans/updates.md).
@@ -87,12 +89,13 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 There is no download yet; the first public release will come with its complete source. Until
 then, build the ISO yourself (Docker, Python 3 and about 15 GB of free disk; `make iso`
-first builds Vesper's own packages and runs `tools/stage-debs.sh dist` and
-`tools/build-id.sh`, which a direct `lb build` needs run first, too):
+first builds Vesper's own packages and runs `tools/build/stage-debs.sh dist` and
+`tools/build/build-id.sh`, which a direct `lb build` needs run first, too):
 
 ```sh
-make iso      # build vesper-*.iso, replacing the last one (10-40 minutes the first time)
+make iso      # build vesper-*.iso, replacing the last one (compiles the installer too; slow on Apple Silicon)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
+make sources  # find the exact source of every program in the newest ISO (also in CI)
 make test     # run the tests (also: make lint)
 make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitHub
 make deb      # build Vesper's own packages (vesper-search is Rust; also: make rust-check)
@@ -122,7 +125,8 @@ computer's boot menu next to the other system.
   warns when it finds one, and the installer refuses to share it before it changes
   anything on the disk. In the installer choose **Manual partitioning**, create a
   512 MiB FAT32 partition with mount point `/boot/efi` and the `boot` flag, and leave the
-  existing EFI partition unmounted and unformatted.
+  existing EFI partition unmounted and unformatted. If you encrypt Vesper's partition, also
+  create an unencrypted 2 GiB ext4 partition with mount point `/boot`.
 - Pick which system to start from the computer's boot menu (often F12, F11 or Esc).
 - A few computers ignore that menu's entries and only start the fallback files on an EFI
   partition. If those belong to the other system, Vesper leaves them alone and can't start
@@ -140,13 +144,17 @@ computer's boot menu next to the other system.
 | `auto/config` | live-build settings |
 | `config/` | Package lists, build hooks, and files copied into the image |
 | `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them) (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and Settings, File Search or `vesper-file-search vesper` switches to it for a trial and starts the service) |
-| `src/vesper-icons-fluent/` | How the [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons become a package: upstream's release, pinned in `tools/fetch-fluent.sh`, with Vesper's changes |
+| `src/vesper-icons-fluent/` | How the [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons become a package: upstream's release, pinned in `tools/build/fetch-fluent.sh`, with Vesper's changes |
+| `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with one fix of ours, so that "Install alongside" lines Vesper's partitions up with the disk |
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
+| `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
+| `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
+| `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
-| `tools/` | Generators and helper scripts |
-| `tests/` | Tests (`make test`) and the QEMU boot check |
-| `docs/` | Design, roadmap and plans |
+| `tools/` | `build/` makes the packages and the ISO, `gen/` the colors and pictures, `vm/` starts an ISO, `bench/` measures |
+| `tests/` | `shell/` runs with `make test`, `qml/` has the window tests, `packages/` and `boot/` run in CI, `fixtures/` is test data |
+| `docs/` | Design, roadmap, plans and measurements |
 | `site/` | The project website, https://kayyleb.github.io/VesperOS/: one static page with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
 
 ## License

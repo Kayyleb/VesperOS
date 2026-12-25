@@ -13,18 +13,20 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      install: ${{ steps.install.outputs.needed }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the version check below needs main's history
-      # A build started by hand uploads its ISO encrypted: without a key, stop here.
-      - name: Check for the test ISO key (builds started by hand)
-        if: github.event_name == 'workflow_dispatch'
-        run: sh tools/test-iso.sh check-key
       - name: Lint scripts (sh -n and shellcheck)
         run: make lint
       - name: Install test tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends librsvg2-bin ovmf age xorriso squashfs-tools zstd
+      # A build started by hand uploads its ISO encrypted: without keys age can use, stop here.
+      - name: Check the test ISO keys (builds started by hand)
+        if: github.event_name == 'workflow_dispatch'
+        run: sh tools/build/test-iso.sh check-key
       - name: Run tests
         run: make test
       # Only a warning until the first package is published: nobody can have an older one with
@@ -32,7 +34,7 @@ jobs:
       - name: Has a changed package a new version?
         env: # on main itself: what this push added
           BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
-        run: sh tools/deb-version.sh "$BASE" || echo "::warning::a package changed without a new version"
+        run: sh tools/build/deb-version.sh "$BASE" || echo "::warning::a package changed without a new version"
       - name: Generated files match design/tokens.json
         run: |
           make gen
@@ -40,6 +42,15 @@ jobs:
           test -z "$(git status --porcelain)" || { echo "run make gen and commit the result"; exit 1; }
       - name: Check package lists resolve on trixie
         run: make check-packages
+      # About 20 minutes, so not for every push: on main, by hand, and when a branch changes
+      # something that installing or starting from the disk depends on.
+      - name: Does this need the install test?
+        id: install
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] ||
+            sh tests/boot/install-files.sh origin/main; then
+            echo needed=yes >>"$GITHUB_OUTPUT"
+          fi
 
   # vesper-search (src/vesper-search) with trixie's own Rust (1.85): format, lint, tests.
   rust:
@@ -71,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [vesper-icons-fluent, vesper-search, vesper-theme]
+        package: [calamares, vesper-branding, vesper-icons-fluent, vesper-launcher, vesper-search, vesper-settings, vesper-theme]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -114,8 +125,8 @@ jobs:
   # private session bus, offscreen, with Plasma's real D-Bus QML module and executable
   # engine (plasma-workspace), a fake vesper-search daemon (python3-dbus, with python3-gi
   # for its main loop) and a fake switch helper. Welcome to Vesper's window is tested here
-  # too (tests/welcome_qml_test.sh): a fake plasma-nm module, no bus needed. And so is the
-  # launcher's search field (tests/launcher_qml_test.sh), with fakes for Plasma's modules.
+  # too (tests/shell/welcome_qml_test.sh): a fake plasma-nm module, no bus needed. And so is the
+  # launcher's search field (tests/shell/launcher_qml_test.sh), with fakes for Plasma's modules.
   settings-qml:
     runs-on: ubuntu-latest
     # The suite takes about two minutes; a hang (a dialog left open) must not run for hours.
@@ -138,18 +149,18 @@ jobs:
             dbus-daemon python3 python3-dbus python3-gi
       # The check job runs this without Qt; here its window really opens (offscreen).
       - name: Load the Settings window
-        run: sh tests/settings_test.sh
+        run: sh tests/shell/settings_test.sh
       - name: Test the File Search page
-        run: sh tests/settings_qml_test.sh
+        run: sh tests/shell/settings_qml_test.sh
       # Welcome to Vesper, with a fake plasma-nm module (and without one).
       - name: Test the Welcome window
-        run: sh tests/welcome_qml_test.sh
+        run: sh tests/shell/welcome_qml_test.sh
       - name: Test the launcher's search field
-        run: sh tests/launcher_qml_test.sh
+        run: sh tests/shell/launcher_qml_test.sh
 
       # The window shown while Brave Origin installs itself, with a fake systemctl.
       - name: Test the browser's first-use window
-        run: sh tests/browser_qml_test.sh
+        run: sh tests/shell/browser_qml_test.sh
 
   build:
     needs: [check, rust, rust-deny, deb, settings-qml]
@@ -171,6 +182,20 @@ jobs:
           pattern: "*-deb"
           merge-multiple: true
           path: dist
+      # The source packages of Vesper's own packages, which make sources compares them with.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: "*-source"
+          merge-multiple: true
+          path: dist
+
+      # Before the ISO, which takes ten minutes: a tool the tests lack should not cost those.
+      - name: Install QEMU and UEFI firmware
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf \
+            fdisk dosfstools mtools ntfs-3g grub-common grub-efi-amd64-bin
+          for tool in qemu-system-x86_64 qemu-img python3 sfdisk mkfs.vfat mcopy mkntfs ntfscp grub-mkstandalone; do command -v "$tool"; done
 
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
@@ -184,14 +209,31 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
+      # The exact source of every program in the ISO, and nothing in it without one. A gap fails
+      # the build in the last step, so that the boot test still runs and has its say.
+      - name: Find the source of everything in the ISO
+        id: sources
+        continue-on-error: true
+        timeout-minutes: 15
+        run: make sources
+      - name: Upload the list of sources
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: source-manifest
+          path: |
+            dist/MANIFEST.json
+            dist/unowned.txt
+          if-no-files-found: ignore
+
       # Anyone with a GitHub account can download a public repository's artifacts, and an ISO
       # needs its source beside it (docs/plans/sources.md). So ordinary builds upload none,
-      # and one started by hand uploads it encrypted to the owner (tools/test-iso.sh get).
+      # and one started by hand uploads it encrypted to the owner (tools/build/test-iso.sh get).
       - name: Encrypt the ISO (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends age
-          sh tools/test-iso.sh encrypt "$(ls ./*.iso)"
+          sh tools/build/test-iso.sh encrypt "$(ls ./*.iso)"
       - name: Upload the encrypted ISO (builds started by hand)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
@@ -211,11 +253,6 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --settle --name-match=kvm
-
-      - name: Install QEMU and UEFI firmware
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf
 
       - name: Boot ISO in QEMU
         run: |
@@ -238,3 +275,50 @@ jobs:
 
       - name: Check the firewall and AppArmor in the booted image
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt
+
+      # The installer on an empty disk, encrypted, and the installed system from there. In this
+      # job, because the ISO must not leave the runner (see above).
+      - name: Install to a disk and start from it
+        if: needs.check.outputs.install == 'yes'
+        timeout-minutes: 45
+        run: sh tests/boot/install-test.sh "$(ls -1 *.iso | head -n 1)" install-shots
+
+      - name: Upload the install test's screenshots and logs
+        if: always() && needs.check.outputs.install == 'yes'
+        uses: actions/upload-artifact@v7
+        with:
+          name: install-shots
+          path: install-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # Again on a disk that has another system: that one must come through unharmed.
+      - name: Install beside another system and start both
+        if: needs.check.outputs.install == 'yes'
+        timeout-minutes: 45
+        run: sh tests/boot/install-test.sh --beside "$(ls -1 *.iso | head -n 1)" beside-shots
+
+      - name: Upload that test's screenshots and logs
+        if: always() && needs.check.outputs.install == 'yes'
+        uses: actions/upload-artifact@v7
+        with:
+          name: beside-shots
+          path: beside-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Check the installed system's firewall, AppArmor and commit
+        if: needs.check.outputs.install == 'yes'
+        run: |
+          sh tests/boot/check-privacy.sh install-shots/installed-profile.txt installed
+          sh tests/boot/check-build-id.sh install-shots/installed-profile.txt "$GITHUB_SHA"
+
+      - name: Everything in the ISO has its source
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.sources.outcome }}
+        run: |
+          [ "$OUTCOME" = success ] || {
+            echo "No ($OUTCOME): see the step \"Find the source of everything in the ISO\" above"
+            exit 1
+          }

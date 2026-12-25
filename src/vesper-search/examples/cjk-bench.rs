@@ -1,5 +1,5 @@
 //! cjk-bench: compares ways to index Chinese, Japanese, Thai and Korean text in FTS5
-//! (`docs/plans/content-search-cjk-results.md`). Not a test:
+//! (`docs/benchmarks/content-search-cjk-results.md`). Not a test:
 //!
 //!     cargo run --release --example cjk-bench -- DIR [--docs N]
 //!

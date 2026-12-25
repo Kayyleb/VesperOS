@@ -19,7 +19,7 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 - Base: Debian 13 "trixie" stable. Newer Plasma or Mesa via Backports if needed.
 - Desktop: KDE Plasma 6 on Wayland. Chosen over GNOME for easier dock and launcher theming.
 - Image build: live-build inside a `debian:trixie` container (`make iso`) and GitHub Actions.
-- Installer: Calamares, with encryption offered.
+- Installer: Calamares, with encryption on by default (owner, 2026-12-24).
 - Theme: one neutral zinc scale, mirrored light and dark. Accent is a user setting, Neutral
   is the default. Tokens are in `design/tokens.json` (table in
   `docs/DESIGN.md`); `make gen` turns them into color schemes and wallpapers.
@@ -35,7 +35,7 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 - Icons (owner, 2026-12-16): the Fluent icon theme
   (https://github.com/vinceliuice/Fluent-icon-theme, GPL-3.0) is the default, replacing
   Papirus: Fluent-light in light mode, Fluent-dark in dark mode. Not in Debian, so
-  `make iso` fetches a pinned upstream release (`tools/fetch-fluent.sh`, commit and
+  `make iso` fetches a pinned upstream release (`tools/build/fetch-fluent.sh`, commit and
   SHA-256) and the 0155-icons hook installs it, inheriting Breeze for icons it lacks.
 - License (owner, 2026-12-21): `GPL-3.0-or-later` for our own code and artwork (`LICENSE`).
   Code or files from elsewhere must be compatible with it and be credited.
@@ -73,7 +73,7 @@ Always redirect stdin from `/dev/null`: when stdin is an open pipe (a background
 
 - `gpt-6.2-sol` is the default. Use `gpt-6.2-astra` for harder test work (Rust daemon, QML,
   boot or integration harnesses). Pick the reasoning effort to fit the task.
-- Test conventions: `tests/*.sh`, POSIX `sh`, no extra dependencies, must pass on macOS and
+- Test conventions: `tests/shell/*.sh`, POSIX `sh`, no extra dependencies, must pass on macOS and
   Debian, each script exits non-zero on failure, all writes go to a `mktemp -d` dir that is
   cleaned up. `make test` runs them; CI runs `make lint` and `make test` before the ISO build.
 
@@ -134,7 +134,7 @@ subagent prompts must say not to read `~/obsidian-vault` (Codex sends what it re
 
 ```sh
 make lint   # sh -n over all scripts, plus shellcheck if installed
-make test   # run tests/*.sh
+make test   # run tests/shell/*.sh
 make iso    # build the ISO in a trixie container (needs Docker, ~15 GB disk)
 make run    # boot the newest ISO in QEMU
 ```

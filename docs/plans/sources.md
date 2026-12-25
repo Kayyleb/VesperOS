@@ -1,7 +1,7 @@
 # Plan: the matching source with every ISO
 
-Status: draft v2, reviewed 2026-12-22. Milestone 5. Built so far: the source package of
-`vesper-search` (step 8).
+Status: draft v2, reviewed 2026-12-22. Milestone 5. Built so far: steps 1 to 4, and the source
+package of `vesper-search` (step 8).
 
 Vesper hands people other authors' programs in compiled form. Many are under the GPL,
 which then asks us for the exact source of what we handed over. This plan covers every
@@ -61,6 +61,7 @@ What the licenses say (checked in their text):
 | `Built-Using` and `Static-Built-Using` | The sources named there. Debian uses the first for code built into a package whose license needs its source kept (Policy 7.8); the second is mostly Rust crates |
 | `vesper-search` | Its code (in the repository) and the 38 crates in `Cargo.lock`. Their licenses are permissive, but the program as a whole is GPL and doesn't build without them |
 | Fluent icons (GPL-3.0) | The pinned archive (7 MB) and our changes: both are in the source package of `vesper-icons-fluent` |
+| Calamares (GPL-3.0) | Debian's archive (5 MB) and packaging, and our patch: all in the source package of `calamares` |
 | Vesper's own code | The whole repository at the exact commit: design tokens and generators, not only what they generate |
 | How the image is made | `auto/`, `config/`, `Makefile`, `tools/` (in the repository), and the build log. live-build's source as well: a general tool, so probably not required, but tiny, and our boot menus started from its templates |
 
@@ -155,7 +156,7 @@ are built with live-build. Read in trixie's version (20250505+deb13u1, `source_d
 
 Fixing that from outside is more work than a script that reads the finished ISO.
 
-### The script: `tools/source-bundle.py`
+### The script: `tools/build/source-bundle.py`
 
 Python's standard library only, like the other tools; run in the trixie container. Two
 commands, because the first is cheap enough for every build and the second is not:
@@ -167,7 +168,10 @@ commands, because the first is cheap enough for every build and the second is no
    (from `build.log`; the ISO doesn't record them).
 2. Turns each into source name and version. They often differ from the package's own: 1,475
    of 1,799 installed packages have another source name and 241 another version (checked).
-   The `Source` field gives both. Adds `Built-Using` and `Static-Built-Using`.
+   The `Source` field gives both. Adds `Built-Using` and `Static-Built-Using`. **Nothing here is
+   taken on the image's word:** an installed package must be in Debian's signed package lists
+   by name, version and architecture, and the fields are read there; for Vesper's own, from
+   the `.deb` its build left.
 3. Looks each one up in the `Sources` indexes **inside the ISO** (`/var/lib/apt/lists`;
    trixie, updates, security, backports). live-build fetches them as its last step on the
    system and leaves them there (read in `chroot_archives`; the build log shows the
@@ -175,33 +179,64 @@ commands, because the first is cheap enough for every build and the second is no
    container. So this works offline, and an update released after the build changes nothing.
    One gap: packages go in a few minutes before those indexes, and `pool/` and the boot
    files' packages a few minutes after. If an update lands in between, a version is missing
-   from them; `list` names it and looks in snapshot.debian.org's signed index for that hour.
+   from them; `list` then looks in the signed lists on Debian's servers (an update minutes old
+   isn't on snapshot yet), and after that on snapshot.debian.org, at the time it first saw the
+   package.
 4. Writes `MANIFEST.json`: every binary package, its source, and each source file's size and
    SHA-256. **Fails** on a package with no source, unless it is on a short exceptions list
    in the repository, each entry with its reason. `vesper-search` maps to its own source
    package.
-5. **Checks the kernel on the ISO:** the kernel and initrd in `live/` must be byte for byte
-   the files in the squashfs's `/boot`, and that kernel a package in the database.
-   live-build copies them from there. Other boot files must be in known paths.
-6. **Checks `vesper-search`** against the source package built with it (below): the version
-   must be the installed one, and the installed program must have the checksum recorded in
-   the `.deb` its `.changes` file names. A local build can pick up an older `.deb` through
-   `VESPER_DEBS` when its version is the same; this catches it. The commit isn't written into the package: that would
-   change its bytes at every commit, which `updates.md` rules out.
+5. **Checks what starts the computer:**
+   - The kernel and initrd in `live/` must be byte for byte the files in the squashfs's `/boot`,
+     and that kernel a package's. live-build copies them from there.
+   - **Inside the initrd**, in every archive it is made of, each program, script, driver and
+     firmware file must be a file of the system. The processor updates, which packages' hooks
+     join into two files, must consist of the system's. The 15 files `mkinitramfs` writes are
+     known by name and form; any other is an error. So for every initrd in the system's `/boot`.
+   - Other boot files must be in known paths, and byte for byte a file of the packages they come
+     from. The GRUB images live-build makes itself are made again from the package's modules
+     and compared. The EFI disk image is read by path: only checked loaders, and live-build's
+     start script. A file that comes from no package
+     must be what its name says: plain text without a script's first line, a whole PNG picture, a
+     boot catalog, or a packed copy of the list beside it.
+6. **Checks Vesper's own packages** (every `src/*/debian`, `vesper-search` first) against the
+   source package built with each: `dist/` must have a `.changes` file of the installed version,
+   every file it and its `.dsc` name must have the checksum they give, and what is installed must
+   be what that `.deb` holds, no more and no less. The source archives must hold the commit's
+   files, or be the ones it pins (Fluent); one of a kind the script doesn't know is an error. The
+   crates must be those of `Cargo.lock`, with its checksums, and the files each crate's own list
+   has. Every program in `src/` with a `Cargo.toml` is treated so, and must name Rust's source in
+   `Static-Built-Using`. CI hands the build job both. A local build can pick
+   up an older `.deb` through `VESPER_DEBS` when its version is the same; this catches it. The commit isn't written into the
+   package: that would change its bytes at every commit, which `updates.md` rules out.
 7. **Checks files no package accounts for.** Most are harmless: measured in the review on the
    image of 621f101, 56,927 of 202,135 entries belong to no package, and eleven path rules
    explain all but 272. So `list` fails only on what could be a program or firmware, and
    reports the rest:
-   - any compiled program or library (ELF) no package owns, wherever it is;
+   - any compiled program or library no package owns, wherever it is: Linux's (ELF), Windows' and
+     EFI's, static libraries, Java, WebAssembly and others, by their first bytes;
+   - any archive, packed file or disk image no package owns, since a program could be inside. apt's
+     lists pass if they are the ones Debian signed; the few others are on the short list below;
    - anything under `/usr/lib/firmware` no package owns (the Broadcom files);
    - other regular files no package owns in program and library folders (`/usr/bin`,
-     `/usr/sbin`, `/usr/lib`, `/usr/libexec`, `/usr/local`), outside a short list: what
-     `config/includes.chroot` holds and what our hooks make.
-8. **Checks files a package does own** against dpkg's own checksums
-   (`/var/lib/dpkg/info/*.md5sums`), to catch one that was overwritten: `includes.chroot` is
-   copied over the packages and wins silently. Files we change on purpose are on the same
-   list; diversions (os-release) are followed. dpkg lists no checksums for configuration
-   files in `/etc`; those are left out.
+     `/usr/sbin`, `/usr/lib*`, `/usr/libexec`, `/usr/local`, `/usr/games`, `/opt`, `/srv`), and
+     scripts (`#!`) and code by its name (QML, JavaScript, Python, compiled Python too) anywhere,
+     outside a short list of what hooks and installation scripts make;
+   - files of `config/includes.chroot` that aren't in the image as the ISO's commit has them
+     (read with `git archive`, not from the working tree).
+
+   Every unowned file is in `unowned.txt`, beside the manifest, with the reason if we know it.
+8. **Compares every installed package with its `.deb`**, taken from live-build's `cache/` or
+   Debian's servers and proven by the checksum in Debian's signed lists: files, links, and the
+   installation scripts and lists in dpkg's database. That catches a file that was overwritten
+   (`includes.chroot` is copied over the packages and wins silently) and a package somebody
+   built again under Debian's version. A `.deb` that can't be had fails the check. Files we
+   change on purpose are on the same list, by exact name, and never programs or firmware, and
+   so are the data files a package ships empty for its installation script to fill (aspell's
+   word lists), whose `.deb` must have them empty;
+   diversions (os-release) are followed, if the package's own installation script makes them or
+   the list names them. Settings in `/etc` may be changed, unless they are
+   scripts or programs.
 
 **`pack MANIFEST`** (releases only):
 
@@ -215,8 +250,8 @@ commands, because the first is cheap enough for every build and the second is no
 ```
 debian/       Debian source packages, one folder each
 vesper/       git archive of the exact commit
-packages/     source packages of Vesper's own packages (vesper-search, with its crates)
-fluent/       the pinned icon archive
+packages/     source packages of Vesper's own packages: vesper-search with its crates,
+              vesper-icons-fluent with the pinned icon archive, and the others
 build/        build.log, live-build's version, the builder image's digest
 MANIFEST.json
 README        how to rebuild a package, vesper-search and the ISO
@@ -270,14 +305,38 @@ cover copies people pass on.
 
 | When | Check | If it fails |
 |---|---|---|
-| Every ISO build | `list` passes: a source for every package, no unexplained program or firmware, the kernel and `vesper-search` match; `BUILD_ID` is the commit being built | The build fails |
+| Every ISO build | `list` passes: a source for every package, no unexplained program or firmware, the kernel and Vesper's own packages match; `BUILD_ID` is the commit being built | The build fails |
 | Release, before upload | `pack` verified every hash; the commit in the tar, in `BUILD_ID` and at the tag are the same; no uncommitted changes | No release |
 | Release, upload order | Source and checksums first, downloaded again from the public address and compared; only then the ISO; the website link last | The ISO isn't uploaded |
 | Weekly | Every ISO on the download page still has its source: address, size | The owner gets an alert |
 | Each release | In a prepared trixie container with the build dependencies installed, network off, from the unpacked tar alone: `vesper-search` builds, and one small Debian package | No release |
 
-What the checks can't see: code built into a Debian package that Debian didn't record in
-`Built-Using`. We rely on Debian there (its policy requires it where a license does).
+What the checks can't see:
+
+- Code built into a Debian package that Debian didn't record in `Built-Using`. We rely on
+  Debian there (its policy requires it where a license does).
+- **A crate changed together with its own list of checksums.** cargo compares the download with
+  `Cargo.lock` when the source package is made; here only the lists it left can be compared.
+- **What plain text says.** The menus of GRUB and isolinux, and settings no package owns, are only
+  checked to be text. `unowned.txt` lists those of the system for a person to read.
+- **What hooks, installation scripts and `mkinitramfs` make** (the lines `made` and `filled` in
+  `tools/build/source-bundle.known`, `MADE` in `initrd.py`): that the data is what the reason says.
+  A kind of program or archive with first bytes the script doesn't know looks like data too.
+- Links in the initrd, the place on the ISO that `isolinux.bin`'s boot table points to, and what
+  lies between files there and in the EFI disk image.
+
+Every report ends its information with this list in short, so a pass never claims more.
+
+**The app store's pictures stay out of the image** (`config/rootfs/excludes`). apt downloads
+Debian's archives of app icons, and AppStream unpacks them: 5,208 pictures from 1,961 packages,
+1,921 of which aren't in the ISO, so we would hand out their artwork without its source. No hook
+can remove them: live-build runs `apt-get update` once more after the last hook, which brings
+them back (seen in the build log). So they are left out when the image is packed, and `list`
+fails if they are there. On an installed or live system they come back by themselves with the
+next `apt update`, or when Discover refreshes (at its start, if the last time is over an hour
+ago), also when Debian's lists haven't changed; tried on trixie, 23 MB. Until then, and without
+a network, Discover shows the icon theme's picture for a program if it has one, else a general
+one (read in its source, not tried).
 
 ### Security updates and the Vesper repository
 
@@ -299,8 +358,7 @@ What the checks can't see: code built into a Debian package that Debian didn't r
   - Publishing refuses a `.deb` without its source, and pruning keeps a source for three
     years after its `.deb` is gone. Only Vesper's packages, so it stays small (12 MB for
     each version of `vesper-search`).
-  - The ISO's bundle holds these same source packages (`packages/`); Fluent's replaces
-    `fluent/` now that it is one.
+  - The ISO's bundle holds these same source packages (`packages/`).
 - A package we rebuild from Debian with changes counts as ours: our changed source goes in.
 
 ## 4. Knowing which commit an ISO came from
@@ -312,11 +370,12 @@ What the checks can't see: code built into a Debian package that Debian didn't r
 - The build container has no git, so `make iso` writes these before it starts. A checkout
   with uncommitted changes gets `-dirty`; the release refuses it. So does one with ignored
   files in `config/` that the build didn't put there, since they reach the image too. What is
-  inside the files the build fetches or makes isn't checked here (`tools/build-id.sh`).
+  inside the files the build fetches or makes isn't checked here (`tools/build/build-id.sh`).
 - About This System shows `BUILD_ID` too (`/etc/xdg/kcm-about-distrorc`).
-- **Later:** once os-release belongs to the `vesper-branding` package (`updates.md`), an
-  update would overwrite `BUILD_ID`. `image.json` is therefore the reference, written by the
-  image and owned by no package; that package's step decides how os-release keeps its line.
+- os-release belongs to the `vesper-branding` package (`updates.md`), whose updates bring a
+  new version. `image.json` is therefore the reference, written by the image and owned by no
+  package: the package copies `BUILD_ID` from it each time it writes os-release. So an updated
+  system says "Vesper 0.5" and still which image it was installed from.
 - Releases are built from `v*` tags that can't be moved (a tag ruleset; already planned
   in `updates.md`).
 
@@ -348,7 +407,7 @@ Each package's license is in /usr/share/doc/<package>/copyright.
 
 ## 6. Order of work
 
-Small PRs, each useful alone. Tests are `tests/*.sh` with small made-up inputs (a fake
+Small PRs, each useful alone. Tests are `tests/shell/*.sh` with small made-up inputs (a fake
 package database, fake `Sources`, a local folder as the server), so they run on macOS and
 Debian without network.
 
@@ -386,15 +445,37 @@ Debian without network.
    `BUILD_ID`, `image.json`, `-dirty`. *Tests:* clean, dirty and
    not-a-git-checkout; the values agree; no host name, user name or path in the file. The
    boot test reads it from the running system.
-4. **`source-bundle.py list`**, run in CI on each ISO. *Tests:* source name and version
+4. **`source-bundle.py list`**, run in CI on each ISO (built 2026-12-22; `make sources`). What
+   it finds goes to `dist/MANIFEST.json`, which CI keeps, and all problems are printed at
+   once. Files known to be harmless are in `tools/build/source-bundle.known`, each with its reason;
+   the first run on a real ISO (2026-12-23: 1,779 packages, 1,063 sources, 29 seconds) added
+   three. Where building it differed from the plan:
+   - The system is read through a pipe (`unsquashfs -pf -`), every file once, without unpacking
+     it.
+   - Python's compiled copies (`.pyc`) that no package owns are reported; the image has none.
+   - Links in `/usr/lib/firmware` to a package's file are fine: `regulatory.db` is one.
+   - Boot files: the packages come from `build.log`, their sources from the signed `Packages`
+     lists. All 14 in a real log have one.
+   - Codex's review (2026-12-23) got a clean report for a rebuilt Debian package, an extra
+     program in our own package and one in the initrd, because the image's own database was
+     believed. Hence the comparison with the `.deb`s. A test system of 1,131 packages took 78
+     seconds, with part of the `.deb`s fetched, and no false alarm. The next real ISO (1,821
+     packages, 51 seconds) gave 23 files to explain, all of them aspell's word lists.
+   - Questions to Debian's servers may take five minutes in all, and a server that times out
+     isn't asked again, so that the report always comes.
+   - Crates have a checksum in the manifest but no size: `Cargo.lock` doesn't have it.
+   - An unowned program can't be put on the list of known files at all.
+
+   *Tests:* source name and version
    differing from the package's, versions with epochs and `+b1`, `Built-Using`, the same
    source in two versions, a package only in `pool/`, a removed package still in the
-   database (not counted), a missing source (fails), an exception. An unowned program, an
+   database (not counted), a missing source (fails), an exception, servers that hang or cut
+   their answers short. An unowned program, an
    unowned firmware file and an overwritten package file fail; an unowned cache file is only
    reported. Another kernel, or a `vesper-search` that isn't the one its source package
-   gives, fails. **The indexes are missing from the image:** fails with its own message, naming the size trim that may have removed them
-   (they are big and look like waste). The first run on a real ISO makes the short list of
-   known files, which needs a careful review.
+   gives, fails. **The indexes are missing from the image:** fails with its own message, naming the
+   size trim that may have removed them
+   (they are big and look like waste).
 5. **`source-bundle.py pack`**, started by hand at first. *Tests:* two runs give identical
    tars; a changed, missing or extra file fails; the snapshot fallback; the tar has the
    exact commit. One real run gives the true size and time.
@@ -410,7 +491,7 @@ Debian without network.
    before step 3 of `updates.md`, so nothing is packaged twice. It doesn't wait for steps 3
    to 7 here. *Tests:* unpacking the source package and building it with the network off
    gives the same `.deb` (`make deb-rebuild`, in CI on every push). To come with the others:
-   Fluent's `.orig` is the pinned archive, by SHA-256 (done, `tools/fetch-fluent.sh`); publishing a `.deb` without source is
+   Fluent's `.orig` is the pinned archive, by SHA-256 (done, `tools/build/fetch-fluent.sh`); publishing a `.deb` without source is
    refused (with the repository, step 4 there).
 
 Steps 1 to 6 and 8 don't depend on the storage or the domain, apart from the address in the
@@ -465,10 +546,8 @@ crate sizes.
 
 **Assumed, to check in the step that needs it:**
 
-- `list` takes about a minute, and the package database can be read from the ISO without
-  unpacking it all (step 4).
-- The boot files' packages can always be read from `build.log`. It worked for this plan
-  (step 4).
+- The boot files' packages can always be read from `build.log`. It worked for the one real log
+  tried (step 4).
 - `apt-get source` can fetch about 1,070 in one run on a GitHub runner, within its disk and
   time (step 5).
 - The bundle is really enough to rebuild from: no package was rebuilt for this plan (step 7).

@@ -82,7 +82,7 @@ pub const FILE_NAME: &str = "content.sqlite";
 pub const TOKENIZE: &str = "unicode61 remove_diacritics 2 categories 'L* N* Co M*'";
 
 /// The prefix index FTS5 keeps for `texts` (`prefix=` option), or None. Step 1a's
-/// measurement (`docs/plans/content-search-1a-results.md`) chose `prefix='3'`: 3-letter
+/// measurement (`docs/benchmarks/content-search-1a-results.md`) chose `prefix='3'`: 3-letter
 /// prefixes take 8 ms instead of 90 ms on 10,000 documents, for 8% more file.
 pub const PREFIX_INDEX: Option<u32> = Some(3);
 
@@ -955,7 +955,7 @@ impl Store {
     /// do unless a text was deleted since it last finished. How it works: `Store::clean_fts`.
     ///
     /// For a file of 1 GiB that is under 10 s of work, and 1.4 GiB written to the WAL and up
-    /// to as much again to the file (`docs/plans/content-search-cjk-results.md`). So run it
+    /// to as much again to the file (`docs/benchmarks/content-search-cjk-results.md`). So run it
     /// when idle, after many deletes rather than each. Texts stored between steps don't
     /// disturb it. [`Cleaning::Owed`] means traces are left for the next clean-up, a week
     /// later, not at once: `clean_fts` caps the work of one, which means nothing if the next

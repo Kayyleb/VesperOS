@@ -1,43 +1,103 @@
 #!/bin/sh
 # Lets KDE Connect (ufw application profile "KDE Connect", ports 1714-1764 TCP and UDP)
 # through the firewall from private and link-local networks only (IPv4 and IPv6): home and
-# office networks, not the internet. With --remove, takes those rules out again.
+# office networks, not the internet.
 #
-# Run as root; vesper-kdeconnect runs it through pkexec. All or nothing: if a rule can't be
-# added, the ones added before it are removed and it exits non-zero. Repeating either is
-# harmless: ufw skips a rule that is there already, and one that isn't when removing.
-# VESPER_ROOT (default empty) prefixes ufw's settings file; for tests.
-set -e
+#   kdeconnect-allow [USER]            for this user
+#   kdeconnect-allow --remove [USER]   no longer; the last one to go takes the rules along
+#
+# Run as root; vesper-kdeconnect runs it through pkexec, and then USER is who ran that.
+#
+# The rules are the same for everyone, so /var/lib/vesper/kdeconnect remembers who needs them
+# (a file per user, named by number and holding the name) and which rules were added here
+# ("rules"): one the administrator had made already is never removed. Each file is written
+# before what it stands for is done and removed after that is undone, so whatever is cut
+# short or fails can be repeated, and either command can be repeated anyway.
+# If a rule can't be added, the user isn't let in, and rules nobody needs go again.
+# VESPER_ROOT (default empty) prefixes ufw's settings file and that folder; for tests.
+set -eu
+umask 022
+export LC_ALL=C
 
-[ "$(id -u)" -eq 0 ] || { echo 'kdeconnect-allow: run as root' >&2; exit 1; }
+fail() {
+	echo "kdeconnect-allow: $*" >&2
+	exit 1
+}
+usage() {
+	echo 'usage: kdeconnect-allow [--remove] [USER]' >&2
+	exit 2
+}
+
+[ "$(id -u)" -eq 0 ] || fail 'run as root'
+action=allow
+case ${1:-} in
+--remove)
+	action=remove
+	shift
+	;;
+-*) usage ;;
+esac
+[ $# -le 1 ] || usage
+who=${1:-${PKEXEC_UID:-${SUDO_UID:-}}}
+[ -n "$who" ] || usage
+uid=$(id -u "$who") && name=$(id -un "$who") || fail "no such user: $who"
+
+dir=${VESPER_ROOT:-}/var/lib/vesper/kdeconnect
+rules=$dir/rules
+mkdir -p "$dir"
+# One at a time: two people may turn it on and off at once.
+exec 9>"$dir/lock"
+flock 9
+
+# Is there anyone else who needs the rules? An account that is gone doesn't.
+others() {
+	for grant in "$dir"/[0-9]*; do
+		[ -f "$grant" ] && [ "$grant" != "$dir/$uid" ] || continue
+		[ "$(id -un "${grant##*/}" 2>/dev/null)" != "$(cat "$grant")" ] || return 0
+		rm -f "$grant"
+	done
+	return 1
+}
+
+# Take out the rules added here, and forget each once it is out.
+close() {
+	[ -f "$rules" ] || return 0
+	failed=
+	for net in $(cat "$rules"); do
+		if ufw delete allow from "$net" to any app 'KDE Connect' >/dev/null; then
+			grep -vxF "$net" "$rules" >"$rules.new" || :
+			mv "$rules.new" "$rules"
+		else
+			failed=1
+		fi
+	done
+	[ -z "$failed" ] && rm -f "$rules"
+}
+
+# This user no longer needs the rules. The file stays if they couldn't be taken out.
+leave() {
+	others || close || return 1
+	rm -f "$dir/$uid"
+}
+
+if [ "$action" = remove ]; then
+	leave || fail 'ufw did not remove every rule'
+	exit 0
+fi
 
 nets='10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16'
 # ufw refuses IPv6 rules when its IPv6 support is off (it then blocks all IPv6).
 if ! grep -qi '^IPV6=no' "${VESPER_ROOT:-}/etc/default/ufw" 2>/dev/null; then
 	nets="$nets fe80::/10 fd00::/8"
 fi
-
-remove() {
-	failed=
-	for net in $nets; do
-		ufw delete allow from "$net" to any app 'KDE Connect' >/dev/null || failed=1
-	done
-	[ -z "$failed" ]
-}
-
-case ${1:-} in
---remove) remove ;;
-'')
-	for net in $nets; do
-		ufw allow from "$net" to any app 'KDE Connect' >/dev/null || {
-			echo "kdeconnect-allow: ufw refused the rule for $net" >&2
-			remove || :
-			exit 1
-		}
-	done
-	;;
-*)
-	echo 'usage: kdeconnect-allow [--remove]' >&2
-	exit 2
-	;;
-esac
+there=$(ufw show added) || fail 'cannot read the firewall rules'
+printf '%s\n' "$name" >"$dir/$uid.new"
+mv "$dir/$uid.new" "$dir/$uid"
+for net in $nets; do
+	! printf '%s\n' "$there" | grep -qF "ufw allow from $net to any app 'KDE Connect'" || continue
+	grep -qxF "$net" "$rules" 2>/dev/null || echo "$net" >>"$rules"
+	ufw allow from "$net" to any app 'KDE Connect' >/dev/null || {
+		leave || :
+		fail "ufw refused the rule for $net"
+	}
+done

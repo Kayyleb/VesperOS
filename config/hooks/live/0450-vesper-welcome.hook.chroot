@@ -51,7 +51,7 @@ grep -qF "exec /usr/share/applications/$(basename "$installer")\"" "$qml" || fai
 for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
 done
-[ -x "$root/usr/local/bin/vesper-settings" ] || fail "missing /usr/local/bin/vesper-settings"
+[ -x "$root/usr/bin/vesper-settings" ] || fail "missing /usr/bin/vesper-settings"
 # QML modules it imports; plasma-nm's own module gives the connection state (behind a
 # Loader, so Welcome would still open without it, but the Network page would lose it).
 for module in QtQuick/Controls QtQuick/Layouts QtQuick/Window org/kde/kirigami \

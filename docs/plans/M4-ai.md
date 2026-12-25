@@ -166,7 +166,7 @@ Not covered by our machines, so deferred until someone measures them: Basic on a
 offer 4-bit), Strix Halo, and Intel CPUs on the Standard CPU route. Options: community
 testers with a published test script, or a rented machine.
 
-### The test script (`tools/ai-bench.py`)
+### The test script (`tools/bench/ai-bench.py`)
 
 One script runs the workload above, so the owner's machines and later community testers
 measure the same way. Revised after Codex's critique. It reports each gate as **pass,
@@ -186,7 +186,7 @@ fail, inconclusive or unmeasured**; a route stays deferred until it has been mea
   fallback, and each Plus option, are separate rows.
 
 **Downloads**
-- `tools/ai-bench.pins` (committed beside the script, so a reviewed commit fixes both)
+- `tools/bench/ai-bench.pins` (committed beside the script, so a reviewed commit fixes both)
   lists each llama.cpp build (ggml-org's x86_64 CPU, Vulkan, and CUDA 12 builds with the
   matching `cudart` archive) and each model file (Hugging Face repository, revision
   commit, file name), all with SHA-256.
@@ -318,7 +318,7 @@ vision files, the photo tagger, Qwen4's lookup table from SSD, and the composito
   Stop signals are blocked while a child starts and is registered, and a group leader is
   only reaped after its group has been killed.
 
-**Tests** (`tests/ai_bench_test.sh`; no network; macOS and Debian), with fakes for
+**Tests** (`tests/shell/ai_bench_test.sh`; no network; macOS and Debian), with fakes for
 `llama-server` and `/proc` and `/sys`: parsing streamed output (first visible content,
 reasoning fields ignored), token counts and settings checks, the gate states and
 percentiles, VRAM/GTT/NVIDIA memory parsing, pin verification and safe extraction (bad

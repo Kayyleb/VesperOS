@@ -50,7 +50,7 @@ for name in logo welcome; do
 	[ -s "$brand/$name.png" ] || fail "missing or empty $brand/$name.png"
 done
 
-# Version: VERSION_ID from os-release (0200-branding.hook.chroot writes it).
+# Version: VERSION_ID from os-release (package vesper-branding).
 version=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$root/usr/lib/os-release")
 [ -n "$version" ] || fail "no VERSION_ID in $root/usr/lib/os-release"
 case $version in *[!0-9A-Za-z.~+-]*) fail "unexpected VERSION_ID '$version'" ;; esac
@@ -58,9 +58,11 @@ edit "$brand/branding.desc" "s/@VERSION@/$version/g"
 ! grep -q '@VERSION@' "$brand/branding.desc" || fail "@VERSION@ left in branding.desc"
 
 # settings.conf: use the Vesper branding, define Vesper's own steps (instances:), and run
-# two of them on the installed system before Calamares unmounts it (after the bootloader
-# step): the UEFI fallback boot path (shellprocess_vesper_efi_fallback.conf) and the
-# cleanup of live-session files.
+# four of them on the installed system. Two are for an encrypted disk
+# (usr/lib/vesper/disk-unlock): one completes what the fstab step wrote, before anything
+# reads it, and one checks what the initramfs step made. The other two run before Calamares
+# unmounts it (after the bootloader step): the UEFI fallback boot path
+# (shellprocess_vesper_efi_fallback.conf) and the cleanup of live-session files.
 settings=$cal/settings.conf
 edit "$settings" 's/^branding: debian$/branding: vesper/'
 if ! grep -qx '  - shellprocess@vesper_cleanup' "$settings"; then
@@ -70,12 +72,28 @@ if ! grep -qx '  - shellprocess@vesper_cleanup' "$settings"; then
 	cat "$settings.tmp" > "$settings"
 	rm "$settings.tmp"
 fi
+for step in fstab:crypttab initramfs:unlock_check; do
+	after=${step%:*}
+	step=shellprocess@vesper_${step#*:}
+	[ "$(grep -c "^  - $after\$" "$settings")" -eq 1 ] || fail "no single '  - $after' step in $settings"
+	if ! grep -qx "  - $step" "$settings"; then
+		awk -v after="  - $after" -v step="  - $step" '{ print } $0 == after { print step }' "$settings" >"$settings.tmp"
+		cat "$settings.tmp" >"$settings"
+		rm "$settings.tmp"
+	fi
+done
 if ! grep -qx 'instances:' "$settings"; then
 	cat >> "$settings" <<'EOF'
 
-# Vesper: UEFI fallback boot path, remove live-session-only files from the installed
-# system, and check the plan before a disk is changed.
+# Vesper: opening an encrypted disk, UEFI fallback boot path, remove live-session-only files
+# from the installed system, and check the plan before a disk is changed.
 instances:
+- id: vesper_crypttab
+  module: shellprocess
+  config: shellprocess_vesper_crypttab.conf
+- id: vesper_unlock_check
+  module: shellprocess
+  config: shellprocess_vesper_unlock_check.conf
 - id: vesper_efi_fallback
   module: shellprocess
   config: shellprocess_vesper_efi_fallback.conf
@@ -88,7 +106,7 @@ instances:
 EOF
 fi
 grep -qx 'branding: vesper' "$settings" || fail "branding not set in $settings"
-for step in efi_fallback cleanup; do
+for step in crypttab unlock_check efi_fallback cleanup; do
 	[ "$(grep -c "^  - shellprocess@vesper_$step\$" "$settings")" -eq 1 ] ||
 		fail "$step step not added exactly once in $settings"
 	# An instances: block that was already there (not ours) would skip ours above.
@@ -101,6 +119,26 @@ order=$(awk '/^  - (bootloader|shellprocess@vesper_efi_fallback|shellprocess@ves
 	sub(/^  - /, ""); printf "%s ", $0 }' "$settings")
 [ "$order" = "bootloader shellprocess@vesper_efi_fallback shellprocess@vesper_cleanup umount " ] ||
 	fail "Vesper steps are not between bootloader and umount in $settings (order: $order)"
+order=$(awk '/^  - / { sub(/^  - /, ""); if (last == "fstab" || last == "initramfs") printf "%s %s ", last, $0; last = $0 }' "$settings")
+[ "$order" = "fstab shellprocess@vesper_crypttab initramfs shellprocess@vesper_unlock_check " ] ||
+	fail "the steps for an encrypted disk are not right after fstab and initramfs in $settings (order: $order)"
+order=$(awk '/^  - (fstab|bootloader-config|initramfs|bootloader|shellprocess@vesper_cleanup)$/ { sub(/^  - /, ""); printf "%s ", $0 }' "$settings")
+[ "$order" = "fstab bootloader-config bootloader initramfs shellprocess@vesper_cleanup " ] ||
+	fail "the installer's steps have another order in $settings: $order"
+[ -x "$root/usr/lib/vesper/disk-unlock" ] || fail "missing $root/usr/lib/vesper/disk-unlock"
+grep -q '"rm -f /usr/lib/vesper/disk-unlock"' "$cal/modules/shellprocess_vesper_cleanup.conf" ||
+	fail 'the cleanup step does not remove /usr/lib/vesper/disk-unlock'
+
+# partition.conf is ours (see the file). fstab.conf: Debian's options for /etc/crypttab read a
+# key file with keyscript=/bin/cat, which this layout doesn't have; they are now only for
+# another encrypted partition chosen by hand, whose passphrase is asked for.
+partition=$cal/modules/partition.conf
+[ -f "$partition" ] || fail "missing $partition"
+fstab=$cal/modules/fstab.conf
+[ -f "$fstab" ] || fail "missing $fstab"
+edit "$fstab" 's/^crypttabOptions: luks,discard,keyscript=\/bin\/cat$/crypttabOptions: luks,discard/'
+[ "$(grep -c '^[[:space:]]*crypttabOptions:' "$fstab")" -eq 1 ] && grep -qx 'crypttabOptions: luks,discard' "$fstab" ||
+	fail "crypttabOptions is not \"luks,discard\" in $fstab"
 
 # The live session's settings (no lock or sleep during an install), which the cleanup step
 # removes from the installed system by name. live-config runs every file in that folder.
@@ -149,7 +187,8 @@ fi
 [ -x "$root/usr/lib/vesper/efi-fallback" ] || fail "missing $root/usr/lib/vesper/efi-fallback"
 
 # settings.conf: the vesper-espcheck job stops an install whose EFI partition has Debian's
-# GRUB config (usr/lib/calamares/modules/vesper-espcheck). It runs first of all, on the
+# GRUB config, or whose encrypted disk could not be opened at startup
+# (usr/lib/calamares/modules/vesper-espcheck). It runs first of all, on the
 # installer's plan, while no disk has changed yet, and again right after the installer
 # mounts the partition and before anything is copied.
 [ "$(grep -c '^  - mount$' "$settings")" -eq 1 ] || fail "no single '  - mount' step in $settings"
@@ -176,7 +215,7 @@ grep -qx 'when: plan' "$cal/modules/vesper-espcheck-plan.conf" 2>/dev/null ||
 # The first check reads the plan from these texts in the installer's log. Without them it
 # would refuse every install that keeps a disk's contents.
 for module in "$root"/usr/lib/*/calamares/modules/partition/libcalamares_viewmodule_partition.so; do
-	for text in 'Building partition information map' 'mapping for' 'mountPoint:' claimed; do
+	for text in 'Building partition information map' 'partitions on' 'mapping for' 'mountPoint:' claimed 'luksMapperName:'; do
 		LC_ALL=C grep -qF "$text" "$module" 2>/dev/null ||
 			fail "Calamares' partition module no longer logs '$text' (vesper-espcheck reads it): $module"
 	done

@@ -294,13 +294,13 @@ the page says "connected to a network", never "online".
    `0450-vesper-welcome.hook.chroot` (files, programs and QML modules; Main.qml loaded
    offscreen with `timeout`, as `0420` does, since the chroot has no system bus for
    plasma-nm). Tests:
-   - `tests/welcome_test.sh`: modes from a fake command line; no arguments never reads
+   - `tests/shell/welcome_test.sh`: modes from a fake command line; no arguments never reads
      or writes `Shown`; `--autostart` writes it once and exits when it is set; a second
      copy calls the fake `dbus-send` to raise the first and exits; accent names that fail
      `^[a-z]+$` are dropped; the desktop files' keys; the app id, as `settings_test.sh`'s
      `test_app_id`: the domain set once, reversed plus `.qml`, equals the desktop file's
      name, and the window stays hidden until the domain is set.
-   - `tests/welcome_qml_test.sh` with `tests/welcome_qml/` (qmltestrunner, offscreen, in
+   - `tests/shell/welcome_qml_test.sh` with `tests/qml/welcome/` (qmltestrunner, offscreen, in
      CI's settings-qml job with `VESPER_REQUIRE_QML_TESTS=1`, a fake
      `org.kde.plasma.networkmanagement` module on the import path): page lists per mode
      and per network state; footer at first and last page; Alt+arrows; focus on headings;

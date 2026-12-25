@@ -2,9 +2,9 @@
 
 Status: draft v3, 2026-12-22. v2 took up a critique of v1 (18 findings); v3 takes up an
 independent review of v2 and what step 1a measured (PR #43,
-`docs/plans/content-search-1a-results.md`), and since then the owner's decisions of
+`docs/benchmarks/content-search-1a-results.md`), and since then the owner's decisions of
 2026-12-22 and the test of pairs of letters
-(`docs/plans/content-search-cjk-results.md`). Codex was at its usage limit for all of it. Library facts were checked on
+(`docs/benchmarks/content-search-cjk-results.md`). Codex was at its usage limit for all of it. Library facts were checked on
 crates.io, RustSec, sqlite.org, packages.debian.org, Debian's kernel config and KRunner
 6.13's source on that date (see "Checked, and not checked" at the end).
 
@@ -251,7 +251,7 @@ agree, the lesson of M3's "one case folding"):
    letters. The text is split before FTS5 gets it, not by a tokenizer of our own (rusqlite
    0.40 has no FTS5 tokenizer API, and an FFI one would be unsafe code reading untrusted
    text). Measured against single letters, triples and FTS5's trigram tokenizer in
-   `docs/plans/content-search-cjk-results.md`.
+   `docs/benchmarks/content-search-cjk-results.md`.
 3. The index's text is folded with `store::fold_char`, as names and queries are, then
    `unicode61` folds it again and removes Latin diacritics (`résumé` finds `resume`). Its own
    folding goes by older Unicode tables, without the capitals of Georgian, for example, so
@@ -323,7 +323,13 @@ What removes a text:
   is renamed (`mv Taxes .Taxes`, which doesn't touch the file) or excluded. So the writer
   checks again, in the same transaction as the insert: the file's current path from
   `entries`, the content rules for it, and a policy generation number taken when the file
-  was queued. If any differs, the text is dropped.
+  was queued. If any differs, the text is dropped. `put_text` itself refuses a text whose file
+  is gone or isn't what was read any more, and queues the file again.
+- **An edit within the same second that keeps the size** leaves the row in `entries` as it was,
+  so nothing there says the text is old. Step 2a must compare the `docs` identity with the
+  file at every change event, not only the row. A test for it comes with 2a.
+- Taking texts out is slow (45 s for 500 documents with 28 MiB of text), so `checkpoint` does a
+  little per call and says that more is left; the writer does its other work in between.
 - At every start, on any power: each `docs` row is `lstat`ed through its path from
   `entries` (a few thousand calls per second at idle priority), and the content rules are
   applied to that path again (offline `ctl content skip` edits them while the daemon is
@@ -371,7 +377,7 @@ What removes a text:
   (KRunner merges results with equal ids from both), so names never wait for it.
 - **Chinese, Japanese, Thai and Korean:** with pairs, phrases of 2 to 8 letters fit the
   budget and all were found in the generated corpus
-  (`docs/plans/content-search-cjk-results.md`). Step 3's hit rate gate covers them too, on
+  (`docs/benchmarks/content-search-cjk-results.md`). Step 3's hit rate gate covers them too, on
   the slow machine and with a cold cache.
 - Results: name matches keep their tiers and come first. Content-only results follow,
   by bm25 then newest, at `categoryRelevance` Low and below every name result's
@@ -502,7 +508,7 @@ Every step's PR updates the README for what it ships, and only that.
 
 1. **Offline: store, worker, rules.** No daemon, D-Bus or image change.
    - **1a, store and query** (done: PR #43; results in
-     `docs/plans/content-search-1a-results.md`). `content.sqlite` (schema, `VSC1`, `existing` and the delete
+     `docs/benchmarks/content-search-1a-results.md`). `content.sqlite` (schema, `VSC1`, `existing` and the delete
      functions taking the id, the incarnation link, secure delete, both checkpoints),
      the text function, `texts`, the query builder, filters in SQL, the ranked and rowid
      fallback reads, snippets, the merge with name results (library only; text comes
@@ -561,7 +567,7 @@ Every step's PR updates the README for what it ships, and only that.
        names only and `SetContent(true)` refused; a parent folder hidden or excluded while
        a file is being read (its text never stored); a rename and a `chmod` keeping the
        text.
-     - `sh` tests: both units' sandbox options (as `tests/vesper_search_unit_test.sh`), the
+     - `sh` tests: both units' sandbox options (as `tests/shell/vesper_search_unit_test.sh`), the
        helper's Baloo switch running `content off`.
      - Boot test: `ctl content on`, a file with a unique sentence, `ctl content now`, the
        sentence found by `query`.
@@ -636,7 +642,7 @@ Each group starts at extractor version 1; a version bump re-reads only that grou
 - Rust tests in `src/vesper-search/tests/`, written by Codex from each step's spec; Linux
   only where Landlock, seccomp, sockets or D-Bus are involved, portable elsewhere (macOS
   runs the worker unconfined, for the parsers only).
-- `tests/*.sh` (POSIX `sh`): the units' sandbox options, the package list and hook checks,
+- `tests/shell/*.sh` (POSIX `sh`): the units' sandbox options, the package list and hook checks,
   the helper's Baloo switch, the Settings page staging.
 - Hostile files are generated by the tests in a `mktemp -d` folder; only step 4's few real
   documents are committed.
@@ -663,7 +669,7 @@ Decided on 2026-12-22:
   so that only file names show.
 - **Chinese, Japanese and Thai:** pairs of letters were to be tested before more of
   document search is built. Done: they are what the index uses now
-  (`docs/plans/content-search-cjk-results.md`).
+  (`docs/benchmarks/content-search-cjk-results.md`).
 
 ## To confirm with the owner
 
