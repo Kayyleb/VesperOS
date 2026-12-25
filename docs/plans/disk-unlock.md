@@ -29,7 +29,6 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
    - `userSwapChoices: [file]`: 512 MiB on `/`, behind zram. A swap partition is a second
      encrypted disk, and without the key file a second question.
    - `showNotEncryptedBootMessage: false`: it warns against exactly this layout.
-   - `efi`: today's values, written out.
 2. **`crypttab`:** `fstab.conf` loses `keyscript=/bin/cat`, which only read the key file. A step
    right after `fstab` gives the line of `/` the options `luks,discard`: Calamares leaves them
    empty in this layout, and an SSD would no longer be told about freed space.
@@ -57,8 +56,9 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 - By hand before a release: a German keyboard with a passphrase that differs from US. Done once
   on 2026-12-24 with Debian 13 on arm64 and these steps: two wrong passphrases, then `zyzzy-horse`
   on German keys, open in about 3 s.
-- The initrd has the drivers of real keyboards, but not of QEMU's virtio one; the hook
-  `vesper-keyboard` adds it.
+- The initrd has the drivers of the usual keyboards (built-in, USB, I2C). The hook
+  `vesper-keyboard` adds those of newer Surface laptops and some MacBooks, untried on such
+  computers, and QEMU's virtio one.
 
 ## What it costs
 

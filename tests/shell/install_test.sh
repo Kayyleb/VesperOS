@@ -155,6 +155,9 @@ def pending(what, seconds):
 def later():
     what = state.pop("pending")
     (sim / "pending").unlink()
+    if what == "opened":
+        state["lines"] += 1
+        return
     if what == "desktop":
         state["page"] = "desktop"
         tell("on: desktop")
@@ -315,6 +318,9 @@ def press(name):
         if page == "off":
             off()
         elif page == "question" and fault != "deaf-question":
+            if fault == "slow-disk" and entered == state["installed"]["passphrase"]:
+                pending("opened", 35)
+                return
             state["lines"] += 1 if fault == "echo" else 3
             if fault == "one-try":  # "maximum number of tries exceeded", and a shell
                 state["page"] = "dead"
@@ -466,12 +472,15 @@ passes 'a second run'
 # Keys lost on the way, one a run (counted from the first): Alt+N, the choice of the disk,
 # "Encrypt system", letters of the passphrase, a Tab between the account's fields, a letter
 # and Enter at each question for the passphrase, and a letter at the login. INSTALL_TEST_LOST names others.
-for key in ${INSTALL_TEST_LOST:-3 7 9 14 45 73 115 121 131 140 148 155}; do
+for key in ${INSTALL_TEST_LOST:-3 7 9 14 45 73 115 121 131 155}; do
 	run LOST="$key"
 	[ "$status" = 0 ] || { cat "$work/said" "$SIM/requests" >&2; fail "lost key $key"; }
 done
 # That Tab puts the password in the computer's name: no picture then, when one is due either.
 passes 'a password in the wrong field' LOST=73 HURRY_LIVE=35
+
+# typed_at PAGE: how often something was typed there.
+typed_at() { grep -c "^$1: text" "$SIM/requests" || :; }
 
 refused no-welcome 'did not come up with Welcome'
 refused plain 'the plan on the Summary page is not the one asked for'
@@ -486,7 +495,9 @@ for fault in closed-boot luks1 swap-partition; do refused "$fault" 'the plan on 
 refused no-question 'did not ask for the passphrase'
 refused grub-asks 'GRUB asked for the passphrase too' 1
 for fault in deaf-question echo one-try; do refused "$fault" 'it does not ask again after a wrong passphrase' 1; done
-refused wrong-phrase 'the right passphrase was refused twice' 1
+refused slow-disk 'the disk was not open 20 s after' 1
+refused wrong-phrase 'was it refused' 1
+[ "$(typed_at question)" = 3 ] || fail 'typed the passphrase more than once'
 refused asks-again 'does it ask again?' 1
 refused bad-check 'the installed system is not as it should be' 1
 grep -Fq '| bad: sudo: sudo does not ask for the password' "$work/said" || fail 'does not say which check failed'
@@ -496,8 +507,6 @@ refused check-extra 'a check answered that is not on the list' 1
 refused stays-on 'did not turn off' 3
 passes 'a live system that waits for Enter' FAULT=wants-enter
 
-# typed_at PAGE: how often something was typed there.
-typed_at() { grep -c "^$1: text" "$SIM/requests" || :; }
 # The password goes to the login screen only: not where somebody is logged in already, once if
 # the desktop is slow, and again only when it was refused.
 refused logged-in 'the guest waited in vain' 1

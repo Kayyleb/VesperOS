@@ -483,26 +483,16 @@ done
 shot passphrase-refused
 # No pictures from here to the login screen: a console nobody reads from shows what is typed.
 private=yes
-for try in 1 2 none; do
-	[ "$try" != none ] || fail 'the right passphrase was refused twice'
-	before=$lines
-	secret passphrase
-	keys ret
-	asked_at=$(now)
-	if ! more_lines 30; then # Enter was lost.
-		keys ret
-		asked_at=$(now)
-		more_lines 30 || fail 'nothing happened after the right passphrase'
-	fi
-	took=$(($(now) - asked_at))
-	# It says one line when the disk is open, and three when it asks again.
-	if ! settled 20 || [ $((lines - before)) -ne 3 ]; then break; fi
-	warn 'the right passphrase was refused; typing it once more'
-done
-note "installed: the disk was open $took s after the passphrase"
-[ "$took" -le 20 ] || fail 'opening the disk took more than 20 s'
-# Nothing more is typed until the login screen, so another question would stop it here.
-need 180 installed-status '^on: installed$' 'the installed system did not start after the passphrase; does it ask again?'
+# Once only: typed again it could land in a system that is starting, or at its login screen.
+before=$lines
+asked_at=$(now)
+secret passphrase
+keys ret
+# A lost Enter looks the same as a slow disk, and a slow disk must not pass.
+more_lines 20 || fail 'the disk was not open 20 s after the right passphrase'
+note "installed: the disk was open $(($(now) - asked_at)) s after the passphrase"
+need 180 installed-status '^on: installed$' \
+	'the installed system did not start after the passphrase; was it refused, or does it ask again?'
 from=0
 ! has installed-serial 'Enter passphrase for' || fail 'GRUB asked for the passphrase too'
 note "installed: started after $(since) s"

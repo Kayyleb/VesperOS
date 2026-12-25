@@ -54,7 +54,7 @@ for image in $images; do
 	for f in netronome liquidio cxgb4 bnx2x qed; do
 		! printf '%s\n' "$inside" | grep -Eq "/firmware/$f\$" || bad "$image: firmware $f is still there"
 	done
-	for m in nvme ahci xhci_pci usb_storage e1000e r8169 usbhid hid_generic i2c_hid_acpi virtio_input; do
+	for m in nvme ahci xhci_pci usb_storage e1000e r8169 usbhid hid_generic i2c_hid_acpi surface_aggregator_registry surface_hid surface_kbd applespi virtio_input; do
 		printf '%s\n' "$drivers" | grep -qx "$m yes" || bad "$image: driver $m is missing"
 	done
 	for m in nfp liquidio cxgb4 bnx2x qed csiostor; do
