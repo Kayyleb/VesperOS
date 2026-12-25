@@ -3,8 +3,8 @@ Title:  type #issue: What changes     for example  fix #12: The dock hides behin
 Branch: type/issue-short-name         for example  fix/12-dock-full-screen
 Types:  feat, fix, docs, test, refactor, perf, build, ci, chore
 
-Open it as a draft. It is ready to merge when every box is ticked. Don't tick what wasn't done:
-say so under "Not tested". How each step works: CONTRIBUTING.md.
+Open it as a draft. It is ready to merge when every box is ticked. If a step doesn't apply, tick it and
+say why. If it applies and wasn't done, leave it open. How each step works: CONTRIBUTING.md.
 -->
 
 Closes #
@@ -18,7 +18,7 @@ Closes #
 - [ ] New or changed behavior has a test, and that test fails without the change (or why there is none:)
 - [ ] `make lint` and `make test` pass
 - [ ] In a virtual machine. Which one, what was tried and what happened:
-- [ ] The **Build ISO** run is green on the last commit (changes to only docs or the website don't have one). Link:
+- [ ] The **Build ISO** run is green on the last commit that changes more than docs or the website (from a fork, the maintainer starts it). Link, or why there is none:
 
 **Not tested:**
 
