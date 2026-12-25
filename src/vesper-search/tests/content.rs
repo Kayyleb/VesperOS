@@ -11,7 +11,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use vesper_search::content::{self, Budget, CONTENT_ROWS, Identity, Shown};
+use vesper_search::content::{self, Budget, CONTENT_ROWS, DocState, Identity, Shown};
 use vesper_search::mime::MimeTable;
 use vesper_search::query::parse;
 use vesper_search::search::Hit;
@@ -382,6 +382,10 @@ fn in_filters_read_on_past_rejected_matches() {
     );
     assert_eq!(names(&rowid.hits), ["kept.txt"]);
     assert!(x.find("walrus in:nowhere").is_empty());
+    assert!(
+        x.find("walrus in:kept").is_empty(),
+        "the file's own name isn't a folder's"
+    );
     // `keep` rejects like `in:`.
     let hits = content::search_content(
         &x.s,
@@ -392,6 +396,16 @@ fn in_filters_read_on_past_rejected_matches() {
     )
     .unwrap();
     assert_eq!(names(&hits.hits), ["kept.txt"]);
+}
+
+/// A root's row has its whole path; `in:` goes by its last part, as in the names index.
+#[test]
+fn an_in_filter_takes_a_roots_name_not_its_path() {
+    let mut x = Index::new();
+    let root = x.s.upsert_root(Path::new("/srv/library"), x.g).unwrap();
+    x.doc_in(root, "book.txt", "walrus facts");
+    assert_eq!(x.find("walrus in:library"), ["book.txt"]);
+    assert!(x.find("walrus in:srv").is_empty());
 }
 
 #[test]
@@ -962,7 +976,8 @@ fn a_damaged_content_index_is_reported_or_made_again() {
 #[test]
 fn a_reader_beside_the_writer_searches_and_never_creates() {
     let mut x = Index::new();
-    x.doc("a.txt", "capybara meadow");
+    let id = x.doc("a.txt", "capybara meadow");
+    let identity = x.s.text_identity(id).unwrap().unwrap();
     let reader = Store::open_beside_writer(&x.t.path("index.sqlite")).unwrap();
     assert!(
         reader
@@ -976,7 +991,7 @@ fn a_reader_beside_the_writer_searches_and_never_creates() {
         content::search_content(&reader, &parse("capybara"), 20, &|_| true, Budget::unlimited()).unwrap();
     assert_eq!(names(&found.hits), ["a.txt"]);
     // Read-only: writes fail.
-    assert!(reader.put_text(1, &Identity::default(), "text", 1, "x").is_err());
+    assert!(reader.put_text(id, &identity, "text", 1, "x").is_err());
 }
 
 #[test]
@@ -1076,7 +1091,8 @@ fn a_changed_or_deleted_files_text_goes_with_its_row() {
     assert!(!x.s.take_deleted());
     assert_eq!(holds(&x, "quokkaxylophone"), GONE);
 
-    // Its new text, stored before the names index knows the file's new time, stays.
+    // Its new text.
+    x.s.put(folder, b"plan.txt", &st(900, 15, 6000), x.g).unwrap();
     let identity = Identity {
         dev: 1,
         ino: 900,
@@ -1086,7 +1102,6 @@ fn a_changed_or_deleted_files_text_goes_with_its_row() {
     };
     x.s.put_text(changed, &identity, "text", 1, "tapirbassoonist")
         .unwrap();
-    x.s.put(folder, b"plan.txt", &st(900, 15, 6000), x.g).unwrap();
     assert_eq!(x.find("tapirbassoonist"), ["plan.txt"]);
 
     // The folder is excluded or deleted: everything below it goes.
@@ -1103,6 +1118,194 @@ fn a_changed_or_deleted_files_text_goes_with_its_row() {
     // With the content index detached, names change as before.
     x.s.detach_content().unwrap();
     x.s.delete_subtree(kept).unwrap();
+}
+
+/// The inode number, the size or the time alone says that a file is another or was changed: one
+/// put in its place with its time kept, an edit that keeps the size, one within the second.
+#[test]
+fn any_one_change_of_a_file_takes_its_text() {
+    let changes: [(&str, u64, i64, i64); 3] = [("inode", 1, 0, 0), ("size", 0, 1, 0), ("time", 0, 0, 1)];
+    for (what, ino, size, mtime) in changes {
+        let mut x = Index::new();
+        let id = x.doc("plan.txt", "quokkaxylophone");
+        let old = x.s.text_identity(id).unwrap().unwrap();
+        let st = Stat {
+            dev: 1,
+            is_dir: false,
+            // Not the number of another file here.
+            ino: old.ino + ino * 1000,
+            size: old.size + size,
+            mtime: old.mtime_ns.div_euclid(1_000_000_000) + mtime,
+        };
+        assert_eq!(x.s.put(x.root, b"plan.txt", &st, x.g).unwrap().id, id);
+        assert!(x.find("quokkaxylophone").is_empty(), "{what}");
+        assert_eq!(pending(&x), [id], "{what}");
+        assert!(x.s.checkpoint().unwrap());
+        assert_eq!(holds(&x, "quokkaxylophone"), GONE, "{what}");
+    }
+}
+
+/// An edit is reported under one of a file's names: the text goes under all of them.
+#[test]
+fn an_edit_takes_the_text_from_every_hard_link() {
+    let mut x = Index::new();
+    let one = x.doc("one.txt", "quokkaxylophone");
+    let other = x.doc("other.txt", "an okapi");
+    let identity = x.s.text_identity(one).unwrap().unwrap();
+    let mut st = Stat {
+        dev: 1,
+        is_dir: false,
+        ino: identity.ino,
+        size: identity.size,
+        mtime: identity.mtime_ns.div_euclid(1_000_000_000),
+    };
+    let two = x.s.put(x.root, b"two.txt", &st, x.g).unwrap().id;
+    x.s.put_text(two, &identity, "text", 1, "quokkaxylophone")
+        .unwrap();
+    assert_eq!(sorted(x.find("quokkaxylophone")), ["one.txt", "two.txt"]);
+    st.mtime += 1;
+    x.s.put(x.root, b"one.txt", &st, x.g).unwrap();
+    assert!(x.find("quokkaxylophone").is_empty());
+    assert_eq!(sorted_ids(pending(&x)), sorted_ids(vec![one, two]));
+    assert!(x.s.text_identity(other).unwrap().is_some());
+}
+
+fn sorted_ids(mut v: Vec<i64>) -> Vec<i64> {
+    v.sort();
+    v
+}
+
+/// Between reading a file and storing its text the file can change or go, and the names index
+/// can know of it already or not yet: what is on disk decides.
+#[test]
+fn a_text_read_before_its_file_changed_isnt_stored() {
+    let t = TempDir::new();
+    let home = t.dir("home");
+    let file = home.join("plan.txt");
+    fs::write(&file, "old words").unwrap();
+    let s = Store::open(&t.path("index.sqlite")).unwrap();
+    common::crawl_root(&s, &home);
+    s.attach_content(&t.path("content.sqlite")).unwrap();
+    let id = s.find(&file).unwrap().unwrap();
+    let folder = s.find(&home).unwrap().unwrap();
+    let g = s.generation().unwrap();
+    let found = |q: &str| {
+        content::search_content(&s, &parse(q), 20, &|_| true, Budget::unlimited())
+            .unwrap()
+            .hits
+            .len()
+    };
+    let queued = || number(&raw(&t.path("content.sqlite")), "SELECT count(*) FROM pending");
+    let update = || {
+        let now = Identity::of(&file).unwrap();
+        let st = Stat {
+            dev: now.dev,
+            is_dir: false,
+            ino: now.ino,
+            size: now.size,
+            mtime: now.mtime_ns.div_euclid(1_000_000_000),
+        };
+        assert_eq!(s.put(folder, b"plan.txt", &st, g).unwrap().id, id);
+    };
+    let old = Identity::of(&file).unwrap();
+    assert_eq!(
+        s.put_text(id, &old, "text", 1, "old words").unwrap(),
+        DocState::Ok
+    );
+
+    // The names index knows of the change, the text is what was read before it.
+    fs::write(&file, "new and longer words").unwrap();
+    update();
+    assert_eq!(queued(), 1);
+    raw(&t.path("content.sqlite"))
+        .execute("DELETE FROM pending", [])
+        .unwrap();
+    assert_eq!(
+        s.put_text(id, &old, "text", 1, "old words").unwrap(),
+        DocState::Stale
+    );
+    assert_eq!((found("old"), queued()), (0, 1), "read again");
+
+    // The text is newer than what the names index knows: stored, and it stays when that catches up.
+    fs::write(&file, "the newest words of all").unwrap();
+    let new = Identity::of(&file).unwrap();
+    let state = s
+        .put_text(id, &new, "text", 1, "the newest words of all")
+        .unwrap();
+    assert_eq!((state, found("newest")), (DocState::Ok, 1));
+    update();
+    assert_eq!(found("newest"), 1);
+
+    // Changed again, and the names index doesn't know: neither it nor the text is right.
+    fs::write(&file, "words that came after").unwrap();
+    let state = s.put_text(id, &old, "text", 1, "old words").unwrap();
+    assert_eq!((state, found("old"), queued()), (DocState::Stale, 0, 1));
+
+    // Gone: nothing to read again.
+    s.delete_subtree(id).unwrap();
+    assert_eq!(
+        s.put_text(id, &new, "text", 1, "the newest").unwrap(),
+        DocState::Stale
+    );
+    assert_eq!((found("newest"), queued()), (0, 0));
+}
+
+/// Taking many texts out takes long: `checkpoint` does a little per call, and the names
+/// deleted with them leave their file in the first.
+#[test]
+fn a_checkpoint_deletes_a_bounded_amount_of_text() {
+    let mut x = Index::new();
+    let folder = x.dir(x.root, "private");
+    x.s.begin().unwrap();
+    let text = "quokka words to fill it ".repeat(700);
+    for i in 0..40 {
+        x.doc_in(folder, &format!("walrusname{i}.txt"), &text);
+    }
+    // More than a call's share alone: it goes too.
+    x.doc_in(folder, "long.txt", &text.repeat(10));
+    x.doc("kept.txt", "an okapi");
+    x.s.commit().unwrap();
+    assert!(x.s.checkpoint().unwrap());
+    assert!(!x.s.owes_texts());
+    x.s.delete_subtree(folder).unwrap();
+    assert!(x.find("quokka").is_empty(), "not found from the first moment");
+    let left = || number(&raw(&x.content_path()), "SELECT count(*) FROM docs");
+    let mut before = left();
+    assert_eq!(before, 42);
+    let mut calls = 0;
+    while !x.s.checkpoint().unwrap() {
+        calls += 1;
+        let now = left();
+        assert!(now < before, "each call gets on");
+        assert!(before - now <= 4, "{} texts of 17 kB in one call", before - now);
+        before = now;
+        if calls == 1 {
+            assert!(x.s.owes_texts());
+            assert_eq!(fs::metadata(x.t.path("index.sqlite-wal")).unwrap().len(), 0);
+        }
+    }
+    assert!(calls >= 10, "{calls} calls");
+    assert!(!x.s.owes_texts());
+    assert_eq!(holds(&x, "quokka"), GONE);
+    assert_eq!(x.find("okapi"), ["kept.txt"]);
+}
+
+/// SQLite detaches nothing inside a transaction: then the index stays attached, and texts
+/// still go with their files.
+#[test]
+fn a_detach_that_fails_changes_nothing() {
+    let mut x = Index::new();
+    let id = x.doc("plan.txt", "quokkaxylophone");
+    x.s.begin().unwrap();
+    let text = x.s.text_identity(id).unwrap();
+    assert!(text.is_some() && x.s.detach_content().is_err());
+    x.s.commit().unwrap();
+    assert!(x.s.has_content());
+    x.s.delete_subtree(id).unwrap();
+    assert!(x.s.checkpoint().unwrap());
+    assert_eq!(holds(&x, "quokkaxylophone"), GONE);
+    x.s.detach_content().unwrap();
+    assert!(!x.s.has_content());
 }
 
 /// The names index's changes were kept and the content index's weren't (a crash between the
@@ -1369,6 +1572,96 @@ fn a_rekey_ignores_the_device_unless_several_files_match() {
         &[("new1", 3, 11, 500), ("new2", 3, 11, 500)],
     );
     assert_eq!((links, found.len()), (done(2, 0), 2));
+}
+
+/// Files renamed after the crawl, before the re-key (`b` to `c`, `a` to `b`): the row `b` is
+/// still the old `b`'s, which its event will move to `c`, so it doesn't get the text of what is
+/// at `b` now.
+#[test]
+fn a_rekey_goes_by_what_the_row_says_too() {
+    let t = TempDir::new();
+    let (db, content_db) = (t.path("index.sqlite"), t.path("content.sqlite"));
+    let files = [("a.txt", 1, 11, 500), ("b.txt", 1, 12, 500)];
+    let (s, ids) = names_of(&db, &files);
+    s.attach_content(&content_db).unwrap();
+    for (&(name, ..), id) in files.iter().zip(ids) {
+        let identity = on_disk(&files, 5, 0)(&Path::new("/r").join(name)).unwrap();
+        s.put_text(id, &identity, "text", 1, &format!("of {}", identity.ino))
+            .unwrap();
+    }
+    drop(s);
+    let (s, ids) = names_of(&db, &files);
+    s.attach_content(&content_db).unwrap();
+    let now = [("b.txt", 1, 11, 500), ("c.txt", 1, 12, 500)];
+    s.rekey_content_by(&on_disk(&now, 5, 0)).unwrap();
+    let root = s.find(Path::new("/r")).unwrap().unwrap();
+    let g = s.generation().unwrap();
+    s.move_row(ids[1], root, b"c.txt", g).unwrap();
+    s.move_row(ids[0], root, b"b.txt", g).unwrap();
+    for (inode, right) in [("11", "b.txt"), ("12", "c.txt")] {
+        let hits = content::search_content(&s, &parse(inode), 20, &|_| true, Budget::unlimited())
+            .unwrap()
+            .hits;
+        assert!(
+            names(&hits).iter().all(|n| n == right),
+            "{inode}: {:?}",
+            names(&hits)
+        );
+    }
+    let queued = "SELECT count(*) FROM pending WHERE id IN (SELECT entry FROM docs)";
+    let c = raw(&content_db);
+    assert_eq!(
+        number(&c, "SELECT count(*) FROM pending"),
+        2,
+        "both are read again"
+    );
+    assert_eq!(number(&c, queued), 0);
+}
+
+/// After a names rebuild, until the re-key, an id is another file's: a change of that one says
+/// nothing of the text. From the re-key on it does.
+#[test]
+fn a_change_before_the_rekey_takes_no_other_files_text() {
+    let t = TempDir::new();
+    let (db, content_db) = (t.path("index.sqlite"), t.path("content.sqlite"));
+    let old = [("a.txt", 1, 11, 500)];
+    let (s, ids) = names_of(&db, &old);
+    s.attach_content(&content_db).unwrap();
+    let identity = on_disk(&old, 5, 0)(Path::new("/r/a.txt")).unwrap();
+    s.put_text(ids[0], &identity, "text", 1, "an okapi").unwrap();
+    drop(s);
+    let new = [
+        ("download.part", 1, 70, 500),
+        ("other", 1, 71, 500),
+        ("a.txt", 1, 11, 500),
+    ];
+    let (s, new_ids) = names_of(&db, &new);
+    assert_eq!(new_ids[0], ids[0], "the document's old id");
+    s.attach_content(&content_db).unwrap();
+    let root = s.find(Path::new("/r")).unwrap().unwrap();
+    let g = s.generation().unwrap();
+    let mut st = Stat {
+        dev: 1,
+        is_dir: false,
+        size: 200,
+        mtime: 501,
+        ino: 70,
+    };
+    s.put(root, b"download.part", &st, g).unwrap();
+    s.delete_subtree(new_ids[0]).unwrap();
+    s.checkpoint().unwrap();
+    let done = s.rekey_content_by(&on_disk(&new, 5, 0)).unwrap();
+    assert_eq!(done, content::Rekeyed { kept: 1, dropped: 0 });
+    let found = || {
+        content::search_content(&s, &parse("okapi"), 20, &|_| true, Budget::unlimited())
+            .unwrap()
+            .hits
+            .len()
+    };
+    assert_eq!(found(), 1);
+    st.ino = 11;
+    s.put(root, b"a.txt", &st, g).unwrap();
+    assert_eq!(found(), 0, "followed again");
 }
 
 /// The re-key changes rows, not texts: they keep their ids.

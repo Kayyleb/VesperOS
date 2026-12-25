@@ -2257,6 +2257,12 @@ mod tests {
     #[test]
     fn a_full_disk_keeps_the_old_text() {
         let a = Attached::new("full");
+        for id in 1..=2 {
+            let row =
+                "INSERT INTO entries(id, parent, raw, lname, is_dir, size, mtime, gen, ext, kinds, initials)
+                VALUES (?1, 99, CAST(?1 AS BLOB), 'f', 0, 0, 0, 0, '', 0, '')";
+            a.s.conn.execute(row, [id]).unwrap();
+        }
         a.put(1, "the first version").unwrap();
         let pages = a.number("PRAGMA content.page_count");
         a.number(&format!("PRAGMA content.max_page_count={}", pages + 4));

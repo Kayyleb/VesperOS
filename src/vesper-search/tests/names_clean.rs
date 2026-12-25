@@ -246,9 +246,15 @@ fn names_and_texts_are_marked_apart() {
     let (s, root) = opened(&t);
     s.attach_content(&t.path("content.sqlite")).unwrap();
     let g = s.generation().unwrap();
-    let id = s.put(root, b"a.txt", &stat(false, 5), g).unwrap().id;
-    s.put_text(id, &Identity::default(), "text", 1, "some words")
-        .unwrap();
+    let st = stat(false, 5);
+    let id = s.put(root, b"a.txt", &st, g).unwrap().id;
+    let identity = Identity {
+        ino: st.ino,
+        size: st.size,
+        mtime_ns: st.mtime * 1_000_000_000,
+        ..Identity::default()
+    };
+    s.put_text(id, &identity, "text", 1, "some words").unwrap();
     s.delete_text(id).unwrap();
     assert!(s.index_stale().unwrap() && !s.names_due(NOW).unwrap());
     while s.clean_index(64).unwrap() == Cleaning::More {}

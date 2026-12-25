@@ -253,6 +253,8 @@ fn index(docs: &[(&str, &str)]) -> Index {
         let id = s.put(root, name.as_bytes(), &st, g).unwrap().id;
         let identity = Identity {
             ino,
+            size: 1,
+            mtime_ns: 1000 * 1_000_000_000,
             ..Identity::default()
         };
         s.put_text(id, &identity, "text", 1, text).unwrap();
@@ -412,8 +414,8 @@ fn one_letter_alone_isnt_searched() {
     assert_eq!(x.names("年度の"), ["a"]);
 }
 
-/// Puts files with the ids 1 to `last` in the names index: attaching deletes the texts of
-/// files it hasn't.
+/// Puts files with the ids 1 to `last` in the names index, without inode numbers: only files
+/// it has get a text, and attaching deletes the texts of others.
 fn files(names_db: &Path, last: i64) {
     rusqlite::Connection::open(names_db)
         .unwrap()
@@ -433,6 +435,7 @@ fn a_deleted_text_leaves_no_letters_behind() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
+    files(&t.path("index.sqlite"), DOCS.len() as i64);
     s.attach_content(&db).unwrap();
     let id = Identity::default();
     for (i, (_, _, text)) in DOCS.iter().enumerate() {
@@ -485,6 +488,7 @@ fn an_index_whose_words_cant_be_taken_out_is_made_again() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
+    files(&t.path("index.sqlite"), 1);
     for damage in [
         "DELETE FROM bodies",
         "UPDATE meta SET value = value - 1 WHERE key = 'unicode'",
@@ -771,6 +775,7 @@ fn texts_stored_between_its_steps_dont_disturb_a_clean_up() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
+    files(&t.path("index.sqlite"), 11_000);
     s.attach_content(&db).unwrap();
     let id = Identity::default();
     let mut words = Words(3);
