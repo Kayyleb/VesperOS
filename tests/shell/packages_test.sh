@@ -25,7 +25,9 @@ from pathlib import Path
 packages = sorted(p.parent.parent.name for p in Path("src").glob("*/debian/changelog"))
 assert packages == sorted(p.name for p in Path("src").iterdir() if not p.name.startswith(".")), "src/ without debian/"
 made = {}
-image = set(Path("tools/build/deb-build.Dockerfile").read_text().split())
+# calamares is built in the second image, which has what is in the first too.
+common, second, more = Path("tools/build/deb-build.Dockerfile").read_text().partition("\nFROM vesper AS calamares\n")
+assert second, "deb-build.Dockerfile has no image for calamares"
 # Upstream authors whose address is in their own notices, copied as they are.
 UPSTREAM = {"vinceliuice@hotmail.com"}
 # Debian's packages with a patch of ours: Debian's files, and who maintains the package there.
@@ -128,6 +130,7 @@ for package in packages:
     builds = re.search(r"^Build-Depends:\n((?: .*\n)+)", control, re.M).group(1)
     builds = {re.match(r"[\w.+-]+", item.strip()).group() for item in builds.split(",") if item.strip()}
     builds = (builds - {"debhelper-compat"}) | {"debhelper", "build-essential", "lintian"}
+    image = set((common + more * (package == "calamares")).split())
     check(builds <= image, f"not in tools/build/deb-build.Dockerfile: {builds - image}")
 
     # What it can't work without and no tool would notice.
@@ -465,7 +468,10 @@ cat >"$work/bin/dpkg-query" <<'FAKE'
 #!/bin/sh
 for last; do :; done
 [ "$last" != "$MISSING" ] || { echo "no packages found" >&2; exit 1; }
-printf installed
+case "$*" in
+*Version*) if [ "$last" = "$NEWER" ]; then printf 1+deb13u1; else printf 1; fi ;;
+*) printf installed ;;
+esac
 FAKE
 cat >"$work/bin/dpkg" <<'FAKE'
 #!/bin/sh
@@ -475,6 +481,7 @@ cat >"$work/bin/dpkg" <<'FAKE'
 FAKE
 cat >"$work/bin/dpkg-deb" <<'FAKE'
 #!/bin/sh
+[ "$1 $3" != '-f Version' ] || { echo 1; exit; }
 [ "$1" = -x ] || exit 2
 cp -R "$(cat "$2")" "$3"
 FAKE
@@ -502,7 +509,7 @@ for theme in Fluent Fluent-dark Fluent-light; do
     cp "$work/index" "$image/usr/share/icons/$theme/icon-theme.cache"
     touch -t 202601010000 "$image/usr/share/icons/$theme"
 done
-hook() { env PATH="$work/bin:$PATH" VESPER_ROOT="$image" MISSING= CHANGED= BROKEN= STATUS=0 "$@" \
+hook() { env PATH="$work/bin:$PATH" VESPER_ROOT="$image" MISSING= NEWER= CHANGED= BROKEN= STATUS=0 "$@" \
     sh config/hooks/live/0970-vesper-packages.hook.chroot >"$work/log" 2>&1; }
 hook || { cat "$work/log" >&2; fail "the hook refuses a good image"; }
 notices() { # WHAT MESSAGE
@@ -513,6 +520,8 @@ for package in src/*/debian; do
     package=${package#src/}
     package=${package%/debian}
     if hook MISSING="$package"; then fail "the hook accepts an image without $package"; fi
+    if hook NEWER="$package"; then fail "the hook accepts another version of $package"; fi
+    grep -Fq "$package 1+deb13u1 is installed, not the one of" "$work/log" || fail "the hook: wrong message for another version"
     for status in 0 1; do
         if hook CHANGED="$package" STATUS=$status; then fail "the hook accepts a changed file of $package"; fi
         grep -Fq /usr/share/x "$work/log" || fail "the hook doesn't name the changed file"

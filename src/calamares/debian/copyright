@@ -187,6 +187,7 @@ License: LGPL-2.1
 Files: debian/*
 Copyright: 2016-2021 Jonathan Carter <jcc@debian.org>
            2014 Rohan Garg <rohan@kde.org>
+           2026 Kayyleb and Vesper contributors
 License: GPL-3+
 
 License: GPL-3+

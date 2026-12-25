@@ -93,7 +93,7 @@ first builds Vesper's own packages and runs `tools/build/stage-debs.sh dist` and
 `tools/build/build-id.sh`, which a direct `lb build` needs run first, too):
 
 ```sh
-make iso      # build vesper-*.iso, replacing the last one (10-40 minutes the first time)
+make iso      # build vesper-*.iso, replacing the last one (compiles the installer too; slow on Apple Silicon)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
 make sources  # find the exact source of every program in the newest ISO (also in CI)
 make test     # run the tests (also: make lint)
