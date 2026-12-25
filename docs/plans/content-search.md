@@ -324,10 +324,12 @@ What removes a text:
   checks again, in the same transaction as the insert: the file's current path from
   `entries`, the content rules for it, and a policy generation number taken when the file
   was queued. If any differs, the text is dropped. `put_text` itself refuses a text whose file
-  is gone or isn't what was read any more, and queues the file again.
+  is gone or isn't what was read any more (it looks at the file itself), and queues it again.
 - **An edit within the same second that keeps the size** leaves the row in `entries` as it was,
   so nothing there says the text is old. Step 2a must compare the `docs` identity with the
   file at every change event, not only the row. A test for it comes with 2a.
+- **Damage found while deleting texts** is an error of `checkpoint`, which would end the writer's
+  whole session, file names included. Step 2a must catch it and make the content index again.
 - Taking texts out is slow (45 s for 500 documents with 28 MiB of text), so `checkpoint` does a
   little per call and says that more is left; the writer does its other work in between.
 - At every start, on any power: each `docs` row is `lstat`ed through its path from

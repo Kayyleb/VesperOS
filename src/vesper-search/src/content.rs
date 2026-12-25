@@ -165,11 +165,11 @@ CREATE INDEX pending_mtime ON pending(mtime);
 /// changed file is queued to be read again. TEMP triggers, so the names index's file
 /// has none; their bodies can't name a schema, but only `content` has these tables.
 const UNLINK_TRIGGERS: &str = "
-CREATE TEMP TRIGGER content_unlink_ad AFTER DELETE ON main.entries BEGIN
+CREATE TEMP TRIGGER IF NOT EXISTS content_unlink_ad AFTER DELETE ON main.entries BEGIN
     UPDATE docs SET entry = NULL WHERE entry = old.id;
     DELETE FROM pending WHERE id = old.id;
 END;
-CREATE TEMP TRIGGER content_unlink_au AFTER UPDATE OF ino, size, mtime ON main.entries
+CREATE TEMP TRIGGER IF NOT EXISTS content_unlink_au AFTER UPDATE OF ino, size, mtime ON main.entries
     WHEN old.ino != new.ino OR old.size != new.size OR old.mtime != new.mtime BEGIN
     INSERT OR REPLACE INTO pending(id, mtime) SELECT entry, new.mtime FROM docs
         WHERE entry IS NOT NULL AND (entry = new.id OR ino = new.ino)
@@ -867,8 +867,9 @@ impl Store {
     }
 
     /// Whether what was read with `identity` is still entry `entry`'s file, and if not, queues
-    /// it. The names index may be ahead of the reader (the file changed since) or behind it
-    /// (its event waits): where the two differ, the file on disk decides.
+    /// it. The file on disk decides: the names index may be ahead of the reader or behind it, has
+    /// whole seconds only, and hears of an edit under one name of a file, not its other hard
+    /// links. Only for a file that can't be seen now is its row there asked.
     fn is_current(&self, entry: i64, identity: &Identity) -> Result<bool> {
         let row: Option<(i64, i64, i64)> = self
             .conn
@@ -883,17 +884,17 @@ impl Store {
             identity.size,
             identity.mtime_ns.div_euclid(1_000_000_000),
         );
-        // An inode of 0 isn't known (`Store::upsert`).
-        if ino == 0 || (ino, size, mtime) == read {
-            return Ok(true);
-        }
         let now = self
             .path_of(entry, &mut HashMap::new())?
             .and_then(|p| Identity::of(&p));
-        let same = |now: Identity| {
-            (now.ino, now.size, now.mtime_ns) == (identity.ino, identity.size, identity.mtime_ns)
+        let current = match now {
+            Some(now) => {
+                (now.ino, now.size, now.mtime_ns) == (identity.ino, identity.size, identity.mtime_ns)
+            }
+            // An inode of 0 isn't known (`Store::upsert`).
+            None => ino == 0 || (ino, size, mtime) == read,
         };
-        if now.is_some_and(same) {
+        if current {
             return Ok(true);
         }
         self.conn
@@ -1140,10 +1141,12 @@ impl Store {
             .optional()?)
     }
 
-    /// Documents with text, and the bytes of their text.
+    /// Documents with text, and the bytes of their text, without those still to be deleted
+    /// ([`Store::owes_texts`]).
     pub fn content_totals(&self) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT count(*), coalesce(sum(bytes), 0) FROM content.docs WHERE bytes > 0",
+            "SELECT count(*), coalesce(sum(bytes), 0) FROM content.docs
+             WHERE bytes > 0 AND entry IS NOT NULL",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
@@ -1161,9 +1164,8 @@ impl Store {
     ///
     /// The rows change in one transaction, ending with the incarnation link set; an error
     /// in it leaves the index as it was. The dropped documents' texts, which nothing finds
-    /// from then on, are deleted after it in small transactions; an error there is
-    /// returned too, and calling this again (or attaching) deletes the rest. Not inside a
-    /// transaction of the caller's.
+    /// from then on, are left to [`Store::checkpoint`]. Not inside a transaction of the
+    /// caller's.
     pub fn rekey_content(&self) -> Result<Rekeyed> {
         self.rekey_content_by(&Identity::of)
     }
@@ -1184,33 +1186,34 @@ impl Store {
                 let _ = self.rollback();
             }
             done = r?;
-            self.follow_entries()?;
         }
-        self.remove_unlinked()?;
+        self.follow_entries()?;
         Ok(done)
     }
 
     fn rekey(&self, incarnation: i64, identify: &dyn Fn(&Path) -> Option<Identity>) -> Result<Rekeyed> {
         // Documents with the same inode, size and time, by the time in seconds too, which is
-        // what `entries` tells.
+        // what `entries` tells. One that had let go of its file isn't taken back: that is read again.
         let mut same: HashMap<(i64, i64, i64), Same> = HashMap::new();
         let mut seconds: HashSet<(i64, i64, i64)> = HashSet::new();
         {
-            let mut st = self
-                .conn
-                .prepare("SELECT id, dev, ino, size, mtime_ns, ctime_ns FROM content.docs ORDER BY id")?;
+            let mut st = self.conn.prepare(
+                "SELECT id, dev, ino, size, mtime_ns, ctime_ns, entry IS NULL FROM content.docs ORDER BY id",
+            )?;
             let rows = st.query_map([], |r| {
                 let one = One {
                     id: r.get(0)?,
                     dev: r.get(1)?,
                     ctime_ns: r.get(5)?,
                 };
-                Ok(((r.get(2)?, r.get(3)?, r.get::<_, i64>(4)?), one))
+                Ok(((r.get(2)?, r.get(3)?, r.get::<_, i64>(4)?), one, r.get(6)?))
             })?;
             for row in rows {
-                let ((ino, size, mtime_ns), doc) = row?;
+                let ((ino, size, mtime_ns), doc, owed): (_, _, bool) = row?;
                 seconds.insert((ino, size, mtime_ns.div_euclid(1_000_000_000)));
-                same.entry((ino, size, mtime_ns)).or_default().docs.push(doc);
+                if !owed {
+                    same.entry((ino, size, mtime_ns)).or_default().docs.push(doc);
+                }
             }
         }
         // The files one of them may be of: the id, and what the names index says of it (inode,
@@ -1249,7 +1252,9 @@ impl Store {
         }
         // Old and new ids overlap (both indexes number from 1), so every row lets go of
         // its old one first.
-        self.conn.execute("UPDATE content.docs SET entry = NULL", [])?;
+        let documents = self
+            .conn
+            .execute("UPDATE content.docs SET entry = NULL WHERE entry IS NOT NULL", [])?;
         let mut kept = HashSet::new();
         for s in same.into_values() {
             for (doc, file) in s.pairs() {
@@ -1261,10 +1266,7 @@ impl Store {
                 kept.insert(file.id);
             }
         }
-        let dropped = self
-            .conn
-            .execute("DELETE FROM content.docs WHERE entry IS NULL", [])?;
-        self.note_deleted(dropped);
+        let dropped = documents - kept.len();
         self.conn.execute("DELETE FROM content.pending", [])?;
         for (id, (_, _, mtime)) in files.iter().filter(|(id, _)| !kept.contains(id)) {
             self.conn
@@ -2232,6 +2234,19 @@ mod tests {
             a.number("SELECT v FROM content.texts_config WHERE k = 'secure-delete'"),
             1
         );
+    }
+
+    /// Made again if they are missing, whatever kept them from being made the first time.
+    #[test]
+    fn a_rekey_with_nothing_to_do_still_follows_the_names() {
+        let a = Attached::new("follow");
+        let triggers = "SELECT count(*) FROM temp.sqlite_master WHERE name LIKE 'content_unlink_%'";
+        assert_eq!(a.number(triggers), 2);
+        a.s.conn
+            .execute_batch("DROP TRIGGER temp.content_unlink_ad; DROP TRIGGER temp.content_unlink_au")
+            .unwrap();
+        assert_eq!(a.s.rekey_content().unwrap(), Rekeyed::default());
+        assert_eq!(a.number(triggers), 2);
     }
 
     /// `attach_ours` itself, since `attach_content`'s folder check comes before it.

@@ -620,6 +620,10 @@ impl WriterThread {
         match ended {
             Ended::Stop => {
                 engine.apply().map_err(|e| e.private())?;
+                if engine.store.owes_texts() {
+                    // Then `checkpoint` tries only once to take deleted names off the disk.
+                    engine.store.checkpoint_names().map_err(|e| e.private())?;
+                }
                 engine.store.checkpoint().map_err(|e| e.private())?;
                 self.setup.counters.epoch.store(0, Ordering::Release);
                 drop(engine);

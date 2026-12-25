@@ -705,12 +705,6 @@ fn attaching_deletes_texts_and_rows_left_without_each_other() {
     assert_eq!(number(&c, "SELECT count(*) FROM bodies"), 1);
     assert_eq!(number(&c, "SELECT count(*) FROM texts_docsize"), 1);
     assert_eq!(number(&c, "SELECT count(*) FROM docs"), 2);
-    // A re-key does it too, even with nothing to re-key (an earlier one was stopped
-    // before it had deleted every text).
-    c.execute("DELETE FROM docs WHERE bytes > 0", []).unwrap();
-    assert_eq!(x.s.rekey_content().unwrap(), content::Rekeyed::default());
-    assert_eq!(number(&c, "SELECT count(*) FROM bodies"), 0);
-    assert_eq!(number(&c, "SELECT count(*) FROM texts_docsize"), 0);
 }
 
 /// After deletes the file keeps its size; `release_free_pages` shortens it a bounded
@@ -1237,6 +1231,9 @@ fn a_text_read_before_its_file_changed_isnt_stored() {
     assert_eq!(found("newest"), 1);
 
     // Changed again, and the names index doesn't know: neither it nor the text is right.
+    raw(&t.path("content.sqlite"))
+        .execute("DELETE FROM pending", [])
+        .unwrap();
     fs::write(&file, "words that came after").unwrap();
     let state = s.put_text(id, &old, "text", 1, "old words").unwrap();
     assert_eq!((state, found("old"), queued()), (DocState::Stale, 0, 1));
@@ -1248,6 +1245,111 @@ fn a_text_read_before_its_file_changed_isnt_stored() {
         DocState::Stale
     );
     assert_eq!((found("newest"), queued()), (0, 0));
+}
+
+/// What the names index can't tell of a file that changed while it was read: an edit through
+/// another hard link, and one within the same second that keeps the size.
+#[test]
+fn a_change_the_names_index_doesnt_know_keeps_a_text_out() {
+    for linked in [true, false] {
+        let t = TempDir::new();
+        let home = t.dir("home");
+        let (file, link) = (home.join("read.txt"), home.join("link.txt"));
+        let write = |path: &Path, text: &str, ns: u32| {
+            // In place: the same inode.
+            fs::write(path, text).unwrap();
+            let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::new(1_700_000_000, ns))
+                .unwrap();
+        };
+        write(&file, "old words", 100);
+        fs::hard_link(&file, &link).unwrap();
+        let s = Store::open(&t.path("index.sqlite")).unwrap();
+        common::crawl_root(&s, &home);
+        s.attach_content(&t.path("content.sqlite")).unwrap();
+        let id = s.find(&file).unwrap().unwrap();
+        let read = Identity::of(&file).unwrap();
+        if linked {
+            write(&link, "new and longer words", 100);
+            let now = Identity::of(&link).unwrap();
+            let st = Stat {
+                dev: now.dev,
+                is_dir: false,
+                ino: now.ino,
+                size: now.size,
+                mtime: 1_700_000_000,
+            };
+            let folder = s.find(&home).unwrap().unwrap();
+            s.put(folder, b"link.txt", &st, s.generation().unwrap()).unwrap();
+        } else {
+            write(&file, "new words", 200);
+        }
+        let state = s.put_text(id, &read, "text", 1, "old words").unwrap();
+        assert_eq!(state, DocState::Stale, "linked: {linked}");
+        assert_eq!(s.text_identity(id).unwrap(), None);
+        let c = raw(&t.path("content.sqlite"));
+        assert_eq!(number(&c, "SELECT id FROM pending"), id, "read again");
+        let now = Identity::of(&file).unwrap();
+        assert_eq!(
+            s.put_text(id, &now, "text", 1, "new words").unwrap(),
+            DocState::Ok
+        );
+    }
+}
+
+/// A folder gets no text. A file that can't be seen, with a row that doesn't know its inode
+/// number, does.
+#[test]
+fn a_folder_gets_no_text_and_an_unknown_inode_is_no_change() {
+    let mut x = Index::new();
+    let identity = Identity {
+        ino: 7,
+        size: 5,
+        ..Identity::default()
+    };
+    let folder = x.dir(x.root, "folder");
+    let state = x.s.put_text(folder, &identity, "text", 1, "an okapi").unwrap();
+    assert_eq!((state, pending(&x)), (DocState::Stale, vec![]));
+    let st = Stat {
+        dev: 1,
+        is_dir: false,
+        size: 9,
+        mtime: 1000,
+        ino: 0,
+    };
+    let id = x.s.put(x.root, b"plan.txt", &st, x.g).unwrap().id;
+    let state = x.s.put_text(id, &identity, "text", 1, "an okapi").unwrap();
+    assert_eq!(state, DocState::Ok);
+    assert_eq!(x.find("okapi"), ["plan.txt"]);
+    // One whose row says another size than was read is no longer that file.
+    let id = x.doc("other.txt", "a tapir");
+    let mut identity = x.s.text_identity(id).unwrap().unwrap();
+    identity.size += 1;
+    let state = x.s.put_text(id, &identity, "text", 1, "a wombat").unwrap();
+    assert_eq!((state, pending(&x)), (DocState::Stale, vec![id]));
+}
+
+/// A search that is just ending doesn't keep deleted names on the disk until the next try.
+#[test]
+fn a_checkpoint_waits_a_moment_for_a_reader() {
+    let mut x = Index::new();
+    // A busy machine may wake the reader too late now and then, not every time.
+    let done = (0..5).any(|i| {
+        x.doc(&format!("{i}.txt"), "an okapi");
+        let reader = raw(&x.t.path("index.sqlite"));
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM entries;")
+            .unwrap();
+        x.doc(&format!("later{i}.txt"), "an okapi");
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(reader);
+        });
+        let done = x.s.checkpoint().unwrap();
+        reading.join().unwrap();
+        done
+    });
+    assert!(done);
 }
 
 /// Taking many texts out takes long: `checkpoint` does a little per call, and the names
@@ -1616,6 +1718,53 @@ fn a_rekey_goes_by_what_the_row_says_too() {
         "both are read again"
     );
     assert_eq!(number(&c, queued), 0);
+}
+
+/// The texts a re-key drops aren't found any more, and leave the disk in `checkpoint`'s small
+/// steps: all at once would hold up everything else.
+#[test]
+fn a_rekey_leaves_the_dropped_texts_to_checkpoint() {
+    let t = TempDir::new();
+    let (db, content_db) = (t.path("index.sqlite"), t.path("content.sqlite"));
+    let named: Vec<String> = (0..30).map(|i| format!("{i}.txt")).collect();
+    let files: Vec<File> = (11..)
+        .zip(&named)
+        .map(|(ino, n)| (n.as_str(), 1, ino, 500))
+        .collect();
+    let (s, ids) = names_of(&db, &files);
+    s.attach_content(&content_db).unwrap();
+    let text = "quokka words to fill it ".repeat(700);
+    for (&(name, ..), id) in files.iter().zip(ids) {
+        let identity = on_disk(&files, 5, 0)(&Path::new("/r").join(name)).unwrap();
+        s.put_text(id, &identity, "text", 1, &text).unwrap();
+    }
+    // The second's had let go of its file before: it isn't taken back, but read again.
+    let second = s.find(Path::new("/r/1.txt")).unwrap().unwrap();
+    s.delete_subtree(second).unwrap();
+    drop(s);
+    // All but the first two are gone.
+    let (s, ids) = names_of(&db, &files[..2]);
+    s.attach_content(&content_db).unwrap();
+    s.take_deleted();
+    let done = s.rekey_content_by(&on_disk(&files[..2], 5, 0)).unwrap();
+    assert_eq!(done, content::Rekeyed { kept: 1, dropped: 28 });
+    assert_eq!(
+        number(&raw(&content_db), "SELECT sum(id) FROM pending"),
+        ids[1],
+        "the second"
+    );
+    let hits = content::search_content(&s, &parse("quokka"), 20, &|_| true, Budget::unlimited()).unwrap();
+    assert_eq!(names(&hits.hits), ["0.txt"]);
+    assert_eq!(s.content_totals().unwrap().0, 1);
+    let left = || number(&raw(&content_db), "SELECT count(*) FROM bodies");
+    assert_eq!(left(), 30, "none deleted yet");
+    assert!(s.take_deleted() && s.owes_texts(), "a checkpoint is owed");
+    let mut calls = 0;
+    while !s.checkpoint().unwrap() {
+        calls += 1;
+    }
+    assert!(calls >= 7, "{calls} calls");
+    assert_eq!(left(), 1);
 }
 
 /// After a names rebuild, until the re-key, an id is another file's: a change of that one says
