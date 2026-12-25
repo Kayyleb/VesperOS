@@ -1,0 +1,18 @@
+#!/bin/sh
+# Keyboards that Debian's initrd leaves out though it has the drivers of the usual ones.
+# Without them nobody can type the disk's passphrase:
+# - the built-in ones of newer Surface laptops, which hang behind Microsoft's controller;
+# - those of some MacBooks (2015 to 2017), which need the driver of Intel's SPI bus;
+# - QEMU's virtio-keyboard, in some virtual machines.
+# They are only put in, and load where there is such a keyboard. The first two are from
+# reading the kernel's sources and settings, not yet tried on such a computer. In the initrds
+# MODULES=dep or list make, the person has chosen the drivers.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in
+prereqs) prereqs; exit 0 ;;
+esac
+[ "${MODULES:-most}" = most ] || exit 0
+. /usr/share/initramfs-tools/hook-functions
+manual_add_modules surface_aggregator_registry surface_hid surface_kbd \
+	intel_lpss_pci spi_pxa2xx_pci spi_pxa2xx_platform applespi virtio_input

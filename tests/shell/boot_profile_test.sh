@@ -269,7 +269,7 @@ contents=$(awk '/^== initrd-contents$/ { on = 1; next } /^== / { on = 0 } on' "$
      0.5 .' ] || fail "fw_cfg: initrd contents were:
 $contents"
 modules=$(awk '/^== initrd-modules$/ { on = 1; next } /^== / { on = 0 } on' "$report" | tr '\n' ' ')
-[ "$modules" = 'image initrd.img-6.12 nvme yes ahci no xhci_pci yes usb_storage no e1000e no r8169 no nfp no liquidio no cxgb4 no bnx2x no qed no csiostor no ' ] ||
+[ "$modules" = 'image initrd.img-6.12 nvme yes ahci no xhci_pci yes usb_storage no e1000e no r8169 no usbhid no hid_generic no i2c_hid_acpi no surface_aggregator_registry no surface_hid no surface_kbd no applespi no virtio_input no nfp no liquidio no cxgb4 no bnx2x no qed no csiostor no ' ] ||
     fail "fw_cfg: initrd modules were: $modules"
 grep -Fxq 'cpu some avg10=1.00 avg60=0.50 avg300=0.10 total=1' "$report" || fail 'fw_cfg: no pressure'
 grep -Fxq 'Default: deny (incoming), allow (outgoing), disabled (routed)' "$report" || fail 'fw_cfg: no firewall status'

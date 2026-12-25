@@ -66,7 +66,9 @@ import gzip
 import json
 import os
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 sim = Path(os.environ["SIM"])
@@ -119,7 +121,7 @@ def start():
     assert network == "none" if live else "restrict=on" in network, network
     installed = json.loads(Path(state["disk"]).read_text() or "null") if state["disk"] else None
     entry = bool(state["nvram"]) and "vesper" in Path(state["nvram"]).read_text()
-    state.update(page="app" if live else "grub", focus="", fields={}, encrypt=False, selected=False, typed="",
+    state.update(page="app" if live else "question", lines=1, focus="", fields={}, encrypt=False, selected=False, typed="",
                  confirmed=False, chosen=False, popup=False, guest=bool(guest), installed=installed,
                  checks=checks[1].split() if checks else [], report="opt/org.vesper.boot-profile" in given)
     if live:
@@ -133,8 +135,10 @@ def start():
     vesper = '"vesper" from HD(1,GPT,0F2C,0x1000,0x96000)/\\EFI\\vesper\\shimx64.efi'
     other = '"UEFI Misc Device" from PciRoot(0x0)/Pci(0x4,0x0)'
     write("serial", "BdsDxe: starting Boot0003 " + (vesper if entry and fault != "fallback" else other))
-    if fault != "no-question":
+    if fault == "grub-asks":
         write("serial", "Enter passphrase for hd0,gpt2 (e93ca2ec-be80-4e59-969a-4a6eca2d9530): ")
+    if fault == "no-question":
+        state["lines"] = 0
 
 
 def tell(*lines):
@@ -151,6 +155,9 @@ def pending(what, seconds):
 def later():
     what = state.pop("pending")
     (sim / "pending").unlink()
+    if what == "opened":
+        state["lines"] += 1
+        return
     if what == "desktop":
         state["page"] = "desktop"
         tell("on: desktop")
@@ -185,7 +192,10 @@ def off(code=0, later=0):
 
 def plan():
     rows = [("", "unknown", "unknown", "false"), ("/boot/efi", "fat32", "fat32", "true"),
-            ("/", "ext4", "ext4" if fault == "plain" else "luks", "true"), ("", "linuxswap", "luks", "true")]
+            ("/boot", "ext4", "luks2" if fault == "closed-boot" else "ext4", "true"),
+            ("/", "ext4", {"plain": "ext4", "luks1": "luks"}.get(fault, "luks2"), "true")]
+    if fault == "swap-partition":
+        rows.append(("", "linuxswap", "luks2", "true"))
     log("Summary for Partition 1 Config::Erase ", "Building partition information map ",
         '.. partitions on "%s" ' % ("/dev/vda" if state["disk"] and fault != "other-disk" else "/dev/sda"))
     for mount, fs, name, claimed in rows:
@@ -307,19 +317,22 @@ def press(name):
         entered, state["typed"] = state.get("typed", ""), ""
         if page == "off":
             off()
-        elif page == "grub":
-            write("serial", "Attempting to decrypt master key...")
-            if entered == state["installed"]["passphrase"] and fault != "wrong-phrase":
-                write("serial", "Slot 0 opened")
+        elif page == "question" and fault != "deaf-question":
+            if fault == "slow-disk" and entered == state["installed"]["passphrase"]:
+                pending("opened", 35)
+                return
+            state["lines"] += 1 if fault == "echo" else 3
+            if fault == "one-try":  # "maximum number of tries exceeded", and a shell
+                state["page"] = "dead"
+            elif entered == state["installed"]["passphrase"] and fault != "wrong-phrase":
                 state["page"] = "greeter"
+                state["lines"] -= 2
                 if fault == "logged-in":  # Nobody typed a password, and there is a desktop.
                     state["page"] = "desktop"
                     tell("on: installed", "lost: greeter")
                 elif fault != "asks-again":
                     # The firmware's last colors stand before the guest's first word.
                     tell("\x1b[0m\x1b[30m\x1b[2J\x1b[001;001H\x1b[37m\x1b[40mon: installed", "on: greeter")
-            else:
-                write("serial", "error: access denied.")
         elif page == "greeter" and entered and "pending" not in state:
             if entered == state["installed"]["password"] and not (fault == "refuse-once" and not state.get("refused")):
                 pending("desktop", 200 if fault == "slow-login" else 7)
@@ -328,11 +341,28 @@ def press(name):
                 tell("on: refused")
 
 
+def console(path, lines):
+    """A picture of a console with that many lines of text, and a cursor that blinks."""
+    width, height = 128, 400
+    state["blink"] = not state.get("blink")
+    rows = [bytes(1 + width * 3)] * height
+    for line in range(lines):
+        for y in range(line * 16 + 2, line * 16 + 12):
+            rows[y] = b"\0" + b"\xaa" * 30 + bytes(width * 3 - 30)
+    if state["blink"]:
+        rows[lines * 16 + 14] = rows[lines * 16 + 15] = b"\0" + bytes(60) + b"\xaa" * 24 + bytes(width * 3 - 84)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
 def key(name, char=None):
     state["keys"] += 1
     if str(state["keys"]) in os.environ.get("LOST", "").split():
         return
-    if state["page"] in ("grub", "greeter") and char:
+    if state["page"] in ("question", "greeter") and char:
         state["typed"] = state.get("typed", "") + char
     elif char:
         type_in(char)
@@ -359,7 +389,12 @@ else:
             for char in rest:
                 key(None, char)
         else:
+            if rest == "screendump lines.png -f png":
+                console(Path("lines.png"), state["lines"] if state["page"] in ("question", "greeter", "dead") else 0)
+                continue
             assert rest == "screendump frame.png -f png", rest
+            # What is typed at a console nobody reads from is on the screen.
+            assert state["page"] != "question" or state.get("typed", "") == "", "a passphrase in a picture"
             words = [state["fields"].get(name) for name in ("word1", "pass1")]
             shown = [state["fields"].get(name) for name in ("name", "login", "host")]
             assert state["page"] != "users" or not set(filter(None, words)) & set(shown), "a password in a picture"
@@ -412,9 +447,14 @@ passes 'a good image'
 [ "$(installed_with passphrase | tr -d '\n' | wc -c | tr -d ' ')" = 16 ] && [ "$(installed_with password | tr -d '\n' | wc -c | tr -d ' ')" = 16 ] ||
 	fail 'the passphrase or password was not typed whole'
 [ "$(installed_with passphrase)" != "$(installed_with password)" ] || fail 'one secret for both'
+# The installer refuses a word with several letters next to their neighbours in the alphabet.
+printf '%s\n%s\n' "$(installed_with passphrase)" "$(installed_with password)" | python3 -I -c '
+import sys
+sys.exit(any(abs(ord(a) - ord(b)) < 2 for word in sys.stdin.read().split() for a, b in zip(word, word[1:])))' ||
+	fail 'a password the installer could find too systematic'
 [ -z "$(installed_with host)" ] || fail "changed the computer's suggested name"
 installed_with login | grep -Eqx 't[a-z]{6}' || fail 'another account name'
-for page in live installer location keyboard partitions encrypted users summary installed passphrase login desktop; do
+for page in live installer location keyboard partitions encrypted users summary installed passphrase passphrase-refused login desktop; do
 	set -- "$work/shots/"[0-9][0-9]-"$page.png"
 	[ -s "$1" ] || fail "no screenshot of $page"
 done
@@ -431,13 +471,16 @@ passes 'a second run'
 
 # Keys lost on the way, one a run (counted from the first): Alt+N, the choice of the disk,
 # "Encrypt system", letters of the passphrase, a Tab between the account's fields, a letter
-# at GRUB and one at the login. INSTALL_TEST_LOST names others.
-for key in ${INSTALL_TEST_LOST:-3 7 9 14 45 73 112 131 145}; do
+# and Enter at each question for the passphrase, and a letter at the login. INSTALL_TEST_LOST names others.
+for key in ${INSTALL_TEST_LOST:-3 7 9 14 45 73 115 121 131 155}; do
 	run LOST="$key"
 	[ "$status" = 0 ] || { cat "$work/said" "$SIM/requests" >&2; fail "lost key $key"; }
 done
 # That Tab puts the password in the computer's name: no picture then, when one is due either.
 passes 'a password in the wrong field' LOST=73 HURRY_LIVE=35
+
+# typed_at PAGE: how often something was typed there.
+typed_at() { grep -c "^$1: text" "$SIM/requests" || :; }
 
 refused no-welcome 'did not come up with Welcome'
 refused plain 'the plan on the Summary page is not the one asked for'
@@ -448,9 +491,14 @@ refused never-ends 'did not finish within 25 minutes'
 refused qemu-dies 'QEMU ended by itself'
 refused monitor-fails 'the monitor did not take'
 refused fallback "did not start Vesper's own entry"
-refused no-question 'GRUB did not ask'
-refused wrong-phrase 'GRUB did not accept the passphrase'
-refused asks-again 'does it ask again?'
+for fault in closed-boot luks1 swap-partition; do refused "$fault" 'the plan on the Summary page is not the one asked for'; done
+refused no-question 'did not ask for the passphrase'
+refused grub-asks 'GRUB asked for the passphrase too' 1
+for fault in deaf-question echo one-try; do refused "$fault" 'it does not ask again after a wrong passphrase' 1; done
+refused slow-disk 'the disk was not open 20 s after' 1
+refused wrong-phrase 'was it refused' 1
+[ "$(typed_at question)" = 3 ] || fail 'typed the passphrase more than once'
+refused asks-again 'does it ask again?' 1
 refused bad-check 'the installed system is not as it should be' 1
 grep -Fq '| bad: sudo: sudo does not ask for the password' "$work/said" || fail 'does not say which check failed'
 refused check-missing 'the check "encryption" did not answer exactly once' 1
@@ -459,8 +507,6 @@ refused check-extra 'a check answered that is not on the list' 1
 refused stays-on 'did not turn off' 3
 passes 'a live system that waits for Enter' FAULT=wants-enter
 
-# typed_at PAGE: how often something was typed there.
-typed_at() { grep -c "^$1: text" "$SIM/requests" || :; }
 # The password goes to the login screen only: not where somebody is logged in already, once if
 # the desktop is slow, and again only when it was refused.
 refused logged-in 'the guest waited in vain' 1
@@ -608,17 +654,32 @@ case "$tool $*" in
 'apt-get check') ! fault apt ;;
 'findmnt -nro SOURCE /') if fault no-findmnt; then exit 1; elif fault plain-root; then echo /dev/vda2; else echo /dev/mapper/luks-1; fi ;;
 'findmnt -nro FSTYPE /boot/efi') echo vfat ;;
+'findmnt -nro FSTYPE /boot') if ! fault no-boot; then echo ext4; fi ;;
+'findmnt -nro SOURCE /boot') if fault closed-boot; then echo /dev/mapper/luks-2; else echo /dev/vda2; fi ;;
+'findmnt -nro TARGET -T /swapfile') if fault swap-elsewhere; then echo /data; else echo /; fi ;;
+'cryptsetup status /dev/mapper/luks-1') printf '%s\n' '/dev/mapper/luks-1 is active and is in use.' '  type:    LUKS2' '  device:  /dev/vda3' ;;
+'cryptsetup luksDump /dev/vda3')
+    ! fault no-header || exit 1
+    if fault luks1; then echo 'Version:        1'; else printf 'LUKS header information\nVersion:       \t2\n'; fi
+    if fault weak; then kind=pbkdf2; else kind=argon2id; fi
+    printf 'Keyslots:\n  0: luks2\n\tPBKDF:      %s\n' "$kind"
+    if fault two-keys; then printf '  1: luks2\n\tPBKDF:      argon2id\n'; fi
+    printf 'Digests:\n  0: pbkdf2\n' ;;
+'dmsetup table /dev/mapper/luks-1') echo "0 1 crypt aes-xts-plain64 :64:logon:x 0 254:3 32768$(fault no-discard || echo ' 1 allow_discards')" ;;
+'lsinitramfs '*) echo cryptroot/crypttab; if fault key-in-initrd; then echo crypto_keyfile.bin; fi; ! fault no-lsinitramfs ;;
+'busctl call '*' CanHibernate') if fault hibernates; then echo 's "yes"'; else echo 's "na"'; fi; ! fault no-logind ;;
+'du -ckL '*) printf '12000\t/boot/vmlinuz-6.12\n110000\t/boot/initrd.img-6.12\n122000\ttotal\n' ;;
+'df -kP '*) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda2 1992552 130000 %s 8%% /boot\n' "$(if fault full-boot; then echo 244000; else echo 1700000; fi)" ;;
 'lsblk -ndo TYPE '*) case $3 in /dev/mapper/*) echo crypt ;; /dev/zram0) echo disk ;; *) echo part ;; esac ;;
 'swapon --noheadings --raw --show=NAME')
     # Codex's case: the first question fails, and a later one would name a plain partition.
     if fault swapon-fails && [ ! -e "$GUEST_ROOT/asked" ]; then : >"$GUEST_ROOT/asked"; exit 1; fi
     if fault swapon-fails; then echo /dev/vda3; exit; fi
     echo /dev/zram0
-    if fault plain-swap; then echo /dev/vda3; elif ! fault no-swap; then echo /dev/mapper/luks-2; fi ;;
+    if fault plain-swap; then echo /dev/vda3; elif ! fault no-swap; then echo /swapfile; fi ;;
 'journalctl '*) if fault asked-again; then echo 'Please unlock disk vda3_crypt'; elif fault journal-secret; then echo 'got word5ecret'; else echo 'nothing'; fi
     ! fault no-journal ;;
 'grep -rlF '*) echo 'grep: /var/log/x: Input/output error' >&2; exit 2 ;; # only with the fault grep-fails
-'stat -c %u %a '*) if fault open-key && [ "${3##*/}" = initrd.img-6.12 ]; then echo '0 644'; else echo '0 600'; fi ;;
 'efibootmgr ')
     ! fault no-efibootmgr || exit 1
     printf '%s\n' 'BootCurrent: 0003' 'BootOrder: 0003,0000' 'Boot0000* UiApp'
@@ -642,7 +703,7 @@ esac
 SH
 chmod +x "$GUEST_BIN/stub"
 ln -s stub "$GUEST_BIN/stub-grep"
-for tool in dpkg-query dpkg apt-get findmnt lsblk swapon journalctl stat efibootmgr debconf-show runuser timeout systemctl pgrep id; do
+for tool in dpkg-query dpkg apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep id; do
 	ln -s stub "$GUEST_BIN/$tool"
 done
 new_guest() {
@@ -659,7 +720,7 @@ new_guest() {
 	printf '%%sudo ALL=(ALL:ALL) ALL\n# x NOPASSWD: ALL\n' >"$guest/etc/sudoers"
 	printf '[Autologin]\nUser=\n[Theme]\nCurrent=vesper\n' >"$guest/usr/lib/sddm/sddm.conf.d/vesper.conf"
 	echo 'deb http://deb.debian.org/debian trixie main contrib non-free-firmware' >"$guest/etc/apt/sources.list"
-	touch "$guest/boot/initrd.img-6.12" "$guest/crypto_keyfile.bin"
+	touch "$guest/boot/initrd.img-6.12" "$guest/boot/vmlinuz-6.12"
 	for file in shim grub mm fb; do echo "$file" >"$guest/boot/efi/EFI/vesper/${file}x64.efi"; done
 	cp "$guest/boot/efi/EFI/vesper/"* "$guest/boot/efi/EFI/BOOT/"
 	mv "$guest/boot/efi/EFI/BOOT/shimx64.efi" "$guest/boot/efi/EFI/BOOT/BOOTX64.EFI"
@@ -695,8 +756,12 @@ bad() {
 }
 for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:live-left' 'packages:half installed:half' \
 	'packages:dpkg --audit:audit' 'packages:apt-get check:apt' 'encryption:not encrypted:plain-root' \
-	'encryption:/dev/vda3 is not encrypted:plain-swap' 'encryption:no swap:no-swap' 'encryption:asked for again:asked-again' \
-	'encryption:others can read:open-key' 'boot_files:the firmware started:other-entry' \
+	'encryption:swap on /dev/vda3, not on:plain-swap' 'encryption:no swap file is on:no-swap' 'encryption:asked for again:asked-again' \
+	'encryption:/swapfile is not on:swap-elsewhere' 'encryption:not LUKS2:luks1' 'encryption:with Argon2id: pbkdf2:weak' \
+	'encryption:with Argon2id: argon2id argon2id:two-keys' 'encryption:which space is free:no-discard' \
+	'encryption:not a partition of its own:no-boot' 'encryption:not a plain partition:closed-boot' \
+	'encryption:a key to the disk in:key-in-initrd' 'encryption:it would hibernate:hibernates' \
+	'boot_files:two more kernels need 244000:full-boot' 'boot_files:the firmware started:other-entry' \
 	'boot_files:GRUB updates:debconf' 'sudo:does not ask:free-sudo' 'sudo:does not take:no-sudo' \
 	'units:the system is degraded:unit' 'units:failed in the session:user-unit' 'welcome:Welcome opened:welcome' \
 	'no_secrets:in the journal:journal-secret'; do
@@ -706,6 +771,7 @@ done
 # A question that gets no answer is not a good answer.
 for case in 'installer_gone:cannot read the packages:no-dpkg' 'packages:cannot read the packages:no-dpkg' \
 	'encryption:cannot list the swap:swapon-fails' 'encryption:cannot tell where / is:no-findmnt' \
+	'encryption:cannot read how /dev/vda3:no-header' 'encryption:cannot read:no-lsinitramfs' 'encryption:cannot ask:no-logind' \
 	'encryption:cannot read the journal:no-journal' 'no_secrets:cannot read the journal:no-journal' \
 	'no_secrets:Input/output error:grep-fails' 'units:do not answer:no-user-bus' 'sudo:fails without asking:sudo-broken' \
 	"boot_files:cannot read the firmware's entries:no-efibootmgr" 'welcome:cannot tell:no-pgrep'; do
@@ -744,6 +810,8 @@ broken boot_files 'changed something' "echo 'echo x >>\"\$GUEST_ROOT/boot/efi/EF
 broken packages 'still a package source' "echo 'deb [trusted=yes] file:/run/live/medium trixie main' >etc/apt/sources.list.d/m.list"
 broken no_secrets 'there is no /var/log' 'mv var/log var/logs'
 broken encryption 'no initrd' 'mv boot/initrd.img-6.12 boot/other'
+broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
+broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'
 broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
 broken welcome 'counts as seen' 'mkdir home/tester/.config; echo Shown=1 >home/tester/.config/vesper-welcomerc'
@@ -784,7 +852,7 @@ if : | sh tests/boot/install-files.sh; then fail 'install-files.sh: no files'; f
 # By name, and hooks and package scripts by what they run.
 {
 	git ls-files auto config src | sed 's,^config/hooks/live/,config/hooks/,' |
-		grep -E 'grub|efi[-_/.]|initramfs|crypt|calamares|vesper-install$|sddm|plymouth|sudoers|pam\.d|/live/|bootloaders|package-lists' |
+		grep -E 'grub|efi[-_/.]|initramfs|crypt|disk-unlock|sleep\.conf|calamares|vesper-install$|sddm|plymouth|sudoers|pam\.d|/live/|bootloaders|package-lists' |
 		sed 's,^config/hooks/,config/hooks/live/,'
 	grep -lE '^[^#]*(update-initramfs|update-grub|grub-install|cryptsetup)' config/hooks/live/* src/*/debian/post*
 } | sort -u >"$work/matter"

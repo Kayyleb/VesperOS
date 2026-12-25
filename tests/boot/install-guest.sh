@@ -152,7 +152,7 @@ check_installer_gone() (
 	nothing 'still installed' "$packages" '^installed (calamares.*|live-(boot|config|tools).*)$'
 	left=
 	for file in usr/local/bin/vesper-install usr/lib/calamares/modules/vesper-espcheck \
-		usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
+		usr/lib/vesper/disk-unlock usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
 		usr/share/applications/calamares-install-debian.desktop; do
 		[ ! -e "$root/$file" ] || left="$left /$file"
 	done
@@ -168,32 +168,48 @@ check_identity() (
 	nothing 'this is the live system' "$cmdline" 'boot=live'
 )
 
-# Encrypted root and swap, unlocked with one question, and the key that does that is nobody
-# else's to read.
+# / is encrypted the strong way, with the passphrase as its only key, and is told which space
+# is free. The swap is on it. /boot is not encrypted, so nothing in it may open the disk.
 check_encryption() (
 	source=$(findmnt -nro SOURCE /) || wrong 'cannot tell where / is'
 	[ "$(lsblk -ndo TYPE "$source")" = crypt ] || wrong "/ is on $source, which is not encrypted"
+	disk=$(cryptsetup status "$source" | sed -n 's/^ *device: *//p') && [ -n "$disk" ] || wrong "cannot tell which disk $source is on"
+	header=$(cryptsetup luksDump "$disk") && [ -n "$header" ] || wrong "cannot read how $disk is encrypted"
+	printf '%s\n' "$header" | grep -Eq '^Version:[[:space:]]+2$' || wrong 'it is not LUKS2'
+	kinds=$(printf '%s\n' "$header" | sed -n 's/^[[:space:]]*PBKDF:[[:space:]]*//p' | tr '\n' ' ')
+	[ "$kinds" = 'argon2id ' ] || wrong "not one passphrase with Argon2id: $kinds"
+	table=$(dmsetup table "$source") && [ -n "$table" ] || wrong "cannot read how $source is opened"
+	case $table in *allow_discards*) ;; *) wrong 'the disk is not told which space is free' ;; esac
+	[ "$(findmnt -nro FSTYPE /boot)" = ext4 ] || wrong '/boot is not a partition of its own'
+	[ "$(lsblk -ndo TYPE "$(findmnt -nro SOURCE /boot)")" = part ] || wrong '/boot is not a plain partition'
 	swaps=$(swapon --noheadings --raw --show=NAME) || wrong 'cannot list the swap'
-	disk=
+	file=
 	for swap in $swaps; do
-		case $swap in /dev/zram[0-9]*) continue ;; esac # in memory
-		[ "$(lsblk -ndo TYPE "$swap")" = crypt ] || wrong "swap on $swap is not encrypted"
-		disk=$swap
-	done
-	[ -n "$disk" ] || wrong 'no swap on the disk is on'
-	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
-	nothing 'a passphrase was asked for again after GRUB' "$journal" '[Ee]nter passphrase|unlock (the )?disk'
-	initrds=0
-	for key in "$root"/crypto_keyfile.bin "$root"/boot/initrd.img-*; do
-		[ -e "$key" ] || continue
-		case $key in */initrd.img-*) initrds=$((initrds + 1)) ;; esac
-		mode=$(stat -c '%u %a' "$key") || wrong "cannot read who may open $key"
-		case $mode in
-		'0 '?00 | '0 0') ;;
-		*) wrong "others can read $key ($mode), which can open the disk" ;;
+		case $swap in
+		/dev/zram[0-9]*) ;; # in memory
+		/dev/*) wrong "swap on $swap, not on the encrypted disk" ;;
+		*)
+			[ "$(findmnt -nro TARGET -T "$swap")" = / ] || wrong "the swap file $swap is not on the encrypted disk"
+			file=$swap
+			;;
 		esac
 	done
+	[ -n "$file" ] || wrong 'no swap file is on'
+	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
+	nothing 'a passphrase was asked for again' "$journal" '[Ee]nter passphrase|unlock (the )?disk'
+	[ ! -e "$root/crypto_keyfile.bin" ] || wrong 'there is a key to the disk in /crypto_keyfile.bin'
+	initrds=0
+	for image in "$root"/boot/initrd.img-*; do
+		[ -e "$image" ] || continue
+		initrds=$((initrds + 1))
+		content=$(lsinitramfs "$image") && [ -n "$content" ] || wrong "cannot read $image"
+		nothing "a key to the disk in $image" "$content" 'crypto_keyfile|cryptroot/keyfiles/.'
+	done
 	[ "$initrds" -gt 0 ] || wrong 'there is no initrd in /boot'
+	# Nothing would find what hibernation saved.
+	said=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanHibernate) ||
+		wrong 'cannot ask whether it would hibernate'
+	[ "$said" != 's "yes"' ] || wrong 'it would hibernate'
 )
 
 # The secrets themselves, in any file that is likely to have caught them, and in the journal.
@@ -220,6 +236,11 @@ check_no_secrets() (
 # whole set and in its record, GRUB's packages leave it alone, and a refresh changes nothing.
 check_boot_files() (
 	[ "$(findmnt -nro FSTYPE /boot/efi)" = vfat ] || wrong 'the EFI partition is not mounted'
+	# An update puts a kernel beside those that are there, and makes each initrd anew first.
+	need=$(du -ckL "$root"/boot/vmlinuz-* "$root"/boot/initrd.img-* | awk 'END { print 2 * $1 }') && [ "$need" -gt 0 ] ||
+		wrong 'cannot tell how big a kernel is'
+	free=$(df -kP "$root/boot" | awk 'NR == 2 { print $4 }') && [ -n "$free" ] || wrong 'cannot tell how much room /boot has'
+	[ "$free" -gt "$need" ] || wrong "/boot has $free KB free, and two more kernels need $need"
 	efi=$root/boot/efi/EFI
 	# FAT doesn't tell upper and lower case apart, and Linux may show either.
 	folders=$(names "$efi") || wrong 'cannot read the EFI partition'

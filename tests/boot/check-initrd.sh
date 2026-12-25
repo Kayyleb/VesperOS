@@ -54,7 +54,7 @@ for image in $images; do
 	for f in netronome liquidio cxgb4 bnx2x qed; do
 		! printf '%s\n' "$inside" | grep -Eq "/firmware/$f\$" || bad "$image: firmware $f is still there"
 	done
-	for m in nvme ahci xhci_pci usb_storage e1000e r8169; do
+	for m in nvme ahci xhci_pci usb_storage e1000e r8169 usbhid hid_generic i2c_hid_acpi surface_aggregator_registry surface_hid surface_kbd applespi virtio_input; do
 		printf '%s\n' "$drivers" | grep -qx "$m yes" || bad "$image: driver $m is missing"
 	done
 	for m in nfp liquidio cxgb4 bnx2x qed csiostor; do
@@ -63,4 +63,4 @@ for image in $images; do
 done
 
 [ -z "$failed" ] || { printf '%s\n' "$contents" "$modules" >&2; exit 1; }
-echo "check-initrd: data-centre network cards are out; disks, USB, common network cards and graphics are in ($(echo $images))"
+echo "check-initrd: data-centre network cards are out; disks, USB, keyboards, common network cards and graphics are in ($(echo $images))"

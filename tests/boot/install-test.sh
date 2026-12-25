@@ -10,8 +10,10 @@
 #    was asked for. At the end "Done" restarts the machine, which ends QEMU.
 # 2. The same disk and firmware settings start without the ISO. The firmware must start
 #    Vesper's own entry (\EFI\vesper\shimx64.efi: the firmware and GRUB show what they do on
-#    the first serial port too). GRUB asks for the passphrase, and nothing asks for it again.
-#    Then the login screen, the password, and the desktop.
+#    the first serial port). GRUB asks nothing. Linux asks for the passphrase on a screen of
+#    plain text, which is all that can be seen of it from outside: its lines are counted. Two
+#    wrong ones are typed and then the right one, and nothing asks for it again. Then the
+#    login screen, the password, and the desktop.
 # 3. On the installed system install-guest.sh checks what is there and what must not be, and
 #    boot-profile writes the report that check-privacy.sh and check-build-id.sh read
 #    (OUTDIR/installed-profile.txt).
@@ -25,7 +27,7 @@
 #
 # Not tried here: real firmware, Secure Boot, BIOS, other languages and keyboards, a network
 # during the install, "Install alongside" and "Replace a partition" (they need the mouse),
-# hibernation. It needs /dev/kvm: without it GRUB alone would take half an hour.
+# more than one kernel. It needs /dev/kvm: without it an install takes hours.
 #
 # OUTDIR: a screenshot of every page and every 30 s (NN-name.png), timings.txt,
 # live-status.txt and installed-status.txt (the guest's answers), calamares.txt,
@@ -161,6 +163,38 @@ await() {
 	done
 }
 need() { await "$1" "$2" "$3" || fail "$4"; }
+
+# ---- the text console ----
+# How many lines of text the screen shows; 0 if it shows anything else.
+text_lines() {
+	echo 'do screendump lines.png -f png' | python3 -I "$hmp" "$tmp/$phase.sock" "$pid" 2>/dev/null &&
+		python3 -I "$here/frame_color.py" --lines "$tmp/lines.png" 2>/dev/null || echo 0
+}
+# settled SECONDS: until the screen has shown the same lines of text for a while, which is
+# when it waits for an answer. Sets $lines. Fails at once if the system has started.
+settled() {
+	end=$(($(now) + $1))
+	lines=0
+	same=0
+	while [ "$same" -lt 4 ]; do
+		alive || fail "QEMU ended by itself ($phase; see $phase-qemu.txt)"
+		[ "$(now)" -lt "$end" ] || return 1
+		! has "$phase-status" '^on: ' || return 1
+		sleep 1
+		seen=$(text_lines)
+		if [ "$seen" -gt 0 ] && [ "$seen" = "$lines" ]; then same=$((same + 1)); else same=0; fi
+		lines=$seen
+	done
+}
+# more_lines SECONDS: until there are more than $before, or the system has started.
+more_lines() {
+	end=$(($(now) + $1))
+	until [ "$(text_lines)" -gt "$before" ] || has "$phase-status" '^on: '; do
+		alive || fail "QEMU ended by itself ($phase; see $phase-qemu.txt)"
+		[ "$(now)" -lt "$end" ] || return 1
+		sleep 1
+	done
+}
 
 # ---- the machine ----
 # start_machine PHASE THIRD [QEMU OPTIONS]: with the disk, the firmware's settings and three
@@ -325,7 +359,7 @@ users() {
 }
 
 # The plan Calamares logged for its Summary page: this disk and no other, a new EFI partition,
-# and everything else encrypted.
+# an unencrypted /boot, and everything else encrypted the way GRUB can't open.
 check_plan() {
 	planned=$(plain <"$tmp/calamares.raw" | python3 -I -c '
 import re, sys
@@ -339,7 +373,7 @@ for block in text.split("mapping for ")[1:]:
         row.append(match[1] if match else None)
     if row[1] != "unknown":
         found.append(row)
-want = [["/boot/efi", "fat32", "fat32", "true"], ["/", "ext4", "luks", "true"], ["", "linuxswap", "luks", "true"]]
+want = [["/boot/efi", "fat32", "fat32", "true"], ["/boot", "ext4", "ext4", "true"], ["/", "ext4", "luks2", "true"]]
 if disks != ["/dev/vda"] or found != want:
     print(f"the installer plans {found} on {disks}")
 ' 2>&1)
@@ -368,12 +402,19 @@ done
 tmp=$(mktemp -d) && chmod 700 "$tmp" && cd "$tmp" && mkdir public || fail 'no temporary directory'
 cp "$vars" vars.fd && chmod u+w vars.fd && ln -s "$iso" live.iso &&
 	qemu-img create -q -f qcow2 disk.qcow2 40G || fail 'cannot prepare the machine'
-# None that look alike, and enough of them for the installer's password check.
+# None that look alike, and enough of them for the installer's password check. That also
+# refuses what it finds "too systematic": five or so letters next to their neighbours in the
+# alphabet, which one random word in a thousand has.
 user=t$(python3 -I -c 'import secrets; print("".join(secrets.choice("abcdefghkmnprstu") for _ in range(6)))')
 python3 -I -c '
 import secrets
 for name in "passphrase", "password":
-    print(name + "=" + "".join(secrets.choice("abcdefghkmnprstuvwxyz23456789") for _ in range(16)))
+    word = ""
+    while len(word) < 16:
+        char = secrets.choice("abcdefghkmnprstuvwxyz23456789")
+        if not word or abs(ord(char) - ord(word[-1])) > 1:
+            word += char
+    print(name + "=" + word)
 ' >typed && sed 's/^[a-z]*=//' typed >secrets && [ "$(wc -l <secrets)" -eq 2 ] || fail 'cannot make up a password'
 
 echo "user=$user" >guest-values
@@ -418,36 +459,47 @@ await_end 180 ret || fail 'the machine did not restart after the installer'
 note "live: restarted after $(since) s"
 
 cat typed >>guest-values
-# GRUB asks once: after a wrong passphrase it gives up, and a person has to start again. So
-# does this, in case it was only a lost key.
-for start in 1 2; do
-	# A network that leads nowhere, so that what listens once there is one does it here.
-	start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
-		-nic user,model=virtio-net-pci,restrict=on \
-		-smbios type=11,value=io.systemd.credential:vesper.boot-profile=1
-	need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
-		"the firmware did not start Vesper's own entry (installed-serial.txt)"
-	need 60 installed-serial 'Enter passphrase for' 'GRUB did not ask for the passphrase'
-	note "installed: GRUB asks for the passphrase after $(since) s"
-	shot passphrase
-	asked_at=$(now)
-	secret passphrase
-	keys ret
-	need 300 installed-serial 'Slot [0-9]+ opened|access denied' 'GRUB took more than 5 minutes over the passphrase'
-	has installed-serial 'access denied' || break
-	[ "$start" = 1 ] || fail 'GRUB did not accept the passphrase'
-	warn 'GRUB did not accept the passphrase; starting again and typing it once more'
-	sleep 5
-	shot passphrase-refused
-	stop_machine
+# A network that leads nowhere, so that what listens once there is one does it here.
+start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
+	-nic user,model=virtio-net-pci,restrict=on \
+	-smbios type=11,value=io.systemd.credential:vesper.boot-profile=1
+need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
+	"the firmware did not start Vesper's own entry (installed-serial.txt)"
+settled 120 || fail 'the installed system did not ask for the passphrase'
+note "installed: asks for the passphrase after $(since) s"
+shot passphrase
+# After a wrong one the screen has three more lines: two about it, and the question again.
+# With fewer the keys were lost, or nobody was asking.
+for wrong in one two; do
+	for try in 1 2 3 none; do
+		[ "$try" != none ] || fail 'it does not ask again after a wrong passphrase'
+		before=$lines
+		words "wrong $wrong"
+		keys ret
+		if more_lines 30 && settled 30 && [ $((lines - before)) -ge 3 ]; then break; fi
+		settled 30 || fail 'it stopped asking after a wrong passphrase'
+	done
 done
-note "installed: GRUB opened the disk $(($(now) - asked_at)) s after the passphrase"
-# Nothing more is typed until the login screen, so a second question would stop it here.
-need 180 installed-status '^on: installed$' 'the installed system did not start after the passphrase; does it ask again?'
-note "installed: started after $(since) s, with one question for the passphrase"
+shot passphrase-refused
+# No pictures from here to the login screen: a console nobody reads from shows what is typed.
+private=yes
+# Once only: typed again it could land in a system that is starting, or at its login screen.
+before=$lines
+asked_at=$(now)
+secret passphrase
+keys ret
+# A lost Enter looks the same as a slow disk, and a slow disk must not pass.
+more_lines 20 || fail 'the disk was not open 20 s after the right passphrase'
+note "installed: the disk was open $(($(now) - asked_at)) s after the passphrase"
+need 180 installed-status '^on: installed$' \
+	'the installed system did not start after the passphrase; was it refused, or does it ask again?'
+from=0
+! has installed-serial 'Enter passphrase for' || fail 'GRUB asked for the passphrase too'
+note "installed: started after $(since) s"
 need 150 installed-status '^on: greeter$' 'no login screen'
 note "installed: login screen after $(since) s"
 sleep 3
+private=
 shot login
 # The guest says when SDDM refuses a login, and only then is the password typed again. If it
 # says nothing, Enter may have been lost: that is safe to press again anywhere.

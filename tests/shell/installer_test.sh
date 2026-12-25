@@ -24,14 +24,15 @@ printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
 
 espcheck=usr/lib/calamares/modules/vesper-espcheck
 fallback=usr/lib/vesper/efi-fallback
-for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback"; do
+unlock=usr/lib/vesper/disk-unlock
+for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
 # The texts vesper-espcheck reads in the installer's log, among other bytes.
 partition_module=usr/lib/x86_64-linux-gnu/calamares/modules/partition/libcalamares_viewmodule_partition.so
 mkdir -p "$baseline/$(dirname "$partition_module")"
-printf '\177ELF\000\377Building partition information map\000mapping for\000mountPoint:\000fs:\000claimed\000\001' \
+printf '\177ELF\000\377Building partition information map\000partitions on\000mapping for\000mountPoint:\000fs:\000claimed\000luksMapperName:\000\001' \
     >"$baseline/$partition_module"
 # The real file's layout: comments, tabs, and more columns on some lines.
 mkdir -p "$baseline/usr/share/zoneinfo"
@@ -259,6 +260,20 @@ efiBootMgr: "efibootmgr"
 EOF
 printf '%s\n' 'installEFIFallback: true ' >>"$baseline/etc/calamares/modules/bootloader.conf"
 
+cat >"$baseline/etc/calamares/modules/fstab.conf" <<'EOF'
+---
+mountOptions:
+    default: defaults,noatime
+    btrfs: defaults,noatime
+ssdExtraMountOptions:
+    ext4: discard
+    jfs: discard
+    xfs: discard
+    swap: discard
+    btrfs: discard,compress=lzo
+crypttabOptions: luks,discard,keyscript=/bin/cat
+EOF
+
 cat >"$baseline/etc/calamares/modules/welcome.conf" <<'EOF'
 ---
 showSupportUrl:         true
@@ -363,15 +378,27 @@ check_success() {
         -e '/^  - mount$/a\
   - vesper-espcheck
 ' \
+        -e '/^  - fstab$/a\
+  - shellprocess@vesper_crypttab
+' \
+        -e '/^  - initramfs$/a\
+  - shellprocess@vesper_unlock_check
+' \
         -e '/^  - umount$/i\
   - shellprocess@vesper_efi_fallback\
   - shellprocess@vesper_cleanup
 ' "$baseline/etc/calamares/settings.conf" >"$work/settings.expected"
     cat >>"$work/settings.expected" <<'EOF'
 
-# Vesper: UEFI fallback boot path, remove live-session-only files from the installed
-# system, and check the plan before a disk is changed.
+# Vesper: opening an encrypted disk, UEFI fallback boot path, remove live-session-only files
+# from the installed system, and check the plan before a disk is changed.
 instances:
+- id: vesper_crypttab
+  module: shellprocess
+  config: shellprocess_vesper_crypttab.conf
+- id: vesper_unlock_check
+  module: shellprocess
+  config: shellprocess_vesper_unlock_check.conf
 - id: vesper_efi_fallback
   module: shellprocess
   config: shellprocess_vesper_efi_fallback.conf
@@ -389,6 +416,9 @@ EOF
     diff -u "$work/efi-id.expected" "$work/efi-id"
 
     check_fallback_key "$cal/modules/bootloader.conf"
+
+    sed 's/^crypttabOptions: .*/crypttabOptions: luks,discard/' "$baseline/etc/calamares/modules/fstab.conf" >"$work/fstab.expected"
+    diff -u "$work/fstab.expected" "$cal/modules/fstab.conf"
 
     sed -E 's/^(show(Support|KnownIssues|ReleaseNotes)Url:[[:space:]]*)true$/\1false/' \
         "$baseline/etc/calamares/modules/welcome.conf" >"$work/welcome.expected"
@@ -565,6 +595,26 @@ instances:
   config: shellprocess_unrelated.conf
 EOF
             ;;
+        no-fstab-step|no-initramfs-step)
+            step=${1#no-}
+            sed "/^  - ${step%-step}\$/d" "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
+        misplaced-crypttab)
+            sed '/^  - bootloader$/a\
+  - shellprocess@vesper_crypttab
+' "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
+        initramfs-first)
+            awk '$0 == "  - initramfs" { next } { print } $0 == "  - fstab" { print "  - initramfs" }' \
+                "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
+        other-crypttab-options)
+            sed 's/^crypttabOptions: .*/crypttabOptions: luks,keyscript=\/bin\/cat/' \
+                "$target/etc/calamares/modules/fstab.conf" >"$work/fstab.edited"
+            mv "$work/fstab.edited" "$target/etc/calamares/modules/fstab.conf" ;;
+        unlock-not-cleaned)
+            sed '/disk-unlock/d' "$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf" \
+                >"$target/etc/calamares/modules/shellprocess_vesper_cleanup.conf" ;;
         missing-locale-conf) rm "$target/etc/calamares/modules/locale.conf" ;;
         unknown-zone)
             sed 's/^zone: .*/zone: "Helena"/' "$includes/etc/calamares/modules/locale.conf" \
@@ -745,7 +795,7 @@ PY
     while IFS= read -r file; do
         [ ! -e "$file" ] && [ ! -L "$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done <"$work/live-files"
-    for file in "$component" usr/local/bin/vesper-install "$espcheck"; do
+    for file in "$component" usr/local/bin/vesper-install "$espcheck" "$unlock"; do
         [ ! -e "$target/$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done
     grep -Fxq keep "$target/usr/lib/vesper/unrelated"
@@ -814,8 +864,9 @@ run_case 'installer: rejects a later duplicate mount step with vesper-espcheck a
 run_case 'installer: rejects unpackfs before mount' reject_hook unpack-first "install steps don't start"
 run_case 'installer: rejects a misplaced existing vesper-espcheck' reject_hook misplaced-espcheck "install steps don't start"
 run_case 'installer: rejects a plan check after the partition step' reject_hook late-plan "install steps don't start"
-for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback" \
-    etc/calamares/modules/vesper-espcheck-plan.conf; do
+for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" \
+    etc/calamares/modules/vesper-espcheck-plan.conf etc/calamares/modules/partition.conf \
+    etc/calamares/modules/shellprocess_vesper_crypttab.conf etc/calamares/modules/shellprocess_vesper_unlock_check.conf; do
     run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"
 done
 for case in session-not-executable session-renamed; do
@@ -829,7 +880,14 @@ run_case 'installer: rejects a plan check that is not told to be one' reject_hoo
 run_case "installer: rejects a Calamares without its partition module" reject_hook missing-helper \
     "Calamares' partition module no longer logs" "$partition_module"
 run_case 'installer: rejects a Calamares that logs its plan in other words' reject_hook other-log-texts "no longer logs 'mountPoint:'"
-run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_efi_fallback not defined exactly once'
+for step in fstab initramfs; do
+    run_case "installer: rejects a missing $step step" reject_hook "no-$step-step" "no single '  - $step' step"
+done
+run_case 'installer: rejects a crypttab step in another place' reject_hook misplaced-crypttab 'not right after fstab and initramfs'
+run_case 'installer: rejects an initrd made before the kernel is in place' reject_hook initramfs-first "the installer's steps have another order"
+run_case 'installer: rejects other options for crypttab' reject_hook other-crypttab-options 'crypttabOptions is not'
+run_case 'installer: rejects a cleanup that leaves disk-unlock' reject_hook unlock-not-cleaned 'does not remove /usr/lib/vesper/disk-unlock'
+run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_crypttab not defined exactly once'
 run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
 run_case 'installer: requires locale.conf' reject_hook missing-locale-conf 'etc/calamares/modules/locale.conf'
 run_case 'installer: rejects a zone Calamares would replace with New York' reject_hook unknown-zone 'Atlantic/Helena in'
@@ -890,4 +948,43 @@ notices_listed_calamares() {
 }
 run_case 'installer: notices calamares anywhere on a line of a package list' notices_listed_calamares
 run_case 'installer: EFI fallback module runs one required command in the target chroot' check_efi_fallback_module
+check_unlock_modules() {
+    for name in crypttab:crypttab unlock_check:check; do
+        module=$includes/etc/calamares/modules/shellprocess_vesper_${name%:*}.conf
+        grep -qx 'dontChroot: false' "$module"
+        [ "$(module_commands "$module")" = "/usr/lib/vesper/disk-unlock ${name#*:}" ]
+    done
+}
+run_case 'installer: the steps for an encrypted disk run in the target chroot and must succeed' check_unlock_modules
+# Calamares drops the whole list, and says so only in its log, if an entry has no name or size.
+check_partition_conf() {
+    grep -vE '^[[:space:]]*(#|$)' "$includes/etc/calamares/modules/partition.conf" >"$work/partition.actual"
+    cat >"$work/partition.expected" <<'EOF'
+---
+partitionLayout:
+    - name: ""
+      filesystem: "ext4"
+      noEncrypt: true
+      mountPoint: "/boot"
+      size: 2G
+      minSize: 1G
+    - name: ""
+      filesystem: "ext4"
+      mountPoint: "/"
+      size: 100%
+luksGeneration: luks2
+userSwapChoices: [ file ]
+initialSwapChoice: file
+showNotEncryptedBootMessage: false
+EOF
+    diff -u "$work/partition.expected" "$work/partition.actual"
+}
+run_case 'installer: an unencrypted /boot, the rest for /, LUKS2 and a swap file' check_partition_conf
+check_no_hibernation() {
+    for key in AllowHibernation AllowHybridSleep AllowSuspendThenHibernate; do
+        grep -qx "$key=no" "$includes/usr/lib/systemd/sleep.conf.d/vesper.conf"
+    done
+    grep -qx '\[Sleep\]' "$includes/usr/lib/systemd/sleep.conf.d/vesper.conf"
+}
+run_case 'installer: installed systems do not hibernate' check_no_hibernation
 exit "$failed"
