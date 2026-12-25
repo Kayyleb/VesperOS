@@ -4,6 +4,7 @@
 # that comes the same way (SMBIOS credentials), so nothing of it is in the image or on the
 # disk. The harness puts these lines above it:
 #   user=...  password=...  passphrase=...   (the last two only for the installed system)
+#   neighbour_...=...   if there is another system on the disk (install-neighbour.sh)
 #
 # It only looks; the installer is driven by keyboard from outside. It answers on the second
 # serial port, a line each:
@@ -232,20 +233,8 @@ check_no_secrets() (
 	[ $? -eq 1 ] || wrong 'the passphrase or password is in the journal'
 )
 
-# As /usr/lib/vesper/efi-fallback describes: Vesper's entry was used, EFI/BOOT is Vesper's
-# whole set and in its record, GRUB's packages leave it alone, and a refresh changes nothing.
-check_boot_files() (
-	[ "$(findmnt -nro FSTYPE /boot/efi)" = vfat ] || wrong 'the EFI partition is not mounted'
-	# An update puts a kernel beside those that are there, and makes each initrd anew first.
-	need=$(du -ckL "$root"/boot/vmlinuz-* "$root"/boot/initrd.img-* | awk 'END { print 2 * $1 }') && [ "$need" -gt 0 ] ||
-		wrong 'cannot tell how big a kernel is'
-	free=$(df -kP "$root/boot" | awk 'NR == 2 { print $4 }') && [ -n "$free" ] || wrong 'cannot tell how much room /boot has'
-	[ "$free" -gt "$need" ] || wrong "/boot has $free KB free, and two more kernels need $need"
-	efi=$root/boot/efi/EFI
-	# FAT doesn't tell upper and lower case apart, and Linux may show either.
-	folders=$(names "$efi") || wrong 'cannot read the EFI partition'
-	[ "$(printf %s "$folders" | tr '[:upper:]' '[:lower:]')" = 'boot vesper ' ] || wrong "in EFI: $folders"
-	cmp -s "$efi/vesper/shimx64.efi" "$root/usr/lib/shim/shimx64.efi.signed" || wrong 'EFI/vesper has another shim'
+# EFI/BOOT is Vesper's whole set, and in its record. For check_boot_files.
+own_fallback() {
 	record=
 	for pair in BOOTX64.EFI:shimx64.efi GRUBX64.EFI:grubx64.efi MMX64.EFI:mmx64.efi FBX64.EFI:fbx64.efi; do
 		name=${pair%:*}
@@ -259,10 +248,33 @@ check_boot_files() (
 	files=$(names "$efi/BOOT") || wrong 'cannot read EFI/BOOT'
 	[ "$(printf %s "$files" | wc -w)" -eq 4 ] || wrong "in EFI/BOOT: $files"
 	[ "$(printf %s "$record" | sort)" = "$(sort "$efi/vesper/fallback.sha256")" ] || wrong 'the record is not of what is in EFI/BOOT'
-	before=$(cat "$efi"/*/* | sha256sum)
+}
+
+# As /usr/lib/vesper/efi-fallback describes: Vesper's entry was used, EFI/BOOT is Vesper's
+# (or all the other system's), GRUB's packages leave it alone, and a refresh changes nothing.
+check_boot_files() (
+	[ "$(findmnt -nro FSTYPE /boot/efi)" = vfat ] || wrong 'the EFI partition is not mounted'
+	# An update puts a kernel beside those that are there, and makes each initrd anew first.
+	need=$(du -ckL "$root"/boot/vmlinuz-* "$root"/boot/initrd.img-* | awk 'END { print 2 * $1 }') && [ "$need" -gt 0 ] ||
+		wrong 'cannot tell how big a kernel is'
+	free=$(df -kP "$root/boot" | awk 'NR == 2 { print $4 }') && [ -n "$free" ] || wrong 'cannot tell how much room /boot has'
+	[ "$free" -gt "$need" ] || wrong "/boot has $free KB free, and two more kernels need $need"
+	efi=$root/boot/efi/EFI
+	# FAT doesn't tell upper and lower case apart, and Linux may show either.
+	folders=$(names "$efi") || wrong 'cannot read the EFI partition'
+	[ "$(printf %s "$folders" | tr '[:upper:]' '[:lower:]')" = "boot ${neighbour_table:+microsoft }vesper " ] || wrong "in EFI: $folders"
+	cmp -s "$efi/vesper/shimx64.efi" "$root/usr/lib/shim/shimx64.efi.signed" || wrong 'EFI/vesper has another shim'
+	if [ -n "${neighbour_table:-}" ]; then
+		# EFI/BOOT is the other system's (check_neighbour looks at its files).
+		[ ! -e "$efi/vesper/fallback.sha256" ] || wrong "Vesper counts the other system's EFI/BOOT as its own"
+	else
+		own_fallback
+	fi
+	everything() { find "$efi" -type f -exec sha256sum {} + | sort; }
+	before=$(everything) && [ -n "$before" ] || wrong 'cannot read the EFI partition'
 	said=$(sh "$root/usr/lib/vesper/efi-fallback" refresh 2>&1) || wrong "a refresh fails: $said"
 	[ -z "$said" ] || wrong "a refresh without an update says: $said"
-	[ "$(cat "$efi"/*/* | sha256sum)" = "$before" ] || wrong 'a refresh without an update changed something'
+	[ "$(everything)" = "$before" ] || wrong 'a refresh without an update changed something'
 	debconf=$(debconf-show grub-efi-amd64 2>/dev/null) || wrong "cannot read GRUB's settings"
 	printf '%s\n' "$debconf" | grep -q 'force_efi_extra_removable: false' || wrong 'GRUB updates would write EFI/BOOT themselves'
 	entries=$(efibootmgr) || wrong "cannot read the firmware's entries"
@@ -271,6 +283,46 @@ check_boot_files() (
 	printf '%s\n' "$entries" | grep -qi "^Boot$entry\* vesper" ||
 		wrong "the firmware started: $(printf '%s\n' "$entries" | grep "^Boot$entry")"
 )
+
+# The other system on the disk: its partitions are where they were, only C: ends sooner, what
+# is on them is the same to the last bit, and Vesper's boot menu has it.
+check_neighbour() (
+	disk=$(lsblk -ndpo PKNAME "$(findmnt -nro SOURCE /boot)") && [ -n "$disk" ] || wrong 'cannot tell which disk this is'
+	table=$(sfdisk --dump "$disk" | sed -n 's/^.*\([0-9]\) : /\1,/p' | tr -d ' ') && [ -n "$table" ] || wrong "cannot read the partitions of $disk"
+	said=$(printf '%s\n=\n%s\n' "$neighbour_table" "$table" | awk -F, '
+		function size() { split($3, part, "="); return part[2] + 0 }
+		function start() { split($2, part, "="); return part[2] + 0 }
+		/^=$/ { now = 1; next }
+		!now { was[$1] = $0; from[$1] = start(); long[$1] = size(); count++; next }
+		{ seen++ }
+		$1 == 3 {
+			room = from[3] + long[3]
+			if (size() >= long[3]) print "C: is as big as before"
+			end = start() + size()
+			sub(/size=[0-9]*/, "size=" long[3])
+		}
+		$1 in was { if ($0 != was[$1]) print "partition " $1 " was " was[$1] " and is " $0; next }
+		start() < end || start() + size() > room { print "partition " $1 " is not in the room C: gave up: " $0 }
+		END { if (seen != count + 2) print seen " partitions" }')
+	[ -z "$said" ] || wrong "$said"
+	said=$(cd "$root/boot/efi" && printf '%s\n' "$neighbour_efi" | sha256sum -c 2>&1) || wrong "on the EFI partition: $said"
+	[ "$(names "$root/boot/efi/EFI/BOOT" | wc -w)" -eq 1 ] || wrong "in EFI/BOOT: $(names "$root/boot/efi/EFI/BOOT")"
+	at=$(mktemp -d) || wrong 'no temporary directory'
+	for pair in "3:$neighbour_windows" "4:$neighbour_recovery"; do
+		mount -t ntfs-3g -o ro "$disk${pair%%:*}" "$at" || wrong "cannot open partition ${pair%%:*}"
+		said=$(cd "$at" && printf '%s\n' "${pair#*:}" | sha256sum -c 2>&1)
+		good=$?
+		umount "$at" || wrong "cannot close partition ${pair%%:*}"
+		[ "$good" -eq 0 ] || wrong "on partition ${pair%%:*}: $said"
+	done
+	[ -n "$(menu_entry)" ] || wrong "the other system is not in Vesper's boot menu"
+)
+
+# What GRUB calls the entry that starts Windows' boot loader.
+menu_entry() {
+	awk '/^menuentry / { id = ""; if (match($0, /osprober-efi-[^\047 ]*/)) id = substr($0, RSTART, RLENGTH) }
+		tolower($0) ~ /chainloader .*\/efi\/microsoft\/boot\/bootmgfw\.efi/ && id != "" { print id; exit }' "$root/boot/grub/grub.cfg"
+}
 
 check_packages() (
 	out=$(dpkg --audit) && [ -z "$out" ] || wrong "dpkg --audit: $out"
@@ -309,6 +361,7 @@ greeter() { pgrep -f sddm-greeter >/dev/null; }
 desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
 checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+[ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
 
 # Logins that SDDM has refused since the start.
 refusals() { journalctl -b -t sddm-helper --no-pager -o cat | grep -c 'pam_unix(sddm:auth): authentication failure'; }
@@ -353,6 +406,14 @@ installed() {
 		cat /etc/default/locale
 		apt-mark showmanual | grep -E 'calamares|live-|kdialog'
 	} 2>&1 | tell
+	if [ -n "${neighbour_table:-}" ]; then
+		# A disk reads and writes 4 KiB at a time, or more; a partition that starts in between is slower.
+		for start in /sys/class/block/vda*/start; do
+			[ $(($(cat "$start") % 8)) -eq 0 ] || say "| not aligned: $start $(cat "$start")"
+		done
+		# Next time, and only then, GRUB starts the other system, as if it had been picked in the menu.
+		grub-reboot "$(menu_entry)" 2>&1 | tell
+	fi
 	# The boot report (firewall, AppArmor, what listens, the build ID) takes two minutes more.
 	wait_for 300 sh -c '! systemctl -q is-active vesper-boot-profile.service'
 	say 'on: end'

@@ -193,8 +193,9 @@ jobs:
       - name: Install QEMU and UEFI firmware
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf
-          for tool in qemu-system-x86_64 qemu-img python3; do command -v "$tool"; done
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf \
+            fdisk dosfstools mtools ntfs-3g grub-common grub-efi-amd64-bin
+          for tool in qemu-system-x86_64 qemu-img python3 sfdisk mkfs.vfat mcopy mkntfs ntfscp grub-mkstandalone; do command -v "$tool"; done
 
       # Same command as a local build: live-build inside a debian:trixie container.
       - name: Build ISO
@@ -288,6 +289,21 @@ jobs:
         with:
           name: install-shots
           path: install-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # Again on a disk that has another system: that one must come through unharmed.
+      - name: Install beside another system and start both
+        if: needs.check.outputs.install == 'yes'
+        timeout-minutes: 45
+        run: sh tests/boot/install-test.sh --beside "$(ls -1 *.iso | head -n 1)" beside-shots
+
+      - name: Upload that test's screenshots and logs
+        if: always() && needs.check.outputs.install == 'yes'
+        uses: actions/upload-artifact@v7
+        with:
+          name: beside-shots
+          path: beside-shots/
           if-no-files-found: ignore
           retention-days: 14
 

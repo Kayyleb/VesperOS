@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install Vesper as a person would, and start it from the disk.
-# Usage: tests/boot/install-test.sh ISO OUTDIR
+# Usage: tests/boot/install-test.sh [--beside] ISO OUTDIR
 #
 # 1. The ISO starts in QEMU (UEFI) with an empty disk and no network. "Install Vesper" in
 #    Welcome is pressed, and the installer is driven by keyboard through all its pages: Erase
@@ -18,6 +18,14 @@
 #    boot-profile writes the report that check-privacy.sh and check-build-id.sh read
 #    (OUTDIR/installed-profile.txt).
 #
+# With --beside there is another system on the disk, laid out as Windows does it
+# (install-neighbour.sh), and "Install alongside" is chosen: C: is picked with the mouse, the
+# only way to do that, and gives up half its room. install-guest.sh also checks that nothing
+# of the other system has changed. Then the machine starts twice more: the other system from
+# Vesper's boot menu, and once more after the firmware has forgotten its settings, as after a
+# reset, when it must find the other system by itself. Each time that system shows a letter
+# from C: and the checksum of a file there.
+#
 # Name, password and passphrase are made up for each run, and typed from a file that is
 # deleted at the end. OUTDIR is public in CI, and so is the log. So while it runs this prints
 # only its own words, no picture is taken while a password could be seen, and OUTDIR is filled
@@ -26,19 +34,23 @@
 # only after SDDM has refused it.
 #
 # Not tried here: real firmware, Secure Boot, BIOS, other languages and keyboards, a network
-# during the install, "Install alongside" and "Replace a partition" (they need the mouse),
-# more than one kernel. It needs /dev/kvm: without it an install takes hours.
+# during the install, "Replace a partition", real Windows (BitLocker, a disk it has not let go
+# of), more than one kernel. It needs /dev/kvm: without it an install takes hours.
 #
 # OUTDIR: a screenshot of every page and every 30 s (NN-name.png), timings.txt,
 # live-status.txt and installed-status.txt (the guest's answers), calamares.txt,
 # live-serial.txt and installed-serial.txt, installed-profile.txt; reason.txt if it failed.
 #
-# Tests set OVMF_DIR, INSTALL_TEST_HMP (what sends the keys) and INSTALL_TEST_KVM.
+# Tests set OVMF_DIR, INSTALL_TEST_HMP (what sends the keys), INSTALL_TEST_NEIGHBOUR (what makes
+# the disk with the other system) and INSTALL_TEST_KVM.
 set -u
 
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 hmp=${INSTALL_TEST_HMP:-$here/hmp.py}
+neighbour=${INSTALL_TEST_NEIGHBOUR:-$here/install-neighbour.sh}
 kvm=${INSTALL_TEST_KVM:-/dev/kvm}
+beside=
+choice='Config::Erase "erase"'
 # What install-guest.sh must have checked on the installed system. Its own list says what it
 # does; this one says what counts, so that neither can lose a check alone.
 required='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
@@ -272,15 +284,32 @@ next_page() {
 	fail "the installer did not go on to its page \"$1\""
 }
 
-# The disk to erase and the passphrase. Alt+V goes to the list of disks, and Tab from there to
-# the first choice, "Erase disk". Tab gets no further than the picture of the disk, so on
+# pick_partition: C:, in the bar "Current", which is long and nearly all C:. Its height depends
+# on fonts, so a click that meets nothing is tried a little higher or lower; between the
+# fields for the passphrase and the bar "After" there is nothing else that takes a click.
+pick_partition() {
+	for height in 550 540 560 530 570; do
+		mark calamares
+		monitor "click 600 $height"
+		if await 5 calamares 'Partition selected for Alongside'; then
+			await 5 calamares 'itemToResize: +"/dev/vda3"' || fail 'the click picked another partition than C:'
+			return
+		fi
+	done
+	shot not-picked
+	fail 'no click picked the partition to shrink'
+}
+
+# What to do with the disk, and the passphrase. Alt+V goes to the list of disks, and Tab from
+# there to the first choice: "Erase disk", or "Install alongside" if there is something to
+# shrink. The log says which it was, and only the right one will do. Tab gets no further than the picture of the disk, so on
 # with Alt+C: "Cancel" and "Encrypt system" share it, and it goes from one to the other
 # without pressing either, Cancel first. "Encrypt system" must be ticked already: only then are
 # there fields for a passphrase behind it.
 partitions() {
 	mark calamares
 	for try in 1 2 3 none; do
-		[ "$try" != none ] || fail 'the installer did not take "Erase disk"'
+		[ "$try" != none ] || fail "the installer did not take the choice $choice"
 		# While nothing is chosen Alt+N does nothing on this page. So if the first one was
 		# lost, on the page before, the next one makes up for it. Escape closes the list that
 		# the space bar has opened there; it does nothing else.
@@ -288,9 +317,10 @@ partitions() {
 		sleep 3
 		shot partitions
 		keys alt-v tab spc
-		! await 10 calamares 'InstallChoice Config::Erase "erase"' || break
+		! await 10 calamares "InstallChoice $choice" || break
 	done
 	sleep 2
+	[ -z "$beside" ] || pick_partition
 	for try in 1 2 3 none; do
 		[ "$try" != none ] || fail '"Encrypt system" is not ticked from the start'
 		mark calamares
@@ -301,6 +331,10 @@ partitions() {
 		shot not-encrypted
 		keys esc alt-v tab # Close what Cancel may have asked, and go back to the first choice.
 	done
+	if [ -n "$beside" ]; then
+		passphrase_beside
+		return
+	fi
 	for try in 1 2 3 none; do
 		[ "$try" != none ] || fail 'the installer did not take the passphrase'
 		mark calamares
@@ -319,6 +353,27 @@ partitions() {
 	shot encrypted
 }
 
+# With "Install alongside" the log says nothing when the two are the same, so Alt+N has to show
+# it. If they are not, it types an "n" into the field, which is emptied then.
+passphrase_beside() {
+	for try in 1 2 3; do
+		secret passphrase
+		keys tab
+		secret passphrase
+		sleep 2
+		shot encrypted
+		mark calamares
+		keys alt-n
+		if await 10 calamares 'No password supplied'; then
+			sleep 2
+			shot users
+			return
+		fi
+		keys ctrl-a backspace shift-tab ctrl-a backspace
+	done
+	fail 'the installer did not take the passphrase'
+}
+
 # The name fills in the account's; type that one ourselves. The computer's name stays as
 # suggested. Next stays grey until both passwords are the same and good enough. A lost Tab
 # leaves everything after it in the wrong field, so a second try goes back a page and comes
@@ -327,7 +382,13 @@ users() {
 	for try in 1 2 3; do
 		if [ "$try" -gt 1 ]; then
 			note "live: the Users page needs try $try"
+			mark calamares
 			keys alt-b
+			if [ -n "$beside" ]; then
+				# Calamares has forgotten which partition it was.
+				await 10 calamares "InstallChoice $choice" || fail 'the installer did not go back a page'
+				pick_partition
+			fi
 			sleep 3
 			keys alt-n
 			sleep 3
@@ -359,8 +420,9 @@ users() {
 	fail 'the installer did not take the account'
 }
 
-# The plan Calamares logged for its Summary page: this disk and no other, a new EFI partition,
-# an unencrypted /boot, and everything else encrypted the way GRUB can't open.
+# The plan Calamares logged for its Summary page: this disk and no other, a new EFI partition
+# (or the one that is there, as it is), an unencrypted /boot, and everything else encrypted the
+# way GRUB can't open. Of the other system nothing is formatted or mounted.
 check_plan() {
 	planned=$(plain <"$tmp/calamares.raw" | python3 -I -c '
 import re, sys
@@ -374,15 +436,35 @@ for block in text.split("mapping for ")[1:]:
         row.append(match[1] if match else None)
     if row[1] != "unknown":
         found.append(row)
-want = [["/boot/efi", "fat32", "fat32", "true"], ["/boot", "ext4", "ext4", "true"], ["/", "ext4", "luks2", "true"]]
+want = [["/boot", "ext4", "ext4", "true"], ["/", "ext4", "luks2", "true"]]
+if sys.argv[1:]:
+    want = [["/boot/efi", "fat32", "fat32", "false"], ["", "ntfs", "ntfs", "false"], *want, ["", "ntfs", "ntfs", "false"]]
+else:
+    want = [["/boot/efi", "fat32", "fat32", "true"], *want]
 if disks != ["/dev/vda"] or found != want:
     print(f"the installer plans {found} on {disks}")
-' 2>&1)
+' ${beside:+beside} 2>&1)
 	[ -z "$planned" ] || fail 'the plan on the Summary page is not the one asked for (calamares.txt)' "$planned"
 }
 
+# neighbour_starts PHASE: the machine starts, and the other system says what it should.
+neighbour_starts() {
+	start_machine "$1" "$1-third" -nic none
+	await_end 120 || fail "the other system did not start and turn off ($1)"
+	while IFS= read -r line; do
+		plain <"$1-serial.raw" | grep -aqF -- "$line" || fail "the other system can't read its files as they were ($1-serial.txt)"
+	done <says
+	note "$1: the other system started, and C: is as it was"
+}
+
 # ---- the run ----
-if [ $# != 2 ] || [ ! -f "$1" ] || [ -z "$2" ]; then fail 'usage: install-test.sh ISO OUTDIR'; fi
+if [ "${1:-}" = --beside ]; then
+	beside=yes
+	choice='Config::Alongside "alongside"'
+	required="$required neighbour"
+	shift
+fi
+if [ $# != 2 ] || [ ! -f "$1" ] || [ -z "$2" ]; then fail 'usage: install-test.sh [--beside] ISO OUTDIR'; fi
 for tool in qemu-system-x86_64 qemu-img python3; do
 	command -v "$tool" >/dev/null || fail "$tool is missing"
 done
@@ -401,8 +483,14 @@ for suffix in _4M ''; do
 done
 [ -n "$firmware" ] || fail 'no UEFI firmware (package ovmf)'
 tmp=$(mktemp -d) && chmod 700 "$tmp" && cd "$tmp" && mkdir public || fail 'no temporary directory'
-cp "$vars" vars.fd && chmod u+w vars.fd && ln -s "$iso" live.iso &&
+cp "$vars" vars.fd && chmod u+w vars.fd && ln -s "$iso" live.iso || fail 'cannot prepare the machine'
+: >guest-neighbour
+if [ -n "$beside" ]; then
+	sh "$neighbour" disk.img guest-neighbour says && [ -s guest-neighbour ] && [ "$(wc -l <says)" -eq 2 ] &&
+		qemu-img convert -O qcow2 disk.img disk.qcow2 && rm disk.img || fail 'cannot make the disk with another system on it'
+else
 	qemu-img create -q -f qcow2 disk.qcow2 40G || fail 'cannot prepare the machine'
+fi
 # None that look alike, and enough of them for the installer's password check. That also
 # refuses what it finds "too systematic": five or so letters next to their neighbours in the
 # alphabet, which one random word in a thousand has.
@@ -419,7 +507,9 @@ for name in "passphrase", "password":
 ' >typed && sed 's/^[a-z]*=//' typed >secrets && [ "$(wc -l <secrets)" -eq 2 ] || fail 'cannot make up a password'
 
 echo "user=$user" >guest-values
-start_machine live calamares -cdrom live.iso -nic none
+# shellcheck disable=SC2086  # the options for the mouse are several words
+start_machine live calamares -cdrom live.iso -nic none \
+	${beside:+-device virtio-tablet-pci -qmp unix:live.qmp,server=on,wait=off}
 need 300 live-status '^on: welcome$' 'the live session did not come up with Welcome'
 note "live: Welcome open after $(since) s"
 sleep 3
@@ -437,7 +527,7 @@ shot installer
 next_page location 'LocaleConfiguration::fromLanguageAndLocation'
 next_page keyboard 'guessLocaleKeyboardLayout'
 partitions
-next_page users 'No password supplied'
+[ -n "$beside" ] || next_page users 'No password supplied'
 users
 check_plan
 note "live: ready to install after $(since) s"
@@ -459,7 +549,7 @@ keys alt-d
 await_end 180 ret || fail 'the machine did not restart after the installer'
 note "live: restarted after $(since) s"
 
-cat typed >>guest-values
+cat typed guest-neighbour >>guest-values
 # A network that leads nowhere, so that what listens once there is one does it here.
 start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
 	-nic user,model=virtio-net-pci,restrict=on \
@@ -541,4 +631,14 @@ done
 [ "$(printf '%s\n' "$answers" | grep -c .)" -eq "$(echo "$required" | wc -w)" ] || fail 'a check answered that is not on the list' "$answers"
 bad=$(printf '%s\n' "$answers" | grep '^bad')
 [ -z "$bad" ] || fail 'the installed system is not as it should be (installed-status.txt)' "$bad"
+if [ -n "$beside" ]; then
+	from=0
+	! has installed-status '^| not aligned: ' ||
+		warn "Vesper's partitions do not start on a 4 KiB boundary (installed-status.txt); that can be slower"
+	neighbour_starts menu
+	plain <menu-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail "the other system did not start from Vesper's menu"
+	cp "$vars" vars.fd || fail 'cannot reset the firmware'
+	neighbour_starts forgotten
+	! plain <forgotten-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail 'the firmware has not forgotten Vesper'
+fi
 reason='pass, installed and started from the disk'

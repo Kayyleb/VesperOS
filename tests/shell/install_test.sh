@@ -869,6 +869,6 @@ if : | sh tests/boot/install-files.sh; then fail 'install-files.sh: no files'; f
 sh tests/boot/install-files.sh <"$work/matter" >"$work/covered"
 diff "$work/matter" "$work/covered" || fail 'install-files.sh leaves out the files above'
 flow=.github/workflows/build-iso.yml
-[ "$(grep -c "needs.check.outputs.install == 'yes'" "$flow")" = 3 ] && grep -q 'sh tests/boot/install-files.sh' "$flow" ||
+[ "$(grep -c "needs.check.outputs.install == 'yes'" "$flow")" = 5 ] && grep -q 'sh tests/boot/install-files.sh' "$flow" ||
 	fail 'build-iso.yml must ask install-files.sh'
 echo 'PASS: install-files.sh covers the installer, the boot loader and the login'
