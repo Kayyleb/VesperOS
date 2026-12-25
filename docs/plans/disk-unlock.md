@@ -74,6 +74,6 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 
 ## Not in this change
 
-Encryption on by default (the owner's decision, after this works), a graphical passphrase
+A graphical passphrase
 screen, a nicer name than `luks-<uuid>` in the question, opening with the TPM. BIOS computers with
 a GPT disk that has no `bios_grub` partition: Calamares only warns in manual mode; not new.

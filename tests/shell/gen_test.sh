@@ -1325,6 +1325,8 @@ qml = (out / "branding/show.qml").read_text()
 assert re.search(r"^import calamares\.slideshow 1\.0$", qml, re.MULTILINE)
 slides = re.split(r"^\s*Slide\s*\{", qml, flags=re.MULTILINE)[1:]
 assert len(slides) == len(SLIDES), f"expected {len(SLIDES)} Slide blocks, got {len(slides)}"
+# Encryption is on by default, so this warning must be there, whatever SLIDES says.
+assert any("passphrase" in slide and "Nobody can recover it" in slide for slide in slides), "no slide warns about the passphrase"
 for slide, (title, body) in zip(slides, SLIDES):
     assert all(f'qsTr("{text}")' in slide for text in (title, body)), f"missing content for {title}"
 PY

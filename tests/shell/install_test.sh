@@ -137,7 +137,7 @@ def start():
     write("serial", "BdsDxe: starting Boot0003 " + (vesper if entry and fault != "fallback" else other))
     if fault == "grub-asks":
         write("serial", "Enter passphrase for hd0,gpt2 (e93ca2ec-be80-4e59-969a-4a6eca2d9530): ")
-    if fault == "no-question":
+    if fault == "no-question" or not installed["passphrase"]:
         state["lines"] = 0
 
 
@@ -193,7 +193,7 @@ def off(code=0, later=0):
 def plan():
     rows = [("", "unknown", "unknown", "false"), ("/boot/efi", "fat32", "fat32", "true"),
             ("/boot", "ext4", "luks2" if fault == "closed-boot" else "ext4", "true"),
-            ("/", "ext4", {"plain": "ext4", "luks1": "luks"}.get(fault, "luks2"), "true")]
+            ("/", "ext4", {"plain": "ext4", "luks1": "luks"}.get(fault, "luks2" if state["confirmed"] else "ext4"), "true")]
     if fault == "swap-partition":
         rows.append(("", "linuxswap", "luks2", "true"))
     log("Summary for Partition 1 Config::Erase ", "Building partition information map ",
@@ -210,9 +210,11 @@ def type_in(char):
     if name not in ("pass1", "pass2", "name", "login", "host", "word1", "word2") or state.get("deaf"):
         return
     old = "" if state["selected"] else state["fields"].get(name, "")
-    state["fields"][name] = old[:-1] if char is None and not state["selected"] else old + (char or "")
+    new = old[:-1] if char is None and not state["selected"] else old + (char or "")
+    edited = new != state["fields"].get(name, "")
+    state["fields"][name] = new
     state["selected"] = False
-    if name.startswith("pass"):
+    if name.startswith("pass") and edited:  # Backspace in an empty field is no edit.
         one, two = (state["fields"].get(f, "") for f in ("pass1", "pass2"))
         state["confirmed"] = bool(one) and one == two
         if state["confirmed"]:
@@ -253,6 +255,8 @@ def press(name):
         state["selected"] = True
     elif name == "backspace":
         type_in(None)
+    elif len(name) == 1:
+        type_in(name)
     elif name == "esc":
         state["popup"] = False
     elif state.get("popup"):
@@ -284,10 +288,12 @@ def press(name):
         if page == "keyboard":
             state["popup"] = True
         elif state["focus"] == "erase":
+            state["encrypt"] = state["encrypt"] or (not state["chosen"] and fault != "not-ticked")
             state["chosen"] = True
             log('InstallChoice Config::Erase "erase" ')
         elif state["focus"] == "encrypt":
-            state["encrypt"] = not state["encrypt"]
+            state.update(encrypt=not state["encrypt"], confirmed=False)
+            state["fields"].update(pass1="", pass2="")
         elif state["focus"] == "cancel":
             state["popup"] = True
     elif name == "alt-i" and page == "summary":
@@ -472,12 +478,12 @@ passes 'a second run'
 # Keys lost on the way, one a run (counted from the first): Alt+N, the choice of the disk,
 # "Encrypt system", letters of the passphrase, a Tab between the account's fields, a letter
 # and Enter at each question for the passphrase, and a letter at the login. INSTALL_TEST_LOST names others.
-for key in ${INSTALL_TEST_LOST:-3 7 9 14 45 73 115 121 131 155}; do
+for key in ${INSTALL_TEST_LOST:-3 7 9 13 44 72 114 120 130 154}; do
 	run LOST="$key"
 	[ "$status" = 0 ] || { cat "$work/said" "$SIM/requests" >&2; fail "lost key $key"; }
 done
 # That Tab puts the password in the computer's name: no picture then, when one is due either.
-passes 'a password in the wrong field' LOST=73 HURRY_LIVE=35
+passes 'a password in the wrong field' LOST=72 HURRY_LIVE=35
 
 # typed_at PAGE: how often something was typed there.
 typed_at() { grep -c "^$1: text" "$SIM/requests" || :; }
@@ -491,6 +497,7 @@ refused never-ends 'did not finish within 25 minutes'
 refused qemu-dies 'QEMU ended by itself'
 refused monitor-fails 'the monitor did not take'
 refused fallback "did not start Vesper's own entry"
+refused not-ticked '"Encrypt system" is not ticked from the start'
 for fault in closed-boot luks1 swap-partition; do refused "$fault" 'the plan on the Summary page is not the one asked for'; done
 refused no-question 'did not ask for the passphrase'
 refused grub-asks 'GRUB asked for the passphrase too' 1
@@ -537,6 +544,8 @@ mutant() {
 	grep -Fq "$1" "$work/said" || { cat "$work/said" >&2; fail "mutant [$3]: wrong reason"; }
 }
 mutant 'the plan on the Summary page' install-test.sh '/-drive file=disk\.qcow2/d'
+mutant '"Encrypt system" is not ticked from the start' install-test.sh 's/keys tab x backspace/keys tab backspace/'
+mutant 'the plan on the Summary page' install-test.sh 's/^	shot encrypted$/	keys alt-c alt-c spc/'
 mutant "did not start Vesper's own entry" install-test.sh 's/^\(	*\)start_machine installed /\1: >disk.qcow2; start_machine installed /'
 mutant "did not start Vesper's own entry" install-test.sh 's/^\(	*\)start_machine installed /\1cp "$vars" vars.fd; start_machine installed /'
 mutant 'did not come up with Welcome' install-test.sh '/-fw_cfg name=opt\/org\.vesper\.install-test/d'
