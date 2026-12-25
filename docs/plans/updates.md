@@ -111,6 +111,12 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
 - **Fluent's version** is its release's date (`2026.07.27-1+deb13`), from the pin in
   `tools/build/fetch-fluent.sh`: commit and SHA-256. A new pin needs a new version, a change to
   Vesper's patches or its extra icon a new revision.
+- **`calamares`** is not ours: Debian's package with one patch (`src/calamares/debian/patches`). The
+  installer removes it from installed systems, so it never goes into the update repository. Its
+  version is Debian's with `+deb13`: above that one, below Debian's next, which
+  `tests/packages/calamares.sh` and the source check notice. Then: Debian's new
+  `debian/` folder, our patch on it, the new pin in `tools/build/fetch-calamares.sh`. Drop the
+  package once Debian's has the fix.
 - **`vesper-theme`'s source** also holds `design/tokens.json`, the generators and
   `default-wallpapers/`, which its files are made from; the build checks that they agree. So
   a new color or picture needs a new version of it (`sh tools/build/new-version.sh vesper-theme

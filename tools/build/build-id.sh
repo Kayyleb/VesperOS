@@ -33,7 +33,7 @@ strays() {
 		'' | config/binary | config/bootstrap | config/chroot | config/common | config/source) ;;
 		config/package-lists/live.list.chroot) ;;
 		config/includes.chroot/usr/share/vesper/image.json) ;;
-		config/packages.chroot/vesper-*_*.deb) ;;
+		config/packages.chroot/vesper-*_*.deb | config/packages.chroot/calamares_*.deb) ;;
 		config/hooks/normal/* | config/hooks/live/0010-* | config/hooks/live/0050-*)
 			# lb config links to live-build's own hooks; a file is somebody's.
 			[ -L "$file" ] || printf '!! %s\n' "$file"

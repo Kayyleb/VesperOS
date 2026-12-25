@@ -25,9 +25,13 @@ from pathlib import Path
 packages = sorted(p.parent.parent.name for p in Path("src").glob("*/debian/changelog"))
 assert packages == sorted(p.name for p in Path("src").iterdir() if not p.name.startswith(".")), "src/ without debian/"
 made = {}
-image = set(Path("tools/build/deb-build.Dockerfile").read_text().split())
+# calamares is built in the second image, which has what is in the first too.
+common, second, more = Path("tools/build/deb-build.Dockerfile").read_text().partition("\nFROM vesper AS calamares\n")
+assert second, "deb-build.Dockerfile has no image for calamares"
 # Upstream authors whose address is in their own notices, copied as they are.
 UPSTREAM = {"vinceliuice@hotmail.com"}
+# Debian's packages with a patch of ours: Debian's files, and who maintains the package there.
+PATCHED = {"calamares": "Jonathan Carter <jcc@debian.org>"}
 # Where trixie has the Plasma modules that our windows import (dpkg -S .../qml/org/kde/plasma/...).
 # They are spread over a dozen packages, so one that isn't here must be looked up.
 PLASMA = {
@@ -111,19 +115,27 @@ for package in packages:
 
     # The project's address only, never one of our people's.
     for path in debian.rglob("*"):
-        if path.is_file() and not (package == "vesper-search" and path.name == "copyright"):
+        theirs = package in PATCHED and path.name not in ("changelog", "control") and path.parent.name != "patches"
+        if path.is_file() and not theirs and not (package == "vesper-search" and path.name == "copyright"):
             mail = set(re.findall(r"[\w.+-]+@[\w-]+\.[\w.-]+", path.read_text(encoding="utf-8")))
-            check(mail <= {"vesper@example.invalid"} | UPSTREAM, f"{path}: {mail}")
+            check(mail <= {"vesper@example.invalid"} | UPSTREAM | set(re.findall(r"<(.*)>", PATCHED.get(package, ""))), f"{path}: {mail}")
     check(re.findall(r"^Maintainer: (.*)$", control, re.M) == ["Vesper <vesper@example.invalid>"], "maintainer")
+    check(re.findall(r"^# In Debian: (.*)$", control, re.M) == [PATCHED[p] for p in PATCHED if p == package],
+          "Debian's maintainer")
+    # Debian's version 1.2-3 becomes 1.2-3+deb13: newer than that one, older than Debian's next.
+    check(package not in PATCHED or f"Debian's package {entries[0][0].removesuffix('+deb13')} " in read("changelog"),
+          "the changelog must name Debian's version")
 
     # The container has what the build needs.
     builds = re.search(r"^Build-Depends:\n((?: .*\n)+)", control, re.M).group(1)
     builds = {re.match(r"[\w.+-]+", item.strip()).group() for item in builds.split(",") if item.strip()}
     builds = (builds - {"debhelper-compat"}) | {"debhelper", "build-essential", "lintian"}
+    image = set((common + more * (package == "calamares")).split())
     check(builds <= image, f"not in tools/build/deb-build.Dockerfile: {builds - image}")
 
     # What it can't work without and no tool would notice.
-    needs = {"vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
+    needs = {"calamares": {"os-prober"},
+             "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
@@ -166,6 +178,23 @@ steps = {m.group(2): "--network none" in m.group(1)
          for m in re.finditer(r"^\s*docker run (.*) sh tools/build/build-deb.sh (\w+) \S+ dist;?", plan, re.M)}
 assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
 assert "for p in vesper-search; do" in make("deb", "PACKAGES=vesper-search")
+
+# calamares needs hundreds of packages more to build, so it has an image of its own, made only for it.
+def images(*args):
+    """The images made, and for each step in the container the one it runs in."""
+    plan = make(*args)
+    runs = re.findall(r"^\s*docker run .* (vesper-deb-build(?:\$\(.*?\))?) sh tools/build/build-deb.sh (\w+) (\S+) dist", plan, re.M)
+    name = lambda word, package: subprocess.run(["sh", "-c", f"p={package}; echo {word}"], text=True, capture_output=True, check=True).stdout.strip()
+    return re.findall(r"^docker build .*--target (\w+) -t (\S+) ", plan, re.M), runs, name
+
+
+for package, other in (("calamares", "-calamares"), ("vesper-theme", "")):
+    for goal, steps in (("deb", ["fetch", "build"]), ("deb-rebuild", ["rebuild"])):
+        built, runs, name = images(goal, f"PACKAGES={package}")
+        assert built == [("vesper", "vesper-deb-build"), ("calamares", "vesper-deb-build-calamares")][:2 if other else 1], built
+        assert [step for _, step, _ in runs] == steps and {name(word, package) for word, _, _ in runs} == {"vesper-deb-build" + other}, runs
+built, runs, name = images("deb-copyright")
+assert built == [("vesper", "vesper-deb-build")] and name(runs[0][0], "vesper-search") == "vesper-deb-build", (built, runs)
 
 # make iso builds them, or takes the ones it is given.
 plan = make("iso")
@@ -317,6 +346,31 @@ done
 rules || fail "debian/rules, after putting the files back"
 echo 'PASS: the theme package'\''s source'
 
+# calamares: Debian's archive as it is, by its checksum, becomes the .orig.
+cala=$work/cala
+mkdir -p "$cala/tools/build" "$cala/src" "$work/net"
+cp -R src/calamares "$cala/src/"
+cp tools/build/build-deb.sh tools/build/fetch-calamares.sh "$cala/tools/build/"
+printf '#!/bin/sh\nfor last; do :; done\necho "$last" >>"$ASKED"\nwhile [ "$1" != -o ]; do shift; done\necho archive >"$2"\nexit "$CURL_STATUS"\n' >"$work/net/curl"
+command -v sha256sum >/dev/null 2>&1 || printf '#!/bin/sh\nshasum -a 256 "$@"\n' >"$work/net/sha256sum"
+chmod +x "$work/net/"*
+fetch() { env PATH="$work/net:$PATH" ASKED="$work/asked" CURL_STATUS=0 "$@" sh "$cala/tools/build/build-deb.sh" fetch calamares "$work/caladist" >"$work/log" 2>&1; }
+orig=$work/caladist/calamares_$(sed -n 's/^TAG=//p' tools/build/fetch-calamares.sh).orig.tar.gz
+if fetch; then fail 'fetch-calamares.sh takes other bytes than the pinned ones'; fi
+grep -q 'has SHA-256 .* expected' "$work/log" && [ -z "$(ls "$work/caladist")" ] || { cat "$work/log" >&2; fail 'fetch-calamares.sh: wrong bytes'; }
+[ "$(cat "$work/asked")" = "https://deb.debian.org/debian/pool/main/c/calamares/${orig##*/}" ] || fail "fetch-calamares.sh asked for $(cat "$work/asked")"
+sum=$(echo archive | PATH="$work/net:$PATH" sha256sum | cut -d ' ' -f 1)
+sed "s/^SHA256=.*/SHA256=$sum/" tools/build/fetch-calamares.sh >"$cala/tools/build/fetch-calamares.sh"
+if fetch CURL_STATUS=7; then fail 'fetch-calamares.sh goes on after a failed download'; fi
+fetch || { cat "$work/log" >&2; fail 'build-deb.sh fetch calamares'; }
+[ "$(cat "$orig")" = archive ] || fail "calamares' .orig isn't the archive as it is"
+: >"$work/asked"
+fetch && [ ! -s "$work/asked" ] || fail 'fetch-calamares.sh downloads an archive that is there'
+sed 's/^TAG=.*/TAG=9.9/' tools/build/fetch-calamares.sh >"$cala/tools/build/fetch-calamares.sh"
+if fetch; then fail 'accepts a new pin of calamares under the old version'; fi
+grep -q "tools/build/fetch-calamares.sh '9.9'" "$work/log" || fail 'a new pin of calamares: wrong message'
+echo "PASS: calamares' archive"
+
 # tools/build/new-version.sh, on the copy.
 cp tools/build/new-version.sh "$theme/tools/build/"
 changelog=$theme/src/vesper-theme/debian/changelog
@@ -349,7 +403,7 @@ for case in 'nothing-here|text' 'vesper-theme| ' '|text'; do
 done
 if version vesper-theme; then fail "new-version.sh accepted a missing text"; fi
 cmp -s "$changelog" "$work/before" || fail "new-version.sh changed the file and failed"
-for package in vesper-search vesper-icons-fluent; do
+for package in vesper-search vesper-icons-fluent calamares; do
     mkdir -p "$theme/src/$package/debian"
     cp "src/$package/debian/changelog" "$theme/src/$package/debian/"
     if version $package text; then fail "new-version.sh accepted $package, whose version is elsewhere too"; fi
@@ -381,6 +435,7 @@ echo symbols >"$debs/vesper-a-dbgsym_2.0-1+deb13_amd64.deb"
 echo old >"$debs/vesper-b_1.0-1+deb13_all.deb"
 echo older >"$tree/config/packages.chroot/vesper-a_0.9-1+deb13_amd64.deb"
 echo own >"$tree/config/packages.chroot/other_1_amd64.deb"
+echo older >"$tree/config/packages.chroot/calamares_1.0-1+deb13_amd64.deb"
 # What builds before the icon package left in the folder that is copied into the image.
 left=$tree/config/includes.chroot/usr/src/vesper
 mkdir -p "$left/wallpapers/Vesper"
@@ -413,7 +468,10 @@ cat >"$work/bin/dpkg-query" <<'FAKE'
 #!/bin/sh
 for last; do :; done
 [ "$last" != "$MISSING" ] || { echo "no packages found" >&2; exit 1; }
-printf installed
+case "$*" in
+*Version*) if [ "$last" = "$NEWER" ]; then printf 1+deb13u1; else printf 1; fi ;;
+*) printf installed ;;
+esac
 FAKE
 cat >"$work/bin/dpkg" <<'FAKE'
 #!/bin/sh
@@ -423,6 +481,7 @@ cat >"$work/bin/dpkg" <<'FAKE'
 FAKE
 cat >"$work/bin/dpkg-deb" <<'FAKE'
 #!/bin/sh
+[ "$1 $3" != '-f Version' ] || { echo 1; exit; }
 [ "$1" = -x ] || exit 2
 cp -R "$(cat "$2")" "$3"
 FAKE
@@ -450,7 +509,7 @@ for theme in Fluent Fluent-dark Fluent-light; do
     cp "$work/index" "$image/usr/share/icons/$theme/icon-theme.cache"
     touch -t 202601010000 "$image/usr/share/icons/$theme"
 done
-hook() { env PATH="$work/bin:$PATH" VESPER_ROOT="$image" MISSING= CHANGED= BROKEN= STATUS=0 "$@" \
+hook() { env PATH="$work/bin:$PATH" VESPER_ROOT="$image" MISSING= NEWER= CHANGED= BROKEN= STATUS=0 "$@" \
     sh config/hooks/live/0970-vesper-packages.hook.chroot >"$work/log" 2>&1; }
 hook || { cat "$work/log" >&2; fail "the hook refuses a good image"; }
 notices() { # WHAT MESSAGE
@@ -461,6 +520,8 @@ for package in src/*/debian; do
     package=${package#src/}
     package=${package%/debian}
     if hook MISSING="$package"; then fail "the hook accepts an image without $package"; fi
+    if hook NEWER="$package"; then fail "the hook accepts another version of $package"; fi
+    grep -Fq "$package 1+deb13u1 is installed, not the one of" "$work/log" || fail "the hook: wrong message for another version"
     for status in 0 1; do
         if hook CHANGED="$package" STATUS=$status; then fail "the hook accepts a changed file of $package"; fi
         grep -Fq /usr/share/x "$work/log" || fail "the hook doesn't name the changed file"
@@ -491,6 +552,22 @@ for package in src/*/debian; do
     notices "another $package-two in /usr/local/bin" "$image/usr/local/bin/$package-two hides"
     rm "$image/usr/local/bin/$package-two"
 done
+# 0410: apt must see calamares as something another package needs, not as wanted by name.
+cat >"$work/bin/apt-mark" <<'FAKE'
+#!/bin/sh
+case "$*" in
+'auto calamares') [ -z "$REFUSE" ] || exit 100; [ -n "$DEAF" ] || echo calamares >"$MARKS"; echo 'calamares set to automatically installed.' ;;
+'showauto calamares') cat "$MARKS" ;;
+*) exit 2 ;;
+esac
+FAKE
+chmod +x "$work/bin/apt-mark"
+marks() { : >"$work/marks"; env PATH="$work/bin:$PATH" MARKS="$work/marks" REFUSE= DEAF= "$@" sh config/hooks/live/0410-calamares.hook.chroot >"$work/log" 2>&1; }
+marks || { cat "$work/log" >&2; fail '0410-calamares'; }
+if marks REFUSE=yes; then fail '0410 goes on when apt-mark fails'; fi
+if marks DEAF=yes; then fail '0410 does not look whether the mark is there'; fi
+grep -q 'would stay on installed systems' "$work/log" || fail '0410: wrong message'
+
 # live-build deletes every index after the packages are installed: 0960 makes them again, for
 # themes only, and before the check above looks at them.
 [ -f config/hooks/live/0960-icon-index.hook.chroot ] || fail "no hook makes the icon index again"

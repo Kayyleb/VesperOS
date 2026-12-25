@@ -1,0 +1,11 @@
+#!/bin/sh
+# Calamares, the installer's program, is Vesper's own build (src/calamares), and live-build
+# installs those by name. Then apt would keep it for its own sake: the installer removes
+# calamares-settings-debian from installed systems, and with it only what nothing else wants.
+# So mark it as what it is, something that package needs. Idempotent.
+set -eu
+apt-mark auto calamares >/dev/null
+[ "$(apt-mark showauto calamares)" = calamares ] || {
+	echo '0410-calamares: calamares would stay on installed systems' >&2
+	exit 1
+}

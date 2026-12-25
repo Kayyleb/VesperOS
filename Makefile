@@ -85,13 +85,15 @@ test:
 
 # Vesper's own packages, each a folder of src/ with a debian/ folder: build the .deb and its
 # source package in a trixie container, into dist/. What a package needs is downloaded first
-# (vesper-search's crates, Fluent's archive); the build runs with the network off. One
+# (vesper-search's crates, Fluent's and Calamares' archives); the build runs with the network off. One
 # package only: make deb PACKAGES=vesper-search
 # What a person can get wrong (a picture git doesn't know) is checked for all of them first,
 # before anything slow.
 PACKAGES ?= $(patsubst src/%/debian/changelog,%,$(wildcard src/*/debian/changelog))
 DEB_RUN = docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work
 DEB_IMAGE = vesper-deb-build
+# In a loop over $$p: the image that package is built in (deb-build.Dockerfile).
+DEB_IN = $(DEB_IMAGE)$$([ $$p != calamares ] || echo -calamares)
 # For a new Debian revision of a published version: the folder (in this one) with that
 # version's .dsc and .orig archives, which are then used as they are. With PACKAGES.
 ORIG_DIR ?=
@@ -102,24 +104,26 @@ deb:
 	$(MAKE) deb-image
 	set -e; for p in $(PACKAGES); do \
 		rm -f dist/$${p}_* dist/$$p-dbgsym_*; \
-		$(DEB_RUN) -e ORIG_DIR="$(ORIG_DIR)" $(DEB_IMAGE) sh tools/build/build-deb.sh fetch $$p dist; \
-		$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build/build-deb.sh build $$p dist; \
+		$(DEB_RUN) -e ORIG_DIR="$(ORIG_DIR)" $(DEB_IN) sh tools/build/build-deb.sh fetch $$p dist; \
+		$(DEB_RUN) --network none $(DEB_IN) sh tools/build/build-deb.sh build $$p dist; \
 	done
 
 # Build the .debs again from the source packages in dist/, network off: the same bytes?
 deb-rebuild: deb-image
 	set -e; for p in $(PACKAGES); do \
-		$(DEB_RUN) --network none $(DEB_IMAGE) sh tools/build/build-deb.sh rebuild $$p dist; \
+		$(DEB_RUN) --network none $(DEB_IN) sh tools/build/build-deb.sh rebuild $$p dist; \
 	done
 
 # Rewrite vesper-search's debian/copyright after a change to Cargo.lock; make deb fails until
 # it matches.
+deb-copyright: PACKAGES = vesper-search
 deb-copyright: deb-image
 	$(DEB_RUN) $(DEB_IMAGE) sh tools/build/build-deb.sh copyright vesper-search dist
 
 deb-image:
 	mkdir -p dist
-	docker build -q --platform=linux/amd64 -t $(DEB_IMAGE) -f tools/build/deb-build.Dockerfile tools/build >/dev/null
+	docker build -q --platform=linux/amd64 --target vesper -t $(DEB_IMAGE) -f tools/build/deb-build.Dockerfile tools/build >/dev/null
+	$(if $(filter calamares,$(PACKAGES)),docker build -q --platform=linux/amd64 --target calamares -t $(DEB_IMAGE)-calamares -f tools/build/deb-build.Dockerfile tools/build >/dev/null)
 
 # vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie). On Linux
 # the bus tests need dbus-daemon; VESPER_SKIP_BUS_TESTS=1 skips them outside CI.

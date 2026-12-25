@@ -1,0 +1,23 @@
+Description: Start the partitions of "Install alongside" on a whole MiB
+ The new system's partitions began two sectors after the one that was shrunk, wherever that
+ was: usually not on a multiple of 4 KiB, the size in which disks read and write, which can
+ make them slower. "Erase disk" starts them on a whole MiB, and so does every other tool.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-25
+
+--- a/src/modules/partition/gui/ChoicePage.cpp
++++ b/src/modules/partition/gui/ChoicePage.cpp
+@@ -784,8 +784,11 @@
+                 = firstSector + m_afterPartitionSplitterWidget->splitPartitionSize() / dev->logicalSize();
+ 
+             m_core->resizePartition( dev, candidate, firstSector, newLastSector );
++            // The next whole MiB, as "Erase disk" does.
++            const qint64 newFirstSector
++                = Calamares::bytesToSectors( ( newLastSector + 2 ) * dev->logicalSize(), dev->logicalSize() );
+             m_core->layoutApply( dev,
+-                                 newLastSector + 2,
++                                 newFirstSector,
+                                  oldLastSector,
+                                  m_config->luksFileSystemType(),
+                                  m_encryptWidget->passphrase(),

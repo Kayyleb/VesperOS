@@ -61,6 +61,7 @@ What the licenses say (checked in their text):
 | `Built-Using` and `Static-Built-Using` | The sources named there. Debian uses the first for code built into a package whose license needs its source kept (Policy 7.8); the second is mostly Rust crates |
 | `vesper-search` | Its code (in the repository) and the 38 crates in `Cargo.lock`. Their licenses are permissive, but the program as a whole is GPL and doesn't build without them |
 | Fluent icons (GPL-3.0) | The pinned archive (7 MB) and our changes: both are in the source package of `vesper-icons-fluent` |
+| Calamares (GPL-3.0) | Debian's archive (5 MB) and packaging, and our patch: all in the source package of `calamares` |
 | Vesper's own code | The whole repository at the exact commit: design tokens and generators, not only what they generate |
 | How the image is made | `auto/`, `config/`, `Makefile`, `tools/` (in the repository), and the build log. live-build's source as well: a general tool, so probably not required, but tiny, and our boot menus started from its templates |
 

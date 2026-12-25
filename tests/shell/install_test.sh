@@ -1119,8 +1119,7 @@ beside_pass() {
         for phase in menu forgotten; do
             grep -q 'letter ab12cd' "$work/shots/$phase-serial.txt" || fail "$phase did not run"
         done
-        if grep -q '^::warning::.*4 KiB' "$work/said"; then fail 'alignment warning for an aligned disk'; fi ;;
-    alignment) grep -q '^::warning::.*4 KiB' "$work/said" || fail 'missing alignment warning' ;;
+        ;;
     high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
     drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 4 ] || fail 'no passphrase retry' ;;
     slow-users)
@@ -1251,6 +1250,19 @@ TABLE
         mv "$guest/other" "$grub"
         bad neighbour "not in Vesper's boot menu"
         unmounted menu ;;
+    grid)
+        off_grid() { sh -c '. "$0"; off_grid' "${harness:-$repo/tests/boot}/install-guest.sh"; }
+        [ -n "$(off_grid 2>/dev/null)" ] || fail 'no partitions at all count as aligned'
+        for part in 1:2048 2:206848 3:239616 5:66512896; do
+            mkdir -p "$guest/sys/class/block/vda${part%:*}"
+            echo "${part#*:}" >"$guest/sys/class/block/vda${part%:*}/start"
+        done
+        [ -z "$(off_grid)" ] || fail "aligned partitions: $(off_grid)"
+        # Where Calamares put it without the patch, and one on the 4 KiB grid only.
+        for sector in 66510850 66512904; do
+            echo "$sector" >"$guest/sys/class/block/vda5/start"
+            [ "$(off_grid)" = "not aligned: $guest/sys/class/block/vda5/start $sector" ] || fail "sector $sector: $(off_grid)"
+        done ;;
     boot)
         good_answer boot_files
         touch "$efi/EFI/vesper/fallback.sha256"
@@ -1272,12 +1284,13 @@ caught_mutant() {
     grep -Fq "$message" "$work/result" || { cat "$work/result" >&2; fail "$edit failed for another reason"; }
 }
 beside_cases() {
-    for fault in normal alignment high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
+    for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
     job beside_refused erase-only 'did not take the choice Config::Alongside'
     job beside_refused miss-bar 'no click picked the partition to shrink'
     job beside_refused wrong-part 'picked another partition than C:'
     for fault in format-efi format-ntfs mount-ntfs plain; do job beside_refused "$fault" 'the plan on the Summary page'; done
     job beside_refused other-efi 'the plan on the Summary page'
+    job beside_refused alignment 'does not start on a whole MiB'
     job beside_refused missing-neighbour 'the check "neighbour" did not answer exactly once'
     job beside_refused bad-neighbour 'the installed system is not as it should be'
     for phase in menu forgotten; do
@@ -1292,7 +1305,7 @@ beside_cases() {
     job beside_refused menu-fallback "did not start from Vesper's menu"
     job beside_refused forgotten-entry 'the firmware has not forgotten Vesper'
     job beside_refused maker 'cannot make the disk with another system on it'
-    for group in tables boot volumes menu BOOT-changed BOOT-missing BOOT-added Microsoft-changed Microsoft-missing Microsoft-added; do
+    for group in tables boot grid volumes menu BOOT-changed BOOT-missing BOOT-added Microsoft-changed Microsoft-missing Microsoft-added; do
         job neighbour_guest "$group"
     done
     job beside_mutant 'no click picked' install-test.sh 's/-device virtio-tablet-pci //'
@@ -1312,6 +1325,7 @@ beside_cases() {
     job caught_mutant install-guest.sh '/umount "\$at"/d' 'cannot open partition 4' neighbour_guest tables
     job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/private=yes/:/' 'took a picture that shows a secret' \
         beside_pass slow-users
+    job caught_mutant install-guest.sh 's/sector % 2048/sector % 1/' 'sector 66510850' neighbour_guest grid
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }
 # Each manifest entry starts a fresh shell with its own temporary directory and clock.
