@@ -5,11 +5,35 @@ Thanks for your interest in VesperOS. It is in early development.
 - **Issues are welcome:** bugs, hardware reports and ideas. Pick the matching form when you
   open one; issues are public, so leave out anything personal.
 - **Pull requests:** please open an issue first, so we can agree on the change before you
-  write it. Contributions are donations to the project; read the
+  write it. [What a pull request needs](#pull-requests) is below. Contributions are donations to the project; read the
   [contribution terms](#contribution-terms) first.
 - Every change to `main` goes through a pull request that the maintainer checks before
   merging.
 - Security problems: see [SECURITY.md](SECURITY.md).
+
+## Pull requests
+
+A pull request starts as a draft and is ready to merge when every box in its template is ticked.
+
+1. **Issue first.** Its number goes into the branch and the title.
+2. **Branch:** `type/issue-short-name`, from an up-to-date `main`, with one change in it: `fix/12-dock-full-screen`.
+3. **Title:** `type #issue: What changes`, in plain words: `fix #12: The dock hides behind full-screen windows`.
+4. **Tests:** code comes with tests that fail without it. `make lint` and `make test` pass.
+5. **A virtual machine, for every pull request.** For anything in the image: build it and try the change there
+   (`make iso`, then `make run`). For anything else, `make test` on Debian 13 in a virtual machine is enough.
+6. **Review:** somebody who didn't write the change reads it. Each finding is fixed or answered in the pull request.
+   A push after the review needs another look.
+7. **Merge:** the maintainer approves and merges it.
+
+| Type | For |
+|---|---|
+| `feat` | Something new for the people who use Vesper |
+| `fix` | Something that was wrong |
+| `perf` | The same, but faster or smaller |
+| `refactor` | Code that does the same as before |
+| `test`, `docs` | Only tests, only text |
+| `build`, `ci` | How the image and packages are made, the checks on GitHub |
+| `chore` | Anything else |
 
 Vesper's own code is licensed under the GPL, version 3 or later (see [LICENSE](LICENSE)).
 Debian, KDE and the other software Vesper is built from keep their own licenses. Only add
