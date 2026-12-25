@@ -149,16 +149,20 @@ CREATE TABLE docs(
     ver INTEGER NOT NULL,
     state TEXT NOT NULL,
     bytes INTEGER NOT NULL);
+CREATE INDEX docs_ino ON docs(ino);
 CREATE TABLE bodies(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE INDEX bodies_id ON bodies(id);
 CREATE TABLE pending(id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL);
 CREATE INDEX pending_mtime ON pending(mtime);
 ";
 
-/// On the writer's connection while the content index is attached: a text lets go of a file
+/// On the writer's connection while the content index is attached and its ids are this names
+/// index's: a text lets go of a file
 /// that leaves the names index, or whose row there no longer says what the text was read from
 /// (another file at the same name, another size or time; whole seconds, as `entries` keeps
-/// it). The changed file is queued to be read again. TEMP triggers, so the names index's file
+/// it). So do the texts of its other hard links, whose rows only a walk updates (a file with
+/// the same inode number on another disk is read again for nothing, which is rare). The
+/// changed file is queued to be read again. TEMP triggers, so the names index's file
 /// has none; their bodies can't name a schema, but only `content` has these tables.
 const UNLINK_TRIGGERS: &str = "
 CREATE TEMP TRIGGER content_unlink_ad AFTER DELETE ON main.entries BEGIN
@@ -167,11 +171,13 @@ CREATE TEMP TRIGGER content_unlink_ad AFTER DELETE ON main.entries BEGIN
 END;
 CREATE TEMP TRIGGER content_unlink_au AFTER UPDATE OF ino, size, mtime ON main.entries
     WHEN old.ino != new.ino OR old.size != new.size OR old.mtime != new.mtime BEGIN
-    INSERT OR REPLACE INTO pending(id, mtime) SELECT new.id, new.mtime FROM docs
-        WHERE entry = new.id AND NOT (ino = new.ino AND size = new.size
+    INSERT OR REPLACE INTO pending(id, mtime) SELECT entry, new.mtime FROM docs
+        WHERE entry IS NOT NULL AND (entry = new.id OR ino = new.ino)
+        AND NOT (ino = new.ino AND size = new.size
             AND (mtime_ns - ((mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000 = new.mtime);
     UPDATE docs SET entry = NULL
-        WHERE entry = new.id AND NOT (ino = new.ino AND size = new.size
+        WHERE entry IS NOT NULL AND (entry = new.id OR ino = new.ino)
+        AND NOT (ino = new.ino AND size = new.size
             AND (mtime_ns - ((mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000 = new.mtime);
 END;
 ";
@@ -189,6 +195,9 @@ const FILLER: i64 = 0;
 
 /// Texts deleted per transaction by [`Store::remove_unlinked`].
 const UNLINKED_BATCH: usize = 20;
+
+/// Bytes of text deleted per call of [`Store::checkpoint`], about 0.1 s of work.
+const OWED_BYTES: i64 = 64 << 10;
 
 /// The SQL that makes `texts` (contentless: the text is in `bodies`), with a prefix index of `prefix` characters or none.
 fn texts_sql(prefix: Option<u32>) -> String {
@@ -235,6 +244,9 @@ pub enum DocState {
     Partial,
     /// No words: nothing is stored in `texts`.
     Empty,
+    /// Not stored: the file is gone, or isn't what was read any more. It is queued again if it
+    /// is there.
+    Stale,
 }
 
 impl DocState {
@@ -243,6 +255,7 @@ impl DocState {
             DocState::Ok => "ok",
             DocState::Partial => "partial",
             DocState::Empty => "empty",
+            DocState::Stale => "stale",
         }
     }
 }
@@ -701,8 +714,7 @@ impl Store {
                 .execute_batch("PRAGMA content.synchronous=NORMAL; PRAGMA content.secure_delete=ON;")?;
             self.unlink_changed()?;
             self.remove_unlinked()?;
-            self.conn.execute_batch(UNLINK_TRIGGERS)?;
-            Ok(())
+            self.follow_entries()
         })();
         if checked.is_err() {
             let _ = self.detach_content();
@@ -744,13 +756,14 @@ impl Store {
     /// Detaches the content index, if it is attached.
     pub fn detach_content(&self) -> Result<()> {
         if self.content.get() {
-            // First: without `content`, they would fail every change of a name.
+            // Fails inside a transaction, and then nothing has changed.
+            self.conn.execute_batch("DETACH DATABASE content")?;
+            self.content.set(false);
+            // Without `content` they would fail every change of a name.
             self.conn.execute_batch(
                 "DROP TRIGGER IF EXISTS temp.content_unlink_ad;
-                 DROP TRIGGER IF EXISTS temp.content_unlink_au;
-                 DETACH DATABASE content",
+                 DROP TRIGGER IF EXISTS temp.content_unlink_au",
             )?;
-            self.content.set(false);
         }
         Ok(())
     }
@@ -787,6 +800,9 @@ impl Store {
     /// `group` at version `version`), replacing any it had: its first [`MAX_TEXT`]
     /// bytes, after [`normalize`]. Text without a word stores no text, only the row.
     ///
+    /// Nothing is stored, and a text that is there stays, for a file that was deleted or changed
+    /// since it was read ([`DocState::Stale`]).
+    ///
     /// All of it is stored or, on an error, none, inside the caller's transaction or
     /// without one. But on a full disk (and on some I/O errors) SQLite may roll back
     /// **the caller's whole transaction**, with everything written before this call, names
@@ -816,6 +832,9 @@ impl Store {
             normal.len() as i64
         };
         self.atomic(|| {
+            if !self.is_current(entry, identity)? {
+                return Ok(DocState::Stale);
+            }
             self.delete_doc(entry)?;
             self.conn
                 .prepare_cached(
@@ -845,6 +864,42 @@ impl Store {
             }
             Ok(state)
         })
+    }
+
+    /// Whether what was read with `identity` is still entry `entry`'s file, and if not, queues
+    /// it. The names index may be ahead of the reader (the file changed since) or behind it
+    /// (its event waits): where the two differ, the file on disk decides.
+    fn is_current(&self, entry: i64, identity: &Identity) -> Result<bool> {
+        let row: Option<(i64, i64, i64)> = self
+            .conn
+            .prepare_cached("SELECT ino, size, mtime FROM main.entries WHERE id = ?1 AND NOT is_dir")?
+            .query_row([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((ino, size, mtime)) = row else {
+            return Ok(false);
+        };
+        let read = (
+            identity.ino as i64,
+            identity.size,
+            identity.mtime_ns.div_euclid(1_000_000_000),
+        );
+        // An inode of 0 isn't known (`Store::upsert`).
+        if ino == 0 || (ino, size, mtime) == read {
+            return Ok(true);
+        }
+        let now = self
+            .path_of(entry, &mut HashMap::new())?
+            .and_then(|p| Identity::of(&p));
+        let same = |now: Identity| {
+            (now.ino, now.size, now.mtime_ns) == (identity.ino, identity.size, identity.mtime_ns)
+        };
+        if now.is_some_and(same) {
+            return Ok(true);
+        }
+        self.conn
+            .prepare_cached("INSERT OR REPLACE INTO content.pending(id, mtime) VALUES (?1, ?2)")?
+            .execute([entry, mtime])?;
+        Ok(false)
     }
 
     /// Deletes entry `entry`'s row and text. True if it had a row.
@@ -961,9 +1016,18 @@ impl Store {
         })
     }
 
+    /// Makes [`UNLINK_TRIGGERS`], once the content index's ids are this names index's: before
+    /// a re-key, a change of row 5 says nothing of the document of the old row 5.
+    fn follow_entries(&self) -> Result<()> {
+        if self.content_current()? {
+            self.conn.execute_batch(UNLINK_TRIGGERS)?;
+        }
+        Ok(())
+    }
+
     /// Whether texts wait for [`Store::checkpoint`] to delete them: their files were deleted
-    /// or changed.
-    pub(crate) fn owes_texts(&self) -> bool {
+    /// or changed. Call it again soon, then.
+    pub fn owes_texts(&self) -> bool {
         self.content.get()
             && self
                 .conn
@@ -972,30 +1036,28 @@ impl Store {
                 .unwrap_or(false)
     }
 
-    /// Deletes the texts that have let go of their files, a few per transaction.
+    /// Deletes some of the texts that have let go of their files, [`OWED_BYTES`] of text or
+    /// one text.
     pub(crate) fn remove_owed_texts(&self) -> Result<()> {
-        if !self.content.get() {
-            return Ok(());
-        }
-        loop {
-            let ids: Vec<i64> = self
-                .conn
-                .prepare_cached("SELECT id FROM content.docs WHERE entry IS NULL LIMIT ?1")?
-                .query_map([UNLINKED_BATCH as i64], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            if ids.is_empty() {
-                return Ok(());
-            }
-            self.atomic(|| {
-                for id in ids {
-                    self.delete_text_row(id)?;
-                    self.conn
-                        .prepare_cached("DELETE FROM content.docs WHERE id = ?1")?
-                        .execute([id])?;
+        let owed: Vec<(i64, i64)> = self
+            .conn
+            .prepare_cached("SELECT id, bytes FROM content.docs WHERE entry IS NULL LIMIT ?1")?
+            .query_map([UNLINKED_BATCH as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        self.atomic(|| {
+            let mut sum = 0;
+            for (i, (id, bytes)) in owed.into_iter().enumerate() {
+                sum += bytes;
+                if i > 0 && sum > OWED_BYTES {
+                    break;
                 }
-                Ok(())
-            })?;
-        }
+                self.delete_text_row(id)?;
+                self.conn
+                    .prepare_cached("DELETE FROM content.docs WHERE id = ?1")?
+                    .execute([id])?;
+            }
+            Ok(())
+        })
     }
 
     /// Deletes texts no `docs` row points to (no search finds them, but their words are in
@@ -1122,6 +1184,7 @@ impl Store {
                 let _ = self.rollback();
             }
             done = r?;
+            self.follow_entries()?;
         }
         self.remove_unlinked()?;
         Ok(done)
@@ -1150,8 +1213,9 @@ impl Store {
                 same.entry((ino, size, mtime_ns)).or_default().docs.push(doc);
             }
         }
-        // The files one of them may be of: (id, time in seconds).
-        let mut files: Vec<(i64, i64)> = Vec::new();
+        // The files one of them may be of: the id, and what the names index says of it (inode,
+        // size, time in seconds).
+        let mut files: Vec<(i64, (i64, i64, i64))> = Vec::new();
         {
             let mut st = self.conn.prepare(
                 "SELECT id, ino, size, mtime FROM main.entries
@@ -1161,15 +1225,20 @@ impl Store {
             for row in rows {
                 let (id, key): (i64, (i64, i64, i64)) = row?;
                 if seconds.contains(&key) {
-                    files.push((id, key.2));
+                    files.push((id, key));
                 }
             }
         }
         let mut parts = HashMap::new();
-        for &(id, _) in &files {
+        for &(id, key) in &files {
             let Some(now) = self.path_of(id, &mut parts)?.and_then(|p| identify(&p)) else {
                 continue;
             };
+            // Another file is there since: when its event comes, a rename moves this row, and a
+            // text given to it now, to that file's name.
+            if (now.ino as i64, now.size, now.mtime_ns.div_euclid(1_000_000_000)) != key {
+                continue;
+            }
             if let Some(s) = same.get_mut(&(now.ino as i64, now.size, now.mtime_ns)) {
                 s.files.push(One {
                     id,
@@ -1197,7 +1266,7 @@ impl Store {
             .execute("DELETE FROM content.docs WHERE entry IS NULL", [])?;
         self.note_deleted(dropped);
         self.conn.execute("DELETE FROM content.pending", [])?;
-        for (id, mtime) in files.iter().filter(|(id, _)| !kept.contains(id)) {
+        for (id, (_, _, mtime)) in files.iter().filter(|(id, _)| !kept.contains(id)) {
             self.conn
                 .prepare_cached("INSERT INTO content.pending(id, mtime) VALUES (?1, ?2)")?
                 .execute([id, mtime])?;

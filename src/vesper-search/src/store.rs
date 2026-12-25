@@ -51,6 +51,9 @@ const NAMES: FtsIndex = FtsIndex {
 /// `entries` has none with it (they number from 1), so no search shows it.
 const FILLER: i64 = 0;
 
+/// How often [`Store::checkpoint`] tries, with longer waits between, before a reader wins.
+const TRIES: u32 = 5;
+
 /// At most one clean-up of the names index begins in this time ([`Store::names_due`]).
 pub const CLEAN_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -1843,40 +1846,50 @@ impl Store {
     /// content index is attached. Returns false if a reader kept either from finishing
     /// after a few tries; `open` tries again next time.
     ///
-    /// First the texts of deleted and changed files are deleted from the content index, when
-    /// it is attached.
+    /// With texts owed (deleted and changed files', [`Store::owes_texts`]), it empties the
+    /// names index's WAL if it can at once, deletes a few of the texts and returns false while
+    /// more are left: taking a text out can take a second for each MiB, so the caller does its
+    /// other work between calls.
     pub fn checkpoint(&self) -> Result<bool> {
-        self.remove_owed_texts()?;
-        // No busy waiting inside each try (it would wait the whole 5-second timeout for
-        // a reader); a few short tries instead, about 0.6 s in all.
-        self.conn.busy_timeout(Duration::ZERO)?;
-        let schemas: &[&str] = if self.content.get() {
-            &["main", "content"]
-        } else {
-            &["main"]
-        };
-        let mut done = true;
-        for schema in schemas {
-            let mut ok = false;
-            for attempt in 0..5 {
-                let busy: i64 =
-                    self.conn
-                        .query_row(&format!("PRAGMA {schema}.wal_checkpoint(TRUNCATE)"), [], |r| {
-                            r.get(0)
-                        })?;
-                if busy == 0 {
-                    ok = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20 << attempt));
+        if self.owes_texts() {
+            self.empty_wal("main", 1)?;
+            self.remove_owed_texts()?;
+            if self.owes_texts() {
+                return Ok(false);
             }
-            done &= ok;
         }
-        self.conn.busy_timeout(Duration::from_secs(5))?;
+        let names = self.checkpoint_names()?;
+        let done = (!self.content.get() || self.empty_wal("content", TRIES)?) && names;
         if done {
             // Nothing deleted so far is in a WAL, those texts included.
             self.deleted.set(false);
         }
+        Ok(done)
+    }
+
+    /// [`Store::checkpoint`] of the names index alone, whatever the content index owes.
+    pub fn checkpoint_names(&self) -> Result<bool> {
+        self.empty_wal("main", TRIES)
+    }
+
+    /// Empties the WAL of `schema`; false if a reader kept it from that `tries` times.
+    fn empty_wal(&self, schema: &str, tries: u32) -> Result<bool> {
+        // No busy waiting inside each try (it would wait the whole 5-second timeout for
+        // a reader); a few short tries instead, about 0.3 s in all.
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let mut done = false;
+        for attempt in 0..tries {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(20 << (attempt - 1)));
+            }
+            let sql = format!("PRAGMA {schema}.wal_checkpoint(TRUNCATE)");
+            let busy: i64 = self.conn.query_row(&sql, [], |r| r.get(0))?;
+            done = busy == 0;
+            if done {
+                break;
+            }
+        }
+        self.conn.busy_timeout(Duration::from_secs(5))?;
         Ok(done)
     }
 

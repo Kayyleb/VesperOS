@@ -28,6 +28,8 @@ const BATCH: Duration = Duration::from_secs(2);
 const BATCH_EVENTS: usize = 4096;
 /// How often to retry emptying the WAL after deletes when a reader blocked it.
 const CHECKPOINT_RETRY: Duration = Duration::from_secs(30);
+/// How long to wait before deleting the next few texts of deleted files.
+const TEXTS_PAUSE: Duration = Duration::from_millis(10);
 /// After the first half of a rename, how long to wait for the second.
 const PAIR_WAIT: Duration = Duration::from_millis(10);
 /// How often to try the writer lock again while another process holds it.
@@ -512,6 +514,12 @@ impl WriterThread {
                 .clean_in(&gate, store::unix_now())
                 .map_err(|e| e.private())?;
             let wait = clean_in.map_or(wait, |d| d.min(wait));
+            // And the next few texts of deleted files.
+            let wait = if engine.needs_checkpoint && engine.store.owes_texts() {
+                TEXTS_PAUSE.min(wait)
+            } else {
+                wait
+            };
             let timeout = {
                 let ms = wait.as_millis().min(i32::MAX as u128) as i32;
                 if timeout < 0 { ms } else { timeout.min(ms) }
@@ -724,9 +732,10 @@ impl WriterThread {
 fn forget_opens(engine: &mut Engine<Inotify>) -> crate::store::Result<bool> {
     engine.store.forget_opens()?;
     engine.store.take_deleted();
-    engine.needs_checkpoint = true;
-    engine.flush_deleted()?;
-    Ok(!engine.needs_checkpoint)
+    // The names index's alone holds opens: texts still to be deleted don't matter here.
+    let done = engine.store.checkpoint_names()?;
+    engine.needs_checkpoint = !done || engine.store.has_content();
+    Ok(done)
 }
 
 /// Deletes the remembered opens that faded out (and any past the cap), then checkpoints.
