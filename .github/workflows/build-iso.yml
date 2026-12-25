@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [vesper-branding, vesper-icons-fluent, vesper-launcher, vesper-search, vesper-settings, vesper-theme]
+        package: [calamares, vesper-branding, vesper-icons-fluent, vesper-launcher, vesper-search, vesper-settings, vesper-theme]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

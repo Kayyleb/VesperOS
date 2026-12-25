@@ -35,5 +35,5 @@ for changelog in src/*/debian/changelog; do
 	echo "stage-debs: ${1##*/}"
 done
 mkdir -p config/packages.chroot
-rm -f config/packages.chroot/vesper-*.deb
+rm -f config/packages.chroot/vesper-*.deb config/packages.chroot/calamares_*.deb
 cp "$new"/*.deb config/packages.chroot/

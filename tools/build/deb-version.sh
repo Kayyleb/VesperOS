@@ -49,8 +49,8 @@ sys.exit(1)
 PY
 }
 
-# Fluent's .orig archive isn't in git, only which one it is.
-pin() { git show "$1:tools/build/fetch-fluent.sh" | grep -E '^(TAG|COMMIT|SHA256)='; }
+# The .orig archives of others aren't in git, only which ones they are.
+pin() { git show "$1:tools/build/$pinned" | grep -E '^(TAG|COMMIT|SHA256)='; }
 
 check() {
 	package=$1 dir=src/$1
@@ -61,8 +61,13 @@ check() {
 	outside=$(sh tools/build/build-deb.sh outside "$package")
 	# shellcheck disable=SC2086 # one word per path
 	code=$(git diff --name-only "$base" HEAD -- $outside "$dir" ":(exclude)$dir/debian")
-	if [ "$package" = vesper-icons-fluent ] && [ "$(pin "$base")" != "$(pin HEAD)" ]; then
-		code=tools/build/fetch-fluent.sh
+	case $package in
+	calamares) pinned=fetch-calamares.sh ;;
+	vesper-icons-fluent) pinned=fetch-fluent.sh ;;
+	*) pinned= ;;
+	esac
+	if [ -n "$pinned" ] && [ "$(pin "$base")" != "$(pin HEAD)" ]; then
+		code=tools/build/$pinned
 	fi
 	packaging=$(git diff --name-only "$base" HEAD -- "$dir/debian")
 	old=$(version "$base" "$package")
@@ -75,7 +80,7 @@ check() {
 		echo "deb-version: the files above changed; $package $new needs a new version in debian/changelog, higher than $old" >&2
 		case $package in
 		vesper-search) echo 'deb-version: in Cargo.toml and Cargo.lock too' >&2 ;;
-		vesper-icons-fluent) ;;
+		calamares | vesper-icons-fluent) ;;
 		*) echo "deb-version: this writes it: sh tools/build/new-version.sh $package \"What changed\"" >&2 ;;
 		esac
 		status=1

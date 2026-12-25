@@ -11,8 +11,8 @@
 #              file is never packed, and leaves out one that was deleted
 #   fetch      write the source package's .orig archives: the package's files with what
 #              makes them (design/tokens.json, the generators, default-wallpapers/).
-#              vesper-search: also the crates of Cargo.lock, downloaded. vesper-icons-fluent:
-#              upstream's own archive, as pinned in tools/build/fetch-fluent.sh. With
+#              vesper-search: also the crates of Cargo.lock, downloaded. vesper-icons-fluent and
+#              calamares: upstream's own archive, as pinned in tools/build/fetch-*.sh. With
 #              ORIG_DIR=folder, take them from that published source package instead, if they
 #              hold the same
 #   build      add src/PACKAGE/debian, run dpkg-buildpackage, then lintian, whose errors fail
@@ -40,11 +40,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 source=$root/src/$package
 [ -n "$package" ] && [ -f "$source/debian/changelog" ] || die "no package src/$package/debian"
 
+pin='' # the script that fetches somebody else's archive
+outside=''
 case $package in
+calamares) pin=fetch-calamares.sh ;;
 vesper-branding)
 	outside='LICENSE design/tokens.json tools/gen/logo.py tools/gen/tokens.py tools/gen/wallpaper.py'
 	;;
-vesper-icons-fluent) outside= ;;
+vesper-icons-fluent) pin=fetch-fluent.sh ;;
 vesper-launcher) outside='LICENSE design/tokens.json tools/gen/launcher.py tools/gen/tokens.py' ;;
 vesper-theme)
 	outside='LICENSE default-wallpapers design/tokens.json tools/default-wallpapers.py tools/gen/colorschemes.py
@@ -73,12 +76,12 @@ vesper-search)
 	[ "$upstream" = "$(printf %s "$theirs" | sed 's/-/~/')" ] ||
 		die "debian/changelog says '$version', Cargo.toml '$theirs'"
 	;;
-vesper-icons-fluent)
-	theirs=$(sed -n 's/^TAG=//p' "$root/tools/build/fetch-fluent.sh")
-	[ "$upstream" = "$(printf %s "$theirs" | tr - .)" ] ||
-		die "debian/changelog says '$version', tools/build/fetch-fluent.sh '$theirs'"
-	;;
 esac
+if [ -n "$pin" ]; then
+	theirs=$(sed -n 's/^TAG=//p' "$root/tools/build/$pin")
+	[ "$upstream" = "$(printf %s "$theirs" | tr - .)" ] ||
+		die "debian/changelog says '$version', tools/build/$pin '$theirs'"
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -207,16 +210,16 @@ copyright)
 	cp "$work/copyright" "$source/debian/copyright"
 	;;
 fetch)
-	if [ "$package" = vesper-icons-fluent ]; then
+	if [ -n "$pin" ]; then
 		archive=$name.orig.tar.gz
 		if [ -n "${ORIG_DIR:-}" ]; then
 			published "$archive"
 			cp "$ORIG_DIR/$archive" "$out/$archive"
 		fi
 		# Downloads only what isn't there already, and checks it.
-		sh "$root/tools/build/fetch-fluent.sh" "$out/$archive"
+		sh "$root/tools/build/$pin" "$out/$archive"
 		[ -z "${ORIG_DIR:-}" ] || cmp "$ORIG_DIR/$archive" "$out/$archive" ||
-			die "$archive was published with other contents than tools/build/fetch-fluent.sh pins"
+			die "$archive was published with other contents than tools/build/$pin pins"
 		exit
 	fi
 	copy_files . "$work/$package-$upstream"

@@ -153,6 +153,18 @@ refuses "another archive under the same version" "vesper-icons-fluent 2026.07.27
 refuses "another archive with only a new revision" "needs a new version"
 { entry 2026.09.01-1+deb13; entry 2026.07.27-1+deb13; } >"$icons/changelog" && commit version
 passes "another archive with a new version"
+cala=$repo/src/calamares/debian
+centry() { printf 'calamares (%s) trixie; urgency=medium\n\n -- V <v@example.invalid>  date\n\n' "$1"; }
+cpin() { printf 'TAG=%s\nSHA256=%s\n' "$1" "$2" >"$repo/tools/build/fetch-calamares.sh"; }
+g checkout -q main && branch cala && mkdir -p "$cala" && centry 3.3.14-1+deb13 >"$cala/changelog" && cpin 3.3.14 1 && commit cala
+passes "calamares, new"
+g checkout -q main && g merge -q cala
+branch cpin && cpin 3.3.15 2 && commit cpin
+refuses "another Calamares under the same version" "calamares 3.3.14-1+deb13 needs a new version"
+centry 3.3.15-1+deb13 >"$cala/changelog" && commit cversion
+passes "another Calamares with a new version"
+branch cpatch && echo x >"$cala/rules" && commit cpatch
+refuses "a changed patch" "calamares 3.3.14-1+deb13 needs a new revision"
 branch both && echo x >"$icons/rules" && echo four >"$crate/src/main.rs" && commit both
 refuses "two changed packages" "vesper-icons-fluent 2026.07.27-1+deb13 needs a new revision"
 grep -q 'vesper-search 0.1.1-1+deb13 needs a new version' "$work/log" || fail "names only one of two packages"

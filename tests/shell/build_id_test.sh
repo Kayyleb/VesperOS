@@ -81,7 +81,7 @@ leave() { # PATH...
 }
 leave config/binary config/bootstrap config/chroot config/common config/source \
 	config/package-lists/live.list.chroot config/packages.chroot/vesper-search_0.1_amd64.deb \
-	config/packages.chroot/vesper-icons-fluent_1_all.deb \
+	config/packages.chroot/vesper-icons-fluent_1_all.deb config/packages.chroot/calamares_3_amd64.deb \
 	chroot.packages.install chroot.packages.live chroot.files binary.modified_timestamps \
 	vesper-amd64.hybrid.iso vesper-amd64.contents vesper-amd64.files vesper-amd64.packages \
 	test-7.iso build.log chroot/etc/passwd binary/live/x cache/x .build/config dist/vesper-search_0.1_amd64.deb
