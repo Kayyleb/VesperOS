@@ -229,6 +229,14 @@ off: the extraction thread stops and kills any worker, the readers and the write
   the FTS5 docs.)
 - `pending(id, mtime)`: files waiting for extraction, newest first.
 
+**A text goes with its file's row.** While the content index is attached, two TEMP triggers
+on `entries` set `docs.entry` to NULL in the same transaction as a row's deletion, or as a
+change of its inode, size or time to something else than the text was read with; the changed
+file is queued. So no search shows the text from then on, whatever path the change took
+(an event, a walk, an exclusion, a removed root), and `Store::checkpoint` deletes such texts
+before it empties the WALs. The two files' WALs don't commit as one: attaching compares
+`docs` with `entries` once more, for a crash in between.
+
 **Text before it is stored** (the same function for documents and queries, so they always
 agree, the lesson of M3's "one case folding"):
 
@@ -244,7 +252,11 @@ agree, the lesson of M3's "one case folding"):
    0.40 has no FTS5 tokenizer API, and an FFI one would be unsafe code reading untrusted
    text). Measured against single letters, triples and FTS5's trigram tokenizer in
    `docs/benchmarks/content-search-cjk-results.md`.
-3. `unicode61` then folds case and removes Latin diacritics (`résumé` finds `resume`);
+3. The index's text is folded with `store::fold_char`, as names and queries are, then
+   `unicode61` folds it again and removes Latin diacritics (`résumé` finds `resume`). Its own
+   folding goes by older Unicode tables, without the capitals of Georgian, for example, so
+   text in those was never found (content schema 3; names were always folded with
+   `fold_char`, so their index doesn't change);
    `M*` in its categories keeps Devanagari and other combining marks inside words. No
    stemming (Porter is English only).
 
@@ -311,7 +323,17 @@ What removes a text:
   is renamed (`mv Taxes .Taxes`, which doesn't touch the file) or excluded. So the writer
   checks again, in the same transaction as the insert: the file's current path from
   `entries`, the content rules for it, and a policy generation number taken when the file
-  was queued. If any differs, the text is dropped.
+  was queued. If any differs, the text is dropped. `put_text` itself refuses a text whose file
+  is gone or isn't what was read any more (it looks at the file itself), and queues it again.
+- **An edit within the same second that keeps the size** leaves the row in `entries` as it was,
+  so nothing there says the text is old. Step 2a must compare the `docs` identity with the
+  file at every change event, not only the row. A test for it comes with 2a.
+- **Damage found while deleting texts** is an error of `checkpoint`, which would end the writer's
+  whole session, file names included. Step 2a must catch it and make the content index again.
+- **After attaching and after a re-key** texts may wait to be deleted, and nothing starts that by
+  itself: step 2a calls `take_deleted` right after both and sets `needs_checkpoint` by it.
+- Taking texts out is slow (45 s for 500 documents with 28 MiB of text), so `checkpoint` does a
+  little per call and says that more is left; the writer does its other work in between.
 - At every start, on any power: each `docs` row is `lstat`ed through its path from
   `entries` (a few thousand calls per second at idle priority), and the content rules are
   applied to that path again (offline `ctl content skip` edits them while the daemon is
@@ -323,8 +345,10 @@ What removes a text:
 - An extractor version raised for a group queues that group's files again; their old text
   stays until the new text replaces it (the file hasn't changed).
 - A names rebuild (a new incarnation, at each M3 schema bump) gives `docs` rows
-  their new ids by matching `ino`, `size` and `mtime` (`dev` breaks ties). Rows that match
-  nothing, or more than one file, are deleted with their text. The text itself isn't
+  their new ids by matching `ino`, `size` and `mtime` (`dev` breaks ties). `entries` has the
+  time in whole seconds, so each file that matches is `lstat`ed: `mtime_ns` must be the
+  same, and `dev` or `ctime_ns` too. Rows that match nothing, or more than one file, are
+  deleted with their text, and a file that matched and got no text is queued. The text itself isn't
   touched: 1a's first version reinserted it, which took about 70 times as long as building
   the index.
 
