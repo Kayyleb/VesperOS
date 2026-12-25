@@ -425,7 +425,7 @@ for package in vesper-a vesper-b; do
 done
 staged() { (cd "$tree/config/packages.chroot" && ls); }
 stage() { sh "$tree/tools/build/stage-debs.sh" "$debs" >"$work/log" 2>&1; }
-refuses() {
+stage_refuses() {
     if stage; then fail "stage-debs accepted $1"; fi
     grep -Fq "$2" "$work/log" || { cat "$work/log" >&2; fail "stage-debs: wrong message for $1"; }
 }
@@ -440,7 +440,7 @@ echo older >"$tree/config/packages.chroot/calamares_1.0-1+deb13_amd64.deb"
 left=$tree/config/includes.chroot/usr/src/vesper
 mkdir -p "$left/wallpapers/Vesper"
 touch "$left/fluent-icon-theme.tar.gz" "$left/fluent-icon-theme.sha256" "$left/own"
-refuses "an older package" "0 .debs of vesper-b 2.0-1+deb13"
+stage_refuses "an older package" "0 .debs of vesper-b 2.0-1+deb13"
 echo b >"$debs/vesper-b_2.0-1+deb13_all.deb"
 stage || { cat "$work/log" >&2; fail stage-debs; }
 [ "$(ls "$left")" = own ] || fail "stage-debs must remove the old icon archive, and only that: $(ls "$left")"
@@ -458,7 +458,7 @@ if again; then fail "stage-debs accepted a folder without vesper-b"; fi
 [ -f "$tree/config/packages.chroot/vesper-a_2.0-1+deb13_amd64.deb" ] ||
     fail "stage-debs deleted a package it was given, and then stopped"
 echo b >"$debs/vesper-b_2.0-1+deb13_amd64.deb"
-refuses "two of a package" "2 .debs of vesper-b"
+stage_refuses "two of a package" "2 .debs of vesper-b"
 if sh "$tree/tools/build/stage-debs.sh" "$work/nowhere" >/dev/null 2>&1; then fail "stage-debs accepted a missing folder"; fi
 echo 'PASS: stage-debs.sh'
 
