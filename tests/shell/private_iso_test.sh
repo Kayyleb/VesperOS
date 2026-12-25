@@ -29,13 +29,14 @@ BY_HAND = "github.event_name == 'workflow_dispatch'"
 # Vesper's own packages and their source packages (.dsc, .tar.* and what built them) are in
 # dist/; .tar.gz is Fluent's own archive. MANIFEST.json and unowned.txt hold names, versions and
 # checksums only (tools/build/source-bundle.py).
-PLAIN = {'build.log', 'boot-shots/', 'install-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc', 'dist/*.tar.gz',
-         'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
+PLAIN = {'build.log', 'boot-shots/', 'install-shots/', 'beside-shots/', '_site', '~/.cargo/registry', 'dist/*.deb', 'dist/*.dsc',
+         'dist/*.tar.gz', 'dist/*.tar.xz', 'dist/*.buildinfo', 'dist/*.changes', 'dist/MANIFEST.json', 'dist/unowned.txt'}
 # The only commands that may name an ISO, each the whole of its step.
 ISO_COMMANDS = {
     'make iso VESPER_DEBS=dist',
     """sh tests/boot/boot-smoke.sh "$(ls -1 *.iso | head -n 1)" boot-shots 420 '#eceef1' '#17181b'""",
     'sh tests/boot/install-test.sh "$(ls -1 *.iso | head -n 1)" install-shots',
+    'sh tests/boot/install-test.sh --beside "$(ls -1 *.iso | head -n 1)" beside-shots',
 }
 HANDS_OVER = {'actions/upload-artifact', 'actions/upload-pages-artifact', 'actions/cache'}
 HARMLESS = {'actions/checkout', 'actions/download-artifact', 'actions/configure-pages', 'actions/deploy-pages',
@@ -124,6 +125,7 @@ planted 'another action' 's/uses: actions\/upload-artifact@/uses: ncipollo\/rele
 planted 'a copy among the screenshots' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: cp *.iso boot-shots\//'
 planted 'the system taken out of the ISO' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: cp build\/live\/filesystem.squashfs dist\//'
 planted 'a copy behind the install test' 's/^\(        run: sh tests\/boot\/install-test\.sh .*\)$/\1 \&\& cp *.iso install-shots\//'
+planted 'a copy behind the test beside another system' 's/^\(        run: sh tests\/boot\/install-test\.sh --beside .*\)$/\1 \&\& cp *.iso beside-shots\//'
 planted 'a copy behind the boot test' 's/^\(          sh tests\/boot\/boot-smoke\.sh .*\)$/\1; cp *.iso boot-shots\//'
 planted 'an upload by curl' 's/^        run: sh tests\/boot\/check-initrd\.sh.*/        run: curl -T thing https:\/\/example.invalid/'
 # A build started by hand must stop at once without a key, not after an hour.
