@@ -57,8 +57,8 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 - By hand before a release: a German keyboard with a passphrase that differs from US. Done once
   on 2026-12-24 with Debian 13 on arm64 and these steps: two wrong passphrases, then `zyzzy-horse`
   on German keys, open in about 3 s.
-- The initrd has the drivers of real keyboards, but not of QEMU's virtio one; `modules.d/vesper`
-  adds it.
+- The initrd has the drivers of real keyboards, but not of QEMU's virtio one; the hook
+  `vesper-keyboard` adds it.
 
 ## What it costs
 

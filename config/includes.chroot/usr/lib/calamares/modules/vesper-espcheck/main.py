@@ -4,7 +4,8 @@
 # - The EFI partition (ESP) chosen for Vesper already has a Debian boot loader
 #   (EFI/debian/grub.cfg). Debian's signed GRUB, which Vesper uses too, always reads that
 #   file on its own ESP, so the computer would start Debian's menu and never reach Vesper's.
-# - An encrypted / without an unencrypted /boot: GRUB can't open the disk (partition.conf).
+# - An encrypted /boot, or an encrypted / without a /boot: GRUB can't open the disk
+#   (partition.conf).
 # - / or /boot would keep what is on them. An earlier Vesper there may have left the key that
 #   opens the disk in an initrd, and Calamares neither notices nor removes it.
 # - "Replace a partition" or "Install alongside" on a disk with an old partition table (MBR),
@@ -77,7 +78,7 @@ PLAN_AGAIN = (
     "Vesper\" again and choose \"Manual partitioning\".\n"
 )
 BOOT_STEPS = PLAN_AGAIN + (
-    "Besides the encrypted partition for / create one of 2 GiB, ext4, not encrypted, with the "
+    "Besides the partition for / create one of 2 GiB, ext4, not encrypted, with the "
     "mount point /boot. Or choose \"Erase disk\", which does this by itself."
 )
 FORMAT_STEPS = PLAN_AGAIN + "Edit the partition and choose \"Format\". That deletes what is on it."
@@ -260,7 +261,10 @@ def check_plan_system(plan, choice):
             return refuse("The partition {} ({}) would keep what is on it. Vesper needs it empty: files of "
                           "an earlier system there could stop Vesper from starting, or give away the key to "
                           "an encrypted disk.".format(row["device"], row["mountPoint"]), FORMAT_STEPS)
-    if root["encrypted"] and (not boot or boot["encrypted"]):
+    if boot and boot["encrypted"]:
+        return refuse("The partition for /boot would be encrypted. The computer could not open it when it "
+                      "starts.", BOOT_STEPS)
+    if root["encrypted"] and not boot:
         return refuse("The partition for Vesper would be encrypted, without an unencrypted partition for /boot. "
                       "The computer could not open it when it starts.", BOOT_STEPS)
     if choice in ("replace", "alongside"):

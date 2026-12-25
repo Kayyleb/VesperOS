@@ -441,6 +441,11 @@ passes 'a good image'
 [ "$(installed_with passphrase | tr -d '\n' | wc -c | tr -d ' ')" = 16 ] && [ "$(installed_with password | tr -d '\n' | wc -c | tr -d ' ')" = 16 ] ||
 	fail 'the passphrase or password was not typed whole'
 [ "$(installed_with passphrase)" != "$(installed_with password)" ] || fail 'one secret for both'
+# The installer refuses a word with several letters next to their neighbours in the alphabet.
+printf '%s\n%s\n' "$(installed_with passphrase)" "$(installed_with password)" | python3 -I -c '
+import sys
+sys.exit(any(abs(ord(a) - ord(b)) < 2 for word in sys.stdin.read().split() for a, b in zip(word, word[1:])))' ||
+	fail 'a password the installer could find too systematic'
 [ -z "$(installed_with host)" ] || fail "changed the computer's suggested name"
 installed_with login | grep -Eqx 't[a-z]{6}' || fail 'another account name'
 for page in live installer location keyboard partitions encrypted users summary installed passphrase passphrase-refused login desktop; do

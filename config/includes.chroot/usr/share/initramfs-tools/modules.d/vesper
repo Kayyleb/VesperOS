@@ -1,4 +1,0 @@
-# Vesper: the keyboard of some virtual machines (QEMU's virtio-keyboard). Debian's initrd has
-# the drivers of real keyboards but not this one, and without it nobody can type the disk's
-# passphrase there.
-virtio_input

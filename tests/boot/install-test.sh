@@ -402,12 +402,19 @@ done
 tmp=$(mktemp -d) && chmod 700 "$tmp" && cd "$tmp" && mkdir public || fail 'no temporary directory'
 cp "$vars" vars.fd && chmod u+w vars.fd && ln -s "$iso" live.iso &&
 	qemu-img create -q -f qcow2 disk.qcow2 40G || fail 'cannot prepare the machine'
-# None that look alike, and enough of them for the installer's password check.
+# None that look alike, and enough of them for the installer's password check. That also
+# refuses what it finds "too systematic": five or so letters next to their neighbours in the
+# alphabet, which one random word in a thousand has.
 user=t$(python3 -I -c 'import secrets; print("".join(secrets.choice("abcdefghkmnprstu") for _ in range(6)))')
 python3 -I -c '
 import secrets
 for name in "passphrase", "password":
-    print(name + "=" + "".join(secrets.choice("abcdefghkmnprstuvwxyz23456789") for _ in range(16)))
+    word = ""
+    while len(word) < 16:
+        char = secrets.choice("abcdefghkmnprstuvwxyz23456789")
+        if not word or abs(ord(char) - ord(word[-1])) > 1:
+            word += char
+    print(name + "=" + word)
 ' >typed && sed 's/^[a-z]*=//' typed >secrets && [ "$(wc -l <secrets)" -eq 2 ] || fail 'cannot make up a password'
 
 echo "user=$user" >guest-values

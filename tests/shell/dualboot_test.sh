@@ -867,7 +867,7 @@ for firmware in ("efi", "bios"):
         label = firmware + ", " + choice
         passes(label + ", encrypted", start + plan(efi, boot, closed), choice=choice, firmwareType=firmware)
         passes(label + ", not encrypted", start + plan(efi, boot, root), choice=choice, firmwareType=firmware)
-        for rows in ((efi, closed), (efi, ("", "/boot", True, "secret"), closed)):
+        for rows in ((efi, closed), (efi, ("", "/boot", True, "secret"), closed), (efi, ("", "/boot", True, "secret"), root)):
             message = refused(label + ", encrypted without /boot", start + plan(*rows), choice=choice, firmwareType=firmware)
             assert "mount point /boot" in message and "not encrypted" in message, message
     passes("an encrypted /home as well", start + plan(efi, boot, closed, ("", "/home", True, "secret")), firmwareType=firmware)

@@ -172,7 +172,7 @@ image $1
      9.0 usr/lib/firmware/i915
 EOF
 	echo "image $1" >>"$work/modules"
-	printf '%s yes\n' nvme ahci xhci_pci usb_storage e1000e r8169 >>"$work/modules"
+	printf '%s yes\n' nvme ahci xhci_pci usb_storage e1000e r8169 usbhid hid_generic i2c_hid_acpi virtio_input >>"$work/modules"
 	printf '%s no\n' nfp liquidio cxgb4 bnx2x qed csiostor >>"$work/modules"
 }
 report() {
@@ -215,7 +215,7 @@ for image in initrd.img-6.12 initrd.img-6.13; do
 	for f in netronome liquidio cxgb4 bnx2x qed; do
 		rejects "$image: firmware $f is still there" "${last}s/^     9.0 .*/&~     2.0 usr\/lib\/firmware\/$f/;y/~/\n/"
 	done
-	for m in nvme ahci xhci_pci usb_storage e1000e r8169; do
+	for m in nvme ahci xhci_pci usb_storage e1000e r8169 usbhid hid_generic i2c_hid_acpi virtio_input; do
 		rejects "$image: driver $m is missing" "${last}s/^$m yes/$m no/"
 	done
 	for m in nfp liquidio cxgb4 bnx2x qed csiostor; do

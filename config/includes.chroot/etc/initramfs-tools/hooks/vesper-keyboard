@@ -1,0 +1,13 @@
+#!/bin/sh
+# The keyboard of some virtual machines (QEMU's virtio-keyboard). Debian's initrd has the
+# drivers of real keyboards but not this one, and without it nobody can type the disk's
+# passphrase there. It is only put in; it loads where there is such a keyboard. In the
+# initrds MODULES=dep or list make, the person has chosen the drivers.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in
+prereqs) prereqs; exit 0 ;;
+esac
+[ "${MODULES:-most}" = most ] || exit 0
+. /usr/share/initramfs-tools/hook-functions
+manual_add_modules virtio_input
