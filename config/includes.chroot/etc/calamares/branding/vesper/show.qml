@@ -70,7 +70,7 @@ Presentation {
                     font.family: "Inter"
                     font.pixelSize: 16
                     color: "#55575f"
-                    text: qsTr("If you encrypted the disk, you need it at every start. Nobody can recover it: without it, your files are lost.")
+                    text: qsTr("If you encrypted the disk, you need it at every start. Nobody can recover it: without it, the encrypted files are lost.")
                 }
             }
         }
