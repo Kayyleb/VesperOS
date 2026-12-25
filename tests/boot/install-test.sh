@@ -430,17 +430,18 @@ text = sys.stdin.read().rpartition("Building partition information map")[2]
 disks = re.findall(r"partitions on \"(.*?)\"", text)
 found = []
 for block in text.split("mapping for ")[1:]:
-    row = []
+    row = [re.match(r"\"(.*?)\" ", block)[1]]  # empty for a new one
     for name in "mountPoint:", "fs:", "fsName", "claimed":
         match = re.search(r"^ +" + name + r" : +\"(.*?)\"", block, re.M)
         row.append(match[1] if match else None)
-    if row[1] != "unknown":
+    if row[2] != "unknown":
         found.append(row)
-want = [["/boot", "ext4", "ext4", "true"], ["/", "ext4", "luks2", "true"]]
+want = [["", "/boot", "ext4", "ext4", "true"], ["", "/", "ext4", "luks2", "true"]]
 if sys.argv[1:]:
-    want = [["/boot/efi", "fat32", "fat32", "false"], ["", "ntfs", "ntfs", "false"], *want, ["", "ntfs", "ntfs", "false"]]
+    want = [["/dev/vda1", "/boot/efi", "fat32", "fat32", "false"], ["/dev/vda3", "", "ntfs", "ntfs", "false"],
+            *want, ["/dev/vda4", "", "ntfs", "ntfs", "false"]]
 else:
-    want = [["/boot/efi", "fat32", "fat32", "true"], *want]
+    want = [["", "/boot/efi", "fat32", "fat32", "true"], *want]
 if disks != ["/dev/vda"] or found != want:
     print(f"the installer plans {found} on {disks}")
 ' ${beside:+beside} 2>&1)
@@ -633,7 +634,7 @@ bad=$(printf '%s\n' "$answers" | grep '^bad')
 [ -z "$bad" ] || fail 'the installed system is not as it should be (installed-status.txt)' "$bad"
 if [ -n "$beside" ]; then
 	from=0
-	! has installed-status '^| not aligned: ' ||
+	! has installed-status '^[|] not aligned: ' ||
 		warn "Vesper's partitions do not start on a 4 KiB boundary (installed-status.txt); that can be slower"
 	neighbour_starts menu
 	plain <menu-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail "the other system did not start from Vesper's menu"

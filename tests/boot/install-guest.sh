@@ -294,7 +294,7 @@ check_neighbour() (
 		function start() { split($2, part, "="); return part[2] + 0 }
 		/^=$/ { now = 1; next }
 		!now { was[$1] = $0; from[$1] = start(); long[$1] = size(); count++; next }
-		{ seen++ }
+		{ seen++; is[$1] = 1 }
 		$1 == 3 {
 			room = from[3] + long[3]
 			if (size() >= long[3]) print "C: is as big as before"
@@ -303,18 +303,25 @@ check_neighbour() (
 		}
 		$1 in was { if ($0 != was[$1]) print "partition " $1 " was " was[$1] " and is " $0; next }
 		start() < end || start() + size() > room { print "partition " $1 " is not in the room C: gave up: " $0 }
-		END { if (seen != count + 2) print seen " partitions" }')
+		END {
+			for (number in was) if (!(number in is)) print "partition " number " is gone"
+			if (seen != count + 2) print seen " partitions"
+		}')
 	[ -z "$said" ] || wrong "$said"
-	said=$(cd "$root/boot/efi" && printf '%s\n' "$neighbour_efi" | sha256sum -c 2>&1) || wrong "on the EFI partition: $said"
-	[ "$(names "$root/boot/efi/EFI/BOOT" | wc -w)" -eq 1 ] || wrong "in EFI/BOOT: $(names "$root/boot/efi/EFI/BOOT")"
-	at=$(mktemp -d) || wrong 'no temporary directory'
+	said=$(cd "$root/boot/efi" && printf '%s\n' "$neighbour_efi" | sha256sum -c - 2>&1) || wrong "on the EFI partition: $said"
+	# And no others beside them, but for Vesper's own folder. FAT ignores case.
+	said=$(cd "$root/boot/efi" && find EFI -type f | tr '[:upper:]' '[:lower:]' | grep -v '^efi/vesper/' | LC_ALL=C sort) || wrong 'cannot read the EFI partition'
+	[ "$said" = "$(printf '%s\n' "$neighbour_efi" | sed 's/^[^ ]*  //' | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort)" ] ||
+		wrong "on the EFI partition there are: $(printf %s "$said" | tr '\n' ' ')"
+	at=$(mktemp -d "${TMPDIR:-/tmp}/neighbour.XXXXXX") || wrong 'no temporary directory'
 	for pair in "3:$neighbour_windows" "4:$neighbour_recovery"; do
 		mount -t ntfs-3g -o ro "$disk${pair%%:*}" "$at" || wrong "cannot open partition ${pair%%:*}"
-		said=$(cd "$at" && printf '%s\n' "${pair#*:}" | sha256sum -c 2>&1)
+		said=$(cd "$at" && printf '%s\n' "${pair#*:}" | sha256sum -c - 2>&1)
 		good=$?
 		umount "$at" || wrong "cannot close partition ${pair%%:*}"
 		[ "$good" -eq 0 ] || wrong "on partition ${pair%%:*}: $said"
 	done
+	rmdir "$at"
 	[ -n "$(menu_entry)" ] || wrong "the other system is not in Vesper's boot menu"
 )
 
