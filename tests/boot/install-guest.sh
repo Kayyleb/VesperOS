@@ -306,7 +306,7 @@ check_neighbour() (
 		END {
 			for (number in was) if (!(number in is)) print "partition " number " is gone"
 			if (seen != count + 2) print seen " partitions"
-		}')
+		}') || wrong 'cannot compare the partitions'
 	[ -z "$said" ] || wrong "$said"
 	said=$(cd "$root/boot/efi" && printf '%s\n' "$neighbour_efi" | sha256sum -c - 2>&1) || wrong "on the EFI partition: $said"
 	# And no others beside them, but for Vesper's own folder. FAT ignores case.

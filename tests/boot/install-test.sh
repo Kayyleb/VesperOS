@@ -285,10 +285,10 @@ next_page() {
 }
 
 # pick_partition: C:, in the bar "Current", which is long and nearly all C:. Its height depends
-# on fonts, so a click that meets nothing is tried a little higher or lower; between the
-# fields for the passphrase and the bar "After" there is nothing else that takes a click.
+# on fonts, so a click that meets nothing is tried a little higher or lower. Below the bar are
+# the partitions' names, which take clicks too: only C: will do.
 pick_partition() {
-	for height in 550 540 560 530 570; do
+	for height in 530 540 520 550 510; do
 		mark calamares
 		monitor "click 600 $height"
 		if await 5 calamares 'Partition selected for Alongside'; then
@@ -354,21 +354,24 @@ partitions() {
 }
 
 # With "Install alongside" the log says nothing when the two are the same, so Alt+N has to show
-# it. If they are not, it types an "n" into the field, which is emptied then.
+# it. If they are not, it types an "n" into the field, which is emptied then. But the page
+# may also only be slow, and then a second try types into the next one, where all can read it:
+# no pictures from there until users has put that right. It goes back a page if need be.
 passphrase_beside() {
+	mark calamares
 	for try in 1 2 3; do
 		secret passphrase
 		keys tab
 		secret passphrase
 		sleep 2
 		shot encrypted
-		mark calamares
 		keys alt-n
-		if await 10 calamares 'No password supplied'; then
+		if await 30 calamares 'No password supplied'; then
 			sleep 2
 			shot users
 			return
 		fi
+		private=yes
 		keys ctrl-a backspace shift-tab ctrl-a backspace
 	done
 	fail 'the installer did not take the passphrase'
@@ -637,7 +640,10 @@ if [ -n "$beside" ]; then
 	! has installed-status '^[|] not aligned: ' ||
 		warn "Vesper's partitions do not start on a 4 KiB boundary (installed-status.txt); that can be slower"
 	neighbour_starts menu
-	plain <menu-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail "the other system did not start from Vesper's menu"
+	# Vesper's entry and no other: after one that fails the firmware tries the next, which would do without the menu.
+	starts=$(plain <menu-serial.raw | grep -a 'BdsDxe: starting ')
+	[ "$(printf '%s\n' "$starts" | grep -c .)" -eq 1 ] && printf '%s\n' "$starts" | grep -Eq 'starting Boot[0-9A-F]+ "vesper"' ||
+		fail "the other system did not start from Vesper's menu"
 	cp "$vars" vars.fd || fail 'cannot reset the firmware'
 	neighbour_starts forgotten
 	! plain <forgotten-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail 'the firmware has not forgotten Vesper'

@@ -184,6 +184,8 @@ def start():
         if fault == phase + "-entry":
             entry = not entry
         write("serial", "BdsDxe: starting Boot0003 " + (vesper if entry else other))
+        if fault == phase + "-fallback":
+            write("serial", "BdsDxe: starting Boot0002 " + other)
         if state["beside"] and fault != phase + "-hang":
             letter, checksum = state["beside"]
             write("serial", "letter wrong" if fault == phase + "-letter" else letter,
@@ -214,6 +216,9 @@ def later():
     (sim / "pending").unlink()
     if what == "opened":
         state["lines"] += 1
+        return
+    if what == "users":
+        log("WARNING: libpwquality error -20 No password supplied ")
         return
     if what == "desktop":
         state["page"] = "desktop"
@@ -350,7 +355,11 @@ def press(name):
             state.update(page="partitions", focus="")
         elif page == "partitions" and state.get("chosen") and (not state["alongside"] or state["picked"]) and (state.get("confirmed") or not state["encrypt"]):
             state.update(page="users", focus="name", fields=dict(state["fields"]))
-            log("WARNING: libpwquality error -20 No password supplied ")
+            if fault == "slow-users" and not state.get("slow"):
+                state["slow"] = True
+                pending("users", 45)
+            else:
+                log("WARNING: libpwquality error -20 No password supplied ")
         elif page == "partitions" and state["alongside"]:
             type_in("n")
         elif page == "users" and state["fields"].get("word1") and state["fields"]["word1"] == state["fields"].get("word2"):
@@ -481,7 +490,7 @@ def simulate(request):
                 key(name)
         elif kind == "click":
             x, y = map(int, rest.split())
-            height = {"high-bar": 539, "low-bar": 559}.get(fault, 549)
+            height = {"high-bar": 519, "low-bar": 539}.get(fault, 529)
             if (state["page"] == "partitions" and state["chosen"] and state["alongside"] and state["tablet"]
                     and fault != "miss-bar" and 375 <= x <= 1135 and abs(y - height) <= 3):
                 state["picked"] = True
@@ -546,6 +555,8 @@ run() {
 	wait "$simulator" 2>/dev/null || :
 	simulator=
 	[ -z "$(find "$work" -mindepth 1 -maxdepth 1 -name 'tmp.*')" ] || fail 'left its temporary files'
+	# The test goes on without a picture that fails, so the made-up machine's word counts.
+	if grep '^AssertionError: .* in a picture' "$SIM/machine.log" >&2; then fail 'took a picture that shows a secret'; fi
 }
 passes() {
 	what=$1
@@ -1112,6 +1123,8 @@ beside_pass() {
     alignment) grep -q '^::warning::.*4 KiB' "$work/said" || fail 'missing alignment warning' ;;
     high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
     drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 4 ] || fail 'no passphrase retry' ;;
+    slow-users)
+        grep -q '^users: text 16$' "$SIM/requests" || fail 'typed no passphrase on the Users page' ;;
     drop-user-tab)
         grep -qx 'users: keys alt-b' "$SIM/requests" &&
             [ "$(grep -c '^partitions: click ' "$SIM/requests")" -ge 2 ] || fail 'no reselection after Back' ;;
@@ -1197,6 +1210,11 @@ TABLE
             bad neighbour "${pair#*|}"
             unmounted "$pair"
         done
+        cp "$guest/good" "$guest/dump"
+        printf '#!/bin/sh\nexit 2\n' >"$GUEST_BIN/awk"
+        chmod +x "$GUEST_BIN/awk"
+        bad neighbour 'cannot compare the partitions'
+        rm "$GUEST_BIN/awk"
         sed 's/vda4 :/vda7 :/' "$guest/good" >"$guest/dump"
         bad neighbour 'partition 7 is not in the room'
         grep -q 'partition 4 is gone' "$guest/dev/ttyS1" || fail 'does not miss partition 4'
@@ -1254,7 +1272,7 @@ caught_mutant() {
     grep -Fq "$message" "$work/result" || { cat "$work/result" >&2; fail "$edit failed for another reason"; }
 }
 beside_cases() {
-    for fault in normal alignment high-bar low-bar drop-pass1 drop-pass2 drop-user-tab; do job beside_pass "$fault"; done
+    for fault in normal alignment high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
     job beside_refused erase-only 'did not take the choice Config::Alongside'
     job beside_refused miss-bar 'no click picked the partition to shrink'
     job beside_refused wrong-part 'picked another partition than C:'
@@ -1271,6 +1289,7 @@ beside_cases() {
         done
     done
     job beside_refused menu-entry "did not start from Vesper's menu"
+    job beside_refused menu-fallback "did not start from Vesper's menu"
     job beside_refused forgotten-entry 'the firmware has not forgotten Vesper'
     job beside_refused maker 'cannot make the disk with another system on it'
     for group in tables boot volumes menu BOOT-changed BOOT-missing BOOT-added Microsoft-changed Microsoft-missing Microsoft-added; do
@@ -1291,6 +1310,8 @@ beside_cases() {
     job caught_mutant install-test.sh 's/^check_plan() {$/check_plan() { return 0;/' 'passes with the fault format-efi' beside_refused format-efi 'the plan on the Summary page'
     job caught_mutant install-guest.sh '/if (\$0 != was/s/if (.*) print/if (0) print/' 'partition 1 was' neighbour_guest tables
     job caught_mutant install-guest.sh '/umount "\$at"/d' 'cannot open partition 4' neighbour_guest tables
+    job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/private=yes/:/' 'took a picture that shows a secret' \
+        beside_pass slow-users
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }
 # Each manifest entry starts a fresh shell with its own temporary directory and clock.

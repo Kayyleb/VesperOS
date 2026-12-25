@@ -8,7 +8,7 @@
 # here. In its place, under the names and in the folders Windows uses, is a small program (GRUB
 # with its own menu inside). It finds C:, shows a letter that lies there and the checksum of a
 # big file beside it, and turns the machine off. So it starts only if the firmware still finds
-# it, and says the right thing only if C: is still whole.
+# it, and says the right thing only if it can still read those two files as they were.
 #
 # DISK is a raw image, 64 GiB, nearly all of it holes. VALUES gets what install-guest.sh
 # compares with, as lines for a shell. SAYS gets the two lines the program shows. No root needed.

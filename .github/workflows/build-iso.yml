@@ -42,7 +42,7 @@ jobs:
           test -z "$(git status --porcelain)" || { echo "run make gen and commit the result"; exit 1; }
       - name: Check package lists resolve on trixie
         run: make check-packages
-      # About 15 minutes, so not for every push: on main, by hand, and when a branch changes
+      # About 20 minutes, so not for every push: on main, by hand, and when a branch changes
       # something that installing or starting from the disk depends on.
       - name: Does this need the install test?
         id: install
