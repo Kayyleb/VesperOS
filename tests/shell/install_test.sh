@@ -1119,8 +1119,7 @@ beside_pass() {
         for phase in menu forgotten; do
             grep -q 'letter ab12cd' "$work/shots/$phase-serial.txt" || fail "$phase did not run"
         done
-        if grep -q '^::warning::.*4 KiB' "$work/said"; then fail 'alignment warning for an aligned disk'; fi ;;
-    alignment) grep -q '^::warning::.*4 KiB' "$work/said" || fail 'missing alignment warning' ;;
+        ;;
     high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
     drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 4 ] || fail 'no passphrase retry' ;;
     slow-users)
@@ -1272,12 +1271,13 @@ caught_mutant() {
     grep -Fq "$message" "$work/result" || { cat "$work/result" >&2; fail "$edit failed for another reason"; }
 }
 beside_cases() {
-    for fault in normal alignment high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
+    for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
     job beside_refused erase-only 'did not take the choice Config::Alongside'
     job beside_refused miss-bar 'no click picked the partition to shrink'
     job beside_refused wrong-part 'picked another partition than C:'
     for fault in format-efi format-ntfs mount-ntfs plain; do job beside_refused "$fault" 'the plan on the Summary page'; done
     job beside_refused other-efi 'the plan on the Summary page'
+    job beside_refused alignment 'does not start on a whole MiB'
     job beside_refused missing-neighbour 'the check "neighbour" did not answer exactly once'
     job beside_refused bad-neighbour 'the installed system is not as it should be'
     for phase in menu forgotten; do

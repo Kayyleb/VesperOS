@@ -637,8 +637,7 @@ bad=$(printf '%s\n' "$answers" | grep '^bad')
 [ -z "$bad" ] || fail 'the installed system is not as it should be (installed-status.txt)' "$bad"
 if [ -n "$beside" ]; then
 	from=0
-	! has installed-status '^[|] not aligned: ' ||
-		warn "Vesper's partitions do not start on a 4 KiB boundary (installed-status.txt); that can be slower"
+	! has installed-status '^[|] not aligned: ' || fail 'a partition does not start on a whole MiB (installed-status.txt)'
 	neighbour_starts menu
 	# Vesper's entry and no other: after one that fails the firmware tries the next, which would do without the menu.
 	starts=$(plain <menu-serial.raw | grep -a 'BdsDxe: starting ')

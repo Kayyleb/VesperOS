@@ -414,9 +414,10 @@ installed() {
 		apt-mark showmanual | grep -E 'calamares|live-|kdialog'
 	} 2>&1 | tell
 	if [ -n "${neighbour_table:-}" ]; then
-		# A disk reads and writes 4 KiB at a time, or more; a partition that starts in between is slower.
+		# A disk reads and writes 4 KiB at a time, or more, and a partition that starts in between can
+		# be slower. Every tool starts them on a whole MiB, Calamares with our patch (src/calamares).
 		for start in /sys/class/block/vda*/start; do
-			[ $(($(cat "$start") % 8)) -eq 0 ] || say "| not aligned: $start $(cat "$start")"
+			[ $(($(cat "$start") % 2048)) -eq 0 ] || say "| not aligned: $start $(cat "$start")"
 		done
 		# Next time, and only then, GRUB starts the other system, as if it had been picked in the menu.
 		grub-reboot "$(menu_entry)" 2>&1 | tell
