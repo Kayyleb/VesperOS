@@ -284,6 +284,7 @@ def press(name):
         if page == "keyboard":
             state["popup"] = True
         elif state["focus"] == "erase":
+            state["encrypt"] = state["encrypt"] or (not state["chosen"] and fault != "not-ticked")
             state["chosen"] = True
             log('InstallChoice Config::Erase "erase" ')
         elif state["focus"] == "encrypt":
@@ -472,12 +473,12 @@ passes 'a second run'
 # Keys lost on the way, one a run (counted from the first): Alt+N, the choice of the disk,
 # "Encrypt system", letters of the passphrase, a Tab between the account's fields, a letter
 # and Enter at each question for the passphrase, and a letter at the login. INSTALL_TEST_LOST names others.
-for key in ${INSTALL_TEST_LOST:-3 7 9 14 45 73 115 121 131 155}; do
+for key in ${INSTALL_TEST_LOST:-3 7 9 13 44 72 114 120 130 154}; do
 	run LOST="$key"
 	[ "$status" = 0 ] || { cat "$work/said" "$SIM/requests" >&2; fail "lost key $key"; }
 done
 # That Tab puts the password in the computer's name: no picture then, when one is due either.
-passes 'a password in the wrong field' LOST=73 HURRY_LIVE=35
+passes 'a password in the wrong field' LOST=72 HURRY_LIVE=35
 
 # typed_at PAGE: how often something was typed there.
 typed_at() { grep -c "^$1: text" "$SIM/requests" || :; }
@@ -491,6 +492,7 @@ refused never-ends 'did not finish within 25 minutes'
 refused qemu-dies 'QEMU ended by itself'
 refused monitor-fails 'the monitor did not take'
 refused fallback "did not start Vesper's own entry"
+refused not-ticked '"Encrypt system" is not ticked from the start'
 for fault in closed-boot luks1 swap-partition; do refused "$fault" 'the plan on the Summary page is not the one asked for'; done
 refused no-question 'did not ask for the passphrase'
 refused grub-asks 'GRUB asked for the passphrase too' 1

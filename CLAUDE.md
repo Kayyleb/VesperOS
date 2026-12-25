@@ -19,7 +19,7 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 - Base: Debian 13 "trixie" stable. Newer Plasma or Mesa via Backports if needed.
 - Desktop: KDE Plasma 6 on Wayland. Chosen over GNOME for easier dock and launcher theming.
 - Image build: live-build inside a `debian:trixie` container (`make iso`) and GitHub Actions.
-- Installer: Calamares, with encryption offered.
+- Installer: Calamares, with encryption on by default (owner, 2026-12-24).
 - Theme: one neutral zinc scale, mirrored light and dark. Accent is a user setting, Neutral
   is the default. Tokens are in `design/tokens.json` (table in
   `docs/DESIGN.md`); `make gen` turns them into color schemes and wallpapers.

@@ -61,6 +61,37 @@ Presentation {
                     font.pixelSize: 28
                     font.weight: Font.DemiBold
                     color: "#17181b"
+                    text: qsTr("Keep your passphrase safe")
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    font.family: "Inter"
+                    font.pixelSize: 16
+                    color: "#55575f"
+                    text: qsTr("If you encrypted the disk, you need it at every start. Nobody can recover it: without it, your files are lost.")
+                }
+            }
+        }
+    }
+
+    Slide {
+        Rectangle {
+            anchors.fill: parent
+            color: "#eceef1"
+            Column {
+                anchors.centerIn: parent
+                width: parent.width * 0.8
+                spacing: 12
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    font.family: "Inter"
+                    font.pixelSize: 28
+                    font.weight: Font.DemiBold
+                    color: "#17181b"
                     text: qsTr("Private by default")
                 }
                 Text {

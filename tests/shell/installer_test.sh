@@ -973,13 +973,14 @@ partitionLayout:
       mountPoint: "/"
       size: 100%
 luksGeneration: luks2
+preCheckEncryption: true
 userSwapChoices: [ file ]
 initialSwapChoice: file
 showNotEncryptedBootMessage: false
 EOF
     diff -u "$work/partition.expected" "$work/partition.actual"
 }
-run_case 'installer: an unencrypted /boot, the rest for /, LUKS2 and a swap file' check_partition_conf
+run_case 'installer: an unencrypted /boot, the rest for /, LUKS2, encryption ticked and a swap file' check_partition_conf
 check_no_hibernation() {
     for key in AllowHibernation AllowHybridSleep AllowSuspendThenHibernate; do
         grep -qx "$key=no" "$includes/usr/lib/systemd/sleep.conf.d/vesper.conf"

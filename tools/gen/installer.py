@@ -32,6 +32,8 @@ TEXT_MIN = 4.5
 # Installer slides: only what the image already does (see README "Do not claim").
 SLIDES = [
     ("Installing Vesper", "This takes a few minutes. You can keep using the live session."),
+    ("Keep your passphrase safe",
+     "If you encrypted the disk, you need it at every start. Nobody can recover it: without it, your files are lost."),
     ("Private by default", "No telemetry. The firewall blocks incoming connections."),
     ("More apps", "Discover installs apps from Debian and Flathub."),
 ]

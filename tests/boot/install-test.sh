@@ -4,7 +4,7 @@
 #
 # 1. The ISO starts in QEMU (UEFI) with an empty disk and no network. "Install Vesper" in
 #    Welcome is pressed, and the installer is driven by keyboard through all its pages: Erase
-#    disk, with encryption. Calamares' own log, which the guest passes on while it is
+#    disk, with the encryption it offers by itself. Calamares' own log, which the guest passes on while it is
 #    written, says after each page whether it took what was typed, so nothing goes on blindly:
 #    a lost key is typed again. Before "Install" the plan in that log must be the one that
 #    was asked for. At the end "Done" restarts the machine, which ends QEMU.
@@ -275,7 +275,8 @@ next_page() {
 # The disk to erase and the passphrase. Alt+V goes to the list of disks, and Tab from there to
 # the first choice, "Erase disk". Tab gets no further than the picture of the disk, so on
 # with Alt+C: "Cancel" and "Encrypt system" share it, and it goes from one to the other
-# without pressing either, Cancel first.
+# without pressing either, Cancel first. "Encrypt system" must be ticked already: only then are
+# there fields for a passphrase behind it.
 partitions() {
 	mark calamares
 	for try in 1 2 3 none; do
@@ -291,9 +292,9 @@ partitions() {
 	done
 	sleep 2
 	for try in 1 2 3 none; do
-		[ "$try" != none ] || fail 'the installer did not take "Encrypt system"'
+		[ "$try" != none ] || fail '"Encrypt system" is not ticked from the start'
 		mark calamares
-		keys alt-c alt-c spc
+		keys alt-c alt-c
 		sleep 1
 		keys tab x backspace
 		! await 5 calamares 'No passphrase provided' || break

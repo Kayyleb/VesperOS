@@ -67,8 +67,8 @@ called **Vesper**.
   nobody has looked at. KDE Connect stays off
   until you open it and allow it; that opens its ports to local networks only, and its
   right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
-  its profiles in a live session), and disk encryption offered in the installer (all but a
-  small `/boot` with the kernel). It asks for the passphrase at startup in the keyboard layout
+  its profiles in a live session), and disk encryption, on by default in the installer (all
+  but a small `/boot` with the kernel). It asks for the passphrase at startup in the keyboard layout
   you installed with. Vesper doesn't hibernate; sleep works as usual.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
