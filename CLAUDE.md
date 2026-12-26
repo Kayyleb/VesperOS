@@ -90,6 +90,9 @@ Codex is the second reviewer, so work is checked from an angle other than Claude
   listing Codex's findings and what was done about each (fixed, or why not).
 - Codex wrote the tests, so it does not get the last word on them: Claude reviews tests, and
   an Opus subagent can give a second opinion on a large or risky test suite.
+- PR naming (owner, 2026-12-25): issue first, then branch `type/issue-short-name` and title
+  `type #issue: What changes` (`fix #12: ...`). The description is `.github/pull_request_template.md`,
+  filled in. Every PR is tested in a VM, whatever it changes, and reviewed (`CONTRIBUTING.md`).
 - PR flow: Claude opens every PR as a **draft**. Once Claude and Codex have both reviewed it,
   the findings are handled and CI is green, Claude marks it ready for review and tells the
   owner. The owner reviews it and either merges it or tells Claude to. Claude never merges
