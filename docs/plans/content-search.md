@@ -422,6 +422,26 @@ What removes a text:
     `node_modules`, `__pycache__` or `site-packages`.
 
   The patterns are best effort (the names are English), and the Settings text says so.
+
+  Settled when it was built (step 1c, `never_read.rs`):
+  - the lists above also cover what a hidden folder in home links to (`~/.ssh` kept in
+    `~/dotfiles/ssh`), and only the way to home itself doesn't count as hidden;
+  - `password`, `passwd`, `2fa`, the two codes and the three login names count for folders
+    too (`Passwords/bank.txt`), `id_*` and the key extensions for files only. The login
+    names count with any ending (`known_hosts.old`, `credentials.csv`), the codes also
+    written as one word;
+  - a password export's other column may also be an email or an account;
+  - PuTTY's, OpenVPN's and age's private keys count as private keys, `otpauth://` links with
+    a secret as tokens, and so do GitHub's and Slack's other prefixes. All but `sk-` need 16
+    more characters, so that a text may name them;
+  - a password export may be JSON too (Bitwarden, Proton Pass), and `bitwarden_export` is a
+    name that isn't read. `2fa` inside a UUID or a long hexadecimal number doesn't count;
+  - a folder that can't be checked, or is reached through a link, isn't read. A btrfs
+    subvolume other than home's counts as another drive;
+  - for the steps that use it: the reader checks all the text it read, before the cut, and the
+    daemon checks what it gets again. Files are opened with `O_NOFOLLOW`. A variable that
+    points at home itself (`XDG_DATA_HOME=$HOME`) means nothing is read, and
+    `content_reason` has to say so.
 - **Sandboxed callers get no text.** Any process with session-bus access can call
   `org.kde.krunner1.Match`, Flatpak apps given the whole bus too. Their sandbox would
   otherwise be bypassed: a document's text would reach them past the app's file
@@ -527,7 +547,8 @@ Every step's PR updates the README for what it ships, and only that.
 
      Risks: Rust's standard library calling a system call missing from the list. The
      tests find those, and the list grows only by reviewed calls.
-   - **1c, never-read rules and secret checks**, as a module beside `rules.rs`. Tests:
+   - **1c, never-read rules and secret checks** (built: `never_read.rs`; nothing uses it
+     yet), as a module beside `rules.rs`. Tests:
      every path, marker file, name and content pattern above, including with `hidden=true`,
      a root inside `~/.config`, `$GNUPGHOME` pointing outside home, `Brave Passwords.csv`
      in `~/Downloads`, a key block 900 KiB into a text file, and near-misses that must
