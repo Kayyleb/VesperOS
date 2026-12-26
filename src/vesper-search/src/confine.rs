@@ -4,8 +4,8 @@
 //!
 //! Three layers, all from inside the process, so they hold without systemd too:
 //!
-//! 1. resource limits: memory, processor time, no files written, no core dump (it would
-//!    hold a document's text);
+//! 1. resource limits: memory, processor time, no files written; and no core dump, which
+//!    would hold a document's text, nor a look inside for the user's other programs;
 //! 2. Landlock: no file, no TCP, and from Linux 6.12 no abstract socket and no signal to
 //!    another process. A kernel without it leaves the third layer;
 //! 3. seccomp: a short list of system calls, and the process is killed for any other.
@@ -27,7 +27,8 @@ pub struct Confined {
 /// Memory the process may map, in bytes: a document of 2 MiB takes a few times that.
 #[cfg(target_os = "linux")]
 const MEMORY: u64 = 1 << 30;
-/// Seconds of processor time, over all documents of one process.
+/// Seconds of processor time, over all documents of one process. A second later it is
+/// killed for good.
 #[cfg(target_os = "linux")]
 const CPU_SECONDS: u64 = 60;
 #[cfg(target_os = "linux")]
@@ -38,9 +39,7 @@ const OPEN_FILES: u64 = 32;
 /// must end: some layers may be missing.
 #[cfg(target_os = "linux")]
 pub fn confine() -> io::Result<Confined> {
-    linux::limits()?;
-    linux::close_inherited()?;
-    let landlock = linux::landlock()?;
+    let landlock = before_filter()?;
     linux::seccomp()?;
     Ok(Confined {
         seccomp: true,
@@ -48,13 +47,21 @@ pub fn confine() -> io::Result<Confined> {
     })
 }
 
+/// All of [`confine`] but the filter, which would hide the rest from the tests. Returns
+/// Landlock's version.
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub fn before_filter() -> io::Result<u8> {
+    linux::not_dumpable()?;
+    linux::limits()?;
+    linux::close_inherited()?;
+    linux::landlock()
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn confine() -> io::Result<Confined> {
     Ok(Confined::default())
 }
-
-#[cfg(target_os = "linux")]
-pub use linux::landlock;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -71,6 +78,15 @@ mod linux {
         } else {
             Ok(result)
         }
+    }
+
+    /// No core dump, and `/proc/PID/mem`, `fd` and `environ` closed to the user's other
+    /// programs. The limit below isn't enough: the kernel ignores it when dumps go to a
+    /// program (systemd-coredump), which would also log the paths of open files.
+    pub fn not_dumpable() -> io::Result<()> {
+        // SAFETY: takes numbers only.
+        check(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) }.into())?;
+        Ok(())
     }
 
     pub fn limits() -> io::Result<()> {
@@ -90,9 +106,12 @@ mod linux {
                 check(libc::getrlimit(what, &mut now).into())?;
                 // Never raised: a lower one set outside (the unit's) stays.
                 let most = most.min(now.rlim_max).min(now.rlim_cur);
+                // At the first it gets SIGXCPU, which tells what happened, and at the
+                // second SIGKILL.
+                let extra = if what == libc::RLIMIT_CPU { 1 } else { 0 };
                 let new = libc::rlimit {
                     rlim_cur: most,
-                    rlim_max: most,
+                    rlim_max: (most + extra).min(now.rlim_max),
                 };
                 check(libc::setrlimit(what, &new).into())?;
             }

@@ -20,6 +20,7 @@ use std::io::{self, Read};
 use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -37,6 +38,8 @@ pub const FILES: usize = 64;
 /// How long a helper may take to say hello, and to read one file.
 pub const HELLO_TIME: Duration = Duration::from_secs(5);
 pub const FILE_TIME: Duration = Duration::from_secs(30);
+/// How long to wait for a killed helper to be gone.
+const END_TIME: Duration = Duration::from_secs(2);
 
 pub(crate) const CHUNK: usize = 64 << 10;
 pub(crate) const HELLO: usize = 8;
@@ -94,6 +97,9 @@ pub enum Fail {
     Timeout,
     /// It answered something else than a reply.
     BadReply,
+    /// It was killed (SIGKILL): the kernel, out of memory, or somebody else. The file may
+    /// have caused it or not, so it may be tried once more, by a new helper.
+    Killed,
 }
 
 /// What came of one file.
@@ -108,7 +114,8 @@ pub enum Outcome {
     /// The file is to blame, or may be: not to be tried again until it changes. The helper is
     /// gone.
     Failed(Fail),
-    /// The helper was gone or used up before it got the file: ask another one.
+    /// The helper was gone or used up before it got the file, or was told to stop (at logout,
+    /// or by Ctrl+C) while it had it: ask another one.
     NotTried,
 }
 
@@ -281,18 +288,39 @@ impl Worker {
         match self.reply(until) {
             Ok(outcome) => outcome,
             Err(why) => {
-                self.end();
-                Outcome::Failed(why)
+                let signal = self.end().and_then(|status| status.signal());
+                self.blame(why, signal)
             }
         }
     }
 
-    /// Ends it now, whatever it does, and says how it ended.
+    /// What a failure says about the file, when the helper ended by `signal`. A file that took
+    /// the helper over can send none of these signals: only wait to be killed, from here.
+    fn blame(&self, why: Fail, signal: Option<i32>) -> Outcome {
+        match (why, signal) {
+            (Fail::Crashed, Some(libc::SIGTERM | libc::SIGINT | libc::SIGHUP)) => Outcome::NotTried,
+            // Out of processor time, which the files before used too. A first file has had all
+            // of it.
+            (Fail::Crashed, Some(libc::SIGXCPU)) if self.files > 1 => Outcome::NotTried,
+            (Fail::Crashed, Some(libc::SIGKILL)) => Outcome::Failed(Fail::Killed),
+            _ => Outcome::Failed(why),
+        }
+    }
+
+    /// Ends it now, whatever it does, and says how it ended. None if it doesn't end in time: a
+    /// process that waits for a hung disk can't be killed. It ends when that wait does.
     pub fn end(&mut self) -> Option<ExitStatus> {
         self.done = true;
         // An error means that it ended already.
         let _ = self.child.kill();
-        self.child.wait().ok()
+        let until = Instant::now() + END_TIME;
+        loop {
+            match self.child.try_wait() {
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(1)),
+                Ok(status) => return status,
+                Err(_) => return None,
+            }
+        }
     }
 
     fn reply(&mut self, until: Instant) -> Result<Outcome, Fail> {

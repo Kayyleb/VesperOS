@@ -7,8 +7,9 @@ mod common;
 
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
@@ -64,6 +65,8 @@ const CALLS: &[&str] = &[
     "no such call",
     #[cfg(target_arch = "x86_64")]
     "x32 read",
+    #[cfg(target_arch = "x86_64")]
+    "32-bit call",
 ];
 
 /// Makes the call; returns only if the kernel let it.
@@ -123,6 +126,24 @@ unsafe fn try_call(what: &str, canary: &CString, through_proc: &CString, parent:
                 syscall(libc::SYS_mmap, 0, page, odd, own, -1, 0)
             }
             "no such call" => syscall(5000),
+            #[cfg(target_arch = "x86_64")]
+            "32-bit call" => {
+                // Number 3 is `read` there and `close` here: on the list, so only the check of
+                // the architecture stops it. The first argument's register is the compiler's,
+                // which has to keep it.
+                let got: i32;
+                std::arch::asm!(
+                    "xchg {keep:r}, rbx",
+                    "int 0x80",
+                    "xchg {keep:r}, rbx",
+                    keep = inout(reg) 0u64 => _,
+                    inout("eax") 3 => got,
+                    in("ecx") 0,
+                    in("edx") 0,
+                    out("r8") _, out("r9") _, out("r10") _, out("r11") _,
+                );
+                got.into()
+            }
             "x32 read" => syscall(0x4000_0000, 0, out, 0),
             "new data" => syscall(libc::SYS_mmap, 0, page, data, own, -1, 0),
             other => panic!("no such call here: {other}"),
@@ -158,14 +179,20 @@ extern "C" fn helper() {
     }
     if what == "another thread" {
         // There before the lock, and it makes its call after.
+        static READY: AtomicBool = AtomicBool::new(false);
         static LOCKED: AtomicBool = AtomicBool::new(false);
         std::thread::spawn(|| {
+            READY.store(true, Ordering::SeqCst);
             while !LOCKED.load(Ordering::SeqCst) {
                 std::hint::spin_loop();
             }
             // SAFETY: takes nothing and changes nothing.
             unsafe { syscall(libc::SYS_getppid) };
         });
+        // What a thread does as it starts isn't on the list either.
+        while !READY.load(Ordering::SeqCst) {
+            std::hint::spin_loop();
+        }
         extract_worker::run(&mut |_, _, _| {
             LOCKED.store(true, Ordering::SeqCst);
             loop {
@@ -195,7 +222,9 @@ impl Trial {
     /// What came of a file read by a helper that makes the call, and how the helper ended.
     fn run(&self, what: &str) -> (Outcome, Option<i32>) {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.env("VESPER_TEST_CALL", what)
+        // Should the helper not start before `main`, no test has this name, and none runs.
+        cmd.args(["--exact", "this is a helper"])
+            .env("VESPER_TEST_CALL", what)
             .env("VESPER_TEST_CANARY", self.dir.path("canary"));
         let mut helper = Worker::start(cmd, Duration::from_secs(20)).unwrap();
         let file = File::open(self.dir.file("a.txt")).unwrap();
@@ -237,6 +266,78 @@ fn a_call_on_the_list_comes_back() {
     );
 }
 
+/// A pipe whose writing end children inherit.
+fn pipe_to_inherit() -> (File, OwnedFd) {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for both, which are new and this test's alone.
+    unsafe {
+        assert_eq!(libc::pipe2(ends.as_mut_ptr(), 0), 0);
+        assert_eq!(libc::fcntl(ends[0], libc::F_SETFD, libc::FD_CLOEXEC), 0);
+        (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
+    }
+}
+
+/// Whether nobody has the pipe's writing end any more, soon: children of other tests may
+/// have it for a moment.
+fn closed(pipe: &mut File) -> bool {
+    let mut poll = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: one valid entry.
+    unsafe { libc::poll(&mut poll, 1, 10_000) == 1 && poll.revents & libc::POLLHUP != 0 }
+}
+
+/// The helper takes the first descriptor of a request; a second must not stay open in it.
+#[test]
+fn a_second_descriptor_does_not_get_in() {
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vesper-search"))
+        .arg("extract-worker")
+        .stdin(OwnedFd::from(theirs))
+        .spawn()
+        .unwrap();
+    ours.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut hello = [0; 8];
+    ours.read_exact(&mut hello).unwrap();
+    let dir = TempDir::new();
+    fs::write(dir.file("a.txt"), "ab").unwrap();
+    let file = File::open(dir.path("a.txt")).unwrap();
+    let (mut pipe, second) = pipe_to_inherit();
+    let request = *b"VSQ\x01\x01\0\0\0";
+    let mut control = [0u64; 4];
+    // SAFETY: what `msg` points at outlives the call, and two descriptors fit in `control`.
+    let sent = unsafe {
+        let mut part = libc::iovec {
+            iov_base: request.as_ptr().cast_mut().cast(),
+            iov_len: request.len(),
+        };
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut part;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = libc::CMSG_SPACE(8) as _;
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(8) as _;
+        libc::CMSG_DATA(header)
+            .cast::<[i32; 2]>()
+            .write_unaligned([file.as_raw_fd(), second.as_raw_fd()]);
+        libc::sendmsg(ours.as_raw_fd(), &msg, 0)
+    };
+    assert_eq!(sent, 8);
+    drop(second);
+    let mut reply = [0; 13];
+    ours.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"T\x02\0\0\0abE\x01\0\0\0\0", "the first file's text");
+    assert!(closed(&mut pipe));
+    assert!(child.try_wait().unwrap().is_none(), "it is still there");
+    drop(ours);
+    child.wait().unwrap();
+}
+
 fn status_of(pid: u32, key: &str) -> String {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let line = status.lines().find(|l| l.starts_with(key)).unwrap();
@@ -246,14 +347,9 @@ fn status_of(pid: u32, key: &str) -> String {
 #[test]
 fn the_real_helper_is_locked_in_before_its_first_file() {
     // Something left open by a careless parent.
-    let dir = TempDir::new();
-    let secret = File::open(dir.file("secret")).unwrap();
-    // SAFETY: duplicates a descriptor, without close-on-exec; closed below.
-    let left_open = unsafe { libc::dup(std::os::fd::AsRawFd::as_raw_fd(&secret)) };
-    assert!(left_open > 2);
+    let (mut left_open, inherited) = pipe_to_inherit();
     let helper = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search"))).unwrap();
-    // SAFETY: opened above.
-    unsafe { libc::close(left_open) };
+    drop(inherited);
 
     let pid = helper.pid();
     assert!(helper.confined().seccomp);
@@ -268,23 +364,18 @@ fn the_real_helper_is_locked_in_before_its_first_file() {
     assert_eq!(status_of(pid, "NoNewPrivs:"), "1");
     assert_eq!(status_of(pid, "Threads:"), "1");
 
-    let mut open: Vec<String> = fs::read_dir(format!("/proc/{pid}/fd"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    open.sort();
-    assert_eq!(open, ["0", "1", "2"], "nothing else is open");
-    assert_eq!(
-        fs::read(format!("/proc/{pid}/environ")).unwrap(),
-        b"",
-        "no environment"
-    );
-    assert_eq!(fs::read_link(format!("/proc/{pid}/cwd")).unwrap(), Path::new("/"));
+    assert!(closed(&mut left_open), "what the parent left open is closed");
+    if !common::is_root() {
+        for inside in ["fd", "environ", "mem"] {
+            let got = File::open(format!("/proc/{pid}/{inside}"));
+            assert!(got.is_err(), "{inside} is open to the user's other programs");
+        }
+    }
 
     let limits = fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
     for (limit, most) in [
         ("Max address space", 1 << 30),
-        ("Max cpu time", 60),
+        ("Max cpu time", 61),
         ("Max open files", 32),
         ("Max file size", 0),
         ("Max core file size", 0),
@@ -299,11 +390,17 @@ fn the_real_helper_is_locked_in_before_its_first_file() {
     }
 }
 
+fn abstract_name(pid: u32) -> SocketAddr {
+    SocketAddr::from_abstract_name(format!("vesper-test-{pid}")).unwrap()
+}
+
 /// Landlock without the filter in front of it, which would hide it.
 #[test]
 fn landlock_alone_keeps_files_sockets_and_processes_out_of_reach() {
     let Some(folder) = std::env::var_os("VESPER_TEST_LANDLOCK") else {
-        // In a process of its own: it can't be undone. The folder is this one's to remove.
+        // In a process of its own: it can't be undone. What it tries to reach is here.
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _socket = UnixListener::bind_addr(&abstract_name(std::process::id())).unwrap();
         let dir = TempDir::new();
         let canary = dir.file("canary");
         let mut cmd = Command::new(std::env::current_exe().unwrap());
@@ -313,7 +410,8 @@ fn landlock_alone_keeps_files_sockets_and_processes_out_of_reach() {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env("VESPER_TEST_LANDLOCK", &dir.0);
+        .env("VESPER_TEST_LANDLOCK", &dir.0)
+        .env("VESPER_TEST_PORT", tcp.local_addr().unwrap().port().to_string());
         let out = common::output_with_timeout(&mut cmd);
         let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
@@ -330,21 +428,19 @@ fn landlock_alone_keeps_files_sockets_and_processes_out_of_reach() {
     let canary = folder.join("canary");
     let parent = std::os::unix::process::parent_id();
     let through = Path::new(&format!("/proc/{parent}/root")).join(canary.strip_prefix("/").unwrap());
-    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = tcp.local_addr().unwrap();
-    let name = SocketAddr::from_abstract_name(format!("vesper-test-{}", std::process::id())).unwrap();
-    // Made before this process is locked in, it counts as one from outside.
-    let _outside = UnixListener::bind_addr(&name).unwrap();
+    let port: u16 = std::env::var("VESPER_TEST_PORT").unwrap().parse().unwrap();
+    let tcp = ("127.0.0.1", port);
+    let name = abstract_name(parent);
     // SAFETY: signal 0 only asks.
     let signal = |pid: u32| unsafe { libc::kill(pid as i32, 0) } == 0;
 
     // First without.
     assert!(File::open(&canary).is_ok() && File::open(&through).is_ok());
-    assert!(TcpStream::connect(port).is_ok());
+    assert!(TcpStream::connect(tcp).is_ok());
     assert!(UnixStream::connect_addr(&name).is_ok());
     assert!(signal(parent));
 
-    let version = confine::landlock().unwrap();
+    let version = confine::before_filter().unwrap();
     println!("Landlock's version here: {version}");
     if version == 0 {
         assert!(
@@ -361,7 +457,7 @@ fn landlock_alone_keeps_files_sockets_and_processes_out_of_reach() {
     assert!(refused(fs::read_dir(&folder).map(drop)));
     assert!(refused(Command::new("/bin/true").status().map(drop)));
     if version >= 4 {
-        assert!(refused(TcpStream::connect(port).map(drop)));
+        assert!(refused(TcpStream::connect(tcp).map(drop)));
         assert!(refused(TcpListener::bind("127.0.0.1:0").map(drop)));
     }
     if version >= 6 {

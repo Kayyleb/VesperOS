@@ -156,7 +156,8 @@ fn receive(socket: BorrowedFd) -> io::Result<Option<(Option<Group>, File)>> {
 }
 
 fn receive_some(socket: BorrowedFd, into: &mut [u8]) -> io::Result<(usize, Option<OwnedFd>)> {
-    // Room for one descriptor, aligned as the kernel wants it. Any more are dropped by it.
+    // Room for one descriptor, aligned as the kernel wants it. Any more are dropped by it: the
+    // length given is without the padding (`CMSG_SPACE`), which would hold a second one.
     let mut control = [0u64; 4];
     // SAFETY: every pointer in `msg` is to something that outlives the call. The kernel
     // filled in the header read after it, and the descriptor is new and ours alone.
@@ -169,7 +170,7 @@ fn receive_some(socket: BorrowedFd, into: &mut [u8]) -> io::Result<(usize, Optio
         msg.msg_iov = &raw mut part;
         msg.msg_iovlen = 1;
         msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = libc::CMSG_SPACE(size_of::<RawFd>() as u32) as _;
+        msg.msg_controllen = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
         let n = loop {
             let n = libc::recvmsg(socket.as_raw_fd(), &raw mut msg, 0);
             if n >= 0 {

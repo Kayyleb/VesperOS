@@ -189,10 +189,14 @@ as an extra layer.
     `clock_gettime`, `getrandom`, `rt_sigreturn`, `exit`, `exit_group`. The rest wasn't
     needed;
   - the helper sets its own limits as well (1 GiB of memory, 60 s of processor time, 32
-    files, nothing written, no core dump) and closes what a parent left open;
+    files, nothing written) and closes what a parent left open. It marks itself as not
+    dumpable, since `LimitCORE=0` doesn't stop a dump that goes to systemd-coredump;
   - its hello says which locks hold, and one that isn't locked in is refused on Linux;
   - one helper reads 64 files at most. One that has been taken over can still give wrong
     text for the files after, so whatever it says before it is asked ends it;
+  - a file isn't blamed when its helper was told to stop (logout, Ctrl+C) or ran out of
+    processor time that earlier files used. After a SIGKILL, which may have been the kernel
+    out of memory, the caller tries the file once more with a new helper (second half);
   - a long text is cut between two words;
   - the faults aren't behind a Cargo feature: the test program starts itself as a helper with
     a hostile reader, so there is nothing of them in the package to turn on.

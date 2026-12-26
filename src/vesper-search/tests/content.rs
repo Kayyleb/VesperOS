@@ -293,7 +293,7 @@ fn the_last_word_is_a_prefix_from_three_characters() {
 // ---- FTS5 syntax in a query is text ----
 
 #[test]
-fn query_syntax_is_searched_as_text_file() {
+fn query_syntax_is_searched_as_plain_text() {
     let mut x = Index::new();
     x.doc("words.txt", "near and or not text near column secret");
     x.doc("other.txt", "unrelated content here");

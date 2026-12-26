@@ -8,7 +8,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+#[cfg(target_os = "linux")]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -278,6 +281,19 @@ extern "C" fn helper() {
         }
         _ => {}
     }
+    #[cfg(target_os = "linux")]
+    if mode == "spin on three" {
+        // Less time than the helper would give itself, and that stays.
+        let little = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 5,
+        };
+        // SAFETY: `little` outlives the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CPU, &little) }, 0);
+    }
+    // A shell has what it starts in the background ignore Ctrl+C.
+    // SAFETY: sets the default back, before there is another thread.
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
     let mut long = vec![];
     for _ in 0..17 {
         long.extend(frame(b'T', 64 << 10, &[b'a'; 64 << 10]));
@@ -299,6 +315,13 @@ extern "C" fn helper() {
                 std::mem::forget(std::hint::black_box(Vec::<u8>::with_capacity(64 << 20)));
             },
             "spin" => spin(),
+            "spin on three" => {
+                let mut byte = [0];
+                assert_eq!({ file }.read(&mut byte).unwrap(), 1);
+                if &byte == b"3" {
+                    spin()
+                }
+            }
             "spin in a frame" => {
                 say(&frame(b'T', 10, b"abc"));
                 spin()
@@ -339,7 +362,9 @@ extern "C" fn helper() {
 
 fn start(mode: &str) -> std::io::Result<Worker> {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.env("VESPER_TEST_HELPER", mode);
+    // Should the helper not start before `main`, no test has this name, and none runs.
+    cmd.args(["--exact", "this is a helper"])
+        .env("VESPER_TEST_HELPER", mode);
     Worker::start(
         cmd,
         Duration::from_secs(if mode.ends_with("hello") { 1 } else { 20 }),
@@ -428,6 +453,84 @@ fn a_helper_that_wants_all_memory_ends_itself() {
         .unwrap()
         .read(&some_file(&dir, "a"), Group::Text, FILE_TIME);
     assert_eq!(got, Outcome::Failed(Fail::Crashed));
+}
+
+/// Every file shares the helper's processor time: the one in hand when it runs out isn't to
+/// blame, unless it had the helper to itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn running_out_of_processor_time_is_blamed_on_a_first_file_only() {
+    let dir = TempDir::new();
+    let mut helper = start("spin on three").unwrap();
+    assert_eq!(
+        helper.read(&some_file(&dir, "1"), Group::Text, FILE_TIME),
+        all("")
+    );
+    let got = helper.read(&some_file(&dir, "3"), Group::Text, FILE_TIME);
+    assert_eq!(got, Outcome::NotTried);
+    let mut helper = start("spin on three").unwrap();
+    let got = helper.read(&some_file(&dir, "3"), Group::Text, FILE_TIME);
+    assert_eq!(got, Outcome::Failed(Fail::Crashed));
+    assert_eq!(helper.end().and_then(|s| s.signal()), Some(libc::SIGXCPU));
+}
+
+#[test]
+fn a_file_is_not_blamed_when_somebody_ends_the_helper() {
+    let dir = TempDir::new();
+    for (signal, want) in [
+        (libc::SIGTERM, Outcome::NotTried),
+        (libc::SIGINT, Outcome::NotTried),
+        (libc::SIGHUP, Outcome::NotTried),
+        (libc::SIGKILL, Outcome::Failed(Fail::Killed)),
+        (libc::SIGSEGV, Outcome::Failed(Fail::Crashed)),
+    ] {
+        let mut helper = start("spin").unwrap();
+        let pid = helper.pid() as i32;
+        let sender = std::thread::spawn(move || {
+            // Time to get the file.
+            std::thread::sleep(Duration::from_millis(200));
+            // SAFETY: the child is this test's, and not waited for until it is gone.
+            unsafe { libc::kill(pid, signal) }
+        });
+        let got = helper.read(&some_file(&dir, "a"), Group::Text, FILE_TIME);
+        assert_eq!(sender.join().unwrap(), 0);
+        assert_eq!(got, want, "signal {signal}");
+    }
+}
+
+#[test]
+fn the_helper_gets_nothing_of_the_environment() {
+    let dir = TempDir::new();
+    // Stands for the program, writes down what it got, and ends without a hello.
+    let program = dir.path("program");
+    let told = dir.path("told");
+    let script = format!(
+        "#!/bin/sh\nexec >'{}'\necho \"$@\"\npwd\n/usr/bin/env\n",
+        told.display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    // Now and then the file is still open for writing in a child another test starts.
+    let until = Instant::now() + Duration::from_secs(5);
+    while !told.exists() && Instant::now() < until {
+        assert!(Worker::spawn(&program).is_err());
+    }
+    let told = fs::read_to_string(told).unwrap();
+    assert!(std::env::var_os("HOME").is_some() && std::env::var_os("PATH").is_some());
+    let mut lines = told.lines();
+    assert_eq!((lines.next(), lines.next()), (Some("extract-worker"), Some("/")));
+    // The shell sets a few itself.
+    let more: Vec<_> = lines
+        .filter(|l| {
+            !["PWD=", "OLDPWD=", "SHLVL=", "_=", "PATH="]
+                .iter()
+                .any(|own| l.starts_with(own))
+        })
+        .collect();
+    assert!(
+        more.is_empty() && !told.contains(&*std::env::var("PATH").unwrap()),
+        "{told}"
+    );
 }
 
 #[test]
