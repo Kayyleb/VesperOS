@@ -197,6 +197,9 @@ as an extra layer.
   - a file isn't blamed when its helper was told to stop (logout, Ctrl+C) or ran out of
     processor time that earlier files used. After a SIGKILL, which may have been the kernel
     out of memory, the caller tries the file once more with a new helper (second half);
+  - for step 2a: the unit needs `LimitCPU=60:61`, or running out of processor time looks like
+    any SIGKILL. And a helper that systemd started isn't the daemon's child, so how it ended
+    has to come from somewhere else;
   - a long text is cut between two words;
   - the faults aren't behind a Cargo feature: the test program starts itself as a helper with
     a hostile reader, so there is nothing of them in the package to turn on.
