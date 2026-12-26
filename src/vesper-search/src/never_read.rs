@@ -140,6 +140,12 @@ impl NeverRead {
         NeverRead::new(Path::new(&home), &|name| std::env::var_os(name))
     }
 
+    /// Whether a folder that is open is on home's own drive. [`NeverRead::folder`] asks by the
+    /// path, where another drive may be mounted since.
+    pub fn is_on_home_drive(&self, open: &fs::Metadata) -> bool {
+        open.dev() == self.dev
+    }
+
     /// Why the file at `path` isn't read, or None if it may be: its folder, then its name.
     /// Not whether it is a link: open it with `O_NOFOLLOW`, or a link reads what it points at.
     pub fn file(&self, path: &Path) -> Option<Why> {

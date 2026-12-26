@@ -405,3 +405,49 @@ fn a_file_mounted_from_elsewhere_is_not_read() {
         "{said}"
     );
 }
+
+/// Every page of a small text index in turn, emptied. What is left open when the damage shows
+/// must not get in the way of the repair.
+#[test]
+fn whichever_page_is_damaged_one_run_repairs_it() {
+    let i = Index::new();
+    for n in 0..12 {
+        i.write(&format!("{n}.text"), &format!("heron{n} ").repeat(900));
+    }
+    i.index(&["--content"]);
+    let good = fs::read(i.text_index()).unwrap();
+    let pages = good.len() / 4096;
+    assert!((15..80).contains(&pages), "{pages}");
+    for page in 1..pages {
+        let mut bytes = good.clone();
+        bytes[page * 4096..][..4096].fill(0);
+        fs::write(i.text_index(), bytes).unwrap();
+        // A file that changed has its old text deleted, on the way to the damage.
+        i.write("3.text", &format!("heron3 {page}"));
+        i.index(&["--content"]);
+        assert!(i.query(&["heron7"]).contains("/7.text\n"), "page {page}");
+    }
+}
+
+#[test]
+fn a_damaged_letter_in_a_text_is_repaired() {
+    for changed in [false, true] {
+        let i = Index::new();
+        for n in 0..3 {
+            i.write(&format!("{n}.text"), &format!("a heron number{n}"));
+        }
+        i.index(&["--content"]);
+        let db = rusqlite::Connection::open(i.text_index()).unwrap();
+        let bad = "UPDATE bodies SET text = CAST(x'6120ff6865726f6e' AS TEXT) WHERE id = 2";
+        assert_eq!(db.execute(bad, []).unwrap(), 1);
+        drop(db);
+        if changed {
+            for n in 0..3 {
+                i.write(&format!("{n}.text"), &format!("a grebe number{n}"));
+            }
+        }
+        let said = i.index(&["--content"]);
+        assert!(said.contains("read 3 documents"), "{said}");
+        assert!(i.query(&["number1"]).contains("/1.text\n"));
+    }
+}

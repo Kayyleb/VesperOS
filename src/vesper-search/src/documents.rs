@@ -265,7 +265,7 @@ impl Pass<'_, '_> {
     /// Opens the file at `path` and has it read. None if it can't be opened, or isn't the same
     /// after it was read.
     fn read(&mut self, path: &Path, group: Group) -> io::Result<Option<(Identity, Outcome)>> {
-        let Ok(file) = open(path) else {
+        let Ok(file) = open(path, self.never) else {
             return Ok(None);
         };
         let Some(before) = identity(&file) else {
@@ -297,14 +297,19 @@ fn failed(why: Fail) -> &'static str {
 }
 
 /// Opens the file at `path` for reading, through its folder and without following a link
-/// anywhere on the way. Not one that is a mount of its own: its folder is on home's drive
-/// ([`NeverRead::folder`]), but it may be from another. Doesn't wait for anybody to write to a pipe, and doesn't count as a use
-/// of the file (its access time stays) where the system allows that.
-fn open(path: &Path) -> io::Result<File> {
+/// anywhere on the way. Only if the folder is on home's drive and the file on the same mount as
+/// the folder: either may be a mount of something else. Doesn't wait for anybody to write to a
+/// pipe, and doesn't count as a use of the file (its access time stays) where the system allows
+/// that.
+fn open(path: &Path, never: &NeverRead) -> io::Result<File> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
-    let folder = open_dir(folder)?;
+    let folder = File::from(open_dir(folder)?);
+    let elsewhere = || io::Error::from_raw_os_error(libc::EXDEV);
+    if !never.is_on_home_drive(&folder.metadata()?) {
+        return Err(elsewhere());
+    }
     let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
     let open = |more| open_at(folder.as_raw_fd(), name.as_bytes(), flags | more);
     #[cfg(target_os = "linux")]
@@ -317,7 +322,7 @@ fn open(path: &Path) -> io::Result<File> {
     let file: io::Result<OwnedFd> = open(0);
     let file = File::from(file?);
     if !same_mount(&folder, &file) {
-        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+        return Err(elsewhere());
     }
     Ok(file)
 }
@@ -325,7 +330,7 @@ fn open(path: &Path) -> io::Result<File> {
 /// Whether an open file is on the same mount as its folder. Not by their device numbers: on an
 /// overlay (the live session) every file has another one than its folder. An error means no.
 #[cfg(target_os = "linux")]
-fn same_mount(folder: &OwnedFd, file: &File) -> bool {
+fn same_mount(folder: &File, file: &File) -> bool {
     let mount = |fd: libc::c_int| {
         let mut st = std::mem::MaybeUninit::<libc::statx>::zeroed();
         // SAFETY: an empty path means the descriptor itself, and `st` is valid for writes. All
@@ -348,10 +353,9 @@ fn same_mount(folder: &OwnedFd, file: &File) -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn same_mount(folder: &OwnedFd, file: &File) -> bool {
+fn same_mount(folder: &File, file: &File) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let folder = folder.try_clone().map(File::from).and_then(|f| f.metadata());
-    matches!((folder, file.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev())
+    matches!((folder.metadata(), file.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev())
 }
 
 /// Filesystems tell times apart by a few milliseconds, up to ten. Reading starts later than
@@ -395,22 +399,24 @@ mod tests {
     #[test]
     fn a_link_is_not_followed_and_a_pipe_not_waited_for() {
         let f = Folder::new("open");
+        let never = NeverRead::new(&f.0, &|_| None).unwrap();
         fs::create_dir(f.0.join("real")).unwrap();
         fs::write(f.0.join("real/a.txt"), "a").unwrap();
         symlink(f.0.join("real/a.txt"), f.0.join("file")).unwrap();
         symlink(f.0.join("real"), f.0.join("folder")).unwrap();
-        assert!(open(&f.0.join("real/a.txt")).is_ok());
-        assert!(open(&f.0.join("file")).is_err());
-        assert!(open(&f.0.join("folder/a.txt")).is_err());
-        assert!(open(&f.0.join("real/../real/a.txt")).is_err());
+        assert!(open(&f.0.join("real/a.txt"), &never).is_ok());
+        assert!(open(&f.0.join("file"), &never).is_err());
+        assert!(open(&f.0.join("folder/a.txt"), &never).is_err());
+        assert!(open(&f.0.join("real/../real/a.txt"), &never).is_err());
 
         let pipe = f.0.join("pipe");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
         let (tell, told) = mpsc::channel();
-        std::thread::spawn(move || tell.send(open(&pipe)));
+        let regular = open(&f.0.join("real/a.txt"), &never).unwrap();
+        std::thread::spawn(move || tell.send(open(&pipe, &never)));
         let pipe = told.recv_timeout(Duration::from_secs(5)).expect("it waits");
-        assert!(identity(&open(&f.0.join("real/a.txt")).unwrap()).is_some());
+        assert!(identity(&regular).is_some());
         assert!(identity(&pipe.unwrap()).is_none());
     }
 
@@ -418,9 +424,17 @@ mod tests {
     fn a_file_from_another_mount_is_noticed() {
         let f = Folder::new("mount");
         fs::write(f.0.join("a.txt"), "a").unwrap();
-        let folder = open_dir(&f.0).unwrap();
+        let folder = File::open(&f.0).unwrap();
         assert!(same_mount(&folder, &File::open(f.0.join("a.txt")).unwrap()));
         assert!(!same_mount(&folder, &File::open("/dev/null").unwrap()));
+
+        // A folder that is one, though its files are on the same mount as it.
+        #[cfg(target_os = "linux")]
+        {
+            let never = NeverRead::new(&f.0, &|_| None).unwrap();
+            let e = open(Path::new("/proc/version"), &never).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EXDEV));
+        }
     }
 
     #[test]

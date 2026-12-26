@@ -204,6 +204,8 @@ impl Error {
             Error::Sql(rusqlite::Error::SqliteFailure(e, _)) => {
                 matches!(e.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
             }
+            // SQLite keeps no checksums: damage may leave a row that isn't what was stored.
+            Error::Sql(rusqlite::Error::Utf8Error(..) | rusqlite::Error::InvalidColumnType(..)) => true,
             _ => false,
         }
     }
@@ -1478,6 +1480,7 @@ impl Store {
     /// Runs `f` whole or not at all: in a savepoint, so inside the caller's transaction or
     /// as its own.
     pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let outermost = self.conn.is_autocommit();
         self.conn.execute_batch("SAVEPOINT whole")?;
         let r = f().and_then(|v| {
             self.conn.execute_batch("RELEASE whole")?;
@@ -1485,7 +1488,13 @@ impl Store {
         });
         if r.is_err() {
             // Fails harmlessly when SQLite has rolled back the whole transaction itself.
-            let _ = self.conn.execute_batch("ROLLBACK TO whole; RELEASE whole");
+            // In a damaged database `ROLLBACK TO` can fail and leave the transaction open;
+            // `ROLLBACK` always ends it.
+            let _ = self.conn.execute_batch(if outermost {
+                "ROLLBACK"
+            } else {
+                "ROLLBACK TO whole; RELEASE whole"
+            });
         }
         r
     }

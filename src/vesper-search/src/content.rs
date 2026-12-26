@@ -43,7 +43,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rusqlite::types::Value;
+use rusqlite::types::{FromSqlError, Type, Value};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_iter};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{decompose_canonical, is_combining_mark};
@@ -845,17 +845,27 @@ impl Store {
 
     /// Reads all of the content index to see whether it is damaged: an error for which
     /// [`Error::needs_rebuild`] is true, if so. Without it, damage may go unnoticed until a
-    /// search meets it, as an index that is up to date is hardly read.
+    /// search meets it, as an index that is up to date is hardly read. A letter that became
+    /// another one isn't noticed: SQLite keeps no checksums.
     pub fn check_content(&self) -> Result<()> {
         // The pages, and FTS5's own check of its index, which SQLite has made part of this one.
         let said: String = self
             .conn
             .query_row("PRAGMA content.quick_check(1)", [], |r| r.get(0))?;
-        if said == "ok" {
-            return Ok(());
+        if said != "ok" {
+            let damaged = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            return Err(rusqlite::Error::SqliteFailure(damaged, None).into());
         }
-        let damaged = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
-        Err(rusqlite::Error::SqliteFailure(damaged, None).into())
+        // Whether the texts are still UTF-8, which SQLite doesn't look at.
+        let mut texts = self.conn.prepare("SELECT text FROM content.bodies")?;
+        let mut rows = texts.query([])?;
+        while let Some(row) = rows.next()? {
+            row.get_ref(0)?.as_str().map_err(|e| match e {
+                FromSqlError::Utf8Error(e) => rusqlite::Error::Utf8Error(0, e),
+                _ => rusqlite::Error::InvalidColumnType(0, "text".into(), Type::Blob),
+            })?;
+        }
+        Ok(())
     }
 
     /// Whether the content index's ids are this names index's: false after a names
