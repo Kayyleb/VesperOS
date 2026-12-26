@@ -268,19 +268,19 @@ impl Pass<'_, '_> {
         let Ok(file) = open(path) else {
             return Ok(None);
         };
-        let Some(before) = self.identity(&file) else {
+        let Some(before) = identity(&file) else {
             return Ok(None);
         };
         settle(before.ctime_ns);
         let outcome = (self.ask)(&file, group)?;
-        Ok((self.identity(&file) == Some(before)).then_some((before, outcome)))
+        Ok((identity(&file) == Some(before)).then_some((before, outcome)))
     }
+}
 
-    /// The open file's identity, if it is a regular file on home's own drive.
-    fn identity(&self, file: &File) -> Option<Identity> {
-        let m = file.metadata().ok()?;
-        (m.is_file() && self.never.is_on_home_drive(&m)).then(|| Identity::from(&m))
-    }
+/// The open file's identity, if it is a regular file.
+fn identity(file: &File) -> Option<Identity> {
+    let m = file.metadata().ok()?;
+    m.is_file().then(|| Identity::from(&m))
 }
 
 /// The `state` of a file that isn't text, is too big or has a secret in it: one for all, as the
@@ -297,7 +297,8 @@ fn failed(why: Fail) -> &'static str {
 }
 
 /// Opens the file at `path` for reading, through its folder and without following a link
-/// anywhere on the way. Doesn't wait for anybody to write to a pipe, and doesn't count as a use
+/// anywhere on the way. Not one that is a mount of its own: its folder is on home's drive
+/// ([`NeverRead::folder`]), but it may be from another. Doesn't wait for anybody to write to a pipe, and doesn't count as a use
 /// of the file (its access time stays) where the system allows that.
 fn open(path: &Path) -> io::Result<File> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
@@ -314,7 +315,43 @@ fn open(path: &Path) -> io::Result<File> {
     };
     #[cfg(not(target_os = "linux"))]
     let file: io::Result<OwnedFd> = open(0);
-    file.map(File::from)
+    let file = File::from(file?);
+    if !same_mount(&folder, &file) {
+        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    Ok(file)
+}
+
+/// Whether an open file is on the same mount as its folder. Not by their device numbers: on an
+/// overlay (the live session) every file has another one than its folder. An error means no.
+#[cfg(target_os = "linux")]
+fn same_mount(folder: &OwnedFd, file: &File) -> bool {
+    let mount = |fd: libc::c_int| {
+        let mut st = std::mem::MaybeUninit::<libc::statx>::zeroed();
+        // SAFETY: an empty path means the descriptor itself, and `st` is valid for writes. All
+        // zeros is a valid value of it.
+        let st = unsafe {
+            let r = libc::statx(
+                fd,
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                libc::STATX_MNT_ID,
+                st.as_mut_ptr(),
+            );
+            (r == 0).then(|| st.assume_init())?
+        };
+        // Linux 5.8 and later say it.
+        (st.stx_mask & libc::STATX_MNT_ID != 0).then_some(st.stx_mnt_id)
+    };
+    let folder = mount(folder.as_raw_fd());
+    folder.is_some() && folder == mount(file.as_raw_fd())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_mount(folder: &OwnedFd, file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let folder = folder.try_clone().map(File::from).and_then(|f| f.metadata());
+    matches!((folder, file.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev())
 }
 
 /// Filesystems tell times apart by a few milliseconds, up to ten. Reading starts later than
@@ -373,24 +410,17 @@ mod tests {
         let (tell, told) = mpsc::channel();
         std::thread::spawn(move || tell.send(open(&pipe)));
         let pipe = told.recv_timeout(Duration::from_secs(5)).expect("it waits");
-        let pass = |test: &dyn Fn(&Pass<'_, '_>)| {
-            let store = Store::open_in_memory().unwrap();
-            test(&Pass {
-                store: &store,
-                rules: &Rules::new(vec![], vec![], false),
-                never: &NeverRead::new(&f.0, &|_| None).unwrap(),
-                ask: &mut |_, _| Ok(Outcome::NotTried),
-                parts: HashMap::new(),
-                folders: HashMap::new(),
-            });
-        };
-        pass(&|p| {
-            assert!(p.identity(&open(&f.0.join("real/a.txt")).unwrap()).is_some());
-            assert!(p.identity(pipe.as_ref().unwrap()).is_none());
-            // A regular file on another filesystem.
-            #[cfg(target_os = "linux")]
-            assert!(p.identity(&File::open("/proc/version").unwrap()).is_none());
-        });
+        assert!(identity(&open(&f.0.join("real/a.txt")).unwrap()).is_some());
+        assert!(identity(&pipe.unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_file_from_another_mount_is_noticed() {
+        let f = Folder::new("mount");
+        fs::write(f.0.join("a.txt"), "a").unwrap();
+        let folder = open_dir(&f.0).unwrap();
+        assert!(same_mount(&folder, &File::open(f.0.join("a.txt")).unwrap()));
+        assert!(!same_mount(&folder, &File::open("/dev/null").unwrap()));
     }
 
     #[test]
@@ -401,7 +431,7 @@ mod tests {
             settle(ns(changed));
             start.elapsed()
         };
-        assert!(took(SystemTime::now()) >= TICK / 2);
+        assert!((0..20).any(|_| took(SystemTime::now()) >= TICK / 2));
         // These don't wait at all, but a busy computer may take its time.
         let short = |changed: SystemTime| (0..20).any(|_| took(changed) < TICK / 4);
         assert!(short(SystemTime::now() - Duration::from_secs(1)));

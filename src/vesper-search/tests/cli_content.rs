@@ -255,7 +255,10 @@ fn damaged() -> Index {
 fn write_texts(i: &Index, word: &str) {
     for n in 0..60 {
         // Words of their own, so that the index of the words has many pages.
-        let words: String = (0..400).map(|w| format!("{word}{n}x{w} ")).collect();
+        let mut words = String::new();
+        for w in 0..400 {
+            words += &format!("{word}{n}x{w} ");
+        }
         i.write(&format!("{n}.text"), &words);
     }
 }
@@ -280,4 +283,125 @@ fn damage_that_shows_in_the_crawl_is_repaired() {
     assert!(said.contains("read 1 documents"), "{said}");
     assert_eq!(i.query(&["-0", "heron0x7"]).matches('\0').count(), 1);
     assert_eq!(i.query(&["heron7x7"]), "");
+}
+
+#[test]
+fn damage_is_repaired_though_no_document_changed_and_names_are_found_meanwhile() {
+    let i = damaged();
+    let query = |word: &str| {
+        let out = i.run(&["query", "-0", "--db", i.db.to_str().unwrap(), word]);
+        (
+            out.status.code(),
+            out.stdout,
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    i.write("heron7x7.text", "x");
+    let named = i.home.join("heron7x7.text");
+    // Not read yet; the name isn't in the index either.
+    let (code, out, said) = query("heron7x7");
+    assert!((code, out.len()) == (Some(1), 0) && said.contains("run vesper-search index --content"));
+    let said = i.index(&["--content"]);
+    assert!(said.contains("read 61 documents"), "{said}");
+    let (code, out, said) = query("heron7x7");
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    assert_eq!(out.iter().filter(|b| **b == 0).count(), 2);
+
+    let mut bytes = fs::read(i.text_index()).unwrap();
+    let from = bytes.len() / 4096 / 3 * 4096;
+    bytes[from..].fill(0x55);
+    fs::write(i.text_index(), bytes).unwrap();
+    let (code, out, said) = query("heron7x7");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        out,
+        format!("{}\0", named.display()).as_bytes(),
+        "the name is found"
+    );
+    assert!(
+        said.contains("only names were searched") && !said.contains("home"),
+        "{said}"
+    );
+    assert!(i.index(&["--content"]).contains("read 61 documents"));
+    assert_eq!(query("heron7x7").0, Some(0));
+}
+
+/// Without a helper nothing is read, but what was deleted still has to go.
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_helper_deleted_texts_go_all_the_same() {
+    use std::os::unix::process::CommandExt;
+    if common::is_root() {
+        // The limit below isn't for root.
+        return;
+    }
+    let i = Index::new();
+    write_texts(&i, "Qwertzuiop");
+    i.index(&["--content"]);
+    for n in 0..60 {
+        fs::remove_file(i.home.join(format!("{n}.text"))).unwrap();
+    }
+    i.write("new.text", "a heron");
+    let mut command = i.dir.command();
+    command
+        .args(["index", "--content", "--db"])
+        .arg(&i.db)
+        .arg(&i.home);
+    // It may not start another process.
+    // SAFETY: only a system call between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            let few = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            match libc::setrlimit(libc::RLIMIT_NPROC, &few) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+    let out = output_with_timeout(&mut command);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    for file in [i.text_index(), i.dir.path("my index.sqlite.content-wal")] {
+        let bytes = fs::read(file).unwrap_or_default();
+        assert!(!bytes.windows(10).any(|w| w == b"Qwertzuiop"));
+    }
+    assert!(i.index(&["--content"]).contains("read 1 documents"));
+}
+
+/// Its folder is on home's drive, but what is in it isn't. Mounted in a namespace of its own,
+/// which nobody else sees and which goes with the program. Skipped where that isn't allowed (in
+/// CI's container); the Debian test machine allows it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_mounted_from_elsewhere_is_not_read() {
+    use std::process::Command;
+    let private = |script: &str| {
+        let mut command = Command::new("unshare");
+        // Root needs no user namespace, and in one couldn't enter other users' folders.
+        let new = if common::is_root() { "-m" } else { "-rm" };
+        command.args([new, "sh", "-ec", script, "sh"]);
+        command
+    };
+    let allowed = private("mount --bind /etc/hostname /etc/hostname").output();
+    if !allowed.is_ok_and(|out| out.status.success()) {
+        return;
+    }
+    let i = Index::new();
+    let (on_it, other) = (i.write("a.text", "a heron"), i.dir.file("other"));
+    fs::write(&other, "a grebe").unwrap();
+    i.write("b.text", "a finch");
+    let mut command = private(r#"mount --bind "$1" "$2"; HOME=$3 exec "$4" index --content --db "$5" "$3""#);
+    command
+        .args([&other, &on_it, &i.home])
+        .arg(env!("CARGO_BIN_EXE_vesper-search"))
+        .arg(&i.db);
+    let out = output_with_timeout(&mut command);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("read 1 documents") && said.contains("1 left for"),
+        "{said}"
+    );
 }

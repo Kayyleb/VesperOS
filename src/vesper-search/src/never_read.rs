@@ -155,12 +155,6 @@ impl NeverRead {
         self.folder_by_name(path).or_else(|| self.folder_on_disk(path))
     }
 
-    /// Whether a file that is open is on home's own drive: its folder is
-    /// ([`NeverRead::folder`]), but another drive may be mounted on the file itself.
-    pub fn is_on_home_drive(&self, open: &fs::Metadata) -> bool {
-        open.dev() == self.dev
-    }
-
     /// The part of `file` that needs no disk: enough to see that a new name (after a
     /// rename) isn't allowed, not that it is.
     pub fn by_path(&self, path: &Path) -> Option<Why> {

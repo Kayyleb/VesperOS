@@ -214,7 +214,11 @@ as an extra layer.
     before its text is stored; whether it holds a secret, in the helper (on all it read) and
     here (on what came back); its identity, before and after. A file changed less than 20 ms
     ago waits that long, as a second change could get the same time;
-  - the folder is opened from `/` down without following a link, then the file from it;
+  - a known limit: a program that keeps a file mapped in memory can change it a second time
+    without the file's times changing. Such a change is found with the file's next one;
+  - the folder is opened from `/` down without following a link, then the file from it. The
+    file has to be on the same mount as its folder (by mount id: on the live session's overlay
+    a file has another device number than its folder);
   - a file that isn't text, is too big or holds a secret is remembered as `skipped`, all alike:
     otherwise the index would list the files with secrets. One that the helper broke on has its
     reason (`crashed`, `timeout`, `bad reply`, `killed`). Files in places that are never read
@@ -225,8 +229,11 @@ as an extra layer.
   - a change to what counts as a secret needs a new `Group::version`, or files read before stay;
   - `index --content` and text results in `query` work only with `--db`. The text index of
     `NAME` is `NAME.content` beside it (`content.sqlite` for `index.sqlite`), and `index`
-    without `--content` deletes it. A damaged one is made again, wherever the damage shows,
-    which 2a has to do too: it can be while names are crawled.
+    without `--content` deletes it. A damaged one is made again: each
+    `index --content` checks all of it first (`Store::check_content`), as an index that is up to
+    date is hardly read. Until then `query` finds names only and says so. 2a can't afford that
+    check at every start; it has to act on damage wherever it shows, in a search or a crawl too;
+  - texts of deleted files are taken out even when no helper can be started.
 
 ### 4. The index
 

@@ -843,6 +843,21 @@ impl Store {
         store::remove_orphan_side_files(&target)
     }
 
+    /// Reads all of the content index to see whether it is damaged: an error for which
+    /// [`Error::needs_rebuild`] is true, if so. Without it, damage may go unnoticed until a
+    /// search meets it, as an index that is up to date is hardly read.
+    pub fn check_content(&self) -> Result<()> {
+        // The pages, and FTS5's own check of its index, which SQLite has made part of this one.
+        let said: String = self
+            .conn
+            .query_row("PRAGMA content.quick_check(1)", [], |r| r.get(0))?;
+        if said == "ok" {
+            return Ok(());
+        }
+        let damaged = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+        Err(rusqlite::Error::SqliteFailure(damaged, None).into())
+    }
+
     /// Whether the content index's ids are this names index's: false after a names
     /// rebuild until [`Store::rekey_content`] has run. Searches find nothing meanwhile.
     pub fn content_current(&self) -> Result<bool> {

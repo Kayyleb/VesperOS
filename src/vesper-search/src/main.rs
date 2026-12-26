@@ -10,16 +10,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use vesper_search::content::{self, Budget};
+use vesper_search::content::{self, Budget, Shown};
 use vesper_search::crawl::crawl;
 use vesper_search::documents::read_documents;
 use vesper_search::extract::{Helpers, Worker};
 use vesper_search::mime::MimeTable;
 use vesper_search::never_read::NeverRead;
 use vesper_search::policy::{self, Policy};
-use vesper_search::query::parse;
+use vesper_search::query::{Query, parse};
 use vesper_search::rules::Rules;
-use vesper_search::search::{self, search_query};
+use vesper_search::search::{Hit, search_query};
 use vesper_search::store::{self, Store};
 use vesper_search::{showable, stored_rules};
 
@@ -292,12 +292,12 @@ fn index(
     store.attach_content(&text)?;
     let never = NeverRead::system()?;
     let work = || {
+        store.check_content()?;
         crawl_names(&store, &rules)?;
         read_texts(&store, &rules, &never)
     };
     match work() {
-        // A damaged text index is made again, from the files. Damage may show in the crawl too:
-        // a name that goes takes its text along.
+        // A damaged text index is made again, from the files, wherever the damage shows.
         Err(e) if e.needs_rebuild() => {
             // The crawl may have been in the middle of one; there may be none.
             let _ = store.rollback();
@@ -329,14 +329,20 @@ fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<
     let program = std::env::current_exe()?;
     let mut helpers = Helpers::new(|| Worker::spawn(&program));
     store.rekey_content()?;
-    let stats = read_documents(store, rules, never, &MimeTable::system(), &mut |file, group| {
+    let read = read_documents(store, rules, never, &MimeTable::system(), &mut |file, group| {
         helpers.read(file, group)
-    })?;
-    // A few of the deleted texts at a time.
+    });
+    if read.as_ref().is_err_and(store::Error::needs_rebuild) {
+        return read.map(drop);
+    }
+    // A few of the deleted texts at a time. Also when no file can be read: every run would
+    // leave them there.
     while store.owes_texts() {
         store.checkpoint()?;
     }
-    if !store.checkpoint()? {
+    let empty = store.checkpoint()?;
+    let stats = read?;
+    if !empty {
         eprintln!("vesper-search: deleted text stays in the index until the next run: it is being read");
     }
     eprintln!(
@@ -446,10 +452,15 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     let rules = with_private(rules, db)?;
     let query = parse(&text);
     let names = search_query(&store, &query, limit, &|p| showable(&rules, p), opens)?;
-    let mut shown = with_documents(&store, db, &query, names, limit, &rules, default)?;
-    if !nul {
-        content::snippets(&store, &query.text, &mut shown, Budget::unlimited().until)?;
-    }
+    // Without a usable text index there still are the names.
+    let (shown, problem) = if default {
+        (content::merge(names, &[], limit), None)
+    } else {
+        match with_documents(&store, db, &query, &names, limit, &rules, !nul) {
+            Ok(shown) => (shown, None),
+            Err(e) => (content::merge(names, &[], limit), Some(e)),
+        }
+    };
     let mut out = io::stdout().lock();
     for s in shown {
         out.write_all(s.hit.path.as_os_str().as_bytes())?;
@@ -459,35 +470,41 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
         }
     }
     out.flush()?;
-    Ok(())
+    problem.map_or(Ok(()), Err)
 }
 
-/// The results by name, then those by text, if the index at `db` has a text index.
+/// The results by name, then those by text, if the index at `db` has a text index, with a
+/// line of the text if asked for `snippets`.
 fn with_documents(
     store: &Store,
     db: &Path,
-    query: &vesper_search::query::Query,
-    names: Vec<search::Hit>,
+    query: &Query,
+    names: &[Hit],
     limit: usize,
     rules: &Rules,
-    default: bool,
-) -> Result<Vec<content::Shown>, Fail> {
-    let mut found = content::Found::default();
-    if !default && attach_text(store, db)? {
-        // Asked again here: a folder may have been hidden since its files were read.
-        let never = NeverRead::system()?;
-        let keep = |p: &Path| showable(rules, p) && never.file(p).is_none();
-        found = content::search_content(store, query, limit, &keep, Budget::unlimited())?;
-    }
-    Ok(content::merge(names, &found.hits, limit))
-}
-
-fn attach_text(store: &Store, db: &Path) -> Result<bool, Fail> {
-    match store.attach_content_read(&content::path_beside(db)?) {
+    snippets: bool,
+) -> Result<Vec<Shown>, Fail> {
+    let search = || -> store::Result<Vec<Shown>> {
+        let mut found = content::Found::default();
+        if store.attach_content_read(&content::path_beside(db)?)? {
+            // Asked again here: a folder may have been hidden since its files were read.
+            let never = NeverRead::system()?;
+            let keep = |p: &Path| showable(rules, p) && never.file(p).is_none();
+            found = content::search_content(store, query, limit, &keep, Budget::unlimited())?;
+        }
+        let mut shown = content::merge(names.to_vec(), &found.hits, limit);
+        if snippets && store.has_content() {
+            content::snippets(store, &query.text, &mut shown, Budget::unlimited().until)?;
+        }
+        Ok(shown)
+    };
+    match search() {
         // Somebody else's file of that name.
-        Err(store::Error::NotAnIndex) => Ok(false),
-        Err(store::Error::OldSchema) => Err(Fail::Other(
-            "the text index was made by another version; run vesper-search index --content again".into(),
+        Err(store::Error::NotAnIndex) => Ok(content::merge(names.to_vec(), &[], limit)),
+        Err(e) if e.needs_rebuild() => Err(Fail::Other(
+            "the text index is damaged or from another version, so only names were searched; run \
+             vesper-search index --content again"
+                .into(),
         )),
         other => Ok(other?),
     }
