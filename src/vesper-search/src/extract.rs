@@ -1,0 +1,403 @@
+//! Reading a document's text without parsing it here: the file goes, open, to a helper that
+//! is locked in (`extract_worker`, `confine`), and its text comes back.
+//! `docs/plans/content-search.md`, decision 3. Nothing uses it yet.
+//!
+//! Every file is taken for hostile, and so is the helper once it has seen one. So it gets a
+//! descriptor and nothing more (not even the name), it has a time limit, and what it answers
+//! is checked: sizes, order, UTF-8. What it can still do is give a wrong text for the file it
+//! has, or for those after it, which is why one helper reads only [`FILES`].
+//!
+//! The messages, on a Unix stream socket, numbers little-endian:
+//!
+//! - hello, once, from the helper after it is locked in: `VSX`, the protocol's version, 1 if
+//!   seccomp holds, Landlock's version, 2 zeros;
+//! - request: `VSQ`, the protocol's version, the group, 3 zeros; with the file's descriptor;
+//! - reply: frames of a kind (1 byte), a length (4 bytes) and that much data. Any number of
+//!   `T`, text, then one `E`, the end, with how it ended (1 byte).
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::mem::{size_of, zeroed};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::confine::Confined;
+
+/// Files over this many bytes aren't read: logs and data dumps.
+pub const MAX_FILE: u64 = 16 << 20;
+/// Bytes read from a file's start.
+pub const MAX_READ: usize = 2 << 20;
+/// Bytes of text taken from one file.
+pub const MAX_TEXT: usize = 1 << 20;
+/// Files one helper reads.
+pub const FILES: usize = 64;
+/// How long a helper may take to say hello, and to read one file.
+pub const HELLO_TIME: Duration = Duration::from_secs(5);
+pub const FILE_TIME: Duration = Duration::from_secs(30);
+
+pub(crate) const CHUNK: usize = 64 << 10;
+pub(crate) const HELLO: usize = 8;
+pub(crate) const REQUEST: usize = 8;
+pub(crate) const TEXT_FRAME: u8 = b'T';
+const END_FRAME: u8 = b'E';
+const FRAME_HEAD: usize = 5;
+const PROTOCOL: u8 = 1;
+
+/// A group of file types, read by one reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Text,
+}
+
+impl Group {
+    fn number(self) -> u8 {
+        match self {
+            Group::Text => 1,
+        }
+    }
+
+    /// Its reader's version. One that would read a file otherwise gets a new number, and
+    /// the group's files are read again.
+    pub fn version(self) -> i64 {
+        match self {
+            Group::Text => 1,
+        }
+    }
+}
+
+/// Why a file has no text, though nothing went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// Not a regular file.
+    NotAFile,
+    /// Over [`MAX_FILE`].
+    TooBig,
+    /// Not text, whatever its name says.
+    Binary,
+    /// In an encoding that isn't read.
+    Encoding,
+    /// The disk gave an error.
+    Unreadable,
+    /// A group the helper doesn't know.
+    Unknown,
+}
+
+/// What was wrong with a helper while it had a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fail {
+    /// It ended.
+    Crashed,
+    /// It took too long.
+    Timeout,
+    /// It answered something else than a reply.
+    BadReply,
+}
+
+/// What came of one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Its text, and whether that is only the first part of it.
+    Text {
+        text: String,
+        partial: bool,
+    },
+    Skipped(Skip),
+    /// The file is to blame, or may be: not to be tried again until it changes. The helper is
+    /// gone.
+    Failed(Fail),
+    /// The helper was gone or used up before it got the file: ask another one.
+    NotTried,
+}
+
+/// How a reply ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    All,
+    Partial,
+    Skipped(Skip),
+}
+
+impl End {
+    const NUMBERS: [(End, u8); 6] = [
+        (End::All, 0),
+        (End::Partial, 1),
+        (End::Skipped(Skip::Binary), 2),
+        (End::Skipped(Skip::Encoding), 3),
+        (End::Skipped(Skip::Unreadable), 4),
+        (End::Skipped(Skip::Unknown), 5),
+    ];
+
+    pub(crate) fn frame(self) -> Vec<u8> {
+        let number = Self::NUMBERS.iter().find(|(e, _)| *e == self).map(|(_, n)| *n);
+        // The other two are this side's to say.
+        frame(END_FRAME, &[number.unwrap_or(4)])
+    }
+
+    fn from_number(number: u8) -> Option<End> {
+        Self::NUMBERS.iter().find(|(_, n)| *n == number).map(|(e, _)| *e)
+    }
+}
+
+pub(crate) fn frame(kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(FRAME_HEAD + data.len());
+    f.push(kind);
+    f.extend((data.len() as u32).to_le_bytes());
+    f.extend(data);
+    f
+}
+
+/// The helper's first message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hello(Confined);
+
+impl Hello {
+    pub(crate) fn of(confined: Confined) -> Hello {
+        Hello(confined)
+    }
+
+    pub(crate) fn bytes(self) -> [u8; HELLO] {
+        let [a, b, c] = *b"VSX";
+        [a, b, c, PROTOCOL, self.0.seccomp.into(), self.0.landlock, 0, 0]
+    }
+
+    fn parse(bytes: [u8; HELLO]) -> Option<Hello> {
+        let seccomp = match bytes[4] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let hello = Hello(Confined {
+            seccomp,
+            landlock: bytes[5],
+        });
+        (hello.bytes() == bytes).then_some(hello)
+    }
+}
+
+fn request(group: Group) -> [u8; REQUEST] {
+    let [a, b, c] = *b"VSQ";
+    [a, b, c, PROTOCOL, group.number(), 0, 0, 0]
+}
+
+/// None if it isn't a request; the group is None if it is one this version doesn't know.
+pub(crate) fn parse_request(bytes: &[u8; REQUEST]) -> Option<Option<Group>> {
+    let group = (bytes[4] == Group::Text.number()).then_some(Group::Text);
+    let [a, b, c, version, _, rest @ ..] = *bytes;
+    ([a, b, c] == *b"VSQ" && version == PROTOCOL && rest == [0; 3]).then_some(group)
+}
+
+/// A running helper. Dropping it ends it.
+pub struct Worker {
+    socket: UnixStream,
+    child: Child,
+    confined: Confined,
+    files: usize,
+    /// Gone, or not to be trusted any more.
+    done: bool,
+}
+
+impl Worker {
+    /// Starts `program extract-worker`, with nothing from this process's environment.
+    pub fn spawn(program: &Path) -> io::Result<Worker> {
+        let mut command = Command::new(program);
+        command.arg("extract-worker").env_clear().current_dir("/");
+        Worker::start(command, HELLO_TIME)
+    }
+
+    /// Starts `command` as a helper and waits for its hello.
+    #[doc(hidden)]
+    pub fn start(mut command: Command, patience: Duration) -> io::Result<Worker> {
+        let (ours, theirs) = UnixStream::pair()?;
+        let child = command
+            .stdin(OwnedFd::from(theirs))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        // It holds the other end of the socket, and the end couldn't be seen from here.
+        drop(command);
+        let mut worker = Worker {
+            socket: ours,
+            child,
+            confined: Confined::default(),
+            files: 0,
+            done: false,
+        };
+        // An early return drops, and so ends, the helper.
+        let mut hello = [0; HELLO];
+        worker
+            .receive(&mut hello, Instant::now() + patience)
+            .map_err(|why| io::Error::other(format!("no hello from the reading helper: {why:?}")))?;
+        let Some(Hello(confined)) = Hello::parse(hello) else {
+            return Err(io::Error::other("the reading helper is of another version"));
+        };
+        if cfg!(target_os = "linux") && !confined.seccomp {
+            return Err(io::Error::other("the reading helper isn't locked in"));
+        }
+        worker.confined = confined;
+        Ok(worker)
+    }
+
+    /// Which locks hold for it.
+    pub fn confined(&self) -> Confined {
+        self.confined
+    }
+
+    #[doc(hidden)]
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Whether it takes no more files.
+    pub fn is_done(&self) -> bool {
+        self.done || self.files == FILES
+    }
+
+    /// The text of `file`, just opened for reading only. `time` is for this file alone
+    /// ([`FILE_TIME`]).
+    ///
+    /// Whether the file may be read at all ([`crate::rules`]), whether its text is a secret,
+    /// and whether it is still the same file afterwards, is for the caller to check.
+    pub fn read(&mut self, file: &File, group: Group, time: Duration) -> Outcome {
+        match file.metadata() {
+            Ok(m) if !m.is_file() => return Outcome::Skipped(Skip::NotAFile),
+            Ok(m) if m.len() > MAX_FILE => return Outcome::Skipped(Skip::TooBig),
+            Ok(_) => {}
+            Err(_) => return Outcome::Skipped(Skip::Unreadable),
+        }
+        // Something said before it was asked was meant for this file: not to be believed.
+        if self.is_done() || self.has_said_something() {
+            self.end();
+            return Outcome::NotTried;
+        }
+        let until = Instant::now() + time;
+        if self.send(&request(group), file.as_raw_fd()).is_err() {
+            self.end();
+            return Outcome::NotTried;
+        }
+        self.files += 1;
+        match self.reply(until) {
+            Ok(outcome) => outcome,
+            Err(why) => {
+                self.end();
+                Outcome::Failed(why)
+            }
+        }
+    }
+
+    /// Ends it now, whatever it does, and says how it ended.
+    pub fn end(&mut self) -> Option<ExitStatus> {
+        self.done = true;
+        // An error means that it ended already.
+        let _ = self.child.kill();
+        self.child.wait().ok()
+    }
+
+    fn reply(&mut self, until: Instant) -> Result<Outcome, Fail> {
+        let mut text = Vec::new();
+        loop {
+            let mut head = [0; FRAME_HEAD];
+            self.receive(&mut head, until)?;
+            let [kind, len @ ..] = head;
+            let len = u32::from_le_bytes(len) as usize;
+            match kind {
+                TEXT_FRAME if (1..=CHUNK).contains(&len) && text.len() + len <= MAX_TEXT => {
+                    let from = text.len();
+                    text.resize(from + len, 0);
+                    self.receive(&mut text[from..], until)?;
+                }
+                END_FRAME if len == 1 => {
+                    let mut number = [0];
+                    self.receive(&mut number, until)?;
+                    let end = End::from_number(number[0]).ok_or(Fail::BadReply)?;
+                    let text = String::from_utf8(text).map_err(|_| Fail::BadReply)?;
+                    return match end {
+                        End::Skipped(why) if text.is_empty() => Ok(Outcome::Skipped(why)),
+                        End::Skipped(_) => Err(Fail::BadReply),
+                        end => Ok(Outcome::Text {
+                            text,
+                            partial: end == End::Partial,
+                        }),
+                    };
+                }
+                _ => return Err(Fail::BadReply),
+            }
+        }
+    }
+
+    /// Fills `into`, all of it before `until`: a helper that sends a byte now and then gets no
+    /// more time than one that sends none.
+    fn receive(&mut self, mut into: &mut [u8], until: Instant) -> Result<(), Fail> {
+        while !into.is_empty() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Fail::Timeout);
+            }
+            self.socket
+                .set_read_timeout(Some(left))
+                .map_err(|_| Fail::Crashed)?;
+            match self.socket.read(into) {
+                Ok(0) => return Err(Fail::Crashed),
+                Ok(n) => into = &mut into[n..],
+                Err(e) => match e.kind() {
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {}
+                    _ => return Err(Fail::Crashed),
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether there is anything to read now, or the other end is closed.
+    fn has_said_something(&self) -> bool {
+        let mut poll = libc::pollfd {
+            fd: self.socket.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid entry, and no waiting.
+        unsafe { libc::poll(&raw mut poll, 1, 0) != 0 }
+    }
+
+    /// Sends `bytes` with a copy of the descriptor `fd`.
+    fn send(&self, bytes: &[u8; REQUEST], fd: RawFd) -> io::Result<()> {
+        let mut control = [0u64; 4];
+        // A helper that is gone is an error, not a signal that ends this process.
+        #[cfg(target_os = "linux")]
+        let flags = libc::MSG_NOSIGNAL;
+        #[cfg(not(target_os = "linux"))]
+        let flags = 0;
+        // SAFETY: every pointer in `msg` is to something that outlives the call, and `control`
+        // has room for one descriptor, which CMSG_FIRSTHDR and CMSG_DATA stay within.
+        let sent = unsafe {
+            let mut part = libc::iovec {
+                iov_base: bytes.as_ptr().cast_mut().cast(),
+                iov_len: bytes.len(),
+            };
+            let mut msg: libc::msghdr = zeroed();
+            msg.msg_iov = &raw mut part;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(size_of::<RawFd>() as u32) as _;
+            let header = libc::CMSG_FIRSTHDR(&raw const msg);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
+            std::ptr::write_unaligned(libc::CMSG_DATA(header).cast(), fd);
+            libc::sendmsg(self.socket.as_raw_fd(), &raw const msg, flags)
+        };
+        if sent == bytes.len() as isize {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.end();
+    }
+}

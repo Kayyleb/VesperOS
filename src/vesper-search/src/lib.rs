@@ -7,11 +7,14 @@
 
 #[cfg(target_os = "linux")]
 pub mod bus;
+pub mod confine;
 pub mod content;
 pub mod crawl;
 pub mod ctl;
 #[cfg(target_os = "linux")]
 pub mod daemon;
+pub mod extract;
+pub mod extract_worker;
 pub mod fuzzy;
 pub mod i18n;
 pub mod idle;
@@ -27,6 +30,7 @@ pub mod search;
 #[cfg(target_os = "linux")]
 pub mod sources;
 pub mod store;
+pub mod text_file;
 pub mod walk;
 
 use std::fs;

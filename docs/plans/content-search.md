@@ -182,6 +182,21 @@ as an extra layer.
   socket units. A `socketpair` can't show the `SO_PEERCRED` trap or a filter that blocks
   Landlock, so step 2a also tests a stuck file and "Landlock is on" through the real units.
 
+  Settled when the helper was built (step 1b, first half: `confine.rs`, `extract.rs`,
+  `extract_worker.rs`, `text_file.rs`):
+  - the list of system calls is shorter than the one above: `read`, `write`, `recvmsg`,
+    `close`, `brk`, `mmap` without `PROT_EXEC`, `munmap`, `mremap`, `madvise`, `futex`,
+    `clock_gettime`, `getrandom`, `rt_sigreturn`, `exit`, `exit_group`. The rest wasn't
+    needed;
+  - the helper sets its own limits as well (1 GiB of memory, 60 s of processor time, 32
+    files, nothing written, no core dump) and closes what a parent left open;
+  - its hello says which locks hold, and one that isn't locked in is refused on Linux;
+  - one helper reads 64 files at most. One that has been taken over can still give wrong
+    text for the files after, so whatever it says before it is asked ends it;
+  - a long text is cut between two words;
+  - the faults aren't behind a Cargo feature: the test program starts itself as a helper with
+    a hostile reader, so there is nothing of them in the package to turn on.
+
 ### 4. The index
 
 M3 chose SQLite FTS5 (Debian's `libsqlite3` 3.46). Content goes in **a second database
@@ -507,7 +522,9 @@ Every step's PR updates the README for what it ships, and only that.
      - `delete_index` refusing a `VSR1` file at the content path and the reverse;
      - re-keying after a names rebuild;
      - snippet markers and bidi controls in a document not leaking into snippets.
-   - **1b, worker.** `extract-worker` for the `text` group: protocol (one descriptor per
+   - **1b, worker** (in two halves; the first, the helper and the side that asks it, is built
+     and nothing uses it yet; the second is `index --content`, opening files, the second
+     `fstat` and the failure record). `extract-worker` for the `text` group: protocol (one descriptor per
      frame, acknowledged per file), caps, Landlock, the seccomp allowlist and the
      pre-exec deny-list, the daemon-side reply checks and second `fstat`, the failure
      record; `vesper-search index --content` and `query` on an explicit `--db`. Fault

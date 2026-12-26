@@ -176,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_is_kept_as_typed_but_trimmed_and_lowercased() {
+    fn text_file_is_kept_as_typed_but_trimmed_and_lowercased() {
         assert_eq!(text("smoke test"), "smoke test");
         assert_eq!(text("  A  b  "), "a  b");
         assert_eq!(text("\"Tax Returns\""), "\"tax returns\"");
