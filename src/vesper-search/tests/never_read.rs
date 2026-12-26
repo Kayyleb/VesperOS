@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{TempDir, is_root, output_with_timeout};
 use vesper_search::never_read::{NeverRead, Why, secret_text};
@@ -170,6 +170,39 @@ fn a_variable_that_names_a_file_covers_that_file() {
 fn a_relative_variable_is_ignored() {
     let home = Home::new().var("XDG_DATA_HOME", "Documents").var("GNUPGHOME", "");
     assert_eq!(home.ask("home/Documents/a.txt"), None);
+}
+
+#[test]
+fn every_private_folder_in_home_may_be_a_link() {
+    for link in [
+        ".ssh",
+        ".gnupg",
+        ".password-store",
+        ".pki",
+        ".mozilla",
+        ".thunderbird",
+        ".aws",
+        ".kube",
+        ".docker",
+        ".var",
+        ".var/app",
+        ".config",
+        ".config/BraveSoftware",
+        ".cache",
+        ".local",
+        ".local/share",
+        ".local/share/keyrings",
+        ".local/share/kwalletd",
+        ".local/state",
+    ] {
+        let home = Home::new();
+        let file = home.dir.file("home/dotfiles/it/a.txt");
+        let link = home.dir.path("home").join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(home.dir.path("home/dotfiles/it"), &link).unwrap();
+        assert_eq!(home.rules().file(&file), Some(Why::PrivateFolder), "{link:?}");
+        assert_eq!(home.ask("home/dotfiles/a.txt"), None, "beside {link:?}");
+    }
 }
 
 #[test]
@@ -368,7 +401,9 @@ fn a_cache_tag_that_is_not_a_plain_file_says_nothing_and_never_hangs() {
     let tag = home.dir.path("home/a/CACHEDIR.TAG");
     let made = Command::new("mkfifo").arg(&tag).status().unwrap();
     assert!(made.success());
-    assert_eq!(home.rules().file(&file), None, "a pipe nobody writes to");
+    let (never, asked) = (home.rules(), file.clone());
+    let got = in_time(move || never.file(&asked));
+    assert_eq!(got, Some(None), "a pipe nobody writes to");
     fs::remove_file(&tag).unwrap();
     let real = text_file(&home, "home/real.tag", SIGNATURE.as_bytes());
     symlink(real, &tag).unwrap();
@@ -376,6 +411,18 @@ fn a_cache_tag_that_is_not_a_plain_file_says_nothing_and_never_hangs() {
     fs::remove_file(&tag).unwrap();
     fs::create_dir(&tag).unwrap();
     assert_eq!(home.rules().file(&file), None, "a folder");
+}
+
+#[test]
+fn a_cache_tag_that_cannot_be_read_is_no_yes() {
+    if is_root() {
+        return;
+    }
+    let home = Home::new();
+    let file = home.dir.file("home/a/x.txt");
+    let tag = text_file(&home, "home/a/CACHEDIR.TAG", SIGNATURE.as_bytes());
+    fs::set_permissions(tag, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(home.rules().file(&file), Some(Why::Unsure));
 }
 
 // Names
@@ -426,6 +473,17 @@ fn files_named_like_secrets_are_not_read() {
         "backup\u{a0}codes.txt",
         "2fa.txt",
         "Google 2FA.txt",
+        "Google2FA.txt",
+        "2fa_codes.txt",
+        "2fa 2026-12-25 12-00-30.txt",
+        "2fa20261225.txt",
+        "8f2fa0c1d2e34b5a9c7d6e5f4a3b2c1d 2fa.txt",
+        "a2fa.txt",
+        // Almost UUIDs.
+        "0b1fa1b0x2fa-1111-4222-8333-444455556666.txt",
+        "0b1fa1b0-1111-4222-8333-my-2fa-list.txt",
+        "recovery.codes.txt",
+        "bitwarden_export_20261225.json",
     ] {
         let file = format!("home/Downloads/{name}");
         assert_eq!(home.ask(&file), Some(Why::SecretName), "{name}");
@@ -463,6 +521,11 @@ fn names_that_only_come_close_may_be_read() {
         "code recovery.txt",
         "backup.txt",
         "chapter 2 family.txt",
+        "Meeting 8f2fa0c1d2e34b5a9c7d6e5f4a3b2c1d.md",
+        "3f2fa1b0-1111-4222-8333-444455556666.txt",
+        "3f1fa1b0-1111-42fa-8333-444455552fa6.txt",
+        "scan_0b2fa1c9.txt",
+        "bitwarden guide.txt",
     ] {
         assert_eq!(home.ask(&format!("home/Downloads/{name}")), None, "{name}");
     }
@@ -525,9 +588,11 @@ fn texts_with_a_private_key_are_secret() {
         header("ENCRYPTED ", ""),
         header("PGP ", " BLOCK"),
         header("RSA ", "").replace("-----", "---- "),
+        header("SSH2 ENCRYPTED ", "").replace("-----", "---- "),
+        header("OpenVPN Static key V1 ", "").replace(" PRIVATE KEY", ""),
         header("RSA ", "").replace("-----", "\u{2014}\u{2013}"),
         header("RSA ", "").replace(' ', "\n"),
-        header("OPENSSH ", "").replace(' ', "  "),
+        header("OPENSSH ", "").replace(' ', "        "),
     ] {
         assert!(secret_text(&h), "{h:?}");
         assert!(secret_text(&format!("dear diary {h}\nMIIB\n")), "{h:?}");
@@ -537,10 +602,10 @@ fn texts_with_a_private_key_are_secret() {
         );
     }
     assert!(secret_text(&format!("{}-User-Key-File-3: ssh-ed25519", "PuTTY")));
-    assert!(secret_text(&format!(
-        "{}-KEY-1{}",
-        "AGE-SECRET", "QPZRY9X8GF2TVDW0S3JN54KHCE"
-    )));
+    for kind in ["1", "PQ-1"] {
+        let key = format!("{}-KEY-{kind}{}", "AGE-SECRET", "QPZRY9X8GF2TVDW0S3JN54KHCE");
+        assert!(secret_text(&key), "{kind}");
+    }
 }
 
 #[test]
@@ -598,6 +663,7 @@ fn password_exports_are_secret() {
         ("tabs", "Login\tPasswd"),
         ("semicolons", "E-mail; Password"),
         ("short", "user,pass"),
+        ("long", "the name of the user or their login,pass"),
         ("shorter", "user;pwd"),
         ("numbered", "username,password 1,password 2"),
     ] {
@@ -615,6 +681,41 @@ fn password_exports_are_secret() {
             "{who}, only the header, in capitals"
         );
     }
+}
+
+#[test]
+fn password_exports_in_json_are_secret() {
+    let bitwarden = r#"{
+  "encrypted": false,
+  "folders": [],
+  "items": [
+    {"type": 1, "name": "Bank", "notes": null, "login": {
+      "uris": [{"match": null, "uri": "https://bank.example"}],
+      "username": "me", "password": "made up", "totp": null}}
+  ]
+}"#;
+    let proton = r#"{"version":"1.2","vaults":{"a":{"name":"Me","items":[{"data":{"type":"login",
+        "content":{"itemEmail":"","itemUsername":"me","password":"made up"}}}]}}}"#;
+    for export in [bitwarden, proton] {
+        assert!(secret_text(export), "{export}");
+        assert!(secret_text(&format!("\u{feff}\n{export}")));
+        assert!(secret_text(&export.replace([' ', '\n'], "")));
+        assert!(secret_text(&export.replace("\":", "\" :\t")));
+    }
+    assert!(secret_text(&bitwarden.replace(r#""me""#, "null")), "no user");
+    for text in [
+        // Describes such fields, and says nothing of anybody's.
+        r#"{"items":[{"username":{"type":"string"},"password":{"type":"string"}}]}"#,
+        r#"{"items":[{"username":"me","password":{"type":"string"}}]}"#,
+        r#"{"items":[{"username":{"type":"string"},"password":"made up"}]}"#,
+        r#"{"items":{"username":"me","password":"made up"}}"#,
+        r#"{"items":[{"username":"me","office":"3"}]}"#,
+        r#"{"items":[{"password":"see the wall"}]}"#,
+        r#"{"username":"User name","password":"Password"}"#,
+    ] {
+        assert!(!secret_text(text), "{text}");
+    }
+    assert!(!secret_text(&format!("See this: {bitwarden}")), "a text about it");
 }
 
 #[test]
@@ -639,6 +740,11 @@ fn texts_with_a_token_are_secret() {
     for (prefix, n) in [
         ("ghp_", 36),
         ("gho_", 36),
+        ("ghu_", 36),
+        ("ghs_", 36),
+        ("ghr_", 36),
+        ("xoxe-", 40),
+        ("xapp-", 40),
         ("github_pat_", 82),
         ("glpat-", 20),
         ("xoxb-", 40),
@@ -657,6 +763,9 @@ fn texts_with_a_token_are_secret() {
             format!("Authorization: Bearer {t}."),
             format!("{{\"key\":\"{t}\"}}"),
             format!("日本語{t}日本語"),
+            format!(r#"["key:\n{t}\n"]"#),
+            format!(r#"["key:\r\t{t}"]"#),
+            format!(r#"["key:\r{t}"]"#),
         ] {
             assert!(secret_text(&text), "{text}");
         }
@@ -664,6 +773,10 @@ fn texts_with_a_token_are_secret() {
     let aws = format!("{}{}", "AKIA", "IOSFODNN7EXAMPLE");
     assert!(secret_text(&aws));
     assert!(secret_text(&format!("id,{aws},x")));
+    assert!(secret_text(&aws.replace("AKIA", "ASIA")));
+    assert!(secret_text(
+        "scan otpauth://totp/Shop:me?secret=MADEUP&issuer=Shop now"
+    ));
 }
 
 #[test]
@@ -682,11 +795,23 @@ fn words_that_only_start_like_a_token_may_be_read() {
         format!("{}{}", "AKIA", "IOSFODNN7EXAMPL"),
         format!("{}{}", "AKIA", "iosfodnn7example"),
         "SLOVAKIA 2026".to_string(),
+        "HostKeyAlgorithms sk-ssh-ed25519-cert-v01@openssh.com,ssh-ed25519".to_string(),
+        r"C:\new\".to_string() + &token("desk-", 24),
+        "Such a link starts with otpauth://totp and more.".to_string(),
+        "An otpauth:// link has a secret= in it.".to_string(),
         // 20 characters before anything that ends a token, not in all.
         "sk-one1 two2 three3 four4 five5 six6".to_string(),
     ] {
         assert!(!secret_text(&text), "{text:?}");
     }
+}
+
+/// What `work` gives, or None when it takes too long: a test that hangs says less than one
+/// that fails.
+fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(work()));
+    told.recv_timeout(Duration::from_secs(5)).ok()
 }
 
 /// A text is at most 1 MiB, and one made to be slow must not hold up the others.
@@ -711,11 +836,16 @@ fn no_text_takes_long_to_check() {
         "user,",
         "sep=\n",
         "日",
+        "otpauth://",
+        "\\nsk-",
+        "{\"items\"",
+        "{\"password\" ",
+        "AGE-SECRET-KEY-",
     ] {
         let text = piece.repeat(MIB / piece.len());
-        let start = Instant::now();
-        secret_text(&text);
-        let took = start.elapsed();
-        assert!(took < Duration::from_secs(3), "{piece:?}: {took:?}");
+        assert!(
+            in_time(move || secret_text(&text)).is_some(),
+            "{piece:?} takes too long"
+        );
     }
 }

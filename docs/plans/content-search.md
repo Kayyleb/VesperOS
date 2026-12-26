@@ -431,10 +431,17 @@ What removes a text:
     names count with any ending (`known_hosts.old`, `credentials.csv`), the codes also
     written as one word;
   - a password export's other column may also be an email or an account;
-  - PuTTY's and age's private keys count as private keys, and the GitHub, GitLab and Slack
-    prefixes need 16 more characters, so that a text may name them;
+  - PuTTY's, OpenVPN's and age's private keys count as private keys, `otpauth://` links with
+    a secret as tokens, and so do GitHub's and Slack's other prefixes. All but `sk-` need 16
+    more characters, so that a text may name them;
+  - a password export may be JSON too (Bitwarden, Proton Pass), and `bitwarden_export` is a
+    name that isn't read. `2fa` inside a UUID or a long hexadecimal number doesn't count;
   - a folder that can't be checked, or is reached through a link, isn't read. A btrfs
-    subvolume other than home's counts as another drive.
+    subvolume other than home's counts as another drive;
+  - for the steps that use it: the reader checks all the text it read, before the cut, and the
+    daemon checks what it gets again. Files are opened with `O_NOFOLLOW`. A variable that
+    points at home itself (`XDG_DATA_HOME=$HOME`) means nothing is read, and
+    `content_reason` has to say so.
 - **Sandboxed callers get no text.** Any process with session-bus access can call
   `org.kde.krunner1.Match`, Flatpak apps given the whole bus too. Their sandbox would
   otherwise be bypassed: a document's text would reach them past the app's file

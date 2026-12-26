@@ -87,6 +87,25 @@ const KEY_EXTENSIONS: &[&str] = &[
 /// `credentials.csv`).
 const LOGIN_NAMES: &[&str] = &["credentials", "known_hosts", "authorized_keys"];
 
+/// Codes and logins, looked for with the separators left out (`BackupCodes.txt`,
+/// `recovery.codes.txt`). Bitwarden names its export `bitwarden_export_DATE.json`.
+const SECRET_LISTS: &[&str] = &["recoverycode", "backupcode", "bitwardenexport"];
+
+const TOKENS: &[&str] = &[
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxe-",
+    "xapp-",
+];
+
 /// The places never read, for one user.
 #[derive(Debug, Clone)]
 pub struct NeverRead {
@@ -131,6 +150,7 @@ impl NeverRead {
     }
 
     /// Why the file at `path` isn't read, or None if it may be: its folder, then its name.
+    /// Not whether it is a link: open it with `O_NOFOLLOW`, or a link reads what it points at.
     pub fn file(&self, path: &Path) -> Option<Why> {
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
             return Some(Why::Unsure);
@@ -204,26 +224,36 @@ impl NeverRead {
                     Err(_) => return Some(Why::Unsure),
                 }
             }
-            is_cache(folder).then_some(Why::Generated)
+            match is_cache(folder) {
+                Ok(cache) => cache.then_some(Why::Generated),
+                Err(_) => Some(Why::Unsure),
+            }
         })
     }
 }
 
 /// Whether `folder` holds a real `CACHEDIR.TAG`: a regular file that starts with the
 /// signature. An empty file of that name says nothing.
-fn is_cache(folder: &Path) -> bool {
-    let file = OpenOptions::new()
+fn is_cache(folder: &Path) -> io::Result<bool> {
+    let opened = OpenOptions::new()
         .read(true)
         // Not through a link, and not waiting for someone to write to a pipe.
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(folder.join("CACHEDIR.TAG"));
-    let Ok(file) = file else { return false };
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return false;
+    let file = match opened {
+        Ok(file) => file,
+        // None, or a link.
+        Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(false);
     }
     let mut start = Vec::new();
-    let read = file.take(CACHE_SIGNATURE.len() as u64).read_to_end(&mut start);
-    read.is_ok() && start == CACHE_SIGNATURE
+    file.take(CACHE_SIGNATURE.len() as u64).read_to_end(&mut start)?;
+    Ok(start == CACHE_SIGNATURE)
 }
 
 /// A name with its case, and the kind and number of separators, taken out:
@@ -245,15 +275,43 @@ fn plain_name(name: &OsStr) -> String {
 
 /// Names, of files and folders alike, that say what is inside is secret.
 fn says_secret(plain: &str) -> bool {
-    if ["password", "passwd", "2fa"].iter().any(|w| plain.contains(w)) {
+    if ["password", "passwd"].iter().any(|w| plain.contains(w)) || without_ids(plain).contains("2fa") {
         return true;
     }
-    let joined = plain.replace('_', "");
-    if ["recoverycode", "backupcode"].iter().any(|w| joined.contains(w)) {
+    let joined = plain.replace(['_', '.'], "");
+    if SECRET_LISTS.iter().any(|w| joined.contains(w)) {
         return true;
     }
     let stem = plain.split('.').next().unwrap_or(plain);
     LOGIN_NAMES.contains(&stem)
+}
+
+/// A name without the UUIDs and the runs of 8 or more hexadecimal digits in it: one in 150
+/// has a `2fa` somewhere, and some programs put one in every name (Notion's exports). A
+/// run that starts with it stays (`2fa20261225`).
+fn without_ids(plain: &str) -> String {
+    let hex = |s: &str| s.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let mut out = String::new();
+    let mut rest = plain;
+    while let Some(c) = rest.chars().next() {
+        let mut parts = rest.splitn(5, '_');
+        let uuid = [8, 4, 4, 4, 12].into_iter().all(|n| {
+            parts
+                .next()
+                .is_some_and(|p| hex(p) == n && (n == 12 || p.len() == n))
+        });
+        let run = if uuid { 36 } else { hex(rest) };
+        if run >= 8 && !rest.starts_with("2fa") {
+            out.push(' ');
+            rest = &rest[run..];
+        } else {
+            // The whole run, so that its end isn't taken for one by itself.
+            let n = run.max(c.len_utf8());
+            out.push_str(&rest[..n]);
+            rest = &rest[n..];
+        }
+    }
+    out
 }
 
 fn secret_folder_name(name: &OsStr) -> bool {
@@ -269,11 +327,11 @@ fn secret_file_name(name: &OsStr) -> bool {
         || extension.is_some_and(|e| KEY_EXTENSIONS.contains(&e))
 }
 
-/// Whether a document's text holds a private key, starts as a password export or has a
-/// known kind of token in it. The whole document is then left out, not only that part.
-/// Ask before the text is cut or changed: half a key doesn't look like one.
+/// Whether a document's text holds a private key, is a password export or has a known kind of
+/// token in it. The whole document is then left out, not only that part. It can only judge
+/// the text it is given: ask about all that was read, not only what is kept of it.
 pub fn secret_text(text: &str) -> bool {
-    has_private_key(text) || is_password_export(text) || has_token(text)
+    has_private_key(text) || is_password_table(text) || is_password_json(text) || has_token(text)
 }
 
 fn is_dash(c: char) -> bool {
@@ -282,7 +340,8 @@ fn is_dash(c: char) -> bool {
 
 /// `-----BEGIN ... PRIVATE KEY-----` in any of its forms (PKCS, OpenSSH, PGP's
 /// `PRIVATE KEY BLOCK`, SSH2's four dashes and spaces), also with its words on two lines
-/// or its dashes turned into long ones by a word processor. And PuTTY's and age's keys.
+/// or its dashes turned into long ones by a word processor. And PuTTY's, OpenVPN's and age's
+/// keys (age's newer ones start with `AGE-SECRET-KEY-PQ-1`).
 fn has_private_key(text: &str) -> bool {
     text.match_indices("BEGIN").any(|(at, word)| {
         if !text[..at].trim_end().ends_with(is_dash) {
@@ -298,13 +357,16 @@ fn has_private_key(text: &str) -> bool {
         let words: Vec<&str> = rest[..end].split_whitespace().collect();
         is_dash(stop) && words.windows(2).any(|w| w == ["PRIVATE", "KEY"])
     }) || text.contains("PuTTY-User-Key-File-")
-        || has_run(text, "AGE-SECRET-KEY-1", 20, |c| c.is_ascii_alphanumeric())
+        || text.contains("BEGIN OpenVPN Static key")
+        || has_run(text, "AGE-SECRET-KEY-", 20, |c| {
+            c.is_ascii_alphanumeric() || c == '-'
+        })
 }
 
 /// Whether the first line names the columns of a password export: one for the password
 /// and another for the user, login, email or account. That covers what Brave, Chrome,
-/// Firefox, Bitwarden, KeePassXC and Apple's Passwords write.
-fn is_password_export(text: &str) -> bool {
+/// Firefox, Bitwarden, KeePassXC and Apple's Passwords write as tables.
+fn is_password_table(text: &str) -> bool {
     let first = text
         .trim_start_matches('\u{feff}')
         .lines()
@@ -333,24 +395,55 @@ fn is_password_export(text: &str) -> bool {
     password && user
 }
 
-/// GitHub, GitLab, AWS and Slack tokens, and the `sk-` keys of OpenAI, Anthropic, Stripe
-/// and others.
+/// Whether this is JSON with a list of items that have a user and a password: what Bitwarden
+/// and Proton Pass write. A schema that only describes such fields has `{` after the key.
+fn is_password_json(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let has = |key: &str, starts: &[char]| {
+        text.match_indices(key).any(|(at, _)| {
+            let value = text[at + key.len()..].trim_start().strip_prefix(':');
+            value.is_some_and(|v| v.trim_start().starts_with(starts))
+        })
+    };
+    text.starts_with('{')
+        && has("\"items\"", &['['])
+        && has("\"password\"", &['"'])
+        && ["\"username\"", "\"itemUsername\"", "\"email\"", "\"itemEmail\""]
+            .iter()
+            // The user may be missing: `null`.
+            .any(|key| has(key, &['"', 'n']))
+}
+
+/// GitHub, GitLab, AWS and Slack tokens, the `sk-` keys of OpenAI, Anthropic, Stripe and
+/// others, and the links that set up two-step codes.
 fn has_token(text: &str) -> bool {
     let in_token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     // Enough after the prefix to be a token rather than a mention of its kind.
-    ["ghp_", "gho_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-"]
-        .iter()
-        .any(|prefix| has_run(text, prefix, 16, in_token))
-        || has_run(text, "AKIA", 16, |c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    TOKENS.iter().any(|prefix| has_run(text, prefix, 16, in_token))
+        || ["AKIA", "ASIA"]
+            .iter()
+            .any(|prefix| has_run(text, prefix, 16, |c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        // Split, so that each stretch of text is looked at once.
+        || text
+            .split("otpauth://")
+            .skip(1)
+            .any(|link| run_after(link, |c| !c.is_whitespace()).contains("secret="))
         || ["sk-", "sk_live_"].iter().any(|prefix| {
             text.match_indices(prefix).any(|(at, _)| {
                 // `task-` and `disk-` aren't `sk-`. First, so that no stretch of text is
                 // gone over twice.
-                if text[..at].ends_with(in_token) {
+                let before = &text[..at];
+                // An end of line inside a JSON string is no letter.
+                let escaped = ["\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
+                if before.ends_with(in_token) && !escaped {
                     return false;
                 }
-                let run = run_after(&text[at + prefix.len()..], in_token);
-                run.len() >= 20 && run.contains(|c: char| c.is_ascii_digit())
+                let rest = &text[at + prefix.len()..];
+                let run = run_after(rest, in_token);
+                run.len() >= 20
+                    && run.contains(|c: char| c.is_ascii_digit())
+                    // `sk-ssh-ed25519-cert-v01@openssh.com` is a kind of key, not a key.
+                    && !rest[run.len()..].starts_with('@')
             })
         })
 }
