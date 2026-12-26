@@ -1,6 +1,7 @@
 # base.list.chroot
 #
-# What every Vesper has: the core system, hardware, sound, network, the installer and apps.
+# The base below the desktop: the live system and its kernel, network and time, memory and
+# snapshots, the installer, Flatpak.
 #
 # Author: Kayyleb
 # Created: 2026-12-05

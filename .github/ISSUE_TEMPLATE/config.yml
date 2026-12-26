@@ -1,3 +1,11 @@
+# config.yml
+#
+# What people see before they pick a form.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
+
 blank_issues_enabled: false
 contact_links:
   - name: Report a security problem

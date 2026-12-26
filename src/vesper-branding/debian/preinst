@@ -1,8 +1,14 @@
 #!/bin/sh
+# preinst
+#
 # Vesper's os-release takes the place of Debian's, which belongs to base-files. dpkg puts
 # Debian's beside it from now on, also when a point release brings a new one. Copied, not
 # renamed (dpkg advises against that for a package every system needs), so that the system
 # has an os-release at every moment, and flushed to the disk before it gets its name.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -e
 
 os=/usr/lib/os-release

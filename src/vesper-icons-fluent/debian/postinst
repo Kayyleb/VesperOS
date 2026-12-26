@@ -1,6 +1,12 @@
 #!/bin/sh
+# postinst
+#
 # GTK's index of the icons, for GTK apps. dh_icons would write this, but it doesn't see
 # icons that are behind links, as all of Fluent's are.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -e
 
 case $1 in

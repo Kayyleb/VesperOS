@@ -1,4 +1,12 @@
 #!/usr/bin/make -f
+# rules
+#
+# How vesper-launcher's Debian package is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
+
 export PYTHONDONTWRITEBYTECODE := 1
 
 %:

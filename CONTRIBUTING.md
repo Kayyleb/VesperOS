@@ -67,9 +67,10 @@ Its name, what it does, who wrote it, when it was made, and its license:
 - In Python the summary is the docstring, between the name and the author. Web pages and style sheets use their own kind
   of comment.
 
-`make test` names the files that have no header (`tests/shell/file_headers_test.sh`). It leaves out generated files,
-formats without comments such as JSON and pictures, documents, and the Debian packaging in `src/*/debian`, whose
-`copyright` file says the same. A file from elsewhere keeps its own header and goes on the list in that test.
+`make test` names the files that have no header (`tests/shell/file_headers_test.sh`). It leaves out generated
+files, formats without comments such as JSON and pictures, documents, files that are copied into a user's home, a few
+lists and test pages that are only data, and the lists and forms of a Debian package (not its scripts). The test has the
+whole list, with the reasons. A file from elsewhere keeps its own header and goes on that list.
 
 ## Contribution terms
 

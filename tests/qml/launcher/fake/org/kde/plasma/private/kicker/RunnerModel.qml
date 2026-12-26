@@ -1,6 +1,6 @@
 // RunnerModel.qml
 //
-// Answers every query at once with one row that says which query it is for.
+// A stand-in for Kicker's search (KRunner). Answers every query at once with one row that says which query it is for.
 //
 // Author: Kayyleb
 // Created: 2026-12-23

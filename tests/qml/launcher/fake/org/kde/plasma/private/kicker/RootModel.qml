@@ -1,6 +1,6 @@
 // RootModel.qml
 //
-// No apps.
+// A stand-in for Kicker's list of apps: there are none.
 //
 // Author: Kayyleb
 // Created: 2026-12-23

@@ -1,4 +1,11 @@
 #!/bin/sh
+# postinst
+#
+# After an install or update: writes Vesper's os-release and the boot menu's settings.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -e
 
 if [ "$1" = configure ]; then
