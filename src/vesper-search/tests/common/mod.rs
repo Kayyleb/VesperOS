@@ -1,4 +1,10 @@
+//! mod.rs
+//!
 //! A temporary folder for one test, removed when the test ends (even on failure).
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 #![allow(dead_code)]
 

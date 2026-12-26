@@ -1,6 +1,12 @@
 #!/bin/sh
+# disk_unlock_test.sh
+#
 # usr/lib/vesper/disk-unlock, the installer's steps for an encrypted disk, on made-up systems.
 # The initrd is a folder here, which a stand-in for unmkinitramfs "unpacks".
+#
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

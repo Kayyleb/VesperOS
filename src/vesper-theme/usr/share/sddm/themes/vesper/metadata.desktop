@@ -1,3 +1,11 @@
+# metadata.desktop
+#
+# What the login screen's theme is called and which files it is made of.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
+
 [SddmGreeterTheme]
 Name=Vesper
 Description=Breeze with Vesper's background

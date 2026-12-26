@@ -1,9 +1,16 @@
-import QtQuick
-import QtTest
-
+// tst_Browser.qml
+//
 // The first-use window (usr/share/vesper/browser/Main.qml): what it says for each status line,
 // that old results are ignored, retrying, and that it reads the status file by itself.
 // Run by tests/shell/browser_qml_test.sh, which puts a fake systemctl first in PATH.
+//
+// Author: Kayyleb
+// Created: 2026-12-22
+// License: GPL-3.0-or-later
+
+import QtQuick
+import QtTest
+
 Item {
     Main {
         id: app

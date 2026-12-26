@@ -1,10 +1,16 @@
 #!/bin/sh
+# vesper-ai-tier
+#
 # Prints the hardware tier used to decide which AI features to offer:
 #   low  - no local model; classic keyword search only
 #   mid  - small on-device models (about 1-4B parameters, quantized)
 #   high - larger on-device models
 # Use --verbose to see the numbers behind the decision.
 # Thresholds are a first guess; tune them against real machines.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 
 mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 mem_gb=$(( (mem_kb + 524288) / 1048576 ))

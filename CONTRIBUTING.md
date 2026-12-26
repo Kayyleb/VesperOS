@@ -26,11 +26,12 @@ A step that doesn't apply gets its tick and the reason.
 2. **Branch:** `type/issue-short-name`, from an up-to-date `main`, with one change in it: `fix/12-dock-full-screen`.
 3. **Title:** `type #issue: What changes`, in plain words: `fix #12: The dock hides behind full-screen windows`.
 4. **Tests:** code comes with tests that fail without it. `make lint` and `make test` pass.
-5. **A virtual machine, for every pull request.** For anything in the image: build it and try the change there
+5. **Files that explain themselves:** [the header](#what-every-file-starts-with), and comments where the code needs them.
+6. **A virtual machine, for every pull request.** For anything in the image: build it and try the change there
    (`make iso`, then `make run`). For anything else, `make test` on Debian 13 in a virtual machine is enough.
-6. **Review:** when everything else is ticked, press "Ready for review". Somebody who didn't write the change reads it. Each finding is fixed or answered in the pull request.
+7. **Review:** when everything else is ticked, press "Ready for review". Somebody who didn't write the change reads it. Each finding is fixed or answered in the pull request.
    A push after the review needs another look.
-7. **Merge:** the maintainer approves and merges it.
+8. **Merge:** the maintainer approves and merges it.
 
 | Type | For |
 |---|---|
@@ -41,6 +42,34 @@ A step that doesn't apply gets its tick and the reason.
 | `test`, `docs` | Only tests, only text |
 | `build`, `ci` | How the image and packages are made, the checks on GitHub |
 | `chore` | Anything else |
+
+### What every file starts with
+
+Its name, what it does, who wrote it, when it was made, and its license:
+
+```sh
+#!/bin/sh
+# deb-version.sh BASE
+#
+# Fails if this commit changes one of Vesper's Debian packages without giving it a new version.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
+```
+
+- **Summary:** a sentence or two for somebody who has never seen the file. Then whatever else a reader needs first:
+  how to run it, what calls it, what it must not do.
+- **Author:** your name or GitHub name, as you want it to be public. It stays when others change the file; git knows
+  who changed what.
+- **Created:** the day the file was made, as `2026-12-26`. It doesn't change either.
+- **Comments in the code** say why, or warn of something that isn't obvious. Not what the line says already.
+- In Python the summary is the docstring, between the name and the author. Web pages and style sheets use their own kind
+  of comment.
+
+`make test` names the files that have no header (`tests/shell/file_headers_test.sh`). It leaves out generated files,
+formats without comments such as JSON and pictures, documents, and the Debian packaging in `src/*/debian`, whose
+`copyright` file says the same. A file from elsewhere keeps its own header and goes on the list in that test.
 
 ## Contribution terms
 

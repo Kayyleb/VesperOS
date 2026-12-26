@@ -1,10 +1,16 @@
 #!/bin/sh
+# source_bundle_test.sh
+#
 # tools/build/source-bundle.py list on small made-up ISOs: a system with a few packages, Debian's
 # lists for them, pool/, boot files and a build log; then the same with one thing wrong at a
 # time (tests/fixtures/source_bundle: world.py makes the ISO, cases.py breaks it). xorriso, unsquashfs,
 # grub-mkimage and gpgv are stand-ins; where the real xorriso and squashfs-tools are installed,
 # one more ISO is made and read with those. Debian's servers are a folder served on this
 # computer. Writes only to a temporary directory.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

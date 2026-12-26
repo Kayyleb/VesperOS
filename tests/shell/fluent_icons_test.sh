@@ -1,7 +1,13 @@
 #!/bin/sh
+# fluent_icons_test.sh
+#
 # The Fluent icons: tools/build/fetch-fluent.sh with a fake curl, the pinned version, and what
 # src/vesper-icons-fluent/debian changes, tried on a small imitation of upstream's archive.
 # Written by Codex, reviewed by Claude; the package's part by Claude.
+#
+# Author: Kayyleb
+# Created: 2026-12-16
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

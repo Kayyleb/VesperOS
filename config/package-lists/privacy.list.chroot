@@ -1,3 +1,11 @@
+# privacy.list.chroot
+#
+# The packages that protect the user.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
+
 # Privacy and security defaults
 ufw
 apparmor

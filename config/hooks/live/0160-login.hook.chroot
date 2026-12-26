@@ -1,7 +1,13 @@
 #!/bin/sh
+# 0160-login.hook.chroot
+#
 # Check the login screen (package vesper-theme: /usr/lib/sddm/sddm.conf.d/vesper.conf and
 # /usr/share/sddm/themes/vesper, whose files are links to Breeze's) in the built image, so a
 # missing theme, background or a competing theme setting fails the build.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

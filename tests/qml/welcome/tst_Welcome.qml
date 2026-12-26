@@ -1,11 +1,18 @@
+// tst_Welcome.qml
+//
+// Welcome's window with a fake plasma-nm (tests/qml/welcome/fake): page lists, footer, keys,
+// focus, names and the smallest window. Every test starts from reset().
+//
+// Author: Kayyleb
+// Created: 2026-12-21
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.networkmanagement as PlasmaNM
 import "Schemes.js" as Schemes // Made by tests/shell/welcome_qml_test.sh from the shipped color schemes.
 
-// Welcome's window with a fake plasma-nm (tests/qml/welcome/fake): page lists, footer, keys,
-// focus, names and the smallest window. Every test starts from reset().
 Item {
     Main {
         id: app

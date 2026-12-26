@@ -1,3 +1,11 @@
+# vesper-search.desktop
+#
+# Tells KRunner, and with it the launcher, about Vesper's file search. Off until it is chosen.
+#
+# Author: Kayyleb
+# Created: 2026-12-13
+# License: GPL-3.0-or-later
+
 [Desktop Entry]
 Name=Vesper File Search
 Comment=Finds files and folders by name

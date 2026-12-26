@@ -26,6 +26,7 @@ Closes #
 
 - [ ] The title and the branch follow the pattern above
 - [ ] The branch has only this change, and no conflicts with `main`
+- [ ] Every new file starts with its header (name, summary, author, date, license), and the code has comments where it needs them
 - [ ] README and docs match what the change does, or need no change
 - [ ] Nothing private in it: passwords, keys, addresses, paths from your computer
 - [ ] Reviewed by somebody who didn't write it, and every finding is fixed or answered here

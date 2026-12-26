@@ -1,6 +1,13 @@
+// tst_VesperSwitch.qml
+//
 // VesperSwitch.qml against Vesper's Neutral colour scheme (the default), light and dark:
 // colours come from the right theme roles, on and off tracks are told apart by contrast
 // (not only by alpha), the knob moves and swaps colour, and RTL, disabled and focus work.
+//
+// Author: Kayyleb
+// Created: 2026-12-21
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Controls as Controls
 import QtTest

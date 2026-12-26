@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# default-wallpapers.py
 """Turn the pictures in default-wallpapers/ into Plasma wallpaper packages.
 
 Usage: python3 tools/default-wallpapers.py --out DIR [--source DIR]
@@ -17,6 +18,9 @@ Display P3): a profile has free text in it, and a monitor's or camera's own is r
 --check only says what is wrong. --add (on a Mac) copies any photo in, HEIC too, ready to use. default-wallpapers/README.md is the guide for people.
 Python's standard library only.
 """
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 import argparse
 import json
 import os

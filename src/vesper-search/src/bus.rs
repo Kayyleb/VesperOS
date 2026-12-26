@@ -1,3 +1,5 @@
+//! bus.rs
+//!
 //! The daemon's bus thread (Linux): `org.kde.krunner1` for the launcher and KRunner,
 //! `org.vesper.Search1` for Settings and `ctl`, signals, and the policy.
 //!
@@ -5,6 +7,10 @@
 //! the writer wakes, the signalfd and the mount table. Calls the daemon makes itself
 //! (systemd, the file manager) are sent without waiting; their replies come back
 //! through the same loop, so a slow callee never stalls a search.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;

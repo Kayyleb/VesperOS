@@ -24,6 +24,10 @@
 # search until the next login (run the same command again to retry; that also retries
 # starting or stopping the service, which may have failed too). Never both runners on,
 # whatever the exit code.
+#
+# Author: Kayyleb
+# Created: 2026-12-15
+# License: GPL-3.0-or-later
 set -eu
 
 # Where the runners' plugin files are (an override for the tests).

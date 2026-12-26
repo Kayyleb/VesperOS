@@ -1,4 +1,8 @@
+# own.py
 """Vesper's own packages and the source that goes with them."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import io
 import json
 import lzma

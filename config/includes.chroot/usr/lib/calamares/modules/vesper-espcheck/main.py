@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# main.py
+#
 # Vesper: a Calamares job that stops an install that would not start afterwards.
 #
 # - The EFI partition (ESP) chosen for Vesper already has a Debian boot loader
@@ -39,6 +41,10 @@
 # Both also check that exactly one partition is /, at most one /boot, and on UEFI exactly one
 # the ESP, and the second that they are the ones mounted under the target. BIOS installs have
 # no ESP to check.
+#
+# Author: Kayyleb
+# Created: 2026-12-09
+# License: GPL-3.0-or-later
 import os
 import re
 import stat

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# hmp.py
 """Send keys, clicks and commands to a QEMU's monitor (HMP). The install test uses it.
 
 Usage: hmp.py SOCKET PID <<END    PID is QEMU's; without it there is nobody to wait for.
@@ -13,6 +14,9 @@ The requests come on standard input, so typed secrets are never in a command lin
 message here repeats one, nor what the monitor says about it. The monitor answers these
 commands only when something is wrong.
 """
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 import json
 import os
 import socket

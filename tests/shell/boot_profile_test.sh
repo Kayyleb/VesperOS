@@ -1,7 +1,13 @@
 #!/bin/sh
+# boot_profile_test.sh
+#
 # The boot timing report: vesper-boot-profile.service runs only when asked, and
 # /usr/lib/vesper/boot-profile writes its report, run here against a fake root and fake
 # system tools.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

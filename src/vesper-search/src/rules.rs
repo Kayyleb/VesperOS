@@ -1,5 +1,11 @@
+//! rules.rs
+//!
 //! What is indexed and what may be shown: the roots, the user's exclusions, hidden
 //! files, and folders on network or encrypted mounts inside a root.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 use std::ffi::OsString;
 use std::fs;

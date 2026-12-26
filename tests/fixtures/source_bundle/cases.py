@@ -1,4 +1,8 @@
+# cases.py
 """The good ISO of world.py passes; with one thing wrong at a time it doesn't, for that reason only."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import copy
 import gzip
 import json

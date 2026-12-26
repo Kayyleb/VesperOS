@@ -1,6 +1,12 @@
+// hold_vacuum.c
+//
 // Hold the test daemon inside VACUUM: the first time it asks whether to stop (a poll of its
 // command wakeup that doesn't wait, `EventFd::waits`), say so with a marker file, and answer
 // only when a wakeup comes. So a test can act while VACUUM runs, however fast the machine.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>

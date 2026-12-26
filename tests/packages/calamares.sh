@@ -3,6 +3,10 @@
 # for one patch, install it over Debian's and start the program. As root in a throwaway trixie
 # container; CI's deb job runs it. That the patch does what it should shows
 # in the install test (tests/boot/install-test.sh --beside).
+#
+# Author: Kayyleb
+# Created: 2026-12-25
+# License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/calamares_*.deb)

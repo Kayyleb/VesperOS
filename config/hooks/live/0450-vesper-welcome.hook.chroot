@@ -1,10 +1,16 @@
 #!/bin/sh
+# 0450-vesper-welcome.hook.chroot
+#
 # Check "Welcome to Vesper" (/usr/share/vesper/welcome/Main.qml) against the built image: its
 # files, its autostart entry, the programs its buttons and the command run (the installer's
 # launcher among them), the QML modules it imports and, in the real image, that the window
 # loads in both modes. A module renamed or dropped by a Plasma update
 # fails the build here instead of shipping a window that doesn't open. Changes nothing;
 # idempotent.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

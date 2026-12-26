@@ -1,7 +1,14 @@
+// main.qml
+//
 // Vesper launcher: the dock's first button. It opens one full-screen launcher window
 // (LauncherWindow.qml); the button, the Meta key (plasmashell's activateLauncherMenu,
 // routed here because metadata.json provides org.kde.plasma.launchermenu) and the top
 // bar's search button all toggle the same window.
+//
+// Author: Kayyleb
+// Created: 2026-12-10
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Layouts
 

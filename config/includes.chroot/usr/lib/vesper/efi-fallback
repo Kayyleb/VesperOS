@@ -35,6 +35,10 @@
 # written (a full EFI partition) is left out, and the log says so: the entry is enough to
 # start. VESPER_ROOT (default empty) prefixes the paths;
 # tests use it with a stub debconf-set-selections.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 
 usage() {

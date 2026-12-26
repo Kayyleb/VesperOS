@@ -1,3 +1,5 @@
+//! store.rs
+//!
 //! The index: one SQLite database in WAL mode.
 //!
 //! Every file and folder is a row in `entries`, stored as a parent id plus its name, so a
@@ -5,6 +7,10 @@
 //! `names` is an FTS5 trigram index over the folded names (`fold`), kept in step by triggers.
 //! Each crawl has a generation number: rows it doesn't see keep an older one and are
 //! swept when it finishes, so a crawl that is killed midway is simply redone.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 use std::cell::Cell;
 use std::collections::HashMap;

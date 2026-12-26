@@ -1,8 +1,14 @@
 #!/bin/sh
+# 0480-screen-reader.hook.chroot
+#
 # The screen reader: Orca, with espeak-ng's voices through speech-dispatcher. Meta+Alt+S
 # turns it on and off in Plasma (kaccess starts Orca), in the live session too. Checked here:
 # the parts are there, and in the real image the voice really speaks (sound comes out of
 # speech-dispatcher's module, which needs no sound card). Changes nothing; idempotent.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

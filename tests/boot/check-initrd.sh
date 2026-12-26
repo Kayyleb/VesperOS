@@ -1,9 +1,15 @@
 #!/bin/sh
+# check-initrd.sh
+#
 # Check the image's initrd, from the guest's boot report (/usr/lib/vesper/boot-profile,
 # which the CI boot test saves as boot-shots/boot-profile.txt): the data-centre network
 # cards are out (config/includes.chroot/etc/initramfs-tools/hooks/vesper-trim, which only
 # warns when it can't trim), and what ordinary computers boot with is in.
 # Usage: check-initrd.sh REPORT
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 
 [ "$#" -eq 1 ] || { echo 'usage: check-initrd.sh REPORT' >&2; exit 2; }

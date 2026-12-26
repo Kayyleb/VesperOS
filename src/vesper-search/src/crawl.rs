@@ -1,5 +1,11 @@
+//! crawl.rs
+//!
 //! The full crawl: walk every root, add or refresh every entry the rules allow, then
 //! sweep the ones that are gone. Symbolic links are indexed by name but never followed.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;

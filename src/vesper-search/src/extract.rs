@@ -1,3 +1,5 @@
+//! extract.rs
+//!
 //! Reading a document's text without parsing it here: the file goes, open, to a helper that
 //! is locked in (`extract_worker`, `confine`), and its text comes back.
 //! `docs/plans/content-search.md`, decision 3. Nothing uses it yet.
@@ -14,6 +16,10 @@
 //! - request: `VSQ`, the protocol's version, the group, 3 zeros; with the file's descriptor;
 //! - reply: frames of a kind (1 byte), a length (4 bytes) and that much data. Any number of
 //!   `T`, text, then one `E`, the end, with how it ended (1 byte).
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 use std::fs::File;
 use std::io::{self, Read};

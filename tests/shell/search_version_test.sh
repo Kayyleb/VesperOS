@@ -1,7 +1,13 @@
 #!/bin/sh
+# search_version_test.sh
+#
 # tools/build/deb-version.sh, in a throwaway repository: changed code needs a new version, changed
 # packaging a new revision, one is enough for a branch, and what others did on main since
 # doesn't count.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

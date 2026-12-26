@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# deb-copyright.py
 """deb-copyright.py VENDOR: print vesper-search's debian/copyright (DEP-5).
 
 VENDOR is what `cargo vendor --versioned-dirs` wrote. The result is committed as
@@ -11,6 +12,9 @@ know, a license text that differs from the others of its name, a crate without a
 file or a named author, a NOTICE file, and a file whose own notice names a license that its
 paragraph doesn't.
 """
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 
 import re
 import sys

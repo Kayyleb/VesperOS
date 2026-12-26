@@ -5,6 +5,10 @@
 # Fluent, so Vesper pins one upstream commit and its archive's SHA-256; updating Fluent means
 # changing all three lines here, on purpose, and a new version in
 # src/vesper-icons-fluent/debian/changelog. Exits non-zero on any mismatch.
+#
+# Author: Kayyleb
+# Created: 2026-12-16
+# License: GPL-3.0-or-later
 set -eu
 
 # TAG is the release COMMIT is from, and the package's version.

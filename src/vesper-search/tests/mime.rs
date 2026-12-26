@@ -1,4 +1,10 @@
+//! mime.rs
+//!
 //! File types from names, icons, and Baloo's categories.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 mod common;
 

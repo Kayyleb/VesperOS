@@ -1,6 +1,12 @@
+//! i18n.rs
+//!
 //! Category and action texts in the user's language, from Baloo's runner's own message
 //! catalog (Debian ships it in plasma-workspace-data), so results read exactly as they
 //! did with Baloo. English where there is no catalog, and on systems without glibc.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 /// The catalog of Baloo's runner.
 pub const DOMAIN: &str = "plasma_runner_baloosearch";

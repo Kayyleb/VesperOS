@@ -1,3 +1,9 @@
+// 90vesper-browser
+//
 // Vesper's launcher entry for the browser makes way for Brave's own, and comes back if
 // Brave is removed (/usr/lib/vesper/browser-entry says when).
+//
+// Author: Kayyleb
+// Created: 2026-12-22
+// License: GPL-3.0-or-later
 DPkg::Post-Invoke { "[ ! -x /usr/lib/vesper/browser-entry ] || /usr/lib/vesper/browser-entry || true"; };

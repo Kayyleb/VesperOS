@@ -1,3 +1,12 @@
+//! store_live.rs
+//!
+//! What the live index asks of the store: rows that are refreshed, moved and swept, and the
+//! writer lock.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
+
 mod common;
 
 use common::TempDir;

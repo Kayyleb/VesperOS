@@ -1,8 +1,14 @@
+# kdeglobals
+#
 # System-wide KDE defaults (lowest priority; a user's own ~/.config/kdeglobals wins).
 # The Vesper Light global theme is the default: plasmashell runs its desktop layout
 # (top bar and dock) for every new user, startplasma applies its color scheme and
 # icons, and System Settings resets to it. Nothing is pinned in /etc/skel, so a
 # theme or accent the user picks is never overridden.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 [KDE]
 LookAndFeelPackage=org.vesper.desktop.light
 # The light and dark buttons in System Settings' Quick Settings page.

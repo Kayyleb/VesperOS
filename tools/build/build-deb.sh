@@ -24,6 +24,10 @@
 #
 # Dates come from debian/changelog, never from the clock or the commit, and file modes are
 # set here: the same source always gives the same files.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
 set -eu
 
 die() {

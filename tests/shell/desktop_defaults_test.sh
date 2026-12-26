@@ -1,8 +1,14 @@
 #!/bin/sh
+# desktop_defaults_test.sh
+#
 # The owner's desktop defaults of 2026-12-21: hook 0170 (Welcome Center removed,
 # Discover's first check delayed, KDE Connect gated), vesper-kdeconnect, kdeconnect-daemon
 # and kdeconnect-allow (off until allowed, local networks only), and the files that set the
 # rest (hidden files shown in Dolphin, Haruna and Elisa).
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."
@@ -541,7 +547,7 @@ grep -qx 'Exec=/usr/lib/vesper/kdeconnect-daemon' "$service" || fail 'the D-Bus 
 
 # --- The files behind the rest. ---
 profile=$inc/etc/ufw/applications.d/vesper-kdeconnect
-[ "$(head -n 1 "$profile")" = '[KDE Connect]' ] || fail "$profile: the profile is not named KDE Connect"
+[ "$(grep -m 1 -v -e '^#' -e '^$' "$profile")" = '[KDE Connect]' ] || fail "$profile: the profile is not named KDE Connect"
 grep -qx 'ports=1714:1764/tcp|1714:1764/udp' "$profile" || fail "$profile: wrong ports"
 dolphin_view=$inc/etc/skel/.local/share/dolphin/view_properties/global/.directory
 [ "$(cat "$dolphin_view")" = '[Settings]

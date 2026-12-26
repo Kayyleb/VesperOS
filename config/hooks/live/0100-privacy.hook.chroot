@@ -1,7 +1,13 @@
 #!/bin/sh
+# 0100-privacy.hook.chroot
+#
 # Privacy defaults: no telemetry, firewall on, no incoming connections, AppArmor on.
 # Each one is checked afterwards: a default that didn't take fails the build instead of
 # shipping an image without it.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 set -e
 # VESPER_ROOT (default empty) prefixes every path; tests use it.
 root=${VESPER_ROOT:-}

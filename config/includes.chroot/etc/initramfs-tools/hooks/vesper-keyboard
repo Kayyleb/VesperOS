@@ -1,4 +1,6 @@
 #!/bin/sh
+# vesper-keyboard
+#
 # Keyboards that Debian's initrd leaves out though it has the drivers of the usual ones.
 # Without them nobody can type the disk's passphrase:
 # - the built-in ones of newer Surface laptops, which hang behind Microsoft's controller;
@@ -7,6 +9,10 @@
 # They are only put in, and load where there is such a keyboard. The first two are from
 # reading the kernel's sources and settings, not yet tried on such a computer. In the initrds
 # MODULES=dep or list make, the person has chosen the drivers.
+#
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case $1 in

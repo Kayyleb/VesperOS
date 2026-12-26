@@ -1,4 +1,6 @@
 #!/bin/sh
+# test-iso.sh
+#
 # Test ISOs from GitHub's builds, for the owner alone. The repository is public, so anyone
 # with a GitHub account can download what a build uploads, and an ISO handed out needs its
 # complete source beside it (docs/plans/sources.md). So ordinary builds upload no ISO, and one
@@ -14,6 +16,10 @@
 # Needs age (brew install age, apt install age) and, for get, gh. Losing the private key only
 # means building the ISO again.
 # Tests set VESPER_TEST_ISO_KEY (the private key's file) and VESPER_TEST_ISO_KEYS (the list).
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 
 private=${VESPER_TEST_ISO_KEY:-${XDG_CONFIG_HOME:-$HOME/.config}/vesper/test-iso.key}

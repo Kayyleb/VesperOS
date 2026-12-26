@@ -1,8 +1,14 @@
 #!/bin/sh
+# welcome_test.sh
+#
 # Tests for /usr/local/bin/vesper-welcome, its desktop entry and the app id. The command runs
 # with fake qml6, kwriteconfig6, flock and dbus-send, and a PATH that holds only those and
 # the basic tools, so nothing on this machine is started. Everything is written in a
 # temporary directory.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 repo=$(pwd)
@@ -304,7 +310,7 @@ done
 # ---- the desktop entry and the app id ----
 key() { sed -n "s/^$1=//p" "$entry"; }
 akey() { sed -n "s/^$1=//p" "$autostart"; }
-same "$(sed -n '1p' "$entry")" "[Desktop Entry]" "entry header"
+same "$(grep -m 1 -v -e '^#' -e '^$' "$entry")" "[Desktop Entry]" "entry header"
 same "$(key Type)" Application "entry Type"
 same "$(key Name)" "Welcome to Vesper" "entry Name"
 same "$(key Exec)" vesper-welcome "entry Exec (no arguments: every page, nothing recorded)"
@@ -341,7 +347,7 @@ same "$(grep -c 'visible: true' "$qml")" 0 "the window is never made visible ear
 # reopens the last session's windows, so logging out with Welcome open doesn't bring it back.
 [ -f "$autostart" ] || fail "no autostart entry named after the app id"
 same "$(basename "$autostart")" "$(basename "$entry")" "autostart entry name"
-same "$(sed -n '1p' "$autostart")" "[Desktop Entry]" "autostart header"
+same "$(grep -m 1 -v -e '^#' -e '^$' "$autostart")" "[Desktop Entry]" "autostart header"
 same "$(akey Type)" Application "autostart Type"
 same "$(akey Exec)" "vesper-welcome --autostart" "autostart Exec"
 same "$(akey OnlyShowIn)" "KDE;" "autostart OnlyShowIn"

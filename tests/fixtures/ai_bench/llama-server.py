@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
+# llama-server.py
 """Loopback-only llama-server fixture. Each server publishes its own process record."""
+# Author: Kayyleb
+# Created: 2026-12-17
+# License: GPL-3.0-or-later
 import json
 import os
 from pathlib import Path

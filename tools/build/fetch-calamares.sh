@@ -5,6 +5,10 @@
 # with one patch. A newer one means changing TAG and SHA256 here (the latter from Debian's
 # .dsc), looking at what changed in Debian's debian/ folder, and a new version in
 # src/calamares/debian/changelog. Exits non-zero on any mismatch.
+#
+# Author: Kayyleb
+# Created: 2026-12-25
+# License: GPL-3.0-or-later
 set -eu
 
 # TAG is the release, and the package's version.

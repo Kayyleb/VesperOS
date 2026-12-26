@@ -1,8 +1,14 @@
 #!/bin/sh
+# packages_test.sh
+#
 # What Vesper's own Debian packages (src/*/debian) share: their files, how the Makefile, CI and
 # the image build and install them, and tools/build/stage-debs.sh and the 0970 hook with stand-ins.
 # Each package's real build, lintian, rebuild and installation run in CI's deb job
 # (tests/packages/PACKAGE.sh).
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

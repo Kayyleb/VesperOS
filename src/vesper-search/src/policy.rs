@@ -1,3 +1,5 @@
+//! policy.rs
+//!
 //! The search policy: on or off, the folders indexed, the folders excluded, hidden
 //! files, and whether files opened from search are remembered for ranking. It lives in `$XDG_CONFIG_HOME/vesper/search.conf`, outside the index, so a
 //! rebuild or a crash can't lose it, and the daemon reads it before it touches the index
@@ -19,6 +21,10 @@
 //! is `\x0a`). Blank lines and lines starting with `#` are ignored, and so are unknown
 //! keys (a newer Vesper may add some). Anything else that doesn't parse is an error:
 //! the daemon then indexes nothing rather than guess.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};

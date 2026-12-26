@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# installer.py
 """Generate the Vesper installer (Calamares) branding from design/tokens.json.
 
 Usage: python3 tools/gen/installer.py [--tokens FILE] [--out DIR] [--icons DIR]
@@ -14,6 +15,9 @@ tile, which reads on the light sidebar and on any desktop.
 The sidebar colors are checked for 4.5:1 contrast; a failing check prints every
 failure and writes nothing.
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 import argparse
 import os
 import sys

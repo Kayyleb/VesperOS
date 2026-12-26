@@ -1,4 +1,8 @@
+# initrd.py
 """What is inside the initrd, compared with the system it was made from."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import gzip
 import lzma
 import re

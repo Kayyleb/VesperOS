@@ -3,6 +3,10 @@
 # on, run the image's check of the launcher (the 0430 hook: files, QML modules, search plugins,
 # and that the window compiles with the real Plasma), then remove it. As root in a throwaway
 # trixie container; CI's deb job runs it. Installs much of Plasma.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)

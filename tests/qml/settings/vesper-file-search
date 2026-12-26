@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
+# vesper-file-search
 """Plasma executable engine fixture. Only a successful runner switch changes state.
 
 A read is logged when it starts. While the test holds reads (the helper-hold file), it
 waits before it reads the choice, so the test can act while the page waits for it."""
+# Author: Kayyleb
+# Created: 2026-12-18
+# License: GPL-3.0-or-later
 import json
 import os
 from pathlib import Path

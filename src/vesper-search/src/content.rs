@@ -1,3 +1,5 @@
+//! content.rs
+//!
 //! The content index: the text of documents, for search inside them (step 1a of
 //! `docs/plans/content-search.md`).
 //!
@@ -33,6 +35,10 @@
 //! [`search_content`] reads matches best first (bm25) within a time budget, then in
 //! rowid order; [`snippets`] cuts a short text around the first match; [`merge`] puts
 //! content results after name results.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-21
+//! License: GPL-3.0-or-later
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};

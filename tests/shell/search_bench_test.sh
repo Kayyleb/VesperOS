@@ -1,4 +1,12 @@
 #!/bin/sh
+# search_bench_test.sh
+#
+# tools/bench/search-bench.sh with stand-ins for the search programs.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
+
 set -eu
 
 bench=$(cd "$(dirname "$0")/../../tools/bench" && pwd)/search-bench.sh

@@ -1,8 +1,14 @@
 #!/bin/sh
+# check-build-id.sh
+#
 # Check that the booted image says which commit it was built from, from the guest's boot report
 # (/usr/lib/vesper/boot-profile, which the CI boot test saves as boot-shots/boot-profile.txt):
 # its image section holds os-release's BUILD_ID and image.json, once each.
 # Usage: check-build-id.sh REPORT COMMIT
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 
 [ "$#" -eq 2 ] || { echo 'usage: check-build-id.sh REPORT COMMIT' >&2; exit 2; }

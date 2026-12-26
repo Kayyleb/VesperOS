@@ -1,5 +1,11 @@
+//! fuzzy.rs
+//!
 //! Typo tolerance: the trigrams of a query, and how many edits it is from the closest
 //! part of a name.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 /// The distinct 3-character windows of `text`, at most `max` of them.
 pub fn trigrams(text: &str, max: usize) -> Vec<String> {

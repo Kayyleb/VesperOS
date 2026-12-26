@@ -1,3 +1,11 @@
+# org.vesper.browser.qml.desktop
+#
+# Gives the window that installs the browser its icon. Not shown in the launcher.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
+
 [Desktop Entry]
 Type=Application
 Name=Brave Origin

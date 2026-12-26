@@ -1,4 +1,10 @@
+//! bus.rs
+//!
 //! The daemon on a private session bus: the KRunner runner and `org.vesper.Search1`.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 #![cfg(target_os = "linux")]
 
 mod busenv;

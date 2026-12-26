@@ -1,8 +1,14 @@
+//! ctl.rs
+//!
 //! `vesper-search ctl`: file search's controls from a terminal. With the daemon on the
 //! session bus it asks the daemon (`org.vesper.Search1`), so a change applies at once;
 //! without it, policy changes edit the policy file, turning search off also deletes
 //! the index, and forgetting opened files (or turning remembering them off) deletes
 //! them from the index.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::ffi::OsString;
 use std::fs;

@@ -1,2 +1,10 @@
+# qmldir
+#
+# Tells QML what is in the made-up module org.kde.coreaddons.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
+
 module org.kde.coreaddons
 KUser 1.0 KUser.qml

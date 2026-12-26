@@ -1,6 +1,12 @@
+# mimeapps.list
+#
 # System-wide default apps (lowest priority; a user's ~/.config/mimeapps.list wins).
 # Brave Origin is Vesper's only browser (owner, 2026-12-06). Until its first use this name is
 # Vesper's own entry, which installs it (/usr/local/share/applications).
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 [Default Applications]
 text/html=brave-origin.desktop
 application/xhtml+xml=brave-origin.desktop

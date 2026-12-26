@@ -1,3 +1,5 @@
+//! cjk-bench.rs
+//!
 //! cjk-bench: compares ways to index Chinese, Japanese, Thai and Korean text in FTS5
 //! (`docs/benchmarks/content-search-cjk-results.md`). Not a test:
 //!
@@ -13,6 +15,10 @@
 //! - `pairs`, `triples`: overlapping groups of 2 or 3 letters, the text split before it
 //!   reaches FTS5. A query shorter than a group is a prefix.
 //! - `trigram`: FTS5's own trigram tokenizer (queries under 3 characters find nothing).
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-22
+//! License: GPL-3.0-or-later
 
 mod corpus;
 

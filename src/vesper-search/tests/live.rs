@@ -1,3 +1,12 @@
+//! live.rs
+//!
+//! The live index with a stand-in for inotify: first and later starts, events, renames, and when
+//! it walks folders again.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
+
 mod common;
 
 use common::{Allow, FakeNotify, TempDir, changed, drain, is_root};

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# launcher.py
 """Generate the Vesper launcher's Tokens.qml, and the Welcome app's, from design/tokens.json.
 
 The launcher (org.vesper.launcher) takes the accent and its text color from the active
@@ -12,6 +13,9 @@ text pair is under 4.5:1 or an accent swatch is under 3:1 against the window.
 
 Python 3 standard library only.
 """
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
 import argparse
 import os
 import sys

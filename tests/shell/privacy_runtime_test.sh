@@ -1,6 +1,12 @@
 #!/bin/sh
+# privacy_runtime_test.sh
+#
 # tests/boot/check-privacy.sh: passes a boot report whose firewall is active and denies
 # incoming connections and whose kernel has AppArmor on; fails anything else.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

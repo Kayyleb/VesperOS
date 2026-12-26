@@ -1,4 +1,12 @@
-// Written by Codex, reviewed by Claude.
+//! acronyms.rs
+//!
+//! Finding names by the first letters of their words.
+//!
+//! Written by Codex, reviewed by Claude.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 mod common;
 

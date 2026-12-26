@@ -1,3 +1,5 @@
+//! never_read.rs
+//!
 //! What document search must never read, whatever the folder settings say: hidden
 //! places, the folders where keys and passwords live, other drives, and files whose
 //! name or text looks like a secret. `docs/plans/content-search.md`, decision 5.
@@ -8,6 +10,10 @@
 //! When in doubt the answer is no: a folder that can't be checked isn't read. The
 //! patterns are best effort all the same. They are English, and a secret that looks like
 //! nothing in particular isn't recognised.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};

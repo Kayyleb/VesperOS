@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
+# brave.py
 """Fetch each supplied loopback page and its onload callback, then keep the tabs open."""
+# Author: Kayyleb
+# Created: 2026-12-17
+# License: GPL-3.0-or-later
 from http.client import HTTPConnection
 import json
 import os

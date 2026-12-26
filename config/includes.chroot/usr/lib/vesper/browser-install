@@ -1,4 +1,6 @@
 #!/bin/sh
+# browser-install
+#
 # Installs Brave Origin from Brave's apt repository (vesper-browser-install.service, as root).
 # Takes no input, so starting it can be allowed without a password; apt checks the package
 # against Brave's signing key (Signed-By in brave-browser-release.sources), and Brave's
@@ -24,6 +26,10 @@
 #
 # Tests set VESPER_ROOT (prefixes every path), VESPER_LOCK_WAIT (seconds between tries) and
 # VESPER_LOCK_TRIES (how many).
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -u
 
 root=${VESPER_ROOT:-}

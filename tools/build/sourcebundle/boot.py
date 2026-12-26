@@ -1,4 +1,8 @@
+# boot.py
 """The files on the ISO that start the computer, outside the system."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import gzip
 import io
 import re

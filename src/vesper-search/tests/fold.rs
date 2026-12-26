@@ -1,4 +1,12 @@
-// Written by Codex, reviewed by Claude.
+//! fold.rs
+//!
+//! Folding letters (case, accents, look-alikes) the same way in names and in searches.
+//!
+//! Written by Codex, reviewed by Claude.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 mod common;
 

@@ -8,6 +8,10 @@
 #    default-wallpapers/). A "Vesper" among them becomes the default, and the generated one
 #    moves to "VesperMoon".
 # 3. The login theme's login-background links to the default's biggest dark picture.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 
 fail() {

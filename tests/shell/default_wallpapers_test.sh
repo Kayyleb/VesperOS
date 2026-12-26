@@ -1,8 +1,14 @@
 #!/bin/sh
+# default_wallpapers_test.sh
+#
 # default-wallpapers/: the pictures there now, tools/default-wallpapers.py on made-up ones, the
 # script that adds them to the vesper-theme package, and the live session's switch for the
 # boot test. All writes go to a
 # temporary directory.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 tool=tools/default-wallpapers.py

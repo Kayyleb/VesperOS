@@ -1,5 +1,11 @@
+//! runner.rs
+//!
 //! What the KRunner runner sends and checks: ids, fields, and the checks before a file
 //! is opened.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 mod common;
 

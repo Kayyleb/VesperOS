@@ -1,3 +1,5 @@
+//! confine.rs
+//!
 //! Locks the process that reads documents in (`docs/plans/content-search.md`, decision 3).
 //! After [`confine`] it can read and write what it has open, ask for memory, and end;
 //! nothing else, whatever a crafted file makes it do.
@@ -13,6 +15,10 @@
 //!
 //! Linux on x86_64 and aarch64 only. Elsewhere nothing is locked in (macOS runs the tests
 //! of the readers), and [`Confined::seccomp`] says so.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 use std::io;
 

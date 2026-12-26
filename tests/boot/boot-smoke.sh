@@ -1,4 +1,6 @@
 #!/bin/sh
+# boot-smoke.sh
+#
 # Usage: tests/boot/boot-smoke.sh ISO OUTDIR [SECONDS [EXPECT_COLOR [DARK_COLOR]]]
 # QEMU must stay up for the full duration. With EXPECT_COLOR (#rrggbb), any
 # captured frame with >=10% of pixels within 6 per RGB channel qualifies, and
@@ -62,6 +64,10 @@
 # showing the desktop (seconds after that, 30 s cadence) and the result.
 # The guest has a network card on a network that leads nowhere (restrict=on: DHCP only), so
 # programs that listen once a network is up do it here, where check-privacy.sh sees them.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 accel=none
 firmware=none
 duration=${3-420}

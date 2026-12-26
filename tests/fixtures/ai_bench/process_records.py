@@ -1,4 +1,8 @@
+# process_records.py
 """Track long-lived fixture processes independently of the benchmark registry."""
+# Author: Kayyleb
+# Created: 2026-12-17
+# License: GPL-3.0-or-later
 import json
 import os
 from pathlib import Path

@@ -1,4 +1,12 @@
 #!/bin/sh
+# settings_qml_test.sh
+#
+# Vesper Settings' window under qmltestrunner (tests/qml/settings).
+#
+# Author: Kayyleb
+# Created: 2026-12-18
+# License: GPL-3.0-or-later
+
 set -eu
 cd "$(dirname "$0")/../.."
 

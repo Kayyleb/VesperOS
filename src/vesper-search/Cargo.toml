@@ -1,6 +1,14 @@
+# Cargo.toml
+#
+# The search service's Rust package: its version, what it depends on, how it is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
+
 [package]
 name = "vesper-search"
-version = "0.1.2"
+version = "0.1.3"
 description = "Vesper's file-name index"
 license = "GPL-3.0-or-later"
 edition = "2024"

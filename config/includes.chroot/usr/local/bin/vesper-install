@@ -26,6 +26,10 @@
 #
 # Tests set VESPER_LIVE_MEDIUM (the live medium's mount point), VESPER_LOCALE_CONF and
 # VESPER_ZONE_TAB.
+#
+# Author: Kayyleb
+# Created: 2026-12-09
+# License: GPL-3.0-or-later
 set -u
 
 if [ -z "${VESPER_INSTALL_LOCKED:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] &&

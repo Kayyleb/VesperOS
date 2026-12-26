@@ -2,6 +2,10 @@
 # vesper-branding.sh FOLDER: install the branding package in FOLDER, update it and Debian's
 # base-files, whose os-release it takes the place of, then remove it. As root in a throwaway
 # trixie container (it gets a made-up base-files and boot menu); CI's deb job runs it.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/vesper-branding_*_all.deb)

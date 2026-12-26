@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0430-vesper-launcher.hook.chroot
+#
 # Check the Vesper launcher (org.vesper.launcher) and the top bar's search button
 # (org.vesper.searchbutton) against the built image: their files, the QML modules and
 # KRunner runners they use, and, in the real image, that the launcher window's QML
@@ -7,6 +9,10 @@
 # here instead of shipping a dock button that does nothing. Changes nothing; idempotent.
 # Both come from the package vesper-launcher, whose own test (tests/packages) runs this too,
 # on a system with only what the package depends on.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

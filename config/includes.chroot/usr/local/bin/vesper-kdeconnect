@@ -1,4 +1,6 @@
 #!/bin/sh
+# vesper-kdeconnect
+#
 # Opens KDE Connect; its launcher entries run this (owner, 2026-12-21). KDE Connect
 # announces this computer and listens on the network, so on Vesper it stays off until its
 # user turns it on here:
@@ -14,6 +16,10 @@
 # It is on for a user only while two things say so, and /usr/lib/vesper/kdeconnect-daemon
 # checks both: the user's own file (~/.config/vesper/kdeconnect-allowed), which needs no
 # password to take away, and the firewall's side, which kdeconnect-allow keeps for each user.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 
 lib=${VESPER_LIB:-/usr/lib/vesper} # for tests
 allowed=${XDG_CONFIG_HOME:-$HOME/.config}/vesper/kdeconnect-allowed

@@ -1,4 +1,6 @@
 #!/bin/sh
+# install-neighbour.sh
+#
 # Make a disk with another system on it, for install-test.sh --beside.
 # Usage: tests/boot/install-neighbour.sh DISK VALUES SAYS
 #
@@ -14,6 +16,10 @@
 # compares with, as lines for a shell. SAYS gets the two lines the program shows. No root needed.
 # Needs sfdisk, mkfs.vfat, mtools, ntfs-3g and grub-mkstandalone with GRUB's modules for
 # x86_64-efi (GRUB_MODULES names another folder of them).
+#
+# Author: Kayyleb
+# Created: 2026-12-25
+# License: GPL-3.0-or-later
 set -eu
 
 [ $# = 3 ] || { echo 'usage: install-neighbour.sh DISK VALUES SAYS' >&2; exit 2; }

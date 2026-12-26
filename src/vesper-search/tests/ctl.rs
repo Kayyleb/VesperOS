@@ -1,5 +1,11 @@
+//! ctl.rs
+//!
 //! `vesper-search ctl` with no daemon: it edits the policy file, and turning search off
 //! deletes the index.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 #[cfg(target_os = "linux")]
 mod busenv;

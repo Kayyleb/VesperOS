@@ -1,4 +1,13 @@
 #!/bin/sh
+# file_search_switch_test.sh
+#
+# vesper-file-search, which switches between Baloo and Vesper's own search, with stand-ins for
+# the programs it calls.
+#
+# Author: Kayyleb
+# Created: 2026-12-16
+# License: GPL-3.0-or-later
+
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d /tmp/vesper-switch.XXXXXXXX)

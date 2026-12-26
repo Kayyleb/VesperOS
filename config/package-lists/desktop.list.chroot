@@ -1,5 +1,11 @@
-# KDE Plasma 6 desktop (Wayland). The custom shell (launcher, dock) will be
-# added from our own packages later; see docs/ARCHITECTURE.md.
+# desktop.list.chroot
+#
+# The desktop: KDE Plasma 6 on Wayland, its apps, fonts and icons, and what the windows of
+# Vesper's own packages need. How it fits together: docs/ARCHITECTURE.md.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 kde-plasma-desktop
 # The session bus is systemd's, so vesper-search starts in its sandboxed unit (Plasma
 # would also accept dbus-x11, which can't do that).

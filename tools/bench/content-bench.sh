@@ -9,6 +9,10 @@
 # Needs cargo, about 10 GB free under $TMPDIR (default /tmp; on a tmpfs /tmp, point
 # TMPDIR at a disk) and, for 10,000 documents, tens of minutes. Run it on the target
 # OS: the numbers depend on its SQLite. Not part of `make test`.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -eu
 
 docs=${1:-10000}

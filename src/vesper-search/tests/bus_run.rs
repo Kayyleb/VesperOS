@@ -1,5 +1,11 @@
+//! bus_run.rs
+//!
 //! `Run`: what the daemon asks systemd and the file manager to do, against stand-ins for
 //! both on a private session bus.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 #![cfg(target_os = "linux")]
 
 mod busenv;

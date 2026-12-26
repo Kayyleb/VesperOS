@@ -1,6 +1,13 @@
+// RootModel.qml
+//
+// No apps.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
+
 import QtQuick
 
-// No apps.
 QtObject {
     property bool autoPopulate
     property var appletInterface

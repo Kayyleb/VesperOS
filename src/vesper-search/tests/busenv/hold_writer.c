@@ -1,8 +1,14 @@
+// hold_writer.c
+//
 // Hold the test daemon's writer thread while the file $VESPER_TEST_HOLD_WRITER exists: where it
 // starts (it lowers its priority first) and where it deletes a file; and while the file
 // $VESPER_TEST_HOLD_LOCKED exists, where it has just locked the index's folder. On a busy
 // machine that thread can wait there for seconds, since it runs only when nothing else wants
 // the CPU. A file with `.held` added says that it is held.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>

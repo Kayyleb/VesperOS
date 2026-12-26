@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0250-brave.hook.chroot
+#
 # Brave Origin is Vesper's only and default browser, but it isn't in the image: Brave's
 # terms don't clearly allow giving out copies. The first time the browser is opened,
 # /usr/local/bin/vesper-browser installs it from Brave's own apt repo (owner, 2026-12-22).
@@ -13,6 +15,10 @@
 #
 # This hook removes the other browsers, installs what Brave needs from Debian, so the
 # first use downloads Brave alone, and checks that. Idempotent.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 set -e
 
 fail() { echo "brave: $*" >&2; exit 1; }

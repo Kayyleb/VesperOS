@@ -1,3 +1,5 @@
+//! idle.rs
+//!
 //! Whether the user is away, from the compositor (Linux): a Wayland client of the
 //! `ext-idle-notify-v1` protocol, which KWin offers (and KIdleTime uses). Only the few
 //! messages needed are spoken, by hand: the registry, one seat, the idle notifier and
@@ -6,6 +8,10 @@
 //! The wire format: each message is the object id (u32), then the size in bytes in the
 //! high 16 bits and the opcode in the low 16 (u32), then the arguments, all in the
 //! machine's byte order; strings are a length (with the NUL) and the bytes padded to 4.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};

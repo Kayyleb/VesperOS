@@ -6,6 +6,10 @@
 # window which are there, and it leaves out the tiles of the others: "--installed", then the
 # names of the KDE pages, "updates" (Discover) and "all" (System Settings). It only looks at
 # file names, which costs under a millisecond.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
 
 # For the tests: a prefix for every path, and another window.
 root=${VESPER_ROOT:-}

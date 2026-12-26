@@ -1,8 +1,14 @@
 #!/bin/sh
+# 0460-boot-profile.hook.chroot
+#
 # Boot timing report (vesper-boot-profile.service, /usr/lib/vesper/boot-profile): enable
 # the unit. Its conditions skip it on every boot that does not ask for a report (the CI
 # boot test asks through QEMU), so enabling it starts nothing on a normal boot.
 # Idempotent: systemctl enable links the unit again, the same way.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -e
 
 systemctl enable vesper-boot-profile.service

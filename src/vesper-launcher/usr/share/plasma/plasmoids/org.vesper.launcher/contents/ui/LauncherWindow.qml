@@ -1,7 +1,14 @@
+// LauncherWindow.qml
+//
 // The launcher: a full-screen window on the dock's screen, dimmed (scrim), with a
 // centered panel. Empty query: category chips and an app grid. Typing: KRunner results.
 // Layout and sizes follow docs/PROTOTYPE-SPEC.md section 3; colors come from the color
 // scheme (accent) and Tokens.qml (generated from design/tokens.json).
+//
+// Author: Kayyleb
+// Created: 2026-12-10
+// License: GPL-3.0-or-later
+
 import QtCore
 import QtQuick
 import QtQuick.Controls as QQC2

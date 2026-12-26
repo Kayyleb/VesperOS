@@ -1,3 +1,11 @@
+//! daemon.rs
+//!
+//! The daemon on real files: it follows changes, stops cleanly, and picks up after being killed.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
+
 #![cfg(target_os = "linux")]
 
 mod busenv;

@@ -1,3 +1,5 @@
+//! daemon.rs
+//!
 //! `vesper-search daemon` (Linux): the file index's service on the session bus.
 //!
 //! Two threads. The bus thread (`bus`) answers KRunner and `org.vesper.Search1`, reads
@@ -5,6 +7,10 @@
 //! idle priority: inotify, the mount table, commands from the bus thread. They share
 //! only atomics and two channels (a lock held by the idle-priority writer could stall
 //! searches). Logs counts and timings only.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::fs;
 use std::io;

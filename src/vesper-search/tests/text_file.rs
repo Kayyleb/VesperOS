@@ -1,5 +1,11 @@
+//! text_file.rs
+//!
 //! Bytes to text: the encodings that are read, the ones that aren't, and where a long text
 //! is cut.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 use vesper_search::extract::Skip;
 use vesper_search::text_file::{decode, end_between_words, shorten};

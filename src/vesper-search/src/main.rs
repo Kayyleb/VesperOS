@@ -1,5 +1,11 @@
+//! main.rs
+//!
 //! Command-line tool for the index. Prints counts and timings to stderr, results to
 //! stdout; never logs a query.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Permissions};

@@ -1,5 +1,11 @@
 #!/bin/sh
+# config
+#
 # live-build configuration. Run `lb config` (the Makefile does this) to apply.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 set -e
 
 lb config noauto \

@@ -1,3 +1,5 @@
+# source-bundle.known
+#
 # What tools/build/source-bundle.py may find in an ISO without a source or a package of its own, and
 # why. Each line says KIND WHAT REASON. In a made path, * stays within a folder and ** doesn't.
 #
@@ -16,6 +18,10 @@
 #
 # Files that are as in config/includes.chroot at the ISO's commit need no line. Compiled programs
 # and firmware can't be excused here. Add a line only once you know what makes the file, and say so.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 
 # Our hooks
 made     /usr/lib/os-release  0200-branding writes it; Debian's own is os-release.debian beside it

@@ -1,3 +1,11 @@
+//! walk.rs
+//!
+//! Walking folders: links, folders replaced or moved meanwhile, and the limit on each step.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
+
 mod common;
 
 use common::{FakeNotify, TempDir, is_root};

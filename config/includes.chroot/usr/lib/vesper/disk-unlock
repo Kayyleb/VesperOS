@@ -1,4 +1,6 @@
 #!/bin/sh
+# disk-unlock
+#
 # The installer's two steps for an encrypted disk, run inside the installed system. Both do
 # nothing if / is not encrypted. The installer removes this file at the end.
 #
@@ -12,6 +14,10 @@
 # Any failure ends with an error, which stops the install.
 #
 # Tests set VESPER_ROOT (default empty), which prefixes every path.
+#
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 set -eu
 
 root=${VESPER_ROOT:-}

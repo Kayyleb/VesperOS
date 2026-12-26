@@ -1,4 +1,8 @@
+# common.py
 """What the parts of tools/build/source-bundle.py share: the report, and small helpers."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import collections
 import hashlib
 import re

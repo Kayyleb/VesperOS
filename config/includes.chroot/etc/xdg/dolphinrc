@@ -1,3 +1,5 @@
+# dolphinrc
+#
 # Dolphin, system-wide defaults (users' own ~/.config/dolphinrc wins).
 #
 # Hidden files are shown by default (owner, 2026-12-21). The default view lives in each
@@ -7,5 +9,9 @@
 # gone from the second launch on (KDE bug 507607 and related). With per-folder views each
 # folder without settings of its own reads the default view and never writes it back;
 # a view changed in a folder is remembered for that folder.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 [General]
 GlobalViewProps=false

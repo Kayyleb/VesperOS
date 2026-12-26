@@ -1,3 +1,5 @@
+// Main.qml
+//
 // Welcome to Vesper: a short set of pages shown in the live session and at a new user's first
 // login. Every page has the same layout, centered: a picture, a large heading, one or two
 // short lines, whatever the page is about, then one main button and at most one quiet
@@ -11,6 +13,11 @@
 // Commands are fixed strings below, run by Plasma's "executable" engine; nothing typed
 // reaches them. Nothing is fetched from the network. The files this needs are checked at
 // build time (config/hooks/live/0450-vesper-welcome.hook.chroot).
+//
+// Author: Kayyleb
+// Created: 2026-12-21
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts

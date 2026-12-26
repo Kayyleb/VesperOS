@@ -1,7 +1,13 @@
+# deb-build.Dockerfile
+#
 # What building Vesper's own Debian packages needs: the Build-Depends of every
 # src/*/debian/control, plus lintian, Python and curl for tools/build/build-deb.sh. `make deb`
 # downloads the crates and others' archives with this image, then builds with the network off.
 # calamares needs so much more that it has an image of its own, on top of the first.
+#
+# Author: Kayyleb
+# Created: 2026-12-15
+# License: GPL-3.0-or-later
 FROM debian:trixie AS vesper
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

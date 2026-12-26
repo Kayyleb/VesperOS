@@ -9,6 +9,10 @@
 # debian/ a higher revision there. Higher in Debian's order (0.9 < 0.10, 1.0~rc1 < 1.0) than
 # the newest one where the branch left BASE: apt installs nothing else over it.
 # tests/shell/packages_test.sh checks that the files agree.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 
 [ $# = 1 ] || { echo "usage: deb-version.sh BASE" >&2; exit 2; }

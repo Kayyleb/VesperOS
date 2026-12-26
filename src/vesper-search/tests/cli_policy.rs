@@ -1,3 +1,12 @@
+//! cli_policy.rs
+//!
+//! The command-line tool under the search policy: which index `query` and `index` use, and what
+//! they do with search switched off.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
+
 mod common;
 
 use common::TempDir;

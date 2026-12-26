@@ -1,3 +1,11 @@
+// Results.qml
+//
+// A stand-in for the results Kicker hands the launcher: an empty list.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
+
 import QtQuick
 
 ListModel {

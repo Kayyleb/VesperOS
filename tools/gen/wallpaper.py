@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# wallpaper.py
 """Generate the Vesper wallpaper package from design/tokens.json.
 
 Usage: python3 tools/gen/wallpaper.py [--tokens FILE] [--out DIR]
@@ -11,6 +12,9 @@ The vesper-theme package's build turns each SVG into WxH.png (src/vesper-theme/w
 Plasma then picks images_dark by itself when the color scheme is dark.
 Stale WxH.svg files in those directories are removed.
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 import argparse
 import json
 import os

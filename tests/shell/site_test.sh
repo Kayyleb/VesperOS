@@ -1,8 +1,14 @@
 #!/bin/sh
-# shellcheck shell=sh
+# site_test.sh
+#
 # The project website (site/) stays private and self-contained: every resource it loads
 # is a local file, nothing comes from another site, images have alt text and sizes, and
 # no domain is baked in. The checker then runs on planted failures to prove it catches each.
+#
+# Author: Kayyleb
+# Created: 2026-12-18
+# License: GPL-3.0-or-later
+# shellcheck shell=sh
 set -eu
 
 cd "$(dirname "$0")/../.."

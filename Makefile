@@ -1,5 +1,11 @@
+# Makefile
+#
 # Build the ISO inside a Debian 13 (trixie) container so your host distro
 # does not matter. Needs Docker (or Podman with the same flags).
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 IMAGE ?= debian:trixie
 ISO   ?= $(firstword $(shell ls -t *.iso 2>/dev/null))
 

@@ -1,3 +1,11 @@
+# vesper-kdeconnect
+#
+# The firewall's name for KDE Connect's ports, which /usr/lib/vesper/kdeconnect-allow opens.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
+
 [KDE Connect]
 title=KDE Connect
 description=Phone integration: pairing, notifications and file sharing on the local network

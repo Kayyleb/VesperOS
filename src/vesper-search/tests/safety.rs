@@ -1,6 +1,12 @@
+//! safety.rs
+//!
 //! The index never takes over, changes or deletes a file that isn't its own, searches
 //! change nothing, and the policy and default exclusions apply at query time.
 //! Regression coverage for ab83b22 and 3e4cbf2.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 mod common;
 

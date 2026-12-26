@@ -4,6 +4,10 @@
 # Then with what it recommends: every tile, and the image's check of Settings (the 0420 hook:
 # every tile's page, programs and QML modules). Then remove those again, and the package. As
 # root in a throwaway trixie container; CI's deb job runs it. Installs much of Plasma.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)

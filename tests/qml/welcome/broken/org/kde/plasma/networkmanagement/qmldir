@@ -1,2 +1,10 @@
+# qmldir
+#
+# Tells QML what is in the made-up module org.kde.plasma.networkmanagement.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
+
 module org.kde.plasma.networkmanagement
 NetworkStatus 1.0 NetworkStatus.qml

@@ -1,5 +1,11 @@
+//! filters.rs
+//!
 //! Searching with filters: with name text, alone, `in:`, the bound on rows read, and the
 //! query plans behind them.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 mod common;
 

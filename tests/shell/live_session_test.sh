@@ -1,4 +1,12 @@
 #!/bin/sh
+# live_session_test.sh
+#
+# The live session's 2000-vesper-session: no screen lock, dimming or sleep.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

@@ -1,7 +1,13 @@
 #!/bin/sh
+# image_excludes_test.sh
+#
 # The app store's pictures of programs that aren't in the image stay out of it
 # (config/rootfs/excludes; docs/plans/sources.md says why). Where mksquashfs is installed, it makes
 # an image the way live-build does.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

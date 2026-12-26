@@ -1,5 +1,11 @@
+# module.desc
+#
 # Vesper: checks the partitions the installer is to use (EFI, /boot and /), before "partition"
 # (instance "plan") and again right after "mount". 0400-installer.hook.chroot puts both in settings.conf.
+#
+# Author: Kayyleb
+# Created: 2026-12-09
+# License: GPL-3.0-or-later
 ---
 type:       "job"
 name:       "vesper-espcheck"

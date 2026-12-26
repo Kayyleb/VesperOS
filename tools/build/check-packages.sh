@@ -1,9 +1,15 @@
 #!/bin/sh
+# check-packages.sh
+#
 # Preflight for the ISO build: simulate installing every package in
 # config/package-lists/ on Debian trixie. Fails in about a minute on a missing
 # package name or an unresolvable dependency, instead of 30 minutes into lb build.
 #
 # Runs as root inside a debian:trixie amd64 container (make check-packages does this).
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 

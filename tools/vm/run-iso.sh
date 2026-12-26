@@ -1,9 +1,15 @@
 #!/bin/sh
+# run-iso.sh
+#
 # Boot an ISO in QEMU the way CI does: UEFI (OVMF), 4 GB, 2 CPUs, virtio graphics.
 # Usage: sh tools/vm/run-iso.sh ISO
 # Uses KVM when /dev/kvm is usable, otherwise software emulation (TCG, slow; on an
 # Apple Silicon Mac every x86 guest is emulated). Firmware comes from Debian's ovmf
 # package or from Homebrew's qemu. Firmware variables go to a temporary copy.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 set -eu
 
 [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "usage: sh tools/vm/run-iso.sh ISO" >&2; exit 2; }

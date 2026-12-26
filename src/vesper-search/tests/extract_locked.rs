@@ -1,6 +1,12 @@
+//! extract_locked.rs
+//!
 //! What the helper that reads documents can do once it is locked in: nothing but read what
 //! it was given. Each test starts this test program again as a helper whose reader does what
 //! a crafted file might, after taking it over.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 #![cfg(target_os = "linux")]
 
 mod common;

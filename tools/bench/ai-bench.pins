@@ -1,3 +1,5 @@
+# ai-bench.pins
+#
 # Files tools/bench/ai-bench.py may download, pinned so a reviewed commit fixes both the script
 # and what it runs. A file is used only if its size and SHA-256 match this list.
 #
@@ -14,6 +16,10 @@
 # Pinned 2026-12-17. To update: change the tag or revision, then copy each file's size and
 # SHA-256 from the GitHub release (assets[].digest) or the Hugging Face tree API
 # (lfs.size, lfs.oid) for that exact revision.
+#
+# Author: Kayyleb
+# Created: 2026-12-17
+# License: GPL-3.0-or-later
 
 # llama.cpp b13435: x86_64 CPU, Vulkan, and CUDA 12.8 with its runtime libraries.
 llama cpu    ggml-org/llama.cpp b13435 llama-b13435-bin-ubuntu-x64.tar.gz             24713351  019514439e3397a7c83686c3529132bfe75787e6fd9893214a1416b84763f045 mit

@@ -1,4 +1,10 @@
+//! policy_edit.rs
+//!
 //! Policy edits (Settings and `ctl`) and the escaped form of paths.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 mod common;
 

@@ -1,7 +1,13 @@
 #!/bin/sh
+# launcher_qml_test.sh
+#
 # The launcher's window (LauncherWindow.qml) opened by the applet (main.qml), offscreen: a
 # query typed in it reaches KRunner's model. Plasma's own modules are stand-ins
 # (tests/qml/launcher/fake); Kirigami and Qt are the real ones.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 

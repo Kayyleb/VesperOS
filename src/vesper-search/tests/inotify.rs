@@ -1,3 +1,11 @@
+//! inotify.rs
+//!
+//! inotify with a real kernel: who gets which event, moves in and out, and a full queue.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
+
 #![cfg(target_os = "linux")]
 
 mod common;

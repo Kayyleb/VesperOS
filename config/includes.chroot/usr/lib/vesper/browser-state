@@ -1,4 +1,6 @@
 #!/bin/sh
+# browser-state
+#
 # What dpkg says about Brave Origin, for vesper-browser, browser-install and browser-entry.
 #
 #   browser-state installed     succeeds if Brave is ready to be opened: its files alone prove
@@ -9,6 +11,10 @@
 # browser-install keeps /var/lib/vesper/browser-installing while it installs. Left behind, it
 # means that was cut short (a power cut), so Brave still has to go through it.
 # Tests set VESPER_ROOT.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 root=${VESPER_ROOT:-}
 
 case ${1:-} in

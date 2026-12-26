@@ -1,6 +1,12 @@
+//! names_clean.rs
+//!
 //! The clean-up of the file-name index: FTS5's secure-delete leaves pieces of deleted names
 //! (three characters at most) as page keys; `Store::clean_names` takes them out, and the
 //! engine runs it when idle on AC with nothing else to do, at most once a week.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-22
+//! License: GPL-3.0-or-later
 
 mod common;
 

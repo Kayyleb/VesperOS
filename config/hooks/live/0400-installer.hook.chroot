@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0400-installer.hook.chroot
+#
 # Installer branding: Calamares shows Vesper, the launcher says "Install Vesper".
 #
 # calamares-settings-debian ships Debian's installer config in /etc/calamares, the
@@ -12,6 +14,10 @@
 # the version from os-release. Every edit is checked afterwards, so a change in
 # Debian's files fails the build here instead of shipping Debian's installer.
 # Idempotent: a second run changes nothing.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

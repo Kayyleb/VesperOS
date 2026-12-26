@@ -2,6 +2,10 @@
 # vesper-theme.sh FOLDER: install the theme package in FOLDER, check it against Plasma's real
 # files and show the login screen, then remove it. As root in a throwaway trixie container;
 # CI's deb job runs it. Installs much of Plasma.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/vesper-theme_*_all.deb)

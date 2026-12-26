@@ -1,3 +1,5 @@
+# firmware.list.chroot
+#
 # Firmware, chosen by us. live-build's --firmware-chroot would install every package with a
 # file in lib/firmware, among them two that download Broadcom's Wi-Fi firmware during the
 # build, which Debian itself may not ship (docs/plans/sources.md). The 0480 hook fails the
@@ -8,6 +10,10 @@
 # `sudo apt install firmware-b43-installer` gets it from contrib), Intel Wi-Fi from about 2004
 # (ipw2x00), TV and telephone cards, data-centre network cards, and NVIDIA's firmware for its
 # own driver, which Vesper doesn't ship. All stay installable from Debian.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 
 # Graphics (AMD, Intel, NVIDIA), MediaTek Wi-Fi, processor updates, and the free firmware of
 # two kinds of USB Wi-Fi stick (ath9k-htc, carl9170), mostly as recommended packages

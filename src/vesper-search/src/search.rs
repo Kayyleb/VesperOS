@@ -1,3 +1,5 @@
+//! search.rs
+//!
 //! Searching the index: candidates from the store, ranked in tiers.
 //!
 //! 0. The name starts with the query's name text.
@@ -18,6 +20,10 @@
 //! is. Opens never move a file to another tier, or before an exact name. Filters (`query`) are conditions on every
 //! candidate lookup; a query of filters alone lists their matches newest first, opens
 //! not counted.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};

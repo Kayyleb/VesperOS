@@ -1,3 +1,5 @@
+//! live.rs
+//!
 //! The live index (step 2a): keeps the index current from file events, walks and
 //! recovery walks. See "Step 2a design" in `docs/plans/M3-search-daemon.md`.
 //!
@@ -8,6 +10,10 @@
 //!
 //! The engine doesn't know where events come from (inotify on Linux, or a test). It runs
 //! on one thread, which owns the write connection.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};

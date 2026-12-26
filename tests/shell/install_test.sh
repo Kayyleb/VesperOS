@@ -1,4 +1,6 @@
 #!/bin/sh
+# install_test.sh
+#
 # tests/boot/install-test.sh against a made-up machine: a stand-in for QEMU, and one for the
 # monitor that plays the firmware, GRUB, Calamares' pages and the guest's answers. It behaves
 # as Calamares 3.3.14 did when the same keys were tried on it: what is logged when, which keys
@@ -7,6 +9,10 @@
 # those firmware settings, and the guest runs the script it was handed. The clock is made up
 # too. Then hmp.py on a socket, install-guest.sh's checks on made-up systems, and
 # install-files.sh.
+#
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 repo=$PWD

@@ -1,6 +1,12 @@
 #!/bin/sh
+# initrd_trim_test.sh
+#
 # vesper-trim (initramfs-tools hook): data-centre NIC drivers, every module that depends
 # on one, and their firmware leave the initrd; everything else stays.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

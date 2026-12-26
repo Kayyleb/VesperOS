@@ -1,7 +1,13 @@
 #!/bin/sh
+# screen_reader_test.sh
+#
 # The screen reader: its packages, the hook that checks them and that the voice speaks
 # (0480-screen-reader, here against a fake root and stand-ins for the voice module), and the
 # line in Welcome that says how to turn it on.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

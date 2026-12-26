@@ -1,8 +1,14 @@
 #!/bin/sh
+# 0440-vesper-search.hook.chroot
+#
 # Vesper file search: its .deb must be in the image (config/packages.chroot). Its user
 # service is not started for everyone yet: Baloo is the launcher's file search, and a
 # second indexer would only cost battery. `vesper-file-search vesper` turns it on for a
 # user (with their session); once it is the default, this enables it for all users.
+#
+# Author: Kayyleb
+# Created: 2026-12-15
+# License: GPL-3.0-or-later
 set -eu
 
 if [ ! -f "${VESPER_ROOT:-}/usr/lib/systemd/user/vesper-search.service" ]; then

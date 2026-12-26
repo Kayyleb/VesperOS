@@ -1,5 +1,9 @@
+# world.py
 """A made-up Debian and a made-up ISO for tests/shell/source_bundle_test.sh: World() is a good one, which
 the cases then break. Every installed package has a .deb, and Debian's lists sign it."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import gzip
 import hashlib
 import http.server

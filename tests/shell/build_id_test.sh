@@ -1,6 +1,12 @@
 #!/bin/sh
+# build_id_test.sh
+#
 # tools/build/build-id.sh in small git repositories of its own, and tests/boot/check-build-id.sh on
 # made-up boot reports. Writes only to a temporary directory.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 repo=$PWD

@@ -1,4 +1,12 @@
 #!/bin/sh
+# boot_params_test.sh
+#
+# What is on the kernel's command line, live and installed, and the live user's name.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

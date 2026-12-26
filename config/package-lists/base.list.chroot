@@ -1,3 +1,11 @@
+# base.list.chroot
+#
+# What every Vesper has: the core system, hardware, sound, network, the installer and apps.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
+
 # Core system
 live-boot
 live-config

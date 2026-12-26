@@ -1,4 +1,10 @@
+//! store.rs
+//!
 //! On-disk store guarantees across transactions and reopens.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 mod common;
 

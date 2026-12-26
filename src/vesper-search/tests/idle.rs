@@ -1,4 +1,10 @@
+//! idle.rs
+//!
 //! The Wayland idle client against a stand-in compositor on a socket pair.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;

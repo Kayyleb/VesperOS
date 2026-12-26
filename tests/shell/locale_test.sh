@@ -1,6 +1,12 @@
 #!/bin/sh
+# locale_test.sh
+#
 # 0110-locale: en_US.UTF-8 enabled in /etc/locale.gen and generated into the image, so
 # live-config's `locale-gen --keep-existing` has nothing to compile at boot.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."
