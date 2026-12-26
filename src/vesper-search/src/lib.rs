@@ -13,6 +13,7 @@ pub mod crawl;
 pub mod ctl;
 #[cfg(target_os = "linux")]
 pub mod daemon;
+pub mod documents;
 pub mod extract;
 pub mod extract_worker;
 pub mod fuzzy;

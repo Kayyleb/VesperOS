@@ -155,6 +155,12 @@ impl NeverRead {
         self.folder_by_name(path).or_else(|| self.folder_on_disk(path))
     }
 
+    /// Whether a file that is open is on home's own drive: its folder is
+    /// ([`NeverRead::folder`]), but another drive may be mounted on the file itself.
+    pub fn is_on_home_drive(&self, open: &fs::Metadata) -> bool {
+        open.dev() == self.dev
+    }
+
     /// The part of `file` that needs no disk: enough to see that a new name (after a
     /// rename) isn't allowed, not that it is.
     pub fn by_path(&self, path: &Path) -> Option<Why> {
@@ -448,7 +454,8 @@ fn has_code_link(text: &str) -> bool {
 }
 
 /// What follows each `prefix` in `text` that doesn't go on from a character before it that
-/// `joins`. Such a character may be the end of an escape, though: `\n`, `\u0022` or `%3D`.
+/// `joins`. Such a character may be the end of an escape, though: `\n`, `\u0022` or `%3D`, or a
+/// terminal's color code (`[32m`).
 fn after<'a>(
     text: &'a str,
     prefix: &'a str,
@@ -464,8 +471,13 @@ fn ends_with_escape(before: &str) -> bool {
     let hex = |b: &[u8]| b.iter().all(u8::is_ascii_hexdigit);
     match before.as_bytes() {
         [.., b'\\', b'n' | b'r' | b't'] => true,
-        [.., b'%', a, b] => hex(&[*a, *b]),
+        [.., b'%', a, b] | [.., b'\\', b'x', a, b] => hex(&[*a, *b]),
         [.., b'\\', b'u', a, b, c, d] => hex(&[*a, *b, *c, *d]),
+        // The longest, for a color of its own, is 19 characters between the two.
+        [color @ .., b'm'] => {
+            let mut code = color.iter().rev().take(20);
+            code.find(|b| !(b.is_ascii_digit() || **b == b';')) == Some(&b'[')
+        }
         _ => false,
     }
 }

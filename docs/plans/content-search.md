@@ -196,13 +196,37 @@ as an extra layer.
     text for the files after, so whatever it says before it is asked ends it;
   - a file isn't blamed when its helper was told to stop (logout, Ctrl+C) or ran out of
     processor time that earlier files used. After a SIGKILL, which may have been the kernel
-    out of memory, the caller tries the file once more with a new helper (second half);
+    out of memory, the caller tries the file once more with a new helper;
   - for step 2a: the unit needs `LimitCPU=60:61`, or running out of processor time looks like
     any SIGKILL. And a helper that systemd started isn't the daemon's child, so how it ended
     has to come from somewhere else;
   - a long text is cut between two words;
   - the faults aren't behind a Cargo feature: the test program starts itself as a helper with
     a hostile reader, so there is nothing of them in the package to turn on.
+
+  Settled when the helper was put to use (second half: `documents.rs`, `extract::Helpers`):
+  - which files are `text`: the types of decision 2's table, minus PostScript, encoded files
+    (`uuencode`, BinHex), LDIF, VPN and Citrix settings, and whatever is a picture, a model or
+    a playlist by type. Plus about 50 names that trixie has no type for, or a wrong one: `.ts`
+    is a translation there, `.mts` a video, `.jsx`, `.swift`, `LICENSE` and `Dockerfile`
+    nothing. Not `.conf`, `.ini`, `.cfg` or `.env`: settings, and many hold passwords;
+  - everything is asked twice: whether the file may be read, before it is opened and again
+    before its text is stored; whether it holds a secret, in the helper (on all it read) and
+    here (on what came back); its identity, before and after. A file changed less than 20 ms
+    ago waits that long, as a second change could get the same time;
+  - the folder is opened from `/` down without following a link, then the file from it;
+  - a file that isn't text, is too big or holds a secret is remembered as `skipped`, all alike:
+    otherwise the index would list the files with secrets. One that the helper broke on has its
+    reason (`crashed`, `timeout`, `bad reply`, `killed`). Files in places that are never read
+    aren't in it at all;
+  - the pass compares all of a file's identity but the device, so a `chmod` or a rename has it
+    read again. Keeping the text there ("Kept current" below) is for 2a, which hears of changes
+    one by one;
+  - a change to what counts as a secret needs a new `Group::version`, or files read before stay;
+  - `index --content` and text results in `query` work only with `--db`. The text index of
+    `NAME` is `NAME.content` beside it (`content.sqlite` for `index.sqlite`), and `index`
+    without `--content` deletes it. A damaged one is made again, wherever the damage shows,
+    which 2a has to do too: it can be while names are crawled.
 
 ### 4. The index
 
@@ -573,9 +597,8 @@ Every step's PR updates the README for what it ships, and only that.
      - `delete_index` refusing a `VSR1` file at the content path and the reverse;
      - re-keying after a names rebuild;
      - snippet markers and bidi controls in a document not leaking into snippets.
-   - **1b, worker** (in two halves; the first, the helper and the side that asks it, is built
-     and nothing uses it yet; the second is `index --content`, opening files, the second
-     `fstat` and the failure record). `extract-worker` for the `text` group: protocol (one descriptor per
+   - **1b, worker** (built, in two halves: the helper and the side that asks it, then
+     `index --content`, opening files, the second `fstat` and the failure record). `extract-worker` for the `text` group: protocol (one descriptor per
      frame, acknowledged per file), caps, Landlock, the seccomp allowlist and the
      pre-exec deny-list, the daemon-side reply checks and second `fstat`, the failure
      record; `vesper-search index --content` and `query` on an explicit `--db`. Fault
@@ -595,8 +618,7 @@ Every step's PR updates the README for what it ships, and only that.
 
      Risks: Rust's standard library calling a system call missing from the list. The
      tests find those, and the list grows only by reviewed calls.
-   - **1c, never-read rules and secret checks** (built: `never_read.rs`; nothing uses it
-     yet), as a module beside `rules.rs`. Tests:
+   - **1c, never-read rules and secret checks** (built: `never_read.rs`), as a module beside `rules.rs`. Tests:
      every path, marker file, name and content pattern above, including with `hidden=true`,
      a root inside `~/.config`, `$GNUPGHOME` pointing outside home, `Brave Passwords.csv`
      in `~/Downloads`, a key block 900 KiB into a text file, and near-misses that must

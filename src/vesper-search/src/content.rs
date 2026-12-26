@@ -36,11 +36,11 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Permissions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rusqlite::types::Value;
@@ -75,6 +75,23 @@ const UNICODE: i64 = {
 
 /// The content index's file name, beside `index.sqlite`.
 pub const FILE_NAME: &str = "content.sqlite";
+
+/// Where the content index of the names index at `db` is: [`FILE_NAME`] beside
+/// `index.sqlite`, and beside any other name that name with `.content` after it, so that two
+/// indexes in one folder have one each. If `db` is a link, beside what it points to.
+pub fn path_beside(db: &Path) -> Result<PathBuf> {
+    let mut path = follow_link(db)?;
+    let name = path.file_name().ok_or(Error::NotAnIndex)?;
+    let name = if name == "index.sqlite" {
+        OsString::from(FILE_NAME)
+    } else {
+        let mut name = name.to_owned();
+        name.push(".content");
+        name
+    };
+    path.set_file_name(name);
+    Ok(path)
+}
 
 /// FTS5's tokenizer for document text: case folded, Latin diacritics removed, and
 /// combining marks (`M*`) kept inside words, so Devanagari and other scripts whose
@@ -223,16 +240,38 @@ pub struct Identity {
 impl Identity {
     /// The file's at `path` now, links not followed. None if it isn't there or can't be seen.
     pub fn of(path: &Path) -> Option<Identity> {
+        fs::symlink_metadata(path).ok().as_ref().map(Identity::from)
+    }
+
+    /// [`Identity::of`], if it is a regular file.
+    pub fn of_file(path: &Path) -> Option<Identity> {
         let m = fs::symlink_metadata(path).ok()?;
+        m.is_file().then(|| Identity::from(&m))
+    }
+}
+
+impl From<&fs::Metadata> for Identity {
+    fn from(m: &fs::Metadata) -> Identity {
         let ns = |s: i64, ns: i64| s.saturating_mul(1_000_000_000).saturating_add(ns);
-        Some(Identity {
+        Identity {
             dev: m.dev(),
             ino: m.ino(),
             size: m.size() as i64,
             mtime_ns: ns(m.mtime(), m.mtime_nsec()),
             ctime_ns: ns(m.ctime(), m.ctime_nsec()),
-        })
+        }
     }
+}
+
+/// What the index says of a file that was read, or that couldn't be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doc {
+    pub identity: Identity,
+    /// Which reader read it, and its version.
+    pub group: String,
+    pub version: i64,
+    /// `ok`, `partial`, `empty`, or why there is no text ([`Store::put_without_text`]).
+    pub state: String,
 }
 
 /// What `put_text` stored.
@@ -722,6 +761,22 @@ impl Store {
         checked
     }
 
+    /// Attaches the content index at `path` to a connection that only reads
+    /// ([`Store::open_read`]). False if there is none: nothing is created or changed. The same
+    /// checks and the same first-connection rule as there.
+    pub fn attach_content_read(&self, path: &Path) -> Result<bool> {
+        let path = follow_link(path)?;
+        check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
+        match existing(&path, APPLICATION_ID)? {
+            Existing::Nothing => return Ok(false),
+            Existing::Other | Existing::Empty => return Err(Error::NotAnIndex),
+            Existing::Ours => {}
+        }
+        check_owner(&path)?;
+        self.attach_content_beside_writer(&path)?;
+        Ok(true)
+    }
+
     /// Attaches the content index read-only, beside a writer in this process that
     /// attached it with [`Store::attach_content`] (the search thread's connection, opened
     /// with [`Store::open_beside_writer`]). SQLite opens the file itself; no other
@@ -817,11 +872,24 @@ impl Store {
         version: i64,
         text: &str,
     ) -> Result<DocState> {
+        self.put_text_part(entry, identity, group, version, text, false)
+    }
+
+    /// [`Store::put_text`] for a text that may be only the first part of the file's (`partial`).
+    pub fn put_text_part(
+        &self,
+        entry: i64,
+        identity: &Identity,
+        group: &str,
+        version: i64,
+        text: &str,
+        partial: bool,
+    ) -> Result<DocState> {
         let kept = cut(text, MAX_TEXT);
         let normal = normalize(kept);
         let state = if !normal.chars().any(token_char) {
             DocState::Empty
-        } else if kept.len() < text.len() {
+        } else if partial || kept.len() < text.len() {
             DocState::Partial
         } else {
             DocState::Ok
@@ -835,26 +903,8 @@ impl Store {
             if !self.is_current(entry, identity)? {
                 return Ok(DocState::Stale);
             }
-            self.delete_doc(entry)?;
-            self.conn
-                .prepare_cached(
-                    "INSERT INTO content.docs(entry, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                )?
-                .execute(params![
-                    entry,
-                    identity.dev as i64,
-                    identity.ino as i64,
-                    identity.size,
-                    identity.mtime_ns,
-                    identity.ctime_ns,
-                    group,
-                    version,
-                    state.as_str(),
-                    bytes
-                ])?;
+            let id = self.replace_doc(entry, identity, group, version, state.as_str(), bytes)?;
             if bytes > 0 {
-                let id = self.conn.last_insert_rowid();
                 self.conn
                     .prepare_cached("INSERT INTO content.bodies(id, text) VALUES (?1, ?2)")?
                     .execute(params![id, normal])?;
@@ -864,6 +914,62 @@ impl Store {
             }
             Ok(state)
         })
+    }
+
+    /// Remembers why entry `entry`'s file has no text (`state`), so that it isn't read again
+    /// until it changes ([`Store::doc`]); a text it had goes. False if the file is gone or
+    /// changed since: then nothing happens, as in [`Store::put_text`], whose rules for errors
+    /// hold here too.
+    pub fn put_without_text(
+        &self,
+        entry: i64,
+        identity: &Identity,
+        group: &str,
+        version: i64,
+        state: &str,
+    ) -> Result<bool> {
+        self.atomic(|| {
+            let current = self.is_current(entry, identity)?;
+            if current {
+                self.replace_doc(entry, identity, group, version, state, 0)?;
+            }
+            Ok(current)
+        })
+    }
+
+    /// Gives entry `entry` a new row in `docs`, without the old one's text, and takes it off
+    /// the queue. The row's id.
+    fn replace_doc(
+        &self,
+        entry: i64,
+        identity: &Identity,
+        group: &str,
+        version: i64,
+        state: &str,
+        bytes: i64,
+    ) -> Result<i64> {
+        self.delete_doc(entry)?;
+        self.conn
+            .prepare_cached("DELETE FROM content.pending WHERE id = ?1")?
+            .execute([entry])?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO content.docs(entry, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?
+            .execute(params![
+                entry,
+                identity.dev as i64,
+                identity.ino as i64,
+                identity.size,
+                identity.mtime_ns,
+                identity.ctime_ns,
+                group,
+                version,
+                state,
+                bytes
+            ])?;
+        Ok(self.conn.last_insert_rowid())
     }
 
     /// Whether what was read with `identity` is still entry `entry`'s file, and if not, queues
@@ -1126,19 +1232,56 @@ impl Store {
 
     /// The identity entry `entry`'s text was read with, if it has a row.
     pub fn text_identity(&self, entry: i64) -> Result<Option<Identity>> {
+        Ok(self.doc(entry)?.map(|doc| doc.identity))
+    }
+
+    /// What is known of entry `entry`'s file, if it was read or tried.
+    pub fn doc(&self, entry: i64) -> Result<Option<Doc>> {
         Ok(self
             .conn
-            .prepare_cached("SELECT dev, ino, size, mtime_ns, ctime_ns FROM content.docs WHERE entry = ?1")?
+            .prepare_cached(
+                "SELECT dev, ino, size, mtime_ns, ctime_ns, grp, ver, state FROM content.docs WHERE entry = ?1",
+            )?
             .query_row([entry], |r| {
-                Ok(Identity {
-                    dev: r.get::<_, i64>(0)? as u64,
-                    ino: r.get::<_, i64>(1)? as u64,
-                    size: r.get(2)?,
-                    mtime_ns: r.get(3)?,
-                    ctime_ns: r.get(4)?,
+                Ok(Doc {
+                    identity: Identity {
+                        dev: r.get::<_, i64>(0)? as u64,
+                        ino: r.get::<_, i64>(1)? as u64,
+                        size: r.get(2)?,
+                        mtime_ns: r.get(3)?,
+                        ctime_ns: r.get(4)?,
+                    },
+                    group: r.get(5)?,
+                    version: r.get(6)?,
+                    state: r.get(7)?,
                 })
             })
             .optional()?)
+    }
+
+    /// The entries with a row in `docs`: read or tried.
+    pub fn files_with_docs(&self) -> Result<Vec<i64>> {
+        Ok(self
+            .conn
+            .prepare("SELECT entry FROM content.docs WHERE entry IS NOT NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The indexed files to whose names `pick` gives something, with that, last changed first.
+    pub fn files<T>(&self, pick: &dyn Fn(&[u8]) -> Option<T>) -> Result<Vec<(i64, T)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, mtime, raw FROM main.entries WHERE parent != 0 AND NOT is_dir")?;
+        let mut rows = st.query([])?;
+        let mut files = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(picked) = pick(&row.get::<_, Vec<u8>>(2)?) {
+                files.push((row.get::<_, i64>(1)?, row.get::<_, i64>(0)?, picked));
+            }
+        }
+        files.sort_by_key(|&(mtime, id, _)| std::cmp::Reverse((mtime, id)));
+        Ok(files.into_iter().map(|(_, id, picked)| (id, picked)).collect())
     }
 
     /// Documents with text, and the bytes of their text, without those still to be deleted
@@ -1630,14 +1773,16 @@ pub struct Shown {
 /// Name results first, in their order, then content-only results, in theirs, `total`
 /// in all (the owner's decision of 2026-12-21): content gets up to [`CONTENT_MAX`]
 /// places, and at least [`CONTENT_MIN`] whenever it found that many, even when names
-/// could fill every place. A file found both ways is shown once, at its name's place,
+/// could fill every place. (Those are of [`RESULTS`]; a `total` other than that gets the same
+/// share, and content at least one place that names leave.) A file found both ways is shown once, at its name's place,
 /// marked as a text match.
 pub fn merge(names: Vec<Hit>, content: &[Hit], total: usize) -> Vec<Shown> {
     let by_text: HashSet<i64> = content.iter().map(|h| h.id).collect();
     let named: HashSet<i64> = names.iter().map(|h| h.id).collect();
     let only: Vec<&Hit> = content.iter().filter(|h| !named.contains(&h.id)).collect();
-    let room = total.saturating_sub(names.len()).max(CONTENT_MIN);
-    let k = only.len().min(CONTENT_MAX).min(room).min(total);
+    let share = |of: usize| of.saturating_mul(total) / RESULTS;
+    let room = total.saturating_sub(names.len()).max(share(CONTENT_MIN));
+    let k = only.len().min(share(CONTENT_MAX).max(1)).min(room);
     let mut out: Vec<Shown> = names
         .into_iter()
         .take(total - k)
@@ -2320,6 +2465,10 @@ mod tests {
         shown.iter().map(|s| s.hit.id).collect()
     }
 
+    fn names_to(n: usize) -> Vec<Hit> {
+        (1..=n as i64).map(|i| hit(i, 0)).collect()
+    }
+
     #[test]
     fn merge_gives_content_five_to_eight_of_twenty_after_names() {
         let names: Vec<Hit> = (1..=20).map(|i| hit(i, 0)).collect();
@@ -2338,6 +2487,19 @@ mod tests {
             ids(&merge(names.clone(), &[], RESULTS)),
             (1..=20).collect::<Vec<_>>()
         );
+        // Of fewer or more results, the same share.
+        let of = |names: usize, total| {
+            let shown = merge(names_to(names), &content, total);
+            let text = shown.iter().filter(|s| s.text).count();
+            (shown.len() - text, text)
+        };
+        assert_eq!(of(20, 1), (1, 0));
+        assert_eq!(of(0, 1), (0, 1));
+        assert_eq!(of(20, 4), (3, 1));
+        assert_eq!(of(1, 4), (1, 1));
+        assert_eq!(of(20, 40), (20, 16));
+        assert_eq!(of(40, 40), (30, 10));
+        assert_eq!(of(5, 0), (0, 0));
         // Found both ways: once, at its name's place, marked; not a content place.
         let mut both = content[..6].to_vec();
         both.insert(0, hit(2, CONTENT_TIER));

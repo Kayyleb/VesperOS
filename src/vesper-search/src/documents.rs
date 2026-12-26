@@ -1,0 +1,411 @@
+//! Reading documents into the content index: which files are documents, whether they may be
+//! read, and one pass over all of them. Step 1b of `docs/plans/content-search.md`.
+//!
+//! Who does what: `rules.rs` says what is indexed at all, `never_read.rs` what is never read,
+//! `extract.rs` has a locked-down helper read a file, and `content.rs` keeps the text. This is
+//! the only place that opens documents.
+//!
+//! A file may change, move or be replaced at any moment. So whatever was asked before a file
+//! was read is asked again before its text is stored.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::content::{DocState, Identity};
+use crate::extract::{Fail, Group, Outcome, Skip};
+use crate::mime::MimeTable;
+use crate::never_read::{NeverRead, secret_text};
+use crate::rules::Rules;
+use crate::store::{Result, Store, ext_of, fold};
+use crate::walk::{open_at, open_dir};
+
+/// Types that count as plain text in shared-mime-info and aren't read, with every type below
+/// them: XML and web pages (they need readers of their own), mail, calendars and contacts (the
+/// owner's decision), settings that are there to hold a password, and things that are only
+/// written in letters, such as PostScript.
+const NOT_TEXT: &[&str] = &[
+    "application/xml",
+    "text/html",
+    "text/htmlh",
+    "application/rtf",
+    "application/mbox",
+    "text/calendar",
+    "text/vcard",
+    "text/rfc822-headers",
+    "text/x-ldif",
+    "application/x-cisco-vpn-settings",
+    "application/x-openvpn-profile",
+    "application/x-ica",
+    "application/pkcs7-signature",
+    "application/postscript",
+    "application/mac-binhex40",
+    "application/x-profile",
+    "text/x-uuencode",
+    "text/x-hex",
+];
+
+/// Text by its name, where shared-mime-info has no type for it or takes it for something else
+/// (`.ts` for translations or video, `.mdx` for a game). Not `.conf`, `.ini` and the like:
+/// they are settings, not documents, and many hold passwords.
+const TEXT_EXTENSIONS: &[&str] = &[
+    "adoc", "asciidoc", "bash", "clj", "cts", "fs", "graphql", "hcl", "jsonc", "jsonl", "jsx", "kts", "less",
+    "mdx", "mts", "ndjson", "nix", "proto", "qmd", "r", "rmd", "sol", "styl", "svelte", "swift", "text",
+    "textile", "tf", "ts", "tsx", "vim", "vue", "wiki", "zig", "zsh",
+];
+
+/// The same for whole names.
+const TEXT_NAMES: &[&str] = &[
+    "changes",
+    "containerfile",
+    "dockerfile",
+    "gemfile",
+    "jenkinsfile",
+    "license",
+    "licence",
+    "news",
+    "notes",
+    "notice",
+    "rakefile",
+    "todo",
+    "vagrantfile",
+];
+
+/// The group of a file called `name`, or None if it isn't a document that is read.
+pub fn group_of(table: &MimeTable, name: &[u8]) -> Option<Group> {
+    let lname = fold(name);
+    if TEXT_NAMES.contains(&lname.as_str()) || TEXT_EXTENSIONS.contains(&ext_of(&lname, false)) {
+        return Some(Group::Text);
+    }
+    let mime = table.type_of(name);
+    // Pictures, models and playlists written as text aren't something to read either.
+    let document = mime.starts_with("text/") || mime.starts_with("application/");
+    (document && table.is_a(mime, "text/plain") && !NOT_TEXT.iter().any(|no| table.is_a(mime, no)))
+        .then_some(Group::Text)
+}
+
+/// Has a file read, usually by `extract::Helpers`. An error means that no file can be read.
+pub type Ask<'a> = dyn FnMut(&File, Group) -> io::Result<Outcome> + 'a;
+
+/// What a pass did, in files.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    /// Read and stored, those without a word in them too.
+    pub read: u64,
+    /// Of those, the ones of which only the first part is kept.
+    pub partial: u64,
+    /// Not read again: they are as they were.
+    pub kept: u64,
+    /// Not to be read, or not text, or with a secret in them. Not said which: that would tell
+    /// where the secrets are.
+    pub skipped: u64,
+    /// The helper broke on them.
+    pub failed: u64,
+    /// Changed while they were read, or can't be opened now. The next pass tries again.
+    pub later: u64,
+    /// Texts taken out because their files aren't read any more.
+    pub removed: u64,
+}
+
+/// Brings the content index attached to `store` up to date with the disk: reads the documents
+/// among the indexed files that are new or changed, newest first, and takes out the texts of
+/// files that aren't read any more. Each text is stored by itself, so a pass that is stopped is
+/// taken up by the next. Crawl the names first, and re-key ([`Store::rekey_content`]).
+///
+/// Deleted texts are in the file until [`Store::checkpoint`] has nothing left to do.
+pub fn read_documents(
+    store: &Store,
+    rules: &Rules,
+    never: &NeverRead,
+    table: &MimeTable,
+    ask: &mut Ask<'_>,
+) -> Result<Stats> {
+    let mut stats = Stats::default();
+    let documents = store.files(&|name| group_of(table, name))?;
+    let wanted: HashSet<i64> = documents.iter().map(|&(id, _)| id).collect();
+    for id in store.files_with_docs()? {
+        if !wanted.contains(&id) && store.delete_text(id)? {
+            stats.removed += 1;
+        }
+    }
+    let mut pass = Pass {
+        store,
+        rules,
+        never,
+        ask,
+        parts: HashMap::new(),
+        folders: HashMap::new(),
+    };
+    for (id, group) in documents {
+        match pass.file(id, group)? {
+            Done::Read { partial } => {
+                stats.read += 1;
+                stats.partial += u64::from(partial);
+            }
+            Done::Kept => stats.kept += 1,
+            Done::Skipped => stats.skipped += 1,
+            Done::Failed => stats.failed += 1,
+            Done::Later => stats.later += 1,
+        }
+    }
+    Ok(stats)
+}
+
+/// What came of one file.
+enum Done {
+    Read { partial: bool },
+    Kept,
+    Skipped,
+    Failed,
+    Later,
+}
+
+struct Pass<'a, 'b> {
+    store: &'a Store,
+    rules: &'a Rules,
+    never: &'a NeverRead,
+    ask: &'a mut Ask<'b>,
+    parts: HashMap<i64, (i64, Vec<u8>)>,
+    /// Whether anything in a folder may be read: asked once in a pass before reading, and
+    /// again for each file before storing.
+    folders: HashMap<PathBuf, bool>,
+}
+
+impl Pass<'_, '_> {
+    fn file(&mut self, id: i64, group: Group) -> Result<Done> {
+        let Some(path) = self.store.path_of(id, &mut self.parts)? else {
+            return Ok(Done::Later);
+        };
+        if !self.may_read(&path) {
+            self.store.delete_text(id)?;
+            return Ok(Done::Skipped);
+        }
+        let now = Identity::of_file(&path);
+        if let Some(doc) = self.store.doc(id)? {
+            let same = now.is_some_and(|now| {
+                // The device's number can be another after a restart.
+                Identity { dev: 0, ..now }
+                    == Identity {
+                        dev: 0,
+                        ..doc.identity
+                    }
+            });
+            if same && doc.group == group.name() && doc.version == group.version() {
+                return Ok(Done::Kept);
+            }
+            // The text is of something that isn't there any more, whatever comes of reading.
+            self.store.delete_text(id)?;
+        }
+        if now.is_none() {
+            // Gone, or a link, a pipe or the like, which never is a document.
+            return Ok(if Identity::of(&path).is_none() {
+                Done::Later
+            } else {
+                Done::Skipped
+            });
+        }
+        let Some((identity, outcome)) = self.read(&path, group)? else {
+            return Ok(Done::Later);
+        };
+        // The folder may have been hidden, moved or replaced meanwhile.
+        if self.never.file(&path).is_some() {
+            return Ok(Done::Later);
+        }
+        let (name, version) = (group.name(), group.version());
+        let (state, done) = match outcome {
+            // The helper looks for secrets in all it read. But it can't be trusted.
+            Outcome::Text { text, .. } if secret_text(&text) => (SKIPPED, Done::Skipped),
+            Outcome::Text { text, partial } => {
+                let state = self
+                    .store
+                    .put_text_part(id, &identity, name, version, &text, partial)?;
+                return Ok(match state {
+                    DocState::Stale => Done::Later,
+                    state => Done::Read {
+                        partial: state == DocState::Partial,
+                    },
+                });
+            }
+            Outcome::Failed(why) => (failed(why), Done::Failed),
+            // Not the file's doing: an error of the disk, or no helper.
+            Outcome::Skipped(Skip::Unreadable | Skip::NotAFile | Skip::Unknown) | Outcome::NotTried => {
+                return Ok(Done::Later);
+            }
+            Outcome::Skipped(Skip::TooBig | Skip::Binary | Skip::Encoding | Skip::Secret) => {
+                (SKIPPED, Done::Skipped)
+            }
+        };
+        // Remembered, so that it isn't read again until it changes.
+        if self.store.put_without_text(id, &identity, name, version, state)? {
+            Ok(done)
+        } else {
+            Ok(Done::Later)
+        }
+    }
+
+    fn may_read(&mut self, path: &Path) -> bool {
+        if !self.rules.allows(path) || self.never.by_path(path).is_some() {
+            return false;
+        }
+        let Some(folder) = path.parent() else {
+            return false;
+        };
+        if let Some(&may) = self.folders.get(folder) {
+            return may;
+        }
+        let may = self.never.folder(folder).is_none();
+        self.folders.insert(folder.to_path_buf(), may);
+        may
+    }
+
+    /// Opens the file at `path` and has it read. None if it can't be opened, or isn't the same
+    /// after it was read.
+    fn read(&mut self, path: &Path, group: Group) -> io::Result<Option<(Identity, Outcome)>> {
+        let Ok(file) = open(path) else {
+            return Ok(None);
+        };
+        let Some(before) = self.identity(&file) else {
+            return Ok(None);
+        };
+        settle(before.ctime_ns);
+        let outcome = (self.ask)(&file, group)?;
+        Ok((self.identity(&file) == Some(before)).then_some((before, outcome)))
+    }
+
+    /// The open file's identity, if it is a regular file on home's own drive.
+    fn identity(&self, file: &File) -> Option<Identity> {
+        let m = file.metadata().ok()?;
+        (m.is_file() && self.never.is_on_home_drive(&m)).then(|| Identity::from(&m))
+    }
+}
+
+/// The `state` of a file that isn't text, is too big or has a secret in it: one for all, as the
+/// index would otherwise be a list of the files with secrets.
+const SKIPPED: &str = "skipped";
+
+fn failed(why: Fail) -> &'static str {
+    match why {
+        Fail::Crashed => "crashed",
+        Fail::Timeout => "timeout",
+        Fail::BadReply => "bad reply",
+        Fail::Killed => "killed",
+    }
+}
+
+/// Opens the file at `path` for reading, through its folder and without following a link
+/// anywhere on the way. Doesn't wait for anybody to write to a pipe, and doesn't count as a use
+/// of the file (its access time stays) where the system allows that.
+fn open(path: &Path) -> io::Result<File> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let folder = open_dir(folder)?;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let open = |more| open_at(folder.as_raw_fd(), name.as_bytes(), flags | more);
+    #[cfg(target_os = "linux")]
+    let file: io::Result<OwnedFd> = match open(libc::O_NOATIME) {
+        // Only for the file's owner.
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => open(0),
+        other => other,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let file: io::Result<OwnedFd> = open(0);
+    file.map(File::from)
+}
+
+/// Filesystems tell times apart by a few milliseconds, up to ten. Reading starts later than
+/// that after the file's last change, so a change made meanwhile has another time.
+const TICK: Duration = Duration::from_millis(20);
+
+fn settle(changed_ns: i64) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let changed = Duration::from_nanos(changed_ns.max(0) as u64);
+    // One from the future says that the clock was wrong, not how long to wait.
+    if let Some(ago) = now.checked_sub(changed) {
+        std::thread::sleep(TICK.saturating_sub(ago));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(test: &str) -> Folder {
+            let name = format!("vesper-search-documents-{}-{test}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            fs::create_dir(&path).unwrap();
+            Folder(fs::canonicalize(path).unwrap())
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_link_is_not_followed_and_a_pipe_not_waited_for() {
+        let f = Folder::new("open");
+        fs::create_dir(f.0.join("real")).unwrap();
+        fs::write(f.0.join("real/a.txt"), "a").unwrap();
+        symlink(f.0.join("real/a.txt"), f.0.join("file")).unwrap();
+        symlink(f.0.join("real"), f.0.join("folder")).unwrap();
+        assert!(open(&f.0.join("real/a.txt")).is_ok());
+        assert!(open(&f.0.join("file")).is_err());
+        assert!(open(&f.0.join("folder/a.txt")).is_err());
+        assert!(open(&f.0.join("real/../real/a.txt")).is_err());
+
+        let pipe = f.0.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || tell.send(open(&pipe)));
+        let pipe = told.recv_timeout(Duration::from_secs(5)).expect("it waits");
+        let pass = |test: &dyn Fn(&Pass<'_, '_>)| {
+            let store = Store::open_in_memory().unwrap();
+            test(&Pass {
+                store: &store,
+                rules: &Rules::new(vec![], vec![], false),
+                never: &NeverRead::new(&f.0, &|_| None).unwrap(),
+                ask: &mut |_, _| Ok(Outcome::NotTried),
+                parts: HashMap::new(),
+                folders: HashMap::new(),
+            });
+        };
+        pass(&|p| {
+            assert!(p.identity(&open(&f.0.join("real/a.txt")).unwrap()).is_some());
+            assert!(p.identity(pipe.as_ref().unwrap()).is_none());
+            // A regular file on another filesystem.
+            #[cfg(target_os = "linux")]
+            assert!(p.identity(&File::open("/proc/version").unwrap()).is_none());
+        });
+    }
+
+    #[test]
+    fn a_file_changed_just_now_waits_a_moment() {
+        let ns = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64;
+        let took = |changed: SystemTime| {
+            let start = Instant::now();
+            settle(ns(changed));
+            start.elapsed()
+        };
+        assert!(took(SystemTime::now()) >= TICK / 2);
+        // These don't wait at all, but a busy computer may take its time.
+        let short = |changed: SystemTime| (0..20).any(|_| took(changed) < TICK / 4);
+        assert!(short(SystemTime::now() - Duration::from_secs(1)));
+        assert!(short(SystemTime::now() + Duration::from_secs(3600)));
+        settle(-1);
+    }
+}
