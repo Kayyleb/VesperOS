@@ -19,6 +19,7 @@ pub mod idle;
 pub mod inotify;
 pub mod live;
 pub mod mime;
+pub mod never_read;
 pub mod policy;
 pub mod query;
 pub mod rules;
