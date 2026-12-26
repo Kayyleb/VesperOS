@@ -51,6 +51,11 @@ impl<E: std::fmt::Display> From<E> for Fail {
 }
 
 fn main() -> ExitCode {
+    // Started by the index for itself, so not in the usage. Before anything else: it locks
+    // itself in, and what ran before stays in reach of a crafted file.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "extract-worker") {
+        vesper_search::extract_worker::main()
+    }
     match run(std::env::args_os().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Fail::Usage(m)) => {
