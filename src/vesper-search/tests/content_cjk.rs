@@ -253,6 +253,8 @@ fn index(docs: &[(&str, &str)]) -> Index {
         let id = s.put(root, name.as_bytes(), &st, g).unwrap().id;
         let identity = Identity {
             ino,
+            size: 1,
+            mtime_ns: 1000 * 1_000_000_000,
             ..Identity::default()
         };
         s.put_text(id, &identity, "text", 1, text).unwrap();
@@ -412,6 +414,20 @@ fn one_letter_alone_isnt_searched() {
     assert_eq!(x.names("年度の"), ["a"]);
 }
 
+/// Puts files with the ids 1 to `last` in the names index, without inode numbers: only files
+/// it has get a text, and attaching deletes the texts of others.
+fn files(names_db: &Path, last: i64) {
+    rusqlite::Connection::open(names_db)
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO entries(id, parent, raw, lname, is_dir, size, mtime, gen, ext, kinds, initials)
+             SELECT i, 999999, CAST('f' || i AS BLOB), 'f' || i, 0, 0, 0, 0, '', 0, '' FROM n",
+            [last],
+        )
+        .unwrap();
+}
+
 /// Taking a text out needs the same pairs that were put in: nothing is left in the file,
 /// and FTS5's index is still sound.
 #[test]
@@ -419,10 +435,27 @@ fn a_deleted_text_leaves_no_letters_behind() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
+    files(&t.path("index.sqlite"), DOCS.len() as i64);
     s.attach_content(&db).unwrap();
     let id = Identity::default();
     for (i, (_, _, text)) in DOCS.iter().enumerate() {
         s.put_text(1 + i as i64, &id, "text", 1, text).unwrap();
+    }
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch("CREATE VIRTUAL TABLE temp.words USING fts5vocab(main, texts, row)")
+        .unwrap();
+    let terms = || -> Vec<String> {
+        c.prepare("SELECT term FROM words")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    let gone = ["旅行", "議事", "プリ", "김치", "ข้า", "าว", "茶"];
+    let before = terms();
+    for word in gone {
+        assert!(before.iter().any(|t| t.starts_with(word)), "{word} was there");
     }
     // Replaced, then all but the first deleted.
     s.put_text(2, &id, "text", 1, "新しいﾌﾟﾘﾝﾀｰ").unwrap();
@@ -430,21 +463,16 @@ fn a_deleted_text_leaves_no_letters_behind() {
         assert!(s.delete_text(1 + i as i64).unwrap());
     }
     assert!(s.checkpoint().unwrap());
-    let c = rusqlite::Connection::open(&db).unwrap();
-    c.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
-        .unwrap();
-    c.execute_batch("CREATE VIRTUAL TABLE temp.words USING fts5vocab(main, texts, row)")
-        .unwrap();
-    let terms: Vec<String> = c
-        .prepare("SELECT term FROM words")
+    // From a new connection: in SQLite 3.46 the check goes by what `c` read before the changes,
+    // and calls a sound index damaged. What `c` reads now is right.
+    rusqlite::Connection::open(&db)
         .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    assert!(terms.iter().any(|t| t == "租房"));
-    for gone in ["旅行", "議事", "プリ", "김치", "ข้าว", "茶"] {
-        assert!(!terms.iter().any(|t| t.starts_with(gone)), "{gone}");
+        .execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
+        .unwrap();
+    let after = terms();
+    assert!(after.iter().any(|t| t == "租房"));
+    for word in gone {
+        assert!(!after.iter().any(|t| t.starts_with(word)), "{word}");
     }
     let bytes = std::fs::read(&db).unwrap();
     for gone in ["故宮博物院", "議事録", "김치찌개", "เชียงใหม่"] {
@@ -460,6 +488,7 @@ fn an_index_whose_words_cant_be_taken_out_is_made_again() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
+    files(&t.path("index.sqlite"), 1);
     for damage in [
         "DELETE FROM bodies",
         "UPDATE meta SET value = value - 1 WHERE key = 'unicode'",
@@ -538,36 +567,47 @@ fn a_letter_after_a_number_is_found_before_its_marks() {
     }
 }
 
-/// A row of FTS5's own table that lists the texts, lost by damage: its text is deleted and
-/// its file read again.
+/// A row of FTS5's own table that lists the texts, lost by damage: whether the index still
+/// holds the text's words can't be told, so all of it is made again, and nothing of them stays.
 #[test]
-fn a_text_without_its_words_is_read_again() {
+fn an_index_that_lost_track_of_a_text_is_made_again() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
-    s.attach_content(&db).unwrap();
-    for (entry, text) in [(1, "東京都"), (2, "大阪府")] {
-        s.put_text(entry, &Identity::default(), "text", 1, text).unwrap();
+    files(&t.path("index.sqlite"), 2);
+    let found = || -> i64 {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM texts WHERE texts MATCH '東京'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    for damage in [
+        "DELETE FROM texts_docsize WHERE id = 1",
+        "INSERT INTO texts(texts, rowid, text) VALUES ('delete', 1, '東京 京都 都')",
+    ] {
+        s.attach_content(&db).unwrap();
+        for (entry, text) in [(1, "東京都"), (2, "大阪府")] {
+            s.put_text(entry, &Identity::default(), "text", 1, text).unwrap();
+        }
+        assert_eq!(found(), 1);
+        s.detach_content().unwrap();
+        let c = rusqlite::Connection::open(&db).unwrap();
+        // Some builds of SQLite don't let FTS5's own tables be changed otherwise.
+        c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+            .unwrap();
+        c.execute_batch(damage).unwrap();
+        drop(c);
+        s.attach_content(&db).unwrap();
+        assert_eq!(found(), 0, "{damage}");
+        // Both files are read again.
+        assert_eq!(s.content_totals().unwrap(), (0, 0));
+        assert_eq!(
+            (s.text_identity(1).unwrap(), s.text_identity(2).unwrap()),
+            (None, None)
+        );
     }
-    s.detach_content().unwrap();
-    let c = rusqlite::Connection::open(&db).unwrap();
-    c.execute_batch("INSERT INTO texts(texts, rowid, text) VALUES ('delete', 1, '東京 京都 都')")
-        .unwrap();
-    s.attach_content(&db).unwrap();
-    assert_eq!(s.text_identity(1).unwrap(), None);
-    assert!(s.text_identity(2).unwrap().is_some());
-    let bodies: i64 = c
-        .query_row("SELECT count(*) FROM bodies", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(bodies, 1);
-    // Its words weren't taken out a second time: FTS5's totals, which ranking uses, still say
-    // one text (大阪府) of three words. Its integrity check doesn't look at them.
-    let totals: Vec<u8> = c
-        .query_row("SELECT block FROM texts_data WHERE id = 1", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(totals, [1, 3]);
-    c.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])
-        .unwrap();
 }
 
 /// Generated words, the same every time.
@@ -625,6 +665,7 @@ fn cleaning_the_index_takes_out_the_last_traces_of_deleted_words() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
+    files(&t.path("index.sqlite"), 501);
     s.attach_content(&db).unwrap();
     let id = Identity::default();
     let mut words = Words(1);
@@ -734,6 +775,7 @@ fn texts_stored_between_its_steps_dont_disturb_a_clean_up() {
     let t = TempDir::new();
     let db = t.path("content.sqlite");
     let s = Store::open(&t.path("index.sqlite")).unwrap();
+    files(&t.path("index.sqlite"), 11_000);
     s.attach_content(&db).unwrap();
     let id = Identity::default();
     let mut words = Words(3);

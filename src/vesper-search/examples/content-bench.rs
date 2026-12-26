@@ -757,6 +757,21 @@ fn rekey(out: &mut String, dir: &Path, prefix: Option<u32>, sizes: &[(usize, usi
     let names_db = dir.join("index.sqlite");
     writeln!(out, "| Re-key | Kept | Dropped | ms | WAL after it, MiB |").unwrap();
     writeln!(out, "|---|---|---|---|---|").unwrap();
+    // The files aren't there: what `lstat` would say of each, as it was stored.
+    let on_disk: std::collections::HashMap<PathBuf, Identity> = sizes
+        .iter()
+        .map(|&(i, _, bytes)| {
+            let st = stat(i, bytes);
+            let identity = Identity {
+                dev: 1,
+                ino: st.ino,
+                size: st.size,
+                mtime_ns: st.mtime * 1_000_000_000,
+                ctime_ns: 0,
+            };
+            (Path::new("/bench").join(format!("doc{i:05}.txt")), identity)
+        })
+        .collect();
     for (label, gone) in [("every document there", 0), ("one in ten gone", 10)] {
         store::delete_index(&names_db, store::APPLICATION_ID).unwrap();
         let s = Store::open(&names_db).unwrap();
@@ -773,7 +788,7 @@ fn rekey(out: &mut String, dir: &Path, prefix: Option<u32>, sizes: &[(usize, usi
         s.attach_content_with(&dir.join("content.sqlite"), prefix)
             .unwrap();
         let t = Instant::now();
-        let r = s.rekey_content().unwrap();
+        let r = s.rekey_content_by(&|path| on_disk.get(path).copied()).unwrap();
         let d = t.elapsed();
         let wal = std::fs::metadata(dir.join("content.sqlite-wal")).map_or(0, |m| m.len());
         writeln!(
