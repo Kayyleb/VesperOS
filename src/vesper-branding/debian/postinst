@@ -1,7 +1,8 @@
 #!/bin/sh
 # postinst
 #
-# After an install or update: writes Vesper's os-release and the boot menu's settings.
+# After an install or update: writes Vesper's os-release, and GRUB's menu again so that the
+# package's settings for it count.
 #
 # Author: Kayyleb
 # Created: 2026-12-23

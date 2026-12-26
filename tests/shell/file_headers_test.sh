@@ -61,7 +61,10 @@ check() {
 		{
 			# Only what stands in a comment counts, or in the text at the top of a Python file.
 			text = $0
-			comment = inside || sub(/^[ \t]*(#|\/\/!?|\/\*|<!--)/, "", text)
+			comment = inside
+			if (sub(/^[ \t]*(#|\/\/[!\/]?|\/\*+|<!--)/, "", text)) comment = 1
+			# The star that often starts each line of a block, but not the end of the block.
+			else if (inside == 1 && text !~ /^[ \t]*\*+\//) sub(/^[ \t]*\*+/, "", text)
 			if (/^[ \t]*(\/\*|<!--)/) inside = 1
 			if (inside == 1 && /\*\/|-->/) inside = 0
 			quotes = gsub(/"""/, "", text)
@@ -71,6 +74,7 @@ check() {
 			sub(/^[ \t]+/, "", text)
 			sub(/[ \t]*(\*\/|-->)?[ \t]*$/, "", text)
 		}
+		text == "" { next }
 		!named {
 			rest = substr(text, length(base) + 1)
 			if (FNR <= 3 && index(text, base) == 1 && rest ~ /^([ :,(]|$)/) {
@@ -138,6 +142,14 @@ printf '%s\n' '# x.sh' '"""Does something.' '' 'More."""' '# Author: A' '# Creat
 expect 0 'a Python file'
 printf '%s\n' '/* x.sh' '' '   Does something.' '' '   Author: A' '   Created: 2026-12-26' '   License: B */' 'a {}' >"$work/x.sh"
 expect 0 'a style sheet'
+printf '%s\n' '/*' ' * x.sh' ' *' ' * Does something.' ' *' ' * Author: A' ' * Created: 2026-12-26' ' * License: B' ' */' >"$work/x.sh"
+expect 0 'a block with stars'
+printf '%s\n' '/** x.sh' ' * Does something.' ' * Author: A' ' * Created: 2026-12-26' ' * License: B' ' */' >"$work/x.sh"
+expect 0 'a block with two stars at the start'
+printf '%s\n' '/// x.sh' '/// Does something.' '/// Author: A' '/// Created: 2026-12-26' '/// License: B' >"$work/x.sh"
+expect 0 'three slashes'
+printf '%s\n' '/*' ' * x.sh' ' * Author: A' ' * Created: 2026-12-26' ' * License: B' ' */' >"$work/x.sh"
+expect 1 'a block with stars and no summary'
 printf '%s\n' '/* x.sh */' 'does: something' 'Author: A' 'Created: 2026-12-26' 'License: B' >"$work/x.sh"
 expect 1 'text after a comment that has ended'
 good | sed 's/^# x\.sh$/# x.sh: does something./; /Does/d' >"$work/x.sh"
