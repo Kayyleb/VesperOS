@@ -91,20 +91,11 @@ const LOGIN_NAMES: &[&str] = &["credentials", "known_hosts", "authorized_keys"];
 /// `recovery.codes.txt`). Bitwarden names its export `bitwarden_export_DATE.json`.
 const SECRET_LISTS: &[&str] = &["recoverycode", "backupcode", "bitwardenexport"];
 
-const TOKENS: &[&str] = &[
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "ghr_",
-    "github_pat_",
-    "glpat-",
-    "xoxb-",
-    "xoxp-",
-    "xoxa-",
-    "xoxe-",
-    "xapp-",
-];
+/// GitHub's and GitLab's tokens start with these.
+const TOKENS: &[&str] = &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-"];
+
+/// Slack's do with these, and then a digit.
+const SLACK_TOKENS: &[&str] = &["xoxb-", "xoxp-", "xoxa-", "xoxe-", "xapp-"];
 
 /// The places never read, for one user.
 #[derive(Debug, Clone)]
@@ -288,7 +279,7 @@ fn says_secret(plain: &str) -> bool {
 
 /// A name without the UUIDs and the runs of 8 or more hexadecimal digits in it: one in 150
 /// has a `2fa` somewhere, and some programs put one in every name (Notion's exports). A
-/// run that starts with it stays (`2fa20261225`).
+/// run that starts with it stays (`2fa20261225`), unless it is as long as such an id.
 fn without_ids(plain: &str) -> String {
     let hex = |s: &str| s.bytes().take_while(u8::is_ascii_hexdigit).count();
     let mut out = String::new();
@@ -301,7 +292,7 @@ fn without_ids(plain: &str) -> String {
                 .is_some_and(|p| hex(p) == n && (n == 12 || p.len() == n))
         });
         let run = if uuid { 36 } else { hex(rest) };
-        if run >= 8 && !rest.starts_with("2fa") {
+        if run >= 32 || (run >= 8 && !rest.starts_with("2fa")) {
             out.push(' ');
             rest = &rest[run..];
         } else {
@@ -415,37 +406,68 @@ fn is_password_json(text: &str) -> bool {
 }
 
 /// GitHub, GitLab, AWS and Slack tokens, the `sk-` keys of OpenAI, Anthropic, Stripe and
-/// others, and the links that set up two-step codes.
+/// others, and the links that set up two-step codes. Each has enough after its prefix to be
+/// one rather than a mention of its kind.
 fn has_token(text: &str) -> bool {
     let in_token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    // Enough after the prefix to be a token rather than a mention of its kind.
-    TOKENS.iter().any(|prefix| has_run(text, prefix, 16, in_token))
-        || ["AKIA", "ASIA"]
-            .iter()
-            .any(|prefix| has_run(text, prefix, 16, |c| c.is_ascii_uppercase() || c.is_ascii_digit()))
-        // Split, so that each stretch of text is looked at once.
-        || text
-            .split("otpauth://")
-            .skip(1)
-            .any(|link| run_after(link, |c| !c.is_whitespace()).contains("secret="))
-        || ["sk-", "sk_live_"].iter().any(|prefix| {
-            text.match_indices(prefix).any(|(at, _)| {
-                // `task-` and `disk-` aren't `sk-`. First, so that no stretch of text is
-                // gone over twice.
-                let before = &text[..at];
-                // An end of line inside a JSON string is no letter.
-                let escaped = ["\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
-                if before.ends_with(in_token) && !escaped {
-                    return false;
-                }
-                let rest = &text[at + prefix.len()..];
-                let run = run_after(rest, in_token);
-                run.len() >= 20
-                    && run.contains(|c: char| c.is_ascii_digit())
-                    // `sk-ssh-ed25519-cert-v01@openssh.com` is a kind of key, not a key.
-                    && !rest[run.len()..].starts_with('@')
-            })
+    let capital = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
+    let digit = |c: char| c.is_ascii_digit();
+    TOKENS.iter().any(|prefix| {
+        // Not the end of a word: `highs_and_lows`.
+        after(text, prefix, |c| c.is_ascii_alphanumeric()).any(|rest| run_after(rest, in_token).len() >= 16)
+    }) || SLACK_TOKENS.iter().any(|prefix| {
+        after(text, prefix, |c| c.is_ascii_alphanumeric())
+            .any(|rest| rest.starts_with(digit) && run_after(rest, in_token).len() >= 16)
+    }) || ["AKIA", "ASIA"].iter().any(|prefix| {
+        // Just so long: proteins are written in capitals too.
+        after(text, prefix, capital).any(|rest| run_after(rest, capital).len() == 16)
+    }) || ["sk-", "sk_live_"].iter().any(|prefix| {
+        // `task-` and `disk-` aren't `sk-`.
+        after(text, prefix, in_token).any(|rest| {
+            let run = run_after(rest, in_token);
+            run.len() >= 20
+                && run.contains(digit)
+                // `sk-ssh-ed25519-cert-v01@openssh.com` is a kind of key, not a key.
+                && !rest[run.len()..].starts_with("@openssh.com")
         })
+    }) || has_code_link(text)
+}
+
+/// `otpauth://totp/...?secret=...`, which sets up two-step codes, and what Google
+/// Authenticator exports.
+fn has_code_link(text: &str) -> bool {
+    // Split, so that each stretch of text is looked at once.
+    text.split("otpauth://").skip(1).any(|link| {
+        let link = run_after(link, |c| !c.is_whitespace());
+        link.split("secret=")
+            .skip(1)
+            .any(|secret| run_after(secret, |c| c.is_ascii_alphanumeric()).len() >= 16)
+    }) || has_run(text, "otpauth-migration://offline?data=", 16, |c| {
+        c.is_ascii_alphanumeric() || "%+/=-_".contains(c)
+    })
+}
+
+/// What follows each `prefix` in `text` that doesn't go on from a character before it that
+/// `joins`. Such a character may be the end of an escape, though: `\n`, `\u0022` or `%3D`.
+fn after<'a>(
+    text: &'a str,
+    prefix: &'a str,
+    joins: impl Fn(char) -> bool + 'a,
+) -> impl Iterator<Item = &'a str> {
+    text.match_indices(prefix).filter_map(move |(at, _)| {
+        let before = &text[..at];
+        (!before.ends_with(&joins) || ends_with_escape(before)).then(|| &text[at + prefix.len()..])
+    })
+}
+
+fn ends_with_escape(before: &str) -> bool {
+    let hex = |b: &[u8]| b.iter().all(u8::is_ascii_hexdigit);
+    match before.as_bytes() {
+        [.., b'\\', b'n' | b'r' | b't'] => true,
+        [.., b'%', a, b] => hex(&[*a, *b]),
+        [.., b'\\', b'u', a, b, c, d] => hex(&[*a, *b, *c, *d]),
+        _ => false,
+    }
 }
 
 fn run_after(text: &str, belongs: impl Fn(char) -> bool) -> &str {

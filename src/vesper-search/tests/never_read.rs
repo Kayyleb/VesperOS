@@ -523,6 +523,8 @@ fn names_that_only_come_close_may_be_read() {
         "chapter 2 family.txt",
         "Meeting 8f2fa0c1d2e34b5a9c7d6e5f4a3b2c1d.md",
         "3f2fa1b0-1111-4222-8333-444455556666.txt",
+        "2fa1a1b0-1111-4222-8333-444455556666.txt",
+        "2fa0c1d2e34b5a9c7d6e5f4a3b2c1d8f.md",
         "3f1fa1b0-1111-42fa-8333-444455552fa6.txt",
         "scan_0b2fa1c9.txt",
         "bitwarden guide.txt",
@@ -743,13 +745,13 @@ fn texts_with_a_token_are_secret() {
         ("ghu_", 36),
         ("ghs_", 36),
         ("ghr_", 36),
-        ("xoxe-", 40),
-        ("xapp-", 40),
+        ("xoxe-1", 40),
+        ("xapp-1", 40),
         ("github_pat_", 82),
         ("glpat-", 20),
-        ("xoxb-", 40),
-        ("xoxp-", 40),
-        ("xoxa-", 40),
+        ("xoxb-1", 40),
+        ("xoxp-1", 40),
+        ("xoxa-1", 40),
         ("sk-", 48),
         ("sk-", 20),
         ("sk-proj-", 40),
@@ -762,6 +764,9 @@ fn texts_with_a_token_are_secret() {
             format!("TOKEN={t}\n"),
             format!("Authorization: Bearer {t}."),
             format!("{{\"key\":\"{t}\"}}"),
+            format!("https://me:{t}@proxy.example/v1"),
+            format!("https://site.example/?key%3D{t}"),
+            format!(r"key=\u0022{t}\u0022"),
             format!("日本語{t}日本語"),
             format!(r#"["key:\n{t}\n"]"#),
             format!(r#"["key:\r\t{t}"]"#),
@@ -774,8 +779,12 @@ fn texts_with_a_token_are_secret() {
     assert!(secret_text(&aws));
     assert!(secret_text(&format!("id,{aws},x")));
     assert!(secret_text(&aws.replace("AKIA", "ASIA")));
+    assert!(secret_text(&format!("%3D{aws}")) && secret_text(&format!(r"\n{aws}\n")));
     assert!(secret_text(
-        "scan otpauth://totp/Shop:me?secret=MADEUP&issuer=Shop now"
+        "otpauth-migration://offline?data=CjEKCk1hZGVVcA%3D%3D"
+    ));
+    assert!(secret_text(
+        "scan otpauth://totp/Shop:me?issuer=Shop&secret=MADEUPMADEUPMADE&digits=6 now"
     ));
 }
 
@@ -797,6 +806,18 @@ fn words_that_only_start_like_a_token_may_be_read() {
         "SLOVAKIA 2026".to_string(),
         "HostKeyAlgorithms sk-ssh-ed25519-cert-v01@openssh.com,ssh-ed25519".to_string(),
         r"C:\new\".to_string() + &token("desk-", 24),
+        "monthly_highs_and_lows_by_region".to_string(),
+        "walkthroughs_and_tutorials_index".to_string(),
+        "50%highs_and_lows_by_region".to_string(),
+        "otpauth://totp/me is the link, secret=MADEUPMADEUPMADE is not in it".to_string(),
+        "linuxapp-1-configuration-service".to_string(),
+        "xapp-symbolic-icons_1.0.4_all.deb".to_string(),
+        token("xoxb-1", 14),
+        "MKTASIAGLVEERLKQWENRPTYYHH".to_string(),
+        format!("{}{}", "AKIA", "IOSFODNN7EXAMPLES"),
+        "otpauth://totp/{name}?secret={key}".to_string(),
+        "otpauth://totp/me?secret=MADEUPMADEUPMAD".to_string(),
+        "otpauth-migration://offline?data= and more words".to_string(),
         "Such a link starts with otpauth://totp and more.".to_string(),
         "An otpauth:// link has a secret= in it.".to_string(),
         // 20 characters before anything that ends a token, not in all.
