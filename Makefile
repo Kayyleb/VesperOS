@@ -126,6 +126,8 @@ deb-image:
 	$(if $(filter calamares,$(PACKAGES)),docker build -q --platform=linux/amd64 --target calamares -t $(DEB_IMAGE)-calamares -f tools/build/deb-build.Dockerfile tools/build >/dev/null)
 
 # vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie). On Linux
-# the bus tests need dbus-daemon; VESPER_SKIP_BUS_TESTS=1 skips them outside CI.
+# the bus tests need dbus-daemon; VESPER_SKIP_BUS_TESTS=1 skips them outside CI. The reading
+# helper is tried as shipped too: another build may make system calls its lock doesn't allow.
 rust-check:
-	cd src/vesper-search && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
+	cd src/vesper-search && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && \
+		cargo test --release --locked --test extract --test extract_locked

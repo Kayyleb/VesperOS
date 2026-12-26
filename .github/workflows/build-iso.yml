@@ -72,6 +72,9 @@ jobs:
           path: ~/.cargo/registry
           key: rust-trixie-registry-${{ hashFiles('src/vesper-search/Cargo.lock') }}
       - name: Format, lint and test
+        env:
+          # Without it the test of the reading helper's lock says nothing.
+          VESPER_REQUIRE_LANDLOCK: 1
         run: make rust-check
 
   # Vesper's own packages (src/*/debian), each built as `make deb` does: what it needs is
