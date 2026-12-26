@@ -4,7 +4,7 @@ use common::TempDir;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::Path;
-use vesper_search::store::{Stat, Store, lock_writer};
+use vesper_search::store::{Error, Stat, Store, lock_writer};
 
 fn stat(ino: u64, is_dir: bool) -> Stat {
     Stat {
@@ -231,6 +231,19 @@ fn a_folder_seen_under_another_device_number_with_its_inode_keeps_its_row() {
     assert!(other.fresh);
     assert_eq!(other.gone_dirs, [old]);
     assert!(s.row(leaf).unwrap().is_none());
+}
+
+#[test]
+fn the_writer_lock_is_free_at_once_though_a_program_is_just_being_started() {
+    let t = TempDir::new();
+    let db = t.path("index.sqlite");
+    let lock = lock_writer(&db).unwrap();
+    // What a new process has until it runs its program: the same open folder.
+    let copy = lock.try_clone().unwrap();
+    assert!(matches!(lock_writer(&db), Err(Error::InUse)));
+    drop(lock);
+    drop(lock_writer(&db).unwrap());
+    drop(copy);
 }
 
 #[test]
