@@ -655,8 +655,10 @@ What removes a text:
     `content off`. In the file an unknown name is passed over, so an older version still starts
     after a newer one wrote it. If no known one is left, nothing is read;
   - what counts is the type a text was read as and the one its file has by its name now: neither
-    may be left out. The version before 0.1.15 doesn't know the key and drops it when it saves the
-    policy, so going back to it and forward again means all types are read.
+    may be left out. A query knows only the name, so until the daemon has looked at a file that was
+    renamed to a type that is still chosen, its old text can be shown;
+  - a version before 0.1.15 doesn't know the key and reads all types. If it saves the policy, the
+    choice is gone, also for a later version.
 - **The user chooses** groups (`content_types`, default all that are built) and folders
   whose names are indexed but whose text isn't (`content_exclude`), on top of the names
   exclusions.
