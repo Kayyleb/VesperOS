@@ -625,6 +625,8 @@ fn passwords_and_keys_are_noticed() {
     for (user, password) in [
         ("User name:", "Password:"),
         ("Login *", "Password (old)"),
+        ("User?", "Password – new"),
+        ("*E-mail", "Password #1"),
         ("User</w:t><w:br/><w:t>name", "Password"),
     ] {
         assert!(secret(&word(&headed(user, password))), "{user}, {password}");
@@ -635,6 +637,20 @@ fn passwords_and_keys_are_noticed() {
         cell("beside")
     );
     assert!(secret(&word(&outer)));
+    // With text before it in the same cell, which isn't part of the first heading.
+    for before in ["All that you need to get started at our company", "Passwords"] {
+        let outer = format!(
+            "<w:tbl><w:tr><w:tc><w:p><w:t>{before}</w:t></w:p>{}</w:tc>{}</w:tr></w:tbl>",
+            headed("User", "Password"),
+            cell("beside")
+        );
+        assert!(secret(&word(&outer)), "{before}");
+        let boxed = format!(
+            "<w:p><w:t>{before}</w:t><w:txbxContent>{}</w:txbxContent></w:p>",
+            headed("User", "Password")
+        );
+        assert!(secret(&word(&boxed)), "{before}");
+    }
     // In parts, as word processors keep it.
     let key = format!(
         "<w:p><w:t>-----BEGIN </w:t><w:t>{}-----</w:t></w:p>",

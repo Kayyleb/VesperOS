@@ -410,12 +410,13 @@ fn is_password_table(text: &str) -> bool {
 
 /// The same for a table in an office document, which may have a title and other tables above it:
 /// any row may be the one with the names. `text` has tabs between a row's cells. People write
-/// headings such as `User name:` and `Password (old)*`.
+/// headings such as `User name:`, `Password (old)` and `Password #1`: what counts is the part
+/// before such a sign.
 pub fn secret_table(text: &str) -> bool {
     let heading = |cell: &str| {
-        let cell = cell.split('(').next().unwrap_or_default();
-        cell.trim_end_matches(|c: char| c == ':' || c == '*' || c.is_whitespace())
-            .to_string()
+        let cell = cell.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let end = cell.find(|c: char| !(c.is_alphanumeric() || " _-./".contains(c)));
+        cell[..end.unwrap_or(cell.len())].to_string()
     };
     text.lines().filter(|l| l.contains('\t')).any(|l| {
         let headings: Vec<String> = l.split('\t').map(heading).collect();

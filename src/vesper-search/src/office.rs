@@ -377,7 +377,7 @@ enum Rule {
     Line,
     /// Both.
     TextLine,
-    /// A tab ends it, also in a table in another one's cell.
+    /// Between tabs, also in a table in another one's cell, which may have text before it.
     Cell,
     Row,
     /// Its name is a line of its own.
@@ -439,6 +439,7 @@ fn walk(part: impl BufRead, out: &mut Out, rule: fn(&[u8]) -> Rule) -> Walked {
                         Some(line)
                     }
                     Rule::Cell => {
+                        out.gap('\t');
                         cell = true;
                         Some('\t')
                     }
