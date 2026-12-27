@@ -574,8 +574,10 @@ What removes a text:
   - on Debian 13 a Flatpak app's calls come from its `xdg-dbus-proxy`, or from the app with
     `--socket=session-bus`. Both are in the app's own `app-flatpak-*` unit;
   - no boundary for an app that was given the whole session bus: it can have systemd start a program
-    outside its sandbox. Nor for one started where the user has no systemd: Flatpak makes no unit
-    there.
+    outside its sandbox. Nor for one that may write the user's settings (`--filesystem=home`): it
+    can edit `search.conf`, which counts from the daemon's next start. Nor for one started where the
+    user has no systemd: Flatpak makes no unit there;
+  - programs started from a Snap's terminal are in its unit, so they are refused too, `ctl` as well.
 - **Logs:** counts and timings only; no text, snippet, query or path (M3's logging test
   extended to content). The user manager logs each worker instance's start and stop;
   step 2a measures that on a first pass and tries `LogLevelMax=` on the template.

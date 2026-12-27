@@ -47,7 +47,7 @@ pub fn wait(description: &str, secs: u64, mut ready: impl FnMut() -> bool) {
 
 /// The `dbus-daemon` of one test, killed when dropped.
 pub struct Bus {
-    child: Child,
+    pub child: Child,
     pub address: String,
 }
 

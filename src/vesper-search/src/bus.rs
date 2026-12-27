@@ -135,6 +135,8 @@ enum Caller {
     Sandboxed,
     /// It has left the bus.
     Gone,
+    /// The bus didn't say.
+    Unknown,
 }
 
 /// The policy file, or why it can't be used.
@@ -308,7 +310,6 @@ impl Bus<'_> {
         loop {
             self.dispatch()?;
             self.take_notes()?;
-            self.answer_queued();
             let mut timeout = if self.writer.is_none() && !self.off_sent {
                 let left = IDLE_EXIT.saturating_sub(self.last_call.elapsed());
                 if left.is_zero() {
@@ -354,6 +355,10 @@ impl Bus<'_> {
             }
             if fds[2].revents != 0 {
                 return Ok(());
+            }
+            // Not by the clock alone: this thread may have been held up while the answer came.
+            if n >= 0 && fds[0].revents & libc::POLLIN == 0 {
+                self.give_up_asking();
             }
             if fds[1].revents != 0 {
                 self.wake.drain();
@@ -438,7 +443,7 @@ impl Bus<'_> {
         self.conn.channel().send(msg).ok()
     }
 
-    fn handle(&mut self, msg: Message) {
+    fn handle(&mut self, mut msg: Message) {
         let conn = &self.conn;
         if let Some(changed) = self.sources.as_mut().and_then(|s| s.session_message(conn, &msg)) {
             if changed {
@@ -458,6 +463,7 @@ impl Bus<'_> {
                         sent: Instant::now(),
                         caller,
                     });
+                    self.answer_queued();
                 } else if control && !self.queue.is_empty() {
                     self.queue.push_back(Queued {
                         msg,
@@ -468,7 +474,7 @@ impl Bus<'_> {
                     self.answer(&msg);
                 }
             }
-            MessageType::MethodReturn | MessageType::Error if self.told_caller(&msg) => {
+            MessageType::MethodReturn | MessageType::Error if self.told_caller(&mut msg) => {
                 self.answer_queued();
             }
             MessageType::MethodReturn => {
@@ -520,17 +526,17 @@ impl Bus<'_> {
     /// Asks the bus which process sent `msg`.
     fn ask_caller(&mut self, msg: &Message) -> Caller {
         let Some(name) = msg.sender() else {
-            return Caller::Sandboxed;
+            return Caller::Unknown;
         };
         Message::new_method_call(BUS, "/org/freedesktop/DBus", BUS, "GetConnectionUnixProcessID")
             .ok()
             .and_then(|ask| self.send(ask.append1(name.to_string())))
-            .map_or(Caller::Sandboxed, Caller::Asked)
+            .map_or(Caller::Unknown, Caller::Asked)
     }
 
     /// Whether `msg` is the bus's reply about a caller. Any program can send a message that claims
     /// to be a reply; only the bus's own counts.
-    fn told_caller(&mut self, msg: &Message) -> bool {
+    fn told_caller(&mut self, msg: &mut Message) -> bool {
         let Some(serial) = msg.get_reply_serial() else {
             return false;
         };
@@ -541,39 +547,52 @@ impl Bus<'_> {
         if msg.sender().is_none_or(|s| &*s != BUS) {
             return true;
         }
-        call.caller = if msg.msg_type() != MessageType::MethodReturn {
-            Caller::Gone
-        } else {
-            match msg.read1::<u32>() {
-                Ok(pid) if !caller::is_sandboxed(&self.opts.proc, pid) => Caller::May,
-                _ => Caller::Sandboxed,
-            }
+        let pid = msg.as_result().and_then(|m| Ok(m.read1::<u32>()?));
+        call.caller = match pid {
+            Ok(pid) if caller::is_sandboxed(&self.opts.proc, pid) => Caller::Sandboxed,
+            Ok(_) => Caller::May,
+            Err(e) if e.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => Caller::Gone,
+            Err(_) => Caller::Unknown,
         };
         true
+    }
+
+    /// Refuses the calls whose callers the bus has said nothing about for too long.
+    fn give_up_asking(&mut self) {
+        for call in &mut self.queue {
+            if matches!(call.caller, Caller::Asked(_)) && call.sent.elapsed() >= CALLER_WAIT {
+                call.caller = Caller::Unknown;
+            }
+        }
+        self.answer_queued();
     }
 
     /// Does the queued calls whose turn it is, up to one whose caller isn't known yet.
     fn answer_queued(&mut self) {
         while let Some(first) = self.queue.front() {
-            if matches!(first.caller, Caller::Asked(_)) && first.sent.elapsed() < CALLER_WAIT {
+            if matches!(first.caller, Caller::Asked(_)) {
                 return;
             }
             let Some(Queued { msg, caller, .. }) = self.queue.pop_front() else {
                 return;
             };
-            match caller {
-                Caller::May => self.answer(&msg),
-                // Nobody waits for the answer, and nobody can say whether it was allowed.
-                Caller::Gone => {}
-                Caller::Sandboxed | Caller::Asked(_) => {
-                    if !msg.get_no_reply() {
-                        self.send(error(
-                            &msg,
-                            "org.freedesktop.DBus.Error.AccessDenied",
-                            "a sandboxed app can't do that",
-                        ));
-                    }
+            let (name, text) = match caller {
+                Caller::May => {
+                    self.answer(&msg);
+                    continue;
                 }
+                // Nobody waits for the answer, and nobody can say whether it was allowed.
+                Caller::Gone => continue,
+                Caller::Sandboxed => (
+                    "org.freedesktop.DBus.Error.AccessDenied",
+                    "a sandboxed app can't do that",
+                ),
+                Caller::Asked(_) | Caller::Unknown => {
+                    ("org.vesper.Search1.Error.Failed", "can't tell which program asks")
+                }
+            };
+            if !msg.get_no_reply() {
+                self.send(error(&msg, name, text));
             }
         }
     }
