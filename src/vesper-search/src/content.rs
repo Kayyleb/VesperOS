@@ -50,6 +50,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::types::{FromSqlError, Type, Value};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_iter};
 use unicode_normalization::UnicodeNormalization;
@@ -194,13 +195,14 @@ CREATE INDEX pending_mtime ON pending(mtime);
 /// inodes of files that changed or lost a name, as other hard links have a row of their own, with
 /// the size and time they have now if known; `noted_folders` those that moved, or where a file
 /// that marks a private folder came or went; `looks` the entries with a text that are to be
-/// looked at on the disk, `missing` if their file wasn't there the first time.
+/// looked at on the disk, 0 or `due` ([`Store::settle`]'s time, in ms) if their file wasn't there
+/// the first time.
 const NOTES: &str = "
 CREATE TABLE notes.noted_files(id INTEGER PRIMARY KEY);
 CREATE TABLE notes.noted_inodes(ino INTEGER PRIMARY KEY, size INTEGER, mtime INTEGER);
 CREATE TABLE notes.noted_folders(id INTEGER PRIMARY KEY);
-CREATE TABLE notes.looks(id INTEGER PRIMARY KEY, missing INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX notes.looks_new ON looks(id) WHERE missing = 0;
+CREATE TABLE notes.looks(id INTEGER PRIMARY KEY, due INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX notes.looks_due ON looks(due);
 ";
 
 /// On the writer's connection while the content index is attached and its ids are this names
@@ -238,14 +240,12 @@ END;
 const CHANGED: &str = "e.ino != 0 AND NOT (e.ino = d.ino AND e.size = d.size
     AND e.mtime = (d.mtime_ns - ((d.mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000)";
 
-/// What [`Store::settle`] leaves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Noted {
-    Nothing,
-    /// The time was up.
-    More,
-    /// Files that can't be seen, for a last look in a moment.
-    Missing,
+/// How long after a file of a text couldn't be seen it is looked for a last time: its event may be
+/// on the way ([`Store::settle`]).
+pub const LAST_LOOK: Duration = Duration::from_secs(1);
+
+fn millis(at: Duration) -> i64 {
+    i64::try_from(at.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The FTS5 index of the texts, for [`Store::clean_index`].
@@ -899,7 +899,12 @@ impl Store {
     pub fn detach_content(&self) -> Result<()> {
         if self.content.get() {
             // Fails inside a transaction, and then nothing has changed.
-            self.conn.execute_batch("DETACH DATABASE content")?;
+            if let Err(e) = self.conn.execute_batch("DETACH DATABASE content") {
+                if !self.conn.is_autocommit() {
+                    return Err(e.into());
+                }
+                self.detach_unreadable()?;
+            }
             self.content.set(false);
             // First, as without the notes they would fail every change of a name.
             self.conn.execute_batch(
@@ -913,6 +918,21 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// SQLite reads the schemas of all databases before it does anything, a `DETACH` too: one that
+    /// it can't read would stay for good, and fail every change of a name.
+    fn detach_unreadable(&self) -> Result<()> {
+        const DEFENSIVE: DbConfig = DbConfig::SQLITE_DBCONFIG_DEFENSIVE;
+        // It would ignore the pragma, which has SQLite pass over what it can't read.
+        let defensive = self.conn.db_config(DEFENSIVE)?;
+        self.conn.set_db_config(DEFENSIVE, false)?;
+        let detached = self
+            .conn
+            .execute_batch("PRAGMA writable_schema=ON; DETACH DATABASE content;");
+        self.conn.execute_batch("PRAGMA writable_schema=OFF")?;
+        self.conn.set_db_config(DEFENSIVE, defensive)?;
+        Ok(detached?)
     }
 
     /// Whether the content index is attached.
@@ -1344,7 +1364,8 @@ impl Store {
                      SELECT d.entry, e.mtime FROM notes.noted_inodes e CROSS JOIN content.docs d ON d.ino = e.ino
                      WHERE d.entry IS NOT NULL AND e.size IS NOT NULL AND {CHANGED};
                  UPDATE content.docs AS d SET entry = NULL
-                     WHERE entry IS NOT NULL AND EXISTS (SELECT 1 FROM notes.noted_inodes e
+                     WHERE ino IN (SELECT ino FROM notes.noted_inodes WHERE size IS NOT NULL)
+                         AND entry IS NOT NULL AND EXISTS (SELECT 1 FROM notes.noted_inodes e
                          WHERE e.ino = d.ino AND e.size IS NOT NULL AND {CHANGED});
                  INSERT OR IGNORE INTO notes.looks(id)
                      SELECT d.entry FROM notes.noted_files n CROSS JOIN content.docs d ON d.entry = n.id
@@ -1357,58 +1378,48 @@ impl Store {
         })
     }
 
-    /// Whether [`Store::settle`] has something to do.
-    pub fn has_noted(&self) -> Result<bool> {
-        Ok(self.notes.get()
-            && self
-                .conn
-                .prepare_cached(
-                    "SELECT EXISTS (SELECT 1 FROM notes.noted_folders)
-                         OR EXISTS (SELECT 1 FROM notes.looks WHERE missing = 0)",
-                )?
-                .query_row([], |r| r.get(0))?)
+    /// How long after `at` [`Store::settle`] has something to do, None if nothing was noted.
+    pub fn settle_in(&self, at: Duration) -> Result<Option<Duration>> {
+        if !self.follows()? {
+            return Ok(None);
+        }
+        let due: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT min(due) FROM (SELECT 0 AS due FROM notes.noted_folders
+                     UNION ALL SELECT min(due) FROM notes.looks)",
+            )?
+            .query_row([], |r| r.get(0))?;
+        Ok(due.map(|due| {
+            Duration::from_millis(due as u64).saturating_sub(Duration::from_millis(millis(at) as u64))
+        }))
     }
 
     /// Looks into what was noted for as long as `time`, at one file at least: lets go of the texts
     /// of files that `rules` or `never` don't allow where they are now, and of those that `look`
     /// says are another file or have another size or time by now, which are queued. (A new name or
     /// other permissions change the change time only: the text stays.) A file that can't be seen
-    /// may have moved on, and its event not be here yet: it is only let go of with `last`.
+    /// may have moved on, and its event not be here yet: it is looked for again [`LAST_LOOK`]
+    /// later, and only then let go of. `at` is the time now, since any moment that stays the same.
     pub fn settle(
         &self,
         rules: &Rules,
         never: &NeverRead,
         look: &dyn Fn(&Path) -> Option<Identity>,
+        at: Duration,
         time: Duration,
-        last: bool,
-    ) -> Result<Noted> {
+    ) -> Result<()> {
         if !self.follows()? {
-            return Ok(Noted::Nothing);
+            return Ok(());
         }
-        self.briefly(|| self.settle_for(rules, never, look, time, last))
-    }
-
-    fn settle_for(
-        &self,
-        rules: &Rules,
-        never: &NeverRead,
-        look: &dyn Fn(&Path) -> Option<Identity>,
-        time: Duration,
-        last: bool,
-    ) -> Result<Noted> {
         let started = Instant::now();
         let mut parts = HashMap::new();
-        self.atomic(|| {
-            let folders: Vec<i64> = self
-                .conn
-                .prepare_cached("SELECT id FROM notes.noted_folders")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            for id in folders {
+        let settle = || {
+            for id in self.noted_folders()? {
                 if let Some(path) = self.path_of(id, &mut parts)? {
-                    if !last && look(&path).is_none() {
+                    if look(&path).is_none() {
                         // As with a file: it may have moved on.
-                        self.look_below(id)?;
+                        self.look_below(id, millis(at + LAST_LOOK))?;
                     } else if !rules.allows(&path) || never.folder(&path).is_some() {
                         self.let_go_below(id)?;
                     } else {
@@ -1424,32 +1435,39 @@ impl Store {
                     .prepare_cached("DELETE FROM notes.noted_folders WHERE id = ?1")?
                     .execute([id])?;
                 if started.elapsed() >= time {
-                    return self.left(last);
+                    return Ok(());
                 }
             }
             let mut may_folder: HashMap<PathBuf, bool> = HashMap::new();
+            // The names' own rules first: they keep a look away from network drives.
+            let mut may = |path: &Path| {
+                rules.allows(path)
+                    && never.by_path(path).is_none()
+                    && path.parent().is_some_and(|folder| {
+                        *may_folder
+                            .entry(folder.to_path_buf())
+                            .or_insert_with(|| never.folder(folder).is_none())
+                    })
+            };
             loop {
-                let ids: Vec<i64> = self
+                let looks: Vec<(i64, i64)> = self
                     .conn
-                    .prepare_cached("SELECT id FROM notes.looks WHERE missing = 0 OR ?1 LIMIT 200")?
-                    .query_map([last], |r| r.get(0))?
+                    .prepare_cached("SELECT id, due FROM notes.looks WHERE due <= ?1 ORDER BY due LIMIT 200")?
+                    .query_map([millis(at)], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<rusqlite::Result<_>>()?;
-                if ids.is_empty() {
-                    break;
+                if looks.is_empty() {
+                    return Ok(());
                 }
-                for id in ids {
-                    let mut may = |path: &Path| {
-                        // The names' own rules first: they keep a look away from network drives.
-                        rules.allows(path)
-                            && never.by_path(path).is_none()
-                            && path.parent().is_some_and(|folder| {
-                                *may_folder
-                                    .entry(folder.to_path_buf())
-                                    .or_insert_with(|| never.folder(folder).is_none())
-                            })
-                    };
-                    let missing = self.settle_one(id, &mut parts, &mut may, look)?;
-                    if missing && last {
+                for (id, due) in looks {
+                    if !self.settle_one(id, &mut parts, &mut may, look)? {
+                        self.conn
+                            .prepare_cached("DELETE FROM notes.looks WHERE id = ?1")?
+                            .execute([id])?;
+                    } else if due == 0 {
+                        self.conn
+                            .prepare_cached("UPDATE notes.looks SET due = ?2 WHERE id = ?1")?
+                            .execute([id, millis(at + LAST_LOOK)])?;
+                    } else {
                         // Read again if it comes back (a drive that wasn't there, say); its row
                         // goes with the next walk if it doesn't.
                         self.let_go(id)?;
@@ -1459,39 +1477,28 @@ impl Store {
                                      SELECT id, mtime FROM main.entries WHERE id = ?1",
                             )?
                             .execute([id])?;
+                        self.conn
+                            .prepare_cached("DELETE FROM notes.looks WHERE id = ?1")?
+                            .execute([id])?;
                     }
-                    let sql = if missing && !last {
-                        "UPDATE notes.looks SET missing = 1 WHERE id = ?1"
-                    } else {
-                        "DELETE FROM notes.looks WHERE id = ?1"
-                    };
-                    self.conn.prepare_cached(sql)?.execute([id])?;
                     if started.elapsed() >= time {
-                        return self.left(last);
+                        return Ok(());
                     }
                 }
             }
-            self.left(last)
-        })
+        };
+        self.briefly(|| self.atomic(settle))
     }
 
-    /// What there is still to do, in this look if it is the `last` one or in one after it.
-    fn left(&self, last: bool) -> Result<Noted> {
-        let looks: bool = self
+    fn noted_folders(&self) -> Result<Vec<i64>> {
+        Ok(self
             .conn
-            .prepare_cached("SELECT EXISTS (SELECT 1 FROM notes.looks)")?
-            .query_row([], |r| r.get(0))?;
-        Ok(if self.has_noted()? || (last && looks) {
-            Noted::More
-        } else if looks {
-            Noted::Missing
-        } else {
-            Noted::Nothing
-        })
+            .prepare_cached("SELECT id FROM notes.noted_folders")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// [`Store::settle`] for the text of entry `id`. True if its file can't be seen: with `last`
-    /// that is the end of its text too.
+    /// [`Store::settle`] for the text of entry `id`. True if its file can't be seen.
     fn settle_one(
         &self,
         id: i64,
@@ -1538,15 +1545,15 @@ impl Store {
     }
 
     /// Leaves the texts of all files below folder `id` for a last look.
-    fn look_below(&self, id: i64) -> Result<()> {
+    fn look_below(&self, id: i64, due: i64) -> Result<()> {
         self.conn
             .prepare_cached(
                 "WITH RECURSIVE below(id) AS (SELECT ?1
                      UNION SELECT e.id FROM below CROSS JOIN main.entries e ON e.parent = below.id)
-                 INSERT OR IGNORE INTO notes.looks(id, missing)
-                     SELECT d.entry, 1 FROM below CROSS JOIN content.docs d ON d.entry = below.id",
+                 INSERT OR IGNORE INTO notes.looks(id, due)
+                     SELECT d.entry, ?2 FROM below CROSS JOIN content.docs d ON d.entry = below.id",
             )?
-            .execute([id])?;
+            .execute([id, due])?;
         Ok(())
     }
 

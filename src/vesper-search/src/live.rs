@@ -23,7 +23,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::content::{Identity, Noted};
+use crate::content::Identity;
 use crate::never_read::{NeverRead, is_marker};
 use crate::policy::Policy;
 use crate::rules::{Rules, parse_mountinfo};
@@ -184,8 +184,7 @@ pub struct Engine<N: Notify> {
     private_places: Vec<PathBuf>,
     /// Events were lost: all texts are to be looked at.
     look_at_all: bool,
-    /// When files that couldn't be seen are looked for a last time.
-    last_look: Option<Instant>,
+    started: Instant,
     /// Paused by the user: no walk runs (events still apply), and no clean-up.
     pub paused: bool,
     /// A clean-up of the index failed: none is tried again in this session.
@@ -219,10 +218,6 @@ pub const QUIET_MOST: Duration = Duration::from_secs(600);
 
 /// How long texts are looked into at a time ([`Engine::settle`]).
 const SETTLE: Duration = Duration::from_millis(50);
-
-/// How long after a file of a text couldn't be seen it is looked for a last time: its event may be
-/// on the way.
-const LAST_LOOK: Duration = Duration::from_secs(1);
 
 /// How long to wait if it can't be said what is never read.
 const NO_RULES: Duration = Duration::from_secs(60);
@@ -259,7 +254,7 @@ impl<N: Notify> Engine<N> {
             never: None,
             private_places: Vec::new(),
             look_at_all: false,
-            last_look: None,
+            started: Instant::now(),
             paused: false,
             clean_failed: false,
             quiet: QUIET,
@@ -511,7 +506,6 @@ impl<N: Notify> Engine<N> {
         // There is none open if SQLite ended it, as it does after some errors.
         let _ = self.store.rollback();
         self.store.detach_content()?;
-        self.last_look = None;
         self.texts_error = Some(e);
         Ok(())
     }
@@ -533,52 +527,41 @@ impl<N: Notify> Engine<N> {
         if !self.store.has_content() {
             return None;
         }
-        let now = Instant::now();
-        let last = self.last_look.is_some_and(|t| now >= t);
-        match self.store.has_noted() {
-            Ok(false) if !last => return self.last_look.map(|t| t.saturating_duration_since(now)),
-            Ok(_) => {}
-            Err(e) => return self.settled(Err(e)),
+        let settled = self.settle_until(Instant::now() + time);
+        if self.store.take_deleted() {
+            self.needs_checkpoint = true;
         }
-        let never = match self.never.as_ref()?() {
-            Ok(never) => never,
+        settled.unwrap_or_else(|e| {
+            if let Err(e) = self.texts_broke(e) {
+                eprintln!("vesper-search: closing the text index: {}", e.private());
+            }
+            // At once, for whoever asks for the error.
+            Some(Duration::ZERO)
+        })
+    }
+
+    fn settle_until(&mut self, end: Instant) -> Result<Option<Duration>> {
+        let at = self.started.elapsed();
+        let wait = self.store.settle_in(at)?;
+        if wait != Some(Duration::ZERO) {
+            return Ok(wait);
+        }
+        let Some(never) = &self.never else {
+            return Ok(None);
+        };
+        let Ok(never) = never() else {
             // The home folder can't be seen: nothing is known of any file. Not for lack of one.
-            Err(_) => return Some(NO_RULES),
+            return Ok(Some(NO_RULES));
         };
         let private: Vec<PathBuf> = never
             .private_below(Path::new("/"))
             .map(Path::to_path_buf)
             .collect();
-        let settled = self.new_private_places(&private).and_then(|()| {
-            self.private_places = private;
-            self.store.settle(&self.rules, &never, &Identity::of, time, last)
-        });
-        if last && !matches!(settled, Ok(Noted::More)) {
-            self.last_look = None;
-        }
-        self.settled(settled)
-    }
-
-    fn settled(&mut self, settled: Result<Noted>) -> Option<Duration> {
-        if self.store.take_deleted() {
-            self.needs_checkpoint = true;
-        }
-        match settled {
-            Ok(Noted::Nothing) => None,
-            Ok(Noted::More) => Some(Duration::ZERO),
-            Ok(Noted::Missing) => {
-                // Not put off by what is noted later: something may change all the time.
-                let now = Instant::now();
-                let at = *self.last_look.get_or_insert(now + LAST_LOOK);
-                Some(at.saturating_duration_since(now))
-            }
-            Err(e) => {
-                if let Err(e) = self.texts_broke(e) {
-                    eprintln!("vesper-search: closing the text index: {}", e.private());
-                }
-                None
-            }
-        }
+        self.new_private_places(&private)?;
+        self.private_places = private;
+        let time = end.saturating_duration_since(Instant::now());
+        self.store.settle(&self.rules, &never, &Identity::of, at, time)?;
+        self.store.settle_in(self.started.elapsed())
     }
 
     /// Notes the places that have become private since the last time, by a link or a variable.

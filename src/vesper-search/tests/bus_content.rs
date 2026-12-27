@@ -14,6 +14,7 @@ mod busenv;
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -122,6 +123,34 @@ fn it_is_off_and_keeps_nothing() {
             .unwrap()
             .contains("\ncontent=false\n")
     );
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// On battery, with nobody asking for anything after the first walk: the texts are given to the new
+/// names index's files, and then nothing but the daemon itself comes back to look at them.
+#[test]
+fn texts_are_checked_on_battery_after_the_names_were_made_again() {
+    let Some(env) = Env::new() else { return };
+    write_policy(&env, true);
+    document(&env, "okapi.txt", "a wolverine");
+    document(&env, "tapir.txt", "a narwhal");
+    // Made beside another names index, whose ids aren't those of the daemon's.
+    let other = env.t.dir("other").join("index.sqlite");
+    let mut index = env.command();
+    index.args(["index", "--content", "--db"]).arg(&other);
+    let indexed = index.arg(env.home()).output().unwrap();
+    assert!(indexed.status.success(), "{indexed:?}");
+    let folder = env.db().parent().unwrap().to_path_buf();
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(other.with_file_name("content.sqlite"), texts_file(&env)).unwrap();
+    assert_eq!((with_word(&env, "wolverine"), with_word(&env, "narwhal")), (1, 1));
+    let home = env.t.path("home");
+    fs::rename(home.join("okapi.txt"), home.join("passwords.txt")).unwrap();
+    let compositor = Compositor::start(&env.t);
+    let (mut d, _c) = start(&env, &compositor, true);
+    wait("the text to go", 10, || with_word(&env, "wolverine") == 0);
+    assert_eq!(with_word(&env, "narwhal"), 1);
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
 

@@ -310,11 +310,15 @@ as an extra layer.
     other work, 50 ms at a time, on battery and while paused too: new names and places, files
     an event named, and folders where a file that marks them as private came or went;
   - for a folder that moved, the rules are asked once, then for the private places below it, not
-    for each file;
+    for each file. All texts below a private one are let go of in one go, however many;
   - a file that can't be seen may have been renamed again, with the event on its way: it gets a
     second look after a second. If it still can't be seen, its text goes and it is queued;
   - every text is looked at again at each start, after a re-key, after events were lost and after
     each walk of everything. The re-key doesn't wait for power any more, only for the first walk;
+  - an index whose schema SQLite can't read can't be detached as usual either, and would fail
+    every change of a name: it is detached with `writable_schema` on;
+  - a folder that becomes private by a link (`~/.ssh` to `dotfiles/ssh`) is noticed when any text is
+    looked at next, at a start for one;
   - not noticed until the next start or walk: a change in a folder without a watch; a marker above
     the folders that are searched; an edit through a hard link that isn't in the index.
 

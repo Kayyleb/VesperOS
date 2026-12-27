@@ -703,6 +703,9 @@ impl WriterThread {
             // One part each time round, so events, commands and the end of idle are seen
             // between them.
             read_in = reading.as_mut().and_then(|r| self.read(r, &mut engine, &gate));
+            // It may have attached the texts just now, or given them their new ids: all are to be
+            // looked at then, and on battery nothing else would come round for that.
+            let settle_in = settle_in.or_else(|| engine.settle());
             read_in = [read_in, settle_in].into_iter().flatten().min();
             let busy = reading.as_ref().is_some_and(Reading::is_busy);
             let now = store::unix_now();

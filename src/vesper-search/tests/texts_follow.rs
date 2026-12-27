@@ -248,7 +248,7 @@ fn a_new_name_in_the_names_index_is_enough_to_look() {
         let never = NeverRead::new(&h.path(""), &|_| None).unwrap();
         let rules = vesper_search::live::rules_for(&policy(&h.dir, false), b"", &[]);
         store
-            .settle(&rules, &never, &Identity::of, Duration::from_secs(9), true)
+            .settle(&rules, &never, &Identity::of, Duration::ZERO, Duration::MAX)
             .unwrap();
         assert_eq!(h.found("okapixylophone"), to == "plan.txt", "{to}");
     }
@@ -441,9 +441,15 @@ fn damage_in_the_text_index_stops_no_change_of_a_name() {
         "DROP TABLE docs",
         "DROP TABLE pending",
         "UPDATE docs SET entry = NULL; UPDATE bodies SET text = CAST(x'ff' AS TEXT)",
+        // SQLite can't even detach these as usual.
+        "UPDATE sqlite_master SET sql = 'CREATE TABLE garbage((' WHERE name = 'docs'; PRAGMA schema_version=999",
+        "UPDATE sqlite_master SET rootpage = 99999 WHERE name = 'docs'; PRAGMA schema_version=999",
     ] {
         let mut h = Home::new(&["okapi.txt", "tapir.txt"], false);
         let db = rusqlite::Connection::open(h.dir.path("content.sqlite")).unwrap();
+        db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+            .unwrap();
+        db.execute_batch("PRAGMA writable_schema=ON").unwrap();
         db.execute_batch(damage).unwrap();
         drop(db);
         fs::write(h.path("okapi.txt"), "something else").unwrap();
@@ -529,6 +535,27 @@ fn a_vanished_files_text_goes_however_much_else_changes() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(h.found("tapirxylophone"));
+}
+
+/// The last look at one file is no last look at another that moves just then.
+#[test]
+fn each_file_has_its_own_last_look() {
+    let mut h = Home::new(&["okapi.txt", "a/tapir.txt", "a/quoll.txt"], false);
+    h.engine.store.note_all_texts().unwrap();
+    fs::remove_file(h.path("okapi.txt")).unwrap();
+    let wait = h.engine.settle().unwrap();
+    assert!(wait > Duration::from_millis(500), "{wait:?}");
+    std::thread::sleep(wait);
+    // Renamed twice; the second event is on its way.
+    let one = h.rename("a", "b");
+    h.events(one);
+    let two = h.rename("b", "c");
+    let wait = h.engine.settle().unwrap();
+    assert!(!h.found("okapixylophone"));
+    assert!(h.found("tapirxylophone") && h.found("quollxylophone") && !wait.is_zero());
+    h.events(two);
+    h.settle();
+    assert!(h.found("tapirxylophone") && h.found("quollxylophone"));
 }
 
 /// Before the re-key a row's id is that of another file's text.

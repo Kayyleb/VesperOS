@@ -341,7 +341,10 @@ fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<
     store.rekey_content()?;
     // Those that aren't read again, as a helper fails, are checked too.
     store.settle_noted()?;
-    store.settle(rules, never, &Identity::of, Duration::MAX, true)?;
+    // Nothing is renamed on the way here, as far as this can know: the last look at once.
+    for at in [Duration::ZERO, content::LAST_LOOK] {
+        store.settle(rules, never, &Identity::of, at, Duration::MAX)?;
+    }
     let read = read_documents(store, rules, never, &MimeTable::system(), &mut |file, group| {
         helpers.read(file, group)
     });
