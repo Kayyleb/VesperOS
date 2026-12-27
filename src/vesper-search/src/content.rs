@@ -867,6 +867,8 @@ impl Store {
             self.conn.execute_batch(NOTES)?;
             self.unlink_changed()?;
             self.remove_unlinked()?;
+            // After a crash the WAL may still have what was deleted before it.
+            self.note_deleted(1);
             self.follow_entries()
         })();
         if checked.is_err() {
@@ -1261,6 +1263,11 @@ impl Store {
         } else {
             Due::No
         })
+    }
+
+    /// Whether a clean-up of the index of texts is under way.
+    pub fn is_cleaning_texts(&self) -> bool {
+        self.fts_state(&TEXTS).is_ok_and(|state| state.cleaning)
     }
 
     /// Has a clean-up run without waiting for its week or for an idle moment, once: somebody

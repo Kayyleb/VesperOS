@@ -191,9 +191,6 @@ pub struct Engine<N: Notify> {
     clean_failed: bool,
     /// The same for the index of texts.
     texts_clean_failed: bool,
-    /// The policy covers less than before, and the index of texts hasn't been told
-    /// (`Store::clean_texts_soon`).
-    narrowed: bool,
     /// How long no name must have been added before a clean-up goes on ([`QUIET`]; shorter in
     /// tests).
     pub quiet: Duration,
@@ -220,6 +217,10 @@ pub const QUIET: Duration = Duration::from_secs(60);
 /// But it waits no longer than this once it could run: where files come and go all the time,
 /// names would stay for good. (Names added don't disturb it: `Store::clean_fts`.)
 pub const QUIET_MOST: Duration = Duration::from_secs(600);
+
+/// The key in the names index's `meta` that says that the policy covers less than before and the
+/// index of texts hasn't been told (`Store::clean_texts_soon`).
+const NARROWED: &str = "narrowed";
 
 /// How long texts are looked into at a time ([`Engine::settle`]).
 const SETTLE: Duration = Duration::from_millis(50);
@@ -263,7 +264,6 @@ impl<N: Notify> Engine<N> {
             paused: false,
             clean_failed: false,
             texts_clean_failed: false,
-            narrowed: false,
             quiet: QUIET,
             quiet_most: QUIET_MOST,
             names_seen: RefCell::new(NamesSeen {
@@ -316,7 +316,10 @@ impl<N: Notify> Engine<N> {
     /// (if hidden files are now off) hidden entries are purged at once; new roots are
     /// marked dirty and returned. Run inside a transaction.
     fn apply_policy(&mut self, policy: &Policy) -> Result<Vec<i64>> {
-        self.narrowed |= self.narrows(policy)?;
+        if policy.content && self.narrows(policy)? {
+            // With the policy: it isn't narrower than the stored one after a restart.
+            self.store.set_meta(NARROWED, 1)?;
+        }
         self.store
             .set_policy(&policy.roots, &policy.excludes, policy.hidden)?;
         let generation = self.store.generation()?;
@@ -1050,16 +1053,15 @@ impl<N: Notify> Engine<N> {
             return Due::No;
         }
         let due = || {
-            if self.narrowed {
+            if self.store.meta(NARROWED)?.unwrap_or(0) != 0 {
+                // In this order: a crash in between has it cleaned twice, not never.
                 self.store.clean_texts_soon()?;
+                self.store.set_meta(NARROWED, 0)?;
             }
             self.store.texts_due(now)
         };
         match due() {
-            Ok(due) => {
-                self.narrowed = false;
-                due
-            }
+            Ok(due) => due,
             Err(e) => {
                 self.texts_clean_broke(e);
                 Due::No
@@ -1083,10 +1085,11 @@ impl<N: Notify> Engine<N> {
         let free = self.pending.is_empty() && !self.has_work(gate);
         let may = match due {
             Due::No => false,
-            Due::Idle => !self.paused && !reading && gate.may_recover(),
-            Due::Now => true,
+            Due::Idle => free && !self.paused && !reading && gate.may_recover(),
+            // Once it has begun it goes on though files change all the time: reading waits for it.
+            Due::Now => free || self.store.is_cleaning_texts(),
         };
-        may && free && !self.store.owes_texts() && {
+        may && !self.store.owes_texts() && {
             let noted = self.store.settle_in(self.started.elapsed());
             // An error shows where it is asked for next.
             noted.is_ok_and(|wait| wait != Some(Duration::ZERO))
@@ -1102,7 +1105,13 @@ impl<N: Notify> Engine<N> {
             Ok(step) => {
                 // The old keys are in the WAL until it is emptied.
                 self.needs_checkpoint |= self.store.take_deleted();
-                step != Cleaning::More
+                if step == Cleaning::More {
+                    return false;
+                }
+                if let Err(e) = self.flush_deleted() {
+                    eprintln!("vesper-search: emptying the WAL: {}", e.private());
+                }
+                true
             }
             Err(e) => {
                 self.texts_clean_broke(e);

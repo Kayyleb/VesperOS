@@ -1488,7 +1488,7 @@ impl Store {
             .optional()?)
     }
 
-    fn set_meta(&self, key: &str, value: i64) -> Result<()> {
+    pub(crate) fn set_meta(&self, key: &str, value: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

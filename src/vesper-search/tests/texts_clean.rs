@@ -225,7 +225,6 @@ impl Home {
         while !self.engine.clean_texts(NOW) {
             assert!(self.engine.take_texts_error().is_none());
         }
-        self.engine.flush_deleted().unwrap();
     }
 
     /// Pages of the index whose key still has a word of `gone`.
@@ -308,6 +307,92 @@ fn a_folder_that_isnt_searched_any_more_has_its_words_cleaned_at_once() {
     home.engine.set_policy(&less, b"").unwrap();
     home.engine.set_policy(&policy(&home.path("")), b"").unwrap();
     assert!(!home.engine.must_clean_texts(NOW));
+}
+
+/// The daemon ends before the text index was told that less is searched: right after the change,
+/// while that index is closed for an error, or in a session in which a clean-up failed.
+#[test]
+fn a_clean_up_at_once_isnt_forgotten_by_a_stop() {
+    let failed = |home: &mut Home| {
+        let c = rusqlite::Connection::open(home.t.path("content.sqlite")).unwrap();
+        c.execute_batch("ALTER TABLE meta RENAME TO away").unwrap();
+        assert!(!home.engine.clean_texts(NOW));
+        assert!(home.engine.take_texts_error().is_some());
+        c.execute_batch("ALTER TABLE away RENAME TO meta").unwrap();
+        drop(c);
+        let content = home.t.path("content.sqlite");
+        home.engine.store.attach_content(&content).unwrap();
+    };
+    let closed = |home: &mut Home| home.engine.store.detach_content().unwrap();
+    let nothing = |_: &mut Home| ();
+    for before in [&nothing as &dyn Fn(&mut Home), &closed, &failed] {
+        let mut home = Home::new();
+        home.settle();
+        before(&mut home);
+        let mut less = policy(&home.path(""));
+        less.excludes.push(home.path("gone"));
+        home.engine.set_policy(&less, b"").unwrap();
+        let Home { t, engine } = home;
+        drop(engine);
+        let engine = Home::engine(&t, &less);
+        let mut home = Home { t, engine };
+        assert!(home.engine.must_clean_texts(NOW));
+        home.settle();
+        home.clean();
+        assert_eq!(home.traces(), 0);
+        // Told, and told once.
+        let Home { t, engine } = home;
+        drop(engine);
+        assert!(!Home::engine(&t, &less).must_clean_texts(NOW));
+    }
+}
+
+/// Files that change all the time don't hold it up once it has begun: no document is read before.
+#[test]
+fn one_that_is_asked_for_goes_on_while_files_change() {
+    let mut home = Home::new();
+    home.settle();
+    let kept = home.engine.store.find(&home.path("kept")).unwrap().unwrap();
+    home.engine.store.delete_text(kept + 1).unwrap();
+    home.engine.store.clean_texts_soon().unwrap();
+    home.engine.queue(vec![changed(kept, b"2.txt")]);
+    assert!(!home.engine.may_clean_texts(&Never, NOW, false), "not begun");
+    home.engine.apply().unwrap();
+    home.settle();
+    assert_eq!(home.engine.store.clean_texts(1, NOW).unwrap(), Cleaning::More);
+    home.engine.queue(vec![changed(kept, b"2.txt")]);
+    assert!(home.engine.may_clean_texts(&Never, NOW, false));
+}
+
+/// The old keys are in the WAL until it is emptied, also after a crash just before that.
+#[test]
+fn a_clean_up_ends_with_an_empty_wal() {
+    let mut home = Home::new();
+    home.settle();
+    let copy = home.t.dir("copy");
+    let files = [
+        "index.sqlite",
+        "index.sqlite-wal",
+        "content.sqlite",
+        "content.sqlite-wal",
+    ];
+    let store = &home.engine.store;
+    let kept = store.find(&home.path("kept/1.txt")).unwrap().unwrap();
+    store.delete_text(kept).unwrap();
+    while store.clean_texts(64, NOW).unwrap() == Cleaning::More {}
+    for name in files {
+        fs::copy(home.t.path(name), copy.join(name)).unwrap();
+    }
+    let after = Store::open(&copy.join("index.sqlite")).unwrap();
+    after.take_deleted();
+    after.attach_content(&copy.join("content.sqlite")).unwrap();
+    assert!(after.take_deleted(), "a checkpoint is owed");
+
+    store.delete_text(kept + 1).unwrap();
+    store.clean_texts_soon().unwrap();
+    home.clean();
+    let wal = fs::metadata(home.t.path("content.sqlite-wal")).unwrap();
+    assert_eq!(wal.len(), 0);
 }
 
 /// What counts as less, also if it was changed while no daemon ran.

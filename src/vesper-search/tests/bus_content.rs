@@ -708,6 +708,4 @@ fn the_text_index_is_cleaned_when_away_or_at_once_for_a_skipped_folder() {
     assert_eq!(number(&c, "content_docs"), 1);
     d.assert_private(&env, &["a.txt", "armadillo", "private"]);
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
-    let bytes = fs::read(texts_file(&env)).unwrap();
-    assert!(!bytes.windows(7).any(|w| w == b"narwhal"));
 }
