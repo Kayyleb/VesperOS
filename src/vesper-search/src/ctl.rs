@@ -485,7 +485,7 @@ mod online {
             writeln!(out, "content_max_mb: {}", text(&*v.0))?;
         }
         if let Some(items) = m.get("content_types").and_then(|v| v.0.as_iter()) {
-            let types: Vec<String> = items.map(|item| text(item)).collect();
+            let types: Vec<String> = items.map(text).collect();
             writeln!(out, "content_types: {}", types.join(","))?;
         }
         for (key, label) in [

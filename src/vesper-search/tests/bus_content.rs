@@ -504,14 +504,23 @@ fn the_types_of_documents_are_chosen_while_the_daemon_runs() {
     };
     assert_eq!(types(&c), ["text", "office"]);
 
+    // At once in the launcher: while somebody else writes to the index, the daemon can't have deleted
+    // the text yet.
+    let db = Connection::open(texts_file(&env)).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
     run(&env, &["ctl", "content", "types", "text"]);
-    // At once in the launcher, and then in the index too.
-    assert_eq!(c.names("okapi"), [""; 0]);
+    let found = c.names("okapi");
+    let still_there = with_word(&env, "okapi");
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!((found, still_there), (Vec::new(), 1));
+    // And then in the index too.
     wait("the text to go", 20, || with_word(&env, "okapi") == 0);
     assert_eq!(with_word(&env, "pangolin"), 1);
     assert_eq!(types(&c), ["text"]);
     assert!(run(&env, &["ctl", "policy"]).contains("\ncontent_types: text\n"));
     c.wait_match("letter.odt", "letter.odt");
+    // Counted once a second at most.
+    wait("the status to say so", 5, || number(&c, "content_docs") == 1);
     c.control("ReadContentNow").unwrap();
     stays(&c, 1);
     for bad in [vec!["pdf"], vec!["office", "pdf"], vec![]] {
