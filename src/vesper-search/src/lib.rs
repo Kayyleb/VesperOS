@@ -101,10 +101,8 @@ pub fn delete_texts_now(db: &Path) -> store::Result<()> {
         return Ok(());
     }
     let texts = content::path_beside(db)?;
-    if fs::symlink_metadata(&texts).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-        return Ok(());
-    }
     let _lock = store::lock_writer(db)?;
+    // Without an index too: a WAL left alone holds text.
     content::delete_if_ours(&texts)
 }
 

@@ -445,6 +445,13 @@ fn reset_deletes_the_text_index_and_keeps_the_names() {
     let o = binary(&t, &["reset"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert!(names.exists() && !texts.exists());
+
+    // Left alone, it holds text.
+    let wal = texts.with_file_name("content.sqlite-wal");
+    fs::write(&wal, sqlite_side_contents("-wal")).unwrap();
+    let o = binary(&t, &["reset"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!wal.exists());
 }
 
 #[test]

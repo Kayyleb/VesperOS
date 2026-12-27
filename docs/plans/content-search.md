@@ -289,7 +289,8 @@ as an extra layer.
   - an error of the text index ends the reading, not the search by name: a damaged index is made
     again, once a day at most, and after anything else reading rests for ten minutes. Until then
     the index is detached, so that names that change don't meet the error too. Attaching it
-    lets go of the texts whose files changed meanwhile;
+    lets go of the texts whose files changed meanwhile, on battery too. If it is the names index
+    that is damaged, the texts stay;
   - cleaning the names index waits until the documents are read;
   - measured with 3,300 text files: 65 s for all of them, 20 ms a file with the pause of 10, and
     19 MB of memory for the daemon at the end. Searches by name took 2 ms at the median and 7 at

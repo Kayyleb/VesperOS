@@ -784,3 +784,68 @@ fn the_helper_goes_when_there_is_nothing_more_to_read() {
     // SAFETY: takes numbers only; asks whether there is such a process.
     common::wait_for("the helper to go", || unsafe { libc::kill(pid, 0) } != 0);
 }
+
+#[test]
+fn numbers_are_not_counted_after_each_step_over_refused_files() {
+    let names: Vec<String> = (0..450).map(|i| format!("passwords/{i}.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+    let mut home = Home::new(&files);
+    home.reading.numbers(&home.engine.store).unwrap();
+    let mut steps = 0;
+    while home.step(true) == Some(Duration::ZERO) {
+        steps += 1;
+        let wait = home.reading.count_in().expect("they have changed");
+        assert!(!wait.is_zero(), "step {steps}");
+    }
+    assert!(steps >= 3, "{steps}");
+    // And they are right at the end.
+    assert_eq!(home.state(), State::Current);
+    assert_eq!(home.reading.count_in(), None);
+}
+
+#[test]
+fn damage_in_the_names_does_not_delete_the_texts() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    write(&home.path("c.txt"), "narwhal");
+    home.event("c.txt");
+    let db = rusqlite::Connection::open(home.dir.path("index.sqlite")).unwrap();
+    db.execute(
+        "UPDATE entries SET mtime = 'x' WHERE raw = CAST('c.txt' AS BLOB)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    home.reading.read_now();
+    common::wait_for("the error", || {
+        home.step(true);
+        home.reading.state(false) == (State::Error, Reason::IndexError)
+    });
+    let db = rusqlite::Connection::open(home.dir.path("content.sqlite")).unwrap();
+    let texts: i64 = db
+        .query_row("SELECT count(*) FROM bodies", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(texts, 2);
+}
+
+#[test]
+fn a_detached_index_comes_back_on_battery_too() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    let full = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL);
+    let e = rusqlite::Error::SqliteFailure(full, None).into();
+    home.reading.broke(&home.engine.store, &e);
+    // It says when, though it may not read.
+    assert!(home.step(false).unwrap() > Duration::from_secs(60));
+    fs::remove_file(home.path("b.txt")).unwrap();
+    home.event("b.txt");
+    // As after the wait.
+    home.reading.read_now();
+    assert_eq!(home.step(false), None);
+    assert!(home.engine.store.has_content());
+    while home.engine.store.owes_texts() {
+        home.engine.needs_checkpoint = true;
+        home.engine.flush_deleted().unwrap();
+    }
+    assert!(home.found("armadillo") && !home.found("pangolin"));
+}

@@ -440,7 +440,8 @@ impl WriterThread {
                     if moved {
                         // Another folder is at the path now: no index there either, once
                         // that one is locked.
-                        r = r.and_then(|()| crate::delete_index_now(&db));
+                        // Whatever happened to the first.
+                        r = r.and(crate::delete_index_now(&db));
                     }
                     self.note(Note::Deleted(r.map_err(|e| e.private())));
                     return Ok(());

@@ -33,7 +33,7 @@ use crate::extract::{Group, Helpers, Outcome, Worker};
 use crate::mime::MimeTable;
 use crate::never_read::NeverRead;
 use crate::rules::Rules;
-use crate::store::{Error, Result, Store, unix_now};
+use crate::store::{Error, Result, Store, remove_orphan_side_files, unix_now};
 
 /// How long a helper is kept without a file to read.
 const REST: Duration = Duration::from_secs(2);
@@ -321,6 +321,8 @@ pub struct Reading {
     broken: Option<Wait>,
     /// When it was made again, because it was damaged.
     remade: Option<Instant>,
+    /// It is passing over files that aren't to be read, and isn't through yet.
+    passing: bool,
     /// Counting failed the last time.
     uncounted: bool,
     /// Time spent on files that weren't to be read, since there was last nothing left.
@@ -378,6 +380,7 @@ impl Reading {
             no_helper: None,
             broken: None,
             remade: None,
+            passing: false,
             uncounted: false,
             refusing: Duration::ZERO,
             full: false,
@@ -433,8 +436,7 @@ impl Reading {
             Ok(again) => again,
             Err(e) => {
                 self.broke(names.store, &e);
-                let wait = self.broken.as_ref().map_or(Duration::ZERO, Wait::left);
-                may.then_some(wait)
+                Some(self.broken.as_ref().map_or(Duration::ZERO, Wait::left))
             }
         }
     }
@@ -450,7 +452,15 @@ impl Reading {
         self.stop();
         self.under_way = None;
         (self.stale, self.looked) = (true, None);
-        if e.needs_rebuild() && self.remade.is_none_or(|t| t.elapsed() > REMAKE) {
+        // It reads the names too. If they are what is damaged, the texts are not to go for it.
+        let names = match store.check_entries() {
+            Err(e) if e.needs_rebuild() => {
+                eprintln!("vesper-search: the names index is damaged: {}", e.private());
+                false
+            }
+            _ => true,
+        };
+        if names && e.needs_rebuild() && self.remade.is_none_or(|t| t.elapsed() > REMAKE) {
             match self.make_again(store) {
                 Ok(()) => {
                     self.remade = Some(Instant::now());
@@ -489,6 +499,20 @@ impl Reading {
             self.seen = names.changes;
             self.outdated = true;
         }
+        self.passing = false;
+        if !names.store.has_content() {
+            // Whether or not it may read: the texts of files that went meanwhile are to go.
+            if let Some(wait) = self.broken.as_ref().filter(|w| !w.is_over()) {
+                self.eligible = false;
+                return Ok(Some(wait.left()));
+            }
+            // A WAL without its index would keep a new one from being made.
+            remove_orphan_side_files(&self.path)?;
+            names.store.attach_content(&self.path)?;
+            self.broken = None;
+            self.put_off.clear();
+            (self.stale, self.looked, self.next_look) = (true, None, Instant::now());
+        }
         if !may {
             self.stop();
             return Ok(None);
@@ -501,11 +525,6 @@ impl Reading {
                 self.eligible = false;
                 return Ok(Some(wait.left()));
             }
-        }
-        if !names.store.has_content() {
-            names.store.attach_content(&self.path)?;
-            self.put_off.clear();
-            (self.stale, self.looked, self.next_look) = (true, None, Instant::now());
         }
         self.broken = None;
         if !names.store.content_current()? {
@@ -544,6 +563,7 @@ impl Reading {
             }
             self.refusing += started.elapsed();
         }
+        self.passing = true;
         Ok(Some(Duration::ZERO))
     }
 
@@ -738,7 +758,7 @@ impl Reading {
 
     /// When the numbers can be counted again; None if they are right.
     pub fn count_in(&self) -> Option<Duration> {
-        if self.stale && !self.is_busy() && !self.uncounted {
+        if self.stale && !self.is_busy() && !self.uncounted && !self.passing {
             return Some(Duration::ZERO);
         }
         let wait = |t: Instant| COUNT.saturating_sub(t.elapsed());

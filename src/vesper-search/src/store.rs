@@ -1936,6 +1936,22 @@ impl Store {
         Ok(self.meta("incarnation")?.unwrap_or(0))
     }
 
+    /// Reads all of the names' rows, but not their search index: an error if one can't be.
+    pub(crate) fn check_entries(&self) -> Result<()> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, parent, ino, size, mtime, is_dir, raw FROM main.entries")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            for number in 0..5 {
+                row.get::<_, i64>(number)?;
+            }
+            row.get::<_, bool>(5)?;
+            row.get_ref(6)?.as_blob().map_err(rusqlite::Error::from)?;
+        }
+        Ok(())
+    }
+
     /// Indexed folders, roots not counted.
     pub fn folder_count(&self) -> Result<i64> {
         Ok(self.conn.query_row(
