@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 
 use common::{Allow, FakeNotify, TempDir, changed, drain, set_mtime};
 use vesper_search::content::{Budget, Due, Shown, search_content};
-use vesper_search::extract::{End, Worker};
+use vesper_search::extract::{End, Group, Worker};
 use vesper_search::extract_worker;
 use vesper_search::live::Engine;
 use vesper_search::mime::MimeTable;
-use vesper_search::never_read::NeverRead;
+use vesper_search::never_read::{Choice, NeverRead};
 use vesper_search::policy::{Policy, with_real};
 use vesper_search::query::parse;
 use vesper_search::reading::{Limits, Names, Readers, Reading, Reason, State};
@@ -70,7 +70,8 @@ fn breakable() -> io::Result<Worker> {
 }
 
 fn table() -> Arc<MimeTable> {
-    let globs = b"50:text/plain:*.txt\n50:image/png:*.png\n";
+    let globs = b"50:text/plain:*.txt\n50:image/png:*.png\n\
+        50:application/vnd.oasis.opendocument.text-flat-xml:*.fodt\n";
     Arc::new(MimeTable::parse(globs, b""))
 }
 
@@ -87,12 +88,12 @@ fn at_once() -> Limits {
     }
 }
 
-/// The folders that the user doesn't want read.
-type Chosen = Arc<Mutex<Vec<PathBuf>>>;
+/// What the user wants to have read.
+type Chosen = Arc<Mutex<Choice>>;
 
 fn never(home: &Path, chosen: &Chosen) -> impl Fn() -> io::Result<NeverRead> + 'static {
     let (home, chosen) = (home.to_path_buf(), Arc::clone(chosen));
-    move || Ok(NeverRead::new(&home, &|_| None)?.with(&chosen.lock().unwrap()))
+    move || Ok(NeverRead::new(&home, &|_| None)?.with(&chosen.lock().unwrap(), &table()))
 }
 
 fn reading(content: PathBuf, home: &Path, chosen: &Chosen) -> Reading {
@@ -192,12 +193,18 @@ impl Home {
 
     /// Has the text in `folders` not read, as the daemon does.
     fn choose(&mut self, folders: &[&str]) {
+        self.choose_types(folders, None);
+    }
+
+    /// And only documents of these types.
+    fn choose_types(&mut self, folders: &[&str], types: Option<&[Group]>) {
         let folders: Vec<PathBuf> = folders.iter().map(|f| self.path(f)).collect();
         let mut policy = policy(&self.path(""), &[]);
         policy.roots.extend(self.roots.iter().map(|f| self.path(f)));
         policy.content_excludes = with_real(&folders);
+        policy.content_types = types.map(<[Group]>::to_vec);
         self.engine.set_policy(&policy, b"").unwrap();
-        *self.chosen.lock().unwrap() = policy.content_excludes;
+        *self.chosen.lock().unwrap() = policy.choice();
         self.engine.never_changed().unwrap();
         self.reading.never_changed();
     }
@@ -322,6 +329,7 @@ fn policy(home: &Path, excludes: &[PathBuf]) -> Policy {
         remember_opens: false,
         content: true,
         content_max_mb: 1024,
+        content_types: None,
         content_excludes: Vec::new(),
     }
 }
@@ -712,6 +720,108 @@ fn a_file_under_way_isnt_kept_if_its_folder_is_chosen_meanwhile() {
     home.reading.read_now();
     home.read_and_clean();
     assert!(home.found("pangolin"));
+}
+
+/// A LibreOffice document in one XML file.
+fn letter(text: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:mimetype="application/vnd.oasis.opendocument.text"><office:body><office:text><text:p>{text}</text:p></office:text></office:body></office:document>"#
+    )
+}
+
+#[test]
+fn a_type_that_isnt_chosen_any_more_has_its_texts_deleted_at_once() {
+    let mut home = Home::new(&[
+        ("a.txt", "an armadillo"),
+        ("b.fodt", &letter("a pangolin")),
+        ("diary/c.fodt", &letter("a narwhal")),
+        ("diary/d.txt", "a capybara"),
+    ]);
+    home.read_and_clean();
+    assert_eq!(home.counts(), (4, 0, 0));
+
+    home.choose_types(&[], Some(&[Group::Text]));
+    // Also while nothing may be read.
+    home.settle();
+    assert!(!home.found("pangolin") && !home.found("narwhal"));
+    assert!(home.found("armadillo") && home.found("capybara"));
+    assert!(home.engine.must_clean_texts(NOW), "their words are to go at once");
+    home.read_and_clean();
+    assert_eq!((home.counts(), home.state()), ((2, 0, 0), State::Current));
+    let bytes = fs::read(home.dir.path("content.sqlite")).unwrap();
+    assert!(!bytes.windows(7).any(|w| w == b"angolin" || w == b"narwhal"));
+    // Still found by name.
+    let store = &home.engine.store;
+    assert!(store.find(&home.path("b.fodt")).unwrap().is_some());
+    // Nor is a new one read, or a text file that becomes one.
+    write(&home.path("e.fodt"), &letter("a gazelle"));
+    fs::rename(home.path("a.txt"), home.path("a.fodt")).unwrap();
+    for name in ["e.fodt", "a.txt", "a.fodt"] {
+        home.event(name);
+    }
+    home.settle();
+    home.read_and_clean();
+    assert!(!home.found("gazelle") && !home.found("armadillo"));
+    // The folders count beside the types.
+    home.choose_types(&["diary"], Some(&[Group::Office]));
+    home.read_and_clean();
+    assert!(home.found("pangolin") && home.found("gazelle"));
+    assert!(!home.found("narwhal") && !home.found("capybara"));
+
+    home.choose(&[]);
+    home.read_and_clean();
+    assert!(home.found("narwhal") && home.found("capybara") && home.found("pangolin"));
+}
+
+/// Files that are only passed over would be so at each look through the names.
+#[test]
+fn files_of_a_type_that_isnt_chosen_dont_wait_to_be_read() {
+    let mut home = Home::new(&[("b.fodt", &letter("a pangolin")), ("a.txt", "an armadillo")]);
+    home.choose_types(&[], Some(&[Group::Text]));
+    home.send();
+    // The newest comes first, and nothing is behind it.
+    let store = &home.engine.store;
+    let newest = store.next_document(&|_, _| true).unwrap();
+    assert_eq!(newest, store.find(&home.path("a.txt")).unwrap());
+    let others = store.next_document(&|id, _| Some(id) != newest).unwrap();
+    assert_eq!(others, None);
+    home.read_and_clean();
+    assert_eq!((home.counts(), home.doc("b.fodt")), ((1, 0, 0), None));
+}
+
+#[test]
+fn a_file_under_way_isnt_kept_if_its_type_isnt_chosen_any_more() {
+    let mut home = Home::new(&[("b.fodt", &letter("a pangolin"))]);
+    home.send();
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    home.choose_types(&[], Some(&[Group::Text]));
+    home.read_and_clean();
+    assert_eq!((home.counts().0, home.doc("b.fodt")), (0, None));
+}
+
+/// Changed in the file while no daemon ran. And a version that knew no types yet has left the
+/// number of the folders alone, which is no change.
+#[test]
+fn types_chosen_before_the_start_have_their_words_cleaned_at_once() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut home = Home::new(&[("b.fodt", &letter("a pangolin")), ("a.txt", "an armadillo")]);
+    home.read_and_clean();
+    let number = {
+        let mut hash = DefaultHasher::new();
+        Vec::<PathBuf>::new().hash(&mut hash);
+        hash.finish() as i64
+    };
+    rusqlite::Connection::open(home.dir.path("index.sqlite"))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('content_excludes', ?1)",
+            [number],
+        )
+        .unwrap();
+    home.choose(&[]);
+    assert!(!home.engine.must_clean_texts(NOW));
+    home.choose_types(&[], Some(&[Group::Text]));
+    assert!(home.engine.must_clean_texts(NOW));
 }
 
 /// 200 KB, with words that only it has.

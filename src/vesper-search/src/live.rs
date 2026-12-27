@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::content::{Due, Identity};
-use crate::never_read::{NeverRead, is_marker};
+use crate::never_read::{Choice, NeverRead, is_marker};
 use crate::policy::Policy;
 use crate::rules::{Rules, parse_mountinfo};
 use crate::store::{Cleaning, Error, Result, Rewrite, Store};
@@ -222,8 +222,8 @@ pub const QUIET_MOST: Duration = Duration::from_secs(600);
 /// The key in the names index's `meta` that says that the policy covers less than before and the
 /// index of texts hasn't been told (`Store::clean_texts_soon`).
 const NARROWED: &str = "narrowed";
-/// And the key for the folders whose text isn't to be read ([`Policy::content_excludes`]), as a
-/// number that differs if they do.
+/// And the key for what the user chose to have read ([`Policy::choice`]), as a number that differs
+/// if that does. Its name is from when there were only folders to choose.
 const CONTENT_EXCLUDES: &str = "content_excludes";
 
 /// How long texts are looked into at a time ([`Engine::settle`]).
@@ -320,14 +320,19 @@ impl<N: Notify> Engine<N> {
     /// (if hidden files are now off) hidden entries are purged at once; new roots are
     /// marked dirty and returned. Run inside a transaction.
     fn apply_policy(&mut self, policy: &Policy) -> Result<Vec<i64>> {
-        let number = |folders: &[PathBuf]| {
+        let number = |choice: &Choice| {
             let mut hash = DefaultHasher::new();
-            folders.hash(&mut hash);
+            choice.excludes.hash(&mut hash);
+            // Without a choice of types it is the number that older versions have stored.
+            if let Some(types) = &choice.types {
+                types.iter().for_each(|g| g.name().hash(&mut hash));
+            }
             hash.finish() as i64
         };
-        let chosen = number(&policy.content_excludes);
-        // An index from before there were any had none.
-        let before = self.store.meta(CONTENT_EXCLUDES)?.unwrap_or_else(|| number(&[]));
+        let chosen = number(&policy.choice());
+        // An index from before there was one had none.
+        let before = self.store.meta(CONTENT_EXCLUDES)?;
+        let before = before.unwrap_or_else(|| number(&Choice::default()));
         let others = before != chosen;
         if others {
             self.store.set_meta(CONTENT_EXCLUDES, chosen)?;

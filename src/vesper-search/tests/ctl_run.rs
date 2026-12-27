@@ -49,7 +49,7 @@ fn run_edits_the_files_when_no_daemon_is_on_the_bus() {
     assert_eq!(
         run(&p, &["policy"]).unwrap(),
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\ncontent_types: text,office\nroot: {}\n",
             p.home.display()
         )
     );

@@ -29,7 +29,7 @@ use crate::extract::{HELLO_TIME, Worker};
 use crate::inotify::Inotify;
 use crate::live::{Engine, Gate, Notify, STEP};
 use crate::mime::MimeTable;
-use crate::never_read::NeverRead;
+use crate::never_read::{Choice, NeverRead};
 use crate::policy::{Policy, with_real};
 use crate::reading::{self, Names, Readers, Reading, Reason};
 use crate::store::{self, Rewrite, Store};
@@ -369,7 +369,7 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
                 readers,
                 deferred: Vec::new(),
                 paused: false,
-                content_excludes: Arc::default(),
+                choice: Arc::default(),
             };
             if let Err(e) = w.run(policy) {
                 let _ = notes.send(Note::Fatal(e));
@@ -400,23 +400,22 @@ struct WriterThread {
     deferred: Vec<Cmd>,
     /// Paused by the user: kept when the index is built again.
     paused: bool,
-    /// The folders whose text the user doesn't want read, for whoever asks what may be.
-    content_excludes: Arc<Mutex<Vec<PathBuf>>>,
+    /// What the user chose to have read, for whoever asks what may be.
+    choice: Arc<Mutex<Choice>>,
 }
 
 impl WriterThread {
     /// What is never read, as it is now.
     fn never(&self) -> impl Fn() -> io::Result<NeverRead> + 'static {
-        let chosen = Arc::clone(&self.content_excludes);
+        let (choice, table) = (Arc::clone(&self.choice), Arc::clone(&self.setup.mime));
         move || {
-            let chosen = chosen.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(NeverRead::system()?.with(&chosen))
+            let choice = choice.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(NeverRead::system()?.with(&choice, &table))
         }
     }
 
-    fn set_content_excludes(&self, policy: &Policy) {
-        let mut chosen = self.content_excludes.lock().unwrap_or_else(|e| e.into_inner());
-        chosen.clone_from(&policy.content_excludes);
+    fn set_choice(&self, policy: &Policy) {
+        *self.choice.lock().unwrap_or_else(|e| e.into_inner()) = policy.choice();
     }
 
     fn note(&self, n: Note) {
@@ -605,7 +604,7 @@ impl WriterThread {
         self.note(Note::Ready);
         let gate = Conditions(Arc::clone(&self.setup.counters));
         // Now that names can be searched.
-        self.set_content_excludes(policy);
+        self.set_choice(policy);
         engine.follow_texts(self.never());
         let mut reading = self.reading(&mut engine, policy);
         // At once: texts are checked at each start.
@@ -826,10 +825,10 @@ impl WriterThread {
             Cmd::Policy(p) => {
                 engine.set_policy(&p, mountinfo).map_err(|e| e.private())?;
                 let switched = p.content != policy.content;
-                let chosen = p.content_excludes != policy.content_excludes;
+                let chosen = p.choice() != policy.choice();
                 *policy = p;
                 if chosen {
-                    self.set_content_excludes(policy);
+                    self.set_choice(policy);
                     if let Err(e) = engine.never_changed() {
                         eprintln!("vesper-search: the text index: {}", e.private());
                     }
@@ -1265,7 +1264,7 @@ mod tests {
             readers: Readers::start(|| Err(io::Error::other("none")), || ()).unwrap(),
             deferred: Vec::new(),
             paused: false,
-            content_excludes: Arc::default(),
+            choice: Arc::default(),
         };
         (w, tx)
     }

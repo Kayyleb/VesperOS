@@ -336,7 +336,7 @@ fn ctl_talks_to_the_daemon() {
     assert_eq!(
         policy,
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\ncontent_types: text,office\nroot: {}\n",
             env.home().display()
         )
     );

@@ -458,7 +458,7 @@ Settled when it was built (#114, `Store::clean_texts` and `Engine::may_clean_tex
   longer searched, or hidden files off, also if that was changed while no daemon ran. It runs on
   battery and while paused, after all texts that have to go are deleted, and no document is read
   until it has ended. Once it has begun, files that change all the time don't hold it up. A lower
-  size limit asks for it too (#115); file types join when they are built;
+  size limit asks for it too (#115), and so does another choice of file types (#113);
 - turning document search off needs none, as it deletes the file;
 - one that fails isn't tried again until the daemon starts again.
 
@@ -629,7 +629,7 @@ What removes a text:
     yet (step 5);
   - `vesper-search query` shows files found by their text when the setting is on. The launcher
     doesn't yet (step 3);
-  - the file types have a call of their own later, with the first other type that can be read.
+  - the file types have a call of their own (below).
 
   Folders whose files are found by name but whose text isn't read (#113, second part):
   - `content_exclude=` in the policy, `vesper-search ctl content exclude|include PATH`, and
@@ -640,6 +640,20 @@ What removes a text:
   - leaving one out has the file of every text looked at again, which deletes its texts at once, on
     battery and paused too, then the index is cleaned. Any other change of the list does so too;
   - taking one in again has its files read the next time documents are, whenever they were read last.
+
+  The types of documents that are read (#113, last part), `text` and `office` today:
+  - `content_types=` in the policy, `vesper-search ctl content types LIST|all`, and
+    `SetContentTypes`, which takes the whole list. A sandboxed app can't call it, not even with a
+    shorter list: it isn't told what it would replace;
+  - no choice means all, those that a later version can read too, and choosing all types is no
+    choice. Whoever chose fewer isn't given a new type by an update;
+  - `NeverRead` has them beside the folders, so they hold wherever those do: before a file is
+    opened, before its text is stored, when a file gets another name, and in each query;
+  - a type that isn't chosen any more has its texts deleted at once, as with the folders, and its
+    files don't wait in the queue. Chosen again, they are read the next time documents are;
+  - an empty list and unknown names are refused (`Error.UnknownType`): to read nothing there is
+    `content off`. In the file an unknown name is passed over, so an older version still starts
+    after a newer one wrote it. If no known one is left, nothing is read.
 - **The user chooses** groups (`content_types`, default all that are built) and folders
   whose names are indexed but whose text isn't (`content_exclude`), on top of the names
   exclusions.

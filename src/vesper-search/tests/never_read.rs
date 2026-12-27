@@ -19,10 +19,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{TempDir, is_root, output_with_timeout};
-use vesper_search::never_read::{NeverRead, Why, secret_text};
+use vesper_search::extract::Group;
+use vesper_search::mime::MimeTable;
+use vesper_search::never_read::{Choice, NeverRead, Why, secret_text};
 use vesper_search::rules::Rules;
 
 struct Home {
@@ -432,6 +435,38 @@ fn a_cache_tag_that_cannot_be_read_is_no_yes() {
 }
 
 // Names
+
+#[test]
+fn only_the_types_that_were_chosen_are_read() {
+    let home = Home::new();
+    let globs = b"50:text/plain:*.txt\n50:application/vnd.oasis.opendocument.text:*.odt\n";
+    let table = Arc::new(MimeTable::parse(globs, b""));
+    let ask = |types: Option<&[Group]>, rel: &str| {
+        let choice = Choice {
+            types: types.map(<[Group]>::to_vec),
+            excludes: Vec::new(),
+        };
+        let rules = home.rules().with(&choice, &table);
+        let path = home.dir.file(rel);
+        assert_eq!(rules.by_path(&path), rules.file(&path), "{rel}");
+        rules.file(&path)
+    };
+    let (text, office) = (&[Group::Text][..], &[Group::Office][..]);
+    for (types, txt, odt) in [
+        (None, None, None),
+        (Some(&Group::ALL[..]), None, None),
+        (Some(text), None, Some(Why::NotChosen)),
+        (Some(office), Some(Why::NotChosen), None),
+        (Some(&[]), Some(Why::NotChosen), Some(Why::NotChosen)),
+    ] {
+        assert_eq!(ask(types, "home/a.txt"), txt, "{types:?}");
+        assert_eq!(ask(types, "home/a.odt"), odt, "{types:?}");
+        // A folder has no type, whatever its name.
+        assert_eq!(ask(types, "home/old.odt/a.txt"), txt, "{types:?}");
+        // And the other reasons stay.
+        assert_eq!(ask(types, "home/passwords.txt"), Some(Why::SecretName));
+    }
+}
 
 #[test]
 fn files_named_like_secrets_are_not_read() {

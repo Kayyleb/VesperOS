@@ -115,6 +115,10 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     for mb in [64u32, 4096] {
         assert_eq!(c.refused("SetContentMaxMb", mb), DENIED);
     }
+    // Also fewer of them: the list is a whole one, and an app can't see what it replaces.
+    for types in [vec!["text"], vec!["text", "office"]] {
+        assert_eq!(c.refused("SetContentTypes", types), DENIED);
+    }
     for member in ["ResetPolicy", "Policy", "UnwatchedFolders"] {
         assert_eq!(c.refused0(member), DENIED, "{member}");
     }
