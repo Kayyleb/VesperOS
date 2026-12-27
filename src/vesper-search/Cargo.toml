@@ -31,6 +31,11 @@ rusqlite = { version = "0.40", features = ["hooks"] }
 # NFC for document text and queries alike (content search).
 unicode-normalization = "0.1.26"
 
+# The tests read the largest documents that are allowed, against the clock. Not optimised at all,
+# the worst of them takes 20 times as long as in the package.
+[profile.dev]
+opt-level = 1
+
 [profile.release]
 lto = true
 codegen-units = 1

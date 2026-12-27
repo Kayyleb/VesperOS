@@ -198,7 +198,7 @@ fn letter(body: &str) -> Vec<u8> {
 fn workbook(strings: &str, sheets: &[(&str, &str)]) -> Vec<u8> {
     let names: String = sheets
         .iter()
-        .map(|(n, _)| format!("<sheet name='{n}'/>"))
+        .map(|(n, _)| ["<sheet name='", n, "'/>"].concat())
         .collect();
     let mut archive = Archive::default();
     archive.add("_rels/.rels", relation("/xl/workbook.xml").as_bytes());
@@ -458,7 +458,7 @@ fn passwords_and_keys_are_noticed() {
     let row = |cells: &[&str]| {
         let cells: String = cells
             .iter()
-            .map(|c| format!("<c t='str'><v>{c}</v></c>"))
+            .map(|c| ["<c t='str'><v>", c, "</v></c>"].concat())
             .collect();
         format!("<row>{cells}</row>")
     };
@@ -683,7 +683,9 @@ fn depth_and_size_have_an_end() {
     let wide = format!("<w:p a='{}'><w:t>okapi</w:t></w:p>", "x".repeat(50 << 20));
     assert_eq!(read(&word(&wide)), Ok(("okapi".to_string(), true)));
     // Very many attributes, which some readers compare with each other.
-    let many: String = (0..500_000).map(|i| format!(" a{i}=''")).collect();
+    let many: String = (0..500_000)
+        .map(|i: u32| [" a", &i.to_string(), "=''"].concat())
+        .collect();
     let sheet = format!("<row><c{many} t='str'><v>wombat</v></c></row>");
     assert_eq!(
         read(&workbook("", &[("a", &sheet)])),
