@@ -476,3 +476,33 @@ fn a_damaged_letter_in_a_text_is_repaired() {
         assert!(i.query(&["number1"]).contains("/1.text\n"));
     }
 }
+
+/// No daemon cleans an index of one's own: the command does it, if much was deleted.
+#[test]
+fn words_of_many_deleted_documents_are_gone_after_the_next_run() {
+    let i = Index::new();
+    let mut n = 7u64;
+    let mut gone = Vec::new();
+    for k in 0..300 {
+        let start = if k % 2 == 0 { "qz" } else { "k" };
+        let mut text = format!("{start}number{k} ");
+        while text.len() < 12_000 {
+            n = n
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            text.push_str(&format!("{start}{:x} ", (n >> 33) % 5000 * 7_919));
+        }
+        let path = i.write(&format!("{k}.text"), &text);
+        if k % 2 == 0 {
+            gone.push(path);
+        }
+    }
+    i.index(&["--content"]);
+    for path in gone {
+        fs::remove_file(path).unwrap();
+    }
+    i.index(&["--content"]);
+    let bytes = fs::read(i.text_index()).unwrap();
+    assert!(!bytes.windows(8).any(|w| w == b"qznumber"));
+    assert_ne!(i.query(&["knumber1"]), "");
+}

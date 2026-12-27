@@ -208,7 +208,7 @@ pub struct Engine<N: Notify> {
 
 /// Index pages a clean-up merges per step (`Store::clean_names`). At 500,000 names a step
 /// takes 7 to 10 ms at the median and has taken up to 172.
-const CLEAN_PAGES: u32 = 64;
+pub const CLEAN_PAGES: u32 = 64;
 
 /// How long no name must have been added before a clean-up begins or goes on, so it doesn't
 /// compete with whatever is making files.

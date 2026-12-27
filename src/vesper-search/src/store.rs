@@ -67,6 +67,9 @@ pub const CLEAN_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 /// The most work one clean-up may do ([`Store::clean_fts`]), as rows of FTS5's tables, a page
 /// each, written or deleted per page the index had when it began. Undisturbed it takes 3 to 4.
 const CLEAN_WORK: i64 = 8;
+/// The key in `meta` that says that the last clean-up ended at its cap, not with the whole index
+/// written anew.
+pub(crate) const CUT_SHORT: &str = "cut_short";
 /// What a clean-up may do besides, for a small index.
 const CLEAN_WORK_MIN: i64 = 1000;
 
@@ -1666,6 +1669,7 @@ impl Store {
             if !finished && !idle && left > 0 {
                 return Ok(Cleaning::More);
             }
+            self.set_fts_meta(index, CUT_SHORT, i64::from(!finished))?;
             let stale = !finished || self.fts_state(index)?.stale;
             take()?;
             self.set_stale(index, stale)?;
@@ -1910,6 +1914,7 @@ impl Store {
                 return Ok(false);
             }
         }
+        self.end_bulk()?;
         let names = self.checkpoint_names()?;
         let done = (!self.content.get() || self.empty_wal("content", TRIES)?) && names;
         if done {

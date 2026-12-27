@@ -61,8 +61,8 @@ use crate::query::{Filters, Query};
 use crate::rules::Rules;
 use crate::search::Hit;
 use crate::store::{
-    self, CLEAN_EVERY, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner,
-    check_side_files, conditions, create_file, existing, fold, fold_char, follow_link, phrase,
+    self, CLEAN_EVERY, CUT_SHORT, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder,
+    check_owner, check_side_files, conditions, create_file, existing, fold, fold_char, follow_link, phrase,
     remove_stale_staging,
 };
 
@@ -280,6 +280,25 @@ const UNLINKED_BATCH: usize = 20;
 
 /// Bytes of text deleted per call of [`Store::checkpoint`], about 0.1 s of work.
 const OWED_BYTES: i64 = 64 << 10;
+
+/// More text than this to delete, or than a [`BULK_SHARE`]th of the file, is taken out in bulk.
+///
+/// With secure-delete on, each portion has FTS5 write most of the index's pages again, as common
+/// words are on all of them: 8 GB in all for half of an index of 94 MB. In bulk, FTS5 only
+/// notes for each word that the text is gone, and a clean-up right after writes the index once
+/// without them. Until that has ended the words are in the file; the texts themselves aren't.
+const BULK_LEAST: i64 = 1 << 20;
+const BULK_SHARE: i64 = 64;
+/// [`OWED_BYTES`] in bulk.
+const BULK_BYTES: i64 = 512 << 10;
+
+/// The key in `meta` that says how far deleting in bulk is: [`DELETING`], then [`MERGING`] until
+/// a clean-up that began after it has gone through the whole index. One that ends at its cap is
+/// followed by another, counted up from there to [`LAST_MERGING`]: it has to end some time.
+const BULK: &str = "bulk";
+const DELETING: i64 = 1;
+const MERGING: i64 = 2;
+const LAST_MERGING: i64 = 5;
 
 /// The SQL that makes `texts` (contentless: the text is in `bodies`), with a prefix index of `prefix` characters or none.
 fn texts_sql(prefix: Option<u32>) -> String {
@@ -1290,9 +1309,18 @@ impl Store {
                 }
             }
             let step = self.clean_index(pages)?;
-            // Also if traces are left: at the cap on its work it has to end.
             if step != Cleaning::More && self.fts_meta(&TEXTS, SOON)? == Some(BEGUN) {
-                self.set_fts_meta(&TEXTS, SOON, 0)?;
+                let cut_short = self.fts_meta(&TEXTS, CUT_SHORT)?.unwrap_or(0) != 0;
+                let bulk = self.bulk()?;
+                if cut_short && (MERGING..LAST_MERGING).contains(&bulk) {
+                    // Whole words are still there, so not in a week.
+                    self.set_fts_meta(&TEXTS, SOON, ASKED)?;
+                    self.set_fts_meta(&TEXTS, BULK, bulk + 1)?;
+                } else {
+                    // Also if traces are left: at the cap on its work it has to end.
+                    self.set_fts_meta(&TEXTS, SOON, 0)?;
+                    self.set_fts_meta(&TEXTS, BULK, 0)?;
+                }
             }
             Ok(step)
         })
@@ -1670,19 +1698,67 @@ impl Store {
                 .query_row([], |r| r.get(0))?)
     }
 
+    fn bulk(&self) -> Result<i64> {
+        Ok(self.fts_meta(&TEXTS, BULK)?.unwrap_or(0))
+    }
+
+    /// Whether so much text waits to be deleted that it is less work in bulk.
+    fn owes_much(&self) -> Result<bool> {
+        let owed: i64 = self
+            .conn
+            .prepare_cached("SELECT coalesce(sum(bytes), 0) FROM content.docs WHERE entry IS NULL")?
+            .query_row([], |r| r.get(0))?;
+        Ok(owed > BULK_LEAST && owed > self.content_size()? as i64 / BULK_SHARE)
+    }
+
+    /// Once all texts that were owed are deleted in bulk: from now on FTS5 takes the words of a
+    /// deleted text out of their pages again. Called with none owed, also after a crash.
+    pub(crate) fn end_bulk(&self) -> Result<()> {
+        if !self.content.get() || self.bulk()? != DELETING {
+            return Ok(());
+        }
+        self.atomic(|| {
+            self.secure_delete(true)?;
+            // Asked again: one that is under way may have passed some of them.
+            self.clean_texts_soon()?;
+            self.set_fts_meta(&TEXTS, BULK, MERGING)
+        })
+    }
+
+    fn secure_delete(&self, on: bool) -> Result<()> {
+        self.conn
+            .prepare_cached("INSERT INTO content.texts(texts, rank) VALUES ('secure-delete', ?1)")?
+            .execute([i64::from(on)])?;
+        Ok(())
+    }
+
     /// Deletes some of the texts that have let go of their files, [`OWED_BYTES`] of text or
     /// one text.
+    ///
+    /// If it is much ([`BULK_LEAST`]), in bulk.
     pub(crate) fn remove_owed_texts(&self) -> Result<()> {
+        if self.bulk()? != DELETING && self.owes_much()? {
+            self.atomic(|| {
+                self.set_fts_meta(&TEXTS, BULK, DELETING)?;
+                self.clean_texts_soon()?;
+                self.secure_delete(false)
+            })?;
+        }
+        let (most, batch) = if self.bulk()? == DELETING {
+            (BULK_BYTES, 8 * UNLINKED_BATCH)
+        } else {
+            (OWED_BYTES, UNLINKED_BATCH)
+        };
         let owed: Vec<(i64, i64)> = self
             .conn
             .prepare_cached("SELECT id, bytes FROM content.docs WHERE entry IS NULL LIMIT ?1")?
-            .query_map([UNLINKED_BATCH as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([batch as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         self.atomic(|| {
             let mut sum = 0;
             for (i, (id, bytes)) in owed.into_iter().enumerate() {
                 sum += bytes;
-                if i > 0 && sum > OWED_BYTES {
+                if i > 0 && sum > most {
                     break;
                 }
                 self.delete_text_row(id)?;
