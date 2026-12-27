@@ -129,7 +129,7 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     assert_eq!(saved(&env), before);
 
     assert_eq!(c.find("alpha").len(), 1);
-    assert_eq!(c.state(), "current");
+    c.wait_state("current");
     c.ok("AddExclude", other.as_str());
     c.ok("SetHidden", false);
     c.ok("RemoveRoot", other.as_str());
@@ -303,9 +303,10 @@ fn a_huge_call_does_not_stop_the_daemon() {
     let call = c.send_control("AddRoot", |m| m.append1(huge.as_str()));
     c.conn.channel().flush();
     let other = env.client();
-    assert_eq!(other.state(), "current");
+    other.wait_state("current");
     let mut answer = c.next_message();
     assert_eq!(answer.get_reply_serial(), Some(call));
-    assert!(answer.as_result().is_err());
+    let e = answer.as_result().unwrap_err();
+    assert_eq!(error_name(&e), "org.vesper.Search1.Error.Failed");
     assert_eq!(saved(&env).roots.len(), 1);
 }
