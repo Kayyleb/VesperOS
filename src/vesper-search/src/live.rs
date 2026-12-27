@@ -23,11 +23,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::content::Identity;
+use crate::content::{Due, Identity};
 use crate::never_read::{NeverRead, is_marker};
 use crate::policy::Policy;
 use crate::rules::{Rules, parse_mountinfo};
-use crate::store::{Error, Result, Rewrite, Store};
+use crate::store::{Cleaning, Error, Result, Rewrite, Store};
 use crate::walk::{Walk, Watched, Watcher, open_dir, stat_at};
 
 /// What the event source reports, folders named by row id.
@@ -189,6 +189,8 @@ pub struct Engine<N: Notify> {
     pub paused: bool,
     /// A clean-up of the index failed: none is tried again in this session.
     clean_failed: bool,
+    /// The same for the index of texts.
+    texts_clean_failed: bool,
     /// How long no name must have been added before a clean-up goes on ([`QUIET`]; shorter in
     /// tests).
     pub quiet: Duration,
@@ -215,6 +217,10 @@ pub const QUIET: Duration = Duration::from_secs(60);
 /// But it waits no longer than this once it could run: where files come and go all the time,
 /// names would stay for good. (Names added don't disturb it: `Store::clean_fts`.)
 pub const QUIET_MOST: Duration = Duration::from_secs(600);
+
+/// The key in the names index's `meta` that says that the policy covers less than before and the
+/// index of texts hasn't been told (`Store::clean_texts_soon`).
+const NARROWED: &str = "narrowed";
 
 /// How long texts are looked into at a time ([`Engine::settle`]).
 const SETTLE: Duration = Duration::from_millis(50);
@@ -257,6 +263,7 @@ impl<N: Notify> Engine<N> {
             started: Instant::now(),
             paused: false,
             clean_failed: false,
+            texts_clean_failed: false,
             quiet: QUIET,
             quiet_most: QUIET_MOST,
             names_seen: RefCell::new(NamesSeen {
@@ -291,10 +298,28 @@ impl<N: Notify> Engine<N> {
         Ok(engine)
     }
 
+    /// Whether `policy` leaves out something that the stored one has: a folder that isn't searched
+    /// any more or is skipped now, or hidden files.
+    fn narrows(&self, policy: &Policy) -> Result<bool> {
+        let excludes = self.store.excludes()?;
+        Ok(self.store.indexed()?
+            && (self.store.include_hidden()? && !policy.hidden
+                || policy.excludes.iter().any(|p| !excludes.contains(p))
+                || self
+                    .store
+                    .root_rows()?
+                    .iter()
+                    .any(|(_, root)| !policy.roots.contains(root))))
+    }
+
     /// Stores the policy and makes the index match it: dropped roots, new exclusions and
     /// (if hidden files are now off) hidden entries are purged at once; new roots are
     /// marked dirty and returned. Run inside a transaction.
     fn apply_policy(&mut self, policy: &Policy) -> Result<Vec<i64>> {
+        if policy.content && self.narrows(policy)? {
+            // With the policy: it isn't narrower than the stored one after a restart.
+            self.store.set_meta(NARROWED, 1)?;
+        }
         self.store
             .set_policy(&policy.roots, &policy.excludes, policy.hidden)?;
         let generation = self.store.generation()?;
@@ -1015,6 +1040,84 @@ impl<N: Notify> Engine<N> {
         }
         self.flush_deleted()?;
         Ok(ended)
+    }
+
+    /// Whether the index of texts is to be cleaned at once of the words of deleted ones, as the
+    /// policy covers less than before. No document is read until that is done.
+    pub fn must_clean_texts(&mut self, now: i64) -> bool {
+        self.texts_due(now) == Due::Now
+    }
+
+    fn texts_due(&mut self, now: i64) -> Due {
+        if self.texts_clean_failed || !self.store.has_content() {
+            return Due::No;
+        }
+        let due = || {
+            if self.store.meta(NARROWED)?.unwrap_or(0) != 0 {
+                // In this order: a crash in between has it cleaned twice, not never.
+                self.store.clean_texts_soon()?;
+                self.store.set_meta(NARROWED, 0)?;
+            }
+            self.store.texts_due(now)
+        };
+        match due() {
+            Ok(due) => due,
+            Err(e) => {
+                self.texts_clean_broke(e);
+                Due::No
+            }
+        }
+    }
+
+    fn texts_clean_broke(&mut self, e: Error) {
+        self.texts_clean_failed = true;
+        if let Err(e) = self.texts_broke(e) {
+            eprintln!("vesper-search: closing the text index: {}", e.private());
+        }
+    }
+
+    /// Whether [`Engine::clean_texts`] has something to do now (`now` is Unix time): not before
+    /// all texts that have to go are deleted, and unless it has to be done at once, only while
+    /// nothing else waits, the gate is open (AC power, session idle) and no document is there to
+    /// read (`reading`).
+    pub fn may_clean_texts(&mut self, gate: &dyn Gate, now: i64, reading: bool) -> bool {
+        let due = self.texts_due(now);
+        let free = self.pending.is_empty() && !self.has_work(gate);
+        let may = match due {
+            Due::No => false,
+            Due::Idle => free && !self.paused && !reading && gate.may_recover(),
+            // Once it has begun it goes on though files change all the time: reading waits for it.
+            Due::Now => free || self.store.is_cleaning_texts(),
+        };
+        may && !self.store.owes_texts() && {
+            let noted = self.store.settle_in(self.started.elapsed());
+            // An error shows where it is asked for next.
+            noted.is_ok_and(|wait| wait != Some(Duration::ZERO))
+                && self.store.content_current().unwrap_or(false)
+        }
+    }
+
+    /// The next step of taking the last traces of deleted words out of the index of texts
+    /// (`Store::clean_texts`): true once it has ended. After an error, which
+    /// [`Engine::take_texts_error`] has, none is tried again in this session.
+    pub fn clean_texts(&mut self, now: i64) -> bool {
+        match self.store.clean_texts(CLEAN_PAGES, now) {
+            Ok(step) => {
+                // The old keys are in the WAL until it is emptied.
+                self.needs_checkpoint |= self.store.take_deleted();
+                if step == Cleaning::More {
+                    return false;
+                }
+                if let Err(e) = self.flush_deleted() {
+                    eprintln!("vesper-search: emptying the WAL: {}", e.private());
+                }
+                true
+            }
+            Err(e) => {
+                self.texts_clean_broke(e);
+                false
+            }
+        }
     }
 
     /// Whether any walk is queued, runnable or not.

@@ -61,8 +61,9 @@ use crate::query::{Filters, Query};
 use crate::rules::Rules;
 use crate::search::Hit;
 use crate::store::{
-    self, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, check_side_files,
-    conditions, create_file, existing, fold, fold_char, follow_link, phrase, remove_stale_staging,
+    self, CLEAN_EVERY, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner,
+    check_side_files, conditions, create_file, existing, fold, fold_char, follow_link, phrase,
+    remove_stale_staging,
 };
 
 /// SQLite's `application_id` for a content index ("VSC1").
@@ -253,6 +254,21 @@ const TEXTS: FtsIndex = FtsIndex {
     schema: "content",
     table: "texts",
 };
+
+/// The key in `meta` that says a clean-up is wanted at once: [`ASKED`], then [`BEGUN`].
+const SOON: &str = "soon";
+const ASKED: i64 = 1;
+const BEGUN: i64 = 2;
+
+/// Whether a clean-up of the index of texts should run ([`Store::texts_due`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Due {
+    No,
+    /// While nobody uses the computer, on AC power and with nothing else to do.
+    Idle,
+    /// Whatever the computer runs on.
+    Now,
+}
 
 /// The id of a one-letter text that [`Store::clean_index`] adds while it works. No `docs`
 /// row has it (they number from 1), so no search shows it, and one left by a crash is
@@ -851,6 +867,8 @@ impl Store {
             self.conn.execute_batch(NOTES)?;
             self.unlink_changed()?;
             self.remove_unlinked()?;
+            // After a crash the WAL may still have what was deleted before it.
+            self.note_deleted(1);
             self.follow_entries()
         })();
         if checked.is_err() {
@@ -1223,6 +1241,61 @@ impl Store {
             },
             || self.delete_text_row(FILLER),
         )
+    }
+
+    /// Whether a clean-up of the index of texts should run at `now` (Unix time): one is under
+    /// way, or texts were deleted since the last and [`CLEAN_EVERY`] has passed since that one
+    /// began; or at once, after [`Store::clean_texts_soon`].
+    pub fn texts_due(&self, now: i64) -> Result<Due> {
+        if !self.has_content() {
+            return Ok(Due::No);
+        }
+        if self.fts_meta(&TEXTS, SOON)?.unwrap_or(0) != 0 {
+            return Ok(Due::Now);
+        }
+        let state = self.fts_state(&TEXTS)?;
+        // A start in the future: the clock was set back, so it says nothing.
+        let recent = self
+            .fts_meta(&TEXTS, "cleaned")?
+            .is_some_and(|at| at <= now && now - at < CLEAN_EVERY.as_secs() as i64);
+        Ok(if state.cleaning || state.stale && !recent {
+            Due::Idle
+        } else {
+            Due::No
+        })
+    }
+
+    /// Whether a clean-up of the index of texts is under way.
+    pub fn is_cleaning_texts(&self) -> bool {
+        self.fts_state(&TEXTS).is_ok_and(|state| state.cleaning)
+    }
+
+    /// Has a clean-up run without waiting for its week or for an idle moment, once: somebody
+    /// doesn't want some texts kept any more. If one is under way, another follows it.
+    pub fn clean_texts_soon(&self) -> Result<()> {
+        self.set_fts_meta(&TEXTS, SOON, ASKED)
+    }
+
+    /// [`Store::clean_index`] as [`Store::texts_due`] counts it: `now` is kept as the time of a
+    /// clean-up that begins. So one that is stopped again and again doesn't begin anew each day.
+    pub fn clean_texts(&self, pages: u32, now: i64) -> Result<Cleaning> {
+        self.atomic(|| {
+            let state = self.fts_state(&TEXTS)?;
+            if !state.cleaning {
+                if self.fts_meta(&TEXTS, SOON)? == Some(ASKED) {
+                    self.set_fts_meta(&TEXTS, SOON, BEGUN)?;
+                }
+                if state.stale {
+                    self.set_fts_meta(&TEXTS, "cleaned", now)?;
+                }
+            }
+            let step = self.clean_index(pages)?;
+            // Also if traces are left: at the cap on its work it has to end.
+            if step != Cleaning::More && self.fts_meta(&TEXTS, SOON)? == Some(BEGUN) {
+                self.set_fts_meta(&TEXTS, SOON, 0)?;
+            }
+            Ok(step)
+        })
     }
 
     /// Deletes entry `entry`'s text and its row, and takes it off the queue. True if it

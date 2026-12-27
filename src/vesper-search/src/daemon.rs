@@ -624,6 +624,11 @@ impl WriterThread {
             let wait = clean_in.filter(|_| !busy).map_or(wait, |d| d.min(wait));
             // And the next document.
             let wait = read_in.map_or(wait, |d: Duration| d.min(wait));
+            let wait = if engine.may_clean_texts(&gate, store::unix_now(), busy) {
+                Duration::ZERO
+            } else {
+                wait
+            };
             // And the documents' numbers for the status.
             let count_in = reading.as_ref().and_then(Reading::count_in);
             let wait = count_in.map_or(wait, |d| d.min(wait));
@@ -710,12 +715,7 @@ impl WriterThread {
             }
             // Files whose texts may have to go, before anything else is read.
             let settle_in = engine.settle();
-            if let Some(e) = engine.take_texts_error() {
-                match &mut reading {
-                    Some(r) => r.broke(&engine.store, &e),
-                    None => eprintln!("vesper-search: the text index: {}", e.private()),
-                }
-            }
+            texts_broke(&mut engine, &mut reading);
             if reading.is_none() {
                 self.readers.forget();
             }
@@ -728,6 +728,10 @@ impl WriterThread {
             read_in = [read_in, settle_in].into_iter().flatten().min();
             let busy = reading.as_ref().is_some_and(Reading::is_busy);
             let now = store::unix_now();
+            if engine.may_clean_texts(&gate, now, busy) && engine.clean_texts(now) {
+                eprintln!("vesper-search: cleaned the text index of deleted words");
+            }
+            texts_broke(&mut engine, &mut reading);
             if !busy && engine.clean_in(&gate, now).map_err(|e| e.private())? == Some(Duration::ZERO) {
                 // The long part stops when the user is back, on battery, or any command waits
                 // (stopping, turning search off).
@@ -946,6 +950,7 @@ impl WriterThread {
             && (reading.is_asked() || gate.may_recover())
             && !engine.paused
             && !engine.has_work(gate)
+            && !engine.must_clean_texts(store::unix_now())
             // Until then most files have no row, or another one than they will have.
             && engine.store.indexed().unwrap_or(false);
         let names = Names {
@@ -1013,6 +1018,16 @@ fn forget_opens(engine: &mut Engine<Inotify>) -> crate::store::Result<bool> {
     let done = engine.store.checkpoint_names()?;
     engine.needs_checkpoint = !done || engine.store.has_content();
     Ok(done)
+}
+
+/// Tells `reading` of an error for which the engine closed the text index, if there was one.
+fn texts_broke(engine: &mut Engine<Inotify>, reading: &mut Option<Reading>) {
+    if let Some(e) = engine.take_texts_error() {
+        match reading {
+            Some(r) => r.broke(&engine.store, &e),
+            None => eprintln!("vesper-search: the text index: {}", e.private()),
+        }
+    }
 }
 
 /// Deletes the remembered opens that faded out (and any past the cap), then checkpoints.
@@ -1187,25 +1202,25 @@ fn signal_fd() -> io::Result<OwnedFd> {
 mod tests {
     use super::*;
 
-    /// "Off" that comes while another process has the index isn't undone by an "on" from before.
-    #[test]
-    fn a_policy_from_before_the_wait_for_the_index_doesnt_undo_a_newer_one() {
-        let dir = std::env::temp_dir().join(format!("vesper-daemon-{}", std::process::id()));
+    /// A folder of its own for `test`, and the index in it.
+    fn place(test: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("vesper-{test}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let dir = fs::canonicalize(&dir).unwrap();
         let db = dir.join("index.sqlite");
-        let with = |content| Policy {
-            content,
-            ..Policy::default_for(&dir, b"")
-        };
+        (dir, db)
+    }
+
+    /// A writer that isn't running, and what sends it commands.
+    fn writer(db: &Path) -> (WriterThread, Sender<Cmd>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let (notes, _notes) = std::sync::mpsc::channel();
+        let (notes, _) = std::sync::mpsc::channel();
         let wake = Arc::new(EventFd::new().unwrap());
-        let mut w = WriterThread {
+        let w = WriterThread {
             setup: WriterSetup {
-                db: db.clone(),
-                mime: Arc::new(MimeTable::load(&dir)),
+                db: db.to_path_buf(),
+                mime: Arc::new(MimeTable::parse(b"50:text/plain:*.txt\n", b"")),
                 private: Vec::new(),
                 counters: Arc::new(Counters::default()),
                 notes,
@@ -1215,9 +1230,56 @@ mod tests {
             rx,
             wake,
             readers: Readers::start(|| Err(io::Error::other("none")), || ()).unwrap(),
-            deferred: vec![Cmd::Policy(with(true)), Cmd::Pause],
+            deferred: Vec::new(),
             paused: false,
         };
+        (w, tx)
+    }
+
+    /// When a folder isn't to be searched any more, what is left of its texts' words goes first.
+    #[test]
+    fn no_document_is_read_before_a_clean_up_that_was_asked_for() {
+        let (dir, db) = place("reading");
+        let home = dir.join("home");
+        fs::create_dir(&home).unwrap();
+        fs::write(home.join("a.txt"), "an armadillo").unwrap();
+        let (w, _tx) = writer(&db);
+        let policy = Policy::default_for(&home, b"");
+        let store = Store::open_with(&db, Arc::clone(&w.setup.mime)).unwrap();
+        let mut engine = Engine::start(store, &policy, Inotify::new().unwrap(), b"", &[]).unwrap();
+        let gate = Conditions(Arc::clone(&w.setup.counters));
+        gate.0.on_ac.store(true, Ordering::Release);
+        gate.0.idle.store(true, Ordering::Release);
+        while engine.has_work(&gate) {
+            engine.step(&gate, STEP).unwrap();
+        }
+        let content = dir.join("content.sqlite");
+        engine.store.attach_content(&content).unwrap();
+        let mut reading = Reading::new(content, Arc::clone(&w.setup.mime), move || {
+            NeverRead::new(&home, &|_| None)
+        });
+        reading.read_now();
+        engine.store.clean_texts_soon().unwrap();
+        for _ in 0..3 {
+            w.read(&mut reading, &mut engine, &gate);
+            assert!(!reading.is_busy());
+        }
+        assert!(engine.clean_texts(store::unix_now()));
+        w.read(&mut reading, &mut engine, &gate);
+        assert!(reading.is_busy());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// "Off" that comes while another process has the index isn't undone by an "on" from before.
+    #[test]
+    fn a_policy_from_before_the_wait_for_the_index_doesnt_undo_a_newer_one() {
+        let (dir, db) = place("policies");
+        let with = |content| Policy {
+            content,
+            ..Policy::default_for(&dir, b"")
+        };
+        let (mut w, tx) = writer(&db);
+        w.deferred = vec![Cmd::Policy(with(true)), Cmd::Pause];
         let held = store::lock_writer(&db).unwrap();
         tx.send(Cmd::Policy(with(false))).unwrap();
         tx.send(Cmd::Resume).unwrap();
