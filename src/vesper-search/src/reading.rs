@@ -711,9 +711,8 @@ impl Reading {
     fn is_settled(&self, mtime: i64, now: i64) -> bool {
         // What has changed since somebody asked waits as always: or a file that is written to all
         // the time would keep this going.
-        let until = self
-            .now
-            .unwrap_or_else(|| now.saturating_sub(self.limits.settled.as_secs() as i64));
+        let settled = now.saturating_sub(self.limits.settled.as_secs() as i64);
+        let until = self.now.map_or(settled, |asked| asked.max(settled));
         // One from the future says that the clock was wrong.
         mtime <= until || mtime > now
     }

@@ -1,7 +1,8 @@
 vesper-search (0.1.13-1+deb13) trixie; urgency=medium
 
-  * Searching inside documents: the last change to a file that a program
-    keeps in memory isn't missed any more.
+  * Searching inside documents waits until a file that a program keeps in
+    memory has been left alone for a minute, and no longer misses its last
+    change.
 
  -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 17:07:00 +0000
 

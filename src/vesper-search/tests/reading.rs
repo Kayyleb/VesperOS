@@ -30,7 +30,7 @@ use vesper_search::policy::{Policy, with_real};
 use vesper_search::query::parse;
 use vesper_search::reading::{Limits, Names, Readers, Reading, Reason, State};
 use vesper_search::rules::Rules;
-use vesper_search::store::{Cleaning, Store};
+use vesper_search::store::{Cleaning, Store, unix_now};
 use vesper_search::text_search::{Gate, TextSearch};
 
 const NOW: i64 = 1_800_000_000;
@@ -438,7 +438,7 @@ fn a_file_changed_just_now_waits_unless_somebody_asks() {
     // One that changes after that isn't what was asked for.
     let later = home.path("later.txt");
     write(&later, "capybara");
-    set_mtime(&later, vesper_search::store::unix_now() as u64 - 60);
+    set_mtime(&later, unix_now() as u64 - 60);
     home.event("later.txt");
     home.read();
     assert!(!home.found("capybara"));
@@ -448,26 +448,66 @@ fn a_file_changed_just_now_waits_unless_somebody_asks() {
 /// the same time.
 #[test]
 fn a_file_changed_without_a_word_waits_by_its_own_time() {
-    let mut home = Home::new(&[("mapped.txt", "armadillo"), ("old.txt", "capybara")]);
-    home.reading.limits.settled = Duration::from_secs(3);
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    let mut home = Home::with(&[("mapped.txt", "armadillo")], move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        Worker::spawn(Path::new(PROGRAM))
+    });
+    home.reading.limits.settled = Duration::from_secs(10);
     let file = home.path("mapped.txt");
-    let just_now = vesper_search::store::unix_now() as u64;
+    let just_now = unix_now() as u64;
     for text in ["pangolin", "okapi"] {
         write(&file, text);
         set_mtime(&file, just_now);
         home.read();
-        assert!(!home.found("pangolin") && !home.found("okapi") && home.found("capybara"));
-        assert_eq!(home.counts(), (1, 0, 1), "it stays in the queue");
+        assert_eq!(home.counts(), (0, 0, 1), "it stays in the queue");
     }
-    let until = Instant::now() + Duration::from_secs(20);
+    assert_eq!(started.load(Ordering::Relaxed), 0, "nobody opened it");
+    let until = Instant::now() + Duration::from_secs(40);
     while !home.found("okapi") {
         assert!(Instant::now() < until, "never read");
         std::thread::sleep(Duration::from_millis(100));
         home.read();
     }
-    let waited = vesper_search::store::unix_now() as u64 - just_now;
-    assert!(waited >= 3 && !home.found("pangolin"), "{waited} s");
-    assert_eq!(home.counts(), (2, 0, 0));
+    let waited = unix_now() as u64 - just_now;
+    assert!(waited >= 10 && !home.found("pangolin"), "{waited} s");
+    assert_eq!(home.counts(), (1, 0, 0));
+}
+
+/// The same between the look at it and its reading.
+#[test]
+fn a_file_changed_without_a_word_as_it_is_read_waits_too() {
+    let mut home = Home::with(&[("mapped.txt", "armadillo")], || {
+        std::thread::sleep(Duration::from_millis(700));
+        Worker::spawn(Path::new(PROGRAM))
+    });
+    // The first task has the file open and waits for its helper; the second opens it after that.
+    home.send();
+    home.restart(1 << 30);
+    home.reading.limits.settled = Duration::from_secs(3600);
+    home.send();
+    write(&home.path("mapped.txt"), "pangolin");
+    home.read();
+    assert_eq!(home.counts(), (0, 0, 1));
+    assert!(!home.found("armadillo") && !home.found("pangolin"));
+}
+
+/// While somebody waits for all that was there, one that changed since isn't held up for long.
+#[test]
+fn a_file_that_settled_since_somebody_asked_is_read() {
+    let mut home = Home::new(&[("a.txt", "armadillo")]);
+    home.reading.limits.settled = Duration::from_secs(1);
+    home.reading.read_now();
+    std::thread::sleep(Duration::from_secs(4));
+    write(&home.path("b.txt"), "pangolin");
+    // Changed after somebody asked, and long enough ago.
+    set_mtime(&home.path("b.txt"), unix_now() as u64 - 2);
+    home.event("b.txt");
+    home.send();
+    let _ = home.woken.recv_timeout(Duration::from_secs(20));
+    home.step(false);
+    assert!(home.reading.is_asked() && home.found("pangolin"));
 }
 
 #[test]
