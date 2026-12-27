@@ -6,7 +6,7 @@
 # captured frame with >=10% of pixels within 6 per RGB channel qualifies, and
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
 # bar) at least 1% of the pixels must be something else than bare sky: its icons and clock
-# (about 4%). An idle lock screen shows only the wallpaper there, a blank display no sky at all.
+# (4 to 6%). An idle lock screen shows only the wallpaper there, a blank display no sky at all.
 # Where the test needs the guest to run something, it types one short line into KRunner that
 # names a step of guest-steps.sh, which QEMU hands to the guest as a file (-fw_cfg). The
 # steps run in the user's session and answer on the second UART; see that file's top, and

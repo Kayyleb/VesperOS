@@ -19,14 +19,23 @@ Item {
     width: 100
     height: 100
 
+    // The bar's window, as Plasma's PanelView: 0 adaptive, 1 opaque, 2 translucent.
+    Window {
+        id: bar
+        property int opacityMode: 0
+        width: 100
+        height: 32
+        visible: true
+    }
+
     TestCase {
         name: "SearchButton"
         when: windowShown
 
-        function make() {
+        function make(parent = root) {
             const component = Qt.createComponent("searchbutton/main.qml");
             compare(component.status, Component.Ready, component.errorString());
-            const button = component.createObject(root);
+            const button = component.createObject(parent);
             verify(button);
             return button;
         }
@@ -49,7 +58,25 @@ Item {
             compare(panel.backgroundHints, PlasmaCore.Types.DefaultBackground);
             Plasmoid.location = PlasmaCore.Types.TopEdge;
             compare(panel.backgroundHints, PlasmaCore.Types.NoBackground);
+            // Without the button the bar is as Plasma has it.
             button.destroy();
+            tryCompare(panel, "backgroundHints", PlasmaCore.Types.DefaultBackground);
+        }
+
+        function test_a_bar_set_to_opaque_has_its_background() {
+            const panel = Plasmoid.containment;
+            panel.backgroundHints = PlasmaCore.Types.DefaultBackground;
+            Plasmoid.location = PlasmaCore.Types.TopEdge;
+            bar.opacityMode = 1;
+            const button = make(bar.contentItem);
+            compare(panel.backgroundHints, PlasmaCore.Types.DefaultBackground);
+            for (const [mode, hints] of [[2, PlasmaCore.Types.NoBackground], [1, PlasmaCore.Types.DefaultBackground],
+                                         [0, PlasmaCore.Types.NoBackground]]) {
+                bar.opacityMode = mode;
+                compare(panel.backgroundHints, hints, "opacity " + mode);
+            }
+            button.destroy();
+            tryCompare(panel, "backgroundHints", PlasmaCore.Types.DefaultBackground);
         }
 
         function test_it_opens_the_launcher() {

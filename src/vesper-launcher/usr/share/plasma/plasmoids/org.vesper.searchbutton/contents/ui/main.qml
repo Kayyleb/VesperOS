@@ -26,13 +26,19 @@ PlasmoidItem {
 
     // The top bar is only its icons and the clock, right on the wallpaper: no fill, no edge, no
     // shadow, no blur. The theme can't say so, because all panels share its shadow, and the dock
-    // keeps that. A bar without this button, or at another edge, has Plasma's usual background.
+    // keeps that. A bar without this button, or at another edge, has Plasma's usual background,
+    // and so has one that was set to Opaque in its settings: 1 is that in Plasma's PanelView,
+    // the bar's window, which has no names for QML.
     Binding {
         target: Plasmoid.containment
         property: "backgroundHints"
         value: PlasmaCore.Types.NoBackground
-        when: Plasmoid.location === PlasmaCore.Types.TopEdge
+        when: !root.gone && Plasmoid.location === PlasmaCore.Types.TopEdge
+            && root.Window.window?.opacityMode !== 1
     }
+    // A Binding gives the old value back when its condition ends, but not when it is deleted.
+    property bool gone: false
+    Component.onDestruction: gone = true
 
     function openLauncher() {
         DBus.SessionBus.asyncCall({
