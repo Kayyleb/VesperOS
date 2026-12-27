@@ -418,7 +418,8 @@ The size limit (#115, `Store::evict` and `Reading::fit`):
 - A lower limit is kept to at once, on battery too: texts are dropped, the index is cleaned, and the free
   pages are given back, 4 MiB at a time.
 - With 3,000 documents on Debian and a limit of 64 MiB, the file was never larger than 60 MiB. Lowered from
-  1024 with 98 MiB in use, on battery, status and searches took at most 7 ms meanwhile.
+  1024 with 98 MiB in use, on battery, the file was within it after 2.2 s, and status and searches took
+  at most 7 ms meanwhile.
 - `vesper-search index --content` has no limit: it is for an index of one's own.
 
 **Kept current** (each change below removes the text in the same writer batch as the

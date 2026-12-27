@@ -730,6 +730,8 @@ impl WriterThread {
             let now = store::unix_now();
             if engine.may_clean_texts(&gate, now, busy) && engine.clean_texts(now) {
                 eprintln!("vesper-search: cleaned the text index of deleted words");
+                // There is space again: for the next document, or to give back to the disk.
+                read_in = Some(Duration::ZERO);
             }
             texts_broke(&mut engine, &mut reading);
             if !busy && engine.clean_in(&gate, now).map_err(|e| e.private())? == Some(Duration::ZERO) {
@@ -968,8 +970,12 @@ impl WriterThread {
             );
         }
         // A text that was replaced is in the WAL.
-        engine.needs_checkpoint |= engine.store.take_deleted() || engine.store.owes_texts();
-        next
+        let owes = engine.store.owes_texts();
+        let gone = engine.store.take_deleted();
+        engine.needs_checkpoint |= gone || owes;
+        // The WAL is emptied at once, not when a retry is due: until then the file is as large as
+        // before. Texts that are owed go a few at a time, with a pause.
+        if gone && !owes { Some(Duration::ZERO) } else { next }
     }
 
     fn publish_content(&self, engine: &Engine<Inotify>, reading: Option<&mut Reading>) {
