@@ -146,12 +146,11 @@ impl NeverRead {
         NeverRead::new(Path::new(&home), &|name| std::env::var_os(name))
     }
 
-    /// With `places` that the user chose besides (`content_exclude` in the policy).
+    /// With `places` that the user chose besides (`content_exclude` in the policy), links in them
+    /// followed already ([`crate::policy::with_real`]): this is asked often, and a place may be on a
+    /// network drive that doesn't answer.
     pub fn with(mut self, places: &[PathBuf]) -> NeverRead {
-        for place in places {
-            self.private.extend(fs::canonicalize(place));
-            self.private.push(place.clone());
-        }
+        self.private.extend_from_slice(places);
         self.private.sort();
         self.private.dedup();
         self

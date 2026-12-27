@@ -26,7 +26,7 @@ use vesper_search::extract_worker;
 use vesper_search::live::Engine;
 use vesper_search::mime::MimeTable;
 use vesper_search::never_read::NeverRead;
-use vesper_search::policy::Policy;
+use vesper_search::policy::{Policy, with_real};
 use vesper_search::query::parse;
 use vesper_search::reading::{Limits, Names, Readers, Reading, Reason, State};
 use vesper_search::store::{Cleaning, Store};
@@ -107,6 +107,8 @@ struct Home {
     readers: Readers,
     woken: Receiver<()>,
     chosen: Chosen,
+    /// Search roots inside home.
+    roots: Vec<&'static str>,
 }
 
 impl Home {
@@ -142,6 +144,7 @@ impl Home {
             readers,
             woken,
             chosen,
+            roots: Vec::new(),
         }
     }
 
@@ -189,11 +192,23 @@ impl Home {
     fn choose(&mut self, folders: &[&str]) {
         let folders: Vec<PathBuf> = folders.iter().map(|f| self.path(f)).collect();
         let mut policy = policy(&self.path(""), &[]);
-        policy.content_excludes = folders.clone();
+        policy.roots.extend(self.roots.iter().map(|f| self.path(f)));
+        policy.content_excludes = with_real(&folders);
         self.engine.set_policy(&policy, b"").unwrap();
-        *self.chosen.lock().unwrap() = folders;
+        *self.chosen.lock().unwrap() = policy.content_excludes;
         self.engine.never_changed().unwrap();
         self.reading.never_changed();
+    }
+
+    /// Looks at what was noted, as the daemon does on battery too.
+    fn settle(&mut self) {
+        while self
+            .engine
+            .settle()
+            .is_some_and(|wait| wait < Duration::from_secs(3))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// As when the daemon starts again, with another limit.
@@ -500,13 +515,7 @@ fn a_folder_the_user_chose_has_no_text_but_is_found_by_name() {
     home.event("a.txt");
     home.event_in("diary", "a.txt");
     home.event_in("diary", "e.txt");
-    while home
-        .engine
-        .settle()
-        .is_some_and(|wait| wait < Duration::from_secs(3))
-    {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    home.settle();
     home.read_and_clean();
     assert!(
         home.engine
@@ -525,6 +534,101 @@ fn a_folder_the_user_chose_has_no_text_but_is_found_by_name() {
     home.choose(&[]);
     home.read_and_clean();
     assert!(home.found("narwhal"));
+}
+
+/// Whatever the place is: above the search root, home itself, a folder with a root of its own inside,
+/// a link, a single file.
+#[test]
+fn no_text_is_left_below_any_chosen_place() {
+    let link = |home: &Home| {
+        std::os::unix::fs::symlink(home.path("diary"), home.path("link")).unwrap();
+    };
+    for (place, left) in [
+        ("/", 0),
+        ("..", 0),
+        ("", 0),
+        ("diary", 1),
+        ("link", 1),
+        ("diary/b.txt", 2),
+        ("not there", 3),
+    ] {
+        let mut home = Home::new(&[
+            ("a.txt", "an armadillo"),
+            ("diary/b.txt", "a pangolin"),
+            ("diary/in/c.txt", "a narwhal"),
+        ]);
+        link(&home);
+        // `diary/in` is a root of its own.
+        home.roots = vec!["diary/in"];
+        home.choose(&[]);
+        drain(&mut home.engine, &Allow);
+        home.read_and_clean();
+        assert_eq!(home.counts().0, 3, "{place}");
+        // `..` is refused by the policy: the folder above is meant.
+        let above = home.path("").parent().unwrap().to_path_buf();
+        let chosen = if place == ".." {
+            above.to_str().unwrap()
+        } else {
+            place
+        };
+        home.choose(&[chosen]);
+        home.settle();
+        assert_eq!(home.counts().0, left, "{place}");
+        home.read_and_clean();
+        assert_eq!(home.counts().0, left, "{place}");
+        home.choose(&[]);
+        home.read_and_clean();
+        assert_eq!(home.counts().0, 3, "{place}");
+    }
+}
+
+#[test]
+fn a_place_chosen_again_after_the_index_was_closed_has_no_text() {
+    let mut home = Home::new(&[("diary/b.txt", "a pangolin")]);
+    home.read_and_clean();
+    home.choose(&["diary"]);
+    home.settle();
+    assert_eq!(home.counts().0, 0);
+    // Off, taken in again, on, left out again.
+    home.engine.store.detach_content().unwrap();
+    home.choose(&[]);
+    home.restart(1 << 30);
+    home.read_and_clean();
+    assert!(home.found("pangolin"));
+    home.choose(&["diary"]);
+    home.settle();
+    assert_eq!(home.counts().0, 0);
+}
+
+/// The policy was changed while no daemon ran, and the index is from before there were such places.
+#[test]
+fn places_chosen_before_the_start_have_their_words_cleaned_at_once() {
+    let mut home = Home::new(&[("diary/b.txt", "a pangolin"), ("a.txt", "an armadillo")]);
+    home.read_and_clean();
+    assert!(!home.engine.must_clean_texts(NOW));
+    rusqlite::Connection::open(home.dir.path("index.sqlite"))
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'content_excludes'", [])
+        .unwrap();
+    home.choose(&["diary"]);
+    assert!(home.engine.must_clean_texts(NOW));
+}
+
+/// Another file that is being read when the list changes is read right after, not much later.
+#[test]
+fn a_file_under_way_elsewhere_is_read_all_the_same() {
+    let mut home = Home::new(&[("other/b.txt", "a pangolin"), ("diary/a.txt", "a narwhal")]);
+    home.reading.limits.later = Duration::from_secs(3600);
+    home.send();
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    home.choose(&["diary"]);
+    home.read_and_clean();
+    home.choose(&["nowhere"]);
+    home.send();
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    home.choose(&["other/nothing"]);
+    home.read_and_clean();
+    assert!(home.found("pangolin") && home.found("narwhal"));
 }
 
 #[test]

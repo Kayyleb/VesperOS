@@ -30,7 +30,7 @@ use crate::inotify::Inotify;
 use crate::live::{Engine, Gate, Notify, STEP};
 use crate::mime::MimeTable;
 use crate::never_read::NeverRead;
-use crate::policy::Policy;
+use crate::policy::{Policy, with_real};
 use crate::reading::{self, Names, Readers, Reading, Reason};
 use crate::store::{self, Rewrite, Store};
 
@@ -1172,16 +1172,8 @@ pub fn resolved(policy: &Policy) -> Policy {
             *path = real;
         }
     }
-    let mut excludes = Vec::new();
-    for path in &policy.excludes {
-        excludes.push(path.clone());
-        if let Ok(real) = fs::canonicalize(path) {
-            if !excludes.contains(&real) {
-                excludes.push(real);
-            }
-        }
-    }
-    p.excludes = excludes;
+    p.excludes = with_real(&policy.excludes);
+    p.content_excludes = with_real(&policy.content_excludes);
     p
 }
 

@@ -455,6 +455,7 @@ fn policy_rules() -> Result<Option<(Rules, Policy)>, Fail> {
             *r = real;
         }
     }
+    p.content_excludes = policy::with_real(&p.content_excludes);
     Ok(Some((
         Rules::new(p.roots.clone(), p.excludes.clone(), p.hidden)
             .with_default_excludes()

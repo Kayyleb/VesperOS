@@ -627,8 +627,10 @@ What removes a text:
   - `content_exclude=` in the policy, `vesper-search ctl content exclude|include PATH`, and
     `AddContentExclude` and `RemoveContentExclude`. A sandboxed app may add one, not take one out;
   - they count as private places (`NeverRead::with`), so all that holds for `~/.ssh` holds for them:
-    links are followed, moving a file in takes its text away, and a query asks again;
-  - leaving one out deletes its texts at once, on battery and paused too, then cleans the index;
+    moving a file in takes its text away, and a query asks again. Links are followed when the policy
+    is read or changed, as for the folders left out by name;
+  - leaving one out has the file of every text looked at again, which deletes its texts at once, on
+    battery and paused too, then the index is cleaned. Any other change of the list does so too;
   - taking one in again has its files read the next time documents are, whenever they were read last.
 - **The user chooses** groups (`content_types`, default all that are built) and folders
   whose names are indexed but whose text isn't (`content_exclude`), on top of the names

@@ -190,7 +190,7 @@ impl Reason {
             Reason::NoIndex => Some("the index for the text of documents can't be opened"),
             Reason::IndexError => Some("the text of documents can't be stored; tried again later"),
             Reason::PrivateHome => Some(
-                "nothing in the home folder is read: it is marked as a place for keys, caches or programs' data",
+                "nothing in the home folder is read: it is left out, or marked as a place for keys, caches or programs' data",
             ),
             Reason::NotDeleted => Some("the text of documents can't be deleted; turn it off again"),
         }
@@ -780,6 +780,10 @@ impl Reading {
         }
         self.no_helper = None;
         self.next_file = Instant::now() + self.limits.pause;
+        if self.never.is_none() {
+            // What may be read changed meanwhile, for this one perhaps. It is asked again first.
+            return store.queue_document(id);
+        }
         // It may be somewhere else by now, or not to be indexed any more. What its folder says is
         // asked again by `keep`.
         let path = store.path_of(id, &mut HashMap::new())?;

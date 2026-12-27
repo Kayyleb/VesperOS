@@ -378,6 +378,22 @@ impl Policy {
     }
 }
 
+/// `paths`, and where those that are links or below one lead: either may be what is looked at.
+pub fn with_real(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for path in paths {
+        for p in [Some(path.clone()), fs::canonicalize(path).ok()]
+            .into_iter()
+            .flatten()
+        {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+    }
+    all
+}
+
 /// The policy file's folder, made (private) if it isn't there.
 fn make_folder(path: &Path) -> io::Result<&Path> {
     let dir = path

@@ -436,7 +436,8 @@ fn a_folder_can_be_left_out_and_taken_in_again() {
     let diary = diary.to_str().unwrap();
     run(&env, &["ctl", "content", "exclude", diary]);
     wait("the text to go", 20, || with_word(&env, "pangolin") == 0);
-    assert_eq!(number(&c, "content_docs"), 1);
+    // Counted once a second at most.
+    wait("the status to say so", 5, || number(&c, "content_docs") == 1);
     assert!(!run(&env, &["query", "pangolin"]).contains("b.txt"));
     // By name as before, in the launcher too.
     assert!(run(&env, &["query", "b.txt"]).contains("diary/b.txt"));
