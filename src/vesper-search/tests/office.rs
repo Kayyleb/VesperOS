@@ -627,6 +627,8 @@ fn passwords_and_keys_are_noticed() {
         ("Login *", "Password (old)"),
         ("User?", "Password – new"),
         ("*E-mail", "Password #1"),
+        ("Site", "User name, password"),
+        ("Login; password", "Site"),
         ("User</w:t><w:br/><w:t>name", "Password"),
     ] {
         assert!(secret(&word(&headed(user, password))), "{user}, {password}");

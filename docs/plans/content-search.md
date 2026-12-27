@@ -916,7 +916,7 @@ Every step's PR updates the README for what it ships, and only that.
    - A helper that read an office file reads no other file. Limits: 256 MiB a file, 10,000
      members, 64 MiB unpacked of one and 256 MiB of all, 256 elements inside each other.
    - The helper may now also call `pread64`: a ZIP archive's list is at its end.
-   - A document with a table row that has a cell for a password's heading and one for a user's is
+   - A document with a table row that has a password's heading and a user's, in English, is
      never kept, wherever that row is. So "Forgot password" beside "User guide" keeps a document
      out too. Not noticed: a table with its headings one below the other (User, bob; Password, …).
    - The Microsoft files are from the Open XML SDK's tests (MIT), not from Word Online: those

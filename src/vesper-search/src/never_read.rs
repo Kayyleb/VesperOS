@@ -415,7 +415,8 @@ fn is_password_table(text: &str) -> bool {
 pub fn secret_table(text: &str) -> bool {
     let heading = |cell: &str| {
         let cell = cell.trim_start_matches(|c: char| !c.is_alphanumeric());
-        let end = cell.find(|c: char| !(c.is_alphanumeric() || " _-./".contains(c)));
+        // Two headings in one cell stay: "User, password".
+        let end = cell.find(|c: char| !(c.is_alphanumeric() || " _-./,;".contains(c)));
         cell[..end.unwrap_or(cell.len())].to_string()
     };
     text.lines().filter(|l| l.contains('\t')).any(|l| {
