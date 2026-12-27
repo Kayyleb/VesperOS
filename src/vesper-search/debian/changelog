@@ -1,3 +1,11 @@
+vesper-search (0.1.13-1+deb13) trixie; urgency=medium
+
+  * Searching inside documents waits until a file that a program keeps in
+    memory has been left alone for a minute, and no longer misses its last
+    change.
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 17:07:00 +0000
+
 vesper-search (0.1.12-1+deb13) trixie; urgency=medium
 
   * A change that fails, on a full disk for example, never leaves the index

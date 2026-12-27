@@ -215,8 +215,17 @@ as an extra layer.
     before its text is stored; whether it holds a secret, in the helper (on all it read) and
     here (on what came back); its identity, before and after. A file changed less than 20 ms
     ago waits that long, as a second change could get the same time;
-  - a known limit: a program that keeps a file mapped in memory can change it a second time
-    without the file's times changing. Such a change is found with the file's next one;
+  - a program that keeps a file mapped in memory can change it a second time without the file's
+    times changing, until the kernel has written the first change to the disk: after about 35 s
+    with its defaults (it writes what is 30 s old and looks every 5 s). So the service reads a
+    file only once its own time on the disk is 60 s old, whatever the index has: inotify doesn't
+    tell of such changes (#127). Measured on Debian 13 with ext4: four files that were changed
+    all the time for 100 s went 18 s at most without a new time. What stays:
+    - without the wait (`ctl content now`, `index --content`), with a slow disk or kernel
+      settings that keep changes in memory for longer, and in the live session, whose files are
+      never written to a disk, a second change can be missed until the file's next one;
+    - a change through a mapping is found when the program closes the file, or at the next check
+      of all folders;
   - the folder is opened from `/` down without following a link, then the file from it. The
     file has to be on the same mount as its folder (by mount id: on the live session's overlay
     a file has another device number than its folder);

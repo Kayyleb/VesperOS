@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use crate::content::{Counts, Due};
+use crate::content::{Counts, Due, Identity};
 use crate::documents::{Done, Text, group_of, keep, look, read_file};
 use crate::extract::{Group, Helpers, Outcome, Worker};
 use crate::mime::MimeTable;
@@ -702,15 +702,39 @@ impl Reading {
     /// The file to read next.
     fn next(&self, store: &Store) -> Result<Option<i64>> {
         let now = unix_now();
+        store.next_document(&|id, mtime| {
+            self.is_settled(mtime, now) && self.put_off.get(&id).is_none_or(Wait::is_over)
+        })
+    }
+
+    /// Whether a file that changed at `mtime` may be read `now`, both in Unix time.
+    fn is_settled(&self, mtime: i64, now: i64) -> bool {
         // What has changed since somebody asked waits as always: or a file that is written to all
         // the time would keep this going.
-        let until = self
-            .now
-            .unwrap_or_else(|| now.saturating_sub(self.limits.settled.as_secs() as i64));
-        store.next_document(&|id, mtime| {
-            // One from the future says that the clock was wrong.
-            (mtime <= until || mtime > now) && self.put_off.get(&id).is_none_or(Wait::is_over)
-        })
+        let settled = now.saturating_sub(self.limits.settled.as_secs() as i64);
+        let until = self.now.map_or(settled, |asked| asked.max(settled));
+        // One from the future says that the clock was wrong.
+        mtime <= until || mtime > now
+    }
+
+    /// Leaves entry `id` alone if its file changed just now, by its own time (`file`): nobody
+    /// tells of changes that a program makes to a file it keeps in memory, so the index may have
+    /// an older one. And two such changes can have the same time, until the kernel has written
+    /// the first to the disk, half a minute later. Read in between, the second would be missed.
+    fn wait_for(&mut self, store: &Store, id: i64, file: &Identity) -> Result<bool> {
+        let (mtime, now) = (file.mtime_ns.div_euclid(1_000_000_000), unix_now());
+        if self.is_settled(mtime, now) {
+            return Ok(false);
+        }
+        let wait = self
+            .limits
+            .settled
+            .saturating_sub(Duration::from_secs((now - mtime) as u64));
+        let tries = self.put_off.get(&id).map_or(0, |w| w.tries);
+        let until = Instant::now() + wait.max(Duration::from_secs(1));
+        self.put_off.insert(id, Wait { until, tries });
+        store.queue_document(id)?;
+        Ok(true)
     }
 
     /// Looks at entry `id`: whether it has to be read. If not, it is done with.
@@ -728,12 +752,19 @@ impl Reading {
         };
         let may = names.rules.allows(&path) && never.file(&path).is_none();
         match look(store, id, &path, group, may)? {
-            None => Ok(Some(UnderWay {
-                id,
-                path,
-                group,
-                stop: Arc::default(),
-            })),
+            None => {
+                if let Some(file) = Identity::of_file(&path) {
+                    if self.wait_for(store, id, &file)? {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(UnderWay {
+                    id,
+                    path,
+                    group,
+                    stop: Arc::default(),
+                }))
+            }
             Some(Done::Later) => {
                 self.put_off(store, id)?;
                 Ok(None)
@@ -788,6 +819,12 @@ impl Reading {
         if self.never.is_none() {
             // What may be read changed meanwhile, for this one perhaps. It is asked again first.
             return store.queue_document(id);
+        }
+        if let Some(text) = &read {
+            // Changed after it was looked at.
+            if self.wait_for(store, id, &text.identity)? {
+                return Ok(());
+            }
         }
         // It may be somewhere else by now, or not to be indexed any more. What its folder says is
         // asked again by `keep`.
