@@ -32,10 +32,10 @@ use vesper_search::{showable, stored_rules};
 const USAGE: &str = "usage:
   vesper-search index [--db FILE] [--exclude DIR]... [--hidden] [--content] ROOT...
   vesper-search query [--db FILE] [--limit N] [-0] TEXT...
-  vesper-search daemon [--db FILE]
+  vesper-search daemon [--db FILE] [--own-helpers]
   vesper-search ctl COMMAND (status, policy, pause, resume, reindex, on, off,
                     add PATH, remove PATH, exclude PATH, include PATH,
-                    hidden on|off, reset)
+                    hidden on|off, reset, content now)
 
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
 query   prints the paths of the best matches, one per line; TEXT may hold the
@@ -48,6 +48,8 @@ ctl     file search's controls: through the daemon when it runs, else on the
 --content  also reads the text documents and keeps their text beside FILE, never those
         that are hidden or look like keys or passwords. Needs --db: search inside documents
         isn't switched on yet. Without it, a text index beside FILE is deleted
+--own-helpers  starts the helpers that read documents itself instead of asking systemd, which
+        locks them in better: for tests
 -0      ends each path with a NUL byte instead (a name may contain a newline), and
         prints no text
 --db    the index file (default: $XDG_STATE_HOME/vesper/search/index.sqlite)
@@ -156,6 +158,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
     let mut documents = false;
     let mut limit: usize = 20;
     let mut nul = false;
+    let mut own_helpers = false;
     let mut rest: Vec<OsString> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -166,6 +169,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
             Some("--hidden") if command == "index" => hidden = true,
             Some("--content") if command == "index" => documents = true,
             Some("-0") if command == "query" => nul = true,
+            Some("--own-helpers") if command == "daemon" => own_helpers = true,
             Some("--limit") if command == "query" => {
                 let v = value(&mut args, "--limit")?;
                 limit = v
@@ -206,7 +210,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
         )),
         Some("index") => index(&db, rest, excludes, hidden, default, documents),
         Some("query") => query(&db, rest, limit, nul, default),
-        Some("daemon") if rest.is_empty() => daemon(&db),
+        Some("daemon") if rest.is_empty() => daemon(&db, own_helpers),
         Some("daemon") => Err(Fail::Usage("daemon takes no arguments".into())),
         _ => Err(Fail::Usage(format!(
             "unknown command {}",
@@ -367,18 +371,24 @@ fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<
 }
 
 #[cfg(target_os = "linux")]
-fn daemon(db: &Path) -> Result<(), Fail> {
+fn daemon(db: &Path, own_helpers: bool) -> Result<(), Fail> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
         .ok_or_else(|| Fail::Other("HOME is not set".into()))?;
     let policy = policy::default_path().ok_or_else(|| Fail::Other("HOME is not set".into()))?;
     let db = std::path::absolute(db)?;
-    vesper_search::daemon::run(&vesper_search::daemon::Options { db, policy, home }).map_err(Fail::Other)
+    vesper_search::daemon::run(&vesper_search::daemon::Options {
+        db,
+        policy,
+        home,
+        own_helpers,
+    })
+    .map_err(Fail::Other)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn daemon(_: &Path) -> Result<(), Fail> {
+fn daemon(_: &Path, _: bool) -> Result<(), Fail> {
     Err(Fail::Other("the daemon needs Linux (inotify)".into()))
 }
 

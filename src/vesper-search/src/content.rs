@@ -26,7 +26,7 @@
 //!   words' places in the index, leave the file (and, after a checkpoint, the WAL). One
 //!   trace stays: a word that began a page of the index, or its first letters, stays as the
 //!   page's key in `texts_idx`. [`Store::clean_index`] removes those.
-//! - `pending`: files waiting for extraction (used from step 2a).
+//! - `pending`: files waiting to be read, for the daemon ([`Store::queue_documents`]).
 //! - `meta`: the schema version and the names index's incarnation this index's ids
 //!   belong to. While they differ (the names index was rebuilt), content search finds
 //!   nothing until [`Store::rekey_content`] maps the rows to the new ids.
@@ -87,16 +87,19 @@ pub const FILE_NAME: &str = "content.sqlite";
 /// indexes in one folder have one each. If `db` is a link, beside what it points to.
 pub fn path_beside(db: &Path) -> Result<PathBuf> {
     let mut path = follow_link(db)?;
-    let name = path.file_name().ok_or(Error::NotAnIndex)?;
-    let name = if name == "index.sqlite" {
-        OsString::from(FILE_NAME)
-    } else {
-        let mut name = name.to_owned();
-        name.push(".content");
-        name
-    };
+    let name = name_beside(path.file_name().ok_or(Error::NotAnIndex)?);
     path.set_file_name(name);
     Ok(path)
+}
+
+/// The name of the content index beside a names index called `name` ([`path_beside`]).
+pub fn name_beside(name: &OsStr) -> OsString {
+    if name == "index.sqlite" {
+        return OsString::from(FILE_NAME);
+    }
+    let mut name = name.to_owned();
+    name.push(".content");
+    name
 }
 
 /// FTS5's tokenizer for document text: case folded, Latin diacritics removed, and
@@ -303,6 +306,17 @@ impl DocState {
             DocState::Stale => "stale",
         }
     }
+}
+
+/// Which files are documents, by their names: the name and version of a document's reader.
+pub type Pick<'a> = dyn Fn(&[u8]) -> Option<(&'static str, i64)> + 'a;
+
+/// The content index in numbers ([`Store::content_counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    pub texts: u64,
+    pub failed: u64,
+    pub waiting: u64,
 }
 
 /// What a re-key did.
@@ -1313,6 +1327,120 @@ impl Store {
         }
         files.sort_by_key(|&(mtime, id, _)| std::cmp::Reverse((mtime, id)));
         Ok(files.into_iter().map(|(_, id, picked)| (id, picked)).collect())
+    }
+
+    // ---- The queue ----
+
+    /// Queues every indexed file that `pick` takes for a document (giving its reader's name and
+    /// version) and that such a reader hasn't read yet, and lets go of the texts of files that
+    /// aren't documents any more (renamed, say): [`Store::checkpoint`] deletes them. How many
+    /// texts were let go of. Reads every name in the index.
+    pub fn queue_documents(&self, pick: &Pick<'_>) -> Result<usize> {
+        let mut queued = Vec::new();
+        let mut dropped = Vec::new();
+        {
+            let mut st = self.conn.prepare(
+                "SELECT e.id, e.mtime, e.raw, d.grp, d.ver
+                 FROM main.entries e LEFT JOIN content.docs d ON d.entry = e.id
+                 WHERE e.parent != 0 AND NOT e.is_dir",
+            )?;
+            let mut rows = st.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let read = match row.get::<_, Option<i64>>(4)? {
+                    Some(version) => Some((row.get::<_, String>(3)?, version)),
+                    None => None,
+                };
+                match pick(row.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?) {
+                    Some((group, version)) => {
+                        if !read.is_some_and(|(g, v)| g == group && v == version) {
+                            queued.push([id, row.get(1)?]);
+                        }
+                    }
+                    None if read.is_some() => dropped.push(id),
+                    None => {}
+                }
+            }
+        }
+        self.atomic(|| {
+            for file in &queued {
+                self.conn
+                    .prepare_cached("INSERT OR REPLACE INTO content.pending(id, mtime) VALUES (?1, ?2)")?
+                    .execute(*file)?;
+            }
+            for id in &dropped {
+                self.conn
+                    .prepare_cached("UPDATE content.docs SET entry = NULL WHERE entry = ?1")?
+                    .execute([id])?;
+            }
+            Ok(())
+        })?;
+        Ok(dropped.len())
+    }
+
+    /// The queued file that changed last, of those `ready` says yes to (its entry, and when it
+    /// changed).
+    pub fn next_document(&self, ready: &dyn Fn(i64, i64) -> bool) -> Result<Option<i64>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT id, mtime FROM content.pending ORDER BY mtime DESC, id DESC")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            if ready(id, row.get(1)?) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Puts entry `entry` in the queue, if there still is one.
+    pub fn queue_document(&self, entry: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO content.pending(id, mtime)
+                 SELECT id, mtime FROM main.entries WHERE id = ?1 AND NOT is_dir",
+            )?
+            .execute([entry])?;
+        Ok(())
+    }
+
+    /// Takes entry `entry` off the queue.
+    pub fn unqueue_document(&self, entry: i64) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM content.pending WHERE id = ?1")?
+            .execute([entry])?;
+        Ok(())
+    }
+
+    /// The bytes of the content index's file that are in use. Not those of its free pages, which
+    /// later texts fill before the file grows, nor those of its WAL.
+    pub fn content_size(&self) -> Result<u64> {
+        let number = |what: &str| -> Result<u64> {
+            let sql = format!("PRAGMA content.{what}");
+            let n: i64 = self.conn.query_row(&sql, [], |r| r.get(0))?;
+            Ok(n.max(0) as u64)
+        };
+        let pages = number("page_count")?.saturating_sub(number("freelist_count")?);
+        Ok(pages * number("page_size")?)
+    }
+
+    /// How many files have a text, how many the helper broke on, and how many wait to be read.
+    pub fn content_counts(&self) -> Result<Counts> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FILTER (WHERE bytes > 0),
+                    count(*) FILTER (WHERE state NOT IN ('ok', 'partial', 'empty', 'skipped')),
+                    (SELECT count(*) FROM content.pending)
+             FROM content.docs WHERE entry IS NOT NULL",
+            [],
+            |r| {
+                Ok(Counts {
+                    texts: r.get::<_, i64>(0)? as u64,
+                    failed: r.get::<_, i64>(1)? as u64,
+                    waiting: r.get::<_, i64>(2)? as u64,
+                })
+            },
+        )?)
     }
 
     /// Documents with text, and the bytes of their text, without those still to be deleted

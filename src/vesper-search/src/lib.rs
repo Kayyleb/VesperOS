@@ -34,6 +34,7 @@ pub mod mime;
 pub mod never_read;
 pub mod policy;
 pub mod query;
+pub mod reading;
 pub mod rules;
 pub mod runner;
 pub mod search;
@@ -71,8 +72,8 @@ pub fn showable(rules: &Rules, path: &Path) -> bool {
             .is_some_and(|dir| fs::canonicalize(dir).is_ok_and(|real| real == dir))
 }
 
-/// Turns the index off without the daemon: under the writer lock, deletes the index
-/// and any side files left beside it. With no index folder, there is nothing to do.
+/// Turns the index off without the daemon: under the writer lock, deletes the index, the one
+/// of documents' text, and any side files left beside them. With no index folder, there is nothing to do.
 pub fn delete_index_now(db: &Path) -> store::Result<()> {
     if !db.parent().is_some_and(|d| d.exists()) {
         return Ok(());
@@ -86,9 +87,21 @@ pub fn delete_index_now(db: &Path) -> store::Result<()> {
         return Ok(());
     }
     let target = store::follow_link(db)?;
-    let _lock = store::lock_writer(&target)?;
+    let lock = store::lock_writer(&target)?;
     store::delete_index(&target, store::APPLICATION_ID)?;
-    store::remove_orphan_side_files(&target)
+    store::remove_orphan_side_files(&target)?;
+    delete_texts_in(&lock, target.file_name().unwrap_or_default())
+}
+
+/// Deletes the text index of the names index called `name`, in the folder that is locked for
+/// writing. A file of another kind with its name stays.
+pub(crate) fn delete_texts_in(folder: &fs::File, name: &std::ffi::OsStr) -> store::Result<()> {
+    let texts = content::name_beside(name);
+    match store::delete_index_in(folder, &texts, content::APPLICATION_ID) {
+        Err(store::Error::NotAnIndex) => Ok(()),
+        Err(e) => Err(e),
+        Ok(()) => store::remove_orphans_in(folder, &texts),
+    }
 }
 
 /// Forgets every remembered open without the daemon: under the writer lock, deletes the

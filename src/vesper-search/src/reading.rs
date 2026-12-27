@@ -1,0 +1,710 @@
+//! reading.rs
+//!
+//! Reading documents in the background, for the daemon: which file is read next, when, and when
+//! not. `docs/plans/content-search.md`, step 2a.
+//!
+//! Two threads share the work. The writer's, which has the index, picks a file and later stores
+//! its text ([`Reading`]). Another opens the file and has a helper read it ([`Readers`]): that
+//! can take half a minute, and changes of names mustn't wait for it. That one gets a path and
+//! gives back a text; it never sees the index. One file is under way at a time.
+//!
+//! What waits is in the index itself (`pending`), so it is still known after a restart. Files that
+//! change get there by themselves (`content::UNLINK_TRIGGERS`); new ones are found by looking
+//! through all names, now and then, after some have changed.
+//!
+//! Whatever goes wrong here ends here: search by name goes on.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-26
+//! License: GPL-3.0-or-later
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+
+use crate::content::Counts;
+use crate::documents::{Done, Text, group_of, keep, look, read_file};
+use crate::extract::{Group, Helpers, Outcome, Worker};
+use crate::mime::MimeTable;
+use crate::never_read::NeverRead;
+use crate::rules::Rules;
+use crate::store::{Result, Store, unix_now};
+
+/// How long a helper is kept without a file to read.
+const REST: Duration = Duration::from_secs(2);
+/// How often the numbers for the status are counted while they change.
+const COUNT: Duration = Duration::from_secs(1);
+/// Room left below the size limit: more than the largest text takes in the index, words and all.
+const ROOM: u64 = 4 << 20;
+/// Files looked at in one step, if none of them has to be read.
+const LOOKS: usize = 100;
+/// How often what waits for its time is looked at again.
+const AGAIN: Duration = Duration::from_secs(60);
+/// The first wait after no helper could be started, doubled each time up to the last.
+const HELPER_FIRST: Duration = Duration::from_secs(1);
+const HELPER_MOST: Duration = Duration::from_secs(600);
+/// After that many times without a helper, the status says so.
+const HELPER_TRIES: u32 = 4;
+/// How long reading stops after an error of the index (a full disk, say).
+const ERROR_WAIT: Duration = Duration::from_secs(600);
+
+/// When and how much is read. Other numbers are for tests.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// The size of the content index's file at which reading stops, in bytes.
+    pub size: u64,
+    /// A file is left alone until it hasn't changed for so long.
+    pub settled: Duration,
+    /// How long a file that was read isn't read again, whatever happens to it: a log that is
+    /// written to all the time would be, all the time.
+    pub again: Duration,
+    /// The first wait before a file that couldn't be opened, or changed while it was read, is
+    /// tried again. Doubled each time, up to a day.
+    pub later: Duration,
+    /// How long after looking through all names they are looked through again, if some changed.
+    /// Or longer, if it takes long.
+    pub search: Duration,
+    /// Between two files.
+    pub pause: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            size: 1 << 30,
+            settled: Duration::from_secs(60),
+            again: Duration::from_secs(3600),
+            later: Duration::from_secs(600),
+            search: Duration::from_secs(60),
+            pause: Duration::from_millis(10),
+        }
+    }
+}
+
+/// What reading is doing, for `Status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum State {
+    #[default]
+    Off = 0,
+    /// Documents wait until the computer is plugged in and nobody uses it.
+    Waiting,
+    Reading,
+    /// All is read that can be.
+    Current,
+    /// The index has reached its size, and documents wait.
+    Full,
+    Paused,
+    /// See [`Reason`].
+    Error,
+}
+
+/// Why nothing is read, or not as much as one would think. It never says which file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Reason {
+    #[default]
+    None = 0,
+    NoHelper,
+    NoIndex,
+    IndexError,
+    PrivateHome,
+}
+
+impl State {
+    const ALL: [State; 7] = [
+        State::Off,
+        State::Waiting,
+        State::Reading,
+        State::Current,
+        State::Full,
+        State::Paused,
+        State::Error,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Off => "off",
+            State::Waiting => "waiting",
+            State::Reading => "reading",
+            State::Current => "current",
+            State::Full => "full",
+            State::Paused => "paused",
+            State::Error => "error",
+        }
+    }
+
+    pub fn from_number(n: u8) -> State {
+        Self::ALL.get(usize::from(n)).copied().unwrap_or_default()
+    }
+}
+
+impl Reason {
+    const ALL: [Reason; 5] = [
+        Reason::None,
+        Reason::NoHelper,
+        Reason::NoIndex,
+        Reason::IndexError,
+        Reason::PrivateHome,
+    ];
+
+    pub fn text(self) -> Option<&'static str> {
+        match self {
+            Reason::None => None,
+            Reason::NoHelper => Some("the helper that reads documents can't be started"),
+            Reason::NoIndex => Some("the index for the text of documents can't be opened"),
+            Reason::IndexError => Some("the text of documents can't be stored; tried again later"),
+            Reason::PrivateHome => Some(
+                "nothing in the home folder is read: it is marked as a place for keys, caches or programs' data",
+            ),
+        }
+    }
+
+    pub fn from_number(n: u8) -> Reason {
+        Self::ALL.get(usize::from(n)).copied().unwrap_or_default()
+    }
+}
+
+// ---- The thread that reads ----
+
+struct Task {
+    number: u64,
+    path: PathBuf,
+    group: Group,
+    never: Arc<NeverRead>,
+}
+
+struct Answer {
+    number: u64,
+    read: io::Result<Option<Text>>,
+}
+
+/// The thread that opens documents and has them read. It ends when this is dropped, giving up the
+/// file it has.
+pub struct Readers {
+    tasks: Sender<Task>,
+    answers: Receiver<Answer>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Readers {
+    /// Starts it. Helpers are started with `start`, and `wake` is called after each answer.
+    ///
+    /// Not from a thread of the lowest priority, which it would get too: it measures how long a
+    /// helper takes, and on a busy computer it would come late and blame the file.
+    pub fn start(
+        start: impl FnMut() -> io::Result<Worker> + Send + 'static,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Readers> {
+        let (tasks, todo) = channel::<Task>();
+        let (tell, answers) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let theirs = Arc::clone(&stop);
+        std::thread::Builder::new()
+            .name("vesper-search reader".into())
+            .spawn(move || {
+                let mut helpers = Helpers::new(start).stopped_by(theirs);
+                loop {
+                    let task = match todo.recv_timeout(REST) {
+                        Ok(task) => task,
+                        Err(RecvTimeoutError::Timeout) => {
+                            helpers.rest();
+                            match todo.recv() {
+                                Ok(task) => task,
+                                Err(_) => return,
+                            }
+                        }
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    };
+                    let read = read_file(&task.path, task.group, &task.never, &mut |file, group| {
+                        helpers.read(file, group)
+                    });
+                    let number = task.number;
+                    if tell.send(Answer { number, read }).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+            })?;
+        Ok(Readers { tasks, answers, stop })
+    }
+
+    /// Has the file under way given up, if there is one.
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+impl Drop for Readers {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// ---- The thread that has the index ----
+
+/// The file being read.
+struct UnderWay {
+    id: i64,
+    path: PathBuf,
+    group: Group,
+}
+
+/// Not before this time, and how often it was put off before.
+struct Wait {
+    until: Instant,
+    tries: u32,
+}
+
+impl Wait {
+    fn after(first: Duration, tries: u32, most: Duration) -> Wait {
+        Wait {
+            until: Instant::now() + first.saturating_mul(1 << tries.min(16)).min(most),
+            tries: tries + 1,
+        }
+    }
+
+    fn is_over(&self) -> bool {
+        Instant::now() >= self.until
+    }
+
+    fn left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+}
+
+/// What has been read since it was last said.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Tally {
+    pub read: u64,
+    pub skipped: u64,
+    pub failed: u64,
+}
+
+/// Which documents are to be read, and what comes of them. The content index at `path` has to be
+/// attached to the store that the calls get.
+pub struct Reading {
+    path: PathBuf,
+    table: Arc<MimeTable>,
+    look_up: Box<dyn Fn() -> io::Result<NeverRead>>,
+    never: Option<Arc<NeverRead>>,
+    pub limits: Limits,
+    /// The number of the last task. Answers to others are of a [`Reading`] before this one.
+    number: u64,
+    under_way: Option<UnderWay>,
+    /// Files that aren't read before a certain time, though they are in the queue.
+    put_off: HashMap<i64, Wait>,
+    /// Since when (Unix time) everything is to be read at once, because the user asked.
+    now: Option<i64>,
+    /// `Engine::changes` when the names were last looked through, and when they may be again.
+    looked: Option<u64>,
+    next_look: Instant,
+    next_file: Instant,
+    no_helper: Option<Wait>,
+    broken: Option<Wait>,
+    /// It was made again already, because it was damaged.
+    remade: bool,
+    full: bool,
+    private_home: bool,
+    /// Whether there was something to read when last asked.
+    eligible: bool,
+    /// All that may be read by now was, when last asked.
+    done: bool,
+    /// Names have changed since they were last looked through.
+    changed: bool,
+    counts: Counts,
+    size: u64,
+    /// When they were last counted.
+    counted: Option<Instant>,
+    /// Reading changed them since, or something else did.
+    stale: bool,
+    outdated: bool,
+    /// The names' changes when the numbers were last found to be out of date.
+    seen: u64,
+    tally: Tally,
+}
+
+/// What a step needs to know of the names.
+pub struct Names<'a> {
+    pub store: &'a Store,
+    pub rules: &'a Rules,
+    /// `Engine::changes`.
+    pub changes: u64,
+}
+
+impl Reading {
+    /// `never` makes the rules for what is never read; it is asked again before each look through
+    /// the names.
+    pub fn new(
+        path: PathBuf,
+        table: Arc<MimeTable>,
+        never: impl Fn() -> io::Result<NeverRead> + 'static,
+    ) -> Reading {
+        let now = Instant::now();
+        Reading {
+            path,
+            table,
+            look_up: Box::new(never),
+            never: None,
+            limits: Limits::default(),
+            number: random_start(),
+            under_way: None,
+            put_off: HashMap::new(),
+            now: None,
+            looked: None,
+            next_look: now,
+            next_file: now,
+            no_helper: None,
+            broken: None,
+            remade: false,
+            full: false,
+            private_home: false,
+            eligible: false,
+            done: false,
+            changed: true,
+            counts: Counts::default(),
+            size: 0,
+            counted: None,
+            stale: true,
+            outdated: false,
+            seen: 0,
+            tally: Tally::default(),
+        }
+    }
+
+    /// Everything that is there by now is read at once, whether or not somebody uses the
+    /// computer, and whatever was put off is tried again.
+    pub fn read_now(&mut self) {
+        self.now = Some(unix_now());
+        self.put_off.clear();
+        self.looked = None;
+        self.next_look = Instant::now();
+        self.no_helper = None;
+        self.broken = None;
+    }
+
+    /// Whether [`Reading::read_now`] was called and not all of it is read.
+    pub fn is_asked(&self) -> bool {
+        self.now.is_some()
+    }
+
+    /// Whether a file is being read, or would be now.
+    pub fn is_busy(&self) -> bool {
+        self.under_way.is_some() || self.eligible
+    }
+
+    /// Has the file under way given up; it stays in the queue.
+    pub fn stop(&mut self, readers: &Readers) {
+        self.eligible = false;
+        self.done = false;
+        if self.under_way.is_some() {
+            readers.stop();
+        }
+    }
+
+    /// Does the next small thing, if there is one: stores the text that came, and if it `may`
+    /// (on AC power, and so on), looks for documents or has the next one read. When to call it
+    /// again, unless [`Readers`] or somebody else wakes the caller before.
+    pub fn step(&mut self, names: &Names<'_>, readers: &Readers, may: bool) -> Option<Duration> {
+        match self.try_step(names, readers, may) {
+            Ok(again) => again,
+            Err(e) => {
+                eprintln!("vesper-search: reading documents: {}", e.private());
+                // SQLite may have ended the transaction itself; and it may be open still.
+                let _ = names.store.rollback();
+                self.eligible = false;
+                self.stale = true;
+                self.looked = None;
+                if e.needs_rebuild() && !self.remade {
+                    self.remade = true;
+                    match self.make_again(names.store) {
+                        Ok(()) => return Some(Duration::ZERO),
+                        Err(e) => eprintln!("vesper-search: making the text index again: {}", e.private()),
+                    }
+                }
+                self.broken = Some(Wait::after(ERROR_WAIT, 0, ERROR_WAIT));
+                may.then_some(ERROR_WAIT)
+            }
+        }
+    }
+
+    fn make_again(&mut self, store: &Store) -> Result<()> {
+        store.delete_content(&self.path)?;
+        store.attach_content(&self.path)?;
+        // All of them are to be read again, those just read too.
+        self.put_off.clear();
+        self.next_look = Instant::now();
+        Ok(())
+    }
+
+    fn try_step(&mut self, names: &Names<'_>, readers: &Readers, may: bool) -> Result<Option<Duration>> {
+        while let Ok(answer) = readers.answers.try_recv() {
+            if answer.number == self.number {
+                if let Some(file) = self.under_way.take() {
+                    self.answered(names, readers, file, answer.read)?;
+                }
+            }
+        }
+        self.changed = self.looked != Some(names.changes);
+        if self.seen != names.changes {
+            // A file that changed lost its text, or its place in the queue, by a trigger.
+            self.seen = names.changes;
+            self.outdated = true;
+        }
+        if !may {
+            self.stop(readers);
+            return Ok(None);
+        }
+        if self.under_way.is_some() {
+            return Ok(None);
+        }
+        for wait in [&self.broken, &self.no_helper].into_iter().flatten() {
+            if !wait.is_over() {
+                self.eligible = false;
+                return Ok(Some(wait.left()));
+            }
+        }
+        self.broken = None;
+        if !names.store.content_current()? {
+            names.store.rekey_content()?;
+            self.stale = true;
+        }
+        if self.never.is_none() || (self.changed && Instant::now() >= self.next_look) {
+            self.look_through(names)?;
+        }
+        self.full = names.store.content_size()? + ROOM > self.limits.size;
+        if self.full {
+            self.finished();
+            return Ok(None);
+        }
+        let pause = self.next_file.saturating_duration_since(Instant::now());
+        for _ in 0..LOOKS {
+            let Some(id) = self.next(names.store)? else {
+                self.finished();
+                if self.changed {
+                    return Ok(Some(self.next_look.saturating_duration_since(Instant::now())));
+                }
+                // Those that are put off, or changed just now.
+                let waits = names.store.next_document(&|_, _| true)?.is_some();
+                return Ok(waits.then_some(AGAIN));
+            };
+            (self.eligible, self.done) = (true, false);
+            if !pause.is_zero() {
+                return Ok(Some(pause));
+            }
+            if let Some(file) = self.look_at(names, id)? {
+                self.send(readers, file);
+                return Ok(None);
+            }
+        }
+        Ok(Some(Duration::ZERO))
+    }
+
+    /// Nothing is left that can be read now.
+    fn finished(&mut self) {
+        (self.eligible, self.done) = (false, true);
+        self.now = None;
+    }
+
+    /// Looks through all names for documents that aren't in the queue.
+    fn look_through(&mut self, names: &Names<'_>) -> Result<()> {
+        let started = Instant::now();
+        let never = (self.look_up)()?;
+        self.private_home = never.is_home_private();
+        self.never = Some(Arc::new(never));
+        let table = &self.table;
+        names
+            .store
+            .queue_documents(&|name| group_of(table, name).map(|g| (g.name(), g.version())))?;
+        self.looked = Some(names.changes);
+        self.changed = false;
+        // At most a hundredth of the time goes into looking.
+        let wait = self.limits.search.max(started.elapsed() * 100);
+        self.next_look = Instant::now() + wait;
+        let again = self.limits.again;
+        // Those that are over by long, so that this doesn't grow.
+        self.put_off
+            .retain(|_, w| !w.is_over() || w.until.elapsed() < again);
+        self.stale = true;
+        Ok(())
+    }
+
+    /// The file to read next.
+    fn next(&self, store: &Store) -> Result<Option<i64>> {
+        let now = unix_now();
+        // What has changed since somebody asked waits as always: or a file that is written to all
+        // the time would keep this going.
+        let until = self
+            .now
+            .unwrap_or_else(|| now.saturating_sub(self.limits.settled.as_secs() as i64));
+        store.next_document(&|id, mtime| {
+            // One from the future says that the clock was wrong.
+            (mtime <= until || mtime > now) && self.put_off.get(&id).is_none_or(Wait::is_over)
+        })
+    }
+
+    /// Looks at entry `id`: whether it has to be read. If not, it is done with.
+    fn look_at(&mut self, names: &Names<'_>, id: i64) -> Result<Option<UnderWay>> {
+        self.stale = true;
+        let store = names.store;
+        let Some(path) = store.path_of(id, &mut HashMap::new())? else {
+            store.unqueue_document(id)?;
+            return Ok(None);
+        };
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        let (Some(group), Some(never)) = (group_of(&self.table, name), &self.never) else {
+            store.delete_text(id)?;
+            return Ok(None);
+        };
+        let may = names.rules.allows(&path) && never.file(&path).is_none();
+        match look(store, id, &path, group, may)? {
+            None => Ok(Some(UnderWay { id, path, group })),
+            Some(Done::Later) => {
+                self.put_off(store, id)?;
+                Ok(None)
+            }
+            Some(_) => {
+                store.unqueue_document(id)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn send(&mut self, readers: &Readers, file: UnderWay) {
+        let Some(never) = self.never.clone() else {
+            return;
+        };
+        self.number += 1;
+        readers.stop.store(false, Ordering::Release);
+        let sent = readers.tasks.send(Task {
+            number: self.number,
+            path: file.path.clone(),
+            group: file.group,
+            never,
+        });
+        if sent.is_ok() {
+            self.under_way = Some(file);
+        }
+    }
+
+    /// What came of the file that was under way.
+    fn answered(
+        &mut self,
+        names: &Names<'_>,
+        readers: &Readers,
+        file: UnderWay,
+        read: io::Result<Option<Text>>,
+    ) -> Result<()> {
+        self.stale = true;
+        let (store, id) = (names.store, file.id);
+        let read = match read {
+            Ok(read) => read,
+            // No helper: none of the files can be read, and this one has nothing to do with it.
+            Err(_) => {
+                store.queue_document(id)?;
+                if !readers.stop.load(Ordering::Acquire) {
+                    let tries = self.no_helper.as_ref().map_or(0, |w| w.tries);
+                    self.no_helper = Some(Wait::after(HELPER_FIRST, tries, HELPER_MOST));
+                }
+                return Ok(());
+            }
+        };
+        if matches!(&read, Some(text) if text.outcome == Outcome::NotTried) {
+            // Given up, because the user is back.
+            return store.queue_document(id);
+        }
+        self.no_helper = None;
+        self.next_file = Instant::now() + self.limits.pause;
+        // It may be somewhere else by now, or not to be indexed any more. What its folder says is
+        // asked again by `keep`.
+        let path = store.path_of(id, &mut HashMap::new())?;
+        let same = path.as_ref() == Some(&file.path) && names.rules.allows(&file.path);
+        let done = match (read, &self.never) {
+            (Some(text), Some(never)) if same => keep(store, never, id, &file.path, file.group, text)?,
+            _ => Done::Later,
+        };
+        match done {
+            Done::Later => return self.put_off(store, id),
+            Done::Read { .. } => self.tally.read += 1,
+            Done::Kept | Done::Skipped => self.tally.skipped += 1,
+            Done::Failed => self.tally.failed += 1,
+        }
+        self.put_off
+            .insert(id, Wait::after(self.limits.again, 0, self.limits.again));
+        Ok(())
+    }
+
+    /// Leaves entry `id` in the queue, for later.
+    fn put_off(&mut self, store: &Store, id: i64) -> Result<()> {
+        const DAY: Duration = Duration::from_secs(24 * 3600);
+        let tries = self.put_off.get(&id).map_or(0, |w| w.tries);
+        self.put_off
+            .insert(id, Wait::after(self.limits.later, tries, DAY));
+        store.queue_document(id)
+    }
+
+    /// What it is doing, `paused` by the user or not.
+    pub fn state(&self, paused: bool) -> (State, Reason) {
+        let private = if self.private_home {
+            Reason::PrivateHome
+        } else {
+            Reason::None
+        };
+        if paused {
+            (State::Paused, private)
+        } else if self.broken.is_some() {
+            (State::Error, Reason::IndexError)
+        } else if self.no_helper.as_ref().is_some_and(|w| w.tries >= HELPER_TRIES) {
+            (State::Error, Reason::NoHelper)
+        } else if self.is_busy() {
+            (State::Reading, private)
+        } else if self.full && self.counts.waiting > 0 {
+            (State::Full, private)
+        } else if !self.done && (self.counts.waiting > 0 || self.changed) {
+            (State::Waiting, private)
+        } else {
+            (State::Current, private)
+        }
+    }
+
+    /// The index in numbers, and the bytes its file has in use: as they are once documents have
+    /// been read, and a second old at most while they are, or while files change.
+    /// [`Reading::count_in`] says when to ask again.
+    pub fn numbers(&mut self, store: &Store) -> Result<(Counts, u64)> {
+        if self.count_in().is_some_and(|wait| wait.is_zero()) {
+            // First, so that an error isn't met again at once.
+            self.counted = Some(Instant::now());
+            self.counts = store.content_counts()?;
+            self.size = store.content_size()?;
+            (self.stale, self.outdated) = (false, false);
+        }
+        Ok((self.counts, self.size))
+    }
+
+    /// When the numbers can be counted again; None if they are right.
+    pub fn count_in(&self) -> Option<Duration> {
+        if self.stale && !self.is_busy() && self.broken.is_none() {
+            return Some(Duration::ZERO);
+        }
+        let wait = |t: Instant| COUNT.saturating_sub(t.elapsed());
+        (self.stale || self.outdated).then(|| self.counted.map_or(Duration::ZERO, wait))
+    }
+
+    /// What was read since this was last asked, once reading has come to an end; None before, and
+    /// if nothing was.
+    pub fn tally(&mut self) -> Option<Tally> {
+        if self.is_busy() || self.tally == Tally::default() {
+            return None;
+        }
+        Some(std::mem::take(&mut self.tally))
+    }
+}
+
+/// A number from which tasks are counted, another for each [`Reading`].
+fn random_start() -> u64 {
+    crate::store::random_nonzero().unsigned_abs() >> 8
+}

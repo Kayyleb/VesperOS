@@ -115,6 +115,7 @@ fn parse_accepts_every_command() {
     assert_eq!(p(&["opens", "on"]), Request::Edit(Edit::RememberOpens(true)));
     assert_eq!(p(&["opens", "off"]), Request::Edit(Edit::RememberOpens(false)));
     assert_eq!(p(&["forget-opens"]), Request::ForgetOpens);
+    assert_eq!(p(&["content", "now"]), Request::ReadContent);
     assert_eq!(p(&["on"]), Request::Edit(Edit::Enabled(true)));
     assert_eq!(p(&["off"]), Request::Edit(Edit::Enabled(false)));
     assert_eq!(p(&["hidden", "on"]), Request::Edit(Edit::Hidden(true)));
@@ -177,6 +178,9 @@ fn parse_errors_are_usage_errors() {
         &["hidden", "maybe"],
         &["hidden", "ON"],
         &["hidden", "on", "extra"],
+        &["content"],
+        &["content", "on"],
+        &["content", "now", "extra"],
     ] {
         match ctl::parse(&args(words)) {
             Err(Error::Usage(_)) => {}
@@ -215,7 +219,7 @@ fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
     assert_eq!(
         out,
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\nroot: {}\n",
             p.home.display()
         )
     );
@@ -379,6 +383,25 @@ fn off_writes_the_policy_and_deletes_the_index_and_its_side_files() {
 }
 
 #[test]
+fn off_deletes_the_text_index_too_but_not_a_file_that_only_has_its_name() {
+    let t = TempDir::new();
+    let texts = make_default_index(&t).with_file_name("content.sqlite");
+    let db = rusqlite::Connection::open(&texts).unwrap();
+    db.pragma_update(None, "application_id", vesper_search::content::APPLICATION_ID)
+        .unwrap();
+    db.execute_batch("CREATE TABLE t(x)").unwrap();
+    drop(db);
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!texts.exists());
+
+    fs::write(&texts, "a letter").unwrap();
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(fs::read(&texts).unwrap(), b"a letter");
+}
+
+#[test]
 fn off_deletes_a_linked_index_and_its_side_files_but_preserves_the_link() {
     let t = TempDir::new();
     let db = make_default_index(&t);
@@ -475,11 +498,11 @@ fn off_with_the_writer_held_elsewhere_saves_the_policy_but_keeps_the_index() {
 fn pause_resume_and_reindex_need_the_daemon() {
     let t = TempDir::new();
     let p = places(&t);
-    for word in ["pause", "resume", "reindex"] {
-        let m = failed(&p, &[word]);
+    for words in [&["pause"][..], &["resume"], &["reindex"], &["content", "now"]] {
+        let m = failed(&p, words);
         assert!(m.contains("not running"), "{m}");
-        let o = binary(&t, &[word]);
-        assert_eq!(o.status.code(), Some(1), "{word}: {}", stderr(&o));
+        let o = binary(&t, words);
+        assert_eq!(o.status.code(), Some(1), "{words:?}: {}", stderr(&o));
         assert!(o.stdout.is_empty());
         assert!(stderr(&o).contains("not running"), "{}", stderr(&o));
     }

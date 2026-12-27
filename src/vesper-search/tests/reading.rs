@@ -1,0 +1,583 @@
+//! reading.rs
+//!
+//! Reading documents in the background: which come first, when nothing is read, and that a file
+//! which breaks its helper, changes or moves harms nothing but itself. The helper is the real one
+//! or, for those that break, this program. The daemon around it is in `bus_content.rs`.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-26
+//! License: GPL-3.0-or-later
+
+mod common;
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{Allow, FakeNotify, TempDir, changed, drain, set_mtime};
+use vesper_search::content::{Budget, search_content};
+use vesper_search::extract::{End, Worker};
+use vesper_search::extract_worker;
+use vesper_search::live::Engine;
+use vesper_search::mime::MimeTable;
+use vesper_search::never_read::NeverRead;
+use vesper_search::policy::Policy;
+use vesper_search::query::parse;
+use vesper_search::reading::{Limits, Names, Readers, Reading, Reason, State};
+use vesper_search::store::Store;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_vesper-search");
+
+/// Before `main`, as the helper has one thread (see `extract.rs`).
+#[used]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+static BEFORE_MAIN: extern "C" fn() = helper;
+
+/// This program as a helper that some files break.
+extern "C" fn helper() {
+    if std::env::var_os("VESPER_TEST_HELPER").is_none() {
+        return;
+    }
+    extract_worker::run(&mut |_, file, text| {
+        let mut bytes = [0; 64];
+        // By hand: the usual way asks for the file's size first, which isn't allowed.
+        let n = { file }.read(&mut bytes).unwrap();
+        match &bytes[..n] {
+            // SAFETY: a crash is what is wanted.
+            b"crash" => unsafe { std::ptr::null_mut::<u8>().write_volatile(1) },
+            b"spin" => loop {
+                std::hint::spin_loop();
+            },
+            other => text.push_str(std::str::from_utf8(other).unwrap()),
+        }
+        End::All
+    })
+}
+
+fn breakable() -> io::Result<Worker> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.env("VESPER_TEST_HELPER", "1");
+    Worker::start(command, Duration::from_secs(10))
+}
+
+fn table() -> Arc<MimeTable> {
+    let globs = b"50:text/plain:*.txt\n50:image/png:*.png\n";
+    Arc::new(MimeTable::parse(globs, b""))
+}
+
+/// Without any waits but those between tries, which a test sets where they matter.
+fn at_once() -> Limits {
+    Limits {
+        settled: Duration::ZERO,
+        again: Duration::from_secs(3600),
+        later: Duration::from_secs(3600),
+        search: Duration::ZERO,
+        pause: Duration::ZERO,
+        ..Limits::default()
+    }
+}
+
+/// A home folder, its names and their index, and what reads its documents.
+struct Home {
+    dir: TempDir,
+    engine: Engine<FakeNotify>,
+    reading: Reading,
+    readers: Readers,
+    woken: Receiver<()>,
+}
+
+impl Home {
+    /// `files` are names and texts; each changed a second after the one before, long ago.
+    fn new(files: &[(&str, &str)]) -> Home {
+        Home::with(files, || Worker::spawn(Path::new(PROGRAM)))
+    }
+
+    fn with(files: &[(&str, &str)], start: impl FnMut() -> io::Result<Worker> + Send + 'static) -> Home {
+        let dir = TempDir::new();
+        let home = dir.dir("home");
+        for (i, (name, text)) in files.iter().enumerate() {
+            write(&home.join(name), text);
+            set_mtime(&home.join(name), 1_000_000_000 + i as u64);
+        }
+        let store = Store::open_with(&dir.path("index.sqlite"), table()).unwrap();
+        let mut engine = Engine::start(store, &policy(&home, &[]), FakeNotify::default(), b"", &[]).unwrap();
+        drain(&mut engine, &Allow);
+        let content = dir.path("content.sqlite");
+        engine.store.attach_content(&content).unwrap();
+        let mut reading = Reading::new(content, table(), move || NeverRead::new(&home, &|_| None));
+        reading.limits = at_once();
+        let (wake, woken) = channel();
+        let readers = Readers::start(start, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        Home {
+            dir,
+            engine,
+            reading,
+            readers,
+            woken,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path("home").join(name)
+    }
+
+    fn step(&mut self, may: bool) -> Option<Duration> {
+        let names = Names {
+            store: &self.engine.store,
+            rules: self.engine.rules(),
+            changes: self.engine.changes(),
+        };
+        self.reading.step(&names, &self.readers, may)
+    }
+
+    /// Steps until a file is under way.
+    fn send(&mut self) {
+        for _ in 0..100 {
+            if self.step(true).is_none() && self.reading.is_busy() {
+                return;
+            }
+        }
+        panic!("nothing is read");
+    }
+
+    /// Steps, as the daemon does, until there is nothing to read.
+    fn read(&mut self) {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < until, "still reading");
+            let again = self.step(true);
+            if self.reading.is_busy() {
+                let wait = again.unwrap_or(Duration::from_secs(20));
+                let _ = self.woken.recv_timeout(wait);
+            } else if again.is_some_and(|wait| wait < Duration::from_secs(1)) {
+                std::thread::sleep(again.unwrap());
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Tells the engine that something about `name`, right in the home folder, changed.
+    fn event(&mut self, name: &str) {
+        let home = self.engine.store.find(&self.path("")).unwrap().unwrap();
+        self.engine.queue(vec![changed(home, name.as_bytes())]);
+        self.engine.apply().unwrap();
+        drain(&mut self.engine, &Allow);
+    }
+
+    fn state(&mut self) -> State {
+        self.reading.numbers(&self.engine.store).unwrap();
+        self.reading.state(false).0
+    }
+
+    /// Files with a text, that broke the helper, that wait.
+    fn counts(&mut self) -> (u64, u64, u64) {
+        let c = self.engine.store.content_counts().unwrap();
+        (c.texts, c.failed, c.waiting)
+    }
+
+    fn doc(&self, name: &str) -> Option<String> {
+        let id = self.engine.store.find(&self.path(name)).unwrap()?;
+        self.engine.store.doc(id).unwrap().map(|doc| doc.state)
+    }
+
+    fn found(&self, word: &str) -> bool {
+        let found = search_content(
+            &self.engine.store,
+            &parse(word),
+            20,
+            &|_| true,
+            Budget::unlimited(),
+        );
+        !found.unwrap().hits.is_empty()
+    }
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn policy(home: &Path, excludes: &[PathBuf]) -> Policy {
+    Policy {
+        enabled: true,
+        roots: vec![home.to_path_buf()],
+        excludes: excludes.to_vec(),
+        hidden: false,
+        remember_opens: false,
+        content: true,
+    }
+}
+
+#[test]
+fn documents_are_read_and_found_by_their_text() {
+    let mut home = Home::new(&[
+        ("old.txt", "an armadillo"),
+        ("a/new.txt", "a pangolin"),
+        ("a/picture.png", "a capybara"),
+        ("empty.txt", ""),
+        ("binary.txt", "\0\0"),
+    ]);
+    assert_eq!(home.state(), State::Waiting);
+    home.read();
+    assert!(home.found("armadillo") && home.found("pangolin") && !home.found("capybara"));
+    assert_eq!(home.counts(), (2, 0, 0));
+    assert_eq!(home.state(), State::Current);
+    let tally = home.reading.tally().unwrap();
+    assert_eq!((tally.read, tally.skipped, tally.failed), (3, 1, 0));
+    assert_eq!(home.reading.tally(), None, "said once");
+    // Nothing changed, nothing to do.
+    assert_eq!(home.step(true), None);
+}
+
+#[test]
+fn the_newest_document_is_read_first() {
+    let mut home = Home::new(&[("1.txt", "one"), ("3/3.txt", "three"), ("2.txt", "two")]);
+    // The last one of the list changed last.
+    for (texts, newest) in [(1, "two"), (2, "three"), (3, "one")] {
+        home.send();
+        home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+        home.step(false);
+        assert_eq!(home.counts().0, texts);
+        assert!(home.found(newest), "{newest}");
+    }
+}
+
+#[test]
+fn nothing_is_read_unless_it_may() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    let mut home = Home::with(&[("a.txt", "a word")], move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        breakable()
+    });
+    for _ in 0..5 {
+        assert_eq!(home.step(false), None);
+    }
+    assert_eq!(home.state(), State::Waiting);
+    assert_eq!((home.counts(), started.load(Ordering::SeqCst)), ((0, 0, 0), 0));
+    home.read();
+    assert_eq!((home.counts(), started.load(Ordering::SeqCst)), ((1, 0, 0), 1));
+}
+
+#[test]
+fn a_file_under_way_is_given_up_when_the_user_is_back_and_isn_t_blamed() {
+    let mut home = Home::with(&[("other.txt", "a word"), ("slow.txt", "spin")], breakable);
+    home.send();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(home.state(), State::Reading);
+    let back = Instant::now();
+    home.step(false);
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(back.elapsed() < Duration::from_secs(2), "{:?}", back.elapsed());
+    home.step(false);
+    assert!(!home.reading.is_busy());
+    assert_eq!((home.counts(), home.state()), ((0, 0, 2), State::Waiting));
+    // The next time it is read again, and so is the other one.
+    write(&home.path("slow.txt"), "fast now");
+    home.event("slow.txt");
+    home.read();
+    assert_eq!(home.counts(), (2, 0, 0));
+}
+
+#[test]
+fn a_file_that_breaks_its_helper_is_noted_and_no_other() {
+    let mut home = Home::with(
+        &[("1.txt", "first"), ("2.txt", "crash"), ("3.txt", "third")],
+        breakable,
+    );
+    home.read();
+    assert_eq!(home.counts(), (2, 1, 0));
+    assert_eq!(home.doc("2.txt").as_deref(), Some("crashed"));
+    assert!(home.found("first") && home.found("third"));
+    assert_eq!(home.reading.tally().unwrap().failed, 1);
+
+    // Not again while it is the same, whatever else changes.
+    write(&home.path("4.txt"), "fourth");
+    home.event("4.txt");
+    home.read();
+    let tally = home.reading.tally().unwrap();
+    assert_eq!((tally.read, tally.failed), (1, 0));
+}
+
+#[test]
+fn a_file_changed_just_now_waits_unless_somebody_asks() {
+    let mut home = Home::new(&[("old.txt", "armadillo")]);
+    home.reading.limits.settled = Duration::from_secs(3600);
+    write(&home.path("fresh.txt"), "pangolin");
+    home.event("fresh.txt");
+    home.read();
+    assert!(home.found("armadillo") && !home.found("pangolin"));
+    assert_eq!(home.counts(), (1, 0, 1));
+    // It is only waited for, so there is a next time without anybody waking the daemon.
+    assert!(home.step(true).is_some());
+
+    home.reading.read_now();
+    assert!(home.reading.is_asked());
+    home.read();
+    assert!(home.found("pangolin") && !home.reading.is_asked());
+    assert_eq!((home.counts(), home.state()), ((2, 0, 0), State::Current));
+
+    // One that changes after that isn't what was asked for.
+    let later = home.path("later.txt");
+    write(&later, "capybara");
+    set_mtime(&later, vesper_search::store::unix_now() as u64 - 60);
+    home.event("later.txt");
+    home.read();
+    assert!(!home.found("capybara"));
+}
+
+#[test]
+fn the_numbers_follow_changes_of_files_without_counting_all_the_time() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    let numbers = |home: &mut Home| {
+        let (c, _) = home.reading.numbers(&home.engine.store).unwrap();
+        (c.texts, c.waiting)
+    };
+    assert_eq!((numbers(&mut home), home.reading.count_in()), ((2, 0), None));
+    write(&home.path("a.txt"), "armadillo two");
+    home.event("a.txt");
+    home.step(false);
+    // Counted just now, so not yet; but it says when.
+    let wait = home.reading.count_in().expect("to be counted again");
+    assert!(!wait.is_zero() && wait <= Duration::from_secs(1), "{wait:?}");
+    assert_eq!(numbers(&mut home), (2, 0));
+    std::thread::sleep(wait);
+    assert_eq!((numbers(&mut home), home.reading.count_in()), ((1, 1), None));
+}
+
+#[test]
+fn a_file_that_changes_all_the_time_is_not_read_all_the_time() {
+    let mut home = Home::new(&[("log.txt", "first")]);
+    home.read();
+    assert!(home.found("first"));
+    for i in 0..3 {
+        write(&home.path("log.txt"), &format!("line {i}"));
+        home.event("log.txt");
+        home.read();
+    }
+    assert_eq!(home.reading.tally().unwrap().read, 1);
+    // The old text went with the change; the new one waits.
+    assert!(!home.found("first") && !home.found("line"));
+    assert_eq!(home.counts().2, 1);
+    home.reading.read_now();
+    home.read();
+    assert!(home.found("line"));
+}
+
+#[test]
+fn reading_stops_when_the_index_has_its_size() {
+    let words: Vec<String> = (0..60_000).map(|i| format!("w{i}")).collect();
+    let long = words.join(" ");
+    let names: Vec<String> = (0..8).map(|i| format!("{i}.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), long.as_str())).collect();
+    let mut home = Home::new(&files);
+    // 4 MiB of it are kept free for one more document.
+    home.reading.limits.size = 6 << 20;
+    home.read();
+    let (texts, failed, waiting) = home.counts();
+    assert!(texts >= 1 && waiting >= 1 && failed == 0, "{texts} {waiting}");
+    assert_eq!(home.state(), State::Full);
+    let (_, size) = home.reading.numbers(&home.engine.store).unwrap();
+    assert!(size > 2 << 20 && size <= 6 << 20, "{size}");
+    // Not even if somebody asks, and that doesn't stay asked for.
+    home.reading.read_now();
+    home.read();
+    assert_eq!((home.counts().0, home.reading.is_asked()), (texts, false));
+
+    home.reading.limits.size = 1 << 30;
+    home.read();
+    assert_eq!((home.counts(), home.state()), ((8, 0, 0), State::Current));
+}
+
+#[test]
+fn without_a_helper_nothing_is_blamed_and_it_is_tried_again() {
+    let works = Arc::new(AtomicBool::new(false));
+    let now = Arc::clone(&works);
+    let mut home = Home::with(&[("a.txt", "one"), ("b.txt", "two")], move || {
+        if now.load(Ordering::SeqCst) {
+            breakable()
+        } else {
+            Err(io::ErrorKind::NotFound.into())
+        }
+    });
+    // The first two waits are one and two seconds.
+    let until = Instant::now() + Duration::from_secs(20);
+    while home.state() != State::Error {
+        assert!(Instant::now() < until);
+        let wait = home.step(true).unwrap_or(Duration::from_secs(1));
+        let _ = home.woken.recv_timeout(wait);
+    }
+    assert_eq!(home.reading.state(false).1, Reason::NoHelper);
+    assert_eq!(home.counts(), (0, 0, 2));
+    works.store(true, Ordering::SeqCst);
+    home.reading.read_now();
+    home.read();
+    assert_eq!((home.counts(), home.state()), ((2, 0, 0), State::Current));
+}
+
+/// Something is done to the files while one of them is being read: `meanwhile` runs when the
+/// helper is started for it.
+fn read_while(name: &str, meanwhile: impl Fn(&Path) + Send + 'static) -> Home {
+    let place = Arc::new(Mutex::new(None::<PathBuf>));
+    let theirs = Arc::clone(&place);
+    let mut home = Home::with(&[(name, "armadillo")], move || {
+        if let Some(home) = theirs.lock().unwrap().take() {
+            meanwhile(&home);
+        }
+        Worker::spawn(Path::new(PROGRAM))
+    });
+    *place.lock().unwrap() = Some(home.path(""));
+    home.read();
+    home
+}
+
+#[test]
+fn a_file_that_moves_or_changes_while_it_is_read_keeps_no_text() {
+    let mut hidden = read_while("Taxes/a.txt", |home| {
+        fs::rename(home.join("Taxes"), home.join(".Taxes")).unwrap();
+    });
+    assert_eq!((hidden.counts(), hidden.found("armadillo")), ((0, 0, 1), false));
+    let mut changed = read_while("a.txt", |home| write(&home.join("a.txt"), "pangolin"));
+    assert_eq!((changed.counts(), changed.found("armadillo")), ((0, 0, 1), false));
+    let mut key = read_while("a/a.txt", |home| write(&home.join("a/.gpg-id"), "x"));
+    assert_eq!((key.counts(), key.found("armadillo")), ((0, 0, 1), false));
+}
+
+#[test]
+fn a_folder_excluded_while_a_file_in_it_is_read_keeps_no_text() {
+    let mut home = Home::new(&[("Taxes/a.txt", "armadillo")]);
+    home.send();
+    let excluded = policy(&home.path(""), &[home.path("Taxes")]);
+    home.engine.set_policy(&excluded, b"").unwrap();
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    home.read();
+    assert_eq!((home.counts(), home.found("armadillo")), ((0, 0, 0), false));
+}
+
+#[test]
+fn a_name_that_is_no_document_any_more_loses_its_text() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    let store = &home.engine.store;
+    let (root, a) = (
+        store.find(&home.path("")).unwrap().unwrap(),
+        store.find(&home.path("a.txt")).unwrap().unwrap(),
+    );
+    fs::rename(home.path("a.txt"), home.path("a.png")).unwrap();
+    let generation = store.generation().unwrap();
+    store.move_row(a, root, b"a.png", generation).unwrap();
+    home.event("a.png");
+    home.read();
+    assert!(!home.found("armadillo") && home.found("pangolin"));
+    assert!(
+        home.engine.store.owes_texts(),
+        "for the next checkpoint to delete"
+    );
+    assert_eq!(home.counts(), (1, 0, 0));
+}
+
+#[test]
+fn names_are_looked_through_again_only_now_and_then() {
+    let mut home = Home::new(&[("a.txt", "armadillo")]);
+    home.reading.limits.search = Duration::from_millis(1500);
+    home.read();
+    write(&home.path("b.txt"), "pangolin");
+    home.event("b.txt");
+    home.read();
+    assert!(!home.found("pangolin"));
+    let wait = home.step(true).expect("a next time");
+    assert!(wait <= Duration::from_millis(1500));
+    std::thread::sleep(wait);
+    home.read();
+    assert!(home.found("pangolin"));
+}
+
+#[test]
+fn a_damaged_text_index_is_made_again_and_names_stay() {
+    let mut home = Home::new(&[("a.txt", "armadillo")]);
+    home.read();
+    // What a damaged page can look like: something else than what was stored.
+    let db = rusqlite::Connection::open(home.dir.path("content.sqlite")).unwrap();
+    db.execute("UPDATE docs SET grp = x'ff'", []).unwrap();
+    drop(db);
+    write(&home.path("b.txt"), "pangolin");
+    home.event("b.txt");
+    home.read();
+    assert!(home.found("armadillo") && home.found("pangolin"));
+    assert_eq!(home.counts(), (2, 0, 0));
+    assert!(home.engine.store.find(&home.path("a.txt")).unwrap().is_some());
+
+    // But not over and over.
+    let db = rusqlite::Connection::open(home.dir.path("content.sqlite")).unwrap();
+    db.execute("UPDATE docs SET grp = x'ff'", []).unwrap();
+    drop(db);
+    home.event("b.txt");
+    home.read();
+    assert!(home.step(true).unwrap() > Duration::from_secs(60));
+    assert_eq!(home.reading.state(false), (State::Error, Reason::IndexError));
+}
+
+#[test]
+fn a_home_folder_for_keys_is_not_read_and_the_status_says_why() {
+    let mut home = Home::new(&[(".gpg-id", "x"), ("a.txt", "armadillo")]);
+    home.read();
+    assert_eq!(home.counts(), (0, 0, 0));
+    assert_eq!(home.reading.state(false).1, Reason::PrivateHome);
+    assert!(Reason::PrivateHome.text().is_some());
+}
+
+#[test]
+fn a_rebuilt_names_index_keeps_the_texts() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    let p = policy(&home.path(""), &[]);
+    let store = Store::open_with(&home.dir.path("other.sqlite"), table()).unwrap();
+    // The text index belongs to one names index at a time.
+    home.engine.store.detach_content().unwrap();
+    home.engine = Engine::start(store, &p, FakeNotify::default(), b"", &[]).unwrap();
+    drain(&mut home.engine, &Allow);
+    let content = home.dir.path("content.sqlite");
+    home.engine.store.attach_content(&content).unwrap();
+    let place = home.path("");
+    home.reading = Reading::new(content, table(), move || NeverRead::new(&place, &|_| None));
+    home.reading.limits = at_once();
+    home.read();
+    assert!(home.found("armadillo") && home.found("pangolin"));
+    assert_eq!(home.reading.tally(), None, "none was read again");
+}
+
+#[test]
+fn numbers_become_states_and_reasons() {
+    for state in [
+        State::Off,
+        State::Waiting,
+        State::Reading,
+        State::Current,
+        State::Full,
+        State::Paused,
+        State::Error,
+    ] {
+        assert_eq!(State::from_number(state as u8), state);
+    }
+    for reason in [
+        Reason::None,
+        Reason::NoHelper,
+        Reason::NoIndex,
+        Reason::IndexError,
+        Reason::PrivateHome,
+    ] {
+        assert_eq!(Reason::from_number(reason as u8), reason);
+    }
+    assert_eq!(State::from_number(200), State::Off);
+}

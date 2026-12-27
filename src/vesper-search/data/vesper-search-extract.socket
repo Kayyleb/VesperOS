@@ -1,8 +1,8 @@
 # vesper-search-extract.socket
 #
 # Where Vesper's file search asks for a helper that reads documents: one helper for each
-# connection (vesper-search-extract@.service), two at most. Nothing starts it yet, since search
-# inside documents isn't switched on.
+# connection (vesper-search-extract@.service), two at most. The daemon has it started when it
+# first reads a document, so never while search inside documents is off, as it is by default.
 #
 # Author: Kayyleb
 # Created: 2026-12-26

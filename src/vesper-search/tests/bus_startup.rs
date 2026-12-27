@@ -336,7 +336,7 @@ fn ctl_talks_to_the_daemon() {
     assert_eq!(
         policy,
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\nroot: {}\n",
             env.home().display()
         )
     );

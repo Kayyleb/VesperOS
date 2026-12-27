@@ -2,9 +2,11 @@
 //!
 //! `vesper-search daemon` (Linux): the file index's service on the session bus.
 //!
-//! Two threads. The bus thread (`bus`) answers KRunner and `org.vesper.Search1`, reads
+//! Three threads. The bus thread (`bus`) answers KRunner and `org.vesper.Search1`, reads
 //! signals and owns the policy. The writer thread (here) keeps the index current at
-//! idle priority: inotify, the mount table, commands from the bus thread. They share
+//! idle priority: inotify, the mount table, commands from the bus thread. The third opens
+//! documents and waits for the helper that reads them (`reading`), if search inside documents
+//! is on; the writer tells it which, and stores their text. The first two share
 //! only atomics and two channels (a lock held by the idle-priority writer could stall
 //! searches). Logs counts and timings only.
 //!
@@ -22,10 +24,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::content;
+use crate::extract::{HELLO_TIME, Worker};
 use crate::inotify::Inotify;
 use crate::live::{Engine, Gate, Notify, STEP};
 use crate::mime::MimeTable;
+use crate::never_read::NeverRead;
 use crate::policy::Policy;
+use crate::reading::{self, Names, Readers, Reading, Reason};
 use crate::store::{self, Rewrite, Store};
 
 /// How long events wait before they are applied together.
@@ -48,6 +54,9 @@ pub struct Options {
     pub db: PathBuf,
     pub policy: PathBuf,
     pub home: PathBuf,
+    /// Reads documents with helpers of its own, not systemd's: for the tests, where there is no
+    /// systemd to ask.
+    pub own_helpers: bool,
 }
 
 pub fn run(opts: &Options) -> Result<(), String> {
@@ -118,6 +127,14 @@ pub struct Counters {
     /// remembering turned off): an open counted before then is dropped, however late
     /// it reaches the writer.
     pub opens_epoch: AtomicU64,
+    /// Search inside documents: `reading::State` and `reading::Reason` as numbers, the files with
+    /// a text, those the helper broke on, those waiting, and the bytes of the index in use.
+    pub content: AtomicU8,
+    pub content_reason: AtomicU8,
+    pub content_docs: AtomicU64,
+    pub content_failed: AtomicU64,
+    pub content_pending: AtomicU64,
+    pub content_bytes: AtomicU64,
 }
 
 /// Rescans and recoveries run on AC power with the session idle (set by the bus
@@ -146,6 +163,17 @@ impl Counters {
         for n in [&self.walks, &self.unwatched, &self.unreadable, &self.overflows] {
             n.store(0, Ordering::Relaxed);
         }
+        self.set_content(reading::State::Off, Reason::None, content::Counts::default(), 0);
+    }
+
+    fn set_content(&self, state: reading::State, reason: Reason, counts: content::Counts, size: u64) {
+        self.content_docs.store(counts.texts, Ordering::Relaxed);
+        self.content_failed.store(counts.failed, Ordering::Relaxed);
+        self.content_pending.store(counts.waiting, Ordering::Relaxed);
+        self.content_bytes.store(size, Ordering::Relaxed);
+        self.content_reason.store(reason as u8, Ordering::Relaxed);
+        // Last: with "current" the numbers are the last ones.
+        self.content.store(state as u8, Ordering::Release);
     }
 }
 
@@ -156,6 +184,8 @@ pub enum Cmd {
     Pause,
     Resume,
     Reindex,
+    /// Read the documents that wait at once, whether or not the user is away (but on AC power).
+    ReadContent,
     /// Search turned off: delete the index and end. Sent after the reader is dropped.
     Off,
     /// The daemon is stopping. Sent after the reader is dropped.
@@ -192,6 +222,8 @@ pub enum Note {
     Unwatched(Vec<i64>),
     /// After `Cmd::ForgetOpens`: the opens are deleted (or why not).
     Forgot(Result<(), String>),
+    /// No helper that reads documents answers: have systemd listen for them.
+    NeedHelpers,
     /// The writer can't go on.
     Fatal(String),
 }
@@ -265,6 +297,31 @@ pub struct WriterSetup {
     pub counters: Arc<Counters>,
     pub notes: Sender<Note>,
     pub bus_wake: Arc<EventFd>,
+    pub helpers: HelpersFrom,
+}
+
+/// Who starts the helpers that read documents.
+#[derive(Clone)]
+pub enum HelpersFrom {
+    /// systemd, when this socket is connected to.
+    Units(PathBuf),
+    /// This program itself, as the command line does.
+    Here,
+}
+
+impl HelpersFrom {
+    /// systemd's, whose socket is in the user's runtime folder.
+    pub fn units() -> HelpersFrom {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+        HelpersFrom::Units(Path::new(&runtime).join(crate::extract_unit::SOCKET))
+    }
+
+    fn start(&self) -> io::Result<Worker> {
+        match self {
+            HelpersFrom::Units(socket) => Worker::connect(socket, HELLO_TIME),
+            HelpersFrom::Here => Worker::spawn(&std::env::current_exe()?),
+        }
+    }
 }
 
 /// Starts a writer for `policy` (resolved paths).
@@ -275,6 +332,20 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
     // Here, not in the thread: at idle priority it may not run for a while, and until then
     // `Status` would report the last writer's state ("current" with no index open).
     setup.counters.reset();
+    // Here too: started by the writer, it would get its priority.
+    let (helpers, notes, bus_wake) = (
+        setup.helpers.clone(),
+        setup.notes.clone(),
+        Arc::clone(&setup.bus_wake),
+    );
+    let start = move || {
+        helpers.start().inspect_err(|_| {
+            let _ = notes.send(Note::NeedHelpers);
+            bus_wake.wake();
+        })
+    };
+    let answer_wake = Arc::clone(&wake);
+    let readers = Readers::start(start, move || answer_wake.wake())?;
     let join = std::thread::Builder::new()
         .name("vesper-search writer".into())
         .spawn(move || {
@@ -285,6 +356,7 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
                 setup,
                 rx,
                 wake: their_wake,
+                readers,
                 deferred: Vec::new(),
                 paused: false,
             };
@@ -312,6 +384,7 @@ struct WriterThread {
     setup: WriterSetup,
     rx: Receiver<Cmd>,
     wake: Arc<EventFd>,
+    readers: Readers,
     /// Commands that came while waiting for something else.
     deferred: Vec<Cmd>,
     /// Paused by the user: kept when the index is built again.
@@ -360,7 +433,8 @@ impl WriterThread {
                     // Side files too, even without a main file: a WAL left alone holds
                     // names and opens.
                     let mut r = store::delete_index_in(&lock, &name, store::APPLICATION_ID)
-                        .and_then(|()| store::remove_orphans_in(&lock, &name));
+                        .and_then(|()| store::remove_orphans_in(&lock, &name))
+                        .and_then(|()| crate::delete_texts_in(&lock, &name));
                     let moved = !store::is_in(&db, &lock);
                     drop(lock);
                     if moved {
@@ -489,6 +563,9 @@ impl WriterThread {
             .store(c.opened.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
         self.note(Note::Ready);
         let gate = Conditions(Arc::clone(&self.setup.counters));
+        // Now that names can be searched.
+        let mut reading = self.reading(&mut engine, policy);
+        let mut read_in = None;
         let mut first_pending: Option<Instant> = None;
         let mut walks_logged = 0;
         let mut unwatched_sent: Option<Vec<i64>> = None;
@@ -496,13 +573,14 @@ impl WriterThread {
             let mut end = None;
             for cmd in std::mem::take(&mut self.deferred) {
                 if end.is_none() {
-                    end = self.command(cmd, &mut engine, policy, &mountinfo)?;
+                    end = self.command(cmd, &mut engine, policy, &mountinfo, &mut reading)?;
                 }
             }
             if let Some(e) = end {
                 break e;
             }
             self.publish(&engine, &gate, &mut unwatched_sent);
+            self.publish_content(&engine, reading.as_mut());
             let timeout = if engine.has_work(&gate) {
                 0
             } else if let Some(t) = first_pending {
@@ -519,7 +597,14 @@ impl WriterThread {
             let clean_in = engine
                 .clean_in(&gate, store::unix_now())
                 .map_err(|e| e.private())?;
-            let wait = clean_in.map_or(wait, |d| d.min(wait));
+            // Not while documents are read: each one that is done would end the long part.
+            let busy = reading.as_ref().is_some_and(Reading::is_busy);
+            let wait = clean_in.filter(|_| !busy).map_or(wait, |d| d.min(wait));
+            // And the next document.
+            let wait = read_in.map_or(wait, |d: Duration| d.min(wait));
+            // And the documents' numbers for the status.
+            let count_in = reading.as_ref().and_then(Reading::count_in);
+            let wait = count_in.map_or(wait, |d| d.min(wait));
             // And the next few texts of deleted files.
             let wait = if engine.needs_checkpoint && engine.store.owes_texts() {
                 TEXTS_PAUSE.min(wait)
@@ -548,7 +633,7 @@ impl WriterThread {
                 self.wake.drain();
                 while let Ok(cmd) = self.rx.try_recv() {
                     if end.is_none() {
-                        end = self.command(cmd, &mut engine, policy, &mountinfo)?;
+                        end = self.command(cmd, &mut engine, policy, &mountinfo, &mut reading)?;
                     } else {
                         self.deferred.push(cmd);
                     }
@@ -603,8 +688,10 @@ impl WriterThread {
             }
             // One part each time round, so events, commands and the end of idle are seen
             // between them.
+            read_in = reading.as_mut().and_then(|r| self.read(r, &mut engine, &gate));
+            let busy = reading.as_ref().is_some_and(Reading::is_busy);
             let now = store::unix_now();
-            if engine.clean_in(&gate, now).map_err(|e| e.private())? == Some(Duration::ZERO) {
+            if !busy && engine.clean_in(&gate, now).map_err(|e| e.private())? == Some(Duration::ZERO) {
                 // The long part stops when the user is back, on battery, or any command waits
                 // (stopping, turning search off).
                 let (gate, wake) = (Conditions(Arc::clone(&gate.0)), Arc::clone(&self.wake));
@@ -661,11 +748,25 @@ impl WriterThread {
         engine: &mut Engine<Inotify>,
         policy: &mut Policy,
         mountinfo: &[u8],
+        reading: &mut Option<Reading>,
     ) -> Result<Option<Ended>, String> {
         match cmd {
             Cmd::Policy(p) => {
                 engine.set_policy(&p, mountinfo).map_err(|e| e.private())?;
+                let switched = p.content != policy.content;
                 *policy = p;
+                if switched {
+                    *reading = self.reading(engine, policy);
+                }
+            }
+            Cmd::ReadContent => {
+                if let Some(r) = reading {
+                    // With what happened up to now: a file made just before is meant too.
+                    let events = engine.notify.read();
+                    engine.queue(events);
+                    engine.apply().map_err(|e| e.private())?;
+                    r.read_now();
+                }
             }
             Cmd::Opened {
                 incarnation,
@@ -708,6 +809,92 @@ impl WriterThread {
             Cmd::ReaderDropped | Cmd::Conditions => {}
         }
         Ok(None)
+    }
+
+    /// What reads documents, if the policy says that they are read. The text index is opened or
+    /// made; if they aren't, it is deleted. No error here stops the names.
+    fn reading(&self, engine: &mut Engine<Inotify>, policy: &Policy) -> Option<Reading> {
+        let said = |e: store::Error, what: &str| eprintln!("vesper-search: {what}: {}", e.private());
+        let c = &self.setup.counters;
+        c.set_content(reading::State::Off, Reason::None, content::Counts::default(), 0);
+        let path = match content::path_beside(&self.setup.db) {
+            Ok(path) => path,
+            Err(e) => {
+                said(e, "no place for the text index");
+                return None;
+            }
+        };
+        if !policy.content {
+            match engine.store.delete_content(&path) {
+                // Somebody else's file of that name.
+                Ok(()) | Err(store::Error::NotAnIndex) => {}
+                Err(e) => said(e, "can't delete the text index"),
+            }
+            return None;
+        }
+        // A WAL without its index would keep a new one from being made.
+        let attached =
+            store::remove_orphan_side_files(&path).and_then(|()| engine.store.attach_content(&path));
+        // Texts whose files went while it was closed.
+        engine.needs_checkpoint |= engine.store.take_deleted() || engine.store.owes_texts();
+        match attached {
+            Ok(()) => Some(Reading::new(
+                path,
+                Arc::clone(&self.setup.mime),
+                NeverRead::system,
+            )),
+            Err(e) => {
+                said(e, "can't open the text index");
+                c.set_content(
+                    reading::State::Error,
+                    Reason::NoIndex,
+                    content::Counts::default(),
+                    0,
+                );
+                None
+            }
+        }
+    }
+
+    /// One step of reading documents, after the names' own work: when the next is due.
+    fn read(
+        &self,
+        reading: &mut Reading,
+        engine: &mut Engine<Inotify>,
+        gate: &Conditions,
+    ) -> Option<Duration> {
+        let power = gate.0.on_ac.load(Ordering::Acquire);
+        let may = power
+            && (reading.is_asked() || gate.may_recover())
+            && !engine.paused
+            && !engine.has_work(gate)
+            // Until then most files have no row, or another one than they will have.
+            && engine.store.indexed().unwrap_or(false);
+        let names = Names {
+            store: &engine.store,
+            rules: engine.rules(),
+            changes: engine.changes(),
+        };
+        let next = reading.step(&names, &self.readers, may);
+        if let Some(t) = reading.tally() {
+            eprintln!(
+                "vesper-search: read {} documents, {} skipped, {} failed",
+                t.read, t.skipped, t.failed
+            );
+        }
+        // A text that was replaced is in the WAL.
+        engine.needs_checkpoint |= engine.store.take_deleted() || engine.store.owes_texts();
+        next
+    }
+
+    fn publish_content(&self, engine: &Engine<Inotify>, reading: Option<&mut Reading>) {
+        let Some(reading) = reading else {
+            return;
+        };
+        // An error shows when the next document is read.
+        let (counts, size) = reading.numbers(&engine.store).unwrap_or_default();
+        let (state, reason) = reading.state(engine.paused);
+        self.setup.counters.set_content(state, reason, counts, size);
     }
 
     fn publish(&self, engine: &Engine<Inotify>, gate: &Conditions, sent: &mut Option<Vec<i64>>) {
@@ -833,9 +1020,10 @@ impl IndexWatch {
     }
 }
 
-/// The index and its side files: never indexed, even with hidden files on.
+/// The index and its side files, and the text index: never indexed, even with hidden files on.
 pub fn private_files(db: &Path) -> Vec<PathBuf> {
     let mut out = vec![db.to_path_buf()];
+    out.extend(content::path_beside(db));
     if let Ok(real) = fs::canonicalize(db) {
         if real != db {
             out.push(real);

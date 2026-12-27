@@ -190,6 +190,8 @@ pub struct Engine<N: Notify> {
     mounts: BTreeSet<(PathBuf, String)>,
     /// The index and its side files, never indexed.
     private: Vec<PathBuf>,
+    /// See [`Engine::changes`].
+    changes: u64,
 }
 
 /// Index pages a clean-up merges per step (`Store::clean_names`). At 500,000 names a step
@@ -245,6 +247,7 @@ impl<N: Notify> Engine<N> {
             status: Status::default(),
             mounts: mount_set(mountinfo),
             private: private.to_vec(),
+            changes: 0,
         };
         engine.store.begin()?;
         let added = engine.apply_policy(policy)?;
@@ -432,6 +435,7 @@ impl<N: Notify> Engine<N> {
     /// their names leave the WAL.
     fn commit(&mut self) -> Result<()> {
         self.store.commit()?;
+        self.changes += 1;
         if self.store.take_deleted() {
             self.needs_checkpoint = true;
         }
@@ -456,6 +460,16 @@ impl<N: Notify> Engine<N> {
             self.needs_checkpoint = false;
         }
         Ok(())
+    }
+
+    /// Counts what was written to the names index: while it stays, the names have.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// The rules as they are now.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
     }
 
     pub fn queue(&mut self, events: Vec<Event>) {
