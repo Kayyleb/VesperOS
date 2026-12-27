@@ -3,7 +3,7 @@ vesper-search (0.1.10-1+deb13) trixie; urgency=medium
   * Folders can be left out of searching inside documents, with their files
     still found by name: "vesper-search ctl content exclude".
 
- -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 15:50:00 +0000
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 15:30:00 +0000
 
 vesper-search (0.1.9-1+deb13) trixie; urgency=medium
 
