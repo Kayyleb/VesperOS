@@ -40,6 +40,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 PrivateNetwork=yes
 PrivateUsers=yes
+PrivatePIDs=yes
+LogLevelMax=err
 RestrictAddressFamilies=none
 InaccessiblePaths=-/run/dbus -/run/user
 InaccessiblePaths=-/media -/mnt -/srv
@@ -64,6 +66,8 @@ LimitCORE=0
 RuntimeMaxSec=120
 Slice=background.slice
 Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 CollectMode=inactive-or-failed
 LINES
 cat >"$work/socket" <<'LINES'
@@ -90,9 +94,11 @@ for file in "$data/$service" "$data/$socket"; do
         fail "${file##*/} isn't in the package"
 done
 # A later line of these would take back what an earlier one gave.
-for key in SystemCallFilter:3 InaccessiblePaths:2 ProtectHome:1 PrivateNetwork:1 PrivateUsers:1 Slice:1 RestrictAddressFamilies:1 LimitCPU:1 MemoryMax:1 ExecStart:1; do
+for key in SystemCallFilter:3 InaccessiblePaths:2 ProtectHome:1 PrivateNetwork:1 PrivateUsers:1 PrivatePIDs:1 Slice:1 IOSchedulingClass:1 RestrictAddressFamilies:1 LimitCPU:1 MemoryMax:1 ExecStart:1; do
     [ "$(grep -c "^${key%:*}=" "$data/$service")" = "${key#*:}" ] || fail "${key%:*} is set more often"
 done
+# A share of nothing, on a busy computer: a harmless file would run out of time.
+! grep -n '^CPUSchedulingPolicy=' "$data/$service" || fail 'the helper needs processor time of its own'
 echo 'PASS: the reading helper is locked in, limited and in the package'
 
 if grep -n '^\[Install\]' "$data/$service" "$data/$socket"; then

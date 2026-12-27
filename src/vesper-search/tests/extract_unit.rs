@@ -91,7 +91,7 @@ fn look_around(canary: &Path) -> String {
     note("home", open(canary));
     let outside: u32 = std::env::var("VESPER_TEST_PID").unwrap().parse().unwrap();
     let inside = canary.strip_prefix("/").unwrap();
-    // Closed by PrivateUsers, and in this test by BindReadOnlyPaths too, which `Units` adds.
+    // Closed by PrivateUsers and PrivatePIDs, and in this test by BindReadOnlyPaths too, which `Units` adds.
     for pid in [1, outside] {
         let through = PathBuf::from(format!("/proc/{pid}/root")).join(inside);
         note("home through a process", open(&through));
@@ -166,6 +166,19 @@ fn look_around(canary: &Path) -> String {
             unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, parameters.as_mut_ptr()) };
         }),
     );
+    // Two ways to end another program without a call for signals: having the kernel send one when
+    // a file is ready, and a limit on its processor time. Only asked for here, not done.
+    // SAFETY: standard input is open, and the limit is only read, into what outlives the call.
+    let (owner, limit) = unsafe {
+        let outside = outside as libc::pid_t;
+        let mut now: libc::rlimit = std::mem::zeroed();
+        let limit = libc::prlimit(outside, libc::RLIMIT_CPU, std::ptr::null(), &mut now);
+        let owner = libc::fcntl(0, libc::F_SETOWN, outside);
+        libc::fcntl(0, libc::F_SETOWN, 0);
+        (owner, limit)
+    };
+    let other = if owner < 0 && limit < 0 { "no" } else { "in reach" };
+    note("another program", other.into());
     // To itself, and none at all: only whether it may ask.
     note(
         "signals",
@@ -365,19 +378,16 @@ fn the_real_helper() {
         );
     }
 
-    // One that did its work ends well: a helper is no failure in the journal.
+    // One that did its work ends well, and leaves nothing in the journal.
     let unit = group.file_name().unwrap().to_str().unwrap().to_string();
     drop(worker);
     Units::none_left();
     let journal = Command::new("journalctl")
-        .args(["--user", "-b", "-o", "cat", "-u", &unit])
+        .args(["--user", "-b", "-q", "-o", "cat", "-u", &unit])
         .output()
         .unwrap();
     let journal = String::from_utf8_lossy(&journal.stdout).into_owned();
-    assert!(
-        !journal.contains("Failed") && !journal.contains("Started"),
-        "{journal}"
-    );
+    assert!(journal.is_empty(), "{journal}");
     let worker = connect().unwrap();
 
     // Two at a time, and a third when one is done.
@@ -451,7 +461,7 @@ fn a_helper_taken_over(canary: &Path) {
         "home: no\nhome through a process: no\nhome through a process: no\n/media: no\n/mnt: no\n/srv: no\n\
          /tmp: no\n/dev: no\nsystem: read-only\nbus: no\nbus: no\n\
          unix socket: no\ninet socket: no\nnetlink socket: no\nnetwork: no\nwriting: no\n\
-         io_uring: {0}\nsignals: {0}\nprocessor time: 60:61\n",
+         io_uring: {0}\nanother program: no\nsignals: {0}\nprocessor time: 60:61\n",
         libc::SIGSYS
     );
     assert_eq!(report, expected);

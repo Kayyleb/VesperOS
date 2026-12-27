@@ -147,9 +147,9 @@ as an extra layer.
   calls are only in `@sandbox`; without it the worker would find no Landlock),
   `SystemCallFilter=~@aio` for io_uring, `RestrictNamespaces=yes`, `MemoryMax=768M` with `LimitAS=1G` in case the
   memory controller isn't delegated, `TasksMax=4`, `LimitFSIZE=0`, `LimitCORE=0`,
-  `LimitNOFILE=32`, `LimitCPU=60:61`, `RuntimeMaxSec=120`, `Slice=background.slice`, idle I/O scheduling,
-  `Nice=19`, `OOMScoreAdjust=1000`, output to `null`. `PrivatePIDs=yes` (systemd 257) was
-  tried and left out (below).
+  `LimitNOFILE=32`, `LimitCPU=60:61`, `RuntimeMaxSec=120`, `Slice=background.slice`, the lowest I/O priority,
+  `Nice=19`, `OOMScoreAdjust=1000`, output to `null`, and `PrivatePIDs=yes` (systemd
+  257).
 - **Protocol:** one descriptor per frame, sent with `SCM_RIGHTS`, plus a header (group,
   caps). The worker answers each file with a length-framed reply and an end marker, then
   waits for the next. A connection carries one file of `office`, `ebook`, `html` or
@@ -240,18 +240,22 @@ as an extra layer.
   6.12, ARM) by `tests/extract_unit.rs`:
   - with the unit's options alone, before the helper locks itself in: no file in home, not
     through `/proc/PID/root` either (`PrivateUsers=yes` closes it), nor in `/media`, `/mnt` and
-    `/srv`, no bus, no socket of any kind, no network, no io_uring, no signal to another
-    process, nothing written. `MemoryMax`, `MemorySwapMax` and `TasksMax` hold in the user's manager;
-  - **no `PrivatePIDs`:** it works, but all of the above holds without it, a start takes 48 ms
-    instead of 34, and almost every second one leaves a warning in the journal ("Supervising
-    process ... which is not our child");
-  - **no extra line in the journal** for a helper that did its work: `LogLevelMax=notice`, and it
-    ends by itself when its connection closes. One that is killed leaves two;
-  - **no idle processor policy:** beside six busy programs a file of 2 MiB ran into its 30
-    seconds, and two were enough for no hello at all. In `background.slice`, whose share is a
-    third of the apps', it takes 0.06 s, and the user's programs still come first;
-  - a file that ran out of time while its helper hardly got to work (under a quarter of the time as
-    processor time) is tried once more before it is blamed;
+    `/srv`, no bus, no socket of any kind, no network, no io_uring, no other
+    program, nothing written. `MemoryMax`, `MemorySwapMax` and `TasksMax` hold in the user's manager;
+  - **`PrivatePIDs=yes` stays,** though a start takes 48 ms instead of 34 with it: without it a
+    helper could end the user's other programs, and a filter on signals isn't enough (`fcntl`
+    with `F_SETOWN` has the kernel send one, `prlimit` takes a program's processor time away).
+    Its warning in the journal at almost every second start ("Supervising process ... which is
+    not our child") is why the unit has `LogLevelMax=err`;
+  - a helper that did its work ends by itself when its connection closes. What went wrong with a
+    file is in the index, not in the journal;
+  - **no idle class** for processor or disk: beside six busy programs a file of 2 MiB ran into its
+    30 seconds, and two were enough for no hello at all; beside 24 programs that read from the
+    same disk it took 20. In `background.slice`, whose share is a third of the apps', and with
+    the lowest usual disk priority it takes less than 0.1 s, and the user's programs still come
+    first;
+  - a file that ran out of time while its helper hardly got to work (under a quarter of the time
+    as processor time) is tried once more before it is blamed;
   - `SO_PASSPIDFD` has to be set before connecting, or the hello may come without its sender
     (a race that no test shows: it is rarely lost);
   - how a helper ended is known to systemd only, so any that ends while it has a file counts as
