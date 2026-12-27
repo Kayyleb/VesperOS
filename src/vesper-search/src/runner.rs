@@ -12,10 +12,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::content::{self, Shown};
 use crate::mime::{self, CATEGORIES, MimeTable};
-use crate::query::parse;
+use crate::query::{Query, parse};
 use crate::rules::Rules;
-use crate::search::search_query;
+use crate::search::{Hit, search_query};
 use crate::store::{Result, Store, fold_str};
 use crate::{i18n, showable};
 
@@ -128,7 +129,7 @@ pub fn look(table: &MimeTable, path: &Path, is_dir: bool, size: i64) -> Look {
     }
 }
 
-/// The results for `query`, best first. `rules` is the current policy; `home` is shown
+/// The results for `query` by name, best first. `rules` is the current policy; `home` is shown
 /// as `~`.
 pub fn matches(
     store: &Store,
@@ -138,35 +139,62 @@ pub fn matches(
     home: &Path,
     opens: bool,
 ) -> Result<Vec<Item>> {
-    // As Baloo's runner: a query starting with `=` is left to the calculator.
-    if query.trim_start().starts_with('=') {
+    let Some(query) = asked(query) else {
         return Ok(Vec::new());
-    }
+    };
+    let names = by_name(store, &query, rules, opens)?;
+    items(store, &query, content::merge(names, &[], MATCHES), table, home)
+}
+
+/// What is searched for, if anything: as Baloo's runner, a query starting with `=` is left to the
+/// calculator.
+pub fn asked(query: &str) -> Option<Query> {
+    (!query.trim_start().starts_with('=')).then(|| parse(query))
+}
+
+/// The files and folders found by name.
+pub fn by_name(store: &Store, query: &Query, rules: &Rules, opens: bool) -> Result<Vec<Hit>> {
+    search_query(store, query, MATCHES, &|p| showable(rules, p), opens)
+}
+
+/// What is sent for the results `shown`. Those found by their text alone come after all others.
+pub fn items(
+    store: &Store,
+    query: &Query,
+    shown: Vec<Shown>,
+    table: &MimeTable,
+    home: &Path,
+) -> Result<Vec<Item>> {
     let incarnation = store.incarnation()?;
-    let query = parse(query);
-    let hits = search_query(store, &query, MATCHES, &|p| showable(rules, p), opens)?;
-    Ok(hits
-        .into_iter()
-        .enumerate()
-        .map(|(rank, h)| {
-            let name = h
-                .path
-                .file_name()
-                .map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned())
-                .unwrap_or_default();
-            let look = look(table, &h.path, h.is_dir, h.size);
-            Item {
-                id: match_id(incarnation, h.id),
-                category_relevance: category_relevance(&name, &query.text, h.tier),
-                relevance: 0.75 - 0.01 * rank as f64,
-                url: file_url(&h.path),
-                subtext: h.path.parent().map(|d| subtext(d, home)).unwrap_or_default(),
-                text: name,
-                icon: look.icon,
-                category: look.category,
-            }
-        })
-        .collect())
+    let one = |(rank, Shown { hit: h, snippet, .. }): (usize, Shown)| {
+        let name = h
+            .path
+            .file_name()
+            .map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned())
+            .unwrap_or_default();
+        let look = look(table, &h.path, h.is_dir, h.size);
+        let folder = h.path.parent().map(|d| subtext(d, home)).unwrap_or_default();
+        let by_text = h.tier == content::CONTENT_TIER;
+        Item {
+            id: match_id(incarnation, h.id),
+            category_relevance: if by_text {
+                LOW
+            } else {
+                category_relevance(&name, &query.text, h.tier)
+            },
+            // The last by name has 0.56.
+            relevance: if by_text { 0.5 } else { 0.75 } - 0.01 * rank as f64,
+            url: file_url(&h.path),
+            subtext: match snippet {
+                Some(text) => format!("\u{201c}{text}\u{201d} \u{b7} {folder}"),
+                None => folder,
+            },
+            text: name,
+            icon: look.icon,
+            category: look.category,
+        }
+    };
+    Ok(shown.into_iter().enumerate().map(one).collect())
 }
 
 /// Why `Run` opened nothing.

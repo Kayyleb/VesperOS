@@ -557,8 +557,7 @@ What removes a text:
   abandoned and the rest of the budget reads matches in rowid order (FTS5 stops at the
   `LIMIT`), so common words still show documents, just not the best-ranked ones.
 - **Latency:** content runs on its own reader thread with its own read-only connection,
-  started when `Match` arrives, in parallel with the names search on the bus thread
-  (which answers `Match` alone today). The reply waits for it until 30 ms after `Match`
+  started when `Match` arrives, in parallel with the names search on the bus thread. The reply waits for it until 30 ms after `Match`
   arrived. Content that isn't ready by then is left out of that reply, and KRunner takes one
   reply per query, so it doesn't appear later either. Targets with content on: `Match`
   median under 25 ms and p95 under 50 ms (M3's p95). The names search alone keeps M3's
@@ -859,6 +858,18 @@ Every step's PR updates the README for what it ships, and only that.
    read through `ctl content now`: `Match` median under 25 ms and p95 under 50 ms with
    content on, and the hit rate above, cold cache included. A screenshot of a content
    result for the README.
+
+   **As built (#116, `text_search.rs`):**
+   - the thread looks for any match until 24 ms, not 30: what it found by then still has to reach
+     the reply, which waits until 30 ms for it and for the snippets, sent one by one;
+   - nobody may have the text index open when the writer deletes it, or the text stays on the disk.
+     So the thread's connection is behind a gate that the writer's store opens once it has attached
+     the index and closes before it detaches it, or when it is dropped. The writer waits for a
+     search under way, 30 ms at most unless the disk stalls;
+   - what may be shown is asked at each query, with the policy and the places left out of now;
+   - after an error the names go on alone, the log says it once, and a damaged index is made again by
+     the writer at its next step;
+   - `content_snippets` (hide the matching text) isn't there yet: it comes with Settings.
 4. **Office files** (before Settings, so the first version people see finds more than text
    and code; EPUB and HTML can follow later). The ZIP reader, the XML walkers, the HTML stripper.
    - Fixtures: a few small real files made once by LibreOffice, Word Online and Calibre,

@@ -43,6 +43,7 @@ pub mod search;
 pub mod sources;
 pub mod store;
 pub mod text_file;
+pub mod text_search;
 pub mod walk;
 
 use std::fs;
