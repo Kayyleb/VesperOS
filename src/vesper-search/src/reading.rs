@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use crate::content::Counts;
+use crate::content::{Counts, Due};
 use crate::documents::{Done, Text, group_of, keep, look, read_file};
 use crate::extract::{Group, Helpers, Outcome, Worker};
 use crate::mime::MimeTable;
@@ -41,6 +41,8 @@ const REST: Duration = Duration::from_secs(2);
 const COUNT: Duration = Duration::from_secs(1);
 /// Room left below the size limit: more than the largest text takes in the index, words and all.
 const ROOM: u64 = 4 << 20;
+/// Free pages given back to the disk at a time (4 KiB each).
+const TRIM_PAGES: u32 = 1024;
 /// Files looked at in one step, if none of them has to be read.
 const LOOKS: usize = 100;
 /// How often what waits for its time is looked at again.
@@ -58,7 +60,8 @@ const REMAKE: Duration = Duration::from_secs(24 * 3600);
 /// When and how much is read. Other numbers are for tests.
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// The size of the content index's file at which reading stops, in bytes.
+    /// The size of the content index's file, in bytes: when it is reached, the texts of the
+    /// oldest files make room for newer ones.
     pub size: u64,
     /// A file is left alone until it hasn't changed for so long.
     pub settled: Duration,
@@ -75,6 +78,25 @@ pub struct Limits {
     pub share: u32,
     /// Between two files.
     pub pause: Duration,
+}
+
+impl Limits {
+    /// The size at which old texts are dropped before more are stored.
+    fn full(&self) -> u64 {
+        self.size.saturating_sub(ROOM)
+    }
+
+    /// And the size they are dropped to. A sixteenth at a time, as each time the index is written
+    /// anew ([`Store::evict`]).
+    fn low(&self) -> u64 {
+        self.full().saturating_sub(self.size / 16)
+    }
+
+    /// Below this there is room for older files again. Well below `low`, or they would be read
+    /// after each time, to be dropped the next.
+    fn roomy(&self) -> u64 {
+        self.low() / 4 * 3
+    }
 }
 
 impl Default for Limits {
@@ -332,6 +354,8 @@ pub struct Reading {
     /// Time spent on files that weren't to be read, since there was last nothing left.
     refusing: Duration,
     full: bool,
+    /// The bytes in use when last looked.
+    used: u64,
     private_home: bool,
     /// Whether there was something to read when last asked.
     eligible: bool,
@@ -388,6 +412,7 @@ impl Reading {
             uncounted: false,
             refusing: Duration::ZERO,
             full: false,
+            used: 0,
             private_home: false,
             eligible: false,
             done: false,
@@ -523,6 +548,10 @@ impl Reading {
             names.store.rekey_content()?;
             self.stale = true;
         }
+        // Nor for keeping to the size: the user may have lowered it.
+        if self.fit(names.store)? {
+            return Ok(Some(Duration::ZERO));
+        }
         if !may {
             self.stop();
             return Ok(None);
@@ -540,11 +569,7 @@ impl Reading {
         if self.never.is_none() || (self.changed && Instant::now() >= self.next_look) {
             self.look_through(names)?;
         }
-        self.full = names.store.content_size()? + ROOM > self.limits.size;
-        if self.full {
-            self.finished();
-            return Ok(None);
-        }
+        let full = names.store.content_size()? > self.limits.full();
         let pause = self.next_file.saturating_duration_since(Instant::now());
         for _ in 0..LOOKS {
             let Some(id) = self.next(names.store)? else {
@@ -553,7 +578,11 @@ impl Reading {
                     return Ok(Some(self.next_look.saturating_duration_since(Instant::now())));
                 }
                 // Those that are put off, or changed just now.
-                let waits = names.store.next_document(&|_, _| true)?.is_some();
+                let floor = names.store.floor()?;
+                let waits = names
+                    .store
+                    .next_document(&|_, mtime| floor.is_none_or(|floor| mtime > floor))?
+                    .is_some();
                 return Ok(waits.then_some(AGAIN));
             };
             self.done = false;
@@ -563,6 +592,23 @@ impl Reading {
             }
             let started = Instant::now();
             if let Some(file) = self.look_at(names, id)? {
+                if full {
+                    let store = names.store;
+                    store.close_floor()?;
+                    self.full = true;
+                    self.stale = true;
+                    if self.next(store)? != Some(id) {
+                        // Older than all that is there.
+                        continue;
+                    }
+                    // Those dropped before may still take up their space.
+                    let going = store.owes_texts() || store.texts_due(unix_now())? == Due::Now;
+                    if !going && store.evict(self.limits.low())? == 0 {
+                        self.finished();
+                    }
+                    // It is read when the space is there: the daemon deletes and cleans first.
+                    return Ok(None);
+                }
                 self.eligible = true;
                 self.send(readers, file);
                 return Ok(None);
@@ -571,6 +617,40 @@ impl Reading {
         }
         self.passing = true;
         Ok(Some(Duration::ZERO))
+    }
+
+    /// Keeps the index within its size when the user changed it, and its file. True if there is
+    /// more to do at once.
+    fn fit(&mut self, store: &Store) -> Result<bool> {
+        if !store.content_current()? {
+            return Ok(false);
+        }
+        store.set_limit(self.limits.size)?;
+        let used = store.content_size()?;
+        // A clean-up makes it smaller, and nothing else may come round for the status.
+        self.stale |= self.used != used;
+        self.used = used;
+        let floor = store.floor()?.is_some();
+        if floor && used < self.limits.roomy() {
+            store.open_floor()?;
+            self.stale = true;
+        }
+        self.full = store.floor()?.is_some();
+        // A clean-up needs some space until it has ended.
+        if store.owes_texts() || store.is_cleaning_texts() || store.texts_due(unix_now())? == Due::Now {
+            return Ok(false);
+        }
+        if used > self.limits.size && store.evict(self.limits.low())? > 0 {
+            self.full = true;
+            self.stale = true;
+            return Ok(false);
+        }
+        let file = store.content_file_size()?;
+        if file <= self.limits.size || used >= file {
+            return Ok(false);
+        }
+        let left = store.release_free_pages(TRIM_PAGES)?;
+        Ok(left > 0 && store.content_file_size()? > self.limits.size)
     }
 
     /// Nothing is left that can be read now.
@@ -614,9 +694,12 @@ impl Reading {
         let until = self
             .now
             .unwrap_or_else(|| now.saturating_sub(self.limits.settled.as_secs() as i64));
+        let floor = store.floor()?;
         store.next_document(&|id, mtime| {
             // One from the future says that the clock was wrong.
-            (mtime <= until || mtime > now) && self.put_off.get(&id).is_none_or(Wait::is_over)
+            floor.is_none_or(|floor| mtime > floor)
+                && (mtime <= until || mtime > now)
+                && self.put_off.get(&id).is_none_or(Wait::is_over)
         })
     }
 
@@ -735,7 +818,7 @@ impl Reading {
             (State::Error, Reason::NoHelper)
         } else if self.is_busy() {
             (State::Reading, private)
-        } else if self.full && self.counts.waiting > 0 {
+        } else if self.full {
             (State::Full, private)
         } else if !self.done && (self.counts.waiting > 0 || self.changed) {
             (State::Waiting, private)

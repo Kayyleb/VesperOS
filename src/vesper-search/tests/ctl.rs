@@ -118,6 +118,10 @@ fn parse_accepts_every_command() {
     assert_eq!(p(&["content", "now"]), Request::ReadContent);
     assert_eq!(p(&["content", "on"]), Request::Edit(Edit::Content(true)));
     assert_eq!(p(&["content", "off"]), Request::Edit(Edit::Content(false)));
+    assert_eq!(
+        p(&["content", "limit", "512"]),
+        Request::Edit(Edit::ContentMaxMb(512))
+    );
     assert_eq!(p(&["on"]), Request::Edit(Edit::Enabled(true)));
     assert_eq!(p(&["off"]), Request::Edit(Edit::Enabled(false)));
     assert_eq!(p(&["hidden", "on"]), Request::Edit(Edit::Hidden(true)));
@@ -222,7 +226,7 @@ fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
     assert_eq!(
         out,
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\nroot: {}\n",
             p.home.display()
         )
     );

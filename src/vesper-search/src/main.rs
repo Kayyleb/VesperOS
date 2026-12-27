@@ -35,7 +35,8 @@ const USAGE: &str = "usage:
   vesper-search daemon [--db FILE] [--own-helpers]
   vesper-search ctl COMMAND (status, policy, pause, resume, reindex, on, off,
                     add PATH, remove PATH, exclude PATH, include PATH,
-                    hidden on|off, reset, content on|off|now)
+                    hidden on|off, reset, content on|off|now,
+                    content limit MIB)
 
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
 query   prints the paths of the best matches, one per line; TEXT may hold the
@@ -46,7 +47,8 @@ daemon  keeps the index current, following the search policy, and answers the
 ctl     file search's controls: through the daemon when it runs, else on the
         policy file (off also deletes the index). content on reads text documents too
         while the computer is plugged in and nobody uses it, so that they are found by what
-        they say; content off deletes their text
+        they say; content off deletes their text; content limit is how large that index may
+        get, 64 to 65536, before the oldest documents make room
 --content  also reads the text documents and keeps their text beside FILE, never those
         that are hidden or look like keys or passwords. Needs --db: the default index has
         ctl content on. Without it, a text index beside FILE is deleted

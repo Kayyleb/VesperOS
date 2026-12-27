@@ -300,6 +300,11 @@ const DELETING: i64 = 1;
 const MERGING: i64 = 2;
 const LAST_MERGING: i64 = 5;
 
+/// The key in `meta` for [`Store::floor`].
+const FLOOR: &str = "floor";
+/// The key in `meta` for the size the index was last allowed ([`Store::set_limit`]).
+const LIMIT: &str = "limit";
+
 /// The SQL that makes `texts` (contentless: the text is in `bodies`), with a prefix index of `prefix` characters or none.
 fn texts_sql(prefix: Option<u32>) -> String {
     let prefix = prefix.map_or(String::new(), |n| format!(", prefix='{n}'"));
@@ -1813,6 +1818,121 @@ impl Store {
         Ok(texts.len() + rows)
     }
 
+    /// Drops the texts of the files that changed longest ago until about `to` bytes are in use,
+    /// and returns how many. Their rows stay as `evicted`, so they aren't read again until they
+    /// change; nor is any other file as old ([`Store::floor`]). The texts go at the next
+    /// [`Store::checkpoint`]s and their words in the clean-up this asks for, so only then is
+    /// the space there. One at least goes, if there is any.
+    pub fn evict(&self, to: u64) -> Result<usize> {
+        let size = self.content_size()?;
+        if size <= to {
+            return Ok(0);
+        }
+        let texts: Vec<(i64, i64, i64)> = self
+            .conn
+            .prepare_cached(
+                "SELECT id, bytes, mtime_ns FROM content.docs
+                 WHERE entry IS NOT NULL AND bytes > 0 ORDER BY mtime_ns, id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        // A text's part of the file is taken to be its part of all text.
+        let all: i128 = texts.iter().map(|t| i128::from(t.1)).sum();
+        let mut wanted = all * i128::from(size - to) / i128::from(size);
+        self.atomic(|| {
+            let mut n = 0;
+            for &(id, bytes, mtime_ns) in &texts {
+                if n > 0 && wanted <= 0 {
+                    break;
+                }
+                wanted -= i128::from(bytes);
+                let entry: i64 = self
+                    .conn
+                    .prepare_cached("SELECT entry FROM content.docs WHERE id = ?1")?
+                    .query_row([id], |r| r.get(0))?;
+                self.conn
+                    .prepare_cached("UPDATE content.docs SET entry = NULL WHERE id = ?1")?
+                    .execute([id])?;
+                self.conn
+                    .prepare_cached(
+                        "INSERT INTO content.docs(entry, dev, ino, size, mtime_ns, ctime_ns, grp, ver, state, bytes)
+                         SELECT ?2, dev, ino, size, mtime_ns, ctime_ns, grp, ver, 'evicted', 0
+                         FROM content.docs WHERE id = ?1",
+                    )?
+                    .execute([id, entry])?;
+                self.raise_floor(mtime_ns.div_euclid(1_000_000_000))?;
+                n += 1;
+            }
+            if n > 0 {
+                self.clean_texts_soon()?;
+            }
+            Ok(n)
+        })
+    }
+
+    /// When the files changed (seconds) that are too old for the index, or before then: as it
+    /// was full, their texts were dropped or never read. None if it has room for all.
+    pub fn floor(&self) -> Result<Option<i64>> {
+        self.fts_meta(&TEXTS, FLOOR)
+    }
+
+    fn raise_floor(&self, to: i64) -> Result<()> {
+        if self.floor()?.is_none_or(|floor| floor < to) {
+            self.set_fts_meta(&TEXTS, FLOOR, to)?;
+        }
+        Ok(())
+    }
+
+    /// The index is full: nothing as old as its oldest text is read from now on.
+    pub fn close_floor(&self) -> Result<()> {
+        let oldest: Option<i64> = self.conn.query_row(
+            "SELECT min(mtime_ns) FROM content.docs WHERE entry IS NOT NULL AND bytes > 0",
+            [],
+            |r| r.get(0),
+        )?;
+        oldest.map_or(Ok(()), |ns| self.raise_floor(ns.div_euclid(1_000_000_000)))
+    }
+
+    /// Notes that the index may be `limit` bytes large. If that is more than before, it has room
+    /// again ([`Store::open_floor`]).
+    pub fn set_limit(&self, limit: u64) -> Result<()> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let before = self.fts_meta(&TEXTS, LIMIT)?;
+        if before != Some(limit) {
+            if before.is_some_and(|before| before < limit) {
+                self.open_floor()?;
+            }
+            self.set_fts_meta(&TEXTS, LIMIT, limit)?;
+        }
+        Ok(())
+    }
+
+    /// There is room again: older files are read too, and those whose texts were dropped are
+    /// queued.
+    pub fn open_floor(&self) -> Result<()> {
+        self.atomic(|| {
+            self.conn.execute_batch(
+                "INSERT OR REPLACE INTO content.pending(id, mtime)
+                     SELECT e.id, e.mtime FROM content.docs d CROSS JOIN main.entries e ON e.id = d.entry
+                     WHERE d.state = 'evicted';
+                 DELETE FROM content.docs WHERE state = 'evicted';",
+            )?;
+            self.conn
+                .prepare_cached("DELETE FROM content.meta WHERE key = ?1")?
+                .execute([FLOOR])?;
+            Ok(())
+        })
+    }
+
+    /// The bytes of the content index's file, free pages and all.
+    pub fn content_file_size(&self) -> Result<u64> {
+        let number = |what: &str| -> Result<i64> {
+            let sql = format!("PRAGMA content.{what}");
+            Ok(self.conn.query_row(&sql, [], |r| r.get(0))?)
+        };
+        Ok((number("page_count")? * number("page_size")?).max(0) as u64)
+    }
+
     /// Gives up to `max_pages` free pages (4 KiB each) back to the filesystem, and returns
     /// how many are left: call it until 0, between other work, after deleting much text
     /// (a lower size budget). SQLite otherwise keeps them for later text. The file gets
@@ -1827,6 +1947,8 @@ impl Store {
                 .prepare(&format!("PRAGMA content.incremental_vacuum({max_pages})"))?;
             let mut rows = st.query([])?;
             while rows.next()?.is_some() {}
+            // The file is as long as before until the WAL is emptied.
+            self.note_deleted(1);
         }
         Ok(self
             .conn
@@ -1987,7 +2109,7 @@ impl Store {
     pub fn content_counts(&self) -> Result<Counts> {
         Ok(self.conn.query_row(
             "SELECT count(*) FILTER (WHERE bytes > 0),
-                    count(*) FILTER (WHERE state NOT IN ('ok', 'partial', 'empty', 'skipped')),
+                    count(*) FILTER (WHERE state NOT IN ('ok', 'partial', 'empty', 'skipped', 'evicted')),
                     (SELECT count(*) FROM content.pending)
              FROM content.docs WHERE entry IS NOT NULL",
             [],

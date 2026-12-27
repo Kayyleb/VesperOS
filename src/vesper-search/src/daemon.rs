@@ -805,6 +805,8 @@ impl WriterThread {
                 *policy = p;
                 if switched {
                     *reading = self.reading(engine, policy);
+                } else if let Some(r) = reading {
+                    r.limits.size = policy.content_max_bytes();
                 }
             }
             Cmd::ReadContent => {
@@ -895,11 +897,11 @@ impl WriterThread {
         // Texts whose files went while it was closed.
         engine.needs_checkpoint |= engine.store.take_deleted() || engine.store.owes_texts();
         match attached {
-            Ok(()) => Some(Reading::new(
-                path,
-                Arc::clone(&self.setup.mime),
-                NeverRead::system,
-            )),
+            Ok(()) => {
+                let mut reading = Reading::new(path, Arc::clone(&self.setup.mime), NeverRead::system);
+                reading.limits.size = policy.content_max_bytes();
+                Some(reading)
+            }
             Err(e) => {
                 said(e, "can't open the text index");
                 c.set_content(

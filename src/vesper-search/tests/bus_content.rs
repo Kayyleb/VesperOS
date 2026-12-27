@@ -221,7 +221,25 @@ fn documents_are_read_only_on_ac_and_away_or_when_asked() {
         status.contains("\ncontent: current\ncontent_docs: 3\n"),
         "{status}"
     );
-    assert!(ctl(&["policy"]).contains("\ncontent: true\n"));
+    assert!(ctl(&["policy"]).contains("\ncontent: true\ncontent_max_mb: 1024\n"));
+
+    // Another limit holds at once, and is in the file.
+    assert_eq!(ctl(&["content", "limit", "200"]), "");
+    assert_eq!(number(&c, "content_max_bytes"), 200 << 20);
+    assert!(ctl(&["policy"]).contains("\ncontent_max_mb: 200\n"));
+    c.ok("SetContentMaxMb", 300u32);
+    let saved = fs::read_to_string(env.policy_file()).unwrap();
+    assert!(saved.contains("\ncontent_max_mb=300\n"), "{saved}");
+    for bad in [0u32, 63, 65_537] {
+        assert_eq!(
+            c.refused("SetContentMaxMb", bad),
+            "org.vesper.Search1.Error.OutOfRange"
+        );
+    }
+    assert_eq!(
+        (number(&c, "content_max_bytes"), number(&c, "content_docs")),
+        (300 << 20, 3)
+    );
 
     // One that changes loses its text, and the status says that it waits.
     fs::write(env.home().join("a.txt"), "an axolotl").unwrap();
