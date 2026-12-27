@@ -95,9 +95,25 @@ Item {
                 return visual(root, item => item instanceof T.AbstractButton && item.text === text)
             }
 
+            // The page is longer than the window: scrolls to item, as a user would.
+            function reveal(item) {
+                const view = page.flickable
+                if (!visual(view.contentItem, i => i === item))
+                    return  // In the header.
+                // A button that has just appeared has no place yet.
+                if (isPolishScheduled(app))
+                    verify(waitForPolish(app))
+                const y = item.mapToItem(view.contentItem, 0, 0).y
+                if (y < view.contentY || y + item.height > view.contentY + view.height)
+                    view.contentY = Math.max(0, Math.min(y - view.height / 2, view.contentHeight - view.height))
+                waitForRendering(app.contentItem)
+            }
+
             function press(text, root) {
                 const button = buttonAt(root || page, text)
                 verify(!!button && button.enabled, "missing or disabled button: " + text)
+                if (!root)
+                    reveal(button)
                 // A real click: emitting clicked() doesn't trigger a button's Action.
                 mouseClick(button)
             }
@@ -126,6 +142,10 @@ Item {
 
             function shown(text) {
                 return !!visual(app.contentItem, item => typeof item.text === "string" && item.text.includes(text))
+            }
+
+            function asked(text) {
+                return !!visual(Controls.Overlay.overlay, item => typeof item.text === "string" && item.text.includes(text))
             }
 
             function settled() {
@@ -250,6 +270,7 @@ Item {
 
             function dialogClosed() {
                 tryVerify(() => !buttonAt(Controls.Overlay.overlay, "Turn Off")
+                          && !buttonAt(Controls.Overlay.overlay, "Turn On")
                           && !buttonAt(Controls.Overlay.overlay, "Reset"), 3000, "confirmation closed")
             }
 
@@ -506,6 +527,7 @@ Item {
                     {tag: "NoReply", name: bus + "NoReply", text: "Vesper's search didn't answer in time, so the change may or may not have been made."},
                     {tag: "Timeout", name: bus + "Timeout", text: "Vesper's search didn't answer in time, so the change may or may not have been made."},
                     {tag: "ServiceUnknown", name: bus + "ServiceUnknown", text: "Vesper's search isn't running."},
+                    {tag: "UnknownType", name: prefix + "UnknownType", text: "Vesper's search can't read that type of document."},
                     {tag: "Failed", name: prefix + "Failed", text: "Vesper's search couldn't do that."},
                     {tag: "unknown", name: prefix + "Unexpected", text: "Couldn't change the setting."}
                 ]
@@ -899,6 +921,189 @@ Item {
                 traffic(mark, [call("Status", owner)])
                 verify(!page.unwatchedShown)
                 verify(!shown("/unwatched"))
+            }
+
+            readonly property string inside: "Search inside documents"
+            readonly property string mayBeLeft: "The text of your documents may not have been deleted."
+
+            // Vesper's search with search inside documents on.
+            function documents(status, policy) {
+                vesper({policy: Object.assign({content: true}, policy || {}),
+                        status: Object.assign({content: "current", content_docs: 0, content_pending: 0, content_failed: 0,
+                                               content_bytes: 0, content_max_bytes: 1073741824}, status || {})})
+            }
+
+            function test_documentsConsent() {
+                vesper()
+                const start = events().length
+                compare(buttonAt(page, inside).checked, false)
+                verify(!shown("Show matching text in results"))
+                verify(!shown("If you go back to Baloo"))
+                toggle(inside)
+                const overlay = Controls.Overlay.overlay
+                tryVerify(() => buttonAt(overlay, "Turn On") && buttonAt(overlay, "Turn On").enabled, 3000, "the dialog")
+                // What is read, where the copy is, and what that means.
+                for (const said of ["text, code and office files", "~/.local/state/vesper/search", "can't recognize every secret",
+                                    "Nothing leaves this computer", "If your disk isn't encrypted"])
+                    verify(asked(said), said)
+                // Nothing is turned on before the user says so, nor after Cancel.
+                compare(buttonAt(page, inside).checked, false)
+                confirm("Cancel")
+                dialogClosed()
+                traffic(start, [])
+                compare(buttonAt(page, inside).checked, false)
+                checkAction("SetContent", () => { toggle(inside); confirm("Turn On") }, "b", [true])
+                compare(buttonAt(page, inside).checked, true)
+                verify(shown("Show matching text in results") && shown("If you go back to Baloo"))
+                dialogClosed()
+                checkAction("SetContent", () => { toggle(inside); confirm("Turn Off") }, "b", [false])
+                compare(buttonAt(page, inside).checked, false)
+                verify(shown("the copy of their text is deleted.") && !shown(mayBeLeft))
+            }
+
+            function test_documentsControls() {
+                documents()
+                checkAction("SetContentSnippets", () => toggle("Show matching text in results"), "b", [false])
+                compare(buttonAt(page, "Show matching text in results").checked, false)
+                checkAction("SetContentSnippets", () => toggle("Show matching text in results"), "b", [true])
+                checkAction("ReadContentNow", () => press("Read Documents Now"))
+                verify(shown("only while it's plugged in"))
+                const text = "Text files and code"
+                const office = "Word, Excel, PowerPoint and LibreOffice documents"
+                checkAction("SetContentTypes", () => toggle(text), "as", [["office"]])
+                compare(buttonAt(page, text).checked, false)
+                // The last one stays: to read none, there is the switch.
+                compare(buttonAt(page, office).checked, true)
+                compare(buttonAt(page, office).enabled, false)
+                checkAction("SetContentTypes", () => toggle(text), "as", [["office", "text"]])
+                compare(buttonAt(page, office).enabled, true)
+            }
+
+            // A newer daemon may read types that this page has no name for.
+            function test_unknownTypeIsKept() {
+                documents({}, {content_types: ["text", "pdf"]})
+                checkAction("SetContentTypes", () => toggle("Text files and code"), "as", [["pdf"]])
+                checkAction("SetContentTypes", () => toggle("Word, Excel, PowerPoint and LibreOffice documents"), "as", [["pdf", "office"]])
+            }
+
+            function test_documentsFolders() {
+                const skipped = home + "/<b>Diary</b>"
+                documents({}, {content_excludes: [skipped]})
+                compare(plainLabel("~/<b>Diary</b>").textFormat, Text.PlainText)
+                const named = name => visual(page, i => i instanceof T.AbstractButton && i.Accessible.name === name)
+                checkAction("RemoveContentExclude", () => named("Remove ~/<b>Diary</b>").clicked(), "s", [skipped])
+                checkAction("AddContentExclude", () => {
+                    named("Add a folder whose documents aren't read").clicked()
+                    const dialog = folderDialog()
+                    tryCompare(dialog, "visible", true)
+                    dialog.selectedFolder = "file://" + home + "/chosen%20folder"
+                    dialog.accepted()
+                    dialog.close()
+                }, "s", [home + "/chosen folder"], [helper()])
+            }
+
+            function test_documentsStatus_data() {
+                const some = {content_docs: 1234, content_pending: 1, content_failed: 2, content_bytes: 5 * 1073741824,
+                              content_max_bytes: 10 * 1073741824}
+                const counts = "1,234 documents, 5.0 GiB of 10.0 GiB · 1 waits to be read · 2 couldn't be read"
+                return [
+                    {tag: "waiting", state: "waiting", more: some, text: "Status: Waiting to read documents, because the computer is on battery and you're using the computer", counts: counts},
+                    {tag: "reading", state: "reading", more: some, text: "Status: Reading documents", counts: counts},
+                    {tag: "current", state: "current", more: {content_docs: 1}, text: "Status: Up to date", counts: "1 document, 0 bytes of 1.0 GiB"},
+                    {tag: "full", state: "full", more: some, text: "Status: Full, so some documents can't be found by their text", counts: counts},
+                    {tag: "paused", state: "paused", more: some, text: "Status: Paused", counts: counts},
+                    {tag: "error", state: "error", more: {content_reason: "the helper that reads documents can't be started"}, text: "Status: Error (the helper that reads documents can't be started)", counts: ""},
+                    {tag: "path", state: "error", more: {content_reason: "failed at " + privatePath}, text: "Status: Error (details hidden", counts: ""},
+                    {tag: "new", state: "dreaming", more: {}, text: "Status: Unknown", counts: "0 documents"}
+                ]
+            }
+
+            function test_documentsStatus(row) {
+                documents(Object.assign({state: "paused", content: row.state}, row.more))
+                verify(shown(row.text), JSON.stringify(page.documentsStatus) + page.documentsText(page.status))
+                compare(shown(" of 1"), row.counts !== "" , "counts")
+                verify(row.counts === "" || shown(row.counts), page.documentsCount(page.documentsStatus))
+                verify(!shown(privatePath))
+            }
+
+            function test_documentsPolledWhileReading() {
+                documents({content: "reading"})
+                page.windowActive = true
+                settled()
+                const start = events().length
+                fixture({status: {content_docs: 7}})
+                tryVerify(() => shown("7 documents"), 4000, "read again within seconds")
+                verify(events().length > start)
+                page.windowActive = false
+            }
+
+            function test_documentsNotDeleted() {
+                documents()
+                const retry = "Retry Deleting the Text"
+                const start = events().length
+                fixture({hold: "SetContent", policy: {content: false}, errors: {SetContent: [prefix + "Failed", privatePath]}})
+                toggle(inside)
+                confirm("Turn Off")
+                dialogClosed()
+                tryVerify(() => events().slice(start).some(e => e.member === "SetContent"), 5000, "SetContent sent")
+                verify(!shown(mayBeLeft))
+                // It outlives Back.
+                back()
+                fixture({release: true})
+                tryVerify(() => !page.inFlight.length)
+                openPage()
+                verify(shown(mayBeLeft) && !shown(privatePath))
+                checkAction("SetContent", () => action(retry), "b", [false])
+                verify(shown("Couldn't delete the text of your documents.") && shown(mayBeLeft))
+                fixture({errors: {}})
+                checkAction("SetContent", () => action(retry), "b", [false])
+                verify(!shown(mayBeLeft) && !inlineAction(retry))
+            }
+
+            // What the daemon says counts too: the page may be a new one.
+            function test_documentsLeftFromBefore() {
+                vesper({status: {content: "error", content_reason: "the text of documents can't be deleted; turn it off again"}})
+                verify(shown(mayBeLeft))
+                checkAction("SetContent", () => action("Retry Deleting the Text"), "b", [false])
+                verify(!shown(mayBeLeft))
+            }
+
+            function test_whatElseDeletesTheText_data() {
+                return [{tag: "reset"}, {tag: "off"}, {tag: "baloo"}]
+            }
+
+            function test_whatElseDeletesTheText(row) {
+                documents()
+                page.textsUnconfirmed = true
+                verify(shown(mayBeLeft))
+                if (row.tag === "reset") {
+                    press("Reset to Defaults…")
+                    tryVerify(() => asked("Search inside documents is turned off, and the copy"), 3000, "said in the dialog")
+                    confirm("Reset")
+                } else if (row.tag === "off") {
+                    toggle("File search")
+                    confirm("Turn Off")
+                } else {
+                    press("Use Baloo")
+                }
+                tryCompare(page, "textsUnconfirmed", false)
+                settled()
+            }
+
+            function test_olderDaemon() {
+                vesper({without: ["content", "content_types", "content_snippets", "content_excludes"]})
+                verify(!buttonAt(page, inside) && !shown(mayBeLeft))
+                verify(!!buttonAt(page, "File search"))
+                press("Reset to Defaults…")
+                tryVerify(() => asked("go back to Vesper's defaults."), 3000)
+                verify(!asked("inside documents"))
+                confirm("Cancel")
+                dialogClosed()
+            }
+
+            function test_noDocumentsWhileOff() {
+                vesper({policy: {enabled: false}, status: {state: "off"}})
+                verify(!buttonAt(page, inside))
             }
 
             function test_plainTextNames() {
