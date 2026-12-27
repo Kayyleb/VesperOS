@@ -29,6 +29,11 @@ struct Index {
 
 impl Index {
     fn new() -> Index {
+        Index::with(DOCS, 5000)
+    }
+
+    /// `docs` of them, with `words` different words of each kind.
+    fn with(docs: i64, words: u64) -> Index {
         let t = TempDir::new();
         let s = Store::open(&t.path("index.sqlite")).unwrap();
         s.attach_content(&t.path("content.sqlite")).unwrap();
@@ -50,12 +55,12 @@ impl Index {
         };
         let s = index.store();
         s.begin().unwrap();
-        for i in 1..=DOCS {
+        for i in 1..=docs {
             let start = if i % 2 == 0 { "qz" } else { "k" };
             let mut text = format!("{start}number{i} ");
             while text.len() < 10_000 {
                 // One of 5,000 words.
-                text.push_str(&format!("{start}{:x} common{} ", next(5000) * 7_919, next(50)));
+                text.push_str(&format!("{start}{:x} common{} ", next(words) * 7_919, next(50)));
             }
             s.put_text(i, &Identity::default(), "text", 1, &text).unwrap();
         }
@@ -245,6 +250,71 @@ fn a_stop_at_any_point_leaves_nothing_behind() {
         index.sound();
         assert_eq!(index.found("knumber1"), 1);
     }
+}
+
+/// The last portion is gone, but the end of it failed (a full disk), and a clean-up comes first.
+#[test]
+fn a_clean_up_before_the_end_of_a_bulk_delete_doesnt_end_it() {
+    let index = Index::new();
+    index.let_go("entry % 2 = 0");
+    index.delete();
+    let c = Connection::open(index.content()).unwrap();
+    c.execute_batch(
+        "UPDATE meta SET value = 1 WHERE key = 'bulk';
+         INSERT INTO texts(texts, rank) VALUES ('secure-delete', 0)",
+    )
+    .unwrap();
+    while index.store().clean_texts(64, NOW).unwrap() == Cleaning::More {}
+    assert!(!index.secure());
+    index.store().checkpoint().unwrap();
+    assert!(index.secure());
+    assert_eq!(index.store().texts_due(NOW).unwrap(), Due::Now);
+    index.clean();
+    assert_eq!((index.left(), index.meta("bulk")), (0, 0));
+    index.sound();
+}
+
+/// A large text brings FTS5's older segments down to its own level. Merged from there, below
+/// levels that are empty, they keep the notes of what was deleted, words and all.
+fn after_a_large_text() -> Index {
+    let index = Index::with(120, 40);
+    index.store().delete_text(1).unwrap();
+    assert!(index.store().checkpoint().unwrap());
+    index.store().clean_texts_soon().unwrap();
+    index.clean();
+    let mut large = String::new();
+    for i in 0..110_000u64 {
+        large.push_str(&format!("w{:x} ", i * 7_919));
+    }
+    index
+        .store()
+        .put_text(DOCS, &Identity::default(), "text", 1, &large)
+        .unwrap();
+    assert!(index.store().checkpoint().unwrap());
+    index.let_go(&format!("entry != {DOCS} AND entry IS NOT NULL"));
+    index.delete();
+    index
+}
+
+#[test]
+fn nothing_is_left_when_a_large_text_has_come_just_before() {
+    let index = after_a_large_text();
+    index.clean();
+    assert_eq!(index.left(), 0);
+    index.sound();
+    assert_eq!(index.meta("bulk"), 0);
+    assert_eq!(index.found("w1eef"), 1);
+
+    // The last of the tries: what it leaves is the weekly clean-up's.
+    let index = after_a_large_text();
+    Connection::open(index.content())
+        .unwrap()
+        .execute("UPDATE meta SET value = 5 WHERE key = 'bulk'", [])
+        .unwrap();
+    index.clean();
+    assert!(index.left() > 0);
+    let due = |days: i64| index.store().texts_due(NOW + days * 24 * 3600).unwrap();
+    assert_eq!((due(1), due(8)), (Due::No, Due::Idle));
 }
 
 /// A clean-up that was under way may have passed the words already: another follows.

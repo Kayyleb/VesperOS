@@ -443,7 +443,10 @@ a clean-up "at once" writes the index anew without them.
 - The texts themselves (`bodies`) are gone from the file as before; their words stay in the index
   until that clean-up has ended. How far it is is kept in the text index, so it goes on after a
   stop or a crash.
-- If the clean-up ends at its cap, another follows at once, five in all at most.
+- If the clean-up ends at its cap, another follows at once, four in all at most. So it does if FTS5
+  kept the notes: it drops them only when it merges into the index's top level, and not if a large
+  text has just brought all segments down to a lower one.
+- If a clean-up fails, the words stay until the daemon starts again, like the traces above.
 - `vesper-search index` does the clean-up itself, as no daemon does for an index of one's own.
 
 **This is a trade-off for privacy that the owner can change:** up to a week in which a few
