@@ -131,6 +131,7 @@ fn it_is_off_and_keeps_nothing() {
 fn office_files_are_found_by_their_text() {
     let Some(env) = Env::new() else { return };
     write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
     let compositor = Compositor::start(&env.t);
     let office = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/office");
     for name in ["letter.odt", "letter.docx", "table.xlsx", "slides.pptx"] {
