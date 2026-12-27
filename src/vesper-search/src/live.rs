@@ -325,6 +325,8 @@ impl<N: Notify> Engine<N> {
             choice.excludes.hash(&mut hash);
             // Without a choice of types it is the number that older versions have stored.
             if let Some(types) = &choice.types {
+                // How many too: none at all is a choice as well.
+                types.len().hash(&mut hash);
                 types.iter().for_each(|g| g.name().hash(&mut hash));
             }
             hash.finish() as i64

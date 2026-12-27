@@ -682,7 +682,7 @@ impl Reading {
         let never = (self.look_up)()?;
         self.private_home = never.is_home_private();
         // Files of a type that isn't read would only be passed over, each time again.
-        let wanted = |name: &[u8]| group_of(&self.table, name).filter(|&g| never.reads(g));
+        let wanted = |name: &[u8]| group_of(&self.table, name).filter(|&g| never.reads(g.name()));
         names
             .store
             .queue_documents(&|name| wanted(name).map(|g| (g.name(), g.version())))?;

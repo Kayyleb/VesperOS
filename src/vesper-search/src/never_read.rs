@@ -235,15 +235,18 @@ impl NeverRead {
             return Some(Why::SecretName);
         }
         let (types, table) = self.types.as_ref()?;
-        let group = group_of(table, name.as_bytes())?;
-        (!types.contains(&group)).then_some(Why::NotChosen)
+        // Nor one that is no document: it may have been one of a type that isn't chosen, and its
+        // text still be there under another name.
+        let chosen = group_of(table, name.as_bytes()).is_some_and(|g| types.contains(&g));
+        (!chosen).then_some(Why::NotChosen)
     }
 
-    /// Whether documents of the type `group` are read.
-    pub fn reads(&self, group: Group) -> bool {
-        self.types
-            .as_ref()
-            .is_none_or(|(types, _)| types.contains(&group))
+    /// Whether documents of the type called `name` ([`Group::name`]) are read.
+    pub fn reads(&self, name: &str) -> bool {
+        let Some((types, _)) = &self.types else {
+            return true;
+        };
+        types.iter().any(|g| g.name() == name)
     }
 
     fn folder_by_name(&self, path: &Path) -> Option<Why> {

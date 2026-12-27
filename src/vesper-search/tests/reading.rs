@@ -23,7 +23,7 @@ use common::{Allow, FakeNotify, TempDir, changed, drain, set_mtime};
 use vesper_search::content::{Budget, Due, Shown, search_content};
 use vesper_search::extract::{End, Group, Worker};
 use vesper_search::extract_worker;
-use vesper_search::live::Engine;
+use vesper_search::live::{Engine, Event};
 use vesper_search::mime::MimeTable;
 use vesper_search::never_read::{Choice, NeverRead};
 use vesper_search::policy::{Policy, with_real};
@@ -283,6 +283,23 @@ impl Home {
     fn event_in(&mut self, folder: &str, name: &str) {
         let folder = self.engine.store.find(&self.path(folder)).unwrap().unwrap();
         self.engine.queue(vec![changed(folder, name.as_bytes())]);
+        self.engine.apply().unwrap();
+        drain(&mut self.engine, &Allow);
+    }
+
+    /// Renames a file at the top of home, as the kernel tells of it: its entry stays.
+    fn rename(&mut self, from: &str, to: &str) {
+        fs::rename(self.path(from), self.path(to)).unwrap();
+        let dir = self.engine.store.find(&self.path("")).unwrap().unwrap();
+        let (name, new) = (from.as_bytes().to_vec(), to.as_bytes().to_vec());
+        self.engine.queue(vec![
+            Event::MovedFrom { dir, name, cookie: 7 },
+            Event::MovedTo {
+                dir,
+                name: new,
+                cookie: 7,
+            },
+        ]);
         self.engine.apply().unwrap();
         drain(&mut self.engine, &Allow);
     }
@@ -755,11 +772,11 @@ fn a_type_that_isnt_chosen_any_more_has_its_texts_deleted_at_once() {
     assert!(store.find(&home.path("b.fodt")).unwrap().is_some());
     // Nor is a new one read, or a text file that becomes one.
     write(&home.path("e.fodt"), &letter("a gazelle"));
-    fs::rename(home.path("a.txt"), home.path("a.fodt")).unwrap();
-    for name in ["e.fodt", "a.txt", "a.fodt"] {
-        home.event(name);
-    }
+    home.event("e.fodt");
+    home.rename("a.txt", "a.fodt");
+    assert!(home.doc("a.fodt").is_some());
     home.settle();
+    assert!(!home.found("armadillo"));
     home.read_and_clean();
     assert!(!home.found("gazelle") && !home.found("armadillo"));
     // The folders count beside the types.
@@ -771,6 +788,25 @@ fn a_type_that_isnt_chosen_any_more_has_its_texts_deleted_at_once() {
     home.choose(&[]);
     home.read_and_clean();
     assert!(home.found("narwhal") && home.found("capybara") && home.found("pangolin"));
+}
+
+/// Its text was read before, as what it was then, and nothing may be read now.
+#[test]
+fn a_file_with_another_name_by_now_keeps_no_text_of_a_type_that_isnt_chosen() {
+    // No document any more, and one of the type that is still chosen.
+    for name in ["b.old", "b.txt"] {
+        let mut home = Home::new(&[("b.fodt", &letter("a pangolin"))]);
+        home.read_and_clean();
+        home.rename("b.fodt", name);
+        home.settle();
+        assert!(home.found("pangolin"), "{name}");
+        home.choose_types(&[], Some(&[Group::Text]));
+        home.settle();
+        assert_eq!(home.counts().0, 0, "{name}");
+        // Then it is read as what it is.
+        home.read_and_clean();
+        assert_eq!(home.counts().0, u64::from(name == "b.txt"), "{name}");
+    }
 }
 
 /// Files that are only passed over would be so at each look through the names.
@@ -821,6 +857,17 @@ fn types_chosen_before_the_start_have_their_words_cleaned_at_once() {
     home.choose(&[]);
     assert!(!home.engine.must_clean_texts(NOW));
     home.choose_types(&[], Some(&[Group::Text]));
+    assert!(home.engine.must_clean_texts(NOW));
+}
+
+/// The file may name only types that this version doesn't know.
+#[test]
+fn a_choice_without_any_known_type_leaves_no_text() {
+    let mut home = Home::new(&[("b.fodt", &letter("a pangolin")), ("a.txt", "an armadillo")]);
+    home.read_and_clean();
+    home.choose_types(&[], Some(&[]));
+    home.settle();
+    assert_eq!(home.counts().0, 0);
     assert!(home.engine.must_clean_texts(NOW));
 }
 

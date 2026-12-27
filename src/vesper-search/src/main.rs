@@ -553,7 +553,9 @@ fn with_documents(
         let mut found = content::Found::default();
         if store.attach_content_read(&content::path_beside(db)?)? {
             // Asked again here: a folder may have been hidden since its files were read.
-            let never = NeverRead::system()?.with(choice, &Arc::new(MimeTable::system()));
+            // Only needed to tell which files are of the types that were chosen.
+            let table = choice.types.as_ref().map(|_| MimeTable::system());
+            let never = NeverRead::system()?.with(choice, &Arc::new(table.unwrap_or_default()));
             let keep = |p: &Path| showable(rules, p) && never.file(p).is_none();
             found = content::search_content(store, query, limit, &keep, Budget::unlimited())?;
         }

@@ -463,6 +463,8 @@ fn only_the_types_that_were_chosen_are_read() {
         assert_eq!(ask(types, "home/a.odt"), odt, "{types:?}");
         // A folder has no type, whatever its name.
         assert_eq!(ask(types, "home/old.odt/a.txt"), txt, "{types:?}");
+        // What is no document may have been one, before it got another name.
+        assert_eq!(ask(types, "home/a.old"), types.map(|_| Why::NotChosen));
         // And the other reasons stay.
         assert_eq!(ask(types, "home/passwords.txt"), Some(Why::SecretName));
     }

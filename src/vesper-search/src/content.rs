@@ -1599,7 +1599,7 @@ impl Store {
                     return Ok(());
                 }
                 for (id, due) in looks {
-                    if !self.settle_one(id, &mut parts, &mut may, look)? {
+                    if !self.settle_one(id, &mut parts, never, &mut may, look)? {
                         self.conn
                             .prepare_cached("DELETE FROM notes.looks WHERE id = ?1")?
                             .execute([id])?;
@@ -1643,6 +1643,7 @@ impl Store {
         &self,
         id: i64,
         parts: &mut HashMap<i64, (i64, Vec<u8>)>,
+        never: &NeverRead,
         may: &mut dyn FnMut(&Path) -> bool,
         look: &dyn Fn(&Path) -> Option<Identity>,
     ) -> Result<bool> {
@@ -1664,7 +1665,9 @@ impl Store {
         let (then, Some(now)) = (doc.identity, look(&path)) else {
             return Ok(true);
         };
-        if (now.ino, now.size, now.mtime_ns) != (then.ino, then.size, then.mtime_ns) {
+        // By its name it may be of another type now than its text was read as.
+        let changed = (now.ino, now.size, now.mtime_ns) != (then.ino, then.size, then.mtime_ns);
+        if changed || !never.reads(&doc.group) {
             self.let_go(id)?;
             self.conn
                 .prepare_cached("INSERT OR REPLACE INTO content.pending(id, mtime) VALUES (?1, ?2)")?
