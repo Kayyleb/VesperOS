@@ -907,7 +907,8 @@ Every step's PR updates the README for what it ships, and only that.
 
    As built (#117): `zip.rs`, `office.rs`, `tests/office.rs`.
    - Read are the text, tables (a row is a line, with tabs between the cells), headers and
-     footers, notes, comments, speaker notes, and the words in text boxes, diagrams and charts.
+     footers, notes, comments, speaker notes, and the words in text boxes, diagrams and charts
+     (LibreOffice's charts not: they are documents of their own inside the file).
      Left out are deleted text, slide numbers and placeholders, macros, templates, and what is
      only there for programs older than Office 2010.
    - Numbers in cells have at most four decimals. A date in an Excel file is found only as the
@@ -915,8 +916,9 @@ Every step's PR updates the README for what it ships, and only that.
    - A helper that read an office file reads no other file. Limits: 256 MiB a file, 10,000
      members, 64 MiB unpacked of one and 256 MiB of all, 256 elements inside each other.
    - The helper may now also call `pread64`: a ZIP archive's list is at its end.
-   - A table with a password column beside a user column is never kept, wherever in the document
-     it is.
+   - A document with a table row that has a cell for a password's heading and one for a user's is
+     never kept, wherever that row is. So "Forgot password" beside "User guide" keeps a document
+     out too. Not noticed: a table with its headings one below the other (User, bob; Password, …).
    - The Microsoft files are from the Open XML SDK's tests (MIT), not from Word Online: those
      are by the programs themselves, and of several versions.
    - All 713 Word, Excel and PowerPoint files in those tests were read, but for three encrypted

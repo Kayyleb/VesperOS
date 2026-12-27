@@ -26,8 +26,6 @@ use crate::zip::{MAX_MEMBER, Source, Zip, size_of};
 
 /// Elements inside each other. Real documents have a few dozen.
 const MAX_DEPTH: usize = 256;
-/// Letters in a cell: Excel allows 32,767.
-const MAX_CELL: usize = 64 << 10;
 
 /// The text of the office document in `source`, at most `most` bytes long, and whether that is
 /// all of it. Up to [`MAX_READ`] bytes, or a letter more: what is kept is for the caller to cut.
@@ -102,8 +100,8 @@ impl Walked {
 // ---- Which parts ----
 
 fn archive<S: Source + ?Sized>(zip: &Zip<'_, S>, out: &mut Out) -> Result<Walked, Skip> {
-    let part = |name: &[u8]| zip.member(name).map(BufReader::new);
-    if let Some(mime) = zip.member(b"mimetype") {
+    let part = |name: &[u8]| zip.member(zip.find(name)?).map(BufReader::new);
+    if let Some(mime) = part(b"mimetype") {
         let mut kind = String::new();
         // An error leaves it empty or cut.
         let _ = mime.take(100).read_to_string(&mut kind);
@@ -125,19 +123,23 @@ fn archive<S: Source + ?Sized>(zip: &Zip<'_, S>, out: &mut Out) -> Result<Walked
     // Microsoft's: the package says which part is the document, and that one what it is.
     let main = document_part(part(b"_rels/.rels").ok_or(Skip::Binary)?).ok_or(Skip::Binary)?;
     let folder = main.rfind('/').map_or("", |i| &main[..=i]);
-    let kind = root(part(main.as_bytes()).ok_or(Skip::Binary)?).map(|(name, _)| name);
+    let number = zip.find(main.as_bytes()).ok_or(Skip::Binary)?;
+    let first = zip.member(number).ok_or(Skip::Binary)?;
+    let kind = root(BufReader::new(first)).map(|(name, _)| name);
     match kind.as_deref() {
         Some(b"document") => {
-            let mut parts = vec![main.clone().into_bytes()];
-            for name in ["header", "footer", "footnotes", "endnotes", "comments"] {
+            let mut parts = vec![number];
+            for name in ["header", "footer", "footnotes", "endnotes"] {
                 parts.extend(numbered(zip, &format!("{folder}{name}")));
             }
+            parts.extend(comments(zip, folder));
             parts.extend(drawn(zip, folder));
             Ok(walk_all(zip, &parts, out))
         }
         Some(b"presentation") => {
             let mut parts = numbered(zip, &format!("{folder}slides/slide"));
             parts.extend(numbered(zip, &format!("{folder}notesSlides/notesSlide")));
+            parts.extend(comments(zip, folder));
             parts.extend(drawn(zip, folder));
             Ok(walk_all(zip, &parts, out))
         }
@@ -147,40 +149,54 @@ fn archive<S: Source + ?Sized>(zip: &Zip<'_, S>, out: &mut Out) -> Result<Walked
 }
 
 /// The parts with the words in diagrams (SmartArt) and charts.
-fn drawn<S: Source + ?Sized>(zip: &Zip<'_, S>, folder: &str) -> Vec<Vec<u8>> {
+fn drawn<S: Source + ?Sized>(zip: &Zip<'_, S>, folder: &str) -> Vec<usize> {
     let mut parts = numbered(zip, &format!("{folder}diagrams/data"));
     parts.extend(numbered(zip, &format!("{folder}charts/chart")));
     parts
 }
 
+/// The parts with comments, which every program calls something else: `comments.xml`,
+/// `comments1.xml`, `comments/comment1.xml` and `comments/modernComment_100_0.xml`.
+fn comments<S: Source + ?Sized>(zip: &Zip<'_, S>, folder: &str) -> Vec<usize> {
+    parts(zip, &format!("{folder}comments")).map(|(i, _)| i).collect()
+}
+
+/// The numbers of the parts whose names start with `start` and end with `.xml`, and what is in
+/// between.
+fn parts<'a, S: Source + ?Sized>(
+    zip: &'a Zip<'_, S>,
+    start: &'a str,
+) -> impl Iterator<Item = (usize, &'a [u8])> {
+    zip.names().enumerate().filter_map(|(i, name)| {
+        let (first, rest) = name.split_at_checked(start.len())?;
+        let (between, end) = rest.split_at_checked(rest.len().checked_sub(4)?)?;
+        let fits = first.eq_ignore_ascii_case(start.as_bytes()) && end.eq_ignore_ascii_case(b".xml");
+        fits.then_some((i, between))
+    })
+}
+
 /// The parts called `start`, a number or none, and `.xml`, in the order of their numbers.
-fn numbered<S: Source + ?Sized>(zip: &Zip<'_, S>, start: &str) -> Vec<Vec<u8>> {
-    let mut parts: Vec<(u32, &[u8])> = zip
-        .names()
-        .filter_map(|name| {
-            let (first, rest) = name.split_at_checked(start.len())?;
-            let (number, end) = rest.split_at_checked(rest.len().checked_sub(4)?)?;
-            if !first.eq_ignore_ascii_case(start.as_bytes()) || !end.eq_ignore_ascii_case(b".xml") {
-                return None;
-            }
+fn numbered<S: Source + ?Sized>(zip: &Zip<'_, S>, start: &str) -> Vec<usize> {
+    let mut parts: Vec<(u32, usize)> = parts(zip, start)
+        .filter_map(|(i, number)| {
             let number = std::str::from_utf8(number).ok()?;
             let number = if number.is_empty() {
                 0
             } else {
                 number.parse().ok()?
             };
-            Some((number, name))
+            Some((number, i))
         })
         .collect();
     parts.sort_unstable();
-    parts.into_iter().map(|(_, name)| name.to_vec()).collect()
+    parts.into_iter().map(|(_, i)| i).collect()
 }
 
 /// Reads Microsoft's `parts` one after the other.
-fn walk_all<S: Source + ?Sized>(zip: &Zip<'_, S>, parts: &[Vec<u8>], out: &mut Out) -> Walked {
+fn walk_all<S: Source + ?Sized>(zip: &Zip<'_, S>, parts: &[usize], out: &mut Out) -> Walked {
     let mut how = Walked::All;
-    for name in parts {
-        let part = zip.member(name).map(BufReader::new);
+    for &number in parts {
+        let part = zip.member(number).map(BufReader::new);
         how = how.and(part.map_or(Walked::Broken, |p| walk(p, out, office_open)));
         if out.is_full() {
             return Walked::Full;
@@ -355,12 +371,13 @@ enum Rule {
     Text,
     /// Nothing in it counts.
     Skip,
-    /// It stands for this.
+    /// It stands for this, or for a space if this is no letter and in a cell.
     Put(char),
     /// A line ends with it, or a word if that is in a cell.
     Line,
     /// Both.
     TextLine,
+    /// A tab ends it, also in a table in another one's cell.
     Cell,
     Row,
     /// Its name is a line of its own.
@@ -413,7 +430,7 @@ fn walk(part: impl BufRead, out: &mut Out, rule: fn(&[u8]) -> Rule) -> Walked {
                         None
                     }
                     Rule::Put(c) => {
-                        out.put(c);
+                        out.put(c, cell);
                         None
                     }
                     Rule::Line => Some(line),
@@ -422,9 +439,8 @@ fn walk(part: impl BufRead, out: &mut Out, rule: fn(&[u8]) -> Rule) -> Walked {
                         Some(line)
                     }
                     Rule::Cell => {
-                        let end = if cell { ' ' } else { '\t' };
                         cell = true;
-                        Some(end)
+                        Some('\t')
                     }
                     Rule::Row => Some(line),
                     Rule::Named => {
@@ -441,9 +457,9 @@ fn walk(part: impl BufRead, out: &mut Out, rule: fn(&[u8]) -> Rule) -> Walked {
                 levels.push(Level { end, ..before });
             }
             Event::Empty(e) => match rule(e.local_name().as_ref()) {
-                Rule::Put(c) => out.put(c),
+                Rule::Put(c) => out.put(c, cell),
                 Rule::Line | Rule::TextLine | Rule::Row => out.gap(if cell { ' ' } else { '\n' }),
-                Rule::Cell => out.gap(if cell { ' ' } else { '\t' }),
+                Rule::Cell => out.gap('\t'),
                 _ => {}
             },
             Event::End(_) => {
@@ -463,9 +479,10 @@ fn walk(part: impl BufRead, out: &mut Out, rule: fn(&[u8]) -> Rule) -> Walked {
 }
 
 impl Out {
-    fn put(&mut self, c: char) {
+    /// In a cell a new line or a tab would look like the end of it.
+    fn put(&mut self, c: char, cell: bool) {
         if c.is_whitespace() {
-            self.gap(c);
+            self.gap(if cell { ' ' } else { c });
         } else {
             self.push(c.encode_utf8(&mut [0; 4]));
         }
@@ -482,7 +499,9 @@ fn open_document(name: &[u8]) -> Rule {
         b"table-cell" => Rule::Cell,
         b"table-row" => Rule::Row,
         // Not in the middle of a word. A comment has its author and date beside its lines, too.
-        b"annotation" | b"note" | b"frame" | b"custom-shape" => Rule::Aside,
+        b"annotation" | b"note" | b"frame" | b"custom-shape" | b"rect" | b"circle" | b"ellipse" | b"line"
+        | b"polyline" | b"polygon" | b"regular-polygon" | b"path" | b"connector" | b"caption"
+        | b"measure" => Rule::Aside,
         // Text that was deleted, pictures in letters and what they are called, how things look,
         // and what is printed small over a word to say how it is read.
         b"tracked-changes" | b"binary-data" | b"desc" | b"scripts" | b"font-face-decls"
@@ -520,15 +539,20 @@ fn office_open(name: &[u8]) -> Rule {
     match name {
         b"t" => Rule::Text,
         b"p" => Rule::Line,
+        // A chart's names, and a comment in PowerPoint and Excel.
+        b"v" | b"text" => Rule::TextLine,
+        // A text box: not in the middle of the word where it is.
+        b"txbxContent" => Rule::Aside,
         b"tab" | b"ptab" => Rule::Put('\t'),
         b"br" | b"cr" => Rule::Put('\n'),
         b"noBreakHyphen" => Rule::Put('-'),
         b"tc" => Rule::Cell,
         b"tr" => Rule::Row,
         // How things look (where `tab` is a place, not a letter), what was deleted or moved from
-        // here, the same again for older programs, and a slide's number.
-        b"pPr" | b"rPr" | b"endParaRPr" | b"sectPr" | b"tblPr" | b"del" | b"moveFrom" | b"Fallback"
-        | b"fld" => Rule::Skip,
+        // here, the same again for older programs, a slide's number, how a word is read (`rt`),
+        // and a chart's numbers.
+        b"pPr" | b"rPr" | b"endParaRPr" | b"sectPr" | b"tblPr" | b"sdtPr" | b"del" | b"moveFrom"
+        | b"Fallback" | b"fld" | b"rt" | b"numCache" | b"numLit" => Rule::Skip,
         _ => Rule::Same,
     }
 }
@@ -538,7 +562,7 @@ fn office_open(name: &[u8]) -> Rule {
 /// The sheets' names, then each sheet's cells in rows. Texts are kept once, in a part of their
 /// own; the cells have their numbers.
 fn workbook<S: Source + ?Sized>(zip: &Zip<'_, S>, main: &str, folder: &str, out: &mut Out) -> Walked {
-    let part = |name: &[u8]| zip.member(name).map(BufReader::new);
+    let part = |name: &[u8]| zip.member(zip.find(name)?).map(BufReader::new);
     if let Some(part) = part(main.as_bytes()) {
         let mut xml = Xml::new(part);
         while let Ok(Some(event)) = xml.next() {
@@ -553,15 +577,16 @@ fn workbook<S: Source + ?Sized>(zip: &Zip<'_, S>, main: &str, folder: &str, out:
     let mut strings = Strings::default();
     let mut how =
         part(format!("{folder}sharedStrings.xml").as_bytes()).map_or(Walked::All, |p| strings.read(p));
-    for name in numbered(zip, &format!("{folder}worksheets/sheet")) {
-        how = how.and(part(&name).map_or(Walked::Broken, |p| sheet(p, &strings, out)));
+    for number in numbered(zip, &format!("{folder}worksheets/sheet")) {
+        let part = zip.member(number).map(BufReader::new);
+        how = how.and(part.map_or(Walked::Broken, |p| sheet(p, &strings, out)));
         if out.is_full() {
             return Walked::Full;
         }
         out.gap('\n');
     }
     // Comments and text boxes.
-    let mut parts = numbered(zip, &format!("{folder}comments"));
+    let mut parts = comments(zip, folder);
     parts.extend(numbered(zip, &format!("{folder}drawings/drawing")));
     parts.extend(drawn(zip, folder));
     how.and(walk_all(zip, &parts, out))
@@ -598,8 +623,20 @@ impl Strings {
                     b"si" => self.ends.push(self.text.len()),
                     _ => {}
                 },
-                other if text => letters(other, |t| self.text.push_str(t)),
+                other if text => letters(other, |t| self.push(t)),
                 _ => {}
+            }
+        }
+    }
+
+    /// Spaces one at a time: a million cells may have the same text, and only letters fill `Out`.
+    fn push(&mut self, letters: &str) {
+        for c in letters.chars() {
+            let space = c.is_whitespace() || c.is_control();
+            if !space {
+                self.text.push(c);
+            } else if !self.text.ends_with(' ') {
+                self.text.push(' ');
             }
         }
     }
@@ -674,7 +711,7 @@ fn sheet(part: impl BufRead, strings: &Strings, out: &mut Out) -> Walked {
                 b"row" => out.gap('\n'),
                 _ => {}
             },
-            other if inside && value.len() < MAX_CELL => letters(other, |t| value.push_str(t)),
+            other if inside => letters(other, |t| value.push_str(t)),
             _ => {}
         }
     }

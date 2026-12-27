@@ -409,11 +409,18 @@ fn is_password_table(text: &str) -> bool {
 }
 
 /// The same for a table in an office document, which may have a title and other tables above it:
-/// any row may be the one with the names. `text` has tabs between a row's cells.
+/// any row may be the one with the names. `text` has tabs between a row's cells. People write
+/// headings such as `User name:` and `Password (old)*`.
 pub fn secret_table(text: &str) -> bool {
-    text.lines()
-        .filter(|l| l.contains('\t'))
-        .any(names_password_and_user)
+    let heading = |cell: &str| {
+        let cell = cell.split('(').next().unwrap_or_default();
+        cell.trim_end_matches(|c: char| c == ':' || c == '*' || c.is_whitespace())
+            .to_string()
+    };
+    text.lines().filter(|l| l.contains('\t')).any(|l| {
+        let headings: Vec<String> = l.split('\t').map(heading).collect();
+        names_password_and_user(&headings.join("\t"))
+    })
 }
 
 /// Whether this line has the names of two columns, one for the password and one for the user.

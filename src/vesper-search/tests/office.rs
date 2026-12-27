@@ -11,15 +11,18 @@
 mod common;
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::TempDir;
 use miniz_oxide::deflate::compress_to_vec;
 use vesper_search::extract::{FILE_TIME, Group, MAX_OFFICE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker};
 use vesper_search::office;
-use vesper_search::zip::{MAX_MEMBER, MAX_UNPACKED, Zip};
+use vesper_search::zip::{MAX_MEMBER, MAX_UNPACKED, Source, Zip};
 
 const TEXT: &str = "application/vnd.oasis.opendocument.text";
 
@@ -328,6 +331,55 @@ fn the_helper_reads_one_office_file_and_ends() {
     );
 }
 
+/// The helper itself sees to it, whatever the service asks: it is gone while the socket is open.
+#[test]
+fn the_helper_ends_by_itself_after_an_office_file() {
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vesper-search"))
+        .arg("extract-worker")
+        .stdin(OwnedFd::from(theirs))
+        .spawn()
+        .unwrap();
+    ours.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    ours.read_exact(&mut [0; 8]).unwrap();
+    let file = File::open(fixture("powerpoint.pptx")).unwrap();
+    let request = *b"VSQ\x01\x02\0\0\0";
+    let mut control = [0u64; 4];
+    // SAFETY: what `msg` points at outlives the call, and a descriptor fits in `control`.
+    let sent = unsafe {
+        let mut part = libc::iovec {
+            iov_base: request.as_ptr().cast_mut().cast(),
+            iov_len: request.len(),
+        };
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut part;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(4) as _;
+        libc::CMSG_DATA(header)
+            .cast::<i32>()
+            .write_unaligned(file.as_raw_fd());
+        libc::sendmsg(ours.as_raw_fd(), &msg, 0)
+    };
+    assert_eq!(sent, 8);
+    // Up to its end, which comes after the answer.
+    let mut answer = Vec::new();
+    let end = ours.read_to_end(&mut answer);
+    if end.is_err() {
+        child.kill().unwrap();
+    }
+    let status = child.wait().unwrap();
+    assert!(end.is_ok(), "it waits for another file");
+    assert!(
+        answer.starts_with(b"T") && status.success(),
+        "{status}: {answer:?}"
+    );
+}
+
 // ---- What counts as text ----
 
 #[test]
@@ -341,6 +393,57 @@ fn a_word_in_pieces_is_one_and_what_only_looks_is_left_out() {
                 <mc:AlternateContent><mc:Choice><w:t>once</w:t></mc:Choice>\
                 <mc:Fallback><w:t>twice</w:t></mc:Fallback></mc:AlternateContent>";
     assert_eq!(text(&word(body)), "armadillo\ttab\nline\nnon-stop\nonce");
+}
+
+#[test]
+fn text_boxes_and_readings_do_not_stick_to_words() {
+    let run = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+    let boxed = format!(
+        "<w:p>{}<w:r><wps:txbx><w:txbxContent><w:p>{}</w:p></w:txbxContent></wps:txbx></w:r>{}</w:p>",
+        run("before"),
+        run("box"),
+        run("after")
+    );
+    assert_eq!(text(&word(&boxed)), "before box\nafter");
+    let ruby = |base: &str, reading: &str| {
+        format!(
+            "<w:r><w:ruby><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby></w:r>",
+            run(reading),
+            run(base)
+        )
+    };
+    let body = format!("<w:p>{}{}</w:p>", ruby("東", "とう"), ruby("京", "きょう"));
+    assert_eq!(text(&word(&body)), "東京");
+    // The settings of a field to fill in: `text` there is no text.
+    let field = format!(
+        "<w:p>{}<w:sdt><w:sdtPr><w:text/></w:sdtPr>{}</w:sdt></w:p>",
+        run("arma"),
+        run("dillo")
+    );
+    assert_eq!(text(&word(&field)), "armadillo");
+    for shape in ["rect", "ellipse", "polygon", "connector", "custom-shape", "frame"] {
+        let body = format!("<t:p>before<d:{shape}><t:p>box</t:p></d:{shape}>after</t:p>");
+        assert_eq!(text(&letter(&body)), "before box\nafter", "{shape}");
+    }
+}
+
+#[test]
+fn a_row_is_a_line_whatever_is_in_its_cells() {
+    let row = |cells: &[&str]| {
+        let cells: Vec<String> = cells.iter().map(|c| format!("<w:tc>{c}</w:tc>")).collect();
+        format!("<w:tr>{}</w:tr>", cells.concat())
+    };
+    let p = |t: &str| format!("<w:p><w:r>{t}</w:r></w:p>");
+    let first = p("<w:t>one</w:t><w:br/><w:t>two</w:t><w:tab/><w:t>three</w:t>") + &p("<w:t>four</w:t>");
+    let last = p("<w:t>five</w:t>");
+    let table = format!("<w:tbl>{}</w:tbl>", row(&[&first, &last]));
+    assert_eq!(text(&word(&table)), "one two three four\tfive");
+    // A table in a cell of another.
+    let outer = format!("<w:tbl>{}</w:tbl>", row(&[&table, &last]));
+    assert_eq!(text(&word(&outer)), "one two three four\tfive\tfive");
+    let cells = "<t:table-row><t:table-cell><t:p>one<t:line-break/>two</t:p></t:table-cell>\
+                 <t:table-cell><t:p>three</t:p></t:table-cell></t:table-row>";
+    assert_eq!(text(&letter(cells)), "one two\tthree");
 }
 
 #[test]
@@ -359,6 +462,7 @@ fn the_document_is_where_the_package_says_with_all_its_parts() {
         ("word/header10.xml", part("hdr", "header ten")),
         ("word/header2.xml", part("hdr", "header two")),
         ("word/footnotes.xml", part("footnotes", "note")),
+        ("word/endnotes.xml", part("endnotes", "end note")),
         ("word/comments.xml", part("comments", "comment")),
         ("word/document.xml", part("document", "an old one")),
         ("word/styles.xml", part("styles", "style")),
@@ -368,13 +472,22 @@ fn the_document_is_where_the_package_says_with_all_its_parts() {
             "word/diagrams/data1.xml",
             "<d><a:p><a:t>diagram</a:t></a:p></d>".into(),
         ),
+        (
+            "word/charts/chart1.xml",
+            "<c:chart><c:title><a:p><a:t>chart</a:t></a:p></c:title><c:ser>\
+             <c:tx><c:strCache><c:pt><c:v>Okapis</c:v></c:pt></c:strCache></c:tx>\
+             <c:cat><c:strCache><c:pt><c:v>Spring</c:v></c:pt><c:pt><c:v>Autumn</c:v></c:pt></c:strCache></c:cat>\
+             <c:val><c:numCache><c:formatCode>General</c:formatCode><c:pt><c:v>17</c:v></c:pt></c:numCache></c:val>\
+             </c:ser></c:chart>"
+                .into(),
+        ),
         ("_rels/.rels", relation("/word/document2.xml")),
     ] {
         archive.add(name, text.as_bytes());
     }
     assert_eq!(
         text(&archive.finish()),
-        "main\nheader two\nheader ten\nfooter\nnote\ncomment\ndiagram"
+        "main\nheader two\nheader ten\nfooter\nnote\nend note\ncomment\ndiagram\nchart\nOkapis\nSpring\nAutumn"
     );
 }
 
@@ -397,6 +510,31 @@ fn cells_have_their_texts_and_numbers_as_people_write_them() {
 }
 
 #[test]
+fn a_workbook_has_comments_and_drawings() {
+    for comments in ["xl/comments1.xml", "xl/comments/comment1.xml"] {
+        let mut archive = Archive::default();
+        for (name, part) in [
+            ("_rels/.rels", relation("xl/workbook.xml")),
+            ("xl/workbook.xml", "<workbook/>".into()),
+            (
+                comments,
+                "<comments><authors><author>Somebody</author></authors><commentList>\
+                 <comment><text><r><t>two </t></r><r><t>runs</t></r></text></comment>\
+                 <comment><text><t>second</t></text></comment></commentList></comments>"
+                    .into(),
+            ),
+            (
+                "xl/drawings/drawing1.xml",
+                "<xdr:wsDr><xdr:txBody><a:p><a:r><a:t>drawn</a:t></a:r></a:p></xdr:txBody></xdr:wsDr>".into(),
+            ),
+        ] {
+            archive.add(name, part.as_bytes());
+        }
+        assert_eq!(text(&archive.finish()), "two runs\nsecond\ndrawn", "{comments}");
+    }
+}
+
+#[test]
 fn slides_are_in_order_with_their_notes_and_without_numbers() {
     let slide = |t: &str| {
         format!(
@@ -414,7 +552,16 @@ fn slides_are_in_order_with_their_notes_and_without_numbers() {
     ] {
         archive.add(&format!("ppt/{name}.xml"), slide(t).as_bytes());
     }
-    assert_eq!(text(&archive.finish()), "two\nten\nsaid");
+    // Comments as PowerPoint wrote them until 2021, and since.
+    archive.add(
+        "ppt/comments/comment1.xml",
+        b"<p:cmLst><p:cm><p:text>old</p:text></p:cm></p:cmLst>",
+    );
+    archive.add(
+        "ppt/comments/modernComment_100_0.xml",
+        b"<p188:cmLst><p188:cm><p188:txBody><a:p><a:r><a:t>new</a:t></a:r></a:p></p188:txBody></p188:cm></p188:cmLst>",
+    );
+    assert_eq!(text(&archive.finish()), "two\nten\nsaid\nold\nnew");
 }
 
 #[test]
@@ -472,6 +619,22 @@ fn passwords_and_keys_are_noticed() {
         cell("Password")
     );
     assert!(secret(&word(&table)));
+    // Headings as people write them, over two lines, and a table in a cell of another.
+    let headed =
+        |user: &str, password: &str| format!("<w:tbl><w:tr>{}{}</w:tr></w:tbl>", cell(user), cell(password));
+    for (user, password) in [
+        ("User name:", "Password:"),
+        ("Login *", "Password (old)"),
+        ("User</w:t><w:br/><w:t>name", "Password"),
+    ] {
+        assert!(secret(&word(&headed(user, password))), "{user}, {password}");
+    }
+    let outer = format!(
+        "<w:tbl><w:tr><w:tc>{}</w:tc>{}</w:tr></w:tbl>",
+        headed("User", "Password"),
+        cell("beside")
+    );
+    assert!(secret(&word(&outer)));
     // In parts, as word processors keep it.
     let key = format!(
         "<w:p><w:t>-----BEGIN </w:t><w:t>{}-----</w:t></w:p>",
@@ -567,6 +730,39 @@ fn the_list_at_the_end_counts() {
     }
 }
 
+/// A disk that gives an error from `good` on: nothing is said about the file then.
+struct BadDisk<'a> {
+    file: &'a [u8],
+    bad: std::ops::Range<u64>,
+}
+
+impl Source for BadDisk<'_> {
+    fn read_at(&self, into: &mut [u8], at: u64) -> io::Result<usize> {
+        // Asking for one byte is how the size is found.
+        if into.len() > 1 && at < self.bad.end && at + into.len() as u64 > self.bad.start {
+            return Err(io::ErrorKind::Other.into());
+        }
+        self.file.read_at(into, at)
+    }
+}
+
+#[test]
+fn a_disk_error_is_not_the_document_s_fault() {
+    // Longer than what is read at the end to find the list, so that the errors are in a member.
+    let mut seed = 1u32;
+    let noise: String = (0..200_000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from(b'a' + ((seed >> 24) % 26) as u8)
+        })
+        .collect();
+    let file = word(&format!("<w:p><w:t>armadillo {noise}</w:t></w:p>"));
+    let bad = |bad| office::read(&BadDisk { file: &file, bad }, MAX_OFFICE);
+    assert!(bad(0..0).is_ok());
+    assert!(file.len() > 80_000, "{}", file.len());
+    assert_eq!(bad(5000..5001), Err(Skip::Unreadable));
+}
+
 #[test]
 fn zip64_is_read() {
     let packed = compress_to_vec(PLAIN.as_bytes(), 6);
@@ -605,6 +801,15 @@ fn too_many_members_and_too_much_in_them_end_early() {
         archive.say(&at);
     }
     assert_eq!(read(&archive.finish_long()), Err(Skip::TooBig));
+    // Few, but with long names.
+    let mut archive = Archive::default();
+    archive.add("mimetype", TEXT.as_bytes());
+    let name = "x".repeat(60_000);
+    let long = archive.said(&name, &[], 0);
+    for _ in 0..150 {
+        archive.say(&long);
+    }
+    assert_eq!(read(&archive.finish()), Err(Skip::TooBig));
 
     // Eight times the same member, each said to have 1 GiB, of zeros: what is unpacked of one,
     // and of all, has an end.
@@ -624,7 +829,7 @@ fn too_many_members_and_too_much_in_them_end_early() {
     let mut all = 0;
     let mut buf = vec![0; 1 << 20];
     for name in ["0", "1", "2", "3", "4", "5", "6", "7"] {
-        let mut member = zip.member(name.as_bytes()).unwrap();
+        let mut member = zip.member(zip.find(name.as_bytes()).unwrap()).unwrap();
         let mut one = 0;
         loop {
             match member.read(&mut buf).unwrap() {
@@ -716,6 +921,19 @@ fn the_helper_stands_the_worst() {
         ),
         workbook("", &[("okapi", &"<row><c/></row>".repeat(4 << 20))]),
     ];
+    // A million cells with the same spaces.
+    worst.push(workbook(
+        &format!("<si><t>{}okapi</t></si>", " ".repeat(32_000)),
+        &[("okapi", &"<row><c t='s'><v>0</v></c></row>".repeat(1_000_000))],
+    ));
+    // Very many parts, whose names differ only at their ends.
+    let mut archive = Archive::default();
+    archive.add("_rels/.rels", relation("document.xml").as_bytes());
+    archive.add("document.xml", PLAIN.replace("armadillo", "okapi").as_bytes());
+    for i in 0..9900 {
+        archive.add(&format!("header{i:0>780}.xml"), b"<w:hdr/>");
+    }
+    worst.push(archive.finish());
     // Four full parts: more isn't unpacked.
     let part = format!("<w:hdr>{}<w:t>okapi</w:t></w:hdr>", "<w:p/>".repeat(10 << 20));
     let mut archive = Archive::default();
@@ -821,9 +1039,9 @@ fn damage(bytes: &mut Vec<u8>, random: &mut impl FnMut(usize) -> usize) {
 fn repacked(file: &[u8], random: &mut impl FnMut(usize) -> usize) -> Vec<u8> {
     let zip = Zip::open(file, file.len() as u64).unwrap();
     let mut archive = Archive::default();
-    for name in zip.names() {
+    for (i, name) in zip.names().enumerate() {
         let mut data = Vec::new();
-        let member = zip.member(name);
+        let member = zip.member(i);
         member.unwrap().read_to_end(&mut data).unwrap();
         if random(2) == 0 {
             damage(&mut data, random);

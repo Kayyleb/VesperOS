@@ -182,9 +182,14 @@ impl<'a, S: Source + ?Sized> Zip<'a, S> {
         Ok(bytes)
     }
 
-    /// The members' names, as they are in the archive.
+    /// The members' names, as they are in the archive. A name's place is its member's number.
     pub fn names(&self) -> impl Iterator<Item = &[u8]> {
         self.members.iter().map(|m| m.name.as_slice())
+    }
+
+    /// The number of the member `name` (upper or lower case, as Windows has it).
+    pub fn find(&self, name: &[u8]) -> Option<usize> {
+        self.names().position(|n| n.eq_ignore_ascii_case(name))
     }
 
     /// Whether the disk gave an error while a member was read.
@@ -192,10 +197,9 @@ impl<'a, S: Source + ?Sized> Zip<'a, S> {
         self.unreadable.get()
     }
 
-    /// Unpacks the member `name` (upper or lower case, as Windows has it). None if there is none,
-    /// or if it can't be read.
-    pub fn member(&self, name: &[u8]) -> Option<Member<'_, S>> {
-        let listed = self.members.iter().find(|m| m.name.eq_ignore_ascii_case(name))?;
+    /// Unpacks a member. None if there is none, or if it can't be read.
+    pub fn member(&self, number: usize) -> Option<Member<'_, S>> {
+        let listed = self.members.get(number)?;
         if listed.encrypted || !matches!(listed.method, 0 | 8) {
             return None;
         }
