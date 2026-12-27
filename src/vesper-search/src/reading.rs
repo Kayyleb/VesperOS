@@ -578,11 +578,7 @@ impl Reading {
                     return Ok(Some(self.next_look.saturating_duration_since(Instant::now())));
                 }
                 // Those that are put off, or changed just now.
-                let floor = names.store.floor()?;
-                let waits = names
-                    .store
-                    .next_document(&|_, mtime| floor.is_none_or(|floor| mtime > floor))?
-                    .is_some();
+                let waits = names.store.next_document(&|_, _| true)?.is_some();
                 return Ok(waits.then_some(AGAIN));
             };
             self.done = false;
@@ -606,7 +602,9 @@ impl Reading {
                     if !going && store.evict(self.limits.low())? == 0 {
                         self.finished();
                     }
-                    // It is read when the space is there: the daemon deletes and cleans first.
+                    // It is read when the space is there: the daemon deletes and cleans first. Until
+                    // then nothing is under way.
+                    self.eligible = false;
                     return Ok(None);
                 }
                 self.eligible = true;
@@ -627,8 +625,9 @@ impl Reading {
         }
         store.set_limit(self.limits.size)?;
         let used = store.content_size()?;
-        // A clean-up makes it smaller, and nothing else may come round for the status.
-        self.stale |= self.used != used;
+        // A clean-up makes it smaller, and nothing else may come round for the status. Not at each of
+        // its steps.
+        self.outdated |= self.used != used;
         self.used = used;
         let floor = store.floor()?.is_some();
         if floor && used < self.limits.roomy() {
@@ -636,8 +635,9 @@ impl Reading {
             self.stale = true;
         }
         self.full = store.floor()?.is_some();
-        // A clean-up needs some space until it has ended.
-        if store.owes_texts() || store.is_cleaning_texts() || store.texts_due(unix_now())? == Due::Now {
+        // What was dropped before takes up space until it is deleted and cleaned away. A weekly
+        // clean-up may wait for days, and what is dropped here has it go on at once.
+        if store.owes_texts() || store.texts_due(unix_now())? == Due::Now {
             return Ok(false);
         }
         if used > self.limits.size && store.evict(self.limits.low())? > 0 {
@@ -702,12 +702,9 @@ impl Reading {
         let until = self
             .now
             .unwrap_or_else(|| now.saturating_sub(self.limits.settled.as_secs() as i64));
-        let floor = store.floor()?;
         store.next_document(&|id, mtime| {
             // One from the future says that the clock was wrong.
-            floor.is_none_or(|floor| mtime > floor)
-                && (mtime <= until || mtime > now)
-                && self.put_off.get(&id).is_none_or(Wait::is_over)
+            (mtime <= until || mtime > now) && self.put_off.get(&id).is_none_or(Wait::is_over)
         })
     }
 

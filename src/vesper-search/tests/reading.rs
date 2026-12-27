@@ -29,7 +29,7 @@ use vesper_search::never_read::NeverRead;
 use vesper_search::policy::Policy;
 use vesper_search::query::parse;
 use vesper_search::reading::{Limits, Names, Readers, Reading, Reason, State};
-use vesper_search::store::Store;
+use vesper_search::store::{Cleaning, Store};
 
 const NOW: i64 = 1_800_000_000;
 const PROGRAM: &str = env!("CARGO_BIN_EXE_vesper-search");
@@ -194,6 +194,15 @@ impl Home {
         *self.chosen.lock().unwrap() = folders;
         self.engine.never_changed().unwrap();
         self.reading.never_changed();
+    }
+
+    /// As when the daemon starts again, with another limit.
+    fn restart(&mut self, limit: u64) {
+        let content = self.dir.path("content.sqlite");
+        self.engine.store.detach_content().unwrap();
+        self.engine.store.attach_content(&content).unwrap();
+        self.reading = reading(content, &self.path(""), &self.chosen);
+        self.reading.limits.size = limit;
     }
 
     /// Deletes what was let go of and cleans the index, as the daemon does. False if there was
@@ -689,8 +698,99 @@ fn a_lower_limit_drops_the_oldest_and_shrinks_the_file() {
 
     // The same after a restart: nothing more is dropped, and the older ones aren't read.
     let kept = home.kept(40);
+    home.restart(8 << 20);
     home.read_and_clean();
     assert_eq!(home.kept(40), kept);
+    // One with a higher limit reads them.
+    home.restart(64 << 20);
+    home.read_and_clean();
+    assert_eq!(home.kept(40).len(), 40);
+}
+
+/// The weekly clean-up waits while the user is there, for days perhaps. Who changes the limit is.
+#[test]
+fn a_lower_limit_doesnt_wait_for_a_weekly_clean_up() {
+    let mut home = too_many(40);
+    home.reading.limits.size = 64 << 20;
+    home.read_and_clean();
+    fs::remove_file(home.path("39.txt")).unwrap();
+    home.event("39.txt");
+    let store = &home.engine.store;
+    while store.owes_texts() {
+        store.checkpoint().unwrap();
+    }
+    assert_eq!(store.clean_texts(4, NOW).unwrap(), Cleaning::More);
+    assert_eq!(store.texts_due(NOW).unwrap(), Due::Idle);
+
+    home.reading.limits.size = 8 << 20;
+    home.step(false);
+    assert!(home.engine.store.owes_texts());
+    assert_eq!(home.engine.store.texts_due(NOW).unwrap(), Due::Now);
+    assert!(home.clean());
+    while home.step(false).is_some() {}
+    assert!(home.on_disk() <= 8 << 20);
+    assert!(!home.kept(39).is_empty() && home.kept(39).len() < 39);
+}
+
+/// As from one archive: none of them has a better right than the others, so what is there stays.
+#[test]
+fn many_files_of_one_second_neither_starve_newer_ones_nor_drop_each_other() {
+    let mut home = too_many(20);
+    for i in 0..20 {
+        set_mtime(&home.path(&format!("{i}.txt")), 1_000_000_000);
+        home.event(&format!("{i}.txt"));
+    }
+    home.read_and_clean();
+    let kept = home.kept(20);
+    assert!((3..18).contains(&kept.len()), "{kept:?}");
+    home.reading.read_now();
+    home.read_and_clean();
+    assert_eq!(home.kept(20), kept);
+    write(&home.path("new.txt"), "a narwhal");
+    home.event("new.txt");
+    home.reading.read_now();
+    home.read_and_clean();
+    assert!(home.found("narwhal"));
+}
+
+/// Looking for documents again and again must not write the queue anew each time.
+#[test]
+fn documents_that_wait_for_room_cost_no_writing() {
+    let mut home = too_many(20);
+    home.read_and_clean();
+    assert!(home.counts().2 > 0);
+    home.engine.store.checkpoint().unwrap();
+    let wal = home.dir.path("content.sqlite-wal");
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+    write(&home.path("picture.png"), "not a document");
+    home.event("picture.png");
+    home.read();
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+}
+
+/// If a clean-up failed, what was dropped stays in the way, and nothing is under way.
+#[test]
+fn while_there_is_no_room_the_state_is_full_not_reading() {
+    let mut home = too_many(20);
+    home.reading.limits.pause = Duration::from_millis(50);
+    home.read_and_clean();
+    for i in 0..6 {
+        let name = format!("new{i}.txt");
+        write(&home.path(&name), &long(&format!("fresh{i}")));
+        home.event(&name);
+    }
+    home.reading.read_now();
+    home.read();
+    assert!(home.clean());
+    // Some are read, then there is no room for the next one, right after a pause.
+    home.read();
+    assert!(home.doc("new5.txt").is_some() || home.doc("new0.txt").is_some());
+    assert_eq!(home.engine.store.texts_due(NOW).unwrap(), Due::Now);
+    for _ in 0..3 {
+        home.step(true);
+    }
+    assert!(!home.reading.is_busy());
+    assert_eq!(home.state(), State::Full);
 }
 
 /// Once much of it is gone, older documents are read.
