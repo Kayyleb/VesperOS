@@ -131,7 +131,7 @@ fn it_is_off_and_keeps_nothing() {
 fn office_files_are_found_by_their_text() {
     let Some(env) = Env::new() else { return };
     write_policy(&env, true);
-    let compositor = Compositor::start(&env.t.path("wayland-0"));
+    let compositor = Compositor::start(&env.t);
     let office = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/office");
     for name in ["letter.odt", "letter.docx", "table.xlsx", "slides.pptx"] {
         document(&env, name, "");
@@ -141,7 +141,7 @@ fn office_files_are_found_by_their_text() {
     document(&env, "a.txt", "an armadillo");
     document(&env, "broken.docx", "an armadillo that isn't in a document");
     let (mut d, c) = start(&env, &compositor, true);
-    c.done0("ReadContentNow");
+    c.control("ReadContentNow").unwrap();
     wait("the texts", 30, || number(&c, "content_docs") == 5);
     for (word, files) in [("armadillo", 3), ("okapi", 2), ("wombat", 1), ("kakapo", 1)] {
         assert_eq!(with_word(&env, word), files, "{word}");
