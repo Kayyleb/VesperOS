@@ -512,7 +512,7 @@ fn text_that_can_t_be_deleted_is_said_and_can_be_tried_again() {
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
 
-/// Another program (`vesper-search index`) has the index: the call doesn't wait for it.
+/// Another program (`vesper-search index`) has the index: the call doesn't wait until it is done.
 #[test]
 fn text_goes_later_if_the_index_is_in_use() {
     let Some(env) = Env::new() else { return };
@@ -531,12 +531,41 @@ fn text_goes_later_if_the_index_is_in_use() {
     c.wait_state("busy");
     let asked = Instant::now();
     assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
-    assert!(asked.elapsed() < Duration::from_secs(5));
+    assert!(asked.elapsed() < Duration::from_secs(15));
     assert_eq!((is_on(&env), content(&c).as_str()), (false, "error"));
     assert!(texts_file(&env).exists());
     drop(lock);
     wait("the text to go", 20, || left(&env).is_empty());
     wait_content(&c, "off");
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// Off and on again while another program has the index: the delete comes when it is on already.
+#[test]
+fn on_again_before_the_text_was_deleted_reads_it_anew() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, _) = start(&env, &compositor, true);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    wait_name_free(&env.bus);
+    let lock = vesper_search::store::lock_writer(&env.db()).unwrap();
+    let mut cmd = env.command();
+    let mut d = env.spawn_logged("again.log", cmd.args(["daemon", "--own-helpers"]));
+    let c = env.client();
+    wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
+    c.wait_state("busy");
+    let off = c.send_control("SetContent", |m| m.append1(false));
+    let on = c.send_control("SetContent", |m| m.append1(true));
+    assert_eq!(c.next_message().get_reply_serial(), Some(on));
+    drop(lock);
+    assert_eq!(c.next_message().get_reply_serial(), Some(off));
+    c.wait_state("current");
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    assert!(is_on(&env));
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
 

@@ -484,6 +484,8 @@ impl WriterThread {
                 Err(e) => return Err(e.private()),
             }
             self.setup.counters.set_state(State::Busy);
+            // The other process may have it for long, so nobody waits for that. The texts go once
+            // it is done, if the policy still says so.
             for cmd in std::mem::take(&mut self.deferred) {
                 match cmd {
                     Cmd::DeleteTexts => self.cant_delete_texts("the index is in use".into()),
@@ -503,9 +505,6 @@ impl WriterThread {
                     Ok(Cmd::Pause) => self.paused = true,
                     Ok(Cmd::Resume) => self.paused = false,
                     Ok(Cmd::ReaderDropped) => {}
-                    // The other process may hold it for long. They go once it doesn't, by the
-                    // policy, if that still says so.
-                    Ok(Cmd::DeleteTexts) => self.cant_delete_texts("the index is in use".into()),
                     Ok(other) => self.deferred.push(other),
                     Err(RecvTimeoutError::Timeout) => break,
                     Err(RecvTimeoutError::Disconnected) => return Ok(None),

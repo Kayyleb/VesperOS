@@ -556,8 +556,8 @@ What removes a text:
     does it at its next start. The folder is flushed after the delete;
   - the reply says whether the text is gone: `Error.Failed` if it isn't, with the setting off all the
     same. `Status` says `error` and why until it is. Turning it off again tries again, and so does
-    every other change of the policy. If another process has the index, that is the answer at once,
-    and the text goes when the daemon gets the index;
+    every other change of the policy. If another process has the index, that is the answer
+    within 5 s, and the text goes when the daemon gets the index;
   - on again before the delete was done: the text is deleted all the same, and documents are read
     anew;
   - `ctl content off` without the daemon deletes the text even if the policy can't be read or
