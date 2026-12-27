@@ -539,7 +539,8 @@ fn it_is_turned_on_and_off_while_the_daemon_runs() {
 #[test]
 fn turning_it_off_ends_reading() {
     let Some(env) = Env::new() else { return };
-    for n in 0..60 {
+    // Enough that they aren't all read before the test looks.
+    for n in 0..400 {
         document(&env, &format!("{n}.txt"), &"an armadillo ".repeat(20_000));
     }
     write_policy(&env, true);
