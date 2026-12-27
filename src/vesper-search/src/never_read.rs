@@ -405,9 +405,21 @@ fn is_password_table(text: &str) -> bool {
         .map(str::trim)
         // Excel puts its separator on a line of its own.
         .find(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("sep="));
-    let Some(first) = first else { return false };
+    first.is_some_and(names_password_and_user)
+}
+
+/// The same for a table in an office document, which may have a title and other tables above it:
+/// any row may be the one with the names. `text` has tabs between a row's cells.
+pub fn secret_table(text: &str) -> bool {
+    text.lines()
+        .filter(|l| l.contains('\t'))
+        .any(names_password_and_user)
+}
+
+/// Whether this line has the names of two columns, one for the password and one for the user.
+fn names_password_and_user(line: &str) -> bool {
     let (mut password, mut user) = (false, false);
-    for column in first.split([',', ';', '\t']) {
+    for column in line.split([',', ';', '\t']) {
         let column = column.trim().trim_matches(['"', '\'']).trim().to_lowercase();
         // A column's name, not a piece of a sentence or of code (`def login(user,
         // password):`).

@@ -18,10 +18,10 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use crate::confine::confine;
 use crate::extract::{
-    CHUNK, End, FILES, Group, HELLO, Hello, MAX_READ, MAX_TEXT, REQUEST, Skip, TEXT_FRAME, frame,
+    CHUNK, End, FILES, Group, HELLO, Hello, MAX_OFFICE, MAX_READ, MAX_TEXT, REQUEST, Skip, TEXT_FRAME, frame,
     parse_request,
 };
-use crate::never_read::secret_text;
+use crate::office;
 use crate::text_file;
 
 /// Reads a document: fills the text and says how it ended.
@@ -56,6 +56,7 @@ fn serve(reader: &mut Reader) -> io::Result<()> {
             return Ok(());
         };
         let mut text = String::new();
+        let last = request.is_some_and(Group::is_last);
         let end = match request {
             Some(group) => reader(group, &file, &mut text),
             None => End::Skipped(Skip::Unknown),
@@ -70,6 +71,9 @@ fn serve(reader: &mut Reader) -> io::Result<()> {
             }
         }
         send(socket, &end.frame())?;
+        if last {
+            break;
+        }
     }
     Ok(())
 }
@@ -77,6 +81,26 @@ fn serve(reader: &mut Reader) -> io::Result<()> {
 fn read_document(group: Group, file: &File, text: &mut String) -> End {
     match group {
         Group::Text => read_text(file, text),
+        Group::Office => read_office(file, text),
+    }
+}
+
+fn read_office(file: &File, text: &mut String) -> End {
+    let whole = match office::read(file, MAX_OFFICE) {
+        Ok((t, whole)) => {
+            *text = t;
+            whole
+        }
+        Err(why) => return End::Skipped(why),
+    };
+    // Before the cut: a key may be in the part that isn't kept.
+    if Group::Office.holds_secret(text) {
+        return End::Skipped(Skip::Secret);
+    }
+    if text_file::shorten(text, MAX_TEXT) || !whole {
+        End::Partial
+    } else {
+        End::All
     }
 }
 
@@ -98,7 +122,7 @@ fn read_text(mut file: &File, text: &mut String) -> End {
         Err(why) => return End::Skipped(why),
     }
     // Before the cut: a key may be in the part that isn't kept.
-    if secret_text(text) {
+    if Group::Text.holds_secret(text) {
         return End::Skipped(Skip::Secret);
     }
     if !text_file::shorten(text, MAX_TEXT) {

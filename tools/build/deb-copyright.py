@@ -55,6 +55,8 @@ FULL = {
     "MIT": ("license-mit", "Permission is hereby granted"),
     "Zlib": ("license-zlib", "This software is provided"),
     "Unicode-3.0": ("license-unicode", "NOTICE TO USER:"),
+    "0BSD": ("license-0bsd", "Permission to use, copy, modify"),
+    "Unlicense": ("unlicense", "This is free and unencumbered"),
 }
 
 # Other people's code inside crates; none of it is compiled. Crate, folder, files (the last
