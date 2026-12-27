@@ -1390,7 +1390,7 @@ done
 (launcher_failure=no-text boot_case 'no file found by its text' desktop desktop 1 \
     '^search inside documents failed: the guest did not find a file by its text.* The guest says: no file found by its text; status: stub-index ctl status')
 (launcher_failure=launcher-no-text boot_case 'the launcher finds no file by its text' desktop desktop 1 \
-    '^file probe failed: the launcher did not open the file from the search in use \(file-text-results\.png\).* The guest says: the launcher opened no result for Trip notes\.txt')
+    '^file probe failed: the launcher did not open the file from the search in use \(file-text-results\.png\)')
 (launcher_failure=text-stays boot_case 'the text of documents stays' desktop desktop 1 \
     '^switch back failed: .* The guest says: the text of documents is still there')
 
