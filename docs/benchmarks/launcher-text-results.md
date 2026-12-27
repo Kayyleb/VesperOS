@@ -22,7 +22,7 @@ is emptied before each query. **Half speed** means two processors that together 
 
 The limits were 25 ms for the median, 50 ms for 95%, and a document for at least 95% of the queries.
 
-The slowest setting, by kind of query:
+The setting that the plan names, two slow processors and a cold cache, by kind of query:
 
 | Query | How many | Median, ms | 95%, ms | Slowest, ms | Shows a document | With its text |
 |---|---|---|---|---|---|---|
@@ -37,5 +37,7 @@ The slowest setting, by kind of query:
   alone are there sooner, but KRunner takes one reply per query.
 - **The first 3 letters of a word** often take all of that time with a cold cache: thousands of
   documents match. What is shown then are matches, not always the best ones.
-- **Not measured:** amd64 and real hardware. A first run found less because the tool cut Hindi and
-  Thai words in the middle of a letter, which nobody types; it takes whole letters now.
+- **Not measured:** amd64, which the plan asks for, and real hardware.
+- **A first run found less** because the tool cut words in the middle: Hindi and Thai ones within a
+  letter, which is typed only on the way to the whole one, and the rare word at its number. It takes
+  whole words and letters now. Halves of letters weren't measured again.

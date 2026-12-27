@@ -872,9 +872,10 @@ Every step's PR updates the README for what it ships, and only that.
    - `<` in a snippet becomes `‹`: KRunner's own window repeats a line that was cut off in a tooltip,
      where Qt would take a tag in it for HTML;
    - in the launcher a line with a snippet is cut off at its end, others in the middle as before;
-   - the gate is met (`docs/benchmarks/launcher-text-results.md`): in the slowest setting half of the
-     answers within 19 ms and 95% within 32 ms, and nearly every query shows a document. On arm64
-     with two processors held at half speed; amd64 wasn't measured;
+   - the gate's numbers are met on arm64, with two processors held at half speed and a cold cache:
+     half of the answers within 19 ms, 95% within 32 ms, and nearly every query shows a document
+     (`docs/benchmarks/launcher-text-results.md`). amd64, which the gate names, is still to be
+     measured;
    - `content_snippets` (hide the matching text) isn't there yet: it comes with Settings.
 4. **Office files** (before Settings, so the first version people see finds more than text
    and code; EPUB and HTML can follow later). The ZIP reader, the XML walkers, the HTML stripper.
