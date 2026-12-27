@@ -261,8 +261,41 @@ as an extra layer.
     (a race that no test shows: it is rarely lost);
   - how a helper ended is known to systemd only, so any that ends while it has a file counts as
     `killed`: the file is tried once more, by a new helper that gets it first;
-  - the units are in the package, and nothing starts the socket. The daemon will, once document
-    search is on.
+  - the units are in the package, and nothing but the daemon starts the socket.
+
+  Settled when the daemon began to read (step 2a, second part: `reading.rs`), tried with the real
+  units on Debian 13 (ARM):
+  - **the thread that reads never sees the index.** Below, "One writer" has it read the queue
+    through a connection of its own. Instead the writer picks a file, hands over its path, and
+    stores what comes back. So the rules are asked by the one thread that knows them, and
+    turning search off needs to wait for nobody: a text that comes later has nowhere to go;
+  - it has the normal priority, not the idle one: it measures how long a helper takes, and on a
+    busy computer it would come late and blame the file;
+  - `pending` is the queue. Files that change get there by the triggers. New ones are found by
+    looking through all names (`Store::queue_documents`): at the start, and after names have
+    changed, once a minute at most and for no more than a hundredth of the time;
+  - a file waits until it hasn't changed for a minute, and once read it isn't read again for an
+    hour: a log that is written to all the time would be read all the time. One that can't be
+    opened, or changes while it is read, is tried again after ten minutes, then later and later;
+  - `ctl content now` has none of these waits, for what is there when it is asked, on AC power;
+  - reading stops 4 MiB before the size limit, which is more than one document takes, so the
+    file never exceeds it. Free pages inside the file don't count;
+  - when the user is back the file under way is given up within 0.2 s, and stays in the queue;
+  - a helper is retired after a minute, before systemd ends it at two (`RuntimeMaxSec`), and
+    after two seconds without work;
+  - the daemon has systemd start the socket when no helper answers. If none does after four tries,
+    `Status` says so and it goes on trying, ten minutes apart at most;
+  - an error of the text index ends the reading, not the search by name: a damaged index is made
+    again once, after anything else reading rests for ten minutes. Damage that shows while a
+    *name* changes, through the triggers, still ends the daemon's session: that is for the next
+    part;
+  - cleaning the names index waits until the documents are read;
+  - measured with 3,300 text files: 65 s for all of them, 20 ms a file with the pause of 10, and
+    19 MB of memory for the daemon at the end. Searches by name took 2 ms at the median and 7 at
+    most meanwhile (with the start of the program that asked). Told to stop in the middle, on a
+    busy computer, it was gone in 0.05 s, its helper too, and went on from there when started
+    again;
+  - the setting is `content=true` in the policy file, by hand until the calls to change it come.
 
 ### 4. The index
 
