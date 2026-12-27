@@ -485,7 +485,8 @@ fn words_of_many_deleted_documents_are_gone_after_the_next_run() {
     let mut gone = Vec::new();
     for k in 0..300 {
         let start = if k % 2 == 0 { "qz" } else { "k" };
-        let mut text = format!("{start}number{k} ");
+        let own = if k % 2 == 0 { "gone" } else { "number" };
+        let mut text = format!("{start}{own}{k} ");
         while text.len() < 12_000 {
             n = n
                 .wrapping_mul(6_364_136_223_846_793_005)
@@ -502,7 +503,8 @@ fn words_of_many_deleted_documents_are_gone_after_the_next_run() {
         fs::remove_file(path).unwrap();
     }
     i.index(&["--content"]);
+    // Without `qz`, which FTS5 leaves out if the word before has it too.
     let bytes = fs::read(i.text_index()).unwrap();
-    assert!(!bytes.windows(8).any(|w| w == b"qznumber"));
+    assert!(!bytes.windows(4).any(|w| w == b"gone"));
     assert_ne!(i.query(&["knumber1"]), "");
 }

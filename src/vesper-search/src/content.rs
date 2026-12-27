@@ -293,8 +293,8 @@ const BULK_SHARE: i64 = 64;
 const BULK_BYTES: i64 = 512 << 10;
 
 /// The key in `meta` that says how far deleting in bulk is: [`DELETING`], then [`MERGING`] until
-/// a clean-up that began after it has gone through the whole index. One that ends at its cap is
-/// followed by another, counted up from there to [`LAST_MERGING`]: it has to end some time.
+/// a clean-up that began after it has gone through the whole index. One that hasn't
+/// ([`CUT_SHORT`]) is followed by another, counted up from there to [`LAST_MERGING`]: it has to end some time.
 const BULK: &str = "bulk";
 const DELETING: i64 = 1;
 const MERGING: i64 = 2;
@@ -1319,12 +1319,19 @@ impl Store {
                 let bulk = self.bulk()?;
                 if cut_short && (MERGING..LAST_MERGING).contains(&bulk) {
                     // Whole words are still there, so not in a week.
+                    self.set_stale(&TEXTS, true)?;
                     self.set_fts_meta(&TEXTS, SOON, ASKED)?;
                     self.set_fts_meta(&TEXTS, BULK, bulk + 1)?;
                 } else {
                     // Also if traces are left: at the cap on its work it has to end.
                     self.set_fts_meta(&TEXTS, SOON, 0)?;
-                    self.set_fts_meta(&TEXTS, BULK, 0)?;
+                    if bulk != DELETING {
+                        if bulk != 0 && cut_short {
+                            self.set_stale(&TEXTS, true)?;
+                        }
+                        self.set_fts_meta(&TEXTS, BULK, 0)?;
+                    }
+                    // Else `end_bulk` is still to come, and asks again.
                 }
             }
             Ok(step)
