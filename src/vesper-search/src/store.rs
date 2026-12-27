@@ -1530,7 +1530,8 @@ impl Store {
     }
 
     /// Runs `f` whole or not at all: in a savepoint, so inside the caller's transaction or
-    /// as its own.
+    /// as its own. An error of `f` has to be passed on: the caller's own transaction
+    /// may still hold half of the step, if SQLite refused to undo it.
     pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         let outermost = self.conn.is_autocommit();
         self.conn.execute_batch("SAVEPOINT whole")?;
@@ -2355,7 +2356,11 @@ impl Store {
         let end = if r.is_ok() { "COMMIT" } else { "ROLLBACK" };
         match (r, self.conn.execute_batch(end)) {
             (Ok(v), Ok(())) => Ok(v),
-            (Ok(_), Err(e)) => Err(e.into()),
+            (Ok(_), Err(e)) => {
+                // Still open, it would be taken for the caller's next time.
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e.into())
+            }
             (Err(e), _) => Err(e),
         }
     }
@@ -3143,17 +3148,45 @@ mod tests {
         assert_kinds_in_step(&s);
     }
 
-    /// In a damaged index SQLite can refuse to undo a step; here it is told to refuse.
+    /// In a damaged index SQLite can refuse to undo a step, on a full disk to end one. Here it
+    /// is told to refuse.
     #[test]
-    fn a_change_that_fails_and_cannot_be_undone_leaves_nothing_open() {
+    fn a_change_that_fails_leaves_nothing_open_and_nothing_changed() {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+        let refuse = |s: &Store, what: Option<TransactionOperation>| {
+            s.conn
+                .authorizer(Some(move |c: AuthContext<'_>| match c.action {
+                    AuthAction::Savepoint { operation, .. } if Some(operation) == what => Authorization::Deny,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap();
+        };
         let s = Store::open_in_memory().unwrap();
         let g = s.begin_crawl().unwrap();
         let root = s.upsert_root(Path::new("/home/u"), g).unwrap();
         let id = s.upsert(root, b"a.txt", false, 1, 1, g).unwrap();
+        let faded = s.upsert(root, b"b.txt", false, 1, 1, g).unwrap();
         let (old, new) = ([PathBuf::from("/old")], [PathBuf::from("/new")]);
         s.set_policy(&old, &old, false).unwrap();
-        // Each change fails at its last write, after others that must not stay.
+        s.conn
+            .execute("INSERT INTO opens(id, score, at) VALUES (?1, 0, 0)", [faded])
+            .unwrap();
+        let all = || -> String {
+            let opens: String = s
+                .conn
+                .query_row("SELECT group_concat(id || ' ' || score) FROM opens", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let hidden = s.meta("hidden").unwrap();
+            format!(
+                "{:?} {:?} {hidden:?} {opens}",
+                s.roots().unwrap(),
+                s.excludes().unwrap()
+            )
+        };
+        let before = all();
+        // What fails is each change's last write, after others that must not stay.
         type Change<'a> = (&'a str, &'a str, Box<dyn Fn(&Store) -> Result<()> + 'a>);
         let changes: [Change; 3] = [
             (
@@ -3168,40 +3201,60 @@ mod tests {
             ),
             (
                 "record_open",
-                "INSERT ON opens",
+                "DELETE ON opens",
                 Box::new(|s| s.record_open(id, 1).map(drop)),
             ),
         ];
-        for (name, event, change) in changes {
+        for (name, event, change) in &changes {
             s.conn
                 .execute_batch(&format!(
                     "CREATE TEMP TRIGGER refuse BEFORE {event} BEGIN SELECT RAISE(ABORT, 'full'); END"
                 ))
                 .unwrap();
-            s.conn
-                .authorizer(Some(|c: AuthContext<'_>| match c.action {
-                    AuthAction::Savepoint {
-                        operation: TransactionOperation::Rollback,
-                        ..
-                    } => Authorization::Deny,
-                    _ => Authorization::Allow,
-                }))
-                .unwrap();
+            refuse(&s, Some(TransactionOperation::Rollback));
             let e = change(&s).expect_err(name).to_string();
-            assert!(e.contains("full"), "{name} says what went wrong: {e}");
+            assert!(e.contains("full"), "{name} says what went wrong first: {e}");
             assert!(s.conn.is_autocommit(), "{name} left a transaction open");
-            s.conn
-                .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
-                .unwrap();
+            refuse(&s, None);
             s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
-            assert_eq!(s.excludes().unwrap(), old, "{name}");
-            assert_eq!(s.roots().unwrap(), old, "{name}");
-            // The next change works.
-            s.begin().unwrap();
-            s.commit().unwrap();
-            change(&s).unwrap();
-            s.set_policy(&old, &old, false).unwrap();
+            assert_eq!(all(), before, "{name}");
+
+            refuse(&s, Some(TransactionOperation::Release));
+            change(&s).expect_err(name);
+            assert!(
+                s.conn.is_autocommit(),
+                "{name} left a transaction open at its end"
+            );
+            refuse(&s, None);
+            assert_eq!(all(), before, "{name}, at its end");
         }
+        for (name, _, change) in &changes {
+            change(&s).expect(name);
+        }
+        assert_ne!(all(), before);
+    }
+
+    /// A read that can't be ended would show the same old index from then on.
+    #[test]
+    fn a_snapshot_that_cannot_be_ended_is_not_kept() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+        let s = Store::open_in_memory().unwrap();
+        let mut left = 1;
+        s.conn
+            .authorizer(Some(move |c: AuthContext<'_>| match c.action {
+                // `COMMIT` is refused, once.
+                AuthAction::Transaction {
+                    operation: TransactionOperation::Unknown,
+                } if left > 0 => {
+                    left -= 1;
+                    Authorization::Deny
+                }
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        assert!(s.snapshot(|| s.entry_count()).is_err());
+        assert!(s.conn.is_autocommit());
+        assert_eq!(s.snapshot(|| s.entry_count()).unwrap(), 0);
     }
 
     #[test]
