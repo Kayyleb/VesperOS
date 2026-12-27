@@ -805,27 +805,34 @@ fn numbers_are_not_counted_after_each_step_over_refused_files() {
 
 #[test]
 fn damage_in_the_names_does_not_delete_the_texts() {
-    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
-    home.read();
-    write(&home.path("c.txt"), "narwhal");
-    home.event("c.txt");
-    let db = rusqlite::Connection::open(home.dir.path("index.sqlite")).unwrap();
-    db.execute(
+    for damage in [
         "UPDATE entries SET mtime = 'x' WHERE raw = CAST('c.txt' AS BLOB)",
-        [],
-    )
-    .unwrap();
-    drop(db);
-    home.reading.read_now();
-    common::wait_for("the error", || {
-        home.step(true);
-        home.reading.state(false) == (State::Error, Reason::IndexError)
-    });
-    let db = rusqlite::Connection::open(home.dir.path("content.sqlite")).unwrap();
-    let texts: i64 = db
-        .query_row("SELECT count(*) FROM bodies", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(texts, 2);
+        // A folder's name, which only the path of a file in it meets.
+        "UPDATE entries SET raw = 'folder' WHERE raw = CAST('folder' AS BLOB)",
+    ] {
+        let mut home = Home::new(&[("a.txt", "armadillo"), ("folder/b.txt", "pangolin")]);
+        home.read();
+        write(&home.path("c.txt"), "narwhal");
+        home.event("c.txt");
+        write(&home.path("folder/b.txt"), "pangolin two");
+        home.engine.reindex().unwrap();
+        drain(&mut home.engine, &Allow);
+        let db = rusqlite::Connection::open(home.dir.path("index.sqlite")).unwrap();
+        assert_eq!(db.execute(damage, []).unwrap(), 1);
+        drop(db);
+        home.reading.read_now();
+        common::wait_for("the error", || {
+            home.step(true);
+            home.reading.state(false) == (State::Error, Reason::IndexError)
+        });
+        let db = rusqlite::Connection::open(home.dir.path("content.sqlite")).unwrap();
+        let texts: i64 = db
+            .query_row("SELECT count(*) FROM bodies WHERE text = 'armadillo'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(texts, 1, "{damage}");
+    }
 }
 
 #[test]

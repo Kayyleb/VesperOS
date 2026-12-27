@@ -1947,7 +1947,8 @@ impl Store {
                 row.get::<_, i64>(number)?;
             }
             row.get::<_, bool>(5)?;
-            row.get_ref(6)?.as_blob().map_err(rusqlite::Error::from)?;
+            // As `path_of` reads it, for an error that says the same.
+            row.get::<_, Vec<u8>>(6)?;
         }
         Ok(())
     }
