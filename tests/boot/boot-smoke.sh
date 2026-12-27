@@ -836,7 +836,8 @@ switch_file_search() {
         fail "desktop did not recover within 20s after closing Vesper Settings (settings-$1-closed.png)"
 }
 
-# Open a file from the launcher by its name or a word in its text, $2, while step $1 watches which search opens it.
+# Open a file from the launcher by its name or a word in its text, $2, while step $1 watches
+# which search opens it.
 # Fails, with $probe_miss saying why, if no window shows it or the other search did.
 open_probe_file() {
     frames=file-${1#open}  # The screenshots' names: file-vesper-..., file-text-..., file-baloo-...
@@ -874,9 +875,10 @@ edit_probe_file() {
     step_says ok 25
 }
 
-# Open the file found by $1 with step $2 watching, run $3 (if given) on it, and close the editor. Twice: a
-# shared build machine can freeze for a second, longer than any keyboard buffer
-# lasts, and the name or the text comes out garbled. A launcher that really can't find
+# Open the file found by $1 with step $2 watching, run $3 (if given) on it, and close the
+# editor. Twice: a shared build machine can freeze for a second, longer than any keyboard buffer
+# lasts, and the name or the text comes out garbled. A text may also take longer than the 30 ms
+# that a search waits for it. A launcher that really can't find
 # the file fails both times. A first miss is shown as a warning.
 probe_file() {
     opened=

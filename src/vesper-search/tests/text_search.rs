@@ -13,8 +13,11 @@ mod common;
 use common::TempDir;
 use std::fs;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -280,15 +283,45 @@ fn a_bug_puts_no_text_in_the_log() {
         std::hint::black_box(&text[std::hint::black_box(2)..]);
         return;
     }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", NAME, "--nocapture"])
-        .env("VESPER_TEST_BUG", "1")
-        .output()
-        .unwrap();
+    let again = || {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", NAME, "--nocapture"])
+            .env("VESPER_TEST_BUG", "1");
+        cmd
+    };
+    let out = again().output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
     assert!(
         said.contains("vesper-search: a bug at tests/text_search.rs:"),
         "{said}"
     );
     assert!(!said.contains("secret"), "{said}");
+    // Nobody reads the log any more: still one thread that ends, not the whole process.
+    let (nobody, log) = UnixStream::pair().unwrap();
+    drop(nobody);
+    let ended = again()
+        .stdout(Stdio::null())
+        .stderr(OwnedFd::from(log))
+        .status()
+        .unwrap();
+    assert_eq!(ended.code(), Some(101), "{ended}");
+}
+
+/// A bug that ends the thread costs the search that met it, not the names, and can be noticed.
+#[test]
+fn a_thread_that_ended_is_noticed_and_leaves_the_names() {
+    let mut i = Index::new();
+    i.doc("okapi.txt", "nothing");
+    i.doc("a.txt", "an okapi");
+    i.wait_for("okapi", &["okapi.txt", "a.txt"]);
+    assert!(!i.texts.has_ended());
+    let gate = Gate::new(&i.t.path("index.sqlite"));
+    i.texts = TextSearch::start(gate, Box::new(|_| panic!("on purpose"))).unwrap();
+    assert_eq!(i.names("okapi"), ["okapi.txt"]);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !i.texts.has_ended() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(i.names("okapi"), ["okapi.txt"]);
 }

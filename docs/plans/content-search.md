@@ -556,16 +556,16 @@ What removes a text:
 - **Common words:** `ORDER BY rank` scores every match. After 15 ms the ranked query is
   abandoned and the rest of the budget reads matches in rowid order (FTS5 stops at the
   `LIMIT`), so common words still show documents, just not the best-ranked ones.
-- **Latency:** content runs on its own reader thread with its own read-only connection,
-  started when `Match` arrives, in parallel with the names search on the bus thread. The
-  reply waits for it until 30 ms after `Match` arrived. Content that isn't ready by then is left out of that reply, and KRunner takes one
-  reply per query, so it doesn't appear later either. Targets with content on: `Match`
-  median under 25 ms and p95 under 50 ms (M3's p95). The names search alone keeps M3's
-  median of 20 ms. **A time target alone can be met by finding nothing**, so step 3's gate
-  also needs a hit rate: at least 95% of queries that have a matching document show one,
-  for common words, rare words and phrases, on amd64 with two slow cores and a cold cache.
-  If that fails, content becomes a second KRunner runner with its own, longer deadline
-  (KRunner merges results with equal ids from both), so names never wait for it.
+- **Latency:** content runs on its own reader thread with its own read-only connection, started
+  when `Match` arrives, in parallel with the names search on the bus thread. The reply waits for
+  it until 30 ms after `Match` arrived. Content that isn't ready by then is left out of that
+  reply, and KRunner takes one reply per query, so it doesn't appear later either. Targets with
+  content on: `Match` median under 25 ms and p95 under 50 ms (M3's p95). The names search alone
+  keeps M3's median of 20 ms. **A time target alone can be met by finding nothing**, so step 3's
+  gate also needs a hit rate: at least 95% of queries that have a matching document show one,
+  for common words, rare words and phrases, on amd64 with two slow cores and a cold cache. If
+  that fails, content becomes a second KRunner runner with its own, longer deadline (KRunner
+  merges results with equal ids from both), so names never wait for it.
 - **Chinese, Japanese, Thai and Korean:** with pairs, phrases of 2 to 8 letters fit the
   budget and all were found in the generated corpus
   (`docs/benchmarks/content-search-cjk-results.md`). Step 3's hit rate gate covers them too, on
