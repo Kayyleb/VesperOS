@@ -421,6 +421,19 @@ it, and the work of one clean-up has a cap. Step 2a runs it:
 - once, on any power, when the user narrows what is read (a group, a folder, a lower budget)
   or clears the index: after all its deletes are done, with extraction paused meanwhile.
 
+Settled when it was built (#114, `Store::clean_texts` and `Engine::may_clean_texts`):
+- the time a clean-up began is kept in the text index, so an index that is made again starts anew;
+  one that was stopped goes on at the next idle moment, also after a restart;
+- traces that one leaves (texts deleted meanwhile, or its cap) wait for the next week, also if it
+  was asked for at once;
+- "at once" is kept in the index too, so a stop of the daemon doesn't lose it. It is asked for when
+  the policy leaves out more than the one stored: a folder skipped or no longer searched, or hidden
+  files off, also if that was changed while no daemon ran. It runs on battery and while paused,
+  after all texts that have to go are deleted, and no document is read until it has ended. File
+  types and the size limit join when they are built;
+- turning document search off needs none, as it deletes the file;
+- one that fails isn't tried again until the daemon starts again.
+
 **This is a trade-off for privacy that the owner can change:** up to a week in which a few
 deleted words, without their text or their file, can still be read out of the index file by
 someone who has it, against the writing an SSD wears with. The Settings text doesn't promise
@@ -431,7 +444,8 @@ deleted names there, which only writing the file anew removes; its clean-up ends
 `VACUUM` (`docs/plans/M3-search-daemon.md`, "Privacy"). The text index's own tables are less
 prone to it: texts are only ever added at the end, so their pages aren't split in the middle.
 In a test with 6,000 generated texts, 1,200 of them deleted, nothing was left after the
-merge. That is one test, not proof, and nothing is built for it. For step 2a, the options:
+merge. That is one test, not proof, and nothing is built for it (still so with #114, the first of these).
+The options:
 
 - leave it so, and say no more than "deleted text leaves the index; traces of single words may
   stay for a week";

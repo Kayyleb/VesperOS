@@ -60,7 +60,8 @@ const FILLER: i64 = 0;
 /// How often [`Store::checkpoint`] tries, with longer waits between, before a reader wins.
 const TRIES: u32 = 5;
 
-/// At most one clean-up of the names index begins in this time ([`Store::names_due`]).
+/// At most one clean-up of the names index begins in this time ([`Store::names_due`]), and one of
+/// the texts' ([`Store::texts_due`]).
 pub const CLEAN_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// The most work one clean-up may do ([`Store::clean_fts`]), as rows of FTS5's tables, a page
@@ -1542,7 +1543,7 @@ impl Store {
 
     // ---- Cleaning an FTS5 index ----
 
-    fn fts_meta(&self, index: &FtsIndex, key: &str) -> Result<Option<i64>> {
+    pub(crate) fn fts_meta(&self, index: &FtsIndex, key: &str) -> Result<Option<i64>> {
         let sql = format!("SELECT value FROM {}.meta WHERE key = ?1", index.schema);
         Ok(self
             .conn
@@ -1551,7 +1552,7 @@ impl Store {
             .optional()?)
     }
 
-    fn set_fts_meta(&self, index: &FtsIndex, key: &str, value: i64) -> Result<()> {
+    pub(crate) fn set_fts_meta(&self, index: &FtsIndex, key: &str, value: i64) -> Result<()> {
         let sql = format!(
             "INSERT INTO {}.meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

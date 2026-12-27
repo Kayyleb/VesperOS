@@ -662,3 +662,52 @@ fn ctl_asks_again_when_the_daemon_has_just_started() {
         assert_eq!(daemon.wait_calls(1).len(), 1);
     });
 }
+
+/// The words of deleted texts that are left as page keys: weekly, plugged in and away with
+/// nothing to read, or at once if a folder isn't to be searched any more.
+#[test]
+fn the_text_index_is_cleaned_when_away_or_at_once_for_a_skipped_folder() {
+    let Some(env) = Env::new() else { return };
+    env.t.dir("home/private");
+    // Enough words for a clean-up of many steps.
+    let mut n = 1u64;
+    let mut words = String::new();
+    while words.len() < 900_000 {
+        n = n
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        words.push_str(&format!("{:x} ", n >> 24));
+    }
+    document(&env, "long.txt", &words);
+    document(&env, "a.txt", "an armadillo");
+    document(&env, "b.txt", "a pangolin");
+    document(&env, "private/c.txt", "a narwhal");
+    write_policy(&env, true);
+    let power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the texts", 20, || number(&c, "content_docs") == 4);
+    let cleaned = || d.logs().matches("cleaned the text index").count();
+    fs::remove_file(env.home().join("a.txt")).unwrap();
+    wait("its text to go", 20, || number(&c, "content_docs") == 3);
+    stays(&c, 3);
+    assert_eq!(cleaned(), 0, "in use");
+    compositor.idled();
+    wait("the clean-up", 20, || cleaned() == 1);
+    // Another delete has to wait for its week.
+    fs::remove_file(env.home().join("b.txt")).unwrap();
+    wait("its text to go", 20, || number(&c, "content_docs") == 2);
+    stays(&c, 2);
+    assert_eq!(cleaned(), 1);
+
+    power.emit(power_changed(true));
+    wait("battery", 20, || number(&c, "on_ac") == 0);
+    c.ok("AddExclude", env.home().join("private").to_str().unwrap());
+    wait("the clean-up at once", 20, || cleaned() == 2);
+    assert_eq!(number(&c, "content_docs"), 1);
+    d.assert_private(&env, &["a.txt", "armadillo", "private"]);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    let bytes = fs::read(texts_file(&env)).unwrap();
+    assert!(!bytes.windows(7).any(|w| w == b"narwhal"));
+}
