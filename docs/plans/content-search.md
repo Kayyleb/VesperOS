@@ -427,12 +427,11 @@ Settled when it was built (#114, `Store::clean_texts` and `Engine::may_clean_tex
 - traces that one leaves (texts deleted meanwhile, or its cap) wait for the next week, also if it
   was asked for at once;
 - "at once" is stored with the policy, then in the text index, so a stop of the daemon doesn't lose
-  it. It is asked for when
-  the policy leaves out more than the one stored: a folder skipped or no longer searched, or hidden
-  files off, also if that was changed while no daemon ran. It runs on battery and while paused,
-  after all texts that have to go are deleted, and no document is read until it has ended. Once it
-  has begun, files that change all the time don't hold it up. File
-  types and the size limit join when they are built;
+  it. It is asked for when the policy leaves out more than the one stored: a folder skipped or no
+  longer searched, or hidden files off, also if that was changed while no daemon ran. It runs on
+  battery and while paused, after all texts that have to go are deleted, and no document is read
+  until it has ended. Once it has begun, files that change all the time don't hold it up. File types
+  and the size limit join when they are built;
 - turning document search off needs none, as it deletes the file;
 - one that fails isn't tried again until the daemon starts again.
 

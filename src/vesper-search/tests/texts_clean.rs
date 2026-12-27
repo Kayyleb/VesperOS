@@ -353,7 +353,8 @@ fn one_that_is_asked_for_goes_on_while_files_change() {
     let mut home = Home::new();
     home.settle();
     let kept = home.engine.store.find(&home.path("kept")).unwrap().unwrap();
-    home.engine.store.delete_text(kept + 1).unwrap();
+    let file = home.engine.store.find(&home.path("kept/1.txt")).unwrap().unwrap();
+    assert!(home.engine.store.delete_text(file).unwrap());
     home.engine.store.clean_texts_soon().unwrap();
     home.engine.queue(vec![changed(kept, b"2.txt")]);
     assert!(!home.engine.may_clean_texts(&Never, NOW, false), "not begun");
@@ -377,8 +378,11 @@ fn a_clean_up_ends_with_an_empty_wal() {
         "content.sqlite-wal",
     ];
     let store = &home.engine.store;
-    let kept = store.find(&home.path("kept/1.txt")).unwrap().unwrap();
-    store.delete_text(kept).unwrap();
+    let delete = |name: &str| {
+        let id = store.find(&home.path(name)).unwrap().unwrap();
+        assert!(store.delete_text(id).unwrap());
+    };
+    delete("kept/1.txt");
     while store.clean_texts(64, NOW).unwrap() == Cleaning::More {}
     for name in files {
         fs::copy(home.t.path(name), copy.join(name)).unwrap();
@@ -388,7 +392,7 @@ fn a_clean_up_ends_with_an_empty_wal() {
     after.attach_content(&copy.join("content.sqlite")).unwrap();
     assert!(after.take_deleted(), "a checkpoint is owed");
 
-    store.delete_text(kept + 1).unwrap();
+    delete("kept/2.txt");
     store.clean_texts_soon().unwrap();
     home.clean();
     let wal = fs::metadata(home.t.path("content.sqlite-wal")).unwrap();
