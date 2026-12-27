@@ -146,6 +146,12 @@ impl NeverRead {
         NeverRead::new(Path::new(&home), &|name| std::env::var_os(name))
     }
 
+    /// Whether home itself is such a place, so that nothing in it is read: one of the variables
+    /// names it, or it is marked as a cache or a folder for keys.
+    pub fn is_home_private(&self) -> bool {
+        self.folder(&self.home).is_some()
+    }
+
     /// Whether a folder that is open is on home's own drive. [`NeverRead::folder`] asks by the
     /// path, where another drive may be mounted since.
     pub fn is_on_home_drive(&self, open: &fs::Metadata) -> bool {

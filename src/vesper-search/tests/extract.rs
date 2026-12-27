@@ -728,3 +728,24 @@ fn a_file_whose_helper_hardly_got_to_work_is_tried_once_more() {
     // Where the tests run it may really be that busy: once in a few it gets to work.
     assert!((0..5).any(|_| tries("spin") == 1));
 }
+
+#[test]
+fn a_helper_that_is_old_gets_no_more_files() {
+    let dir = TempDir::new();
+    let path = dir.file("a.txt");
+    fs::write(&path, "text").unwrap();
+    for (age, want) in [(Duration::ZERO, 3), (Duration::from_secs(60), 1)] {
+        let mut started = 0;
+        let mut helpers = Helpers::new(|| {
+            started += 1;
+            Worker::spawn(Path::new(PROGRAM))
+        })
+        .with_age(age);
+        for _ in 0..3 {
+            let file = File::open(&path).unwrap();
+            assert_eq!(helpers.read(&file, Group::Text).unwrap(), all("text"));
+        }
+        drop(helpers);
+        assert_eq!(started, want, "{age:?}");
+    }
+}

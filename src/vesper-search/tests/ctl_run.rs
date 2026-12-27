@@ -49,7 +49,7 @@ fn run_edits_the_files_when_no_daemon_is_on_the_bus() {
     assert_eq!(
         run(&p, &["policy"]).unwrap(),
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\nroot: {}\n",
             p.home.display()
         )
     );

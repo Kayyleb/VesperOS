@@ -162,7 +162,8 @@ pub fn read_documents(
 }
 
 /// What came of one file.
-enum Done {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Done {
     Read { partial: bool },
     Kept,
     Skipped,
@@ -186,70 +187,13 @@ impl Pass<'_, '_> {
         let Some(path) = self.store.path_of(id, &mut self.parts)? else {
             return Ok(Done::Later);
         };
-        if !self.may_read(&path) {
-            self.store.delete_text(id)?;
-            return Ok(Done::Skipped);
+        let may = self.may_read(&path);
+        if let Some(done) = look(self.store, id, &path, group, may)? {
+            return Ok(done);
         }
-        let now = Identity::of_file(&path);
-        if let Some(doc) = self.store.doc(id)? {
-            let same = now.is_some_and(|now| {
-                // The device's number can be another after a restart.
-                Identity { dev: 0, ..now }
-                    == Identity {
-                        dev: 0,
-                        ..doc.identity
-                    }
-            });
-            if same && doc.group == group.name() && doc.version == group.version() {
-                return Ok(Done::Kept);
-            }
-            // The text is of something that isn't there any more, whatever comes of reading.
-            self.store.delete_text(id)?;
-        }
-        if now.is_none() {
-            // Gone, or a link, a pipe or the like, which never is a document.
-            return Ok(if Identity::of(&path).is_none() {
-                Done::Later
-            } else {
-                Done::Skipped
-            });
-        }
-        let Some((identity, outcome)) = self.read(&path, group)? else {
-            return Ok(Done::Later);
-        };
-        // The folder may have been hidden, moved or replaced meanwhile.
-        if self.never.file(&path).is_some() {
-            return Ok(Done::Later);
-        }
-        let (name, version) = (group.name(), group.version());
-        let (state, done) = match outcome {
-            // The helper looks for secrets in all it read. But it can't be trusted.
-            Outcome::Text { text, .. } if secret_text(&text) => (SKIPPED, Done::Skipped),
-            Outcome::Text { text, partial } => {
-                let state = self
-                    .store
-                    .put_text_part(id, &identity, name, version, &text, partial)?;
-                return Ok(match state {
-                    DocState::Stale => Done::Later,
-                    state => Done::Read {
-                        partial: state == DocState::Partial,
-                    },
-                });
-            }
-            Outcome::Failed(why) => (failed(why), Done::Failed),
-            // Not the file's doing: an error of the disk, or no helper.
-            Outcome::Skipped(Skip::Unreadable | Skip::NotAFile | Skip::Unknown) | Outcome::NotTried => {
-                return Ok(Done::Later);
-            }
-            Outcome::Skipped(Skip::TooBig | Skip::Binary | Skip::Encoding | Skip::Secret) => {
-                (SKIPPED, Done::Skipped)
-            }
-        };
-        // Remembered, so that it isn't read again until it changes.
-        if self.store.put_without_text(id, &identity, name, version, state)? {
-            Ok(done)
-        } else {
-            Ok(Done::Later)
+        match read_file(&path, group, self.never, self.ask)? {
+            Some(read) => keep(self.store, self.never, id, &path, group, read),
+            None => Ok(Done::Later),
         }
     }
 
@@ -267,19 +211,116 @@ impl Pass<'_, '_> {
         self.folders.insert(folder.to_path_buf(), may);
         may
     }
+}
 
-    /// Opens the file at `path` and has it read. None if it can't be opened, or isn't the same
-    /// after it was read.
-    fn read(&mut self, path: &Path, group: Group) -> io::Result<Option<(Identity, Outcome)>> {
-        let Ok(file) = open(path, self.never) else {
-            return Ok(None);
-        };
-        let Some(before) = identity(&file) else {
-            return Ok(None);
-        };
-        settle(before.ctime_ns);
-        let outcome = (self.ask)(&file, group)?;
-        Ok((identity(&file) == Some(before)).then_some((before, outcome)))
+/// Before reading the file at `path`, entry `id`: what comes of it without being read, or None
+/// if it is to be read. A text that isn't the file's any more goes, and so does that of a file
+/// that may not be read (`may`).
+pub(crate) fn look(store: &Store, id: i64, path: &Path, group: Group, may: bool) -> Result<Option<Done>> {
+    if !may {
+        store.delete_text(id)?;
+        return Ok(Some(Done::Skipped));
+    }
+    let now = Identity::of_file(path);
+    if let Some(doc) = store.doc(id)? {
+        let same = now.is_some_and(|now| {
+            // The device's number can be another after a restart.
+            Identity { dev: 0, ..now }
+                == Identity {
+                    dev: 0,
+                    ..doc.identity
+                }
+        });
+        if same && doc.group == group.name() && doc.version == group.version() {
+            return Ok(Some(Done::Kept));
+        }
+        // The text is of something that isn't there any more, whatever comes of reading. One that
+        // only another version of the reader read stays until the new one is stored.
+        if !same {
+            store.delete_text(id)?;
+        }
+    }
+    if now.is_none() {
+        // Gone, or a link, a pipe or the like, which never is a document.
+        return Ok(Some(if Identity::of(path).is_none() {
+            Done::Later
+        } else {
+            Done::Skipped
+        }));
+    }
+    Ok(None)
+}
+
+/// What reading a file gave, and which file it was.
+pub(crate) struct Text {
+    identity: Identity,
+    pub(crate) outcome: Outcome,
+}
+
+/// Opens the file at `path` and has it read. None if it can't be opened, or isn't the same
+/// after it was read. Needs no index, so it can run beside the thread that has it.
+pub(crate) fn read_file(
+    path: &Path,
+    group: Group,
+    never: &NeverRead,
+    ask: &mut Ask<'_>,
+) -> io::Result<Option<Text>> {
+    let Ok(file) = open(path, never) else {
+        return Ok(None);
+    };
+    let Some(before) = identity(&file) else {
+        return Ok(None);
+    };
+    settle(before.ctime_ns);
+    let outcome = match ask(&file, group)? {
+        // The helper looks for secrets in all it read. But it can't be trusted.
+        Outcome::Text { text, .. } if secret_text(&text) => Outcome::Skipped(Skip::Secret),
+        outcome => outcome,
+    };
+    Ok((identity(&file) == Some(before)).then_some(Text {
+        identity: before,
+        outcome,
+    }))
+}
+
+/// Stores what reading the file at `path`, entry `id`, gave: its text, or why it has none.
+pub(crate) fn keep(
+    store: &Store,
+    never: &NeverRead,
+    id: i64,
+    path: &Path,
+    group: Group,
+    read: Text,
+) -> Result<Done> {
+    // The folder may have been hidden, moved or replaced meanwhile.
+    if never.file(path).is_some() {
+        return Ok(Done::Later);
+    }
+    let (name, version) = (group.name(), group.version());
+    let (state, done) = match read.outcome {
+        Outcome::Text { text, partial } => {
+            let state = store.put_text_part(id, &read.identity, name, version, &text, partial)?;
+            return Ok(match state {
+                DocState::Stale => Done::Later,
+                state => Done::Read {
+                    partial: state == DocState::Partial,
+                },
+            });
+        }
+        Outcome::Failed(why) => (failed(why), Done::Failed),
+        // Not the file's doing: an error of the disk, or no helper.
+        Outcome::Skipped(Skip::Unreadable | Skip::NotAFile | Skip::Unknown) | Outcome::NotTried => {
+            return Ok(Done::Later);
+        }
+        Outcome::Skipped(Skip::TooBig | Skip::Binary | Skip::Encoding | Skip::Secret) => {
+            (SKIPPED, Done::Skipped)
+        }
+    };
+    // Remembered, so that it isn't read again until it changes.
+    if store.put_without_text(id, &read.identity, name, version, state)? {
+        Ok(done)
+    } else {
+        Ok(Done::Later)
     }
 }
 

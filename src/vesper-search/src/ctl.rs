@@ -19,7 +19,7 @@ use crate::policy::{Edit, Policy, escape_path};
 
 pub const USAGE: &str = "vesper-search ctl status | policy | pause | resume | reindex | on | off |
                    add PATH | remove PATH | exclude PATH | include PATH |
-                   hidden on|off | opens on|off | forget-opens | reset";
+                   hidden on|off | opens on|off | forget-opens | reset | content now";
 
 /// One `ctl` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub enum Request {
     Reset,
     /// Delete the files remembered as opened (step 2d-3).
     ForgetOpens,
+    /// Read the documents that wait now, not when the user is away.
+    ReadContent,
 }
 
 impl Request {
@@ -98,6 +100,10 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
             _ => return Err(Error::Usage("opens takes on or off".into())),
         },
         Some("forget-opens") => Request::ForgetOpens,
+        Some("content") => match word(1) {
+            Some("now") => Request::ReadContent,
+            _ => return Err(Error::Usage("content takes now".into())),
+        },
         Some("add") => Request::Edit(Edit::AddRoot(path_arg(args.get(1), true)?)),
         Some("remove") => Request::Edit(Edit::RemoveRoot(path_arg(args.get(1), false)?)),
         Some("exclude") => Request::Edit(Edit::AddExclude(path_arg(args.get(1), false)?)),
@@ -106,7 +112,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
     };
     let takes = match &request {
         Request::Edit(Edit::Enabled(_)) => 1,
-        Request::Edit(_) => 2,
+        Request::Edit(_) | Request::ReadContent => 2,
         _ => 1,
     };
     if args.len() != takes {
@@ -156,6 +162,7 @@ pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, "enabled: {}", p.enabled)?;
     writeln!(out, "hidden: {}", p.hidden)?;
     writeln!(out, "remember_opens: {}", p.remember_opens)?;
+    writeln!(out, "content: {}", p.content)?;
     for r in &p.roots {
         writeln!(out, "root: {}", escape_path(r))?;
     }
@@ -192,7 +199,7 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
             Ok(p) => print_policy(&p, out).map_err(io),
             Err(why) => Err(Error::Failed(why)),
         },
-        Request::Pause | Request::Resume | Request::Reindex => {
+        Request::Pause | Request::Resume | Request::Reindex | Request::ReadContent => {
             Err(Error::Failed("the daemon is not running".into()))
         }
         Request::ForgetOpens => forget_opens(places),
@@ -206,6 +213,10 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
                 // Always, not only when the old policy remembered: a reset whose clear
                 // failed and is run again must still clear.
                 forget_opens(places)?;
+                // Nor is the text of documents read any more.
+                crate::delete_texts_now(&places.db).map_err(|e| {
+                    Error::Failed(format!("can't delete the text of documents: {}", e.private()))
+                })?;
             }
             if p.enabled && changed {
                 writeln!(out, "the daemon is not running; this applies when it starts").map_err(io)?;
@@ -276,6 +287,7 @@ mod online {
             Request::Reindex => ("Reindex", None),
             Request::Reset => ("ResetPolicy", None),
             Request::ForgetOpens => ("ForgetOpens", None),
+            Request::ReadContent => ("ReadContentNow", None),
             Request::Edit(e) => match e {
                 Edit::Enabled(on) => ("SetEnabled", Some(Arg::Bool(*on))),
                 Edit::Hidden(on) => ("SetHidden", Some(Arg::Bool(*on))),
@@ -366,6 +378,13 @@ mod online {
             "unwatched",
             "unreadable",
             "overflows",
+            "content",
+            "content_reason",
+            "content_docs",
+            "content_pending",
+            "content_failed",
+            "content_bytes",
+            "content_max_bytes",
         ] {
             if let Some(v) = m.get(key) {
                 writeln!(out, "{key}: {}", text(&*v.0))?;
@@ -381,7 +400,7 @@ mod online {
     }
 
     fn print_policy_map(m: &PropMap, out: &mut dyn Write) -> std::io::Result<()> {
-        for key in ["enabled", "hidden", "remember_opens"] {
+        for key in ["enabled", "hidden", "remember_opens", "content"] {
             if let Some(v) = m.get(key) {
                 let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
                 writeln!(out, "{key}: {on}")?;

@@ -2,7 +2,8 @@
 # vesper_search_extract_unit_test.sh
 #
 # The units of the helper that reads documents: what it may not reach and may not use, that they
-# are in the package, and that nothing starts them while search inside documents is off. That the
+# are in the package, and that neither the image nor the package starts them: only the daemon
+# does, once search inside documents is on (src/vesper-search/tests/bus_content.rs). That the
 # options do what they say is tried in a virtual machine: src/vesper-search/tests/extract_unit.rs.
 #
 # Author: Kayyleb
@@ -102,12 +103,12 @@ done
 echo 'PASS: the reading helper is locked in, limited and in the package'
 
 if grep -n '^\[Install\]' "$data/$service" "$data/$socket"; then
-    fail 'search inside documents is off, but its units can be turned on'
+    fail 'search inside documents is off by default, but its units can be turned on'
 fi
 if grep -rn 'vesper-search-extract' config "$data/vesper-search.service" src/vesper-search/debian/rules; then
-    fail 'search inside documents is off, but something starts its units'
+    fail 'search inside documents is off by default, but something starts its units'
 fi
-echo 'PASS: nothing starts the reading helper'
+echo 'PASS: only the daemon starts the reading helper'
 
 if command -v systemd-analyze >/dev/null; then
     mkdir -m 700 "$work/runtime"

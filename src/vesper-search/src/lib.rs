@@ -34,6 +34,7 @@ pub mod mime;
 pub mod never_read;
 pub mod policy;
 pub mod query;
+pub mod reading;
 pub mod rules;
 pub mod runner;
 pub mod search;
@@ -71,8 +72,8 @@ pub fn showable(rules: &Rules, path: &Path) -> bool {
             .is_some_and(|dir| fs::canonicalize(dir).is_ok_and(|real| real == dir))
 }
 
-/// Turns the index off without the daemon: under the writer lock, deletes the index
-/// and any side files left beside it. With no index folder, there is nothing to do.
+/// Turns the index off without the daemon: under the writer lock, deletes the index, the one
+/// of documents' text, and any side files left beside them. With no index folder, there is nothing to do.
 pub fn delete_index_now(db: &Path) -> store::Result<()> {
     if !db.parent().is_some_and(|d| d.exists()) {
         return Ok(());
@@ -88,7 +89,36 @@ pub fn delete_index_now(db: &Path) -> store::Result<()> {
     let target = store::follow_link(db)?;
     let _lock = store::lock_writer(&target)?;
     store::delete_index(&target, store::APPLICATION_ID)?;
-    store::remove_orphan_side_files(&target)
+    store::remove_orphan_side_files(&target)?;
+    content::delete_if_ours(&content::path_beside(&target)?)
+}
+
+/// Deletes the index of documents' text without the daemon, under the writer lock. The one of
+/// names stays.
+pub fn delete_texts_now(db: &Path) -> store::Result<()> {
+    let linked = std::fs::symlink_metadata(db).is_ok_and(|m| m.file_type().is_symlink());
+    if !db.parent().is_some_and(|d| d.exists()) || (linked && !db.exists()) {
+        return Ok(());
+    }
+    let texts = content::path_beside(db)?;
+    let _lock = store::lock_writer(db)?;
+    // Without an index too: a WAL left alone holds text.
+    content::delete_if_ours(&texts)
+}
+
+/// Deletes the text index of the names index called `name`, in the folder that is locked for
+/// writing. A file of another kind with its name stays. A link is followed if `db`, where the
+/// names index was, still leads to that folder.
+#[cfg(target_os = "linux")]
+pub(crate) fn delete_texts_in(folder: &fs::File, name: &std::ffi::OsStr, db: &Path) -> store::Result<()> {
+    let texts = content::name_beside(name);
+    match store::delete_index_in(folder, &texts, content::APPLICATION_ID) {
+        Err(store::Error::NotAnIndex) if store::is_in(db, folder) => {
+            content::delete_if_ours(&store::follow_link(db)?.with_file_name(&texts))
+        }
+        Err(e) => Err(e),
+        Ok(()) => store::remove_orphans_in(folder, &texts),
+    }
 }
 
 /// Forgets every remembered open without the daemon: under the writer lock, deletes the

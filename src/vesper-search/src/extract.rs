@@ -29,6 +29,8 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::confine::Confined;
@@ -44,6 +46,11 @@ pub const FILES: usize = 64;
 /// How long a helper may take to say hello, and to read one file.
 pub const HELLO_TIME: Duration = Duration::from_secs(5);
 pub const FILE_TIME: Duration = Duration::from_secs(30);
+/// How old a helper gets before the next file goes to a new one: with a file of [`FILE_TIME`] it
+/// still ends before systemd ends it (`RuntimeMaxSec` in its unit).
+const AGE: Duration = Duration::from_secs(60);
+/// How often a helper's reader looks whether it is to stop.
+const LOOK: Duration = Duration::from_millis(200);
 /// How long to wait for a killed helper to be gone.
 const END_TIME: Duration = Duration::from_secs(2);
 /// How long one that did its work may take to end by itself.
@@ -135,7 +142,8 @@ pub enum Outcome {
     /// gone.
     Failed(Fail),
     /// The helper was gone or used up before it got the file, or was told to stop (at logout,
-    /// or by Ctrl+C) while it had it: ask another one.
+    /// or by Ctrl+C) while it had it: ask another one. Or this side was told to stop
+    /// ([`Helpers::stop_by`]).
     NotTried,
 }
 
@@ -232,6 +240,9 @@ pub struct Worker {
     process: Process,
     confined: Confined,
     files: usize,
+    since: Instant,
+    /// When true, a reply isn't waited for any more.
+    stop: Option<Arc<AtomicBool>>,
     /// Gone, or not to be trusted any more.
     done: bool,
     /// It took too long, but hardly got to work: the computer was busy, or the disk slow.
@@ -280,6 +291,8 @@ impl Worker {
             process,
             confined: Confined::default(),
             files: 0,
+            since: Instant::now(),
+            stop: None,
             done: false,
             starved: false,
         }
@@ -316,6 +329,12 @@ impl Worker {
         self.done || self.files == FILES
     }
 
+    fn is_stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
+
     /// The text of `file`, just opened for reading only. `time` is for this file alone
     /// ([`FILE_TIME`]).
     ///
@@ -343,6 +362,11 @@ impl Worker {
         self.files += 1;
         match self.reply(until) {
             Ok(outcome) => outcome,
+            // Whatever else went wrong meanwhile, the file isn't to blame.
+            Err(_) if self.is_stopped() => {
+                self.end();
+                Outcome::NotTried
+            }
             Err(why) => {
                 if let (Fail::Timeout, Some(before), Some(now)) = (why, before, processor_time(self.pid())) {
                     self.starved = now.saturating_sub(before) < time / 4;
@@ -438,12 +462,16 @@ impl Worker {
     fn receive(&mut self, mut into: &mut [u8], until: Instant) -> Result<(), Fail> {
         while !into.is_empty() {
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || self.is_stopped() {
                 return Err(Fail::Timeout);
             }
-            self.socket
-                .set_read_timeout(Some(left))
-                .map_err(|_| Fail::Crashed)?;
+            let wait = if self.stop.is_some() { left.min(LOOK) } else { left };
+            match self.socket.set_read_timeout(Some(wait)) {
+                // macOS says so once the other end is closed. What it said before can still be
+                // read, and nothing is waited for then.
+                Err(e) if e.raw_os_error() != Some(libc::EINVAL) => return Err(Fail::Crashed),
+                _ => {}
+            }
             match self.socket.read(into) {
                 Ok(0) => return Err(Fail::Crashed),
                 Ok(n) => into = &mut into[n..],
@@ -541,6 +569,8 @@ pub struct Helpers<'a> {
     start: Box<dyn FnMut() -> io::Result<Worker> + 'a>,
     worker: Option<Worker>,
     time: Duration,
+    age: Duration,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> Helpers<'a> {
@@ -550,7 +580,27 @@ impl<'a> Helpers<'a> {
             start: Box::new(start),
             worker: None,
             time: FILE_TIME,
+            age: AGE,
+            stop: None,
         }
+    }
+
+    /// From now on, once `stop` is true the file being read is given up, within a moment, and
+    /// comes back as [`Outcome::NotTried`], as do all others until this is called again.
+    pub fn stop_by(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = Some(stop);
+    }
+
+    /// Lets the helper go. The next file gets a new one.
+    pub fn rest(&mut self) {
+        self.worker = None;
+    }
+
+    /// The same with another age at which a helper is let go, for the tests.
+    #[doc(hidden)]
+    pub fn with_age(mut self, age: Duration) -> Helpers<'a> {
+        self.age = age;
+        self
     }
 
     /// The same with less time for a file, for the tests.
@@ -568,10 +618,18 @@ impl<'a> Helpers<'a> {
         let mut again = false;
         let mut stopped = 0;
         loop {
+            if self
+                .stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::Acquire))
+            {
+                return Ok(Outcome::NotTried);
+            }
             let mut worker = match self.worker.take() {
-                Some(worker) if !worker.is_done() => worker,
+                Some(worker) if !worker.is_done() && worker.since.elapsed() < self.age => worker,
                 _ => (self.start)()?,
             };
+            worker.stop.clone_from(&self.stop);
             // Where the file is read from is shared with the helper that had it before.
             file.rewind()?;
             let outcome = worker.read(file, group, self.time);

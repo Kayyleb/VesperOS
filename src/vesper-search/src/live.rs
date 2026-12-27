@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::policy::Policy;
 use crate::rules::{Rules, parse_mountinfo};
-use crate::store::{Result, Rewrite, Store};
+use crate::store::{Error, Result, Rewrite, Store};
 use crate::walk::{Walk, Watched, Watcher, open_dir, stat_at};
 
 /// What the event source reports, folders named by row id.
@@ -175,6 +175,7 @@ pub struct Engine<N: Notify> {
     /// Rows were deleted and the WAL hasn't been emptied since: deleted names may still
     /// be in it. `flush_deleted` retries until it succeeds.
     pub needs_checkpoint: bool,
+    texts_error: Option<Error>,
     /// Paused by the user: no walk runs (events still apply), and no clean-up.
     pub paused: bool,
     /// A clean-up of the index failed: none is tried again in this session.
@@ -190,6 +191,8 @@ pub struct Engine<N: Notify> {
     mounts: BTreeSet<(PathBuf, String)>,
     /// The index and its side files, never indexed.
     private: Vec<PathBuf>,
+    /// See [`Engine::changes`].
+    changes: u64,
 }
 
 /// Index pages a clean-up merges per step (`Store::clean_names`). At 500,000 names a step
@@ -232,6 +235,7 @@ impl<N: Notify> Engine<N> {
             unwatched: BTreeSet::new(),
             newly_unwatched: BTreeSet::new(),
             needs_checkpoint: false,
+            texts_error: None,
             paused: false,
             clean_failed: false,
             quiet: QUIET,
@@ -245,6 +249,7 @@ impl<N: Notify> Engine<N> {
             status: Status::default(),
             mounts: mount_set(mountinfo),
             private: private.to_vec(),
+            changes: 0,
         };
         engine.store.begin()?;
         let added = engine.apply_policy(policy)?;
@@ -432,6 +437,7 @@ impl<N: Notify> Engine<N> {
     /// their names leave the WAL.
     fn commit(&mut self) -> Result<()> {
         self.store.commit()?;
+        self.changes += 1;
         if self.store.take_deleted() {
             self.needs_checkpoint = true;
         }
@@ -452,10 +458,36 @@ impl<N: Notify> Engine<N> {
     /// After deletes: empties the WAL so deleted names leave the disk. A reader can
     /// block it; then it stays pending and the caller tries again later.
     pub fn flush_deleted(&mut self) -> Result<()> {
-        if self.needs_checkpoint && self.store.checkpoint()? {
-            self.needs_checkpoint = false;
+        if !self.needs_checkpoint {
+            return Ok(());
+        }
+        match self.store.checkpoint() {
+            Ok(done) => self.needs_checkpoint = !done,
+            // An error of the names shows again here. If there is none, it is the text index's,
+            // and names go on without it.
+            Err(e) if self.store.has_content() => {
+                self.store.checkpoint_names()?;
+                self.store.detach_content()?;
+                self.texts_error = Some(e);
+            }
+            Err(e) => return Err(e),
         }
         Ok(())
+    }
+
+    /// The error for which the content index was detached, once.
+    pub fn take_texts_error(&mut self) -> Option<Error> {
+        self.texts_error.take()
+    }
+
+    /// Counts what was written to the names index: while it stays, the names have.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// The rules as they are now.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
     }
 
     pub fn queue(&mut self, events: Vec<Event>) {

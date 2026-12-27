@@ -33,6 +33,7 @@ use crate::i18n::tr;
 use crate::live::rules_for;
 use crate::mime::{MIME_DIR, MimeTable};
 use crate::policy::{self, Edit, Policy, escape_path, unescape_path};
+use crate::reading::{self, Reason};
 use crate::rules::Rules;
 use crate::runner;
 use crate::sources::Sources;
@@ -81,6 +82,7 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="Pause"/>
     <method name="Resume"/>
     <method name="Reindex"/>
+    <method name="ReadContentNow"/>
   </interface>
   <interface name="org.freedesktop.DBus.Introspectable">
     <method name="Introspect"><arg name="xml" type="s" direction="out"/></method>
@@ -228,6 +230,11 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         counters: Arc::clone(&counters),
         notes: notes_tx,
         bus_wake: Arc::clone(&wake),
+        helpers: if opts.own_helpers {
+            daemon::HelpersFrom::Here
+        } else {
+            daemon::HelpersFrom::units()
+        },
     };
     let mut bus = Bus {
         conn,
@@ -604,6 +611,17 @@ impl Bus<'_> {
                 }
                 None => error(msg, "org.vesper.Search1.Error.NotRunning", "file search is off"),
             },
+            "ReadContentNow" => match (&self.writer, &self.policy) {
+                (Some(w), PolicyState::Good(p)) if p.enabled && p.content => {
+                    w.send(Cmd::ReadContent);
+                    msg.method_return()
+                }
+                _ => error(
+                    msg,
+                    "org.vesper.Search1.Error.NotRunning",
+                    "search inside documents is off",
+                ),
+            },
             _ => error(msg, "org.freedesktop.DBus.Error.UnknownMethod", "no such method"),
         })
     }
@@ -798,6 +816,7 @@ impl Bus<'_> {
                     }
                 }
                 Note::Ready => {}
+                Note::NeedHelpers => self.listen_for_helpers(),
                 Note::Unwatched(ids) => self.unwatched = ids,
                 Note::Forgot(result) => {
                     if let Err(e) = &result {
@@ -1025,6 +1044,53 @@ impl Bus<'_> {
         }
     }
 
+    /// Has systemd listen for the daemon's calls for helpers that read documents. Harmless if it
+    /// does already. Nobody waits for the answer: the thread that needs them tries again.
+    fn listen_for_helpers(&self) {
+        if let Ok(m) = Message::new_method_call(
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "StartUnit",
+        ) {
+            self.send(m.append2("vesper-search-extract.socket", "replace"));
+        }
+    }
+
+    /// Search inside documents, for `Status`: what it is doing and, unless it is off, the numbers
+    /// that go with it.
+    fn content_status(&self) -> Vec<(&'static str, Box<dyn RefArg>)> {
+        let c = &self.counters;
+        let on = matches!(&self.policy, PolicyState::Good(p) if p.enabled && p.content);
+        // Read first: with "current" the numbers are the last ones.
+        let state = reading::State::from_number(c.content.load(Ordering::Acquire));
+        let state = match state {
+            _ if self.off_sent => "deleting",
+            _ if !on => "off",
+            // The writer hasn't begun with it.
+            reading::State::Off => "waiting",
+            state => state.name(),
+        };
+        let mut values: Vec<(&'static str, Box<dyn RefArg>)> = vec![("content", Box::new(state.to_string()))];
+        if !on {
+            return values;
+        }
+        for (key, n) in [
+            ("content_docs", &c.content_docs),
+            ("content_pending", &c.content_pending),
+            ("content_failed", &c.content_failed),
+            ("content_bytes", &c.content_bytes),
+        ] {
+            values.push((key, Box::new(n.load(Ordering::Relaxed))));
+        }
+        values.push(("content_max_bytes", Box::new(reading::Limits::default().size)));
+        let reason = Reason::from_number(c.content_reason.load(Ordering::Relaxed));
+        if let Some(text) = reason.text() {
+            values.push(("content_reason", Box::new(text.to_string())));
+        }
+        values
+    }
+
     fn status(&mut self) -> PropMap {
         // Read before the reader is opened: with "current" the index is there to be opened.
         let writer_state = self.counters.state();
@@ -1073,6 +1139,7 @@ impl Bus<'_> {
         if let Some(r) = reason {
             values.push(("reason", Box::new(r)));
         }
+        values.extend(self.content_status());
         for (k, v) in values {
             map.insert(k.to_string(), Variant(v));
         }
@@ -1104,6 +1171,7 @@ fn policy_map(p: &Policy) -> PropMap {
         "remember_opens".into(),
         Variant(Box::new(p.remember_opens) as Box<dyn RefArg>),
     );
+    map.insert("content".into(), Variant(Box::new(p.content) as Box<dyn RefArg>));
     map.insert(
         "roots".into(),
         Variant(Box::new(paths(&p.roots)) as Box<dyn RefArg>),
@@ -1137,7 +1205,7 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
             "SetEnabled" | "SetHidden" | "SetRememberOpens" => Some("b"),
             "AddRoot" | "AddExclude" | "RemoveRoot" | "RemoveExclude" => Some("s"),
             "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex"
-            | "ForgetOpens" => Some(""),
+            | "ForgetOpens" | "ReadContentNow" => Some(""),
             _ => None,
         },
         _ => None,
