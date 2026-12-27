@@ -1,3 +1,12 @@
+vesper-search (0.1.5-1+deb13) trixie; urgency=medium
+
+  * The text of a document leaves the index when its file is changed, deleted,
+    or gets a name or place where nothing may be read, on battery too; a new
+    name alone keeps it. All are checked at each start.
+  * A damaged text index can't stop the search by name any more.
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 09:24:52 +0000
+
 vesper-search (0.1.4-1+deb13) trixie; urgency=medium
 
   * With "content=true" in search.conf the daemon reads text documents into

@@ -437,6 +437,8 @@ pub struct Store {
     mime: Arc<MimeTable>,
     /// The content index is attached as schema `content` (`content.rs`).
     pub(crate) content: Cell<bool>,
+    /// The notes of what changed for it are attached too, as schema `notes`.
+    pub(crate) notes: Cell<bool>,
     /// The index's folder, for a writer of a file.
     folder: Option<PathBuf>,
 }
@@ -1276,6 +1278,7 @@ impl Store {
             deleted: Cell::new(false),
             mime: Arc::default(),
             content: Cell::new(false),
+            notes: Cell::new(false),
             folder: None,
         })
     }
@@ -1300,6 +1303,7 @@ impl Store {
             deleted: Cell::new(false),
             mime: Arc::default(),
             content: Cell::new(false),
+            notes: Cell::new(false),
             folder: None,
         })
     }
@@ -1362,6 +1366,7 @@ impl Store {
             deleted: Cell::new(false),
             mime: Arc::clone(mime),
             content: Cell::new(false),
+            notes: Cell::new(false),
             folder: None,
         };
         store.conn.execute_batch(STALE_TRIGGERS)?;
@@ -1491,7 +1496,13 @@ impl Store {
 
     /// Starts a write transaction; writes in one are much faster than one at a time.
     pub fn begin(&self) -> Result<()> {
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        // IMMEDIATE begins to write in every database that is attached, so an error of the content
+        // index would be one of the names. The writer lock keeps other writers away.
+        self.conn.execute_batch(if self.content.get() {
+            "BEGIN"
+        } else {
+            "BEGIN IMMEDIATE"
+        })?;
         Ok(())
     }
 
@@ -1888,10 +1899,11 @@ impl Store {
     /// more are left: taking a text out can take a second for each MiB, so the caller does its
     /// other work between calls.
     pub fn checkpoint(&self) -> Result<bool> {
-        if self.owes_texts() {
+        self.settle_noted()?;
+        if self.texts_owed()? {
             self.empty_wal("main", 1)?;
             self.remove_owed_texts()?;
-            if self.owes_texts() {
+            if self.texts_owed()? {
                 return Ok(false);
             }
         }

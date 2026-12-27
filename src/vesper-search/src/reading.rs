@@ -9,7 +9,7 @@
 //! gives back a text; it never sees the index. One file is under way at a time.
 //!
 //! What waits is in the index itself (`pending`), so it is still known after a restart. Files that
-//! change get there by themselves (`content::UNLINK_TRIGGERS`); new ones are found by looking
+//! change get there by themselves (`Store::settle_noted`); new ones are found by looking
 //! through all names, now and then, after some have changed.
 //!
 //! Whatever goes wrong here ends here: search by name goes on.
@@ -513,6 +513,12 @@ impl Reading {
             self.put_off.clear();
             (self.stale, self.looked, self.next_look) = (true, None, Instant::now());
         }
+        // After the names were made anew, once all are there. Whether or not it may read, as until
+        // then nobody asks whether the texts may be kept.
+        if names.store.indexed()? && !names.store.content_current()? {
+            names.store.rekey_content()?;
+            self.stale = true;
+        }
         if !may {
             self.stop();
             return Ok(None);
@@ -527,10 +533,6 @@ impl Reading {
             }
         }
         self.broken = None;
-        if !names.store.content_current()? {
-            names.store.rekey_content()?;
-            self.stale = true;
-        }
         if self.never.is_none() || (self.changed && Instant::now() >= self.next_look) {
             self.look_through(names)?;
         }

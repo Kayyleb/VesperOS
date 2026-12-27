@@ -565,8 +565,10 @@ impl WriterThread {
         self.note(Note::Ready);
         let gate = Conditions(Arc::clone(&self.setup.counters));
         // Now that names can be searched.
+        engine.follow_texts(NeverRead::system);
         let mut reading = self.reading(&mut engine, policy);
-        let mut read_in = None;
+        // At once: texts are checked at each start.
+        let mut read_in = Some(Duration::ZERO);
         let mut first_pending: Option<Instant> = None;
         let mut walks_logged = 0;
         let mut unwatched_sent: Option<Vec<i64>> = None;
@@ -687,6 +689,8 @@ impl WriterThread {
                     );
                 }
             }
+            // Files whose texts may have to go, before anything else is read.
+            let settle_in = engine.settle();
             if let Some(e) = engine.take_texts_error() {
                 match &mut reading {
                     Some(r) => r.broke(&engine.store, &e),
@@ -699,6 +703,7 @@ impl WriterThread {
             // One part each time round, so events, commands and the end of idle are seen
             // between them.
             read_in = reading.as_mut().and_then(|r| self.read(r, &mut engine, &gate));
+            read_in = [read_in, settle_in].into_iter().flatten().min();
             let busy = reading.as_ref().is_some_and(Reading::is_busy);
             let now = store::unix_now();
             if !busy && engine.clean_in(&gate, now).map_err(|e| e.private())? == Some(Duration::ZERO) {
@@ -723,6 +728,8 @@ impl WriterThread {
         match ended {
             Ended::Stop => {
                 engine.apply().map_err(|e| e.private())?;
+                // What is left is looked at after the next start.
+                engine.settle();
                 if engine.store.owes_texts() {
                     // Then `checkpoint` tries only once to take deleted names off the disk.
                     engine.store.checkpoint_names().map_err(|e| e.private())?;

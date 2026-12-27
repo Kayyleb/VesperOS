@@ -14,9 +14,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use vesper_search::content::{self, Budget, Shown};
+use vesper_search::content::{self, Budget, Identity, Shown};
 use vesper_search::crawl::crawl;
 use vesper_search::documents::read_documents;
 use vesper_search::extract::{Helpers, Worker};
@@ -339,6 +339,9 @@ fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<
     let program = std::env::current_exe()?;
     let mut helpers = Helpers::new(|| Worker::spawn(&program));
     store.rekey_content()?;
+    // Those that aren't read again, as a helper fails, are checked too.
+    store.settle_noted()?;
+    store.settle(rules, never, &Identity::of, Duration::MAX, true)?;
     let read = read_documents(store, rules, never, &MimeTable::system(), &mut |file, group| {
         helpers.read(file, group)
     });

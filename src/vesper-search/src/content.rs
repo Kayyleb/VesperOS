@@ -12,8 +12,9 @@
 //!   (`entry`) and its identity. Only `docs` knows about `entries`, so a names rebuild
 //!   changes these small rows and leaves the text where it is. When a file is deleted from
 //!   the names index, or is another file or has other content there, its row lets go of it
-//!   in the same transaction ([`UNLINK_TRIGGERS`]), so no search shows its text; the text is
-//!   deleted before the next checkpoint.
+//!   right after ([`Store::settle_noted`]), so no search shows its text; the text is deleted
+//!   before the next checkpoint. [`Store::settle`] does so for files that may not be read any
+//!   more, or that only the disk shows to be changed.
 //! - `bodies`: the text itself, one row per document (id = `docs.id`), after [`normalize`]:
 //!   what snippets are cut from.
 //! - `texts`: the FTS5 index of the same documents (rowid = `docs.id`), without their text.
@@ -54,7 +55,9 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_ite
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
+use crate::never_read::NeverRead;
 use crate::query::{Filters, Query};
+use crate::rules::Rules;
 use crate::search::Hit;
 use crate::store::{
     self, Cleaning, Error, Existing, FtsIndex, Result, Store, check_folder, check_owner, check_side_files,
@@ -158,7 +161,7 @@ const MARK_CUT: char = '\u{1}';
 
 /// `docs.id` is the text's id: new for each text stored and never used again. `entry` is
 /// NULL inside a re-key, while ids change places, and for a text that is to be deleted
-/// ([`UNLINK_TRIGGERS`], `Store::remove_owed_texts`).
+/// ([`Store::settle_noted`], `Store::remove_owed_texts`).
 ///
 /// `bodies_id` lists the ids without their texts (`Store::remove_unlinked`).
 const SCHEMA: &str = "
@@ -182,31 +185,68 @@ CREATE TABLE pending(id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL);
 CREATE INDEX pending_mtime ON pending(mtime);
 ";
 
+/// What has changed in the names index and wasn't looked into yet for the texts
+/// ([`Store::settle_noted`], [`Store::settle`]). A database in memory, attached beside the content
+/// index as `notes`: what is written to it goes into the names' transactions, where an error of
+/// the content index, or of a full disk, must not be met.
+///
+/// `noted_files` are entries with another file, size, time or name, or none; `noted_inodes` the
+/// inodes of files that changed or lost a name, as other hard links have a row of their own, with
+/// the size and time they have now if known; `noted_folders` those that moved, or where a file
+/// that marks a private folder came or went; `looks` the entries with a text that are to be
+/// looked at on the disk, `missing` if their file wasn't there the first time.
+const NOTES: &str = "
+CREATE TABLE notes.noted_files(id INTEGER PRIMARY KEY);
+CREATE TABLE notes.noted_inodes(ino INTEGER PRIMARY KEY, size INTEGER, mtime INTEGER);
+CREATE TABLE notes.noted_folders(id INTEGER PRIMARY KEY);
+CREATE TABLE notes.looks(id INTEGER PRIMARY KEY, missing INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX notes.looks_new ON looks(id) WHERE missing = 0;
+";
+
 /// On the writer's connection while the content index is attached and its ids are this names
-/// index's: a text lets go of a file
-/// that leaves the names index, or whose row there no longer says what the text was read from
-/// (another file at the same name, another size or time; whole seconds, as `entries` keeps
-/// it). So do the texts of its other hard links, whose rows only a walk updates (a file with
-/// the same inode number on another disk is read again for nothing, which is rare). The
-/// changed file is queued to be read again. TEMP triggers, so the names index's file
-/// has none; their bodies can't name a schema, but only `content` has these tables.
-const UNLINK_TRIGGERS: &str = "
-CREATE TEMP TRIGGER IF NOT EXISTS content_unlink_ad AFTER DELETE ON main.entries BEGIN
-    UPDATE docs SET entry = NULL WHERE entry = old.id;
-    DELETE FROM pending WHERE id = old.id;
+/// index's: they write down what changes there. TEMP triggers, so the names index's file has
+/// none; their bodies can't name a schema, but only `notes` has these tables. A folder is noted
+/// for a new name or place only: its size and time change with what is in it.
+/// (`INSERT OR IGNORE` would fail instead where an upsert fires the trigger: its own rule for
+/// conflicts holds in here too. An upsert clause keeps its meaning.)
+const NOTING_TRIGGERS: &str = "
+CREATE TEMP TRIGGER IF NOT EXISTS content_note_ad AFTER DELETE ON main.entries WHEN NOT old.is_dir BEGIN
+    INSERT INTO noted_files(id) VALUES (old.id) ON CONFLICT(id) DO UPDATE SET id = id;
+    INSERT INTO noted_inodes(ino) SELECT old.ino WHERE old.ino != 0
+        ON CONFLICT(ino) DO UPDATE SET ino = ino;
 END;
-CREATE TEMP TRIGGER IF NOT EXISTS content_unlink_au AFTER UPDATE OF ino, size, mtime ON main.entries
-    WHEN old.ino != new.ino OR old.size != new.size OR old.mtime != new.mtime BEGIN
-    INSERT OR REPLACE INTO pending(id, mtime) SELECT entry, new.mtime FROM docs
-        WHERE entry IS NOT NULL AND (entry = new.id OR ino = new.ino)
-        AND NOT (ino = new.ino AND size = new.size
-            AND (mtime_ns - ((mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000 = new.mtime);
-    UPDATE docs SET entry = NULL
-        WHERE entry IS NOT NULL AND (entry = new.id OR ino = new.ino)
-        AND NOT (ino = new.ino AND size = new.size
-            AND (mtime_ns - ((mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000 = new.mtime);
+CREATE TEMP TRIGGER IF NOT EXISTS content_note_au AFTER UPDATE OF ino, size, mtime ON main.entries
+    WHEN NOT new.is_dir AND (old.ino != new.ino OR old.size != new.size OR old.mtime != new.mtime) BEGIN
+    INSERT INTO noted_files(id) VALUES (new.id) ON CONFLICT(id) DO UPDATE SET id = id;
+    INSERT INTO noted_inodes(ino) SELECT old.ino WHERE old.ino NOT IN (0, new.ino)
+        ON CONFLICT(ino) DO UPDATE SET ino = ino;
+    INSERT INTO noted_inodes(ino, size, mtime) SELECT new.ino, new.size, new.mtime WHERE new.ino != 0
+        ON CONFLICT(ino) DO UPDATE SET size = excluded.size, mtime = excluded.mtime;
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS content_note_file_name AFTER UPDATE OF parent, raw ON main.entries
+    WHEN NOT new.is_dir AND (old.parent != new.parent OR old.raw != new.raw) BEGIN
+    INSERT INTO noted_files(id) VALUES (new.id) ON CONFLICT(id) DO UPDATE SET id = id;
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS content_note_folder_name AFTER UPDATE OF parent, raw ON main.entries
+    WHEN new.is_dir AND (old.parent != new.parent OR old.raw != new.raw) BEGIN
+    INSERT INTO noted_folders(id) VALUES (new.id) ON CONFLICT(id) DO UPDATE SET id = id;
 END;
 ";
+
+/// Whether the file a text was read from (`d`, in `docs`) isn't what `e` says is there now. An
+/// inode of 0 isn't known (`Store::upsert`).
+const CHANGED: &str = "e.ino != 0 AND NOT (e.ino = d.ino AND e.size = d.size
+    AND e.mtime = (d.mtime_ns - ((d.mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000)";
+
+/// What [`Store::settle`] leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Noted {
+    Nothing,
+    /// The time was up.
+    More,
+    /// Files that can't be seen, for a last look in a moment.
+    Missing,
+}
 
 /// The FTS5 index of the texts, for [`Store::clean_index`].
 const TEXTS: FtsIndex = FtsIndex {
@@ -795,6 +835,9 @@ impl Store {
             }
             self.conn
                 .execute_batch("PRAGMA content.synchronous=NORMAL; PRAGMA content.secure_delete=ON;")?;
+            self.conn.execute_batch("ATTACH DATABASE ':memory:' AS notes")?;
+            self.notes.set(true);
+            self.conn.execute_batch(NOTES)?;
             self.unlink_changed()?;
             self.remove_unlinked()?;
             self.follow_entries()
@@ -858,11 +901,16 @@ impl Store {
             // Fails inside a transaction, and then nothing has changed.
             self.conn.execute_batch("DETACH DATABASE content")?;
             self.content.set(false);
-            // Without `content` they would fail every change of a name.
+            // First, as without the notes they would fail every change of a name.
             self.conn.execute_batch(
-                "DROP TRIGGER IF EXISTS temp.content_unlink_ad;
-                 DROP TRIGGER IF EXISTS temp.content_unlink_au",
+                "DROP TRIGGER IF EXISTS temp.content_note_ad;
+                 DROP TRIGGER IF EXISTS temp.content_note_au;
+                 DROP TRIGGER IF EXISTS temp.content_note_file_name;
+                 DROP TRIGGER IF EXISTS temp.content_note_folder_name;",
             )?;
+            if self.notes.replace(false) {
+                self.conn.execute_batch("DETACH DATABASE notes")?;
+            }
         }
         Ok(())
     }
@@ -1161,16 +1209,13 @@ impl Store {
     }
 
     /// Lets go of files the names index no longer has or has otherwise, as
-    /// [`UNLINK_TRIGGERS`] do: the two files' WALs don't commit as one, so after a crash
+    /// [`Store::settle_noted`] does: the two are written one after the other, so after a crash
     /// only the names may have changed. While the ids aren't this names index's, a re-key
     /// decides instead.
     fn unlink_changed(&self) -> Result<()> {
         if !self.content_current()? {
             return Ok(());
         }
-        // An inode of 0 isn't known (`Store::upsert`).
-        const CHANGED: &str = "e.ino != 0 AND NOT (e.ino = d.ino AND e.size = d.size
-            AND e.mtime = (d.mtime_ns - ((d.mtime_ns % 1000000000) + 1000000000) % 1000000000) / 1000000000)";
         self.atomic(|| {
             self.conn.execute_batch(&format!(
                 "INSERT OR REPLACE INTO content.pending(id, mtime)
@@ -1185,24 +1230,353 @@ impl Store {
         })
     }
 
-    /// Makes [`UNLINK_TRIGGERS`], once the content index's ids are this names index's: before
-    /// a re-key, a change of row 5 says nothing of the document of the old row 5.
+    /// Makes [`NOTING_TRIGGERS`], once the content index's ids are this names index's: before
+    /// a re-key, a change of row 5 says nothing of the document of the old row 5. And has every
+    /// text looked at again, as nothing told of what changed until now.
     fn follow_entries(&self) -> Result<()> {
         if self.content_current()? {
-            self.conn.execute_batch(UNLINK_TRIGGERS)?;
+            self.conn.execute_batch(NOTING_TRIGGERS)?;
+            self.note_all_texts()?;
+        }
+        Ok(())
+    }
+
+    // ---- Notes of what changed ----
+
+    fn follows(&self) -> Result<bool> {
+        Ok(self.notes.get() && self.content_current()?)
+    }
+
+    /// Has the file of entry `id`, whose inode is `ino`, looked at again under all its names,
+    /// though its row stays as it is: the row has whole seconds only.
+    pub(crate) fn note_file(&self, id: i64, ino: u64) -> Result<()> {
+        if !self.notes.get() {
+            return Ok(());
+        }
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO notes.noted_files(id) VALUES (?1)")?
+            .execute([id])?;
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO notes.noted_inodes(ino) VALUES (?1)")?
+            .execute([ino as i64])?;
+        Ok(())
+    }
+
+    /// Has the rules asked again for folder `id` and all below it.
+    pub(crate) fn note_folder(&self, id: i64) -> Result<()> {
+        if self.notes.get() {
+            self.conn
+                .prepare_cached("INSERT OR IGNORE INTO notes.noted_folders(id) VALUES (?1)")?
+                .execute([id])?;
+        }
+        Ok(())
+    }
+
+    /// Has the file of every text looked at again.
+    pub fn note_all_texts(&self) -> Result<()> {
+        if self.follows()? {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO notes.looks(id) SELECT entry FROM content.docs WHERE entry IS NOT NULL",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Lets go of the texts whose files the names index no longer has or has otherwise, of all
+    /// that was noted since the last time, and queues those that changed to be read again. What
+    /// only the disk and the rules can tell is left to [`Store::settle`]. Call it after each
+    /// commit of the names, not inside a transaction: an error is the content index's.
+    pub fn settle_noted(&self) -> Result<()> {
+        if !self.notes.get() {
+            return Ok(());
+        }
+        let noted: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM notes.noted_files) OR EXISTS (SELECT 1 FROM notes.noted_inodes)",
+            )?
+            .query_row([], |r| r.get(0))?;
+        if !noted {
+            return Ok(());
+        }
+        // Most changes are of files without a text: they cost the content index no write. Before a
+        // re-key the ids are of other files there, and after it every text is looked at.
+        let concerned = self.content_current()?
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM notes.noted_files n CROSS JOIN content.docs d ON d.entry = n.id)
+                         OR EXISTS (SELECT 1 FROM notes.noted_files n CROSS JOIN content.pending p ON p.id = n.id)
+                         OR EXISTS (SELECT 1 FROM notes.noted_inodes n CROSS JOIN content.docs d ON d.ino = n.ino)",
+                )?
+                .query_row([], |r| r.get(0))?;
+        if !concerned {
+            self.conn
+                .execute_batch("DELETE FROM notes.noted_files; DELETE FROM notes.noted_inodes;")?;
+            return Ok(());
+        }
+        self.briefly(|| self.settle_all_noted())
+    }
+
+    /// Runs `f` without a long wait for a lock on the content index: the names wait for it.
+    fn briefly<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.busy_timeout(Duration::from_millis(100))?;
+        let done = f();
+        self.conn.busy_timeout(Duration::from_secs(5))?;
+        done
+    }
+
+    /// [`Store::settle_noted`], once it is known that a text is concerned.
+    fn settle_all_noted(&self) -> Result<()> {
+        self.atomic(|| {
+            self.conn.execute_batch(&format!(
+                "INSERT OR REPLACE INTO content.pending(id, mtime)
+                     SELECT e.id, e.mtime FROM notes.noted_files n CROSS JOIN content.docs d ON d.entry = n.id
+                         CROSS JOIN main.entries e ON e.id = n.id
+                     WHERE {CHANGED};
+                 UPDATE content.docs AS d SET entry = NULL
+                     WHERE entry IN (SELECT id FROM notes.noted_files) AND NOT EXISTS (
+                         SELECT 1 FROM main.entries e WHERE e.id = d.entry AND NOT ({CHANGED}));
+                 DELETE FROM content.pending WHERE id IN (SELECT id FROM notes.noted_files)
+                     AND NOT EXISTS (SELECT 1 FROM main.entries e WHERE e.id = pending.id);
+                 INSERT OR REPLACE INTO content.pending(id, mtime)
+                     SELECT d.entry, e.mtime FROM notes.noted_inodes e CROSS JOIN content.docs d ON d.ino = e.ino
+                     WHERE d.entry IS NOT NULL AND e.size IS NOT NULL AND {CHANGED};
+                 UPDATE content.docs AS d SET entry = NULL
+                     WHERE entry IS NOT NULL AND EXISTS (SELECT 1 FROM notes.noted_inodes e
+                         WHERE e.ino = d.ino AND e.size IS NOT NULL AND {CHANGED});
+                 INSERT OR IGNORE INTO notes.looks(id)
+                     SELECT d.entry FROM notes.noted_files n CROSS JOIN content.docs d ON d.entry = n.id
+                     UNION SELECT d.entry FROM notes.noted_inodes n CROSS JOIN content.docs d ON d.ino = n.ino
+                     WHERE d.entry IS NOT NULL;
+                 DELETE FROM notes.noted_files;
+                 DELETE FROM notes.noted_inodes;"
+            ))?;
+            Ok(())
+        })
+    }
+
+    /// Whether [`Store::settle`] has something to do.
+    pub fn has_noted(&self) -> Result<bool> {
+        Ok(self.notes.get()
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM notes.noted_folders)
+                         OR EXISTS (SELECT 1 FROM notes.looks WHERE missing = 0)",
+                )?
+                .query_row([], |r| r.get(0))?)
+    }
+
+    /// Looks into what was noted for as long as `time`, at one file at least: lets go of the texts
+    /// of files that `rules` or `never` don't allow where they are now, and of those that `look`
+    /// says are another file or have another size or time by now, which are queued. (A new name or
+    /// other permissions change the change time only: the text stays.) A file that can't be seen
+    /// may have moved on, and its event not be here yet: it is only let go of with `last`.
+    pub fn settle(
+        &self,
+        rules: &Rules,
+        never: &NeverRead,
+        look: &dyn Fn(&Path) -> Option<Identity>,
+        time: Duration,
+        last: bool,
+    ) -> Result<Noted> {
+        if !self.follows()? {
+            return Ok(Noted::Nothing);
+        }
+        self.briefly(|| self.settle_for(rules, never, look, time, last))
+    }
+
+    fn settle_for(
+        &self,
+        rules: &Rules,
+        never: &NeverRead,
+        look: &dyn Fn(&Path) -> Option<Identity>,
+        time: Duration,
+        last: bool,
+    ) -> Result<Noted> {
+        let started = Instant::now();
+        let mut parts = HashMap::new();
+        self.atomic(|| {
+            let folders: Vec<i64> = self
+                .conn
+                .prepare_cached("SELECT id FROM notes.noted_folders")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in folders {
+                if let Some(path) = self.path_of(id, &mut parts)? {
+                    if !last && look(&path).is_none() {
+                        // As with a file: it may have moved on.
+                        self.look_below(id)?;
+                    } else if !rules.allows(&path) || never.folder(&path).is_some() {
+                        self.let_go_below(id)?;
+                    } else {
+                        // Nothing else in it can have become private by a new place for all.
+                        for place in never.private_below(&path) {
+                            if let Some(place) = self.find(place)? {
+                                self.let_go_below(place)?;
+                            }
+                        }
+                    }
+                }
+                self.conn
+                    .prepare_cached("DELETE FROM notes.noted_folders WHERE id = ?1")?
+                    .execute([id])?;
+                if started.elapsed() >= time {
+                    return self.left(last);
+                }
+            }
+            let mut may_folder: HashMap<PathBuf, bool> = HashMap::new();
+            loop {
+                let ids: Vec<i64> = self
+                    .conn
+                    .prepare_cached("SELECT id FROM notes.looks WHERE missing = 0 OR ?1 LIMIT 200")?
+                    .query_map([last], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                if ids.is_empty() {
+                    break;
+                }
+                for id in ids {
+                    let mut may = |path: &Path| {
+                        // The names' own rules first: they keep a look away from network drives.
+                        rules.allows(path)
+                            && never.by_path(path).is_none()
+                            && path.parent().is_some_and(|folder| {
+                                *may_folder
+                                    .entry(folder.to_path_buf())
+                                    .or_insert_with(|| never.folder(folder).is_none())
+                            })
+                    };
+                    let missing = self.settle_one(id, &mut parts, &mut may, look)?;
+                    if missing && last {
+                        // Read again if it comes back (a drive that wasn't there, say); its row
+                        // goes with the next walk if it doesn't.
+                        self.let_go(id)?;
+                        self.conn
+                            .prepare_cached(
+                                "INSERT INTO content.pending(id, mtime)
+                                     SELECT id, mtime FROM main.entries WHERE id = ?1",
+                            )?
+                            .execute([id])?;
+                    }
+                    let sql = if missing && !last {
+                        "UPDATE notes.looks SET missing = 1 WHERE id = ?1"
+                    } else {
+                        "DELETE FROM notes.looks WHERE id = ?1"
+                    };
+                    self.conn.prepare_cached(sql)?.execute([id])?;
+                    if started.elapsed() >= time {
+                        return self.left(last);
+                    }
+                }
+            }
+            self.left(last)
+        })
+    }
+
+    /// What there is still to do, in this look if it is the `last` one or in one after it.
+    fn left(&self, last: bool) -> Result<Noted> {
+        let looks: bool = self
+            .conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM notes.looks)")?
+            .query_row([], |r| r.get(0))?;
+        Ok(if self.has_noted()? || (last && looks) {
+            Noted::More
+        } else if looks {
+            Noted::Missing
+        } else {
+            Noted::Nothing
+        })
+    }
+
+    /// [`Store::settle`] for the text of entry `id`. True if its file can't be seen: with `last`
+    /// that is the end of its text too.
+    fn settle_one(
+        &self,
+        id: i64,
+        parts: &mut HashMap<i64, (i64, Vec<u8>)>,
+        may: &mut dyn FnMut(&Path) -> bool,
+        look: &dyn Fn(&Path) -> Option<Identity>,
+    ) -> Result<bool> {
+        let Some(doc) = self.doc(id)? else {
+            return Ok(false);
+        };
+        let Some(path) = self.path_of(id, parts)? else {
+            self.let_go(id)?;
+            return Ok(false);
+        };
+        // A folder on the way that isn't there any more isn't allowed either, for want of knowing.
+        if !may(&path) {
+            if path.parent().is_some_and(|folder| look(folder).is_none()) {
+                return Ok(true);
+            }
+            self.let_go(id)?;
+            return Ok(false);
+        }
+        let (then, Some(now)) = (doc.identity, look(&path)) else {
+            return Ok(true);
+        };
+        if (now.ino, now.size, now.mtime_ns) != (then.ino, then.size, then.mtime_ns) {
+            self.let_go(id)?;
+            self.conn
+                .prepare_cached("INSERT OR REPLACE INTO content.pending(id, mtime) VALUES (?1, ?2)")?
+                .execute([id, now.mtime_ns.div_euclid(1_000_000_000)])?;
+        }
+        Ok(false)
+    }
+
+    /// Leaves the text of entry `id` for [`Store::checkpoint`] to delete.
+    fn let_go(&self, id: i64) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE content.docs SET entry = NULL WHERE entry = ?1")?
+            .execute([id])?;
+        self.conn
+            .prepare_cached("DELETE FROM content.pending WHERE id = ?1")?
+            .execute([id])?;
+        Ok(())
+    }
+
+    /// Leaves the texts of all files below folder `id` for a last look.
+    fn look_below(&self, id: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "WITH RECURSIVE below(id) AS (SELECT ?1
+                     UNION SELECT e.id FROM below CROSS JOIN main.entries e ON e.parent = below.id)
+                 INSERT OR IGNORE INTO notes.looks(id, missing)
+                     SELECT d.entry, 1 FROM below CROSS JOIN content.docs d ON d.entry = below.id",
+            )?
+            .execute([id])?;
+        Ok(())
+    }
+
+    /// [`Store::let_go`] of entry `id` and all below it.
+    fn let_go_below(&self, id: i64) -> Result<()> {
+        const BELOW: &str = "WITH RECURSIVE below(id) AS (SELECT ?1
+            UNION SELECT e.id FROM below CROSS JOIN main.entries e ON e.parent = below.id)";
+        for sql in [
+            "UPDATE content.docs SET entry = NULL WHERE entry IN (SELECT id FROM below)",
+            "DELETE FROM content.pending WHERE id IN (SELECT id FROM below)",
+        ] {
+            self.conn
+                .prepare_cached(&format!("{BELOW} {sql}"))?
+                .execute([id])?;
         }
         Ok(())
     }
 
     /// Whether texts wait for [`Store::checkpoint`] to delete them: their files were deleted
-    /// or changed. Call it again soon, then.
+    /// or changed. Call it again soon, then. True if that can't be read, so that the checkpoint is tried and says why.
     pub fn owes_texts(&self) -> bool {
-        self.content.get()
+        self.texts_owed().unwrap_or(true)
+    }
+
+    pub(crate) fn texts_owed(&self) -> Result<bool> {
+        Ok(self.content.get()
             && self
                 .conn
-                .prepare_cached("SELECT EXISTS (SELECT 1 FROM content.docs WHERE entry IS NULL)")
-                .and_then(|mut st| st.query_row([], |r| r.get(0)))
-                .unwrap_or(false)
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM content.docs WHERE entry IS NULL)")?
+                .query_row([], |r| r.get(0))?)
     }
 
     /// Deletes some of the texts that have let go of their files, [`OWED_BYTES`] of text or
@@ -2561,13 +2935,13 @@ mod tests {
     #[test]
     fn a_rekey_with_nothing_to_do_still_follows_the_names() {
         let a = Attached::new("follow");
-        let triggers = "SELECT count(*) FROM temp.sqlite_master WHERE name LIKE 'content_unlink_%'";
-        assert_eq!(a.number(triggers), 2);
+        let triggers = "SELECT count(*) FROM temp.sqlite_master WHERE name LIKE 'content_note_%'";
+        assert_eq!(a.number(triggers), 4);
         a.s.conn
-            .execute_batch("DROP TRIGGER temp.content_unlink_ad; DROP TRIGGER temp.content_unlink_au")
+            .execute_batch("DROP TRIGGER temp.content_note_ad; DROP TRIGGER temp.content_note_au")
             .unwrap();
         assert_eq!(a.s.rekey_content().unwrap(), Rekeyed::default());
-        assert_eq!(a.number(triggers), 2);
+        assert_eq!(a.number(triggers), 4);
     }
 
     /// `attach_ours` itself, since `attach_content`'s folder check comes before it.
