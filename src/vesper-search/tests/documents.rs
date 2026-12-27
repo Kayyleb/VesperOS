@@ -178,6 +178,21 @@ fn text_is_read_and_what_only_counts_as_text_is_not() {
     }
 }
 
+/// What Debian's own table makes of office files' names.
+#[test]
+fn with_the_system_s_types_office_files_are_read() {
+    if !Path::new(MIME_DIR).join("subclasses").exists() {
+        return;
+    }
+    let t = MimeTable::system();
+    for name in "a.odt a.ods a.odp a.fodt a.fods a.fodp a.docx a.xlsx a.pptx a.ppsx a.docm a.xlsm a.pptm \
+                 a.ppsm A.DOCX"
+        .split_whitespace()
+    {
+        assert_eq!(group_of(&t, name.as_bytes()), Some(Group::Office), "{name}");
+    }
+}
+
 /// What Debian's own table makes of common names.
 #[test]
 fn with_the_system_s_types_common_documents_are_read() {
@@ -198,7 +213,7 @@ fn with_the_system_s_types_common_documents_are_read() {
         assert_eq!(group_of(&t, name.as_bytes()), Some(Group::Text), "{name}");
     }
     for name in "a.html a.xhtml a.xml a.svg a.rtf a.eml a.mbox a.ics a.vcs a.vcf a.ps a.eps a.pfb a.hqx \
-                 a.uue a.ldif a.pcf a.ica a.p7s a.obj a.m3u a.gltf a.pdf a.odt a.fodt a.docx a.epub a.png \
+                 a.uue a.ldif a.pcf a.ica a.p7s a.obj a.m3u a.gltf a.pdf a.doc a.ott a.odg a.dotx a.xlsb a.epub a.png \
                  a.mp4 a.zip a.deb a.sqlite3 a.conf a.ini a.cfg a.env a.unknown a"
         .split_whitespace()
     {

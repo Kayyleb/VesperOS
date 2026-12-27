@@ -40,6 +40,13 @@ Comment:
 Files: *
 Copyright: 2026 Kayyleb and Vesper contributors
 License: GPL-3.0-or-later
+
+Files:
+ tests/office/excel.xlsx
+ tests/office/powerpoint.pptx
+ tests/office/word.docx
+Copyright: Copyright (c) .NET Foundation and Contributors
+License: MIT
 """
 
 # Crates that ship no license file, read by a person: the holder to name. A new version is
@@ -55,6 +62,8 @@ FULL = {
     "MIT": ("license-mit", "Permission is hereby granted"),
     "Zlib": ("license-zlib", "This software is provided"),
     "Unicode-3.0": ("license-unicode", "NOTICE TO USER:"),
+    "0BSD": ("license-0bsd", "Permission to use, copy, modify"),
+    "Unlicense": ("unlicense", "This is free and unencumbered"),
 }
 
 # Other people's code inside crates; none of it is compiled. Crate, folder, files (the last

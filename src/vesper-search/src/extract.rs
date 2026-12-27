@@ -34,10 +34,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::confine::Confined;
+use crate::never_read::{secret_table, secret_text};
 
-/// Files over this many bytes aren't read: logs and data dumps.
+/// Text files over this many bytes aren't read: logs and data dumps.
 pub const MAX_FILE: u64 = 16 << 20;
-/// Bytes read from a file's start.
+/// Nor office files over this many. Most of a large one is pictures, which aren't unpacked.
+pub const MAX_OFFICE: u64 = 256 << 20;
+/// Bytes read from a text file's start, and of text from an office file.
 pub const MAX_READ: usize = 2 << 20;
 /// Bytes of text taken from one file.
 pub const MAX_TEXT: usize = 1 << 20;
@@ -69,12 +72,17 @@ const PROTOCOL: u8 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Text,
+    /// Word, Excel, PowerPoint and LibreOffice files ([`crate::office`]).
+    Office,
 }
 
 impl Group {
+    pub const ALL: [Group; 2] = [Group::Text, Group::Office];
+
     fn number(self) -> u8 {
         match self {
             Group::Text => 1,
+            Group::Office => 2,
         }
     }
 
@@ -82,15 +90,35 @@ impl Group {
     pub fn name(self) -> &'static str {
         match self {
             Group::Text => "text",
+            Group::Office => "office",
         }
     }
 
+    /// The largest file that is read.
+    pub fn max_file(self) -> u64 {
+        match self {
+            Group::Text => MAX_FILE,
+            Group::Office => MAX_OFFICE,
+        }
+    }
+
+    /// Whether a helper that has read such a file reads no other: these are the files that could
+    /// take it over, and then it could say what it likes about the next.
+    pub fn is_last(self) -> bool {
+        self != Group::Text
+    }
+
+    /// Whether `text`, all that was read of a file, holds a key, a password export or a token.
+    pub fn holds_secret(self, text: &str) -> bool {
+        secret_text(text) || (self == Group::Office && secret_table(text))
+    }
+
     /// Its reader's version. One that would read a file otherwise, or take another text for a
-    /// secret (`never_read::secret_text`), gets a new number, and the group's files are read
+    /// secret ([`Group::holds_secret`]), gets a new number, and the group's files are read
     /// again.
     pub fn version(self) -> i64 {
         match self {
-            Group::Text => 1,
+            Group::Text | Group::Office => 1,
         }
     }
 }
@@ -100,9 +128,9 @@ impl Group {
 pub enum Skip {
     /// Not a regular file.
     NotAFile,
-    /// Over [`MAX_FILE`].
+    /// Over [`Group::max_file`], or with more in it than any document has.
     TooBig,
-    /// Not text, whatever its name says.
+    /// Not text, or not such a document, whatever its name says. Or an encrypted one.
     Binary,
     /// In an encoding that isn't read.
     Encoding,
@@ -156,7 +184,7 @@ pub enum End {
 }
 
 impl End {
-    const NUMBERS: [(End, u8); 7] = [
+    const NUMBERS: [(End, u8); 8] = [
         (End::All, 0),
         (End::Partial, 1),
         (End::Skipped(Skip::Binary), 2),
@@ -164,11 +192,12 @@ impl End {
         (End::Skipped(Skip::Unreadable), 4),
         (End::Skipped(Skip::Unknown), 5),
         (End::Skipped(Skip::Secret), 6),
+        (End::Skipped(Skip::TooBig), 7),
     ];
 
     pub(crate) fn frame(self) -> Vec<u8> {
         let number = Self::NUMBERS.iter().find(|(e, _)| *e == self).map(|(_, n)| *n);
-        // The other two are this side's to say.
+        // The other is this side's to say.
         frame(END_FRAME, &[number.unwrap_or(4)])
     }
 
@@ -220,7 +249,7 @@ fn request(group: Group) -> [u8; REQUEST] {
 
 /// None if it isn't a request; the group is None if it is one this version doesn't know.
 pub(crate) fn parse_request(bytes: &[u8; REQUEST]) -> Option<Option<Group>> {
-    let group = (bytes[4] == Group::Text.number()).then_some(Group::Text);
+    let group = Group::ALL.into_iter().find(|g| g.number() == bytes[4]);
     let [a, b, c, version, _, rest @ ..] = *bytes;
     ([a, b, c] == *b"VSQ" && version == PROTOCOL && rest == [0; 3]).then_some(group)
 }
@@ -344,7 +373,7 @@ impl Worker {
     pub fn read(&mut self, file: &File, group: Group, time: Duration) -> Outcome {
         match file.metadata() {
             Ok(m) if !m.is_file() => return Outcome::Skipped(Skip::NotAFile),
-            Ok(m) if m.len() > MAX_FILE => return Outcome::Skipped(Skip::TooBig),
+            Ok(m) if m.len() > group.max_file() => return Outcome::Skipped(Skip::TooBig),
             Ok(_) => {}
             Err(_) => return Outcome::Skipped(Skip::Unreadable),
         }
@@ -361,7 +390,12 @@ impl Worker {
         }
         self.files += 1;
         match self.reply(until) {
-            Ok(outcome) => outcome,
+            Ok(outcome) => {
+                if group.is_last() {
+                    self.files = FILES;
+                }
+                outcome
+            }
             // Whatever else went wrong meanwhile, the file isn't to blame.
             Err(_) if self.is_stopped() => {
                 self.end();

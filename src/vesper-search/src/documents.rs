@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::content::{DocState, Identity};
 use crate::extract::{Fail, Group, Outcome, Skip};
 use crate::mime::MimeTable;
-use crate::never_read::{NeverRead, secret_text};
+use crate::never_read::NeverRead;
 use crate::rules::Rules;
 use crate::store::{Result, Store, ext_of, fold};
 use crate::walk::{open_at, open_dir};
@@ -81,6 +81,25 @@ const TEXT_NAMES: &[&str] = &[
     "vagrantfile",
 ];
 
+/// Office documents by their types: OpenDocument, also in one XML file, and Microsoft's since 2007,
+/// also with macros (which aren't text, and aren't read). Not templates.
+const OFFICE: &[&str] = &[
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.oasis.opendocument.text-flat-xml",
+    "application/vnd.oasis.opendocument.spreadsheet-flat-xml",
+    "application/vnd.oasis.opendocument.presentation-flat-xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+    "application/vnd.ms-word.document.macroenabled.12",
+    "application/vnd.ms-excel.sheet.macroenabled.12",
+    "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+    "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+];
+
 /// The group of a file called `name`, or None if it isn't a document that is read.
 pub fn group_of(table: &MimeTable, name: &[u8]) -> Option<Group> {
     let lname = fold(name);
@@ -88,6 +107,9 @@ pub fn group_of(table: &MimeTable, name: &[u8]) -> Option<Group> {
         return Some(Group::Text);
     }
     let mime = table.type_of(name);
+    if OFFICE.iter().any(|office| mime.eq_ignore_ascii_case(office)) {
+        return Some(Group::Office);
+    }
     // Pictures, models and playlists written as text aren't something to read either.
     let document = mime.starts_with("text/") || mime.starts_with("application/");
     (document && table.is_a(mime, "text/plain") && !NOT_TEXT.iter().any(|no| table.is_a(mime, no)))
@@ -274,7 +296,7 @@ pub(crate) fn read_file(
     settle(before.ctime_ns);
     let outcome = match ask(&file, group)? {
         // The helper looks for secrets in all it read. But it can't be trusted.
-        Outcome::Text { text, .. } if secret_text(&text) => Outcome::Skipped(Skip::Secret),
+        Outcome::Text { text, .. } if group.holds_secret(&text) => Outcome::Skipped(Skip::Secret),
         outcome => outcome,
     };
     Ok((identity(&file) == Some(before)).then_some(Text {

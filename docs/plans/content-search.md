@@ -904,6 +904,28 @@ Every step's PR updates the README for what it ships, and only that.
      later, in a separate pinned job.
 
    Risk: XLSX and ODS cell text without layout reads poorly in snippets.
+
+   As built (#117): `zip.rs`, `office.rs`, `tests/office.rs`.
+   - Read are the text, tables (a row is a line, with tabs between the cells), headers and
+     footers, notes, comments, speaker notes, and the words in text boxes, diagrams and charts
+     (LibreOffice's charts not: they are documents of their own inside the file).
+     Left out are deleted text, slide numbers and placeholders, macros, templates, and what is
+     only there for programs older than Office 2010.
+   - Numbers in cells have at most four decimals. A date in an Excel file is found only as the
+     number that Excel keeps for it; in LibreOffice's files it is as shown.
+   - A helper that read an office file reads no other file. Limits: 256 MiB a file, 10,000
+     members, 64 MiB unpacked of one and 256 MiB of all, 256 elements inside each other.
+   - The helper may now also call `pread64`: a ZIP archive's list is at its end.
+   - A document with a table row that has a password's heading and a user's, in English, is
+     never kept, wherever that row is. So "Forgot password" beside "User guide" keeps a document
+     out too. Not noticed: a table with its headings one below the other (User, bob; Password, …).
+   - The Microsoft files are from the Open XML SDK's tests (MIT), not from Word Online: those
+     are by the programs themselves, and of several versions.
+   - All 713 Word, Excel and PowerPoint files in those tests were read, but for three encrypted
+     ones; what LibreOffice made of 404 of them has nearly the same words.
+   - EPUB and HTML, with the HTML stripper, come later in a step of their own.
+   - This shouldn't go out in a release before Vesper's package repository can deliver fixes to
+     it (`docs/plans/updates.md`).
 5. **Settings.** A "Search inside documents" section on the File Search page, shown while
    Vesper's search is in use and on: the switch (off), and before turning on, a dialog:
    "Vesper will read the text of documents in the folders above (text, code and office files for now)

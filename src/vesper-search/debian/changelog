@@ -1,3 +1,10 @@
+vesper-search (0.1.14-1+deb13) trixie; urgency=medium
+
+  * Search inside documents also reads Word, Excel, PowerPoint and
+    LibreOffice files. Switched on, it reads those that are there now.
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 17:53:35 +0000
+
 vesper-search (0.1.13-1+deb13) trixie; urgency=medium
 
   * Searching inside documents waits until a file that a program keeps in

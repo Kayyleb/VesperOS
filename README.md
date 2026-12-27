@@ -51,8 +51,9 @@ called **Vesper**.
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search,
   Baloo Settings.
 - **Search inside documents (in progress, off by default):** Vesper's own search can also find
-  text files by what they say, all on this computer. Switch to it in Settings, File Search,
-  then run `vesper-search ctl content on`; a switch in Settings and office files come later.
+  text files, and Word, Excel, PowerPoint and LibreOffice documents, by what they say, all on
+  this computer. Switch to it in Settings, File Search, then run
+  `vesper-search ctl content on`; a switch in Settings comes later.
 
 <p>
   <img src="docs/screenshots/launcher-documents.png" alt="The launcher finds Trip notes.txt by the word sunscreen in its text" width="49%">
