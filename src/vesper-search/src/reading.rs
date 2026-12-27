@@ -119,6 +119,8 @@ pub enum Reason {
     NoIndex,
     IndexError,
     PrivateHome,
+    /// Turned off, but texts are still there.
+    NotDeleted,
 }
 
 impl State {
@@ -150,12 +152,13 @@ impl State {
 }
 
 impl Reason {
-    const ALL: [Reason; 5] = [
+    const ALL: [Reason; 6] = [
         Reason::None,
         Reason::NoHelper,
         Reason::NoIndex,
         Reason::IndexError,
         Reason::PrivateHome,
+        Reason::NotDeleted,
     ];
 
     pub fn text(self) -> Option<&'static str> {
@@ -167,6 +170,7 @@ impl Reason {
             Reason::PrivateHome => Some(
                 "nothing in the home folder is read: it is marked as a place for keys, caches or programs' data",
             ),
+            Reason::NotDeleted => Some("the text of documents can't be deleted; turn it off again"),
         }
     }
 

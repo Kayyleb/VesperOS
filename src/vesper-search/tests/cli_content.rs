@@ -157,7 +157,7 @@ fn a_folder_hidden_since_is_not_shown() {
 }
 
 #[test]
-fn the_search_people_use_has_no_text() {
+fn the_search_people_use_has_text_only_when_that_is_on() {
     let i = Index::new();
     let path = i.write("a.text", "a heron");
     let home = i.home.to_str().unwrap();
@@ -168,13 +168,13 @@ fn the_search_people_use_has_no_text() {
     ] {
         let out = i.run(args);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("isn't switched on yet"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("ctl content on"));
     }
     assert!(!i.dir.path("state").exists());
     assert!(i.run(&["index", home]).status.success());
     let text = default.with_file_name("content.sqlite");
     assert!(!text.exists());
-    // Not even if there is one.
+    // Nor is it shown if there is one.
     let store = Store::open(&default).unwrap();
     store.attach_content(&text).unwrap();
     let id = store.find(&path).unwrap().unwrap();
@@ -183,6 +183,25 @@ fn the_search_people_use_has_no_text() {
     drop(store);
     let out = i.run(&["query", "heron"]);
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    assert!(i.run(&["ctl", "content", "on"]).status.success());
+    let out = i.run(&["query", "heron"]);
+    let found = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(found.starts_with(path.to_str().unwrap()), "{out:?}");
+    assert!(found.contains("a heron"), "{out:?}");
+    // One from another version is the daemon's to make again: "index --content" is refused here.
+    let db = rusqlite::Connection::open(&text).unwrap();
+    db.execute("UPDATE meta SET value = 999 WHERE key = 'schema'", [])
+        .unwrap();
+    drop(db);
+    let out = i.run(&["query", "heron"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        said.contains("another version") && !said.contains("index --content"),
+        "{said}"
+    );
+    assert!(i.run(&["ctl", "content", "off"]).status.success());
+    assert!(!text.exists());
     assert_eq!(i.run(&["query", "--content", "x"]).status.code(), Some(2));
 }
 

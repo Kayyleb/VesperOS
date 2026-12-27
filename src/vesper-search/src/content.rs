@@ -372,6 +372,17 @@ pub(crate) fn delete_if_ours(path: &Path) -> Result<()> {
     }
 }
 
+/// Whether anything is left where the text index of the names index `db` is.
+pub fn is_left(db: &Path) -> bool {
+    path_beside(db).is_ok_and(|path| {
+        ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            std::fs::symlink_metadata(file).is_ok()
+        })
+    })
+}
+
 /// Which files are documents, by their names: the name and version of a document's reader.
 pub type Pick<'a> = dyn Fn(&[u8]) -> Option<(&'static str, i64)> + 'a;
 

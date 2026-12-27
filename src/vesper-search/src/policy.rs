@@ -241,6 +241,7 @@ pub enum Edit {
     Enabled(bool),
     Hidden(bool),
     RememberOpens(bool),
+    Content(bool),
     AddRoot(PathBuf),
     RemoveRoot(PathBuf),
     AddExclude(PathBuf),
@@ -305,6 +306,7 @@ impl Policy {
             Edit::Enabled(on) => std::mem::replace(&mut self.enabled, on) != on,
             Edit::Hidden(on) => std::mem::replace(&mut self.hidden, on) != on,
             Edit::RememberOpens(on) => std::mem::replace(&mut self.remember_opens, on) != on,
+            Edit::Content(on) => std::mem::replace(&mut self.content, on) != on,
             Edit::AddRoot(p) => {
                 checked(&p)?;
                 let system = ["/proc", "/sys", "/dev", "/run"];

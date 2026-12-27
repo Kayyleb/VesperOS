@@ -89,9 +89,11 @@ pub fn delete_index_now(db: &Path) -> store::Result<()> {
     }
     let target = store::follow_link(db)?;
     let _lock = store::lock_writer(&target)?;
+    // The text first: with the names gone, a link at `db` leads nowhere, and what is left beside
+    // its target would never be found again.
+    content::delete_if_ours(&content::path_beside(&target)?)?;
     store::delete_index(&target, store::APPLICATION_ID)?;
-    store::remove_orphan_side_files(&target)?;
-    content::delete_if_ours(&content::path_beside(&target)?)
+    store::remove_orphan_side_files(&target)
 }
 
 /// Deletes the index of documents' text without the daemon, under the writer lock. The one of

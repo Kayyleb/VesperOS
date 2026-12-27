@@ -19,7 +19,7 @@ use crate::policy::{Edit, Policy, escape_path};
 
 pub const USAGE: &str = "vesper-search ctl status | policy | pause | resume | reindex | on | off |
                    add PATH | remove PATH | exclude PATH | include PATH |
-                   hidden on|off | opens on|off | forget-opens | reset | content now";
+                   hidden on|off | opens on|off | forget-opens | reset | content on|off|now";
 
 /// One `ctl` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,12 +55,18 @@ pub struct Places {
 pub enum Error {
     Usage(String),
     Failed(String),
+    /// `content off` deleted the text, but couldn't change the setting.
+    NotSaved(String),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Usage(m) | Error::Failed(m) => f.write_str(m),
+            Error::NotSaved(m) => write!(
+                f,
+                "no text of documents is left, but the setting is as it was: {m}"
+            ),
         }
     }
 }
@@ -101,8 +107,10 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
         },
         Some("forget-opens") => Request::ForgetOpens,
         Some("content") => match word(1) {
+            Some("on") => Request::Edit(Edit::Content(true)),
+            Some("off") => Request::Edit(Edit::Content(false)),
             Some("now") => Request::ReadContent,
-            _ => return Err(Error::Usage("content takes now".into())),
+            _ => return Err(Error::Usage("content takes on, off or now".into())),
         },
         Some("add") => Request::Edit(Edit::AddRoot(path_arg(args.get(1), true)?)),
         Some("remove") => Request::Edit(Edit::RemoveRoot(path_arg(args.get(1), false)?)),
@@ -138,6 +146,11 @@ pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
     let _lock = match crate::policy::lock(&places.policy, std::time::Duration::from_secs(2)) {
         Ok(Some(lock)) => Some(lock),
         Ok(None) => {
+            // Or it has only just started.
+            #[cfg(target_os = "linux")]
+            if let Some(result) = online::run(&request, out) {
+                return result;
+            }
             return Err(Error::Failed(
                 "the search daemon is running but not on this session bus".into(),
             ));
@@ -146,6 +159,11 @@ pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
         // lock's place): reading still works, but no change is made without it, or a
         // daemon on another bus could overwrite it.
         Err(e) if request.changes_policy() => {
+            if request == Request::Edit(Edit::Content(false)) {
+                // The text can go all the same: a running daemon has the index locked.
+                delete_texts(places)?;
+                return Err(Error::NotSaved(format!("can't lock the search policy: {e}")));
+            }
             return Err(Error::Failed(format!("can't lock the search policy: {e}")));
         }
         Err(_) => None,
@@ -214,9 +232,7 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
                 // failed and is run again must still clear.
                 forget_opens(places)?;
                 // Nor is the text of documents read any more.
-                crate::delete_texts_now(&places.db).map_err(|e| {
-                    Error::Failed(format!("can't delete the text of documents: {}", e.private()))
-                })?;
+                delete_texts(places)?;
             }
             if p.enabled && changed {
                 writeln!(out, "the daemon is not running; this applies when it starts").map_err(io)?;
@@ -224,6 +240,18 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
             Ok(())
         }
         Request::Edit(edit) => {
+            if edit == Edit::Content(false) {
+                // Even if the policy can't be read, or written: off means that no text is left.
+                let saved = current
+                    .map_err(|why| Error::Failed(format!("{why}; use ctl reset")))
+                    .and_then(|mut p| match p.edit(edit) {
+                        Ok(false) => Ok(()),
+                        Ok(true) => save(&p, places),
+                        Err(e) => Err(Error::Failed(e.to_string())),
+                    });
+                delete_texts(places)?;
+                return saved.map_err(|e| Error::NotSaved(e.to_string()));
+            }
             let mut p = current.map_err(|why| Error::Failed(format!("{why}; use ctl reset")))?;
             let off = edit == Edit::Enabled(false);
             let forget = edit == Edit::RememberOpens(false);
@@ -253,6 +281,11 @@ fn save(p: &Policy, places: &Places) -> Result<(), Error> {
 fn forget_opens(places: &Places) -> Result<(), Error> {
     crate::forget_opens_now(&places.db)
         .map_err(|e| Error::Failed(format!("can't forget the opened files: {}", e.private())))
+}
+
+fn delete_texts(places: &Places) -> Result<(), Error> {
+    crate::delete_texts_now(&places.db)
+        .map_err(|e| Error::Failed(format!("can't delete the text of documents: {}", e.private())))
 }
 
 fn delete(places: &Places) -> Result<(), Error> {
@@ -292,6 +325,7 @@ mod online {
                 Edit::Enabled(on) => ("SetEnabled", Some(Arg::Bool(*on))),
                 Edit::Hidden(on) => ("SetHidden", Some(Arg::Bool(*on))),
                 Edit::RememberOpens(on) => ("SetRememberOpens", Some(Arg::Bool(*on))),
+                Edit::Content(on) => ("SetContent", Some(Arg::Bool(*on))),
                 Edit::AddRoot(p) | Edit::AddExclude(p) => {
                     let Some(s) = p.to_str() else {
                         // Without the daemon the file takes any path.

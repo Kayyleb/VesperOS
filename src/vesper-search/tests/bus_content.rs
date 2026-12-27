@@ -380,3 +380,285 @@ fn damage_in_the_text_index_does_not_end_the_daemon() {
     d.alive();
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
+
+/// The files of the text index that are there.
+fn left(env: &Env) -> Vec<String> {
+    fs::read_dir(env.db().parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("content.sqlite"))
+        .collect()
+}
+
+fn run(env: &Env, args: &[&str]) -> String {
+    let o = common::output_with_timeout(env.command().args(args));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap()
+}
+
+fn is_on(env: &Env) -> bool {
+    Policy::load(&env.policy_file()).unwrap().unwrap().content
+}
+
+#[test]
+fn it_is_turned_on_and_off_while_the_daemon_runs() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    write_policy(&env, false);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    for _ in 0..2 {
+        assert_eq!(run(&env, &["ctl", "content", "on"]), "");
+        assert!(is_on(&env));
+        assert_eq!(c.policy()["content"].0.as_i64(), Some(1));
+        wait_content(&c, "waiting");
+        assert_eq!(run(&env, &["query", "armadillo"]), "");
+        assert_eq!(run(&env, &["ctl", "content", "now"]), "");
+        wait_content(&c, "current");
+        let found = run(&env, &["query", "armadillo"]);
+        let path = env.home().join("a.txt");
+        assert_eq!(found, format!("{}\n    an armadillo\n", path.display()));
+
+        // Gone when the reply is there, and it stays away.
+        assert_eq!(run(&env, &["ctl", "content", "off"]), "");
+        assert_eq!(left(&env), Vec::<String>::new());
+        assert!(!is_on(&env));
+        assert_eq!(content(&c), "off");
+        assert!(!c.status().contains_key("content_docs"));
+        assert_eq!(run(&env, &["query", "armadillo"]), "");
+        assert_eq!(c.refused0("ReadContentNow"), format!("{ERR}.NotRunning"));
+    }
+    c.wait_match("a.txt", "a.txt");
+    c.ok("SetContent", false);
+    d.assert_private(&env, &["armadillo", "a.txt"]);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+#[test]
+fn turning_it_off_ends_reading() {
+    let Some(env) = Env::new() else { return };
+    for n in 0..60 {
+        document(&env, &format!("{n}.txt"), &"an armadillo ".repeat(20_000));
+    }
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("some texts", 20, || number(&c, "content_docs") > 2);
+    assert_eq!(content(&c), "reading");
+    c.ok("SetContent", false);
+    assert_eq!(left(&env), Vec::<String>::new());
+    // Nor does the answer about the file that was being read bring it back.
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(left(&env), Vec::<String>::new());
+    assert_eq!(content(&c), "off");
+
+    // Changed one's mind, all at once: done in that order. (On is answered at once, off when the
+    // text is gone, so not in that order.)
+    for last in [true, false] {
+        let mut calls = [!last, last, !last, last]
+            .map(|on| c.send_control("SetContent", |m| m.append1(on)))
+            .to_vec();
+        while !calls.is_empty() {
+            let mut answer = c.next_message();
+            assert!(answer.as_result().is_ok());
+            let serial = answer.get_reply_serial();
+            calls.retain(|call| Some(*call) != serial);
+        }
+        assert_eq!(is_on(&env), last);
+        if last {
+            c.control("ReadContentNow").unwrap();
+            wait("some texts", 20, || number(&c, "content_docs") > 2);
+        } else {
+            assert_eq!(left(&env), Vec::<String>::new());
+            std::thread::sleep(Duration::from_millis(700));
+            assert_eq!(left(&env), Vec::<String>::new());
+        }
+    }
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+#[test]
+fn text_that_can_t_be_deleted_is_said_and_can_be_tried_again() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    // Not SQLite's, so nothing is deleted.
+    let journal = texts_file(&env).with_file_name("content.sqlite-journal");
+    fs::write(&journal, "a letter").unwrap();
+    for _ in 0..2 {
+        assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
+        assert!(!is_on(&env) && texts_file(&env).exists());
+        assert_eq!(content(&c), "error");
+        let why = c.status()["content_reason"].0.as_str().unwrap().to_string();
+        assert!(why.contains("can't be deleted"), "{why}");
+        // It isn't shown any more.
+        assert_eq!(run(&env, &["query", "armadillo"]), "");
+    }
+    // Another change of the policy isn't held up by it.
+    c.ok("SetHidden", true);
+    wait_content(&c, "error");
+    c.wait_match("a.txt", "a.txt");
+    // Nor is turning everything off, which says it as well, and so does the status after it.
+    assert_eq!(c.refused("SetEnabled", false), format!("{ERR}.Failed"));
+    assert_eq!(content(&c), "error");
+    assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
+    assert_eq!(content(&c), "error");
+    c.ok("SetEnabled", true);
+    c.wait_state("current");
+    wait_content(&c, "error");
+    fs::remove_file(&journal).unwrap();
+    // Any change tries it again.
+    c.ok("SetHidden", false);
+    wait("the text to go", 20, || left(&env).is_empty());
+    wait_content(&c, "off");
+    c.ok("SetContent", false);
+    assert_eq!((left(&env), content(&c).as_str()), (Vec::new(), "off"));
+    assert!(!c.status().contains_key("content_reason"));
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// Another program (`vesper-search index`) has the index: the call doesn't wait until it is done.
+#[test]
+fn text_goes_later_if_the_index_is_in_use() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    wait_name_free(&env.bus);
+
+    let lock = vesper_search::store::lock_writer(&env.db()).unwrap();
+    let mut d = env.daemon("busy.log");
+    c.wait_state("busy");
+    let asked = Instant::now();
+    assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
+    assert!(asked.elapsed() < Duration::from_secs(15));
+    assert_eq!((is_on(&env), content(&c).as_str()), (false, "error"));
+    assert!(texts_file(&env).exists());
+    drop(lock);
+    wait("the text to go", 20, || left(&env).is_empty());
+    wait_content(&c, "off");
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// Off and on again while another program has the index: the delete comes when it is on already.
+#[test]
+fn on_again_before_the_text_was_deleted_reads_it_anew() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    wait_name_free(&env.bus);
+    let lock = vesper_search::store::lock_writer(&env.db()).unwrap();
+    let mut cmd = env.command();
+    let mut d = env.spawn_logged("again.log", cmd.args(["daemon", "--own-helpers"]));
+    let c = env.client();
+    wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
+    c.wait_state("busy");
+    let off = c.send_control("SetContent", |m| m.append1(false));
+    let on = c.send_control("SetContent", |m| m.append1(true));
+    assert_eq!(c.next_message().get_reply_serial(), Some(on));
+    drop(lock);
+    let gone = c.next_message();
+    assert_eq!(
+        (gone.get_reply_serial(), gone.msg_type()),
+        (Some(off), dbus::message::MessageType::MethodReturn)
+    );
+    c.wait_state("current");
+    // The old text isn't there any more: nothing is, until it is read.
+    assert_eq!(number(&c, "content_docs"), 0);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    assert!(is_on(&env));
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// What keeps the names from being deleted doesn't keep the text.
+#[test]
+fn turning_everything_off_deletes_the_text_even_if_the_names_have_to_stay() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    fs::write(env.db().with_file_name("index.sqlite-journal"), "a letter").unwrap();
+    assert_eq!(c.refused("SetEnabled", false), format!("{ERR}.Failed"));
+    assert!(env.db().exists());
+    assert_eq!((left(&env), content(&c).as_str()), (Vec::new(), "off"));
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+#[test]
+fn it_can_be_turned_on_and_off_while_file_search_is_off() {
+    let Some(env) = Env::new() else { return };
+    let (mut d, c) = env.running(&["a.txt"]);
+    c.ok("SetEnabled", false);
+    c.ok("SetContent", true);
+    assert!(is_on(&env));
+    assert_eq!(content(&c), "off");
+    fs::write(
+        texts_file(&env).with_file_name("content.sqlite-wal"),
+        common::sqlite_side_contents("-wal"),
+    )
+    .unwrap();
+    c.ok("SetContent", false);
+    assert_eq!((is_on(&env), left(&env)), (false, Vec::new()));
+    // Something in the way: said at the first try already.
+    c.ok("SetContent", true);
+    let db = rusqlite::Connection::open(texts_file(&env)).unwrap();
+    db.pragma_update(None, "application_id", vesper_search::content::APPLICATION_ID)
+        .unwrap();
+    db.execute_batch("CREATE TABLE t(x)").unwrap();
+    drop(db);
+    let journal = texts_file(&env).with_file_name("content.sqlite-journal");
+    fs::write(&journal, "a letter").unwrap();
+    assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
+    assert_eq!((is_on(&env), content(&c).as_str()), (false, "error"));
+    // It ends when it has nothing to do. The next one says so too.
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    wait_name_free(&env.bus);
+    let mut d = env.daemon("again.log");
+    wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
+    assert_eq!(content(&c), "error");
+    fs::remove_file(&journal).unwrap();
+    c.ok("SetContent", false);
+    assert_eq!(content(&c), "off");
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// `ctl` finds the policy locked by a daemon that takes its bus name only a moment later.
+#[test]
+fn ctl_asks_again_when_the_daemon_has_just_started() {
+    let Some(env) = Env::new() else { return };
+    env.t.dir("home");
+    let _lock = vesper_search::policy::lock(&env.policy_file(), Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    std::thread::scope(|s| {
+        let done = s.spawn(|| run(&env, &["ctl", "content", "off"]));
+        std::thread::sleep(Duration::from_millis(700));
+        let daemon = Stub::start(&env.bus.address, busenv::SERVICE, Answer::Nothing);
+        assert_eq!(done.join().unwrap(), "");
+        assert_eq!(daemon.wait_calls(1).len(), 1);
+    });
+}

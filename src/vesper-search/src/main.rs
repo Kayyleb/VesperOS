@@ -35,7 +35,7 @@ const USAGE: &str = "usage:
   vesper-search daemon [--db FILE] [--own-helpers]
   vesper-search ctl COMMAND (status, policy, pause, resume, reindex, on, off,
                     add PATH, remove PATH, exclude PATH, include PATH,
-                    hidden on|off, reset, content now)
+                    hidden on|off, reset, content on|off|now)
 
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
 query   prints the paths of the best matches, one per line; TEXT may hold the
@@ -44,10 +44,12 @@ query   prints the paths of the best matches, one per line; TEXT may hold the
 daemon  keeps the index current, following the search policy, and answers the
         launcher and Settings on the session bus (Linux)
 ctl     file search's controls: through the daemon when it runs, else on the
-        policy file (off also deletes the index)
+        policy file (off also deletes the index). content on reads text documents too
+        while the computer is plugged in and nobody uses it, so that they are found by what
+        they say; content off deletes their text
 --content  also reads the text documents and keeps their text beside FILE, never those
-        that are hidden or look like keys or passwords. Needs --db: search inside documents
-        isn't switched on yet. Without it, a text index beside FILE is deleted
+        that are hidden or look like keys or passwords. Needs --db: the default index has
+        ctl content on. Without it, a text index beside FILE is deleted
 --own-helpers  starts the helpers that read documents itself instead of asking systemd, which
         locks them in better: for tests
 -0      ends each path with a NUL byte instead (a name may contain a newline), and
@@ -60,6 +62,8 @@ file search off, query shows nothing and daemon deletes the index.";
 enum Fail {
     Usage(String),
     Other(String),
+    /// `ctl content off` deleted the text, but couldn't change the setting.
+    NotSaved(String),
 }
 
 impl<E: std::fmt::Display> From<E> for Fail {
@@ -83,6 +87,11 @@ fn main() -> ExitCode {
         Err(Fail::Other(m)) => {
             eprintln!("vesper-search: {m}");
             ExitCode::from(1)
+        }
+        // vesper-file-search tells it from text that is left.
+        Err(Fail::NotSaved(m)) => {
+            eprintln!("vesper-search: {m}");
+            ExitCode::from(3)
         }
     }
 }
@@ -209,7 +218,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
     };
     match command.to_str() {
         Some("index") if documents && default => Err(Fail::Usage(
-            "--content needs --db FILE: search inside documents isn't switched on yet".into(),
+            "--content needs --db FILE: for the default index there is vesper-search ctl content on".into(),
         )),
         Some("index") => index(&db, rest, excludes, hidden, default, documents),
         Some("query") => query(&db, rest, limit, nul, default),
@@ -418,12 +427,13 @@ fn ctl(args: &[OsString]) -> Result<(), Fail> {
     ctl::run(request, &places, &mut io::stdout().lock()).map_err(|e| match e {
         Error::Usage(m) => Fail::Usage(m),
         Error::Failed(m) => Fail::Other(m),
+        Error::NotSaved(_) => Fail::NotSaved(e.to_string()),
     })
 }
 
-/// The policy file's rules for the default index, and whether opens are remembered; None
-/// when there is no policy file. File search off is an error.
-fn policy_rules() -> Result<Option<(Rules, bool)>, Fail> {
+/// The policy file's rules for the default index, whether opens are remembered, and whether
+/// documents are read; None when there is no policy file. File search off is an error.
+fn policy_rules() -> Result<Option<(Rules, bool, bool)>, Fail> {
     let Some(path) = policy::default_path() else {
         return Ok(None);
     };
@@ -443,6 +453,7 @@ fn policy_rules() -> Result<Option<(Rules, bool)>, Fail> {
             .with_default_excludes()
             .with_system_mounts()?,
         p.remember_opens,
+        p.content,
     )))
 }
 
@@ -471,20 +482,36 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     // The default index follows the policy file, which the daemon also follows; another
     // index follows what is stored in it.
     // Opens count only when the policy file says they are remembered.
-    let (rules, opens) = match from_policy {
+    // So do texts: one that is left there although the policy says off isn't shown.
+    let (rules, opens, texts) = match from_policy {
         Some(r) => r,
-        None => (stored_rules(&store)?, false),
+        None => (stored_rules(&store)?, false, !default),
     };
     let rules = with_private(rules, db)?;
     let query = parse(&text);
     let names = search_query(&store, &query, limit, &|p| showable(&rules, p), opens)?;
     // Without a usable text index there still are the names.
-    let (shown, problem) = if default {
+    let (shown, problem) = if !texts {
         (content::merge(names, &[], limit), None)
     } else {
         match with_documents(&store, db, &query, &names, limit, &rules, !nul) {
             Ok(shown) => (shown, None),
-            Err(e) => (content::merge(names, &[], limit), Some(e)),
+            Err(e) => {
+                let problem = if e.needs_rebuild() {
+                    // The daemon's is its to make again.
+                    let hint = if default {
+                        ""
+                    } else {
+                        "; run vesper-search index --content again"
+                    };
+                    Fail::Other(format!(
+                        "the text index is damaged or from another version, so only names were searched{hint}"
+                    ))
+                } else {
+                    e.into()
+                };
+                (content::merge(names, &[], limit), Some(problem))
+            }
         }
     };
     let mut out = io::stdout().lock();
@@ -509,7 +536,7 @@ fn with_documents(
     limit: usize,
     rules: &Rules,
     snippets: bool,
-) -> Result<Vec<Shown>, Fail> {
+) -> store::Result<Vec<Shown>> {
     let search = || -> store::Result<Vec<Shown>> {
         let mut found = content::Found::default();
         if store.attach_content_read(&content::path_beside(db)?)? {
@@ -527,11 +554,6 @@ fn with_documents(
     match search() {
         // Somebody else's file of that name.
         Err(store::Error::NotAnIndex) => Ok(content::merge(names.to_vec(), &[], limit)),
-        Err(e) if e.needs_rebuild() => Err(Fail::Other(
-            "the text index is damaged or from another version, so only names were searched; run \
-             vesper-search index --content again"
-                .into(),
-        )),
-        other => Ok(other?),
+        other => other,
     }
 }

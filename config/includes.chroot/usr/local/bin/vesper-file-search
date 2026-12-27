@@ -12,18 +12,21 @@
 # and file results never show twice. The old one is turned off first: a switch that
 # stops halfway leaves none on (run it again), never both. Trying Vesper's search leaves
 # Baloo's index as it is. Vesper's search (its user service) starts now and with each
-# session, and indexes the home folder the first time; switching back stops it.
+# session, and indexes the home folder the first time; switching back stops it, turns its search
+# inside documents off and deletes the text it kept of them.
 #
 # Exit codes, for Vesper Settings' File Search page (which shows its own messages, not
-# this output): 0 done; 1 the switch failed, and the launcher keeps the search it had;
+# this output): 0 done (also if the text of documents is gone, but the setting for it couldn't be
+# changed: that is only said here); 1 the switch failed, and the launcher keeps the search it had;
 # 2 usage; 3 the launcher was switched, but starting or stopping vesper-search.service
 # failed (run the same command again to retry); 4 another switch is running, so nothing
 # was switched (or, with no argument, nothing could be read); 5 the switch failed and
 # putting the runners back couldn't be confirmed, so the switch may be incomplete (run it
 # again); 6 the switch is made, but the launcher couldn't be told, so it keeps the old
 # search until the next login (run the same command again to retry; that also retries
-# starting or stopping the service, which may have failed too). Never both runners on,
-# whatever the exit code.
+# starting or stopping the service, which may have failed too); 7 Baloo is in use, but the text
+# of documents that Vesper's search kept may still be there (run the same command again to
+# retry; 3 and 6 may be true as well). Never both runners on, whatever the exit code.
 #
 # Author: Kayyleb
 # Created: 2026-12-15
@@ -127,7 +130,20 @@ service() {
 	}
 	# Said first: the launcher still searching the old way is what the user would notice.
 	[ "$told" = yes ] || failed=6
-	exit "$failed"
+}
+
+# Nobody would expect the text of their documents to stay in a search that isn't used any more.
+# After the service has stopped, or it would be asked (if it couldn't be stopped, it is).
+no_texts() {
+	command -v vesper-search >/dev/null || return 0
+	texts=0
+	vesper-search ctl content off || texts=$?
+	# 3: they are gone, but its settings couldn't be changed (damaged, perhaps). It has said so,
+	# and trying again wouldn't help.
+	[ "$texts" -eq 0 ] || [ "$texts" -eq 3 ] || {
+		echo "vesper-file-search: the text of documents in Vesper's search may still be there" >&2
+		failed=7
+	}
 }
 
 # One switch at a time, from Settings (each window) or a terminal: two at once could
@@ -251,9 +267,12 @@ case $1 in
 vesper)
 	use vesper vesper-search vesper-search.desktop baloosearch true false
 	service enable --now
+	exit "$failed"
 	;;
 baloo)
 	use baloo baloosearch plasma-runner-baloosearch.desktop vesper-search false true
 	service disable --now
+	no_texts
+	exit "$failed"
 	;;
 esac

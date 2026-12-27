@@ -659,7 +659,9 @@ pub fn delete_index_in(folder: &File, name: &OsStr, id: i32) -> Result<()> {
     for side in &sides {
         unlink_in(folder, side.as_os_str())?;
     }
-    unlink_in(folder, name)
+    unlink_in(folder, name)?;
+    // So that a power failure can't bring them back.
+    Ok(folder.sync_all()?)
 }
 
 /// With no index at `path`, removes side files left beside it (from an index deleted

@@ -451,7 +451,7 @@ for program, body in {
     "sleep": """
         [ -e "$GUEST/probe.log" ] || kill "$PPID"
         case $FAILURE in
-            installer-no-window | try-closes | welcome-stays | no-window) exec /bin/sleep 0.02 ;;
+            installer-no-window | try-closes | welcome-stays | no-window | no-text | text-stays) exec /bin/sleep 0.02 ;;
         esac
         exec /bin/sleep 0.2""",
     "timeout": """
@@ -534,6 +534,8 @@ for program, body in {
         elif grep -qx vesper-searchEnabled=true "$HOME/.config/krunnerrc"; then
             echo vesper
         else
+            # The real one deletes the text of documents when it switches.
+            [ "$FAILURE" = text-stays ] || rm -f "$XDG_STATE_HOME/vesper/search/content.sqlite"
             echo baloo
         fi""",
     "systemctl": """
@@ -558,14 +560,25 @@ for program, body in {
             '-f /usr/share/vesper/browser/Main.qml') rm "$GUEST/browser-open" ;;
             *) exit 2 ;;
         esac""",
-    "vesper-search": '[ "$FAILURE" = missing-result ] || echo "stub-index $*"',
+    "vesper-search": """
+        texts=$XDG_STATE_HOME/vesper/search/content.sqlite
+        case "$*" in
+            'ctl content on') mkdir -p "${texts%/*}" && touch "$texts" ;;
+            # Read when asked for: finding it before that isn't what the step tries.
+            'ctl content now') [ "$FAILURE" = no-text ] || touch "$GUEST/texts-read" ;;
+            'query quokka'*)
+                if [ -e "$GUEST/texts-read" ] && grep -q "$2" "$HOME/vespertext.txt"; then
+                    printf '%s\n' "$HOME/vespertext.txt" "    A $2 sleeps here"
+                fi ;;
+            *) [ "$FAILURE" = missing-result ] || echo "stub-index $*" ;;
+        esac""",
     "journalctl": 'echo "stub-journal $*"',
 }.items():
     executable = guest_bin / program
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
 guest_env = dict(os.environ, HOME=str(home), PATH=f"{guest_bin}:/usr/bin:/bin", GUEST=str(guest),
-                 XDG_RUNTIME_DIR=str(runtime), VESPER_APPS=str(applications), FAILURE=failure)
+                 XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(home / ".local/state"), VESPER_APPS=str(applications), FAILURE=failure)
 
 
 def said():
@@ -1083,7 +1096,7 @@ boot_case() {
     esac
     : >"$work/keys.expected"
     case $reason in
-        'UI checks exceeded their deadline'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|"the top bar or the dock is not Vesper's"*|'searching for Konsole opened '*|'Meta+1 did not '*|'Enter in the launcher'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded their deadline'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|"the top bar or the dock is not Vesper's"*|'searching for Konsole opened '*|'Meta+1 did not '*|'Enter in the launcher'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'search inside documents failed:'*|'switch back failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -1124,7 +1137,7 @@ boot_case() {
 # What the guest said in a run that passed, without the steps' output: every step began once,
 # in this order, and ended well. A second try may add steps.
 check_steps() {
-    set -- welcome endinstaller finish apps vesper newfile openvesper saved baloo isbaloo openbaloo
+    set -- welcome endinstaller finish apps vesper newfile openvesper saved texts baloo isbaloo openbaloo
     if [ -n "${dark_after:-}" ]; then set -- "$@" dark; fi
     if [ "${boot_seconds:-31}" -ge 420 ]; then set -- "$@" light; fi
     n=0
@@ -1191,7 +1204,7 @@ check_keys() {
     printf 'PASS: %s\n' "$name"
 }
 
-light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, dock and app grid opened apps \(org\.kde\.kate\), indexed file opened and saved, switched in Settings and back'
+light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, dock and app grid opened apps \(org\.kde\.kate\), indexed file opened and saved, file found by its text, switched in Settings and back'
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
 if grep '^::warning' "$work/out"; then echo 'FAIL: a clean run warns' >&2; exit 1; fi
@@ -1370,6 +1383,11 @@ done
  grep -q '^stub-journal -b -n 80 --no-pager _UID=' "$report"
  grep -Eq '^stub-index query vesperprobe-[0-9a-f]{12}\.txt$' "$report"
  report_has 'stub-index ctl status')
+
+(launcher_failure=no-text boot_case 'no file found by its text' desktop desktop 1 \
+    '^search inside documents failed: the guest did not find a file by its text.* The guest says: no file found by its text; status: stub-index ctl status')
+(launcher_failure=text-stays boot_case 'the text of documents stays' desktop desktop 1 \
+    '^switch back failed: .* The guest says: the text of documents is still there')
 
 (profile=partial boot_case 'boot report cut short' desktop desktop 0 "$light_pass")
 (profile=partial launcher_failure=no-window boot_case 'boot report cut short, failing boot' desktop desktop 1 \

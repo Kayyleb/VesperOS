@@ -30,7 +30,7 @@ if not args:
 if args not in (["baloo"], ["vesper"]):
     sys.exit(2)
 code = settings.get("switchCode", 0)
-if code in (0, 3, 6):
+if code in (0, 3, 6, 7):
     state.write_text(args[0])
 print("/private/helper-output")
 print("/private/helper-stderr", file=sys.stderr)

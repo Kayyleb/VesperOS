@@ -104,7 +104,7 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     for (member, arg) in [("AddRoot", &other), ("RemoveExclude", &docs)] {
         assert_eq!(c.refused(member, arg.as_str()), DENIED, "{member}");
     }
-    for member in ["SetEnabled", "SetHidden", "SetRememberOpens"] {
+    for member in ["SetEnabled", "SetHidden", "SetRememberOpens", "SetContent"] {
         assert_eq!(c.refused(member, true), DENIED, "{member}");
     }
     for member in ["ResetPolicy", "Policy", "UnwatchedFolders"] {
@@ -132,6 +132,12 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     c.wait_state("current");
     c.ok("AddExclude", other.as_str());
     c.ok("SetHidden", false);
+    c.ok("SetContent", false);
+    // It would only have what the user turned on read sooner.
+    assert_eq!(
+        c.refused0("ReadContentNow"),
+        "org.vesper.Search1.Error.NotRunning"
+    );
     c.ok("RemoveRoot", other.as_str());
     c.ok("SetEnabled", false);
     assert!(!saved(&env).enabled && saved(&env).excludes.len() == 2);

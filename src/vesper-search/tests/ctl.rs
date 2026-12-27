@@ -116,6 +116,8 @@ fn parse_accepts_every_command() {
     assert_eq!(p(&["opens", "off"]), Request::Edit(Edit::RememberOpens(false)));
     assert_eq!(p(&["forget-opens"]), Request::ForgetOpens);
     assert_eq!(p(&["content", "now"]), Request::ReadContent);
+    assert_eq!(p(&["content", "on"]), Request::Edit(Edit::Content(true)));
+    assert_eq!(p(&["content", "off"]), Request::Edit(Edit::Content(false)));
     assert_eq!(p(&["on"]), Request::Edit(Edit::Enabled(true)));
     assert_eq!(p(&["off"]), Request::Edit(Edit::Enabled(false)));
     assert_eq!(p(&["hidden", "on"]), Request::Edit(Edit::Hidden(true)));
@@ -179,7 +181,8 @@ fn parse_errors_are_usage_errors() {
         &["hidden", "ON"],
         &["hidden", "on", "extra"],
         &["content"],
-        &["content", "on"],
+        &["content", "maybe"],
+        &["content", "on", "extra"],
         &["content", "now", "extra"],
     ] {
         match ctl::parse(&args(words)) {
@@ -452,6 +455,98 @@ fn reset_deletes_the_text_index_and_keeps_the_names() {
     let o = binary(&t, &["reset"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert!(!wal.exists());
+}
+
+#[test]
+fn content_is_turned_on_and_off_without_the_daemon() {
+    let t = TempDir::new();
+    let names = make_default_index(&t);
+    let texts = names.with_file_name("content.sqlite");
+    let policy = t.path("config/vesper/search.conf");
+    let o = binary(&t, &["content", "on"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("when it starts"));
+    assert!(Policy::load(&policy).unwrap().unwrap().content);
+    assert!(!texts.exists());
+
+    text_index(&texts);
+    let o = binary(&t, &["content", "off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!Policy::load(&policy).unwrap().unwrap().content);
+    assert!(names.exists() && !texts.exists());
+    // Again: one that was left all the same goes.
+    text_index(&texts);
+    let o = binary(&t, &["content", "off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!texts.exists());
+
+    // One that has to stay is said, and the setting is off.
+    assert!(binary(&t, &["content", "on"]).status.success());
+    text_index(&texts);
+    let journal = texts.with_file_name("content.sqlite-journal");
+    fs::write(&journal, "a letter").unwrap();
+    let o = binary(&t, &["content", "off"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("can't delete the text"), "{}", stderr(&o));
+    assert!(!Policy::load(&policy).unwrap().unwrap().content);
+    fs::remove_file(&journal).unwrap();
+
+    // The text goes though the policy can't be read, but nobody could say that it is off now.
+    fs::write(&policy, "enabled=maybe\n").unwrap();
+    let o = binary(&t, &["content", "off"]);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("ctl reset"), "{}", stderr(&o));
+    assert!(names.exists() && !texts.exists());
+    assert_eq!(fs::read(&policy).unwrap(), b"enabled=maybe\n");
+
+    // Nor does it need the policy's lock file, which can't be made here.
+    text_index(&texts);
+    let lock = t.path("config/vesper/search.conf.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let o = binary(&t, &["content", "off"]);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("can't lock"), "{}", stderr(&o));
+    assert!(names.exists() && !texts.exists());
+    // Text that has to stay is what counts.
+    text_index(&texts);
+    fs::write(&journal, "a letter").unwrap();
+    assert_eq!(binary(&t, &["content", "off"]).status.code(), Some(1));
+    assert!(texts.exists());
+}
+
+/// Once the names are gone the link leads nowhere, and text beside its target would never be found.
+#[test]
+fn off_with_a_linked_index_keeps_the_names_as_long_as_text_is_left() {
+    let t = TempDir::new();
+    let db = make_default_index(&t);
+    let target = t.dir("big").join("index.sqlite");
+    fs::rename(&db, &target).unwrap();
+    symlink(&target, &db).unwrap();
+    let texts = target.with_file_name("content.sqlite");
+    text_index(&texts);
+    let journal = target.with_file_name("content.sqlite-journal");
+    fs::write(&journal, "a letter").unwrap();
+    for words in [&["off"][..], &["off"], &["content", "off"]] {
+        assert_eq!(binary(&t, words).status.code(), Some(1), "{words:?}");
+        assert!(target.exists() && texts.exists(), "{words:?}");
+    }
+    fs::remove_file(&journal).unwrap();
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!target.exists() && !texts.exists());
+}
+
+/// What is in the way of the names isn't in the way of the text.
+#[test]
+fn off_deletes_the_text_even_if_the_names_have_to_stay() {
+    let t = TempDir::new();
+    let names = make_default_index(&t);
+    let texts = names.with_file_name("content.sqlite");
+    text_index(&texts);
+    fs::write(names.with_file_name("index.sqlite-journal"), "a letter").unwrap();
+    assert_eq!(binary(&t, &["off"]).status.code(), Some(1));
+    assert!(names.exists() && !texts.exists());
 }
 
 #[test]
