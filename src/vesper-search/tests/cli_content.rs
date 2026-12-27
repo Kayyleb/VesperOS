@@ -188,6 +188,18 @@ fn the_search_people_use_has_text_only_when_that_is_on() {
     let found = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(found.starts_with(path.to_str().unwrap()), "{out:?}");
     assert!(found.contains("a heron"), "{out:?}");
+    // One from another version is the daemon's to make again: "index --content" is refused here.
+    let db = rusqlite::Connection::open(&text).unwrap();
+    db.execute("UPDATE meta SET value = 999 WHERE key = 'schema'", [])
+        .unwrap();
+    drop(db);
+    let out = i.run(&["query", "heron"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        said.contains("another version") && !said.contains("index --content"),
+        "{said}"
+    );
     assert!(i.run(&["ctl", "content", "off"]).status.success());
     assert!(!text.exists());
     assert_eq!(i.run(&["query", "--content", "x"]).status.code(), Some(2));

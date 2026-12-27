@@ -16,7 +16,8 @@
 # inside documents off and deletes the text it kept of them.
 #
 # Exit codes, for Vesper Settings' File Search page (which shows its own messages, not
-# this output): 0 done; 1 the switch failed, and the launcher keeps the search it had;
+# this output): 0 done (also if the text of documents is gone, but the setting for it couldn't be
+# changed: that is only said here); 1 the switch failed, and the launcher keeps the search it had;
 # 2 usage; 3 the launcher was switched, but starting or stopping vesper-search.service
 # failed (run the same command again to retry); 4 another switch is running, so nothing
 # was switched (or, with no argument, nothing could be read); 5 the switch failed and

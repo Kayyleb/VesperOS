@@ -496,14 +496,22 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     } else {
         match with_documents(&store, db, &query, &names, limit, &rules, !nul) {
             Ok(shown) => (shown, None),
-            // The daemon's is its to make again.
-            Err(Fail::Other(m)) if !default => (
-                content::merge(names, &[], limit),
-                Some(Fail::Other(format!(
-                    "{m}; run vesper-search index --content again"
-                ))),
-            ),
-            Err(e) => (content::merge(names, &[], limit), Some(e)),
+            Err(e) => {
+                let problem = if e.needs_rebuild() {
+                    // The daemon's is its to make again.
+                    let hint = if default {
+                        ""
+                    } else {
+                        "; run vesper-search index --content again"
+                    };
+                    Fail::Other(format!(
+                        "the text index is damaged or from another version, so only names were searched{hint}"
+                    ))
+                } else {
+                    e.into()
+                };
+                (content::merge(names, &[], limit), Some(problem))
+            }
         }
     };
     let mut out = io::stdout().lock();
@@ -528,7 +536,7 @@ fn with_documents(
     limit: usize,
     rules: &Rules,
     snippets: bool,
-) -> Result<Vec<Shown>, Fail> {
+) -> store::Result<Vec<Shown>> {
     let search = || -> store::Result<Vec<Shown>> {
         let mut found = content::Found::default();
         if store.attach_content_read(&content::path_beside(db)?)? {
@@ -546,9 +554,6 @@ fn with_documents(
     match search() {
         // Somebody else's file of that name.
         Err(store::Error::NotAnIndex) => Ok(content::merge(names.to_vec(), &[], limit)),
-        Err(e) if e.needs_rebuild() => Err(Fail::Other(
-            "the text index is damaged or from another version, so only names were searched".into(),
-        )),
-        other => Ok(other?),
+        other => other,
     }
 }

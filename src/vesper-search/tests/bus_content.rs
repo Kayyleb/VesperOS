@@ -611,7 +611,7 @@ fn turning_everything_off_deletes_the_text_even_if_the_names_have_to_stay() {
 #[test]
 fn it_can_be_turned_on_and_off_while_file_search_is_off() {
     let Some(env) = Env::new() else { return };
-    let (_d, c) = env.running(&["a.txt"]);
+    let (mut d, c) = env.running(&["a.txt"]);
     c.ok("SetEnabled", false);
     c.ok("SetContent", true);
     assert!(is_on(&env));
@@ -634,9 +634,16 @@ fn it_can_be_turned_on_and_off_while_file_search_is_off() {
     fs::write(&journal, "a letter").unwrap();
     assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
     assert_eq!((is_on(&env), content(&c).as_str()), (false, "error"));
+    // It ends when it has nothing to do. The next one says so too.
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    wait_name_free(&env.bus);
+    let mut d = env.daemon("again.log");
+    wait("the daemon's bus name", 20, || c.has_owner(busenv::SERVICE));
+    assert_eq!(content(&c), "error");
     fs::remove_file(&journal).unwrap();
     c.ok("SetContent", false);
     assert_eq!(content(&c), "off");
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
 
 /// `ctl` finds the policy locked by a daemon that takes its bus name only a moment later.

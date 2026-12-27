@@ -562,7 +562,8 @@ What removes a text:
   - on again before the delete was done: the text is deleted all the same, and documents are read
     anew. Not if "off" was answered with "in use": then the text is kept and used;
   - deleting both indexes begins with the text: with the names gone, a link to an index elsewhere
-    leads nowhere, and text beside its target would never be found;
+    leads nowhere, and text beside its target would never be found. So text that has to stay keeps
+    the names too, until a try that works;
   - a `content.sqlite` that isn't recognized as ours (its header overwritten, say) isn't deleted,
     as before, and "off" succeeds;
   - `ctl content off` without the daemon deletes the text even if the policy can't be read or

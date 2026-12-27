@@ -308,7 +308,9 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         }
         PolicyState::Good(_) => {
             // Off really means off: no index (a delete left half done is finished).
-            if let Err(e) = crate::delete_index_now(&bus.setup.db) {
+            let deleted = crate::delete_index_now(&bus.setup.db);
+            bus.say_texts_left(deleted.is_ok());
+            if let Err(e) = deleted {
                 eprintln!("vesper-search: can't delete the index: {e}");
             }
             eprintln!("vesper-search: file search is off");

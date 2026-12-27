@@ -485,7 +485,8 @@ impl WriterThread {
             }
             self.setup.counters.set_state(State::Busy);
             // The other process may have it for long, so nobody waits for that. The texts go once
-            // it is done, if the policy still says so. A policy that came before is taken now, or an older policy would undo one that comes meanwhile.
+            // it is done, if the policy still says so. A policy that came before is taken now, or
+            // it would undo a newer one that comes meanwhile.
             for cmd in std::mem::take(&mut self.deferred) {
                 match cmd {
                     Cmd::DeleteTexts => self.cant_delete_texts("the index is in use".into()),
