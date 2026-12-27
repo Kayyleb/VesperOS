@@ -648,6 +648,8 @@ plasma-workspace 6.3.
 - **Privacy:** no query, path or name in logs or D-Bus errors. Any process of the user
   can call the runner and `Search1` (Flatpak apps with full session-bus access too),
   the same exposure as Baloo's `org.kde.runners.baloo`.
+  Since #212 a sandboxed app can't widen the policy or read its folders (`content-search.md`,
+  "Sandboxed callers get no text").
 - **Decided by the owner after 2b:** an editor's save (a new file renamed over the old,
   or the old deleted and made again within one event batch) keeps the match id, so
   KRunner's launch counts build up as they do with Baloo, whose ids are paths. A file

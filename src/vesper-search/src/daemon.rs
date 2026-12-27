@@ -48,6 +48,8 @@ pub struct Options {
     pub db: PathBuf,
     pub policy: PathBuf,
     pub home: PathBuf,
+    /// `/proc`, where a caller's control group is looked up; another in tests.
+    pub proc: PathBuf,
 }
 
 pub fn run(opts: &Options) -> Result<(), String> {

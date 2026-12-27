@@ -310,6 +310,12 @@ impl Daemon {
         status.unwrap()
     }
 
+    /// Sends it a signal that doesn't end it.
+    pub fn signal_only(&self, signal: i32) {
+        // SAFETY: the pid belongs to our unreaped child.
+        assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, signal) }, 0);
+    }
+
     pub fn signal(&mut self, signal: i32) -> ExitStatus {
         self.alive();
         // SAFETY: the pid belongs to our unreaped child.
