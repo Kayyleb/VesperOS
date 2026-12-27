@@ -388,7 +388,7 @@ impl WriterThread {
 
     /// Takes the writer lock, retrying while another process holds it. None if told
     /// to stop (or turned off) meanwhile.
-    fn lock(&mut self, policy: &mut Policy) -> Result<Option<fs::File>, String> {
+    fn lock(&mut self, policy: &mut Policy) -> Result<Option<store::WriterLock>, String> {
         loop {
             match store::lock_writer(&self.setup.db) {
                 Ok(l) => return Ok(Some(l)),

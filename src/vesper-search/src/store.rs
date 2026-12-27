@@ -832,15 +832,37 @@ pub(crate) fn check_side_files(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The writer lock of an index ([`lock_writer`]): its folder, open and locked until this is
+/// dropped.
+#[derive(Debug)]
+pub struct WriterLock(File);
+
+impl std::ops::Deref for WriterLock {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Closing isn't enough: a program that another thread starts just now has the folder
+        // open too, until it runs, and with it the lock.
+        // SAFETY: a plain flock on a descriptor we own. An error leaves it to the closing.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 /// Takes the writer lock for the index at `path`: an exclusive `flock` on its folder,
 /// held until the returned handle is dropped. The daemon and the `index` command take
 /// it, so only one process writes an index. `InUse` if another holds it.
-pub fn lock_writer(path: &Path) -> Result<File> {
+pub fn lock_writer(path: &Path) -> Result<WriterLock> {
     // The folder of the file SQLite will open (a link at `path` followed once, as in
     // `open`), so two paths to one index take one lock.
     let path = follow_link(path)?;
     let folder = open_folder(&path)?;
-    // SAFETY: a plain flock on a descriptor we own.
+    // SAFETY: as above.
     if unsafe { libc::flock(folder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let e = io::Error::last_os_error();
         return Err(if e.kind() == io::ErrorKind::WouldBlock {
@@ -849,7 +871,7 @@ pub fn lock_writer(path: &Path) -> Result<File> {
             e.into()
         });
     }
-    Ok(folder)
+    Ok(WriterLock(folder))
 }
 
 pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
