@@ -619,7 +619,15 @@ What removes a text:
     yet (step 5);
   - `vesper-search query` shows files found by their text when the setting is on. The launcher
     doesn't yet (step 3);
-  - the file types and the folders to skip have calls of their own later (#113, second part).
+  - the file types have a call of their own later, with the first other type that can be read.
+
+  Folders whose files are found by name but whose text isn't read (#113, second part):
+  - `content_exclude=` in the policy, `vesper-search ctl content exclude|include PATH`, and
+    `AddContentExclude` and `RemoveContentExclude`. A sandboxed app may add one, not take one out;
+  - they count as private places (`NeverRead::with`), so all that holds for `~/.ssh` holds for them:
+    links are followed, moving a file in takes its text away, and a query asks again;
+  - leaving one out deletes its texts at once, on battery and paused too, then cleans the index;
+  - taking one in again has its files read the next time documents are, whenever they were read last.
 - **The user chooses** groups (`content_types`, default all that are built) and folders
   whose names are indexed but whose text isn't (`content_exclude`), on top of the names
   exclusions.
@@ -732,8 +740,8 @@ What removes a text:
   (repeatable, escaped as `exclude`), `content_max_mb=1024`, `content_snippets=true|false`
   (show the matching text in results, default true).
 - **`org.vesper.Search1`** (methods added, none changed):
-  - `Policy()` gains `content`, `contentTypes` (`as`), `contentExcludes` (`as`),
-    `contentMaxMb` (`u`), `contentSnippets` (`b`).
+  - `Policy()` gains `content`, `content_types` (`as`), `content_excludes` (`as`),
+    `content_max_mb` (`u`), `content_snippets` (`b`).
   - `Status()` gains `content` (`off`, `waiting`, `reading`, `current`, `full`, `paused`,
     `deleting`, `error`), `content_docs`, `content_pending`, `content_failed`,
     `content_bytes`, `content_max_bytes`, and `content_reason` (for example "PDF needs

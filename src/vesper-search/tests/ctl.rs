@@ -122,6 +122,14 @@ fn parse_accepts_every_command() {
         p(&["content", "limit", "512"]),
         Request::Edit(Edit::ContentMaxMb(512))
     );
+    assert_eq!(
+        p(&["content", "exclude", "/h/Diary"]),
+        Request::Edit(Edit::AddContentExclude("/h/Diary".into()))
+    );
+    assert_eq!(
+        p(&["content", "include", "/h/Diary"]),
+        Request::Edit(Edit::RemoveContentExclude("/h/Diary".into()))
+    );
     assert_eq!(p(&["on"]), Request::Edit(Edit::Enabled(true)));
     assert_eq!(p(&["off"]), Request::Edit(Edit::Enabled(false)));
     assert_eq!(p(&["hidden", "on"]), Request::Edit(Edit::Hidden(true)));
@@ -188,6 +196,13 @@ fn parse_errors_are_usage_errors() {
         &["content", "maybe"],
         &["content", "on", "extra"],
         &["content", "now", "extra"],
+        &["content", "limit"],
+        &["content", "limit", "big"],
+        &["content", "limit", "-64"],
+        &["content", "limit", "64", "extra"],
+        &["content", "exclude"],
+        &["content", "include"],
+        &["content", "exclude", "/a", "/b"],
     ] {
         match ctl::parse(&args(words)) {
             Err(Error::Usage(_)) => {}

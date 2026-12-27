@@ -663,6 +663,14 @@ impl Reading {
         self.next_look = self.next_look.max(Instant::now() + wait);
     }
 
+    /// What may be read has changed: it is asked again before the next file, and all names are
+    /// looked through for those that may be read now, whenever they were read before. A file under
+    /// way isn't kept.
+    pub fn never_changed(&mut self) {
+        self.never = None;
+        self.put_off.clear();
+    }
+
     /// Looks through all names for documents that aren't in the queue.
     fn look_through(&mut self, names: &Names<'_>) -> Result<()> {
         let started = Instant::now();

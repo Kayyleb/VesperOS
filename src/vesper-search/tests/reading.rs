@@ -85,8 +85,16 @@ fn at_once() -> Limits {
     }
 }
 
-fn reading(content: PathBuf, home: PathBuf) -> Reading {
-    let mut reading = Reading::new(content, table(), move || NeverRead::new(&home, &|_| None));
+/// The folders that the user doesn't want read.
+type Chosen = Arc<Mutex<Vec<PathBuf>>>;
+
+fn never(home: &Path, chosen: &Chosen) -> impl Fn() -> io::Result<NeverRead> + 'static {
+    let (home, chosen) = (home.to_path_buf(), Arc::clone(chosen));
+    move || Ok(NeverRead::new(&home, &|_| None)?.with(&chosen.lock().unwrap()))
+}
+
+fn reading(content: PathBuf, home: &Path, chosen: &Chosen) -> Reading {
+    let mut reading = Reading::new(content, table(), never(home, chosen));
     reading.limits = at_once();
     reading
 }
@@ -98,6 +106,7 @@ struct Home {
     reading: Reading,
     readers: Readers,
     woken: Receiver<()>,
+    chosen: Chosen,
 }
 
 impl Home {
@@ -118,7 +127,9 @@ impl Home {
         drain(&mut engine, &Allow);
         let content = dir.path("content.sqlite");
         engine.store.attach_content(&content).unwrap();
-        let reading = reading(content, home);
+        let chosen = Chosen::default();
+        engine.follow_texts(never(&home, &chosen));
+        let reading = reading(content, &home, &chosen);
         let (wake, woken) = channel();
         let readers = Readers::start(start, move || {
             let _ = wake.send(());
@@ -130,6 +141,7 @@ impl Home {
             reading,
             readers,
             woken,
+            chosen,
         }
     }
 
@@ -171,6 +183,17 @@ impl Home {
                 return;
             }
         }
+    }
+
+    /// Has the text in `folders` not read, as the daemon does.
+    fn choose(&mut self, folders: &[&str]) {
+        let folders: Vec<PathBuf> = folders.iter().map(|f| self.path(f)).collect();
+        let mut policy = policy(&self.path(""), &[]);
+        policy.content_excludes = folders.clone();
+        self.engine.set_policy(&policy, b"").unwrap();
+        *self.chosen.lock().unwrap() = folders;
+        self.engine.never_changed().unwrap();
+        self.reading.never_changed();
     }
 
     /// Deletes what was let go of and cleans the index, as the daemon does. False if there was
@@ -220,8 +243,13 @@ impl Home {
 
     /// Tells the engine that something about `name`, right in the home folder, changed.
     fn event(&mut self, name: &str) {
-        let home = self.engine.store.find(&self.path("")).unwrap().unwrap();
-        self.engine.queue(vec![changed(home, name.as_bytes())]);
+        self.event_in("", name);
+    }
+
+    /// The same in one of its folders.
+    fn event_in(&mut self, folder: &str, name: &str) {
+        let folder = self.engine.store.find(&self.path(folder)).unwrap().unwrap();
+        self.engine.queue(vec![changed(folder, name.as_bytes())]);
         self.engine.apply().unwrap();
         drain(&mut self.engine, &Allow);
     }
@@ -268,6 +296,7 @@ fn policy(home: &Path, excludes: &[PathBuf]) -> Policy {
         remember_opens: false,
         content: true,
         content_max_mb: 1024,
+        content_excludes: Vec::new(),
     }
 }
 
@@ -426,6 +455,82 @@ fn a_file_that_changes_all_the_time_is_not_read_all_the_time() {
     home.reading.read_now();
     home.read();
     assert!(home.found("line"));
+}
+
+#[test]
+fn a_folder_the_user_chose_has_no_text_but_is_found_by_name() {
+    let mut home = Home::new(&[
+        ("a.txt", "an armadillo"),
+        ("diary/b.txt", "a pangolin"),
+        ("diary/2026/c.txt", "a narwhal"),
+        ("diary2/d.txt", "a capybara"),
+    ]);
+    home.read_and_clean();
+    assert_eq!(home.counts(), (4, 0, 0));
+
+    home.choose(&["diary"]);
+    // Also while nothing may be read.
+    while home.engine.settle().is_some() {}
+    assert!(!home.found("pangolin") && !home.found("narwhal"));
+    assert!(home.found("armadillo") && home.found("capybara"));
+    assert!(home.engine.must_clean_texts(NOW), "their words are to go at once");
+    home.read_and_clean();
+    assert_eq!((home.counts(), home.state()), ((2, 0, 0), State::Current));
+    let bytes = fs::read(home.dir.path("content.sqlite")).unwrap();
+    assert!(!bytes.windows(7).any(|w| w == b"angolin" || w == b"narwhal"));
+    assert!(
+        home.engine
+            .store
+            .find(&home.path("diary/b.txt"))
+            .unwrap()
+            .is_some()
+    );
+    // Nor is a new file there read, or one that moves in.
+    write(&home.path("diary/e.txt"), "a gazelle");
+    fs::rename(home.path("a.txt"), home.path("diary/a.txt")).unwrap();
+    home.event("a.txt");
+    home.event_in("diary", "a.txt");
+    home.event_in("diary", "e.txt");
+    while home
+        .engine
+        .settle()
+        .is_some_and(|wait| wait < Duration::from_secs(3))
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    home.read_and_clean();
+    assert!(
+        home.engine
+            .store
+            .find(&home.path("diary/a.txt"))
+            .unwrap()
+            .is_some()
+    );
+    assert!(!home.found("gazelle") && !home.found("armadillo"));
+    assert!(home.found("capybara"));
+
+    // Only a folder in it, then none.
+    home.choose(&["diary/2026"]);
+    home.read_and_clean();
+    assert!(home.found("pangolin") && home.found("armadillo") && !home.found("narwhal"));
+    home.choose(&[]);
+    home.read_and_clean();
+    assert!(home.found("narwhal"));
+}
+
+#[test]
+fn a_file_under_way_isnt_kept_if_its_folder_is_chosen_meanwhile() {
+    let mut home = Home::new(&[("diary/b.txt", "a pangolin")]);
+    home.send();
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    home.choose(&["diary"]);
+    home.read_and_clean();
+    assert!(!home.found("pangolin"));
+    assert_eq!((home.counts().0, home.doc("diary/b.txt")), (0, None));
+    home.choose(&[]);
+    home.reading.read_now();
+    home.read_and_clean();
+    assert!(home.found("pangolin"));
 }
 
 /// 200 KB, with words that only it has.
@@ -755,7 +860,7 @@ fn a_rebuilt_names_index_keeps_the_texts() {
     drain(&mut home.engine, &Allow);
     let content = home.dir.path("content.sqlite");
     home.engine.store.attach_content(&content).unwrap();
-    home.reading = reading(content, home.path(""));
+    home.reading = reading(content, &home.path(""), &home.chosen);
     home.read();
     assert!(home.found("armadillo") && home.found("pangolin"));
     assert_eq!(home.reading.tally(), None, "none was read again");
@@ -917,7 +1022,7 @@ fn dropping_it_gives_up_the_file_under_way() {
     std::thread::sleep(Duration::from_millis(300));
     let content = home.dir.path("content.sqlite");
     let place = home.path("");
-    home.reading = reading(content, place);
+    home.reading = reading(content, &place, &home.chosen);
     let dropped = Instant::now();
     home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(
@@ -942,7 +1047,7 @@ fn an_answer_to_the_one_before_is_not_taken() {
     });
     home.send();
     // Off and on again, before the first file was given up.
-    home.reading = reading(home.dir.path("content.sqlite"), home.path(""));
+    home.reading = reading(home.dir.path("content.sqlite"), &home.path(""), &home.chosen);
     home.send();
     go.store(true, Ordering::SeqCst);
     for _ in 0..2 {
