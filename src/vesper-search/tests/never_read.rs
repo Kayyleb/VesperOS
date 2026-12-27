@@ -777,6 +777,11 @@ fn texts_with_a_token_are_secret() {
             format!(r#"["key:\n{t}\n"]"#),
             format!(r#"["key:\r\t{t}"]"#),
             format!(r#"["key:\r{t}"]"#),
+            format!(r"key=\x22{t}\x22"),
+            // Colors in what a terminal showed.
+            format!("\u{1b}[32m{t}\u{1b}[0m"),
+            format!("\u{1b}[m{t}"),
+            format!("\u{1b}[1;38;2;100;200;255m{t}"),
         ] {
             assert!(secret_text(&text), "{text}");
         }
@@ -828,6 +833,10 @@ fn words_that_only_start_like_a_token_may_be_read() {
         "An otpauth:// link has a secret= in it.".to_string(),
         // 20 characters before anything that ends a token, not in all.
         "sk-one1 two2 three3 four4 five5 six6".to_string(),
+        // Not after an escape or a color, but in a word.
+        token("item", 0) + &token("ghp_", 36),
+        token("[12;am", 0) + &token("ghp_", 36),
+        token(r"\x2m", 0) + &token("ghp_", 36),
     ] {
         assert!(!secret_text(&text), "{text:?}");
     }

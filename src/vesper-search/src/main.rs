@@ -16,16 +16,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use vesper_search::content::{self, Budget, Shown};
 use vesper_search::crawl::crawl;
+use vesper_search::documents::read_documents;
+use vesper_search::extract::{Helpers, Worker};
+use vesper_search::mime::MimeTable;
+use vesper_search::never_read::NeverRead;
 use vesper_search::policy::{self, Policy};
-use vesper_search::query::parse;
+use vesper_search::query::{Query, parse};
 use vesper_search::rules::Rules;
-use vesper_search::search::search_query;
+use vesper_search::search::{Hit, search_query};
 use vesper_search::store::{self, Store};
 use vesper_search::{showable, stored_rules};
 
 const USAGE: &str = "usage:
-  vesper-search index [--db FILE] [--exclude DIR]... [--hidden] ROOT...
+  vesper-search index [--db FILE] [--exclude DIR]... [--hidden] [--content] ROOT...
   vesper-search query [--db FILE] [--limit N] [-0] TEXT...
   vesper-search daemon [--db FILE]
   vesper-search ctl COMMAND (status, policy, pause, resume, reindex, on, off,
@@ -35,11 +40,16 @@ const USAGE: &str = "usage:
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
 query   prints the paths of the best matches, one per line; TEXT may hold the
         launcher's filters: ext:pdf;odt type:image file: folder: in:NAME
+        A file found by its text is followed by a line of it, after four spaces
 daemon  keeps the index current, following the search policy, and answers the
         launcher and Settings on the session bus (Linux)
 ctl     file search's controls: through the daemon when it runs, else on the
         policy file (off also deletes the index)
--0      ends each path with a NUL byte instead (a name may contain a newline)
+--content  also reads the text documents and keeps their text beside FILE, never those
+        that are hidden or look like keys or passwords. Needs --db: search inside documents
+        isn't switched on yet. Without it, a text index beside FILE is deleted
+-0      ends each path with a NUL byte instead (a name may contain a newline), and
+        prints no text
 --db    the index file (default: $XDG_STATE_HOME/vesper/search/index.sqlite)
 
 The policy ($XDG_CONFIG_HOME/vesper/search.conf) applies to the default index: with
@@ -100,7 +110,8 @@ fn absolute(p: &OsStr) -> Result<PathBuf, Fail> {
 }
 
 /// The index file as given (made absolute) and, if that is a link, the file it points
-/// to: never indexed or shown, even with --hidden. Call once the index exists.
+/// to, and its text index: never indexed or shown, even with --hidden. Call once the index
+/// exists.
 fn private_dbs(db: &Path) -> Result<Vec<PathBuf>, Fail> {
     // Resolve the folder, not the name: the name may be a link, and both are private.
     let dir = db
@@ -117,6 +128,7 @@ fn private_dbs(db: &Path) -> Result<Vec<PathBuf>, Fail> {
             paths.push(real);
         }
     }
+    paths.push(content::path_beside(db)?);
     Ok(paths)
 }
 
@@ -141,6 +153,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
     let mut db: Option<PathBuf> = None;
     let mut excludes: Vec<PathBuf> = Vec::new();
     let mut hidden = false;
+    let mut documents = false;
     let mut limit: usize = 20;
     let mut nul = false;
     let mut rest: Vec<OsString> = Vec::new();
@@ -151,6 +164,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
                 excludes.push(absolute(&value(&mut args, "--exclude")?)?)
             }
             Some("--hidden") if command == "index" => hidden = true,
+            Some("--content") if command == "index" => documents = true,
             Some("-0") if command == "query" => nul = true,
             Some("--limit") if command == "query" => {
                 let v = value(&mut args, "--limit")?;
@@ -187,7 +201,10 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
         None => default_db()?,
     };
     match command.to_str() {
-        Some("index") => index(&db, rest, excludes, hidden, default),
+        Some("index") if documents && default => Err(Fail::Usage(
+            "--content needs --db FILE: search inside documents isn't switched on yet".into(),
+        )),
+        Some("index") => index(&db, rest, excludes, hidden, default, documents),
         Some("query") => query(&db, rest, limit, nul, default),
         Some("daemon") if rest.is_empty() => daemon(&db),
         Some("daemon") => Err(Fail::Usage("daemon takes no arguments".into())),
@@ -229,6 +246,7 @@ fn index(
     excludes: Vec<PathBuf>,
     hidden: bool,
     default: bool,
+    documents: bool,
 ) -> Result<(), Fail> {
     if roots.is_empty() {
         return Err(Fail::Usage("index needs at least one ROOT folder".into()));
@@ -258,7 +276,6 @@ fn index(
         }
         other => other?,
     };
-    let started = Instant::now();
     let rules = Rules::new(roots.clone(), excludes.clone(), hidden)
         .with_default_excludes()
         .with_system_mounts()?;
@@ -266,12 +283,84 @@ fn index(
     let store = Store::open(db)?;
     // All at once, before crawling: searches follow the new policy straight away.
     store.set_policy(&roots, &excludes, hidden)?;
-    let stats = crawl(&store, &rules)?;
+    let text = content::path_beside(db)?;
+    if !documents {
+        if !default {
+            match store.delete_content(&text) {
+                // Somebody else's file of that name.
+                Err(store::Error::NotAnIndex) => {}
+                other => other?,
+            }
+        }
+        return Ok(crawl_names(&store, &rules)?);
+    }
+    // Before the crawl, so that a file that is gone takes its text along.
+    store.attach_content(&text)?;
+    let never = NeverRead::system()?;
+    let work = || {
+        store.check_content()?;
+        crawl_names(&store, &rules)?;
+        read_texts(&store, &rules, &never)
+    };
+    match work() {
+        // A damaged text index is made again, from the files, wherever the damage shows.
+        Err(e) if e.needs_rebuild() => {
+            // The crawl may have been in the middle of one; there may be none.
+            let _ = store.rollback();
+            store.delete_content(&text)?;
+            store.attach_content(&text)?;
+            Ok(work()?)
+        }
+        other => Ok(other?),
+    }
+}
+
+fn crawl_names(store: &Store, rules: &Rules) -> store::Result<()> {
+    let started = Instant::now();
+    let stats = crawl(store, rules)?;
     eprintln!(
         "vesper-search: indexed {} entries ({} unreadable, {} removed) in {} ms",
         stats.entries,
         stats.errors,
         stats.swept,
+        started.elapsed().as_millis()
+    );
+    Ok(())
+}
+
+/// Reads the documents among the names just crawled, and empties the text index of all that
+/// was deleted.
+fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<()> {
+    let started = Instant::now();
+    let program = std::env::current_exe()?;
+    let mut helpers = Helpers::new(|| Worker::spawn(&program));
+    store.rekey_content()?;
+    let read = read_documents(store, rules, never, &MimeTable::system(), &mut |file, group| {
+        helpers.read(file, group)
+    });
+    if read.as_ref().is_err_and(store::Error::needs_rebuild) {
+        return read.map(drop);
+    }
+    // A few of the deleted texts at a time. Also when no file can be read: every run would
+    // leave them there.
+    while store.owes_texts() {
+        store.checkpoint()?;
+    }
+    let empty = store.checkpoint()?;
+    let stats = read?;
+    if !empty {
+        eprintln!("vesper-search: deleted text stays in the index until the next run: it is being read");
+    }
+    eprintln!(
+        "vesper-search: read {} documents ({} in part), {} unchanged, {} skipped, {} failed, {} left for \
+         the next run, {} removed, in {} ms",
+        stats.read,
+        stats.partial,
+        stats.kept,
+        stats.skipped,
+        stats.failed,
+        stats.later,
+        stats.removed,
         started.elapsed().as_millis()
     );
     Ok(())
@@ -367,12 +456,62 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
         None => (stored_rules(&store)?, false),
     };
     let rules = with_private(rules, db)?;
-    let hits = search_query(&store, &parse(&text), limit, &|p| showable(&rules, p), opens)?;
+    let query = parse(&text);
+    let names = search_query(&store, &query, limit, &|p| showable(&rules, p), opens)?;
+    // Without a usable text index there still are the names.
+    let (shown, problem) = if default {
+        (content::merge(names, &[], limit), None)
+    } else {
+        match with_documents(&store, db, &query, &names, limit, &rules, !nul) {
+            Ok(shown) => (shown, None),
+            Err(e) => (content::merge(names, &[], limit), Some(e)),
+        }
+    };
     let mut out = io::stdout().lock();
-    for h in hits {
-        out.write_all(h.path.as_os_str().as_bytes())?;
+    for s in shown {
+        out.write_all(s.hit.path.as_os_str().as_bytes())?;
         out.write_all(if nul { b"\0" } else { b"\n" })?;
+        if let Some(snippet) = s.snippet {
+            writeln!(out, "    {snippet}")?;
+        }
     }
     out.flush()?;
-    Ok(())
+    problem.map_or(Ok(()), Err)
+}
+
+/// The results by name, then those by text, if the index at `db` has a text index, with a
+/// line of the text if asked for `snippets`.
+fn with_documents(
+    store: &Store,
+    db: &Path,
+    query: &Query,
+    names: &[Hit],
+    limit: usize,
+    rules: &Rules,
+    snippets: bool,
+) -> Result<Vec<Shown>, Fail> {
+    let search = || -> store::Result<Vec<Shown>> {
+        let mut found = content::Found::default();
+        if store.attach_content_read(&content::path_beside(db)?)? {
+            // Asked again here: a folder may have been hidden since its files were read.
+            let never = NeverRead::system()?;
+            let keep = |p: &Path| showable(rules, p) && never.file(p).is_none();
+            found = content::search_content(store, query, limit, &keep, Budget::unlimited())?;
+        }
+        let mut shown = content::merge(names.to_vec(), &found.hits, limit);
+        if snippets && store.has_content() {
+            content::snippets(store, &query.text, &mut shown, Budget::unlimited().until)?;
+        }
+        Ok(shown)
+    };
+    match search() {
+        // Somebody else's file of that name.
+        Err(store::Error::NotAnIndex) => Ok(content::merge(names.to_vec(), &[], limit)),
+        Err(e) if e.needs_rebuild() => Err(Fail::Other(
+            "the text index is damaged or from another version, so only names were searched; run \
+             vesper-search index --content again"
+                .into(),
+        )),
+        other => Ok(other?),
+    }
 }

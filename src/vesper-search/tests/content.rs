@@ -2154,3 +2154,76 @@ fn nothing_is_found_without_the_content_index() {
     x.s.attach_content(&x.content_path()).unwrap();
     assert_eq!(x.find("manatee"), ["a.txt"]);
 }
+
+#[test]
+fn a_file_without_text_is_remembered_until_it_is_another() {
+    let t = TempDir::new();
+    let s = Store::open_with(&t.path("index.sqlite"), table()).unwrap();
+    s.attach_content(&t.path("content.sqlite")).unwrap();
+    let path = t.file("home/a.txt");
+    common::crawl_root(&s, &t.path("home"));
+    let id = s.find(&path).unwrap().unwrap();
+    let identity = Identity::of(&path).unwrap();
+    s.put_text(id, &identity, "text", 1, "a heron").unwrap();
+    let queued = || -> i64 {
+        rusqlite::Connection::open(t.path("content.sqlite"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM pending", [], |r| r.get(0))
+            .unwrap()
+    };
+    // Read as another file than is there: nothing is written, and the file is queued.
+    let other = Identity { size: 5, ..identity };
+    assert!(!s.put_without_text(id, &other, "text", 1, "crashed").unwrap());
+    assert_eq!(s.doc(id).unwrap().unwrap().state, "ok");
+    assert_eq!(queued(), 1);
+
+    assert!(s.put_without_text(id, &identity, "text", 2, "crashed").unwrap());
+    let doc = s.doc(id).unwrap().unwrap();
+    assert_eq!(
+        (doc.group.as_str(), doc.version, doc.state.as_str()),
+        ("text", 2, "crashed")
+    );
+    assert_eq!(doc.identity, identity);
+    assert_eq!((s.content_totals().unwrap(), queued()), ((0, 0), 0));
+
+    // A text takes it off the queue too, and a part is marked as one.
+    s.put_text(id, &other, "text", 1, "x").unwrap();
+    assert_eq!(queued(), 1);
+    let state = s
+        .put_text_part(id, &identity, "text", 1, "a heron", true)
+        .unwrap();
+    assert_eq!((state, queued()), (DocState::Partial, 0));
+    let state = s.put_text_part(id, &identity, "text", 1, "...", true).unwrap();
+    assert_eq!(state, DocState::Empty);
+}
+
+#[test]
+fn every_names_index_has_a_text_index_of_its_own() {
+    let t = TempDir::new();
+    let beside = |name: &str| content::path_beside(&t.path(name)).unwrap();
+    assert_eq!(beside("index.sqlite"), t.path("content.sqlite"));
+    assert_eq!(beside("a.sqlite"), t.path("a.sqlite.content"));
+    assert_eq!(beside("b.sqlite"), t.path("b.sqlite.content"));
+    // Beside the index itself, not beside a link to it.
+    t.file("real/index.sqlite");
+    symlink(t.path("real/index.sqlite"), t.path("link")).unwrap();
+    assert_eq!(beside("link"), t.path("real/content.sqlite"));
+}
+
+#[test]
+fn a_reader_attaches_only_an_index_of_texts_that_is_there() {
+    let t = TempDir::new();
+    let (names, texts) = (t.path("index.sqlite"), t.path("content.sqlite"));
+    let s = Store::open_with(&names, table()).unwrap();
+    let r = Store::open_read(&names).unwrap();
+    assert!(!r.attach_content_read(&texts).unwrap());
+    assert!(!r.has_content() && !texts.exists());
+    fs::write(&texts, "notes").unwrap();
+    assert!(matches!(r.attach_content_read(&texts), Err(Error::NotAnIndex)));
+    assert!(matches!(r.attach_content_read(&names), Err(Error::NotAnIndex)));
+    fs::remove_file(&texts).unwrap();
+    s.attach_content(&texts).unwrap();
+    assert!(r.attach_content_read(&texts).unwrap() && r.has_content());
+    assert!(r.content_current().unwrap());
+    assert!(r.delete_text(1).is_err(), "it can only read");
+}

@@ -2,7 +2,7 @@
 //!
 //! Reading a document's text without parsing it here: the file goes, open, to a helper that
 //! is locked in (`extract_worker`, `confine`), and its text comes back.
-//! `docs/plans/content-search.md`, decision 3. Nothing uses it yet.
+//! `docs/plans/content-search.md`, decision 3. `documents.rs` uses it.
 //!
 //! Every file is taken for hostile, and so is the helper once it has seen one. So it gets a
 //! descriptor and nothing more (not even the name), it has a time limit, and what it answers
@@ -22,7 +22,7 @@
 //! License: GPL-3.0-or-later
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -68,8 +68,16 @@ impl Group {
         }
     }
 
-    /// Its reader's version. One that would read a file otherwise gets a new number, and
-    /// the group's files are read again.
+    /// Its name in the index and in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Text => "text",
+        }
+    }
+
+    /// Its reader's version. One that would read a file otherwise, or take another text for a
+    /// secret (`never_read::secret_text`), gets a new number, and the group's files are read
+    /// again.
     pub fn version(self) -> i64 {
         match self {
             Group::Text => 1,
@@ -88,6 +96,8 @@ pub enum Skip {
     Binary,
     /// In an encoding that isn't read.
     Encoding,
+    /// Its text holds a key, a password export or a token.
+    Secret,
     /// The disk gave an error.
     Unreadable,
     /// A group the helper doesn't know.
@@ -134,13 +144,14 @@ pub enum End {
 }
 
 impl End {
-    const NUMBERS: [(End, u8); 6] = [
+    const NUMBERS: [(End, u8); 7] = [
         (End::All, 0),
         (End::Partial, 1),
         (End::Skipped(Skip::Binary), 2),
         (End::Skipped(Skip::Encoding), 3),
         (End::Skipped(Skip::Unreadable), 4),
         (End::Skipped(Skip::Unknown), 5),
+        (End::Skipped(Skip::Secret), 6),
     ];
 
     pub(crate) fn frame(self) -> Vec<u8> {
@@ -271,8 +282,9 @@ impl Worker {
     /// The text of `file`, just opened for reading only. `time` is for this file alone
     /// ([`FILE_TIME`]).
     ///
-    /// Whether the file may be read at all ([`crate::rules`]), whether its text is a secret,
-    /// and whether it is still the same file afterwards, is for the caller to check.
+    /// Whether the file may be read at all ([`crate::rules`], [`crate::never_read`]), whether
+    /// its text is a secret after all, and whether it is still the same file afterwards, is for
+    /// the caller to check.
     pub fn read(&mut self, file: &File, group: Group, time: Duration) -> Outcome {
         match file.metadata() {
             Ok(m) if !m.is_file() => return Outcome::Skipped(Skip::NotAFile),
@@ -314,7 +326,8 @@ impl Worker {
     }
 
     /// Ends it now, whatever it does, and says how it ended. None if it doesn't end in time: a
-    /// process that waits for a hung disk can't be killed. It ends when that wait does.
+    /// process that waits for a hung disk can't be killed. It ends when that wait does, and then
+    /// its entry in the process list stays until this process ends: nobody asks for it again.
     pub fn end(&mut self) -> Option<ExitStatus> {
         self.done = true;
         // An error means that it ended already.
@@ -433,5 +446,46 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+/// Reads any number of files, with one helper after the other: a new one when the last is used
+/// up or broken.
+pub struct Helpers<'a> {
+    start: Box<dyn FnMut() -> io::Result<Worker> + 'a>,
+    worker: Option<Worker>,
+}
+
+impl<'a> Helpers<'a> {
+    /// Helpers that `start` starts, the first when it is needed.
+    pub fn new(start: impl FnMut() -> io::Result<Worker> + 'a) -> Helpers<'a> {
+        Helpers {
+            start: Box::new(start),
+            worker: None,
+        }
+    }
+
+    /// The text of `file`, just opened for reading only ([`Worker::read`]), or what is wrong
+    /// with it. A file whose helper was killed is tried once more. An error means that there is
+    /// no helper: it can't be started, or whatever is started is told to stop.
+    pub fn read(&mut self, mut file: &File, group: Group) -> io::Result<Outcome> {
+        let mut killed = false;
+        let mut stopped = 0;
+        loop {
+            let mut worker = match self.worker.take() {
+                Some(worker) if !worker.is_done() => worker,
+                _ => (self.start)()?,
+            };
+            // Where the file is read from is shared with the helper that had it before.
+            file.rewind()?;
+            let outcome = worker.read(file, group, FILE_TIME);
+            self.worker = Some(worker);
+            match outcome {
+                Outcome::Failed(Fail::Killed) if !killed => killed = true,
+                Outcome::NotTried if stopped < 3 => stopped += 1,
+                Outcome::NotTried => return Err(io::Error::other("the reading helper keeps ending")),
+                outcome => return Ok(outcome),
+            }
+        }
     }
 }

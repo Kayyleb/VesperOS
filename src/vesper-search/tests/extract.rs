@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use common::{TempDir, output_with_timeout};
 use vesper_search::extract::{
-    End, FILE_TIME, FILES, Fail, Group, MAX_FILE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker,
+    End, FILE_TIME, FILES, Fail, Group, Helpers, MAX_FILE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker,
 };
 use vesper_search::extract_worker;
 
@@ -129,6 +129,24 @@ fn long_files_are_read_in_part_and_huge_ones_not_at_all() {
         helper.read(&file, Group::Text, FILE_TIME),
         Outcome::Skipped(Skip::Binary)
     );
+}
+
+#[test]
+fn a_secret_anywhere_in_what_is_read_keeps_the_whole_text_back() {
+    // Put together here, so that no scanner takes this file for a leak.
+    let key = &format!("{}BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n", "-----");
+    assert_eq!(read_bytes(key.as_bytes()), Outcome::Skipped(Skip::Secret));
+    // After the part that is kept, and near the end of what is read.
+    let late = "word ".repeat((MAX_READ - 1000) / 5) + "\n" + key;
+    assert!(late.len() < MAX_READ && late.len() > MAX_TEXT + 100_000);
+    assert_eq!(read_bytes(late.as_bytes()), Outcome::Skipped(Skip::Secret));
+    let wide: Vec<u8> = format!("\u{feff}{key}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(read_bytes(&wide), Outcome::Skipped(Skip::Secret));
+    let about = "how to make a PRIVATE KEY";
+    assert_eq!(read_bytes(about.as_bytes()), all(about));
 }
 
 #[test]
@@ -298,8 +316,11 @@ extern "C" fn helper() {
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CPU, &little) }, 0);
     }
     // A shell has what it starts in the background ignore Ctrl+C.
-    // SAFETY: sets the default back, before there is another thread.
-    unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+    // `nohup` has it ignore the end of the session.
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
+        // SAFETY: sets the default back, before there is another thread.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
     let mut long = vec![];
     for _ in 0..17 {
         long.extend(frame(b'T', 64 << 10, &[b'a'; 64 << 10]));
@@ -568,4 +589,104 @@ fn the_file_stays_open_and_usable_here() {
     let file = some_file(&dir, "a");
     assert_eq!(read(&file), all("a"));
     assert!(file.metadata().is_ok() && file.as_raw_fd() > 2);
+}
+
+// One helper after the other
+
+/// Ends `helper` in a moment, when it has the file.
+fn soon(helper: &Worker, signal: i32) {
+    let pid = helper.pid() as i32;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: the child is this test's, and not waited for until it is gone.
+        unsafe { libc::kill(pid, signal) }
+    });
+}
+
+#[test]
+fn helpers_are_started_when_needed_and_used_up() {
+    let dir = TempDir::new();
+    let mut started = 0;
+    {
+        let mut helpers = Helpers::new(|| {
+            started += 1;
+            Worker::spawn(Path::new(PROGRAM))
+        });
+        for i in 0..=FILES {
+            let text = i.to_string();
+            let got = helpers.read(&some_file(&dir, &text), Group::Text).unwrap();
+            assert_eq!(got, all(&text));
+        }
+    }
+    assert_eq!(started, 2);
+    let mut never = 0;
+    drop(Helpers::new(|| {
+        never += 1;
+        Worker::spawn(Path::new(PROGRAM))
+    }));
+    assert_eq!(never, 0);
+}
+
+#[test]
+fn a_file_whose_helper_was_killed_is_read_once_more_from_its_start() {
+    let dir = TempDir::new();
+    let mut started = 0;
+    let mut helpers = Helpers::new(|| {
+        started += 1;
+        if started > 1 {
+            return Worker::spawn(Path::new(PROGRAM));
+        }
+        // Reads the first letter, and hangs.
+        let helper = start("spin on three")?;
+        soon(&helper, libc::SIGKILL);
+        Ok(helper)
+    });
+    let got = helpers.read(&some_file(&dir, "3 herons"), Group::Text).unwrap();
+    assert_eq!(got, all("3 herons"));
+    drop(helpers);
+    assert_eq!(started, 2);
+
+    let mut started = 0;
+    let mut helpers = Helpers::new(|| {
+        started += 1;
+        let helper = start("spin")?;
+        soon(&helper, libc::SIGKILL);
+        Ok(helper)
+    });
+    let got = helpers.read(&some_file(&dir, "a"), Group::Text).unwrap();
+    assert_eq!(got, Outcome::Failed(Fail::Killed));
+    drop(helpers);
+    assert_eq!(started, 2);
+}
+
+#[test]
+fn a_crash_is_not_tried_again_and_the_next_file_gets_a_new_helper() {
+    let dir = TempDir::new();
+    let mut started = 0;
+    let mut helpers = Helpers::new(|| {
+        started += 1;
+        start("crash on three")
+    });
+    let mut read = |text: &str| helpers.read(&some_file(&dir, text), Group::Text).unwrap();
+    assert_eq!(read("3"), Outcome::Failed(Fail::Crashed));
+    assert_eq!(read("4"), all("4"));
+    drop(helpers);
+    assert_eq!(started, 2);
+}
+
+#[test]
+fn when_every_helper_is_told_to_stop_reading_stops_and_no_file_is_blamed() {
+    let dir = TempDir::new();
+    let mut started = 0;
+    let mut helpers = Helpers::new(|| {
+        started += 1;
+        let helper = start("spin")?;
+        soon(&helper, libc::SIGTERM);
+        Ok(helper)
+    });
+    assert!(helpers.read(&some_file(&dir, "a"), Group::Text).is_err());
+    drop(helpers);
+    assert_eq!(started, 4);
+    let mut helpers = Helpers::new(|| Worker::spawn(Path::new("/nonexistent/vesper-search")));
+    assert!(helpers.read(&some_file(&dir, "a"), Group::Text).is_err());
 }
