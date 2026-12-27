@@ -47,7 +47,10 @@ package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` pa
   slideshow, logo (the app icon) and welcome image.
 - `tools/gen/plasmatheme.py` writes the `Vesper` Plasma theme: the translucent dock and top
   bar frames (with an opaque variant for when a window covers them), task highlights and
-  popup frames. Their colors follow the active color scheme.
+  popup frames. Their colors follow the active color scheme. The top bar as Vesper sets it up shows
+  none of its frame, only its icons and the clock: its search button (`org.vesper.searchbutton`)
+  asks Plasma for a panel without a background. Set to Opaque in Plasma's panel settings, the bar
+  has one again: for a wallpaper on which the icons and the clock are hard to read.
 - `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, logo, "Vesper", version) and
   the GRUB and isolinux menu colors.
 
@@ -82,7 +85,7 @@ falls short.
 
 Type: Inter. Icons: the Fluent icon theme
 ([vinceliuice/Fluent-icon-theme](https://github.com/vinceliuice/Fluent-icon-theme),
-GPL-3.0) is the default: `Fluent-light` (dark panel icons, for the light top bar) in
+GPL-3.0) is the default: `Fluent-light` (dark panel icons, for a light wallpaper) in
 light mode and `Fluent-dark` in dark mode. It isn't packaged in Debian, so Vesper makes a
 package of a pinned upstream release (`src/vesper-icons-fluent`, `tools/build/fetch-fluent.sh`), and
 it inherits Breeze for icons it doesn't draw. It replaced Papirus (Milestone 1's first

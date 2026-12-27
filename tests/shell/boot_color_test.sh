@@ -88,12 +88,13 @@ def frame(name, above, bar, below, rgb=target):
     raw = b"".join(b"\0" + pixels[y * 300:(y + 1) * 300] for y in range(40))
     png(f"{name}.png", 100, 40, 8, 2, raw)
 
-# Overall fraction cutoff is 10% (400 of 4000 pixels); the top bar must be under half
-# sky (under 1200 of its 2400 pixels).
+# Overall fraction cutoff is 10% (400 of 4000 pixels); the top bar must be under 99%
+# sky (under 2376 of its 2400 pixels), and on the empty desktop at least 80% (1920).
 frame("dark", 0, 0, 0)
-# Overall 2790/4000; bar 1190/2400 = 0.4958. Counting row 3 or row 28 as bar would
-# give 1290/2500 = 0.516 and fail, so the row range is checked exactly.
-frame("desktop", 400, 1190, 1200)
+# Overall 2790/4000.
+frame("desktop", 0, 1920, 870)
+frame("bands", 400, 1190, 1200)           # for the row ranges
+frame("filled-bar", 0, 1919, 871)         # one pixel too many isn't sky
 frame("half-desktop", 0, 195, 1200)       # exactly half the final desktop fraction
 frame("dim-desktop", 0, 194, 1200)        # one pixel below half, still above 10%
 frame("recovered-desktop", 400, 911, 1200)  # exactly 90% of the original sky
@@ -109,12 +110,16 @@ frame("search-small", 0, 115, 1200)        # only 79/4000 pixels changed
 frame("dim-threshold", 0, 0, 199)
 frame("below-threshold", 0, 0, 399)        # overall 399/4000, bar 0
 frame("at-threshold", 0, 0, 400)
-# Exactly half the bar is sky, including both boundary rows. Dropping rows 4
-# and 27 together must not turn this rejection into a pass.
-sky_row = b"\0" + bytes(target) * 100
-black_row = bytes(301)
-png("bar-half.png", 100, 40, 8, 2,
-    black_row * 4 + sky_row * 6 + black_row * 12 + sky_row * 6 + black_row * 12)
+# The bar's icons are 25 pixels, just enough, in its first and last row: a range that leaves
+# one of them out finds too few. With 24 there are too few, unless the range also has a row
+# above or below the bar, which are black. Overall "bare-bar" is as much sky as "desktop".
+sky_row = bytes(target) * 100
+for name, last in [("bare-bar", 12), ("empty-bar", 11)]:
+    first_row = bytes(3 * 13) + bytes(target) * 87
+    last_row = bytes(3 * last) + bytes(target) * (100 - last)
+    below = [bytes(300)] * 7 + [bytes(3 * 85) + bytes(target) * 15] + [sky_row] * 4
+    rows = [bytes(300)] * 4 + [first_row] + [sky_row] * 22 + [last_row] + below
+    png(f"{name}.png", 100, 40, 8, 2, b"".join(b"\0" + row for row in rows))
 frame("lock-screen", 400, 2400, 1200)      # bare wallpaper everywhere
 # --diff counts a pixel only when a channel differs from black by more than 24.
 frame("diff-24", 400, 2400, 1200, (24, 24, 24))
@@ -197,12 +202,12 @@ check_rows() {
         exit 1
     fi
 }
-check_rows desktop 4 28 1190 2400
-check_rows desktop 0 4 400 400
-check_rows desktop 28 40 1200 1200
-check_rows desktop 0 40 2790 4000
-check_rows desktop 3 28 1290 2500
-check_rows desktop 4 29 1290 2500
+check_rows bands 4 28 1190 2400
+check_rows bands 0 4 400 400
+check_rows bands 28 40 1200 1200
+check_rows bands 0 40 2790 4000
+check_rows bands 3 28 1290 2500
+check_rows bands 4 29 1290 2500
 # Row 2 of the Up-filtered RGBA fixture needs the decoded row above it.
 check_rows 6-2 2 3 2 10
 echo 'PASS: row range counts only rows FIRST_ROW <= y < END_ROW'
@@ -1071,7 +1076,7 @@ boot_case() {
     # The harness's own timings: QEMU's start on its clock (0 here), the first desktop
     # frame and the result.
     expected_desktop=
-    if [ "$desktop_at_30" = desktop ] || [ "$desktop_at_30" = at-threshold ]; then expected_desktop=30; fi
+    case $desktop_at_30 in desktop|filled-bar|at-threshold) expected_desktop=30 ;; esac
     printf 'qemu_start_epoch=0\ndesktop_at=%s\nresult=%s\n' "$expected_desktop" "$reason" |
         cmp -s - "$output/boot-timing.txt" || {
             echo "FAIL: $name: boot-timing.txt does not record start, desktop and result:" >&2
@@ -1291,8 +1296,11 @@ typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
 boot_case 'idle lock screen at the end' desktop lock-screen 1 \
     '^desktop lost: final\.png top bar rows are 1\.0 bare sky'
-boot_case 'top bar half sky at the end' desktop bar-half 1 \
-    '^desktop lost: final\.png top bar rows are 0\.5 bare sky'
+boot_case 'too little in the top bar at the end' desktop empty-bar 1 \
+    '^desktop lost: final\.png top bar rows are 0\.99 bare sky'
+boot_case 'just enough in the top bar at the end' desktop bare-bar 0 "${light_pass}$"
+(boot_seconds=420 boot_case 'a top bar with a background' filled-bar filled-bar 1 \
+    '^the top bar has a background: only 0\.79958[0-9]* of its rows in baseline\.png is bare sky')
 boot_case 'desktop never appears' dark dark 1 '^desktop not reached:'
 boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
     "${light_pass}$"

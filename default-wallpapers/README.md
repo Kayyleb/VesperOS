@@ -4,7 +4,7 @@ The pictures in this folder are Vesper's backgrounds.
 
 | File | What it is |
 |---|---|
-| `light.jpg` or `light.png` | The default background in light mode |
+| `light.jpg` or `light.png` | The default background in light mode (the clock and icons at its top are dark there, so pick one that is light along the top) |
 | `dark.jpg` or `dark.png` | The default background in dark mode, also shown behind the login screen (its text is white, so pick a dark picture) |
 | any other `.jpg` or `.png` | An extra choice in Settings, Wallpaper, under the file's name (`misty-lake.jpg` becomes "Misty Lake") |
 

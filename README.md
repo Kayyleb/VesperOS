@@ -26,7 +26,7 @@ called **Vesper**.
 
 - **Debian 13 "trixie"** with **KDE Plasma 6** on Wayland, as a live image for USB or DVD (UEFI boot is tested in CI).
 - **The Vesper look:** light mode by default and dark mode, five accent colors, a
-  wallpaper with light and dark versions, a translucent top bar with tray and clock, and
+  wallpaper with light and dark versions, tray and clock right on the wallpaper at the top, and
   a floating dock that marks the active app with a bar in the accent color, and the
   [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons. Neutral is
   the default accent. The boot menu, login screen and installer are themed to match;
