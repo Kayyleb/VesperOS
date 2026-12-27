@@ -75,6 +75,14 @@ Item {
                 bar.opacityMode = mode;
                 compare(panel.backgroundHints, hints, "opacity " + mode);
             }
+            // Removed in Plasma's menu it is only taken out of the bar, until Undo puts it back.
+            for (const [mode, hints] of [[0, PlasmaCore.Types.NoBackground], [1, PlasmaCore.Types.DefaultBackground]]) {
+                bar.opacityMode = mode;
+                button.parent = null;
+                compare(panel.backgroundHints, PlasmaCore.Types.DefaultBackground, "removed, opacity " + mode);
+                button.parent = bar.contentItem;
+                compare(panel.backgroundHints, hints, "back, opacity " + mode);
+            }
             button.destroy();
             tryCompare(panel, "backgroundHints", PlasmaCore.Types.DefaultBackground);
         }
