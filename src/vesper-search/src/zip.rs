@@ -104,11 +104,11 @@ fn u16_at(bytes: &[u8], at: usize) -> u64 {
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u64 {
-    u16_at(bytes, at) | u16_at(bytes, at + 2) << 16
+    u16_at(bytes, at) | (u16_at(bytes, at + 2) << 16)
 }
 
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    u32_at(bytes, at) | u32_at(bytes, at + 4) << 32
+    u32_at(bytes, at) | (u32_at(bytes, at + 4) << 32)
 }
 
 impl<'a, S: Source + ?Sized> Zip<'a, S> {
