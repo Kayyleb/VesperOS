@@ -743,6 +743,7 @@ fn many_files_of_one_second_neither_starve_newer_ones_nor_drop_each_other() {
     home.read_and_clean();
     let kept = home.kept(20);
     assert!((3..18).contains(&kept.len()), "{kept:?}");
+    assert!((0..20).all(|i| home.doc(&format!("{i}.txt")).as_deref() != Some("evicted")));
     home.reading.read_now();
     home.read_and_clean();
     assert_eq!(home.kept(20), kept);
