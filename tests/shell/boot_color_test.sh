@@ -1095,7 +1095,7 @@ boot_case() {
     esac
     : >"$work/keys.expected"
     case $reason in
-        'UI checks exceeded their deadline'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|"the top bar or the dock is not Vesper's"*|'searching for Konsole opened '*|'Meta+1 did not '*|'Enter in the launcher'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded their deadline'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|"the top bar or the dock is not Vesper's"*|'searching for Konsole opened '*|'Meta+1 did not '*|'Enter in the launcher'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'search inside documents failed:'*|'switch back failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
