@@ -23,11 +23,12 @@
 # Created: 2026-12-23
 # License: GPL-3.0-or-later
 
-all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved texts baloo isbaloo openbaloo dark light report '
+all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved texts opentext baloo isbaloo openbaloo dark light report '
 
 # shellcheck disable=SC2154  # nonce: see above.
 probe=vesperprobe-$nonce.txt
 baloo_probe=balooprobe-$nonce.txt
+text_probe='Trip notes.txt'
 file=$0
 
 # On a lock, so two steps' lines never mix.
@@ -282,17 +283,23 @@ step_saved() {
 texts=${XDG_STATE_HOME:-$HOME/.local/state}/vesper/search/content.sqlite
 
 finds_text() {
-    vesper-search query "quokka$nonce" | grep -qx "$HOME/vespertext.txt"
+    vesper-search query "quokka$nonce" | grep -qx "$HOME/$text_probe"
 }
 
 # Search inside documents: a file found by a word that is only in its text.
 step_texts() {
     [ ! -e "$texts" ] || die 'there is a text index, though search inside documents was never on'
-    echo "A quokka$nonce sleeps here" >~/vespertext.txt || die "can't write vespertext.txt"
+    echo "Ask about the quokka$nonce. Pack sunscreen, a hat and the tickets, then water the plants." \
+        >~/"$text_probe" || die "can't write $text_probe"
     vesper-search ctl content on || die "can't turn search inside documents on"
     vesper-search ctl content now || die "can't have documents read now"
     wait_for 60 finds_text || die "no file found by its text; status: $(vesper-search ctl status 2>&1)"
     [ -e "$texts" ] || die 'the text index is not where it is looked for'
+}
+
+# The same in the launcher, which shows the text around the word (file-text-results.png).
+step_opentext() {
+    opened_by org.vesper.Search "$text_probe"
 }
 
 no_texts() {
