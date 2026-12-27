@@ -906,7 +906,8 @@ Every step's PR updates the README for what it ships, and only that.
      measured;
    - the matching text can be hidden since #229 (`content_snippets=false`, `ctl content snippets
      off`): then none is read for the results, and nobody waits for it. A sandboxed app may hide it,
-     not show it. The index is the same either way.
+     not show it. The index is the same either way. A version before 0.1.16 shows the text all the
+     same, and forgets the choice when it next saves the settings.
 4. **Office files** (before Settings, so the first version people see finds more than text
    and code; EPUB and HTML can follow later). The ZIP reader, the XML walkers, the HTML stripper.
    - Fixtures: a few small real files made once by LibreOffice, Word Online and Calibre,
