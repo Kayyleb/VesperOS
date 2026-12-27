@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Allow, FakeNotify, TempDir, changed, drain, set_mtime};
-use vesper_search::content::{Budget, Due, search_content};
+use vesper_search::content::{Budget, Due, Shown, search_content};
 use vesper_search::extract::{End, Worker};
 use vesper_search::extract_worker;
 use vesper_search::live::Engine;
@@ -29,7 +29,9 @@ use vesper_search::never_read::NeverRead;
 use vesper_search::policy::{Policy, with_real};
 use vesper_search::query::parse;
 use vesper_search::reading::{Limits, Names, Readers, Reading, Reason, State};
+use vesper_search::rules::Rules;
 use vesper_search::store::{Cleaning, Store};
+use vesper_search::text_search::{Gate, TextSearch};
 
 const NOW: i64 = 1_800_000_000;
 const PROGRAM: &str = env!("CARGO_BIN_EXE_vesper-search");
@@ -1100,6 +1102,45 @@ fn numbers_become_states_and_reasons() {
 fn damage(home: &Home, sql: &str) {
     let db = rusqlite::Connection::open(home.dir.path("content.sqlite")).unwrap();
     db.execute_batch(sql).unwrap();
+}
+
+/// An index that is up to date is hardly read by the writer, so a search meets damage first.
+#[test]
+fn damage_that_a_search_meets_has_the_index_made_again() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    let gate = Gate::new(&home.dir.path("index.sqlite"));
+    home.engine.store.let_in(Arc::clone(&gate));
+    let content = home.dir.path("content.sqlite");
+    home.engine.store.attach_content(&content).unwrap();
+    let place = home.path("");
+    let search = TextSearch::start(gate, Box::new(move |_| NeverRead::new(&place, &|_| None))).unwrap();
+    let rules = Arc::new(Rules::new(vec![home.path("")], Vec::new(), false));
+    let ask = || {
+        let asked = search.ask(&parse("armadillo"), 20, &rules, &Arc::default(), Instant::now());
+        asked.merge(Vec::new(), 20)
+    };
+    let snippet = |shown: &[Shown]| shown.first().and_then(|s| s.snippet.clone());
+    for _ in 0..200 {
+        if snippet(&ask()).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    damage(&home, "UPDATE bodies SET text = CAST(x'ff' AS TEXT)");
+    // Found, but its text can't be read. A busy computer may not get that far in time.
+    for _ in 0..20 {
+        assert_eq!(snippet(&ask()), None);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    home.read();
+    for _ in 0..200 {
+        if snippet(&ask()).is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the text is still damaged");
 }
 
 #[test]

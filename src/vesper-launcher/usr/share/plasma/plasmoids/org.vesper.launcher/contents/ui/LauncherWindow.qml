@@ -657,7 +657,10 @@ Kicker.DashboardWindow {
                                         text: row.model.description || ""
                                         font.pixelSize: 13
                                         color: tokens.sub
-                                        elide: Text.ElideMiddle
+                                        // A folder is told by its start and its end. In a document's
+                                        // text (search puts it in quotes, the folder after it) the
+                                        // word that was found is in the middle.
+                                        elide: text.startsWith("\u201c") ? Text.ElideRight : Text.ElideMiddle
                                         textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                     }

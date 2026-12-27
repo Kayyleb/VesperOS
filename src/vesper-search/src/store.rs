@@ -12,7 +12,7 @@
 //! Created: 2026-12-10
 //! License: GPL-3.0-or-later
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
@@ -30,6 +30,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params, para
 
 use crate::mime::MimeTable;
 use crate::query::Filters;
+use crate::text_search::{Gate, Key};
 
 /// Bumped when the schema changes; an index with another version is rebuilt.
 pub const SCHEMA_VERSION: i64 = 7;
@@ -449,6 +450,9 @@ impl FtsState {
 }
 
 pub struct Store {
+    /// Lets the search thread at the text index while it is attached here (the daemon's writer).
+    /// Before `conn`, so that a store that is dropped closes that thread's connection first.
+    pub(crate) key: OnceCell<Key>,
     pub(crate) conn: Connection,
     /// Rows were deleted since `take_deleted` was last called.
     deleted: Cell<bool>,
@@ -1295,6 +1299,7 @@ impl Store {
             return Err(Error::OldSchema);
         }
         Ok(Store {
+            key: OnceCell::new(),
             conn,
             deleted: Cell::new(false),
             mime: Arc::default(),
@@ -1320,6 +1325,7 @@ impl Store {
             return Err(Error::OldSchema);
         }
         Ok(Store {
+            key: OnceCell::new(),
             conn,
             deleted: Cell::new(false),
             mime: Arc::default(),
@@ -1327,6 +1333,12 @@ impl Store {
             notes: Cell::new(false),
             folder: None,
         })
+    }
+
+    /// From now on `gate` is open whenever the text index is attached here, and closed for good when
+    /// this store is dropped. To be called before it is attached.
+    pub fn let_in(&self, gate: Arc<Gate>) {
+        let _ = self.key.set(Key(gate));
     }
 
     pub fn open_in_memory() -> Result<Store> {
@@ -1383,6 +1395,7 @@ impl Store {
             return Err(if e.needs_rebuild() { e } else { Error::Unsupported });
         }
         let store = Store {
+            key: OnceCell::new(),
             conn,
             deleted: Cell::new(false),
             mime: Arc::clone(mime),

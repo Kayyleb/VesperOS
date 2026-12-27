@@ -57,5 +57,23 @@ Item {
             compare(runner.query, "", "and forgets what was typed");
             launcher.destroy();
         }
+
+        // Too long a line: a folder keeps its start and end, a document's text what was found.
+        function test_where_a_long_line_is_cut_off() {
+            const launcher = Qt.createComponent("main.qml").createObject(root);
+            const runner = Array.from(launcher.data).find(o => o.runners !== undefined);
+            launcher.toggle();
+            const field = find(launcher.window.mainItem, i => i.placeholderText !== undefined);
+            for (const [query, elide] of [["by name", Text.ElideMiddle], ["by text", Text.ElideRight]]) {
+                field.text = query;
+                let line = null;
+                tryVerify(() => {
+                    line = find(launcher.window.mainItem, i => i.text === runner.lines[query] && i.visible);
+                    return line !== null;
+                }, 2000, query);
+                compare(line.elide, elide, query);
+            }
+            launcher.destroy();
+        }
     }
 }

@@ -841,6 +841,15 @@ impl Store {
     #[doc(hidden)]
     pub fn attach_content_with(&self, path: &Path, prefix: Option<u32>) -> Result<()> {
         self.detach_content()?;
+        self.attach_or_make(path, prefix)?;
+        // Not before: until here the file may have been deleted and made again.
+        if let Some(key) = self.key.get() {
+            key.open();
+        }
+        Ok(())
+    }
+
+    fn attach_or_make(&self, path: &Path, prefix: Option<u32>) -> Result<()> {
         let path = follow_link(path)?;
         check_folder(path.parent().ok_or(Error::NotAnIndex)?)?;
         remove_stale_staging(&path);
@@ -950,10 +959,17 @@ impl Store {
 
     /// Detaches the content index, if it is attached.
     pub fn detach_content(&self) -> Result<()> {
+        // First, as the file may be deleted next.
+        if let Some(key) = self.key.get() {
+            key.close();
+        }
         if self.content.get() {
             // Fails inside a transaction, and then nothing has changed.
             if let Err(e) = self.conn.execute_batch("DETACH DATABASE content") {
                 if !self.conn.is_autocommit() {
+                    if let Some(key) = self.key.get() {
+                        key.open();
+                    }
                     return Err(e.into());
                 }
                 self.detach_unreadable()?;
@@ -2661,24 +2677,29 @@ pub fn merge(names: Vec<Hit>, content: &[Hit], total: usize) -> Vec<Shown> {
 /// diacritics); a document whose match it can't place, or not before `until`, keeps no
 /// snippet.
 pub fn snippets(store: &Store, text: &str, shown: &mut [Shown], until: Instant) -> Result<()> {
-    let Some(words) = query_words(text) else {
-        return Ok(());
-    };
     for s in shown.iter_mut().filter(|s| s.text) {
         if Instant::now() >= until {
             break;
         }
-        let doc: Option<String> = store
-            .conn
-            .prepare_cached(
-                "SELECT text FROM content.bodies
-                 WHERE id = (SELECT id FROM content.docs WHERE entry = ?1)",
-            )?
-            .query_row([s.hit.id], |r| r.get(0))
-            .optional()?;
-        s.snippet = doc.and_then(|doc| first_match(&doc, &words, until).map(|at| snippet_at(&doc, at)));
+        s.snippet = snippet(store, text, s.hit.id, until)?;
     }
     Ok(())
+}
+
+/// The snippet of one file, the names' entry `id`, as [`snippets`] cuts it.
+pub fn snippet(store: &Store, text: &str, id: i64, until: Instant) -> Result<Option<String>> {
+    let Some(words) = query_words(text) else {
+        return Ok(None);
+    };
+    let doc: Option<String> = store
+        .conn
+        .prepare_cached(
+            "SELECT text FROM content.bodies
+             WHERE id = (SELECT id FROM content.docs WHERE entry = ?1)",
+        )?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    Ok(doc.and_then(|doc| first_match(&doc, &words, until).map(|at| snippet_at(&doc, at))))
 }
 
 /// A token folded as FTS5's tokenizer folds it ([`TOKENIZE`]): case as SQLite folds it

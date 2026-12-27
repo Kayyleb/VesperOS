@@ -14,6 +14,11 @@ QtObject {
     property var runners
     property string query
     property int count: 0
+    /// The second line of the result for a query.
+    readonly property var lines: ({
+        "by name": "~/Documents/A folder/Another folder",
+        "by text": "\u201cthe text around the word that was found\u201d \u00b7 ~/Documents"
+    })
     readonly property Results results: Results {}
 
     function modelForRow(row) {
@@ -24,7 +29,7 @@ QtObject {
         count = 1;
         results.clear();
         if (query.trim() !== "")
-            results.append({ display: "found: " + query, decoration: "", description: "", group: "Files" });
+            results.append({ display: "found: " + query, decoration: "", description: lines[query] || "", group: "Files" });
         results.queryString = query;
     }
 }

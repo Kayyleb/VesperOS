@@ -3,9 +3,10 @@
 //! content-bench: measures the content index (step 1a of the content-search plan) on a
 //! generated corpus. Not a test: `tools/bench/content-bench.sh` runs it, in release mode.
 //!
-//!     content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced]
+//!     content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced] [--write]
 //!
-//! `--spaced` leaves Chinese, Japanese, Thai and Korean out.
+//! `--spaced` leaves Chinese, Japanese, Thai and Korean out. `--write` only writes the documents
+//! to DIR, a hundred to a folder, for `tools/bench/launcher-bench.sh`.
 //!
 //! DIR must be an empty folder only the user can write to; the indexes are made there
 //! and left for inspection (the wrapper deletes them). Documents are generated, never
@@ -321,7 +322,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dir = PathBuf::from(
         args.get(1)
-            .expect("usage: content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced]"),
+            .expect("usage: content-bench DIR [--docs N] [--prefix N] [--seed N] [--spaced] [--write]"),
     );
     let opt = |name: &str| {
         args.iter()
@@ -348,6 +349,16 @@ fn main() {
         for _ in 0..3 {
             planted.push((rng.below(docs), w.as_str()));
         }
+    }
+
+    if args.iter().any(|a| a == "--write") {
+        for i in 0..docs {
+            let folder = dir.join(format!("f{:03}", i / 100));
+            std::fs::create_dir_all(&folder).unwrap();
+            let (_, text) = document(&langs, seed, i, &planted);
+            std::fs::write(folder.join(format!("doc{i:05}.txt")), text).unwrap();
+        }
+        return;
     }
 
     let names_db = dir.join("index.sqlite");

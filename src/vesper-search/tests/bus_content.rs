@@ -101,7 +101,7 @@ fn power_changed(on_battery: bool) -> Message {
     .append3(UPOWER, changed, Vec::<String>::new())
 }
 
-/// The files with a text that has `word`, as the index itself has it: nothing shows them yet.
+/// The files with a text that has `word`, as the index itself has it.
 fn with_word(env: &Env, word: &str) -> i64 {
     let db = Connection::open_with_flags(texts_file(env), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let sql = "SELECT count(*) FROM texts WHERE texts MATCH ?1";
@@ -784,5 +784,51 @@ fn the_text_index_is_cleaned_when_away_or_at_once_for_a_skipped_folder() {
     wait("the clean-up at once", 20, || cleaned() == 2);
     assert_eq!(number(&c, "content_docs"), 1);
     d.assert_private(&env, &["a.txt", "armadillo", "private"]);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// In the launcher: by what the documents say, as long as that is on and the folder isn't left out.
+#[test]
+fn the_launcher_finds_documents_by_their_text() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "There is an armadillo here.");
+    document(&env, "diary/b.txt", "a pangolin");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    wait("power", 20, || number(&c, "on_ac") == 1);
+    c.control("ReadContentNow").unwrap();
+    wait("both texts", 20, || number(&c, "content_docs") == 2);
+    wait("the text around the match", 20, || {
+        let found = c.find("armadillo");
+        assert!(found.len() <= 1);
+        found.first().is_some_and(|i| i.subtext != "~")
+    });
+    let item = c.find("armadillo").remove(0);
+    assert_eq!(item.text, "a.txt");
+    assert_eq!(item.category_relevance, 30);
+    assert!(item.relevance < 0.56);
+    c.wait_match("pangolin", "b.txt");
+
+    // Left out: not even while its text is still there.
+    c.ok("AddContentExclude", env.home().join("diary").to_str().unwrap());
+    assert_eq!(c.names("pangolin"), [""; 0]);
+
+    let holds = |what: &str| {
+        let fds = fs::read_dir(format!("/proc/{}/fd", d.child.id())).unwrap();
+        fds.flatten()
+            .filter_map(|fd| fs::read_link(fd.path()).ok())
+            .any(|file| file.to_string_lossy().contains(what))
+    };
+    assert!(holds("content.sqlite"));
+    // Off: deleted, and nobody holds the deleted file.
+    c.ok("SetContent", false);
+    assert!(!holds("content.sqlite"));
+    assert!(!texts_file(&env).exists());
+    assert_eq!(c.names("armadillo"), [""; 0]);
+    c.wait_match("a.txt", "a.txt");
+    assert!(!holds("content.sqlite"));
+    d.assert_private(&env, &["armadillo", "pangolin"]);
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
