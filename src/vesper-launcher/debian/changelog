@@ -1,3 +1,10 @@
+vesper-launcher (0.1.2-1+deb13) trixie; urgency=medium
+
+  * A result's line with text from a document is cut off at its end, so that
+    the word that was found stays in sight
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 16:10:00 +0000
+
 vesper-launcher (0.1.1-1+deb13) trixie; urgency=medium
 
   * Every file says what it is, who wrote it and when

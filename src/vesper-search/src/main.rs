@@ -81,6 +81,7 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "extract-worker") {
         vesper_search::extract_worker::main()
     }
+    vesper_search::name_no_text_in_panics();
     match run(std::env::args_os().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Fail::Usage(m)) => {

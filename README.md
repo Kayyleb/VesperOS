@@ -40,7 +40,7 @@ called **Vesper**.
   terminal or KRunner:
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
 
-<p align="center">
+<p>
   <img src="docs/screenshots/vesper-settings.png" alt="Vesper Settings, with the accent bar under its dock icon" width="49%">
   <img src="docs/screenshots/file-search.png" alt="Settings, File Search: Vesper's search in use, its status, folders and options" width="49%">
 </p>
@@ -50,6 +50,14 @@ called **Vesper**.
   actions. With no query it shows an app grid with category chips. It keeps no search history. Files are
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search,
   Baloo Settings.
+- **Search inside documents (in progress, off by default):** Vesper's own search can also find
+  text files by what they say, all on this computer. Switch to it in Settings, File Search,
+  then run `vesper-search ctl content on`; a switch in Settings and office files come later.
+
+<p>
+  <img src="docs/screenshots/launcher-documents.png" alt="The launcher finds Trip notes.txt by the word sunscreen in its text" width="49%">
+</p>
+
 - **Apps:** Brave Origin as the only browser (downloaded from Brave and installed the first
   time you open it, with no password; that takes an internet connection), Marknote for notes,
   Dolphin (hidden files shown), Konsole, Haruna for video, Elisa for music, and Discover
@@ -143,7 +151,7 @@ computer's boot menu next to the other system.
 |---|---|
 | `auto/config` | live-build settings |
 | `config/` | Package lists, build hooks, and files copied into the image |
-| `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them). It can also read text documents in the background, off unless you turn it on (`vesper-search ctl content on`; `content off` deletes what it kept): `vesper-search query` then finds them by what they say, the launcher doesn't yet (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and Settings, File Search or `vesper-file-search vesper` switches to it for a trial and starts the service) |
+| `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them). It can also read text documents in the background, off unless you turn it on (`vesper-search ctl content on`; `content off` deletes what it kept): the launcher (with this search switched on, below) and `vesper-search query` then find them by what they say too (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and Settings, File Search or `vesper-file-search vesper` switches to it for a trial and starts the service) |
 | `src/vesper-icons-fluent/` | How the [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons become a package: upstream's release, pinned in `tools/build/fetch-fluent.sh`, with Vesper's changes |
 | `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with one fix of ours, so that "Install alongside" lines Vesper's partitions up with the disk |
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |

@@ -567,8 +567,8 @@ for program, body in {
             # Read when asked for: finding it before that isn't what the step tries.
             'ctl content now') [ "$FAILURE" = no-text ] || touch "$GUEST/texts-read" ;;
             'query quokka'*)
-                if [ -e "$GUEST/texts-read" ] && grep -q "$2" "$HOME/vespertext.txt"; then
-                    printf '%s\n' "$HOME/vespertext.txt" "    A $2 sleeps here"
+                if [ -e "$GUEST/texts-read" ] && grep -q "$2" "$HOME/Trip notes.txt"; then
+                    printf '%s\n' "$HOME/Trip notes.txt" "    Ask about the $2."
                 fi ;;
             *) [ "$FAILURE" = missing-result ] || echo "stub-index $*" ;;
         esac""",
@@ -676,7 +676,7 @@ class KRunner:
         # Until it is over, or waits for what the harness does next.
         name = re.search(r" (\w+)(?: \d)?$", words[-1] if words[1] == "-c" else text)
         word = {"welcome": "single", "finish": "open", "apps": "panels", "openvesper": "watching",
-                "openbaloo": "watching"}.get(name and name[1])
+                "opentext": "watching", "openbaloo": "watching"}.get(name and name[1])
         words_said = len([line for line in said() if line.split()[0] == word])
         wait_real(lambda: self.done() or settings_tried.exists() or
                   len([line for line in said() if line.split()[0] == word]) > words_said)
@@ -867,14 +867,17 @@ class Screen:
         elif key == "ret" and self.probes():
             assert now - self.launcher["typed"] >= 5
             self.files += 1
-            if (home / text).is_file() and failure != "missing-result":
+            search = "vesper" if "=true" in config.read_text() else "baloo"
+            found = [home / text] if (home / text).is_file() else []
+            if search == "vesper" and (guest / "texts-read").exists() and failure != "launcher-no-text":
+                found = found or [file for file in home.glob("*.txt") if text in file.read_text()]
+            if found and failure != "missing-result":
                 self.launcher = None
-                search = "vesper" if "=true" in config.read_text() else "baloo"
                 if failure == f"stale-{search}":  # The launcher missed the switch.
                     search = "baloo" if search == "vesper" else "vesper"
                 if failure != "no-window":
-                    self.editor = {"opened": now, "text": (home / text).read_text()}
-                    self.show("org.kde.kwrite", f"{text} - KWrite")
+                    self.editor = {"opened": now, "text": found[0].read_text()}
+                    self.show("org.kde.kwrite", f"{found[0].name} - KWrite")
                 opened_from.write_text({"vesper": "org.vesper.Search", "baloo": "org.kde.runners.baloo"}[search])
                 wait_real(krunner.done)
         elif key == "tab":
@@ -929,7 +932,7 @@ class Screen:
             target = home / "other.txt" if failure == "wrong-file" else self.probe()
             target.write_text((text[:9] if failure == "lost-keys" and self.files == 1 else text) + "\n")
         elif key == "alt-f4":
-            assert re.fullmatch(r"ok \d+ (saved|openbaloo)", said()[-1]), said()
+            assert re.fullmatch(r"ok \d+ (saved|opentext|openbaloo)", said()[-1]), said()
             self.editor = None
             self.close(now, "editor")
         elif char:
@@ -1137,7 +1140,7 @@ boot_case() {
 # What the guest said in a run that passed, without the steps' output: every step began once,
 # in this order, and ended well. A second try may add steps.
 check_steps() {
-    set -- welcome endinstaller finish apps vesper newfile openvesper saved texts baloo isbaloo openbaloo
+    set -- welcome endinstaller finish apps vesper newfile openvesper saved texts opentext baloo isbaloo openbaloo
     if [ -n "${dark_after:-}" ]; then set -- "$@" dark; fi
     if [ "${boot_seconds:-31}" -ge 420 ]; then set -- "$@" light; fi
     n=0
@@ -1148,7 +1151,7 @@ check_steps() {
             welcome) printf '%s\n' "single $n $step" "installer $n $step" ;;
             finish) echo "open $n $step" ;;
             apps) printf "%s $n $step\n" panels konsole konsoleclosed dock dockclosed 'grid'; ;;
-            openvesper | openbaloo) echo "watching $n $step" ;;
+            openvesper | opentext | openbaloo) echo "watching $n $step" ;;
             vesper | baloo) echo "page $n $step" ;;
         esac
         echo "ok $n $step"
@@ -1204,7 +1207,7 @@ check_keys() {
     printf 'PASS: %s\n' "$name"
 }
 
-light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, dock and app grid opened apps \(org\.kde\.kate\), indexed file opened and saved, file found by its text, switched in Settings and back'
+light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, dock and app grid opened apps \(org\.kde\.kate\), indexed file opened and saved, file found by its text, in the launcher too, switched in Settings and back'
 boot_case 'desktop stays visible' desktop desktop 0 \
     "${light_pass}$"
 if grep '^::warning' "$work/out"; then echo 'FAIL: a clean run warns' >&2; exit 1; fi
@@ -1386,6 +1389,8 @@ done
 
 (launcher_failure=no-text boot_case 'no file found by its text' desktop desktop 1 \
     '^search inside documents failed: the guest did not find a file by its text.* The guest says: no file found by its text; status: stub-index ctl status')
+(launcher_failure=launcher-no-text boot_case 'the launcher finds no file by its text' desktop desktop 1 \
+    '^file probe failed: the launcher did not open the file from the search in use \(file-text-results\.png\)')
 (launcher_failure=text-stays boot_case 'the text of documents stays' desktop desktop 1 \
     '^switch back failed: .* The guest says: the text of documents is still there')
 
