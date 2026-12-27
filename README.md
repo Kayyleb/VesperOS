@@ -40,7 +40,7 @@ called **Vesper**.
   terminal or KRunner:
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
 
-<p align="center">
+<p>
   <img src="docs/screenshots/vesper-settings.png" alt="Vesper Settings, with the accent bar under its dock icon" width="49%">
   <img src="docs/screenshots/file-search.png" alt="Settings, File Search: Vesper's search in use, its status, folders and options" width="49%">
 </p>
@@ -50,6 +50,14 @@ called **Vesper**.
   actions. With no query it shows an app grid with category chips. It keeps no search history. Files are
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search,
   Baloo Settings.
+- **Search inside documents (in progress, off by default):** Vesper's own search can also find
+  text files by what they say, all on this computer. Switch to it in Settings, File Search,
+  then run `vesper-search ctl content on`; a switch in Settings and office files come later.
+
+<p>
+  <img src="docs/screenshots/launcher-documents.png" alt="The launcher finds Trip notes.txt by the word sunscreen in its text" width="49%">
+</p>
+
 - **Apps:** Brave Origin as the only browser (downloaded from Brave and installed the first
   time you open it, with no password; that takes an internet connection), Marknote for notes,
   Dolphin (hidden files shown), Konsole, Haruna for video, Elisa for music, and Discover
