@@ -197,8 +197,9 @@ as an extra layer.
   - a file isn't blamed when its helper was told to stop (logout, Ctrl+C) or ran out of
     processor time that earlier files used. After a SIGKILL, which may have been the kernel
     out of memory, the caller tries the file once more with a new helper;
-  - for step 2a: the unit needs `LimitCPU=60:61`, or running out of processor time looks like
-    any SIGKILL. And a helper that systemd started isn't the daemon's child, so how it ended
+  - the helper's limit on processor time is 60:61 seconds: a signal that says so at the first, or
+    running out would look like any SIGKILL. (In its unit, where it is process 1, the kernel
+    skips that signal, and it ends at 61.) And a helper that systemd started isn't the daemon's child, so how it ended
     has to come from somewhere else;
   - a long text is cut between two words;
   - the faults aren't behind a Cargo feature: the test program starts itself as a helper with
@@ -571,7 +572,7 @@ What removes a text:
   as M3's `Reindex` walks at once because the user asked. The boot test and the latency
   gate use it, so the image needs no test-only idle switch. Deletes of stale text happen
   at once, on any power. **What that means for people:** an edited document can't be found
-  by its text until the computer has next been idle on AC; the Settings text says so. One worker at a time, idle CPU and I/O class, plus a pause
+  by its text until the computer has next been idle on AC; the Settings text says so. One worker at a time, after the user's programs (decision 3), plus a pause
   between files so NVMe's `none` scheduler doesn't hide the load.
 - **Memory:** the daemon with content on stays under 80 MB idle (M3's is 50 MB); measured in
   2a, as 1a didn't.

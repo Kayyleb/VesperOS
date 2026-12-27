@@ -52,7 +52,7 @@ SystemCallFilter=~@aio
 SystemCallFilter=~kill tkill tgkill pidfd_send_signal rt_sigqueueinfo rt_tgsigqueueinfo
 
 # What it may use. The helper sets the same limits itself, but not the one on the memory of
-# the whole unit. At 60 seconds of processor time it gets a signal that says so.
+# the whole unit.
 MemoryMax=768M
 MemorySwapMax=0
 TasksMax=4
