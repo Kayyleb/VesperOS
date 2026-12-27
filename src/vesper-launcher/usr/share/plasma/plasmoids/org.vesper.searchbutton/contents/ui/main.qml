@@ -3,6 +3,8 @@
 // Top bar search button: opens the Vesper launcher the way the Meta key does, by asking
 // plasmashell to activate its launcher applet (org.vesper.launcher in the dock).
 //
+// It also takes the bar's background away (see the Binding below).
+//
 // Author: Kayyleb
 // Created: 2026-12-10
 // License: GPL-3.0-or-later
@@ -11,6 +13,7 @@ import QtQuick
 import QtQuick.Layouts
 
 import org.kde.kirigami as Kirigami
+import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 import org.kde.plasma.workspace.dbus as DBus
 
@@ -20,6 +23,16 @@ PlasmoidItem {
     preferredRepresentation: fullRepresentation
     compactRepresentation: null
     toolTipMainText: i18n("Search")
+
+    // The top bar is only its icons and the clock, right on the wallpaper: no fill, no edge, no
+    // shadow, no blur. The theme can't say so, because all panels share its shadow, and the dock
+    // keeps that. A bar without this button, or at another edge, has Plasma's usual background.
+    Binding {
+        target: Plasmoid.containment
+        property: "backgroundHints"
+        value: PlasmaCore.Types.NoBackground
+        when: Plasmoid.location === PlasmaCore.Types.TopEdge
+    }
 
     function openLauncher() {
         DBus.SessionBus.asyncCall({

@@ -1,0 +1,10 @@
+# qmldir
+#
+# Tells QML what is in the made-up module org.kde.plasma.core.
+#
+# Author: Kayyleb
+# Created: 2026-12-27
+# License: GPL-3.0-or-later
+
+module org.kde.plasma.core
+Types 2.0 Types.qml

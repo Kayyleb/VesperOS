@@ -1,3 +1,10 @@
+vesper-launcher (0.1.3-1+deb13) trixie; urgency=medium
+
+  * The top bar has no background, edge or shadow of its own any more: its
+    icons and the clock are right on the wallpaper
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 18:38:27 +0000
+
 vesper-launcher (0.1.2-1+deb13) trixie; urgency=medium
 
   * A result's line with text from a document is cut off at its end, so that

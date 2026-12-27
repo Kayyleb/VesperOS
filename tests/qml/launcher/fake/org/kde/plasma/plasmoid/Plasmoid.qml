@@ -12,5 +12,10 @@ import QtQuick
 QtObject {
     property int formFactor
     property string icon
+    // The panel or desktop that holds the applet, and where that is.
+    property int location
+    property QtObject containment: QtObject {
+        property int backgroundHints: 1
+    }
     signal activated
 }

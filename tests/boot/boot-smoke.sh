@@ -5,8 +5,8 @@
 # QEMU must stay up for the full duration. With EXPECT_COLOR (#rrggbb), any
 # captured frame with >=10% of pixels within 6 per RGB channel qualifies, and
 # final.png must qualify too and show the top bar: in its rows 4..27 (the 32 px
-# bar) under half the pixels may be bare sky. An idle lock screen shows only the
-# wallpaper there, a blank display no sky at all.
+# bar) at least 1% of the pixels must be something else than bare sky: its icons and clock
+# (about 4%). An idle lock screen shows only the wallpaper there, a blank display no sky at all.
 # Where the test needs the guest to run something, it types one short line into KRunner that
 # names a step of guest-steps.sh, which QEMU hands to the guest as a file (-fw_cfg). The
 # steps run in the user's session and answer on the second UART; see that file's top, and
@@ -22,7 +22,8 @@
 # over Welcome (the screen changes beside Welcome and where Welcome is). The guest ends calamares and waits until
 # vesper-install has cleaned up. Tab and Enter on "Try it first" must leave the same window
 # open on its other page, and only Tab and Enter on "Start using Vesper" close it; then
-# baseline.png is taken: the empty desktop.
+# baseline.png is taken: the empty desktop. Its top bar must have no background of its own:
+# at least 80% of the same rows is bare sky.
 # Which app a window belongs to is KWin's word (the guest asks it), never the colors of a
 # frame alone: those say that something shows, and that the desktop is back.
 # With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
@@ -344,13 +345,13 @@ check_final() {
 }
 
 light_visible() {
-    LC_ALL=C awk -v f="$final_fraction" -v bar="$final_bar" 'BEGIN { exit !(f >= 0.10 && bar < 0.5) }'
+    LC_ALL=C awk -v f="$final_fraction" -v bar="$final_bar" 'BEGIN { exit !(f >= 0.10 && bar < 0.99) }'
 }
 
 check_light_frame() {
     LC_ALL=C awk -v f="$final_fraction" 'BEGIN { exit !(f >= 0.10) }' ||
         fail "desktop lost: reached at ${desktop_at}s, but final.png has fraction $final_fraction near $expect_color (lock screen or display off?)"
-    LC_ALL=C awk -v f="$final_bar" 'BEGIN { exit !(f < 0.5) }' ||
+    LC_ALL=C awk -v f="$final_bar" 'BEGIN { exit !(f < 0.99) }' ||
         fail "desktop lost: final.png top bar rows are $final_bar bare sky (idle lock screen?)"
 }
 
@@ -581,6 +582,8 @@ check_welcome() {
         ui_sleep 3
         capture baseline.png "$elapsed"
         if light_visible; then
+            LC_ALL=C awk -v bar="$final_bar" 'BEGIN { exit !(bar >= 0.8) }' ||
+                fail "the top bar has a background: only $final_bar of its rows in baseline.png is bare sky"
             light_baseline=baseline.png
             return
         fi

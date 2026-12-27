@@ -47,7 +47,9 @@ package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` pa
   slideshow, logo (the app icon) and welcome image.
 - `tools/gen/plasmatheme.py` writes the `Vesper` Plasma theme: the translucent dock and top
   bar frames (with an opaque variant for when a window covers them), task highlights and
-  popup frames. Their colors follow the active color scheme.
+  popup frames. Their colors follow the active color scheme. The top bar as Vesper sets it up shows
+  none of its frame, only its icons and the clock: its search button (`org.vesper.searchbutton`)
+  asks Plasma for a panel without a background.
 - `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, logo, "Vesper", version) and
   the GRUB and isolinux menu colors.
 
