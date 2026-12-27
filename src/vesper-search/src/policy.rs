@@ -17,6 +17,7 @@
 //! content_max_mb=1024
 //! root=/home/u
 //! exclude=/home/u/Private
+//! content_exclude=/home/u/Diary
 //! ```
 //!
 //! A path may hold any byte but NUL, so values are escaped: `\\` for a backslash, and
@@ -52,6 +53,8 @@ pub struct Policy {
     pub content: bool,
     /// How large that index may get, in MiB. Then the oldest documents make room.
     pub content_max_mb: u32,
+    /// Folders whose files are found by name, but whose text isn't read.
+    pub content_excludes: Vec<PathBuf>,
 }
 
 pub const CONTENT_MAX_MB: u32 = 1024;
@@ -109,6 +112,7 @@ impl Policy {
             remember_opens: false,
             content: false,
             content_max_mb: CONTENT_MAX_MB,
+            content_excludes: Vec::new(),
         }
     }
 
@@ -121,6 +125,7 @@ impl Policy {
             remember_opens: false,
             content: false,
             content_max_mb: CONTENT_MAX_MB,
+            content_excludes: Vec::new(),
         };
         for (i, line) in text.split(|&b| b == b'\n').enumerate() {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -147,17 +152,17 @@ impl Policy {
                         .filter(|mb| CONTENT_MB.contains(mb))
                         .ok_or_else(bad)?;
                 }
-                b"root" | b"exclude" => {
+                b"root" | b"exclude" | b"content_exclude" => {
                     let path = PathBuf::from(OsString::from_vec(unescape(value).ok_or_else(bad)?));
                     // Only absolute paths: a relative one would depend on the daemon's
                     // working folder.
                     if !path.is_absolute() {
                         return Err(bad());
                     }
-                    let list = if key == b"root" {
-                        &mut p.roots
-                    } else {
-                        &mut p.excludes
+                    let list = match key {
+                        b"root" => &mut p.roots,
+                        b"exclude" => &mut p.excludes,
+                        _ => &mut p.content_excludes,
                     };
                     if !list.contains(&path) {
                         list.push(path);
@@ -184,7 +189,11 @@ impl Policy {
             )
             .as_bytes(),
         );
-        for (key, list) in [("root", &self.roots), ("exclude", &self.excludes)] {
+        for (key, list) in [
+            ("root", &self.roots),
+            ("exclude", &self.excludes),
+            ("content_exclude", &self.content_excludes),
+        ] {
             for path in list {
                 out.extend_from_slice(key.as_bytes());
                 out.push(b'=');
@@ -268,6 +277,8 @@ pub enum Edit {
     RemoveRoot(PathBuf),
     AddExclude(PathBuf),
     RemoveExclude(PathBuf),
+    AddContentExclude(PathBuf),
+    RemoveContentExclude(PathBuf),
 }
 
 /// Why an edit was refused. No path in the text: it can end up in logs.
@@ -356,10 +367,31 @@ impl Policy {
                 checked(&p)?;
                 add(&mut self.excludes, p)
             }
+            Edit::AddContentExclude(p) => {
+                checked(&p)?;
+                add(&mut self.content_excludes, p)
+            }
+            Edit::RemoveContentExclude(p) => remove(&mut self.content_excludes, &p),
             Edit::RemoveRoot(p) => remove(&mut self.roots, &p),
             Edit::RemoveExclude(p) => remove(&mut self.excludes, &p),
         })
     }
+}
+
+/// `paths`, and where those that are links or below one lead: either may be what is looked at.
+pub fn with_real(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for path in paths {
+        for p in [Some(path.clone()), fs::canonicalize(path).ok()]
+            .into_iter()
+            .flatten()
+        {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+    }
+    all
 }
 
 /// The policy file's folder, made (private) if it isn't there.
@@ -516,9 +548,10 @@ mod tests {
             remember_opens: true,
             content: true,
             content_max_mb: 200,
+            content_excludes: vec!["/home/u/x\ny".into()],
         };
         let text = p.to_text();
-        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 10);
+        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 11);
         assert_eq!(Policy::parse(&text).unwrap(), p);
     }
 

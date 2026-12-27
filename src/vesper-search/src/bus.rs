@@ -79,6 +79,8 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="RemoveRoot"><arg name="path" type="s" direction="in"/></method>
     <method name="AddExclude"><arg name="path" type="s" direction="in"/></method>
     <method name="RemoveExclude"><arg name="path" type="s" direction="in"/></method>
+    <method name="AddContentExclude"><arg name="path" type="s" direction="in"/></method>
+    <method name="RemoveContentExclude"><arg name="path" type="s" direction="in"/></method>
     <method name="ResetPolicy"/>
     <method name="UnwatchedFolders"><arg name="paths" type="as" direction="out"/></method>
     <method name="Pause"/>
@@ -710,29 +712,31 @@ impl Bus<'_> {
                 Err(_) => invalid(msg),
             },
             "ForgetOpens" => return self.forget_opens(msg),
-            "AddRoot" | "AddExclude" => match path_arg() {
+            "AddRoot" | "AddExclude" | "AddContentExclude" => match path_arg() {
                 Some(p) => {
                     let p = PathBuf::from(p);
-                    let e = if member == "AddRoot" {
-                        Edit::AddRoot(p)
-                    } else {
-                        Edit::AddExclude(p)
+                    let e = match member {
+                        "AddRoot" => Edit::AddRoot(p),
+                        "AddExclude" => Edit::AddExclude(p),
+                        _ => Edit::AddContentExclude(p),
                     };
                     return self.edit(e, msg);
                 }
                 None => invalid(msg),
             },
-            "RemoveRoot" | "RemoveExclude" => match path_arg().as_deref().and_then(unescape_path) {
-                Some(p) => {
-                    let e = if member == "RemoveRoot" {
-                        Edit::RemoveRoot(p)
-                    } else {
-                        Edit::RemoveExclude(p)
-                    };
-                    return self.edit(e, msg);
+            "RemoveRoot" | "RemoveExclude" | "RemoveContentExclude" => {
+                match path_arg().as_deref().and_then(unescape_path) {
+                    Some(p) => {
+                        let e = match member {
+                            "RemoveRoot" => Edit::RemoveRoot(p),
+                            "RemoveExclude" => Edit::RemoveExclude(p),
+                            _ => Edit::RemoveContentExclude(p),
+                        };
+                        return self.edit(e, msg);
+                    }
+                    None => invalid(msg),
                 }
-                None => invalid(msg),
-            },
+            }
             "ResetPolicy" => {
                 let p = Policy::default_for(&self.opts.home, &self.mountinfo);
                 return self.set_policy(p, msg);
@@ -1421,6 +1425,10 @@ fn policy_map(p: &Policy) -> PropMap {
         "excludes".into(),
         Variant(Box::new(paths(&p.excludes)) as Box<dyn RefArg>),
     );
+    map.insert(
+        "content_excludes".into(),
+        Variant(Box::new(paths(&p.content_excludes)) as Box<dyn RefArg>),
+    );
     map
 }
 
@@ -1443,7 +1451,7 @@ fn widens(member: &str, msg: &Message) -> bool {
     match member {
         "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" => true,
         // More of the texts are kept, or many are lost.
-        "SetContentMaxMb" => true,
+        "SetContentMaxMb" | "RemoveContentExclude" => true,
         "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => msg.read1::<bool>().unwrap_or(true),
         _ => false,
     }
@@ -1463,7 +1471,12 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
         (CONTROL_PATH, CONTROL | "", m) => match m {
             "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => Some("b"),
             "SetContentMaxMb" => Some("u"),
-            "AddRoot" | "AddExclude" | "RemoveRoot" | "RemoveExclude" => Some("s"),
+            "AddRoot"
+            | "AddExclude"
+            | "RemoveRoot"
+            | "RemoveExclude"
+            | "AddContentExclude"
+            | "RemoveContentExclude" => Some("s"),
             "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex"
             | "ForgetOpens" | "ReadContentNow" => Some(""),
             _ => None,

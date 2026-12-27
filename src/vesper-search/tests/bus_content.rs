@@ -419,6 +419,65 @@ fn is_on(env: &Env) -> bool {
 }
 
 #[test]
+fn a_folder_can_be_left_out_and_taken_in_again() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    document(&env, "diary/b.txt", "a pangolin");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (_d, c) = start(&env, &compositor, true);
+    wait("power", 20, || number(&c, "on_ac") == 1);
+    c.control("ReadContentNow").unwrap();
+    wait("both texts", 20, || number(&c, "content_docs") == 2);
+    assert!(run(&env, &["query", "pangolin"]).contains("diary/b.txt"));
+
+    let diary = env.home().join("diary");
+    let diary = diary.to_str().unwrap();
+    run(&env, &["ctl", "content", "exclude", diary]);
+    wait("the text to go", 20, || with_word(&env, "pangolin") == 0);
+    // Counted once a second at most.
+    wait("the status to say so", 5, || number(&c, "content_docs") == 1);
+    assert!(!run(&env, &["query", "pangolin"]).contains("b.txt"));
+    // By name as before, in the launcher too.
+    assert!(run(&env, &["query", "b.txt"]).contains("diary/b.txt"));
+    c.wait_match("b.txt", "b.txt");
+    let policy = run(&env, &["ctl", "policy"]);
+    assert!(
+        policy.ends_with(&format!("\ncontent_exclude: {diary}\n")),
+        "{policy}"
+    );
+    // Asked for, it still isn't read.
+    c.control("ReadContentNow").unwrap();
+    stays(&c, 1);
+
+    run(&env, &["ctl", "content", "include", diary]);
+    c.control("ReadContentNow").unwrap();
+    wait("the text to come back", 20, || with_word(&env, "pangolin") == 1);
+    assert!(!run(&env, &["ctl", "policy"]).contains("content_exclude"));
+}
+
+/// The query looks at the policy itself: the daemon may not have come to deleting the text yet.
+#[test]
+fn a_query_shows_no_text_from_a_folder_that_was_just_left_out() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "diary/b.txt", "a pangolin");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    wait("power", 20, || number(&c, "on_ac") == 1);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    assert!(run(&env, &["query", "pangolin"]).contains("b.txt"));
+    let diary = env.home().join("diary");
+    run(&env, &["ctl", "content", "exclude", diary.to_str().unwrap()]);
+    assert_eq!(with_word(&env, "pangolin"), 1);
+    assert!(!run(&env, &["query", "pangolin"]).contains("b.txt"));
+}
+
+#[test]
 fn it_is_turned_on_and_off_while_the_daemon_runs() {
     let Some(env) = Env::new() else { return };
     document(&env, "a.txt", "an armadillo");

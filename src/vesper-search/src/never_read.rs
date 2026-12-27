@@ -27,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 pub enum Why {
     /// It, or a folder above it, is hidden.
     Hidden,
-    /// In a folder for keys, passwords or programs' own data.
+    /// In a folder for keys, passwords or programs' own data, or in one that the user chose.
     PrivateFolder,
     /// Its name, or a folder's, looks like keys or passwords.
     SecretName,
@@ -144,6 +144,16 @@ impl NeverRead {
             .filter(|h| Path::new(h).is_absolute())
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "HOME isn't set"))?;
         NeverRead::new(Path::new(&home), &|name| std::env::var_os(name))
+    }
+
+    /// With `places` that the user chose besides (`content_exclude` in the policy), links in them
+    /// followed already ([`crate::policy::with_real`]): this is asked often, and a place may be on a
+    /// network drive that doesn't answer.
+    pub fn with(mut self, places: &[PathBuf]) -> NeverRead {
+        self.private.extend_from_slice(places);
+        self.private.sort();
+        self.private.dedup();
+        self
     }
 
     /// Whether home itself is such a place, so that nothing in it is read: one of the variables

@@ -27,6 +27,7 @@ fn policy(roots: &[&Path], excludes: &[&Path], hidden: bool) -> Policy {
         remember_opens: false,
         content: false,
         content_max_mb: 1024,
+        content_excludes: Vec::new(),
     }
 }
 

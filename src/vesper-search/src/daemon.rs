@@ -18,9 +18,9 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ use crate::inotify::Inotify;
 use crate::live::{Engine, Gate, Notify, STEP};
 use crate::mime::MimeTable;
 use crate::never_read::NeverRead;
-use crate::policy::Policy;
+use crate::policy::{Policy, with_real};
 use crate::reading::{self, Names, Readers, Reading, Reason};
 use crate::store::{self, Rewrite, Store};
 
@@ -366,6 +366,7 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
                 readers,
                 deferred: Vec::new(),
                 paused: false,
+                content_excludes: Arc::default(),
             };
             if let Err(e) = w.run(policy) {
                 let _ = notes.send(Note::Fatal(e));
@@ -396,9 +397,25 @@ struct WriterThread {
     deferred: Vec<Cmd>,
     /// Paused by the user: kept when the index is built again.
     paused: bool,
+    /// The folders whose text the user doesn't want read, for whoever asks what may be.
+    content_excludes: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl WriterThread {
+    /// What is never read, as it is now.
+    fn never(&self) -> impl Fn() -> io::Result<NeverRead> + 'static {
+        let chosen = Arc::clone(&self.content_excludes);
+        move || {
+            let chosen = chosen.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(NeverRead::system()?.with(&chosen))
+        }
+    }
+
+    fn set_content_excludes(&self, policy: &Policy) {
+        let mut chosen = self.content_excludes.lock().unwrap_or_else(|e| e.into_inner());
+        chosen.clone_from(&policy.content_excludes);
+    }
+
     fn note(&self, n: Note) {
         let _ = self.setup.notes.send(n);
         self.setup.bus_wake.wake();
@@ -584,7 +601,8 @@ impl WriterThread {
         self.note(Note::Ready);
         let gate = Conditions(Arc::clone(&self.setup.counters));
         // Now that names can be searched.
-        engine.follow_texts(NeverRead::system);
+        self.set_content_excludes(policy);
+        engine.follow_texts(self.never());
         let mut reading = self.reading(&mut engine, policy);
         // At once: texts are checked at each start.
         let mut read_in = Some(Duration::ZERO);
@@ -804,7 +822,17 @@ impl WriterThread {
             Cmd::Policy(p) => {
                 engine.set_policy(&p, mountinfo).map_err(|e| e.private())?;
                 let switched = p.content != policy.content;
+                let chosen = p.content_excludes != policy.content_excludes;
                 *policy = p;
+                if chosen {
+                    self.set_content_excludes(policy);
+                    if let Err(e) = engine.never_changed() {
+                        eprintln!("vesper-search: the text index: {}", e.private());
+                    }
+                    if let Some(r) = reading {
+                        r.never_changed();
+                    }
+                }
                 if switched {
                     *reading = self.reading(engine, policy);
                 } else if let Some(r) = reading {
@@ -900,7 +928,7 @@ impl WriterThread {
         engine.needs_checkpoint |= engine.store.take_deleted() || engine.store.owes_texts();
         match attached {
             Ok(()) => {
-                let mut reading = Reading::new(path, Arc::clone(&self.setup.mime), NeverRead::system);
+                let mut reading = Reading::new(path, Arc::clone(&self.setup.mime), self.never());
                 reading.limits.size = policy.content_max_bytes();
                 Some(reading)
             }
@@ -1144,16 +1172,8 @@ pub fn resolved(policy: &Policy) -> Policy {
             *path = real;
         }
     }
-    let mut excludes = Vec::new();
-    for path in &policy.excludes {
-        excludes.push(path.clone());
-        if let Ok(real) = fs::canonicalize(path) {
-            if !excludes.contains(&real) {
-                excludes.push(real);
-            }
-        }
-    }
-    p.excludes = excludes;
+    p.excludes = with_real(&policy.excludes);
+    p.content_excludes = with_real(&policy.content_excludes);
     p
 }
 
@@ -1240,6 +1260,7 @@ mod tests {
             readers: Readers::start(|| Err(io::Error::other("none")), || ()).unwrap(),
             deferred: Vec::new(),
             paused: false,
+            content_excludes: Arc::default(),
         };
         (w, tx)
     }

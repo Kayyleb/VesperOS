@@ -117,7 +117,13 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
                 let mb = mb.ok_or(Error::Usage("content limit takes a number of MiB".into()))?;
                 Request::Edit(Edit::ContentMaxMb(mb))
             }
-            _ => return Err(Error::Usage("content takes on, off, now or limit".into())),
+            Some("exclude") => Request::Edit(Edit::AddContentExclude(path_arg(args.get(2), false)?)),
+            Some("include") => Request::Edit(Edit::RemoveContentExclude(path_arg(args.get(2), false)?)),
+            _ => {
+                return Err(Error::Usage(
+                    "content takes on, off, now, limit, exclude or include".into(),
+                ));
+            }
         },
         Some("add") => Request::Edit(Edit::AddRoot(path_arg(args.get(1), true)?)),
         Some("remove") => Request::Edit(Edit::RemoveRoot(path_arg(args.get(1), false)?)),
@@ -127,7 +133,9 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
     };
     let takes = match &request {
         Request::Edit(Edit::Enabled(_)) => 1,
-        Request::Edit(Edit::ContentMaxMb(_)) => 3,
+        Request::Edit(Edit::ContentMaxMb(_) | Edit::AddContentExclude(_) | Edit::RemoveContentExclude(_)) => {
+            3
+        }
         Request::Edit(_) | Request::ReadContent => 2,
         _ => 1,
     };
@@ -195,6 +203,9 @@ pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
     }
     for x in &p.excludes {
         writeln!(out, "exclude: {}", escape_path(x))?;
+    }
+    for x in &p.content_excludes {
+        writeln!(out, "content_exclude: {}", escape_path(x))?;
     }
     Ok(())
 }
@@ -336,7 +347,7 @@ mod online {
                 Edit::RememberOpens(on) => ("SetRememberOpens", Some(Arg::Bool(*on))),
                 Edit::Content(on) => ("SetContent", Some(Arg::Bool(*on))),
                 Edit::ContentMaxMb(mb) => ("SetContentMaxMb", Some(Arg::Number(*mb))),
-                Edit::AddRoot(p) | Edit::AddExclude(p) => {
+                Edit::AddRoot(p) | Edit::AddExclude(p) | Edit::AddContentExclude(p) => {
                     let Some(s) = p.to_str() else {
                         // Without the daemon the file takes any path.
                         if !has_owner(&conn) {
@@ -346,15 +357,16 @@ mod online {
                             "the daemon takes only UTF-8 paths; stop it to change the file".into(),
                         )));
                     };
-                    let m = if matches!(e, Edit::AddRoot(_)) {
-                        "AddRoot"
-                    } else {
-                        "AddExclude"
+                    let m = match e {
+                        Edit::AddRoot(_) => "AddRoot",
+                        Edit::AddExclude(_) => "AddExclude",
+                        _ => "AddContentExclude",
                     };
                     (m, Some(Arg::Text(s.to_string())))
                 }
                 Edit::RemoveRoot(p) => ("RemoveRoot", Some(Arg::Text(escape_path(p)))),
                 Edit::RemoveExclude(p) => ("RemoveExclude", Some(Arg::Text(escape_path(p)))),
+                Edit::RemoveContentExclude(p) => ("RemoveContentExclude", Some(Arg::Text(escape_path(p)))),
             },
         };
         let mut msg = Message::new_method_call(SERVICE, CONTROL_PATH, CONTROL, member).ok()?;
@@ -455,7 +467,11 @@ mod online {
         if let Some(v) = m.get("content_max_mb") {
             writeln!(out, "content_max_mb: {}", text(&*v.0))?;
         }
-        for (key, label) in [("roots", "root"), ("excludes", "exclude")] {
+        for (key, label) in [
+            ("roots", "root"),
+            ("excludes", "exclude"),
+            ("content_excludes", "content_exclude"),
+        ] {
             if let Some(items) = m.get(key).and_then(|v| v.0.as_iter()) {
                 for item in items {
                     writeln!(out, "{label}: {}", text(item))?;

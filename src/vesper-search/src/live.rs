@@ -18,6 +18,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -221,6 +222,9 @@ pub const QUIET_MOST: Duration = Duration::from_secs(600);
 /// The key in the names index's `meta` that says that the policy covers less than before and the
 /// index of texts hasn't been told (`Store::clean_texts_soon`).
 const NARROWED: &str = "narrowed";
+/// And the key for the folders whose text isn't to be read ([`Policy::content_excludes`]), as a
+/// number that differs if they do.
+const CONTENT_EXCLUDES: &str = "content_excludes";
 
 /// How long texts are looked into at a time ([`Engine::settle`]).
 const SETTLE: Duration = Duration::from_millis(50);
@@ -316,7 +320,21 @@ impl<N: Notify> Engine<N> {
     /// (if hidden files are now off) hidden entries are purged at once; new roots are
     /// marked dirty and returned. Run inside a transaction.
     fn apply_policy(&mut self, policy: &Policy) -> Result<Vec<i64>> {
-        if policy.content && self.narrows(policy)? {
+        let number = |folders: &[PathBuf]| {
+            let mut hash = DefaultHasher::new();
+            folders.hash(&mut hash);
+            hash.finish() as i64
+        };
+        let chosen = number(&policy.content_excludes);
+        // An index from before there were any had none.
+        let before = self.store.meta(CONTENT_EXCLUDES)?.unwrap_or_else(|| number(&[]));
+        let others = before != chosen;
+        if others {
+            self.store.set_meta(CONTENT_EXCLUDES, chosen)?;
+        }
+        // Also if they are only fewer: then nothing is deleted for it, and the clean-up has only
+        // what was deleted before, if anything.
+        if policy.content && (others || self.narrows(policy)?) {
             // With the policy: it isn't narrower than the stored one after a restart.
             self.store.set_meta(NARROWED, 1)?;
         }
@@ -538,6 +556,17 @@ impl<N: Notify> Engine<N> {
     /// Asks again, by `never`, what may be read whenever texts are looked at ([`Engine::settle`]).
     pub fn follow_texts(&mut self, never: impl Fn() -> std::io::Result<NeverRead> + 'static) {
         self.never = Some(Box::new(never));
+    }
+
+    /// What may be read has changed: the file of every text is looked at again, and the texts that
+    /// may not be kept are deleted. All of them, as a place can be above a root, or above another
+    /// one inside it. Call it after [`Engine::set_policy`].
+    pub fn never_changed(&mut self) -> Result<()> {
+        if !self.store.has_content() {
+            // They are when it is opened.
+            return Ok(());
+        }
+        self.store.note_all_texts().or_else(|e| self.texts_broke(e))
     }
 
     /// Looks at the files of texts that changes were noted of ([`Store::settle`]), for a moment:
