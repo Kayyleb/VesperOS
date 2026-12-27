@@ -85,6 +85,7 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="Resume"/>
     <method name="Reindex"/>
     <method name="SetContent"><arg name="content" type="b" direction="in"/></method>
+    <method name="SetContentMaxMb"><arg name="mb" type="u" direction="in"/></method>
     <method name="ReadContentNow"/>
   </interface>
   <interface name="org.freedesktop.DBus.Introspectable">
@@ -704,6 +705,10 @@ impl Bus<'_> {
                 }
                 Err(_) => invalid(msg),
             },
+            "SetContentMaxMb" => match msg.read1::<u32>() {
+                Ok(mb) => return self.edit(Edit::ContentMaxMb(mb), msg),
+                Err(_) => invalid(msg),
+            },
             "ForgetOpens" => return self.forget_opens(msg),
             "AddRoot" | "AddExclude" => match path_arg() {
                 Some(p) => {
@@ -1317,7 +1322,9 @@ impl Bus<'_> {
         ] {
             values.push((key, Box::new(n.load(Ordering::Relaxed))));
         }
-        values.push(("content_max_bytes", Box::new(reading::Limits::default().size)));
+        if let PolicyState::Good(p) = &self.policy {
+            values.push(("content_max_bytes", Box::new(p.content_max_bytes())));
+        }
         values
     }
 
@@ -1403,6 +1410,10 @@ fn policy_map(p: &Policy) -> PropMap {
     );
     map.insert("content".into(), Variant(Box::new(p.content) as Box<dyn RefArg>));
     map.insert(
+        "content_max_mb".into(),
+        Variant(Box::new(p.content_max_mb) as Box<dyn RefArg>),
+    );
+    map.insert(
         "roots".into(),
         Variant(Box::new(paths(&p.roots)) as Box<dyn RefArg>),
     );
@@ -1431,6 +1442,8 @@ fn is_control(msg: &Message) -> bool {
 fn widens(member: &str, msg: &Message) -> bool {
     match member {
         "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" => true,
+        // More of the texts are kept, or many are lost.
+        "SetContentMaxMb" => true,
         "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => msg.read1::<bool>().unwrap_or(true),
         _ => false,
     }
@@ -1449,6 +1462,7 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
         },
         (CONTROL_PATH, CONTROL | "", m) => match m {
             "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => Some("b"),
+            "SetContentMaxMb" => Some("u"),
             "AddRoot" | "AddExclude" | "RemoveRoot" | "RemoveExclude" => Some("s"),
             "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex"
             | "ForgetOpens" | "ReadContentNow" => Some(""),

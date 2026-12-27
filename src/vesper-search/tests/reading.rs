@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Allow, FakeNotify, TempDir, changed, drain, set_mtime};
-use vesper_search::content::{Budget, search_content};
+use vesper_search::content::{Budget, Due, search_content};
 use vesper_search::extract::{End, Worker};
 use vesper_search::extract_worker;
 use vesper_search::live::Engine;
@@ -29,8 +29,9 @@ use vesper_search::never_read::NeverRead;
 use vesper_search::policy::Policy;
 use vesper_search::query::parse;
 use vesper_search::reading::{Limits, Names, Readers, Reading, Reason, State};
-use vesper_search::store::Store;
+use vesper_search::store::{Cleaning, Store};
 
+const NOW: i64 = 1_800_000_000;
 const PROGRAM: &str = env!("CARGO_BIN_EXE_vesper-search");
 
 /// Before `main`, as the helper has one thread (see `extract.rs`).
@@ -172,6 +173,60 @@ impl Home {
         }
     }
 
+    /// As when the daemon starts again, with another limit.
+    fn restart(&mut self, limit: u64) {
+        let content = self.dir.path("content.sqlite");
+        self.engine.store.detach_content().unwrap();
+        self.engine.store.attach_content(&content).unwrap();
+        self.reading = reading(content, self.path(""));
+        self.reading.limits.size = limit;
+    }
+
+    /// Deletes what was let go of and cleans the index, as the daemon does. False if there was
+    /// nothing to do.
+    fn clean(&self) -> bool {
+        let store = &self.engine.store;
+        let owed = store.owes_texts();
+        while store.owes_texts() {
+            store.checkpoint().unwrap();
+        }
+        let due = store.texts_due(NOW).unwrap() == Due::Now;
+        while store.texts_due(NOW).unwrap() == Due::Now {
+            store.clean_texts(64, NOW).unwrap();
+        }
+        assert!(store.checkpoint().unwrap());
+        owed || due
+    }
+
+    /// Reads and cleans in turn until there is nothing to do.
+    fn read_and_clean(&mut self) {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < until, "it doesn't end");
+            self.read();
+            if !self.clean() {
+                assert!(self.used() <= self.reading.limits.size);
+                return;
+            }
+        }
+    }
+
+    fn used(&self) -> u64 {
+        self.engine.store.content_size().unwrap()
+    }
+
+    fn on_disk(&self) -> u64 {
+        assert!(self.engine.store.checkpoint().unwrap());
+        fs::metadata(self.dir.path("content.sqlite")).unwrap().len()
+    }
+
+    /// Which of the files `0.txt` to `n.txt` have a text.
+    fn kept(&self, n: usize) -> Vec<usize> {
+        (0..n)
+            .filter(|i| self.doc(&format!("{i}.txt")).as_deref() == Some("ok"))
+            .collect()
+    }
+
     /// Tells the engine that something about `name`, right in the home folder, changed.
     fn event(&mut self, name: &str) {
         let home = self.engine.store.find(&self.path("")).unwrap().unwrap();
@@ -221,6 +276,7 @@ fn policy(home: &Path, excludes: &[PathBuf]) -> Policy {
         hidden: false,
         remember_opens: false,
         content: true,
+        content_max_mb: 1024,
     }
 }
 
@@ -381,29 +437,274 @@ fn a_file_that_changes_all_the_time_is_not_read_all_the_time() {
     assert!(home.found("line"));
 }
 
-#[test]
-fn reading_stops_when_the_index_has_its_size() {
-    let words: Vec<String> = (0..60_000).map(|i| format!("w{i}")).collect();
-    let long = words.join(" ");
-    let names: Vec<String> = (0..8).map(|i| format!("{i}.txt")).collect();
-    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), long.as_str())).collect();
+/// 200 KB, with words that only it has.
+fn long(name: &str) -> String {
+    let words: Vec<String> = (0..20_000).map(|i| format!("{name}x{i}")).collect();
+    words.join(" ")
+}
+
+/// `n` files `0.txt` and so on, the last one the newest, and room for a few of them.
+fn too_many(n: usize) -> Home {
+    let texts: Vec<(String, String)> = (0..n)
+        .map(|i| (format!("{i}.txt"), long(&format!("d{i}"))))
+        .collect();
+    let files: Vec<(&str, &str)> = texts.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
     let mut home = Home::new(&files);
     // 4 MiB of it are kept free for one more document.
-    home.reading.limits.size = 6 << 20;
-    home.read();
-    let (texts, failed, waiting) = home.counts();
-    assert!(texts >= 1 && waiting >= 1 && failed == 0, "{texts} {waiting}");
+    home.reading.limits.size = 8 << 20;
+    home
+}
+
+#[test]
+fn a_full_index_has_the_newest_documents() {
+    let mut home = too_many(20);
+    home.read_and_clean();
+    let kept = home.kept(20);
+    assert!((3..18).contains(&kept.len()), "{kept:?}");
+    // The newest of them, without a gap, and nothing was dropped for an older one.
+    assert_eq!(kept, (20 - kept.len()..20).collect::<Vec<_>>());
     assert_eq!(home.state(), State::Full);
-    let (_, size) = home.reading.numbers(&home.engine.store).unwrap();
-    assert!(size > 2 << 20 && size <= 6 << 20, "{size}");
-    // Not even if somebody asks, and that doesn't stay asked for.
+    assert!(home.found("d19x5") && !home.found("d0x5"));
+    let floor = home.engine.store.floor().unwrap();
+    assert!(floor.is_some());
+    // Not even if somebody asks, and that doesn't stay asked for. Nor is it asked again and again.
     home.reading.read_now();
-    home.read();
-    assert_eq!((home.counts().0, home.reading.is_asked()), (texts, false));
+    home.read_and_clean();
+    assert_eq!((home.kept(20), home.reading.is_asked()), (kept.clone(), false));
+    assert_eq!(home.step(true), None);
+
+    // A little more room is used too.
+    home.reading.limits.size = 9 << 20;
+    home.read_and_clean();
+    let more = home.kept(20);
+    assert!(more.len() > kept.len(), "{more:?}");
+    assert_eq!(more, (20 - more.len()..20).collect::<Vec<_>>());
 
     home.reading.limits.size = 1 << 30;
+    home.read_and_clean();
+    assert_eq!((home.counts(), home.state()), ((20, 0, 0), State::Current));
+    assert_eq!(home.engine.store.floor().unwrap(), None);
+}
+
+#[test]
+fn a_new_document_takes_the_place_of_the_oldest() {
+    let mut home = too_many(20);
+    home.read_and_clean();
+    let before = home.kept(20);
+    let old = format!("d{}x", before[0]);
+    assert!(home.found(&format!("{old}5")));
+    write(&home.path("new.txt"), &long("fresh"));
+    home.event("new.txt");
+    home.reading.read_now();
     home.read();
-    assert_eq!((home.counts(), home.state()), ((8, 0, 0), State::Current));
+    // Once, though the space isn't there before they are deleted.
+    let less = home.kept(20);
+    assert!(less.len() < before.len());
+    for _ in 0..5 {
+        home.step(true);
+    }
+    assert_eq!(home.kept(20), less);
+    home.read_and_clean();
+    assert!(home.found("freshx5"));
+    assert_eq!(home.doc("new.txt").as_deref(), Some("ok"));
+    let after = home.kept(20);
+    // Those that are gone are the oldest, and no older one came in.
+    assert!(!after.is_empty() && after.len() < before.len());
+    assert_eq!(after, before[before.len() - after.len()..]);
+    assert_eq!(
+        home.doc(&format!("{}.txt", before[0])).as_deref(),
+        Some("evicted")
+    );
+    assert_eq!(home.counts().1, 0, "none of them failed");
+    assert!(!home.found(&format!("{old}5")));
+    let bytes = fs::read(home.dir.path("content.sqlite")).unwrap();
+    assert!(!bytes.windows(old.len()).any(|w| w == old.as_bytes()));
+    assert!(home.on_disk() <= 8 << 20);
+
+    // One that was dropped and is written to again is new.
+    write(&home.path(&format!("{}.txt", before[0])), "back again");
+    home.event(&format!("{}.txt", before[0]));
+    home.reading.read_now();
+    home.read_and_clean();
+    assert!(home.found("back"));
+}
+
+#[test]
+fn a_document_older_than_all_others_pushes_none_out() {
+    let mut home = too_many(20);
+    home.read_and_clean();
+    let before = home.kept(20);
+    write(&home.path("old.txt"), "an old armadillo");
+    set_mtime(&home.path("old.txt"), 900_000_000);
+    home.event("old.txt");
+    home.reading.read_now();
+    home.read_and_clean();
+    assert_eq!((home.kept(20), home.doc("old.txt")), (before, None));
+    assert_eq!(home.state(), State::Full);
+    assert_eq!(home.step(true), None, "not again and again");
+}
+
+/// On battery too, and at once.
+#[test]
+fn a_lower_limit_drops_the_oldest_and_shrinks_the_file() {
+    let mut home = too_many(40);
+    home.reading.limits.size = 64 << 20;
+    home.read_and_clean();
+    assert_eq!(home.kept(40).len(), 40);
+    assert!(home.on_disk() > 8 << 20);
+
+    home.reading.limits.size = 8 << 20;
+    home.step(false);
+    assert!(home.engine.store.owes_texts());
+    assert_eq!(home.engine.store.texts_due(NOW).unwrap(), Due::Now);
+    let kept = home.kept(40);
+    assert!(!kept.is_empty() && kept.len() < 40);
+    assert_eq!(kept, (40 - kept.len()..40).collect::<Vec<_>>());
+    home.reading.numbers(&home.engine.store).unwrap();
+    assert!(home.clean());
+    assert!(home.on_disk() > 8 << 20, "only the space inside is free");
+    // That is given back in steps, which end.
+    assert!(!home.engine.store.take_deleted());
+    let mut steps = 0;
+    while home.step(false).is_some() {
+        steps += 1;
+        assert!(steps < 1000);
+    }
+    assert!(
+        home.engine.store.take_deleted(),
+        "or the daemon wouldn't empty the WAL"
+    );
+    assert!(home.on_disk() <= 8 << 20, "{}", home.on_disk());
+    // And the status says so, though nothing is read.
+    std::thread::sleep(Duration::from_millis(1100));
+    let used = home.used();
+    assert_eq!(home.reading.numbers(&home.engine.store).unwrap().1, used);
+    home.read_and_clean();
+    assert_eq!(home.kept(40), kept);
+    // One older than those isn't read, though there is a little room.
+    write(&home.path("old.txt"), "an old armadillo");
+    set_mtime(&home.path("old.txt"), 1_000_000_000);
+    home.event("old.txt");
+    home.reading.read_now();
+    home.read_and_clean();
+    assert_eq!(home.doc("old.txt"), None);
+    assert!(home.found("d39x5") && !home.found("d0x5"));
+    assert_eq!(home.counts().1, 0);
+
+    // The same after a restart: nothing more is dropped, and the older ones aren't read.
+    let kept = home.kept(40);
+    home.restart(8 << 20);
+    home.read_and_clean();
+    assert_eq!(home.kept(40), kept);
+    // One with a higher limit reads them.
+    home.restart(64 << 20);
+    home.read_and_clean();
+    assert_eq!(home.kept(40).len(), 40);
+}
+
+/// The weekly clean-up waits while the user is there, for days perhaps. Who changes the limit is.
+#[test]
+fn a_lower_limit_doesnt_wait_for_a_weekly_clean_up() {
+    let mut home = too_many(40);
+    home.reading.limits.size = 64 << 20;
+    home.read_and_clean();
+    fs::remove_file(home.path("39.txt")).unwrap();
+    home.event("39.txt");
+    let store = &home.engine.store;
+    while store.owes_texts() {
+        store.checkpoint().unwrap();
+    }
+    assert_eq!(store.clean_texts(4, NOW).unwrap(), Cleaning::More);
+    assert_eq!(store.texts_due(NOW).unwrap(), Due::Idle);
+
+    home.reading.limits.size = 8 << 20;
+    home.step(false);
+    assert!(home.engine.store.owes_texts());
+    assert_eq!(home.engine.store.texts_due(NOW).unwrap(), Due::Now);
+    assert!(home.clean());
+    while home.step(false).is_some() {}
+    assert!(home.on_disk() <= 8 << 20);
+    assert!(!home.kept(39).is_empty() && home.kept(39).len() < 39);
+}
+
+/// As from one archive: none of them has a better right than the others, so what is there stays.
+#[test]
+fn many_files_of_one_second_neither_starve_newer_ones_nor_drop_each_other() {
+    let mut home = too_many(20);
+    for i in 0..20 {
+        set_mtime(&home.path(&format!("{i}.txt")), 1_000_000_000);
+        home.event(&format!("{i}.txt"));
+    }
+    home.read_and_clean();
+    let kept = home.kept(20);
+    assert!((3..18).contains(&kept.len()), "{kept:?}");
+    assert!((0..20).all(|i| home.doc(&format!("{i}.txt")).as_deref() != Some("evicted")));
+    home.reading.read_now();
+    home.read_and_clean();
+    assert_eq!(home.kept(20), kept);
+    write(&home.path("new.txt"), "a narwhal");
+    home.event("new.txt");
+    home.reading.read_now();
+    home.read_and_clean();
+    assert!(home.found("narwhal"));
+}
+
+/// Looking for documents again and again must not write the queue anew each time.
+#[test]
+fn documents_that_wait_for_room_cost_no_writing() {
+    let mut home = too_many(20);
+    home.read_and_clean();
+    assert!(home.counts().2 > 0);
+    home.engine.store.checkpoint().unwrap();
+    let wal = home.dir.path("content.sqlite-wal");
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+    write(&home.path("picture.png"), "not a document");
+    home.event("picture.png");
+    home.read();
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+}
+
+/// If a clean-up failed, what was dropped stays in the way, and nothing is under way.
+#[test]
+fn while_there_is_no_room_the_state_is_full_not_reading() {
+    let mut home = too_many(20);
+    home.reading.limits.pause = Duration::from_millis(50);
+    home.read_and_clean();
+    for i in 0..6 {
+        let name = format!("new{i}.txt");
+        write(&home.path(&name), &long(&format!("fresh{i}")));
+        home.event(&name);
+    }
+    home.reading.read_now();
+    home.read();
+    assert!(home.clean());
+    // Some are read, then there is no room for the next one, right after a pause.
+    home.read();
+    assert!(home.doc("new5.txt").is_some() || home.doc("new0.txt").is_some());
+    assert_eq!(home.engine.store.texts_due(NOW).unwrap(), Due::Now);
+    for _ in 0..3 {
+        home.step(true);
+    }
+    assert!(!home.reading.is_busy());
+    assert_eq!(home.state(), State::Full);
+}
+
+/// Once much of it is gone, older documents are read.
+#[test]
+fn older_documents_come_back_when_there_is_room() {
+    let mut home = too_many(20);
+    home.read_and_clean();
+    let kept = home.kept(20);
+    assert!(home.doc("0.txt").is_none_or(|state| state == "evicted"));
+    for i in &kept[1..] {
+        fs::remove_file(home.path(&format!("{i}.txt"))).unwrap();
+        home.event(&format!("{i}.txt"));
+    }
+    home.read_and_clean();
+    home.read_and_clean();
+    let now = home.kept(20);
+    assert!(now.contains(&(kept[0] - 1)), "{kept:?} {now:?}");
+    assert!(now.len() > 1);
 }
 
 #[test]

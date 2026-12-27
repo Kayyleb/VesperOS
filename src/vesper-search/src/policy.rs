@@ -14,6 +14,7 @@
 //! hidden=false
 //! remember_opens=false
 //! content=false
+//! content_max_mb=1024
 //! root=/home/u
 //! exclude=/home/u/Private
 //! ```
@@ -49,7 +50,13 @@ pub struct Policy {
     /// The text of documents is read and kept in an index of its own
     /// (`docs/plans/content-search.md`). Off unless the user turns it on.
     pub content: bool,
+    /// How large that index may get, in MiB. Then the oldest documents make room.
+    pub content_max_mb: u32,
 }
+
+pub const CONTENT_MAX_MB: u32 = 1024;
+/// What the user can choose. Less than that holds little more than FTS5's own work.
+pub const CONTENT_MB: std::ops::RangeInclusive<u32> = 64..=65_536;
 
 #[derive(Debug)]
 pub enum Error {
@@ -101,6 +108,7 @@ impl Policy {
             hidden: false,
             remember_opens: false,
             content: false,
+            content_max_mb: CONTENT_MAX_MB,
         }
     }
 
@@ -112,6 +120,7 @@ impl Policy {
             hidden: false,
             remember_opens: false,
             content: false,
+            content_max_mb: CONTENT_MAX_MB,
         };
         for (i, line) in text.split(|&b| b == b'\n').enumerate() {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -130,6 +139,14 @@ impl Policy {
                 b"hidden" => p.hidden = boolean(value).ok_or_else(bad)?,
                 b"remember_opens" => p.remember_opens = boolean(value).ok_or_else(bad)?,
                 b"content" => p.content = boolean(value).ok_or_else(bad)?,
+                b"content_max_mb" => {
+                    p.content_max_mb = std::str::from_utf8(value)
+                        .ok()
+                        .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|v| v.parse().ok())
+                        .filter(|mb| CONTENT_MB.contains(mb))
+                        .ok_or_else(bad)?;
+                }
                 b"root" | b"exclude" => {
                     let path = PathBuf::from(OsString::from_vec(unescape(value).ok_or_else(bad)?));
                     // Only absolute paths: a relative one would depend on the daemon's
@@ -152,14 +169,18 @@ impl Policy {
         Ok(p)
     }
 
+    pub fn content_max_bytes(&self) -> u64 {
+        u64::from(self.content_max_mb) << 20
+    }
+
     pub fn to_text(&self) -> Vec<u8> {
         let mut out = b"# Vesper file search. Changed by Vesper Settings (File Search) and\n\
                         # `vesper-search ctl`; edits by hand are read on the next start.\n"
             .to_vec();
         out.extend_from_slice(
             format!(
-                "enabled={}\nhidden={}\nremember_opens={}\ncontent={}\n",
-                self.enabled, self.hidden, self.remember_opens, self.content
+                "enabled={}\nhidden={}\nremember_opens={}\ncontent={}\ncontent_max_mb={}\n",
+                self.enabled, self.hidden, self.remember_opens, self.content, self.content_max_mb
             )
             .as_bytes(),
         );
@@ -242,6 +263,7 @@ pub enum Edit {
     Hidden(bool),
     RememberOpens(bool),
     Content(bool),
+    ContentMaxMb(u32),
     AddRoot(PathBuf),
     RemoveRoot(PathBuf),
     AddExclude(PathBuf),
@@ -257,6 +279,8 @@ pub enum EditError {
     SystemFolder,
     /// A root that isn't an existing folder.
     NotAFolder,
+    /// A size that isn't one of [`CONTENT_MB`].
+    OutOfRange,
 }
 
 impl EditError {
@@ -266,6 +290,7 @@ impl EditError {
             EditError::NotAbsolute => "NotAbsolute",
             EditError::SystemFolder => "SystemFolder",
             EditError::NotAFolder => "NotAFolder",
+            EditError::OutOfRange => "OutOfRange",
         }
     }
 }
@@ -276,6 +301,7 @@ impl std::fmt::Display for EditError {
             EditError::NotAbsolute => "the path must be absolute, without ..",
             EditError::SystemFolder => "that is a system folder and can't be indexed",
             EditError::NotAFolder => "that is not a folder",
+            EditError::OutOfRange => "the size must be 64 to 65536 MiB",
         })
     }
 }
@@ -307,6 +333,12 @@ impl Policy {
             Edit::Hidden(on) => std::mem::replace(&mut self.hidden, on) != on,
             Edit::RememberOpens(on) => std::mem::replace(&mut self.remember_opens, on) != on,
             Edit::Content(on) => std::mem::replace(&mut self.content, on) != on,
+            Edit::ContentMaxMb(mb) => {
+                if !CONTENT_MB.contains(&mb) {
+                    return Err(EditError::OutOfRange);
+                }
+                std::mem::replace(&mut self.content_max_mb, mb) != mb
+            }
             Edit::AddRoot(p) => {
                 checked(&p)?;
                 let system = ["/proc", "/sys", "/dev", "/run"];
@@ -483,10 +515,42 @@ mod tests {
             hidden: true,
             remember_opens: true,
             content: true,
+            content_max_mb: 200,
         };
         let text = p.to_text();
-        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 9);
+        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 10);
         assert_eq!(Policy::parse(&text).unwrap(), p);
+    }
+
+    #[test]
+    fn the_size_of_the_text_index_is_a_number_in_its_range() {
+        let parse = |v: &str| Policy::parse(format!("enabled=true\ncontent_max_mb={v}\n").as_bytes());
+        for good in ["64", "1024", "65536"] {
+            assert_eq!(parse(good).unwrap().content_max_mb.to_string(), good);
+        }
+        for bad in [
+            "",
+            "0",
+            "63",
+            "65537",
+            "-64",
+            "+64",
+            " 64",
+            "1e3",
+            "99999999999",
+            "1 GB",
+        ] {
+            assert!(matches!(parse(bad), Err(Error::Syntax(2))), "{bad}");
+        }
+        // One from before there was a limit.
+        let mut p = Policy::parse(b"content=true\n").unwrap();
+        assert_eq!((p.content_max_mb, p.content_max_bytes()), (1024, 1 << 30));
+        assert!(p.edit(Edit::ContentMaxMb(64)).unwrap());
+        assert!(!p.edit(Edit::ContentMaxMb(64)).unwrap());
+        for mb in [0, 63, 65_537, u32::MAX] {
+            assert_eq!(p.edit(Edit::ContentMaxMb(mb)), Err(EditError::OutOfRange));
+        }
+        assert_eq!(p.content_max_mb, 64);
     }
 
     #[test]

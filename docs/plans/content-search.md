@@ -279,8 +279,9 @@ as an extra layer.
     hour: a log that is written to all the time would be read all the time. One that can't be
     opened, or changes while it is read, is tried again after ten minutes, then later and later;
   - `ctl content now` has none of these waits, for what is there when it is asked, on AC power;
-  - reading stops 4 MiB before the size limit, which is more than one document takes, so the
-    file never exceeds it. Free pages inside the file don't count;
+  - 4 MiB below the size limit the index is full. That is more than one document takes, so the file
+    never exceeds it. Free pages inside the file don't count. What happens then came with #115
+    ("The size limit" below);
   - when the user is back the file under way is given up within 0.2 s, and stays in the queue;
   - a helper is retired after a minute, before systemd ends it at two (`RuntimeMaxSec`), and
     after two seconds without work;
@@ -402,9 +403,26 @@ agree, the lesson of M3's "one case folding"):
 
 **Size:** 1 MiB of text per file. Measured at 1.74 bytes of file per byte of text (1.81
 before pairs), so the default budget of 1 GiB of file holds about 590 MiB of text. The budget counts the
-file. Eviction is step 2b: evicted text is given back to the disk with
-`incremental_vacuum`, a bounded number of pages per batch. Until then step 2a stops adding
-text at the default and reports `full`.
+file.
+
+The size limit (#115, `Store::evict` and `Reading::fit`):
+- `content_max_mb` in the policy, 64 to 65536, 1024 unless changed; `vesper-search ctl content limit MB`
+  and `SetContentMaxMb`. Not for sandboxed apps: a lower one deletes texts, a higher one keeps more.
+- When a document newer than the oldest one in the index is to be read and there is no room, the texts
+  of the oldest go, a sixteenth of the limit at a time: each time the index is written anew (#217).
+  The oldest are those whose files changed longest ago. Their rows stay, as `evicted`.
+- `floor` in the text index is when the newest dropped file changed, or the oldest one there if none
+  had to go. No file as old is read, or older ones would fill the space that the next new one needs.
+  It is lifted, and the dropped files are read again, when the limit is raised or less than about
+  two thirds of it are used.
+- A lower limit is kept to at once, on battery too: texts are dropped, the index is cleaned, and the free
+  pages are given back, 4 MiB at a time.
+- With 3,000 documents on Debian and a limit of 64 MiB, the file was never larger than 60 MiB. Lowered from
+  1024 with 98 MiB in use, on battery, the file was within it after 2.2 s, and status and searches took
+  at most 7 ms meanwhile.
+- After a clean-up that failed nothing is dropped until the daemon starts again, so a lower limit waits
+  too. No text is added meanwhile that has no room.
+- `vesper-search index --content` has no limit: it is for an index of one's own.
 
 **Kept current** (each change below removes the text in the same writer batch as the
 event or the policy change, and a test checks the file's bytes and its WAL after the
@@ -430,8 +448,8 @@ Settled when it was built (#114, `Store::clean_texts` and `Engine::may_clean_tex
   it. It is asked for when the policy leaves out more than the one stored: a folder skipped or no
   longer searched, or hidden files off, also if that was changed while no daemon ran. It runs on
   battery and while paused, after all texts that have to go are deleted, and no document is read
-  until it has ended. Once it has begun, files that change all the time don't hold it up. File types
-  and the size limit join when they are built;
+  until it has ended. Once it has begun, files that change all the time don't hold it up. A lower
+  size limit asks for it too (#115); file types join when they are built;
 - turning document search off needs none, as it deletes the file;
 - one that fails isn't tried again until the daemon starts again.
 
@@ -733,7 +751,7 @@ What removes a text:
 - **Launcher:** no change planned. Its second line elides in the middle (right for paths).
   Step 3 checks a snippet with screenshots and, if the middle cut hides the match,
   switches file rows to eliding at the end.
-- **`vesper-search ctl content on|off|now | types LIST | skip PATH | unskip PATH | max
+- **`vesper-search ctl content on|off|now | types LIST | exclude PATH | include PATH | limit
   MB`**. `ctl status` gains the content lines. Offline it works as in M3: policy edits go
   to the file, and `content off` deletes `content.sqlite` under the writer lock.
 - **`vesper-search query`** prints a snippet line under content results.

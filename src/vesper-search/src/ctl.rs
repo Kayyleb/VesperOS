@@ -110,7 +110,14 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
             Some("on") => Request::Edit(Edit::Content(true)),
             Some("off") => Request::Edit(Edit::Content(false)),
             Some("now") => Request::ReadContent,
-            _ => return Err(Error::Usage("content takes on, off or now".into())),
+            Some("limit") => {
+                // Digits only: the same as in the policy file.
+                let mb = word(2).filter(|w| w.bytes().all(|b| b.is_ascii_digit()));
+                let mb = mb.and_then(|w| w.parse().ok());
+                let mb = mb.ok_or(Error::Usage("content limit takes a number of MiB".into()))?;
+                Request::Edit(Edit::ContentMaxMb(mb))
+            }
+            _ => return Err(Error::Usage("content takes on, off, now or limit".into())),
         },
         Some("add") => Request::Edit(Edit::AddRoot(path_arg(args.get(1), true)?)),
         Some("remove") => Request::Edit(Edit::RemoveRoot(path_arg(args.get(1), false)?)),
@@ -120,6 +127,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
     };
     let takes = match &request {
         Request::Edit(Edit::Enabled(_)) => 1,
+        Request::Edit(Edit::ContentMaxMb(_)) => 3,
         Request::Edit(_) | Request::ReadContent => 2,
         _ => 1,
     };
@@ -181,6 +189,7 @@ pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, "hidden: {}", p.hidden)?;
     writeln!(out, "remember_opens: {}", p.remember_opens)?;
     writeln!(out, "content: {}", p.content)?;
+    writeln!(out, "content_max_mb: {}", p.content_max_mb)?;
     for r in &p.roots {
         writeln!(out, "root: {}", escape_path(r))?;
     }
@@ -326,6 +335,7 @@ mod online {
                 Edit::Hidden(on) => ("SetHidden", Some(Arg::Bool(*on))),
                 Edit::RememberOpens(on) => ("SetRememberOpens", Some(Arg::Bool(*on))),
                 Edit::Content(on) => ("SetContent", Some(Arg::Bool(*on))),
+                Edit::ContentMaxMb(mb) => ("SetContentMaxMb", Some(Arg::Number(*mb))),
                 Edit::AddRoot(p) | Edit::AddExclude(p) => {
                     let Some(s) = p.to_str() else {
                         // Without the daemon the file takes any path.
@@ -351,6 +361,7 @@ mod online {
         msg.set_auto_start(false);
         let msg = match arg {
             Some(Arg::Bool(b)) => msg.append1(b),
+            Some(Arg::Number(n)) => msg.append1(n),
             Some(Arg::Text(s)) => msg.append1(s),
             None => msg,
         };
@@ -383,6 +394,7 @@ mod online {
 
     enum Arg {
         Bool(bool),
+        Number(u32),
         Text(String),
     }
 
@@ -439,6 +451,9 @@ mod online {
                 let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
                 writeln!(out, "{key}: {on}")?;
             }
+        }
+        if let Some(v) = m.get("content_max_mb") {
+            writeln!(out, "content_max_mb: {}", text(&*v.0))?;
         }
         for (key, label) in [("roots", "root"), ("excludes", "exclude")] {
             if let Some(items) = m.get(key).and_then(|v| v.0.as_iter()) {

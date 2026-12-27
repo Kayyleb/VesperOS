@@ -167,6 +167,7 @@ fn policy(dir: &TempDir, hidden: bool) -> Policy {
         hidden,
         remember_opens: false,
         content: true,
+        content_max_mb: 1024,
     }
 }
 

@@ -1,3 +1,11 @@
+vesper-search (0.1.9-1+deb13) trixie; urgency=medium
+
+  * The index of documents' text has a size limit, 1 GiB unless changed with
+    "vesper-search ctl content limit". When it is full, the text of the oldest
+    documents makes room for newer ones.
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 15:10:00 +0000
+
 vesper-search (0.1.8-1+deb13) trixie; urgency=medium
 
   * Much text at once, as of a folder that isn't to be searched any more, is

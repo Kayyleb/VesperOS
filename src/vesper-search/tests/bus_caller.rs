@@ -107,6 +107,10 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     for member in ["SetEnabled", "SetHidden", "SetRememberOpens", "SetContent"] {
         assert_eq!(c.refused(member, true), DENIED, "{member}");
     }
+    // Lower, texts would be lost; higher, more of them kept.
+    for mb in [64u32, 4096] {
+        assert_eq!(c.refused("SetContentMaxMb", mb), DENIED);
+    }
     for member in ["ResetPolicy", "Policy", "UnwatchedFolders"] {
         assert_eq!(c.refused0(member), DENIED, "{member}");
     }
