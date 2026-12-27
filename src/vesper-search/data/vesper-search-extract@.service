@@ -25,9 +25,12 @@ LogLevelMax=notice
 # Its files, processes and connections.
 ProtectSystem=strict
 ProtectHome=yes
+InaccessiblePaths=-/media -/mnt -/srv
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateNetwork=yes
+# Of its own users: that also closes /proc/PID/root, the way to all files through another process.
+PrivateUsers=yes
 RestrictAddressFamilies=none
 InaccessiblePaths=-/run/dbus -/run/user
 RestrictNamespaces=yes
@@ -41,6 +44,8 @@ SystemCallArchitectures=native
 # sockets past the other filters.
 SystemCallFilter=@system-service @sandbox
 SystemCallFilter=~@aio
+# No signals: it runs as the user, and could end any of their programs.
+SystemCallFilter=~kill tkill tgkill pidfd_send_signal rt_sigqueueinfo rt_tgsigqueueinfo
 
 # What it may use. The helper sets the same limits itself, but not the one on the memory of
 # the whole unit. At 60 seconds of processor time it gets a signal that says so.
@@ -55,8 +60,9 @@ LimitCORE=0
 RuntimeMaxSec=120
 TimeoutStopSec=5
 
-# After everything else.
-CPUSchedulingPolicy=idle
+# After the user's programs, but never without any processor time (so not the idle policy): its
+# time is measured by the clock, and a busy computer must not make a file look endless.
+Slice=background.slice
 IOSchedulingClass=idle
 Nice=19
 OOMScoreAdjust=1000

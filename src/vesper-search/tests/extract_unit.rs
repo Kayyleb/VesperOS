@@ -91,10 +91,31 @@ fn look_around(canary: &Path) -> String {
     note("home", open(canary));
     let outside: u32 = std::env::var("VESPER_TEST_PID").unwrap().parse().unwrap();
     let inside = canary.strip_prefix("/").unwrap();
+    // Closed by PrivateUsers, and in this test by BindReadOnlyPaths too, which `Units` adds.
     for pid in [1, outside] {
         let through = PathBuf::from(format!("/proc/{pid}/root")).join(inside);
         note("home through a process", open(&through));
     }
+    for folder in ["/media", "/mnt", "/srv"] {
+        let got = fs::read_dir(folder).is_ok();
+        note(folder, if got { "open" } else { "no" }.into());
+    }
+    note("/tmp", open(&shared_tmp(outside)));
+    note(
+        "/dev",
+        if Path::new("/dev/kmsg").exists() {
+            "all of it"
+        } else {
+            "no"
+        }
+        .into(),
+    );
+    // SAFETY: a valid name, and `system` outlives the call.
+    let read_only = unsafe {
+        let mut system: libc::statvfs = std::mem::zeroed();
+        libc::statvfs(c"/usr".as_ptr(), &mut system) == 0 && system.f_flag & libc::ST_RDONLY != 0
+    };
+    note("system", if read_only { "read-only" } else { "writable" }.into());
     // SAFETY: takes nothing.
     let user = unsafe { libc::getuid() };
     for bus in [
@@ -145,6 +166,14 @@ fn look_around(canary: &Path) -> String {
             unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, parameters.as_mut_ptr()) };
         }),
     );
+    // To itself, and none at all: only whether it may ask.
+    note(
+        "signals",
+        ended_by(|| {
+            // SAFETY: takes numbers only.
+            unsafe { libc::kill(libc::getpid(), 0) };
+        }),
+    );
     let mut cpu = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -153,6 +182,11 @@ fn look_around(canary: &Path) -> String {
     unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut cpu) };
     note("processor time", format!("{}:{}", cpu.rlim_cur, cpu.rlim_max));
     report
+}
+
+/// A file in the `/tmp` that all programs share.
+fn shared_tmp(test: u32) -> PathBuf {
+    format!("/tmp/vesper-test-{test}").into()
 }
 
 /// The signal that ends a child which does this, or 0.
@@ -289,11 +323,14 @@ fn helpers_of_systemd_are_locked_in_and_ended() {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     let canary = home.join(format!(".vesper-test-canary-{}", std::process::id()));
     fs::write(&canary, "canary").unwrap();
+    let tmp = shared_tmp(std::process::id());
+    fs::write(&tmp, "canary").unwrap();
     let result = std::panic::catch_unwind(|| {
         the_real_helper();
         a_helper_taken_over(&canary);
     });
     fs::remove_file(&canary).unwrap();
+    fs::remove_file(&tmp).unwrap();
     result.unwrap();
 }
 
@@ -411,9 +448,10 @@ fn a_helper_taken_over(canary: &Path) {
             .read(&file(&dir, "report"), Group::Text, FILE_TIME),
     );
     let expected = format!(
-        "home: no\nhome through a process: no\nhome through a process: no\nbus: no\nbus: no\n\
+        "home: no\nhome through a process: no\nhome through a process: no\n/media: no\n/mnt: no\n/srv: no\n\
+         /tmp: no\n/dev: no\nsystem: read-only\nbus: no\nbus: no\n\
          unix socket: no\ninet socket: no\nnetlink socket: no\nnetwork: no\nwriting: no\n\
-         io_uring: {}\nprocessor time: 60:61\n",
+         io_uring: {0}\nsignals: {0}\nprocessor time: 60:61\n",
         libc::SIGSYS
     );
     assert_eq!(report, expected);

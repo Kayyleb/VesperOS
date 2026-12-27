@@ -39,8 +39,10 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateNetwork=yes
+PrivateUsers=yes
 RestrictAddressFamilies=none
 InaccessiblePaths=-/run/dbus -/run/user
+InaccessiblePaths=-/media -/mnt -/srv
 RestrictNamespaces=yes
 NoNewPrivileges=yes
 LockPersonality=yes
@@ -50,6 +52,7 @@ RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service @sandbox
 SystemCallFilter=~@aio
+SystemCallFilter=~kill tkill tgkill pidfd_send_signal rt_sigqueueinfo rt_tgsigqueueinfo
 MemoryMax=768M
 MemorySwapMax=0
 TasksMax=4
@@ -59,6 +62,8 @@ LimitNOFILE=32
 LimitFSIZE=0
 LimitCORE=0
 RuntimeMaxSec=120
+Slice=background.slice
+Nice=19
 CollectMode=inactive-or-failed
 LINES
 cat >"$work/socket" <<'LINES'
@@ -85,7 +90,7 @@ for file in "$data/$service" "$data/$socket"; do
         fail "${file##*/} isn't in the package"
 done
 # A later line of these would take back what an earlier one gave.
-for key in SystemCallFilter:2 ProtectHome:1 PrivateNetwork:1 RestrictAddressFamilies:1 LimitCPU:1 MemoryMax:1 ExecStart:1; do
+for key in SystemCallFilter:3 InaccessiblePaths:2 ProtectHome:1 PrivateNetwork:1 PrivateUsers:1 Slice:1 RestrictAddressFamilies:1 LimitCPU:1 MemoryMax:1 ExecStart:1; do
     [ "$(grep -c "^${key%:*}=" "$data/$service")" = "${key#*:}" ] || fail "${key%:*} is set more often"
 done
 echo 'PASS: the reading helper is locked in, limited and in the package'

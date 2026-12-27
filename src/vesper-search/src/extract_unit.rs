@@ -155,8 +155,8 @@ fn first_message(
 ) -> io::Result<(usize, Option<OwnedFd>)> {
     loop {
         socket.set_read_timeout(Some(left(until)?))?;
-        // Room for one descriptor, and the kernel puts the sender's handle before any that the
-        // message holds.
+        // Room for one descriptor. Should the message hold one, that comes instead of the sender's
+        // handle: no helper does that, and without a handle it isn't taken for one.
         let mut control = [0u64; 4];
         // SAFETY: every pointer in `msg` is to something that outlives the call. The kernel
         // filled in the header read after it, and the descriptor is new and ours alone.

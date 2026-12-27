@@ -228,6 +228,8 @@ pub struct Worker {
     files: usize,
     /// Gone, or not to be trusted any more.
     done: bool,
+    /// It took too long, but hardly got to work: the computer was busy, or the disk slow.
+    starved: bool,
 }
 
 impl Worker {
@@ -273,6 +275,7 @@ impl Worker {
             confined: Confined::default(),
             files: 0,
             done: false,
+            starved: false,
         }
     }
 
@@ -326,6 +329,7 @@ impl Worker {
             return Outcome::NotTried;
         }
         let until = Instant::now() + time;
+        let before = processor_time(self.pid());
         if self.send(&request(group), file.as_raw_fd()).is_err() {
             self.end();
             return Outcome::NotTried;
@@ -334,6 +338,9 @@ impl Worker {
         match self.reply(until) {
             Ok(outcome) => outcome,
             Err(why) => {
+                if let (Fail::Timeout, Some(before), Some(now)) = (why, before, processor_time(self.pid())) {
+                    self.starved = now.saturating_sub(before) < time / 4;
+                }
                 let signal = self.end().and_then(|status| status.signal());
                 match (why, &self.process) {
                     // systemd knows how it ended, and nobody here: maybe it crashed, maybe it was
@@ -489,6 +496,24 @@ impl Worker {
     }
 }
 
+/// The processor time a process has used so far. None if that can't be told.
+#[cfg(target_os = "linux")]
+fn processor_time(pid: u32) -> Option<Duration> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the name, which may hold anything: the state is field 3, and 14 and 15 are the times
+    // for itself and in the kernel.
+    let mut fields = stat.rsplit(") ").next()?.split(' ').skip(11);
+    let ticks = fields.next()?.parse::<u64>().ok()? + fields.next()?.parse::<u64>().ok()?;
+    // SAFETY: takes a number only.
+    let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    Some(Duration::from_millis(ticks * 1000 / per_second.max(1)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn processor_time(_: u32) -> Option<Duration> {
+    None
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         // One that did its work ends by itself when nobody asks any more. For systemd, killing it
@@ -509,6 +534,7 @@ impl Drop for Worker {
 pub struct Helpers<'a> {
     start: Box<dyn FnMut() -> io::Result<Worker> + 'a>,
     worker: Option<Worker>,
+    time: Duration,
 }
 
 impl<'a> Helpers<'a> {
@@ -517,14 +543,23 @@ impl<'a> Helpers<'a> {
         Helpers {
             start: Box::new(start),
             worker: None,
+            time: FILE_TIME,
         }
     }
 
+    /// The same with less time for a file, for the tests.
+    #[doc(hidden)]
+    pub fn with_time(mut self, time: Duration) -> Helpers<'a> {
+        self.time = time;
+        self
+    }
+
     /// The text of `file`, just opened for reading only ([`Worker::read`]), or what is wrong
-    /// with it. A file whose helper was killed is tried once more. An error means that there is
+    /// with it. A file whose helper was killed, or took too long because it hardly got to work, is
+    /// tried once more. An error means that there is
     /// no helper: it can't be started, or whatever is started is told to stop.
     pub fn read(&mut self, mut file: &File, group: Group) -> io::Result<Outcome> {
-        let mut killed = false;
+        let mut again = false;
         let mut stopped = 0;
         loop {
             let mut worker = match self.worker.take() {
@@ -533,10 +568,12 @@ impl<'a> Helpers<'a> {
             };
             // Where the file is read from is shared with the helper that had it before.
             file.rewind()?;
-            let outcome = worker.read(file, group, FILE_TIME);
+            let outcome = worker.read(file, group, self.time);
+            let starved = worker.starved;
             self.worker = Some(worker);
             match outcome {
-                Outcome::Failed(Fail::Killed) if !killed => killed = true,
+                Outcome::Failed(Fail::Killed) if !again => again = true,
+                Outcome::Failed(Fail::Timeout) if starved && !again => again = true,
                 Outcome::NotTried if stopped < 3 => stopped += 1,
                 Outcome::NotTried => return Err(io::Error::other("the reading helper keeps ending")),
                 outcome => return Ok(outcome),

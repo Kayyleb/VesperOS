@@ -147,7 +147,7 @@ as an extra layer.
   calls are only in `@sandbox`; without it the worker would find no Landlock),
   `SystemCallFilter=~@aio` for io_uring, `RestrictNamespaces=yes`, `MemoryMax=768M` with `LimitAS=1G` in case the
   memory controller isn't delegated, `TasksMax=4`, `LimitFSIZE=0`, `LimitCORE=0`,
-  `LimitNOFILE=32`, `LimitCPU=60:61`, `RuntimeMaxSec=120`, idle CPU and I/O scheduling,
+  `LimitNOFILE=32`, `LimitCPU=60:61`, `RuntimeMaxSec=120`, `Slice=background.slice`, idle I/O scheduling,
   `Nice=19`, `OOMScoreAdjust=1000`, output to `null`. `PrivatePIDs=yes` (systemd 257) was
   tried and left out (below).
 - **Protocol:** one descriptor per frame, sent with `SCM_RIGHTS`, plus a header (group,
@@ -239,14 +239,21 @@ as an extra layer.
   `data/vesper-search-extract.socket` and `@.service`), tried on Debian 13 (systemd 257, Linux
   6.12, ARM) by `tests/extract_unit.rs`:
   - with the unit's options alone, before the helper locks itself in: no file in home, not
-    through `/proc/PID/root` either, no bus, no socket of any kind, no network, no io_uring,
-    nothing written. `MemoryMax`, `MemorySwapMax` and `TasksMax` hold in the user's manager;
+    through `/proc/PID/root` either (`PrivateUsers=yes` closes it), nor in `/media`, `/mnt` and
+    `/srv`, no bus, no socket of any kind, no network, no io_uring, no signal to another
+    process, nothing written. `MemoryMax`, `MemorySwapMax` and `TasksMax` hold in the user's manager;
   - **no `PrivatePIDs`:** it works, but all of the above holds without it, a start takes 48 ms
     instead of 34, and almost every second one leaves a warning in the journal ("Supervising
     process ... which is not our child");
   - **no extra line in the journal** for a helper that did its work: `LogLevelMax=notice`, and it
     ends by itself when its connection closes. One that is killed leaves two;
-  - `SO_PASSPIDFD` has to be set before connecting, or the hello may come without its sender;
+  - **no idle processor policy:** beside six busy programs a file of 2 MiB ran into its 30
+    seconds, and two were enough for no hello at all. In `background.slice`, whose share is a
+    third of the apps', it takes 0.06 s, and the user's programs still come first;
+  - a file that ran out of time while its helper hardly got to work (under a quarter of the time as
+    processor time) is tried once more before it is blamed;
+  - `SO_PASSPIDFD` has to be set before connecting, or the hello may come without its sender
+    (a race that no test shows: it is rarely lost);
   - how a helper ended is known to systemd only, so any that ends while it has a file counts as
     `killed`: the file is tried once more, by a new helper that gets it first;
   - the units are in the package, and nothing starts the socket. The daemon will, once document

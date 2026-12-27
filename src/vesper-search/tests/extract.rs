@@ -336,6 +336,21 @@ extern "C" fn helper() {
                 std::mem::forget(std::hint::black_box(Vec::<u8>::with_capacity(64 << 20)));
             },
             "spin" => spin(),
+            // As if the computer were too busy for it: no processor time goes by.
+            #[cfg(target_os = "linux")]
+            "wait" => loop {
+                let zero = 0u32;
+                // SAFETY: `zero` outlives the call, which waits for good.
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_futex,
+                        &raw const zero,
+                        libc::FUTEX_WAIT,
+                        0,
+                        std::ptr::null::<libc::timespec>(),
+                    )
+                };
+            },
             "spin on three" => {
                 let mut byte = [0];
                 assert_eq!({ file }.read(&mut byte).unwrap(), 1);
@@ -683,4 +698,27 @@ fn when_every_helper_is_told_to_stop_reading_stops_and_no_file_is_blamed() {
     assert_eq!(started, 4);
     let mut helpers = Helpers::new(|| Worker::spawn(Path::new("/nonexistent/vesper-search")));
     assert!(helpers.read(&some_file(&dir, "a"), Group::Text).is_err());
+}
+
+/// A computer too busy for the helper is not the file's fault, or not at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_helper_hardly_got_to_work_is_tried_once_more() {
+    let dir = TempDir::new();
+    let file = some_file(&dir, "x");
+    for (mode, tries) in [("wait", 2), ("spin", 1)] {
+        let mut started = 0;
+        let outcome = Helpers::new(|| {
+            started += 1;
+            start(mode)
+        })
+        .with_time(Duration::from_secs(1))
+        .read(&file, Group::Text)
+        .unwrap();
+        assert_eq!(
+            (outcome, started),
+            (Outcome::Failed(Fail::Timeout), tries),
+            "{mode}"
+        );
+    }
 }
