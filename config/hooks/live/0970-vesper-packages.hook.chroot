@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0970-vesper-packages.hook.chroot
+#
 # Vesper's own packages (src/*/debian; make iso puts them in config/packages.chroot) must be
 # in the image exactly as they were built. config/includes.chroot is copied over them and the
 # other hooks run after them, so a file changed there would win without a word, until an
@@ -11,6 +13,10 @@
 # tests/packages/upgrade.sh runs it too, for one package: VESPER_PACKAGES names it and
 # VESPER_DEBS the folder with its .deb. VESPER_ROOT (default empty) prefixes the paths; tests
 # use it.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 
 root=${VESPER_ROOT:-}

@@ -1,7 +1,13 @@
 #!/bin/sh
+# branding_test.sh
+#
 # The os-release of the vesper-branding package (src/vesper-branding) and the image's 0200
 # hook, on small made-up systems. tests/packages/vesper-branding.sh installs, updates and
 # removes the real package in CI.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 package=$PWD/src/vesper-branding

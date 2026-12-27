@@ -1,4 +1,13 @@
 #!/bin/sh
+# gen_test.sh
+#
+# The generators in tools/gen: the files in the repository are what they make, and bad colors
+# and sizes are refused.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

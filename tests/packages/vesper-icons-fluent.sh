@@ -1,6 +1,10 @@
 #!/bin/sh
 # vesper-icons-fluent.sh FOLDER: install the icon package in FOLDER and check the themes, then
 # remove it. As root in a throwaway trixie container; CI's deb job runs it.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/vesper-icons-fluent_*_all.deb)

@@ -1,3 +1,11 @@
+# org.vesper.settings.qml.desktop
+#
+# Vesper Settings in the launcher.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
+
 [Desktop Entry]
 Type=Application
 Name=Settings

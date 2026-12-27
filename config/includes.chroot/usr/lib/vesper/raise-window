@@ -2,6 +2,10 @@
 # raise-window APP_ID: ask KWin to activate the open window with this Wayland app id. A
 # program can't do that for another one on Wayland; a KWin script can. Does nothing if there
 # is no such window or no KWin.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -u
 
 app=${1:?usage: raise-window APP_ID}

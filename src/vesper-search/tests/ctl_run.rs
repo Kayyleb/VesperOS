@@ -1,5 +1,11 @@
+//! ctl_run.rs
+//!
 //! In-process offline ctl and the command on a private bus. Keep them in a
 //! single test: the offline case changes this process's session bus address.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 #[cfg(target_os = "linux")]
 mod busenv;

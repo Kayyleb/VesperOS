@@ -1,4 +1,10 @@
-/* VesperOS site. Colors, radii and sizes from design/tokens.json (see docs/DESIGN.md). */
+/* style.css
+
+   VesperOS site. Colors, radii and sizes from design/tokens.json (see docs/DESIGN.md).
+
+   Author: Kayyleb
+   Created: 2026-12-18
+   License: GPL-3.0-or-later */
 
 :root {
   color-scheme: light dark;

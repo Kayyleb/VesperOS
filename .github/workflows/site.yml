@@ -1,7 +1,14 @@
-name: Site
-
+# site.yml
+#
 # Checks the project website (site/): local files only, nothing loaded from other sites.
 # On main it then publishes site/ with GitHub Pages (Settings, Pages, source: GitHub Actions).
+#
+# Author: Kayyleb
+# Created: 2026-12-18
+# License: GPL-3.0-or-later
+
+name: Site
+
 on:
   push:
     branches: [main]

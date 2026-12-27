@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# lookandfeel.py
 """Generate the Vesper global themes (Plasma look-and-feel packages) from design/tokens.json.
 
 Usage: python3 tools/gen/lookandfeel.py [--tokens FILE] [--out DIR]
@@ -11,6 +12,9 @@ user's first login: a top bar with tray and clock, and a floating dock with the
 launcher and pinned apps. Facts checked against plasma-workspace v6.3.6
 (shell/scripting/panel.cpp, shellcorona.cpp loadDefaultLayout).
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 import argparse
 import json
 import os

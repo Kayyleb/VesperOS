@@ -20,6 +20,10 @@
 # Tests set VESPER_CMDLINE (the command line's text, instead of /proc/cmdline),
 # VESPER_QML (the window's QML file), VESPER_APPS (where desktop files are looked up),
 # VESPER_LIB (where raise-window is) and XDG_CONFIG_HOME.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -eu
 
 qml=${VESPER_QML:-/usr/share/vesper/welcome/Main.qml}

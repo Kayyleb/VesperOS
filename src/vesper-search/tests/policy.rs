@@ -1,3 +1,11 @@
+//! policy.rs
+//!
+//! The search policy's file: reading, writing, faults in it, and the default.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
+
 mod common;
 
 use common::TempDir;

@@ -1,6 +1,12 @@
+//! bus_power.rs
+//!
 //! When rescans run: UPower's `OnBattery` (a stub on a second private bus, standing in
 //! for the system bus), the compositor's idle notice (a stand-in compositor on a socket)
 //! and the screen locker (a stub `org.freedesktop.ScreenSaver`).
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 #![cfg(target_os = "linux")]
 
 mod busenv;

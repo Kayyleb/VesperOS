@@ -1,4 +1,10 @@
+//! cli.rs
+//!
 //! The command-line tool, run as a process.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 mod common;
 

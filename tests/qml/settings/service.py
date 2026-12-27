@@ -1,4 +1,8 @@
+# service.py
 """A private Search1 service and its out-of-band test controls."""
+# Author: Kayyleb
+# Created: 2026-12-18
+# License: GPL-3.0-or-later
 import json
 import os
 from pathlib import Path

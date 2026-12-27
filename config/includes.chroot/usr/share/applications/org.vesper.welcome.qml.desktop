@@ -1,3 +1,11 @@
+# org.vesper.welcome.qml.desktop
+#
+# Welcome to Vesper in the launcher.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
+
 [Desktop Entry]
 Type=Application
 Name=Welcome to Vesper

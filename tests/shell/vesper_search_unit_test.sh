@@ -1,4 +1,12 @@
 #!/bin/sh
+# vesper_search_unit_test.sh
+#
+# The search service's systemd unit: its sandbox and limits, and that a faulty one is noticed.
+#
+# Author: Kayyleb
+# Created: 2026-12-16
+# License: GPL-3.0-or-later
+
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

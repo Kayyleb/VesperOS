@@ -1,4 +1,6 @@
 #!/bin/sh
+# install-test.sh
+#
 # Install Vesper as a person would, and start it from the disk.
 # Usage: tests/boot/install-test.sh [--beside] ISO OUTDIR
 #
@@ -43,6 +45,10 @@
 #
 # Tests set OVMF_DIR, INSTALL_TEST_HMP (what sends the keys), INSTALL_TEST_NEIGHBOUR (what makes
 # the disk with the other system) and INSTALL_TEST_KVM.
+#
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 set -u
 
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)

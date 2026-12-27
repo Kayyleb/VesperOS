@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# bootsplash.py
 """Generate the boot menu splash and menu colors from design/tokens.json.
 
 Usage: python3 tools/gen/bootsplash.py [--tokens FILE] [--out DIR]
@@ -15,6 +16,9 @@ clear of the moon (top right) and the menu.
 live-build fills @VERSION@ from the image's os-release (VERSION_ID).
 Templates are from live-build 1:20250505+deb13u1; only colors and the title change.
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 import argparse
 import os
 import sys

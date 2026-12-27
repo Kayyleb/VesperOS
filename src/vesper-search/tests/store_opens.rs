@@ -1,5 +1,11 @@
+//! store_opens.rs
+//!
 //! Remembered opens at fixed Unix times. Inspect the stored rows as well as the
 //! scores returned to search, so hiding a faded row cannot stand in for deleting it.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-17
+//! License: GPL-3.0-or-later
 
 mod common;
 

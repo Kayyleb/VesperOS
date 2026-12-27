@@ -1,3 +1,5 @@
+// FileSearch.qml
+//
 // Vesper Settings: the File Search page. It shows which file search the launcher uses
 // (Baloo, or Vesper's own, vesper-search), lets the user try Vesper's or go back, and,
 // while Vesper's is in use, shows its status and settings over D-Bus (org.vesper.Search1).
@@ -7,6 +9,11 @@
 // vesper-file-search with fixed command strings through Plasma's "executable" engine;
 // folder paths go to D-Bus as arguments, never through a shell. Messages are the page's
 // own: no output of the helper or text of the daemon with a path in it is shown.
+//
+// Author: Kayyleb
+// Created: 2026-12-18
+// License: GPL-3.0-or-later
+
 import QtCore
 import QtQuick
 import QtQuick.Controls as QQC2

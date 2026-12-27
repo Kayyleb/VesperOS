@@ -1,9 +1,15 @@
+//! mod.rs
+//!
 //! Generated Chinese, Japanese, Thai and Korean text for the content benchmarks: common
 //! words written by hand, most frequent first, then a long tail of made-up compounds.
 //! Words are drawn with Zipf-Mandelbrot weights (1 / (rank + 2.7)), so the common
 //! characters and pairs are about as crowded as in real prose. What real text has and this
 //! doesn't: words that follow each other for a reason, names, topics that make a
 //! document repeat its words, and a real tail (here, random compounds).
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-22
+//! License: GPL-3.0-or-later
 
 use std::collections::HashSet;
 use unicode_normalization::char::is_combining_mark;

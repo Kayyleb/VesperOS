@@ -1,9 +1,16 @@
+// Main.qml
+//
 // The small window shown while Brave Origin is installed, the first time the browser is
 // opened. Run by /usr/local/bin/vesper-browser with qml6; it starts
 // vesper-browser-install.service, shows the progress that writes to its status file
 // (/usr/lib/vesper/browser-install says what a line means), and exits with 10 once Brave is
 // ready, so vesper-browser opens it. Offline it tries again every few seconds.
 // The files it needs are checked at build time (config/hooks/live/0250-brave.hook.chroot).
+//
+// Author: Kayyleb
+// Created: 2026-12-22
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts

@@ -1,5 +1,11 @@
+//! cli_content.rs
+//!
 //! `index --content` and what `query` makes of it, from end to end: the real program, its
 //! locked-down helper, real files. Names that need no type table, so it runs anywhere.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-26
+//! License: GPL-3.0-or-later
 
 mod common;
 

@@ -1,5 +1,11 @@
+//! text_file.rs
+//!
 //! The reader for plain text: bytes to text, or why not. Runs in the locked-down helper
 //! (`extract_worker`), on bytes from anywhere.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 use crate::extract::Skip;
 

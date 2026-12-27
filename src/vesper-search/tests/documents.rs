@@ -1,6 +1,12 @@
+//! documents.rs
+//!
 //! Reading documents into the content index: which files, when again, and what happens to one
 //! that changes, moves or is replaced while it is read. The helper is played by the test here
 //! (the real one is in `extract.rs` and, from end to end, in `cli_content.rs`).
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-26
+//! License: GPL-3.0-or-later
 
 mod common;
 

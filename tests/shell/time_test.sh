@@ -1,4 +1,12 @@
 #!/bin/sh
+# time_test.sh
+#
+# The image sets its clock from the network: one time service is in the package lists, no second.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

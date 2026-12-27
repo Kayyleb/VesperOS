@@ -7,6 +7,10 @@
 # installation scripts. From a package's second version on, give it the published one: dpkg
 # never turns a folder into a link or a link into a folder by itself (debian/maintscript has
 # to: dir_to_symlink, symlink_to_dir), and only this shows it.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 fail() { echo "FAIL: upgrade: $*" >&2; exit 1; }

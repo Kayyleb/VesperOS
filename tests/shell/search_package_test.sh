@@ -1,9 +1,15 @@
 #!/bin/sh
+# search_package_test.sh
+#
 # vesper-search's Debian package, as far as it can be checked without Debian's tools: the
 # files in src/vesper-search/debian, debian/rules and tools/build/build-deb.sh with stand-ins for
 # cargo, dh, dpkg and lintian. tests/shell/packages_test.sh checks what all packages share, and how
 # the Makefile and CI build them. The real build, lintian and the rebuild from source run in
 # CI's deb job.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

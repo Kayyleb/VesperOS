@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0990-update-stamps.hook.chroot
+#
 # Boot speed: mark /etc and /var as up to date with /usr, so the live system does not
 # rebuild what the image already has on every boot. Without these stamps systemd's
 # ConditionNeedsUpdate= units run each time: ldconfig.service alone took 5.1 s on the
@@ -7,6 +9,10 @@
 # after an update. (systemd compares the time of the /usr folder itself, which package
 # upgrades rarely change; Debian's packages refresh these caches through their own triggers.)
 # Runs last (0990) so no hook changes /usr after it. Idempotent: it only touches files.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

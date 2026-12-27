@@ -1,10 +1,16 @@
 #!/bin/sh
+# 0200-branding.hook.chroot
+#
 # Branding: what the vesper-branding package (src/vesper-branding) can't do by itself, and a
 # check of what it did.
 #
 # The package was installed before /usr/share/vesper/image.json came into the image, so its
 # os-release doesn't say yet which commit the image was built from (BUILD_ID): it is written
 # once more here. Idempotent.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 set -e
 # VESPER_ROOT (default empty) prefixes every path; tests use it.
 root=${VESPER_ROOT:-}

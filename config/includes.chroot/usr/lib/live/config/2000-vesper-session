@@ -1,4 +1,6 @@
 #!/bin/sh
+# 2000-vesper-session
+#
 # Vesper live session: no automatic screen lock, dimming, display off or sleep, so
 # someone trying the system or running the installer is not locked out or put to sleep,
 # and no update notifier.
@@ -10,6 +12,10 @@
 # which have the lowest priority, so the live user can still change them.
 #
 # VESPER_LIVE_ROOT (default empty) prefixes every path; tests use it.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 
 set -e
 

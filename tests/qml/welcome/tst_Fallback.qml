@@ -1,11 +1,18 @@
+// tst_Fallback.qml
+//
+// With a plasma-nm module that fails to load: Welcome still opens, the connection
+// state is unknown, so the Network page stays and offers the settings button. The window
+// keeps the size it picks for itself here (the other suite sets one).
+//
+// Author: Kayyleb
+// Created: 2026-12-21
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Window
 import QtTest
 import org.kde.kirigami as Kirigami
 
-// With a plasma-nm module that fails to load: Welcome still opens, the connection
-// state is unknown, so the Network page stays and offers the settings button. The window
-// keeps the size it picks for itself here (the other suite sets one).
 Item {
     Main {
         id: app

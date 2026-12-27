@@ -1,6 +1,13 @@
+// DashboardWindow.qml
+//
+// Kicker's full-screen window, as far as the launcher uses it.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
+
 import QtQuick
 
-// Kicker's full-screen window, as far as the launcher uses it.
 Window {
     default property Item mainItem
     property color backgroundColor

@@ -1,3 +1,5 @@
+//! walk.rs
+//!
 //! Walking folders into the index, a batch at a time.
 //!
 //! A walk keeps a stack of folder ids, not paths or handles. Each folder's path is read
@@ -7,6 +9,10 @@
 //! another tree, and its inode is checked against the row. The watch is added through
 //! the same handle before the folder is read, so nothing created in between is missed.
 //! No handle is held from one folder to the next, so a deep tree can't run out of them.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::ffi::{CStr, CString, OsStr};
 use std::io;

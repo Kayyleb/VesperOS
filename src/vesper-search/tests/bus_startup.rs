@@ -1,4 +1,10 @@
+//! bus_startup.rs
+//!
 //! The daemon's start, stop and recovery on a private session bus, and `ctl` talking to it.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 #![cfg(target_os = "linux")]
 
 mod busenv;

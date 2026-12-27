@@ -1,4 +1,12 @@
 #!/bin/sh
+# postrm
+#
+# After the package is removed: Debian's os-release goes back to its place. After a purge:
+# GRUB's menu is written again without the package's settings.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -e
 
 os=/usr/lib/os-release

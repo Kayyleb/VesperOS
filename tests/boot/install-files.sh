@@ -1,4 +1,6 @@
 #!/bin/sh
+# install-files.sh
+#
 # Does a change need the install test (install-test.sh)? It takes too long for every push, so
 # CI runs it on main, in builds started by hand, and for branches that change one of these.
 #
@@ -9,6 +11,10 @@
 # changed, the test is needed. tests/shell/install_test.sh fails
 # when a file whose name says installer, boot loader, disk or login is not covered here, or a
 # package that ships such files.
+#
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 set -eu
 
 if [ $# -gt 0 ]; then

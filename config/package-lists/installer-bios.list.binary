@@ -1,3 +1,9 @@
+# installer-bios.list.binary
+#
 # BIOS boot for the target system. A separate list because grub-pc conflicts with
 # grub-efi-amd64, and live-build downloads each list in one apt run.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 grub-pc

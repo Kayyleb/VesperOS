@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0110-locale.hook.chroot
+#
 # Boot speed: build the live session's locale, en_US.UTF-8, into the image. On every live
 # boot live-config's locales component enables it in /etc/locale.gen and runs
 # `locale-gen --keep-existing`, which compiled it from scratch while the boot waited
@@ -6,6 +8,10 @@
 # locales= boot option still works: locales not in the image are compiled at boot as
 # before. Installed systems get the locale chosen in the installer; this one stays
 # available. Idempotent.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -e
 
 # VESPER_ROOT (default empty) prefixes every path; tests use it.

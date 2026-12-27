@@ -1,8 +1,14 @@
+//! content_cjk.rs
+//!
 //! Search inside documents in scripts written without spaces between words (Chinese,
 //! Japanese, Thai) and in Korean, whose words carry endings: what is found, and what
 //! must not be. The documents are our own short sentences, written for this test; no
 //! native speaker has checked them. `-- --nocapture` prints the table that
 //! `docs/benchmarks/content-search-cjk-results.md` shows.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-22
+//! License: GPL-3.0-or-later
 
 mod common;
 

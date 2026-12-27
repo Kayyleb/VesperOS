@@ -1,6 +1,13 @@
+// RunnerModel.qml
+//
+// A stand-in for Kicker's search (KRunner). Answers every query at once with one row that says which query it is for.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
+
 import QtQuick
 
-// Answers every query at once with one row that says which query it is for.
 QtObject {
     property var appletInterface
     property bool mergeResults

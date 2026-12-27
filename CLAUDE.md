@@ -149,6 +149,8 @@ make run    # boot the newest ISO in QEMU
   not need a running init system or working iptables.
 - Anything user-visible must work with AI turned off.
 - Do not claim features that are not implemented in `README.md`.
+- Every file we write starts with its header: name, summary, author, date, license
+  (`CONTRIBUTING.md`, "What every file starts with"; `tests/shell/file_headers_test.sh` checks).
 
 ## Design reference
 

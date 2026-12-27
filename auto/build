@@ -1,6 +1,12 @@
 #!/bin/sh
+# build
+#
 # Run lb build, keep a copy of the output in build.log, and exit with
 # lb build's status (a plain pipe into tee would report tee's status).
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 set -e
 status_file=$(mktemp)
 trap 'rm -f "$status_file"' EXIT

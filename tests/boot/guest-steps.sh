@@ -1,4 +1,6 @@
 #!/bin/sh
+# guest-steps.sh
+#
 # The boot test's commands inside the guest. boot-smoke.sh passes this file to QEMU
 # (-fw_cfg), and types one short line into KRunner for each step:
 #
@@ -16,6 +18,10 @@
 # A line that arrived garbled does nothing: the step must be known, and its number the next
 # one. Typed again because its "begin" came late, it does nothing either. No step's name is
 # the start of another's, so a line cut short can't run the wrong one.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 
 all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved baloo isbaloo openbaloo dark light report '
 

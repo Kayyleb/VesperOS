@@ -1,5 +1,11 @@
+//! live_policy.rs
+//!
 //! The live engine under a changing policy: what is purged at once, what is walked at
 //! once, and what pausing stops.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 mod common;
 

@@ -1,8 +1,14 @@
 #!/bin/sh
+# 0410-calamares.hook.chroot
+#
 # Calamares, the installer's program, is Vesper's own build (src/calamares), and live-build
 # installs those by name. Then apt would keep it for its own sake: the installer removes
 # calamares-settings-debian from installed systems, and with it only what nothing else wants.
 # So mark it as what it is, something that package needs. Idempotent.
+#
+# Author: Kayyleb
+# Created: 2026-12-25
+# License: GPL-3.0-or-later
 set -eu
 apt-mark auto calamares >/dev/null
 [ "$(apt-mark showauto calamares)" = calamares ] || {

@@ -1,4 +1,12 @@
-// Written by Codex, reviewed by Claude.
+//! search_regressions.rs
+//!
+//! Faults the search had once and must not have again.
+//!
+//! Written by Codex, reviewed by Claude.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 mod common;
 

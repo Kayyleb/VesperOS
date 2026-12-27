@@ -1,3 +1,5 @@
+//! documents.rs
+//!
 //! Reading documents into the content index: which files are documents, whether they may be
 //! read, and one pass over all of them. Step 1b of `docs/plans/content-search.md`.
 //!
@@ -7,6 +9,10 @@
 //!
 //! A file may change, move or be replaced at any moment. So whatever was asked before a file
 //! was read is asked again before its text is stored.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-26
+//! License: GPL-3.0-or-later
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;

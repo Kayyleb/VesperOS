@@ -1,3 +1,11 @@
+# qmldir
+#
+# Tells QML what is in the made-up module org.kde.plasma.private.kicker.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
+
 module org.kde.plasma.private.kicker
 DashboardWindow 0.1 DashboardWindow.qml
 RootModel 0.1 RootModel.qml

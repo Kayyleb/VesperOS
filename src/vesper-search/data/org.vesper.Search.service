@@ -1,3 +1,11 @@
+# org.vesper.Search.service
+#
+# Lets the session bus start the search service when something asks for it.
+#
+# Author: Kayyleb
+# Created: 2026-12-15
+# License: GPL-3.0-or-later
+
 [D-BUS Service]
 Name=org.vesper.Search
 # Started only through its systemd unit, in the unit's sandbox (Vesper's session bus is

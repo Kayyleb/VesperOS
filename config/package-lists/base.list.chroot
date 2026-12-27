@@ -1,3 +1,12 @@
+# base.list.chroot
+#
+# The base below the desktop: the live system and its kernel, network and time, memory and
+# snapshots, the installer, Flatpak.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
+
 # Core system
 live-boot
 live-config

@@ -1,4 +1,12 @@
 #!/bin/sh
+# login_test.sh
+#
+# The login screen: its theme and settings, and the 0160-login hook.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

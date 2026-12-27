@@ -1,6 +1,12 @@
+//! mod.rs
+//!
 //! A private session bus for one test, the daemon on it, a client, and stand-ins for
 //! systemd and the file manager. Linux only; include with `mod busenv;` from a test
 //! file that has `#![cfg(target_os = "linux")]` and `mod common;`.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 #![allow(dead_code)]
 

@@ -17,6 +17,10 @@
 #
 # VESPER_SCHEMES_DIR and VESPER_LNF_DIR override where schemes and global themes are
 # looked up (tests use them).
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 set -eu
 
 schemes=${VESPER_SCHEMES_DIR:-/usr/share/color-schemes}

@@ -5,6 +5,10 @@
 # ships another package than the checkout's. `make iso` runs it. FOLDER may be
 # config/packages.chroot itself (the packages of the last build again): all are found and
 # copied before the old ones there go.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 
 die() {

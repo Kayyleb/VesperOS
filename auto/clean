@@ -1,4 +1,12 @@
 #!/bin/sh
+# clean
+#
+# What `lb clean` runs: removes what a build of the image left, and its log.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
+
 set -e
 lb clean noauto "${@}"
 rm -f build.log

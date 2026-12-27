@@ -1,4 +1,6 @@
 #!/bin/sh
+# vesper-trim
+#
 # Boot speed: leave data-centre network cards out of the initrd. Debian's MODULES=most
 # copies every network driver into the initrd (for booting over the network), and with
 # them their firmware: about 34 MB uncompressed for these five families
@@ -17,6 +19,10 @@
 # own initrd was trimmed: tests/boot/check-initrd.sh). It also stands aside when the
 # initrd isn't Debian's generic one (MODULES=dep or netboot) or when
 # /etc/initramfs-tools/modules asks for one of these drivers.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case $1 in

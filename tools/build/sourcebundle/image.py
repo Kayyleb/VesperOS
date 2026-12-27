@@ -1,4 +1,8 @@
+# image.py
 """Reading the ISO: its files, and the system in its squashfs."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import hashlib
 import os
 import re

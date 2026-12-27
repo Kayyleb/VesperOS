@@ -1,6 +1,12 @@
 #!/bin/sh
+# license_test.sh
+#
 # The project's license is stated the same way everywhere: LICENSE is the unmodified GPL-3
 # text, and what we ship (Plasma packages, vesper-search, the image) says GPL-3.0-or-later.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# plasmatheme.py
 """Generate the Vesper Plasma desktop theme from design/tokens.json.
 
 Usage: python3 tools/gen/plasmatheme.py [--tokens FILE] [--out DIR]
@@ -22,6 +23,9 @@ prefix), one prefix per panel location: Plasma picks `south-` for the bottom doc
 margins and sizes come from the tokens. Pieces are plain .svg (no .svgz) so a reader
 can diff them; ksvg accepts both.
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 import argparse
 import json
 import math

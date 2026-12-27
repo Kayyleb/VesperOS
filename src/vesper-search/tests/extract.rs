@@ -1,6 +1,12 @@
+//! extract.rs
+//!
 //! The helper that reads documents, and the side that asks it: what comes back for real
 //! files from the real program, and what happens when a helper breaks or lies. (What it
 //! can't do once it is locked in is in `extract_locked.rs`.)
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 mod common;
 

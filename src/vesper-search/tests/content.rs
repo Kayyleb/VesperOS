@@ -1,6 +1,12 @@
+//! content.rs
+//!
 //! The content index (step 1a of the content-search plan): text normalisation across
 //! scripts, the query builder, filters, the ranked and rowid reads, secure delete, the
 //! application ids, re-keying after a names rebuild, and snippets.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-21
+//! License: GPL-3.0-or-later
 
 mod common;
 

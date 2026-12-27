@@ -1,4 +1,10 @@
+# deny.toml
+#
 # cargo deny: licenses and security advisories of the crates vesper-search uses.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
 [graph]
 # Only what Vesper builds; Cargo.lock also lists crates for other targets (wasm).
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]

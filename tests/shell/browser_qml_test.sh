@@ -1,5 +1,11 @@
 #!/bin/sh
+# browser_qml_test.sh
+#
 # The browser's first-use window under qmltestrunner, with a fake systemctl.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 

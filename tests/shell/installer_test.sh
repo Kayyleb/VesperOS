@@ -1,4 +1,12 @@
 #!/bin/sh
+# installer_test.sh
+#
+# The installer: its branding, its settings and the 0400-installer hook, on files like Debian's.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 work=$(mktemp -d)

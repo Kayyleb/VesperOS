@@ -1,4 +1,12 @@
 #!/usr/bin/make -f
+# rules
+#
+# How vesper-search's Debian package is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
+
 include /usr/share/dpkg/pkg-info.mk
 
 export CARGO_HOME := $(CURDIR)/debian/cargo-home

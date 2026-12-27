@@ -1,7 +1,13 @@
 #!/bin/sh
+# deb_copyright_test.sh
+#
 # tools/build/deb-copyright.py on made-up crates: what it writes, and that it stops rather than
 # guess. The real crates are read in CI's deb job, which compares the result with the
 # committed debian/copyright.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# logo.py
 """Generate the Vesper logo files from design/tokens.json.
 
 Usage: python3 tools/gen/logo.py [--tokens FILE] [--out DIR] [--icons DIR] [--welcome DIR]
@@ -28,6 +29,9 @@ failing check prints every failure and writes nothing, here and in the generator
 draw the mark. The star is a decoration on the shape, so its contrast is
 not checked.
 """
+# Author: Kayyleb
+# Created: 2026-12-16
+# License: GPL-3.0-or-later
 import argparse
 import math
 import os

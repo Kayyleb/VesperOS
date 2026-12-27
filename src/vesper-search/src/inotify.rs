@@ -1,8 +1,14 @@
+//! inotify.rs
+//!
 //! inotify (Linux): watches folders and turns the kernel's events into the engine's
 //! `Event`s, folders named by row id.
 //!
 //! A watch is added through the folder's open handle (`/proc/self/fd/N`), the same
 //! handle the walk then reads, so the watch is on exactly the folder that is read.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::collections::HashMap;
 use std::ffi::CString;

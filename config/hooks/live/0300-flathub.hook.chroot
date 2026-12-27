@@ -1,4 +1,10 @@
 #!/bin/sh
+# 0300-flathub.hook.chroot
+#
 # Register Flathub as a system remote so Discover can install apps.
+#
+# Author: Kayyleb
+# Created: 2026-12-05
+# License: GPL-3.0-or-later
 set -e
 flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true

@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0170-desktop-defaults.hook.chroot
+#
 # Desktop defaults the owner chose on 2026-12-21. Each step checks its result and fails
 # the build if it didn't take. Idempotent.
 #
@@ -19,6 +21,10 @@
 #
 # VESPER_ROOT (default empty) prefixes every file path; tests use it, with fake apt-get
 # systemctl and dpkg-query.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -e
 
 root=${VESPER_ROOT:-}

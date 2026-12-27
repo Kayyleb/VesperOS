@@ -1,7 +1,13 @@
 #!/bin/sh
+# private_iso_test.sh
+#
 # Test ISOs stay private: no workflow uploads one unless it is encrypted, and
 # tools/build/test-iso.sh makes the key, encrypts and fetches. Fake gh; age is faked too where it
 # isn't installed. All writes go to a temporary directory.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 repo=$PWD

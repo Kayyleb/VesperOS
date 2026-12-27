@@ -1,4 +1,13 @@
 #!/bin/sh
+# boot_color_test.sh
+#
+# How the boot test looks at screenshots: tests/boot/frame_color.py and what boot-smoke.sh
+# makes of it.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

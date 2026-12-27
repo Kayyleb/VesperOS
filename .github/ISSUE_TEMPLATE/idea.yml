@@ -1,3 +1,11 @@
+# idea.yml
+#
+# The form for suggesting something.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
+
 name: Idea
 description: Something Vesper could do or do better.
 labels: [enhancement]

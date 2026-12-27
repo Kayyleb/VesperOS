@@ -1,6 +1,12 @@
+//! store_kinds.rs
+//!
 //! The 2d schema's derived columns (`ext`, `kinds`, `initials`), the `entry_kinds` and
 //! `opens` tables kept beside `entries`, and the `globs2` identity, read straight from
 //! an on-disk index.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 mod common;
 

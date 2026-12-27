@@ -1,6 +1,12 @@
 #!/bin/sh
+# privacy_hook_test.sh
+#
 # The 0100-privacy hook: sets the firewall and AppArmor defaults, removes
 # popularity-contest, and fails the build when any of them didn't take.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

@@ -1,8 +1,14 @@
+//! mime.rs
+//!
 //! A file's type from its name, and the category and icon the launcher shows for it,
 //! the way Baloo's runner does (so results look the same after the switch).
 //!
 //! The type comes from shared-mime-info's `globs2` table, by name only: the daemon never
 //! reads a file's contents. Baloo's indexer also goes by name.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-13
+//! License: GPL-3.0-or-later
 
 use std::cmp::Reverse;
 use std::collections::HashMap;

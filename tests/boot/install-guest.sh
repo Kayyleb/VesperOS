@@ -1,4 +1,6 @@
 #!/bin/sh
+# install-guest.sh
+#
 # What the install test runs inside the guest, as root: first in the live system, then in the
 # installed one. install-test.sh hands it over through QEMU (fw_cfg), started by a systemd unit
 # that comes the same way (SMBIOS credentials), so nothing of it is in the image or on the
@@ -21,6 +23,10 @@
 #
 # Tests set GUEST_ROOT and use functions of it with stand-ins.
 # shellcheck disable=SC2154  # user, password, passphrase: see above.
+#
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 root=${GUEST_ROOT:-}
 status=$root/dev/ttyS1
 calamares_log=$root/root/.cache/calamares/session.log

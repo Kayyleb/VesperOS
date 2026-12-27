@@ -14,6 +14,10 @@
 # Limits: file modes, and what earlier `lb config` runs left in config/{binary,bootstrap,
 # chroot,common,source}, don't count. Nor does what is inside the files the build fetches or
 # makes (Vesper's own .debs, also ones from VESPER_DEBS): those are known by name.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

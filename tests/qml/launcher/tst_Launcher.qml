@@ -1,8 +1,15 @@
+// tst_Launcher.qml
+//
+// The launcher as the panel loads it (main.qml): what is typed in its window must reach the
+// runner model main.qml sets up, and that model's results must be what the window shows.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtTest
 
-// The launcher as the panel loads it (main.qml): what is typed in its window must reach the
-// runner model main.qml sets up, and that model's results must be what the window shows.
 Item {
     id: root
     width: 100

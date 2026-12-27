@@ -1,5 +1,11 @@
+// pending_batch.c
+//
 // Hold the test daemon's batch timer only after it has read the fixture's event.
 // All other threads and descriptors keep their ordinary read/poll behavior.
+//
+// Author: Kayyleb
+// Created: 2026-12-15
+// License: GPL-3.0-or-later
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>

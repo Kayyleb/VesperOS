@@ -2,6 +2,10 @@
 # vesper-search.sh FOLDER: install the vesper-search .deb in FOLDER and search a folder with
 # it. The build's .buildinfo must be there too. As root in a throwaway trixie container; CI's
 # deb job runs it.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/vesper-search_*_"$(dpkg --print-architecture)".deb)

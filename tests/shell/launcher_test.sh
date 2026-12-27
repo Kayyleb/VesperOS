@@ -1,4 +1,12 @@
 #!/bin/sh
+# launcher_test.sh
+#
+# The launcher's files, checked without starting it: its QML, its package and the hook.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

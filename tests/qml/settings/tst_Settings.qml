@@ -1,7 +1,14 @@
+// tst_Settings.qml
+//
 // Vesper Settings' tiles: the ones whose page isn't installed are left out, also of the search,
 // and a page that doesn't open says so. The programs are stand-ins (tests/shell/settings_qml_test.sh):
 // kcmshell6 stays open for kcm_mouse, ends well for kcm_users and fails for kcm_colors, and
 // plasma-discover can't be started at all.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Controls as Controls
 import QtTest

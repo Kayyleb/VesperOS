@@ -1,4 +1,6 @@
 #!/bin/sh
+# boot-profile
+#
 # Vesper boot profile: a timing report of the boot and the Plasma login, for the CI boot
 # test (tests/boot/boot-smoke.sh) and for measuring on real hardware.
 #
@@ -20,6 +22,10 @@
 # VESPER_ROOT (default empty) prefixes the /proc, /run and /sys paths it reads and the
 # serial port; VESPER_PROFILE_SETTLE (seconds after the splash before part 1, default
 # 20) and VESPER_PROFILE_GAP (seconds between the parts, default 100). Both for tests.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -u
 umask 077
 

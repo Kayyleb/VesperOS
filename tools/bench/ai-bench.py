@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ai-bench.py
 """Measure Vesper's AI tiers on this machine (docs/plans/M4-ai.md, "Our own tests").
 
 Usage: python3 tools/bench/ai-bench.py [--screen | --qualify] [--tier TIER] [options]
@@ -22,6 +23,9 @@ development: --root DIR (fake /proc, /sys, /etc; also lifts the Linux-only check
 --embed-chunks N each mark the run diagnostic (no gate can pass); --cache DIR moves the
 download cache.
 """
+# Author: Kayyleb
+# Created: 2026-12-17
+# License: GPL-3.0-or-later
 import argparse
 import atexit
 import dataclasses

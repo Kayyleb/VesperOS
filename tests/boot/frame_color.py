@@ -1,3 +1,4 @@
+# frame_color.py
 """Print the fraction of a QEMU PNG within 6 per RGB channel of #rrggbb.
 
 Usage: frame_color.py FRAME.png '#rrggbb' [FIRST_ROW END_ROW]
@@ -15,6 +16,9 @@ prints how many lines of text a text console shows, and 0 for any other picture:
 not nearly all black, or has something taller than a few lines, such as GRUB's menu in its
 box. The cursor, two pixels high, doesn't count, whether it blinks or not.
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 
 import re
 import struct

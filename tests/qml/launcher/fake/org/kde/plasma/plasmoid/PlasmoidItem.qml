@@ -1,3 +1,11 @@
+// PlasmoidItem.qml
+//
+// A stand-in for PlasmoidItem, as far as the launcher uses it.
+//
+// Author: Kayyleb
+// Created: 2026-12-23
+// License: GPL-3.0-or-later
+
 import QtQuick
 
 Item {

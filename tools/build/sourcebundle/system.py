@@ -1,4 +1,8 @@
+# system.py
 """The files of the system: whose each one is, and whether it still is that package's own."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import collections
 import os
 import re

@@ -1,4 +1,10 @@
+//! index.rs
+//!
 //! The crawler, store and search together, on real files in a temporary folder.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 mod common;
 

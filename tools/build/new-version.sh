@@ -7,6 +7,10 @@
 # Writes the entry at the top of src/PACKAGE/debian/changelog: 0.1.0-1+deb13 becomes
 # 0.1.1-1+deb13. One new version is enough for everything in a pull request. For a bigger step
 # (0.2.0), or a change in debian/ alone (0.1.0-2+deb13), edit that line by hand afterwards.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 
 die() {

@@ -1,3 +1,5 @@
+//! query.rs
+//!
 //! What the search box holds: name text and filters (`ext:pdf`, `type:image`, `file:`,
 //! `folder:`, `in:Projects`).
 //!
@@ -6,6 +8,10 @@
 //! quote runs to the end). A word `key:value` with a known key and a valid value is a
 //! filter; any other word is name text. Invalid filters are name text rather than
 //! errors, because the launcher can't show an inert "bad filter" row.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 use crate::mime::TYPE_NAMES;
 use crate::store::fold_char;

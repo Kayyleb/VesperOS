@@ -1,5 +1,11 @@
+//! publication.rs
+//!
 //! Observe the two SQLite opens in a fresh create. The auto-extension is local to
 //! this integration-test executable and runs synchronously, with no polling or sleeps.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-11
+//! License: GPL-3.0-or-later
 
 mod common;
 

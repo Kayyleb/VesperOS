@@ -1,3 +1,11 @@
+# brave-browser-release.sources
+#
+# Where apt gets the browser: Brave's own repository.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 Types: deb
 URIs: https://brave-browser-apt-release.s3.brave.com
 Suites: stable

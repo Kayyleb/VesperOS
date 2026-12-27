@@ -1,3 +1,11 @@
+# bug.yml
+#
+# The form for reporting something that doesn't work.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
+
 name: Bug report
 description: Something in Vesper doesn't work as it should.
 labels: [bug]

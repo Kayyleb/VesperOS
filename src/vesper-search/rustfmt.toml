@@ -1,1 +1,9 @@
+# rustfmt.toml
+#
+# How `cargo fmt` lays out this code.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
+
 max_width = 110

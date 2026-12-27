@@ -1,9 +1,15 @@
+//! extract_worker.rs
+//!
 //! The helper that reads documents: `vesper-search extract-worker`. It locks itself in
 //! ([`crate::confine`]), says hello, and then gets one open file at a time over the socket
 //! that is its standard input, and answers each with its text or why there is none.
 //! `extract.rs` has the other end and describes the messages.
 //!
 //! Whatever goes wrong, it ends: the other end sees the socket close and starts another.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 use std::fs::File;
 use std::io::{self, Read};

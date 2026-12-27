@@ -1,6 +1,10 @@
 #!/bin/sh
 # check-pictures.sh SHARE: Qt, which draws the desktop, must be able to open every wallpaper in
 # SHARE. A damaged one would be a black background. debian/rules runs it.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 
 run=$(mktemp -d)

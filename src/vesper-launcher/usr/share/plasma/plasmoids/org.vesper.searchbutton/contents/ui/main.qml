@@ -1,5 +1,12 @@
+// main.qml
+//
 // Top bar search button: opens the Vesper launcher the way the Meta key does, by asking
 // plasmashell to activate its launcher applet (org.vesper.launcher in the dock).
+//
+// Author: Kayyleb
+// Created: 2026-12-10
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Layouts
 

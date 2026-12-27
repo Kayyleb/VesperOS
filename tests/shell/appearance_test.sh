@@ -1,4 +1,12 @@
 #!/bin/sh
+# appearance_test.sh
+#
+# vesper-appearance: light and dark mode and the accent, with stand-ins for Plasma's own tools.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

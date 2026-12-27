@@ -1,4 +1,12 @@
-// Written by Codex, reviewed by Claude.
+//! snapshot.rs
+//!
+//! `Store::snapshot` inside another one: they are one transaction, and an error undoes it all.
+//!
+//! Written by Codex, reviewed by Claude.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 mod common;
 

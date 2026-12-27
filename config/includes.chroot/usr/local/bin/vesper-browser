@@ -9,6 +9,10 @@
 # wait in $XDG_RUNTIME_DIR/vesper-browser.links, which goes when the window does.
 #
 # Tests set VESPER_BRAVE, VESPER_QML, VESPER_STATUS and VESPER_LIB.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -u
 
 brave=${VESPER_BRAVE:-/usr/bin/brave-origin-stable}

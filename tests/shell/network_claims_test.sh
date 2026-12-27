@@ -1,7 +1,13 @@
 #!/bin/sh
+# network_claims_test.sh
+#
 # The 0470-network-claims hook: everything that starts by itself in the image must be known,
 # and nothing may add a request the privacy page doesn't mention. Runs against fake roots
 # made from tests/fixtures/network_claims/image.txt, with a fake dpkg-query and apt-config.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

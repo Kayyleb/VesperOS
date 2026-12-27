@@ -1,3 +1,5 @@
+//! sources.rs
+//!
 //! When rescans may run (Linux): on AC power and with the user away. The bus thread
 //! keeps these up to date from three places, never waiting on any of them:
 //!
@@ -16,6 +18,10 @@
 //!
 //! Any client can send a signal straight to the daemon, past its match rules, so only
 //! the bus's own word says who owns a name, and only the owner's word counts.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-15
+//! License: GPL-3.0-or-later
 
 use std::os::fd::RawFd;
 use std::sync::Arc;

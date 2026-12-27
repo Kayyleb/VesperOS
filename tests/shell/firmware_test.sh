@@ -1,6 +1,12 @@
 #!/bin/sh
+# firmware_test.sh
+#
 # The image's firmware: chosen by a list, not by live-build, and the 0480 hook fails the build
 # on anything more or less. Fake dpkg-query; writes only to a temporary directory.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 hook=config/hooks/live/0480-firmware.hook.chroot

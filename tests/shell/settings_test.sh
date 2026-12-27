@@ -1,4 +1,12 @@
 #!/bin/sh
+# settings_test.sh
+#
+# Vesper Settings' files: its tiles, its command and its launcher entry.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

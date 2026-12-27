@@ -1,4 +1,6 @@
 #!/bin/sh
+# check-privacy.sh
+#
 # Check the privacy defaults in a booted image, from the guest's boot report
 # (/usr/lib/vesper/boot-profile, which the CI boot test saves as boot-shots/boot-profile.txt).
 # Usage: check-privacy.sh REPORT [installed]
@@ -15,6 +17,10 @@
 # KDE Connect's daemon must not run ("== kdeconnectd"): nobody has allowed it. A sample that
 # couldn't be taken fails too: ss must have ended well ("ss: exit 0") and printed nothing but
 # sockets (it can exit with 0 after "Cannot open netlink socket").
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -eu
 
 case $#:${2-} in

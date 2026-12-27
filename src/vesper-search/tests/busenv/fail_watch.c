@@ -1,4 +1,10 @@
+// fail_watch.c
+//
 // Loaded only in the test daemon. Its watch path may be /proc/self/fd/N.
+//
+// Author: Kayyleb
+// Created: 2026-12-15
+// License: GPL-3.0-or-later
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>

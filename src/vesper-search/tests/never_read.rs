@@ -1,8 +1,14 @@
+//! never_read.rs
+//!
 //! What document search must never read: hidden and private places, other drives, and
 //! names and texts that look like secrets; and the near misses that must stay readable.
 //!
 //! The secrets here are made up, and put together at run time so that no scanner takes
 //! this file for a leak.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-25
+//! License: GPL-3.0-or-later
 
 mod common;
 

@@ -1,7 +1,11 @@
+# tokens.py
 """Shared helpers for the generators: load design/tokens.json, color math, file output.
 
 Python 3 standard library only; works with Python 3.9 (macOS's /usr/bin/python3) and newer.
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 import json
 import os
 import re

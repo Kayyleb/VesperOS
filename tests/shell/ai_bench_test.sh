@@ -1,4 +1,13 @@
 #!/bin/sh
+# ai_bench_test.sh
+#
+# tools/bench/ai-bench.py with stand-ins for the model server and the browser: what it measures,
+# what it downloads, and that it leaves nothing behind.
+#
+# Author: Kayyleb
+# Created: 2026-12-17
+# License: GPL-3.0-or-later
+
 set -eu
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)

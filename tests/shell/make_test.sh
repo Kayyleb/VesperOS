@@ -1,4 +1,12 @@
 #!/bin/sh
+# make_test.sh
+#
+# The Makefile: every file it and CI name is there, and `make run` starts the newest ISO.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
+
 set -eu
 
 cd "$(dirname "$0")/../.."

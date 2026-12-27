@@ -1,3 +1,5 @@
+//! content-bench.rs
+//!
 //! content-bench: measures the content index (step 1a of the content-search plan) on a
 //! generated corpus. Not a test: `tools/bench/content-bench.sh` runs it, in release mode.
 //!
@@ -11,6 +13,10 @@
 //! Chinese, Japanese, Thai and Korean, from per-language vocabularies with Zipf-distributed
 //! word frequencies (the last four from `corpus/mod.rs`), sizes log-uniform from 1 KiB to 1 MiB. Prints the index size per
 //! MiB of text and query times (median and p95, warm cache) as Markdown.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-21
+//! License: GPL-3.0-or-later
 
 #[allow(dead_code)] // cjk-bench uses the rest
 mod corpus;

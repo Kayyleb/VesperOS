@@ -1,4 +1,12 @@
 #!/bin/sh
+# welcome_qml_test.sh
+#
+# Welcome's window under qmltestrunner (tests/qml/welcome).
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
+
 set -eu
 cd "$(dirname "$0")/../.."
 

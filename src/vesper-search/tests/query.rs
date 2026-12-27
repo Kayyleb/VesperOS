@@ -1,4 +1,10 @@
+//! query.rs
+//!
 //! The query language as seen by callers of the public parser.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-16
+//! License: GPL-3.0-or-later
 
 use vesper_search::mime::Kind;
 use vesper_search::query::{MAX_EXT, MAX_IN, MAX_QUERY, MAX_VALUES, parse};

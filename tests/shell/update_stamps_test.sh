@@ -1,6 +1,12 @@
 #!/bin/sh
+# update_stamps_test.sh
+#
 # 0990-update-stamps: the image ships /etc/.updated and /var/.updated newer than /usr,
 # so systemd's ConditionNeedsUpdate= units (ldconfig.service) skip on a live boot.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
 set -eu
 
 cd "$(dirname "$0")/../.."

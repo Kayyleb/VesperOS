@@ -1,7 +1,13 @@
 #!/bin/sh
+# browser_test.sh
+#
 # Brave Origin on first use: the image hook, the service's installer, the command, the
 # launcher entry, the permission and the icon. Fake apt-get, dpkg, qml6 and systemctl;
 # nothing on this machine is installed or started. All writes go to a temporary directory.
+#
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 set -eu
 cd "$(dirname "$0")/../.."
 repo=$PWD

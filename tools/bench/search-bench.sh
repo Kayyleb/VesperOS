@@ -8,6 +8,10 @@
 # "warm" repeats the query with the runner running. Queries shorter than 3 characters
 # are not sent to Baloo by KRunner, so the list starts at 3. Vesper (Debian) only: it
 # needs GNU date (%N), pkill and pgrep.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
 set -u
 
 if [ "$#" -ge 1 ]; then rounds=$1; else rounds=5; fi

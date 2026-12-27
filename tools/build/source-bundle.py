@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# source-bundle.py
 """Which source belongs to an ISO (docs/plans/sources.md).
 
 Usage: make sources [ISO=FILE]     (in a Debian container; CI runs it on every ISO)
@@ -37,6 +38,9 @@ The parts are in tools/build/sourcebundle: image (the ISO), debian (packages, li
 Exit status: 0 all accounted for, 1 problems found, 2 it couldn't do its work.
 Python standard library only (3.11+).
 """
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 import argparse
 import collections
 import io

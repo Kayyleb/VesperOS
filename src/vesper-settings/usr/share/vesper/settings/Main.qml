@@ -1,3 +1,5 @@
+// Main.qml
+//
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
 // System Settings, unchanged; File Search opens Vesper's own page (FileSearch.qml) in
@@ -8,6 +10,11 @@
 // The page ids are checked against the image at build time
 // (config/hooks/live/0420-vesper-settings.hook.chroot). On an installed system a page's package
 // can be removed; its tile is then left out.
+//
+// Author: Kayyleb
+// Created: 2026-12-10
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts

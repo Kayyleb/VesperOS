@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# publish.py
 """Copy what the install test leaves to where everyone can see it, unless a secret is in it.
 
 Usage: publish.py SECRETS FROM TO
@@ -8,6 +9,9 @@ into them, and a report with one that can't be is not copied either. Then this f
 says which files, never what is in them. Pictures can't be read: install-test.sh takes none
 while a secret could be on the screen.
 """
+# Author: Kayyleb
+# Created: 2026-12-24
+# License: GPL-3.0-or-later
 import base64
 import gzip
 import re

@@ -1,4 +1,6 @@
 #!/bin/sh
+# 0470-network-claims.hook.chroot
+#
 # What starts by itself, and what of that uses the network. Welcome's privacy page
 # (docs/plans/welcome.md) tells people what goes to the network without them asking; this
 # keeps it true. Everything the image starts at boot, at login or on a schedule must be in
@@ -19,6 +21,10 @@
 #
 # VESPER_ROOT (default empty) prefixes every path; tests use it, with a fake dpkg-query and
 # apt-config.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
 set -e
 
 root=${VESPER_ROOT:-}

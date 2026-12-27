@@ -1,3 +1,11 @@
+# hardware.yml
+#
+# The form for saying how Vesper runs on a computer.
+#
+# Author: Kayyleb
+# Created: 2026-12-19
+# License: GPL-3.0-or-later
+
 name: Hardware report
 description: How Vesper runs on your computer, working or not.
 labels: [hardware]

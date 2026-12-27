@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# colorschemes.py
 """Generate the Plasma color schemes Vesper{Light,Dark}{Accent}.colors from design/tokens.json.
 
 Usage: python3 tools/gen/colorschemes.py [--tokens FILE] [--out DIR]
@@ -11,6 +12,9 @@ text color just enough to pass; fills and focus lines keep the exact accent.
 A failing check prints every failure and writes nothing.
 Stale Vesper*.colors files in the output directory are removed.
 """
+# Author: Kayyleb
+# Created: 2026-12-06
+# License: GPL-3.0-or-later
 import argparse
 import os
 import sys

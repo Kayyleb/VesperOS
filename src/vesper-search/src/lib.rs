@@ -1,9 +1,15 @@
+//! lib.rs
+//!
 //! vesper-search: Vesper's file-name index.
 //!
 //! Milestone 3 (`docs/plans/M3-search-daemon.md`). Step 1: the store, the crawler,
 //! ranking with a typo fallback, and a command-line tool. Step 2a: the policy file and
 //! the live index (`live`, with inotify and the `daemon` loop on Linux). The KRunner
 //! D-Bus runner (2b) and the power and idle sources (2c) come next.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-10
+//! License: GPL-3.0-or-later
 
 #[cfg(target_os = "linux")]
 pub mod bus;

@@ -1,4 +1,12 @@
 #!/bin/sh
+# dualboot_test.sh
+#
+# Installing beside another system: vesper-install and vesper-espcheck with made-up disks.
+#
+# Author: Kayyleb
+# Created: 2026-12-10
+# License: GPL-3.0-or-later
+
 set -eu
 
 work=$(mktemp -d)

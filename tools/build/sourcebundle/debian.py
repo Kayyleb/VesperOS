@@ -1,4 +1,8 @@
+# debian.py
 """Debian packages, Debian's signed lists of them, and the servers that have both."""
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 import gzip
 import hashlib
 import http.client

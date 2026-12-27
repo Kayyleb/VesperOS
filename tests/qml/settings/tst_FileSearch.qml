@@ -1,3 +1,11 @@
+// tst_FileSearch.qml
+//
+// Vesper Settings' File Search page, against a made-up search service (service.py).
+//
+// Author: Kayyleb
+// Created: 2026-12-18
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Dialogs as Dialogs

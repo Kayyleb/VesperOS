@@ -1,8 +1,15 @@
+// VesperSwitch.qml
+//
 // Vesper's switch (docs/DESIGN.md, "Switch"): on fills the track with the accent and
 // puts the knob on the right in the on-accent colour; off is a faint track with a white
 // knob on the left. KDE's desktop style only tints its track with the accent, so with the
 // Neutral accent on and off looked almost the same (owner, 2026-12-21). Text, focus,
 // keyboard and accessibility come from QQC2.Switch; only the indicator is drawn here.
+//
+// Author: Kayyleb
+// Created: 2026-12-21
+// License: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami

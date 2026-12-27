@@ -1,7 +1,13 @@
+# vesper-search.service
+#
 # Vesper's file-name index, as a service of the user's session. Started by D-Bus
 # activation (KRunner, Settings, `ctl`), and with the graphical session once the user
 # turns it on (`vesper-file-search vesper`; for everyone once it is the default). With
 # file search off it ends after a minute without calls.
+#
+# Author: Kayyleb
+# Created: 2026-12-15
+# License: GPL-3.0-or-later
 [Unit]
 Description=Vesper file search
 PartOf=graphical-session.target

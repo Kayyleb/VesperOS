@@ -1,4 +1,6 @@
 #!/bin/sh
+# kdeconnect-allow
+#
 # Lets KDE Connect (ufw application profile "KDE Connect", ports 1714-1764 TCP and UDP)
 # through the firewall from private and link-local networks only (IPv4 and IPv6): home and
 # office networks, not the internet.
@@ -15,6 +17,10 @@
 # short or fails can be repeated, and either command can be repeated anyway.
 # If a rule can't be added, the user isn't let in, and rules nobody needs go again.
 # VESPER_ROOT (default empty) prefixes ufw's settings file and that folder; for tests.
+#
+# Author: Kayyleb
+# Created: 2026-12-21
+# License: GPL-3.0-or-later
 set -eu
 umask 022
 export LC_ALL=C

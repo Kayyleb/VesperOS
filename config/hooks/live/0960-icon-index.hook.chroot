@@ -1,9 +1,15 @@
 #!/bin/sh
+# 0960-icon-index.hook.chroot
+#
 # Makes GTK's index of every icon theme again. The packages make them when they are installed,
 # but live-build's own hook 9000-remove-gnome-icon-cache deletes them all to save space (about
 # 2 MB), and without them every GTK app searches the icon folders itself when it starts.
 #
 # VESPER_ROOT (default empty) prefixes the paths; tests use it.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
 set -eu
 
 root=${VESPER_ROOT:-}

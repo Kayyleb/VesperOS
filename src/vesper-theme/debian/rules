@@ -1,4 +1,12 @@
 #!/usr/bin/make -f
+# rules
+#
+# How vesper-theme's Debian package is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-23
+# License: GPL-3.0-or-later
+
 export PYTHONDONTWRITEBYTECODE := 1
 share = debian/vesper-theme/usr/share
 # What tools/gen makes from design/tokens.json, below usr/share, and the script that does.
