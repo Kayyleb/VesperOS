@@ -1847,7 +1847,7 @@ impl Store {
         let all: i128 = texts.iter().map(|t| i128::from(t.1)).sum();
         let mut wanted = all * i128::from(size - to) / i128::from(size);
         self.atomic(|| {
-            let mut n = 0;
+            let (mut n, mut newest) = (0, None);
             for &(id, bytes, mtime_ns) in &texts {
                 if n > 0 && wanted <= 0 {
                     break;
@@ -1867,10 +1867,11 @@ impl Store {
                          FROM content.docs WHERE id = ?1",
                     )?
                     .execute([id, entry])?;
-                self.raise_floor(mtime_ns.div_euclid(1_000_000_000))?;
+                newest = Some(mtime_ns.div_euclid(1_000_000_000));
                 n += 1;
             }
-            if n > 0 {
+            if let Some(newest) = newest {
+                self.raise_floor(newest)?;
                 self.clean_texts_soon()?;
             }
             Ok(n)
@@ -2052,7 +2053,11 @@ impl Store {
         self.atomic(|| {
             for file in &queued {
                 self.conn
-                    .prepare_cached("INSERT OR REPLACE INTO content.pending(id, mtime) VALUES (?1, ?2)")?
+                    // Those that wait already aren't written again: there may be many, for long.
+                    .prepare_cached(
+                        "INSERT INTO content.pending(id, mtime) VALUES (?1, ?2)
+                         ON CONFLICT(id) DO UPDATE SET mtime = excluded.mtime WHERE mtime != excluded.mtime",
+                    )?
                     .execute(*file)?;
             }
             for id in &dropped {
@@ -2066,12 +2071,12 @@ impl Store {
     }
 
     /// The queued file that changed last, of those `ready` says yes to (its entry, and when it
-    /// changed).
+    /// changed). None that is too old for the index ([`Store::floor`]).
     pub fn next_document(&self, ready: &dyn Fn(i64, i64) -> bool) -> Result<Option<i64>> {
-        let mut st = self
-            .conn
-            .prepare_cached("SELECT id, mtime FROM content.pending ORDER BY mtime DESC, id DESC")?;
-        let mut rows = st.query([])?;
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, mtime FROM content.pending WHERE mtime > ?1 ORDER BY mtime DESC, id DESC",
+        )?;
+        let mut rows = st.query([self.floor()?.unwrap_or(i64::MIN)])?;
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
             if ready(id, row.get(1)?) {

@@ -420,6 +420,8 @@ The size limit (#115, `Store::evict` and `Reading::fit`):
 - With 3,000 documents on Debian and a limit of 64 MiB, the file was never larger than 60 MiB. Lowered from
   1024 with 98 MiB in use, on battery, the file was within it after 2.2 s, and status and searches took
   at most 7 ms meanwhile.
+- After a clean-up that failed nothing is dropped until the daemon starts again, so a lower limit waits
+  too. No text is added meanwhile that has no room.
 - `vesper-search index --content` has no limit: it is for an index of one's own.
 
 **Kept current** (each change below removes the text in the same writer batch as the
@@ -749,7 +751,7 @@ What removes a text:
 - **Launcher:** no change planned. Its second line elides in the middle (right for paths).
   Step 3 checks a snippet with screenshots and, if the middle cut hides the match,
   switches file rows to eliding at the end.
-- **`vesper-search ctl content on|off|now | types LIST | skip PATH | unskip PATH | max
+- **`vesper-search ctl content on|off|now | types LIST | exclude PATH | include PATH | limit
   MB`**. `ctl status` gains the content lines. Offline it works as in M3: policy edits go
   to the file, and `content off` deletes `content.sqlite` under the writer lock.
 - **`vesper-search query`** prints a snippet line under content results.
