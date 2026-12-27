@@ -15,6 +15,8 @@ pub mod ctl;
 pub mod daemon;
 pub mod documents;
 pub mod extract;
+#[cfg(target_os = "linux")]
+pub mod extract_unit;
 pub mod extract_worker;
 pub mod fuzzy;
 pub mod i18n;

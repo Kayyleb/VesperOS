@@ -370,6 +370,8 @@ vesper-search-0.2.0/Cargo.lock
 vesper-search-0.2.0/Cargo.toml
 vesper-search-0.2.0/LICENSE
 vesper-search-0.2.0/data/org.vesper.Search.service
+vesper-search-0.2.0/data/vesper-search-extract.socket
+vesper-search-0.2.0/data/vesper-search-extract@.service
 vesper-search-0.2.0/data/vesper-search.desktop
 vesper-search-0.2.0/data/vesper-search.service
 vesper-search-0.2.0/src/main.rs

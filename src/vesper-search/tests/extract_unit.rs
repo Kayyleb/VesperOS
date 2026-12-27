@@ -1,0 +1,478 @@
+//! extract_unit.rs
+//!
+//! The reading helper as systemd starts it: the real units, in the user's own service manager.
+//! What a helper can reach before it locks itself in, what happens to one that never finishes,
+//! and that the session goes on.
+//!
+//! It puts copies of the units into the runtime folder for a moment, so it only runs when asked:
+//! `VESPER_TEST_UNITS=1 cargo test --test extract_unit`, on Debian 13, as a user who is logged in.
+//!
+//! Author: Kayyleb
+//! Created: 2026-12-26
+//! License: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use common::TempDir;
+use vesper_search::extract::{End, FILE_TIME, Fail, Group, Helpers, Outcome, Worker};
+use vesper_search::extract_unit::SOCKET;
+use vesper_search::extract_worker;
+
+const SERVICE: &str = include_str!("../data/vesper-search-extract@.service");
+const SOCKET_UNIT: &str = include_str!("../data/vesper-search-extract.socket");
+const DAEMON: &str = include_str!("../data/vesper-search.service");
+const PATIENCE: Duration = Duration::from_secs(5);
+
+// ---- This program as a helper, and as the daemon ----
+
+/// Before `main`, as the helper has one thread (see `extract_locked.rs`).
+#[used]
+#[unsafe(link_section = ".init_array")]
+static BEFORE_MAIN: extern "C" fn() = other_roles;
+
+extern "C" fn other_roles() {
+    if let Some(canary) = std::env::var_os("VESPER_TEST_CANARY") {
+        let report = look_around(Path::new(&canary));
+        extract_worker::run(&mut move |_, file, text| {
+            let mut what = [0; 1];
+            // By hand: the usual way asks for the file's size first, which isn't allowed.
+            assert_eq!({ file }.read(&mut what).unwrap(), 1);
+            match &what {
+                b"r" => text.push_str(&report),
+                b"s" => loop {
+                    std::hint::spin_loop();
+                },
+                // SAFETY: a crash is what is wanted.
+                b"c" => unsafe { std::ptr::null_mut::<u8>().write_volatile(1) },
+                b"m" => loop {
+                    // Written to, so that it is really used.
+                    std::mem::forget(std::hint::black_box(vec![1u8; 32 << 20]));
+                },
+                _ => text.push_str("nothing"),
+            }
+            End::All
+        })
+    }
+    if let Some(file) = std::env::var_os("VESPER_TEST_AS_DAEMON") {
+        let mut worker = Worker::connect(&socket(), PATIENCE).unwrap();
+        let outcome = worker.read(&File::open(file).unwrap(), Group::Text, FILE_TIME);
+        let pid = worker.pid();
+        worker.end();
+        println!("{outcome:?}, gone: {}", is_gone(pid));
+        std::process::exit(0);
+    }
+}
+
+/// Whether a process is gone, or only its number is left, until systemd has asked how it ended.
+fn is_gone(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat.rsplit(") ").next().is_some_and(|rest| rest.starts_with('Z')),
+        Err(_) => true,
+    }
+}
+
+/// What the unit alone leaves in reach, a line for each try.
+fn look_around(canary: &Path) -> String {
+    let mut report = String::new();
+    let mut note = |what: &str, got: String| report.push_str(&format!("{what}: {got}\n"));
+    let open = |path: &Path| match File::open(path) {
+        Ok(_) => "open".to_string(),
+        Err(_) => "no".to_string(),
+    };
+    note("home", open(canary));
+    let outside: u32 = std::env::var("VESPER_TEST_PID").unwrap().parse().unwrap();
+    let inside = canary.strip_prefix("/").unwrap();
+    for pid in [1, outside] {
+        let through = PathBuf::from(format!("/proc/{pid}/root")).join(inside);
+        note("home through a process", open(&through));
+    }
+    // SAFETY: takes nothing.
+    let user = unsafe { libc::getuid() };
+    for bus in [
+        format!("/run/user/{user}/bus"),
+        "/run/dbus/system_bus_socket".into(),
+    ] {
+        note(
+            "bus",
+            if Path::new(&bus).exists() { "there" } else { "no" }.into(),
+        );
+    }
+    for (name, family, kind) in [
+        ("unix", libc::AF_UNIX, libc::SOCK_STREAM),
+        ("inet", libc::AF_INET, libc::SOCK_STREAM),
+        ("netlink", libc::AF_NETLINK, libc::SOCK_RAW),
+    ] {
+        // SAFETY: takes numbers only.
+        let got = unsafe { libc::socket(family, kind, 0) };
+        note(
+            &format!("{name} socket"),
+            if got < 0 { "no" } else { "open" }.into(),
+        );
+    }
+    let interfaces = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+    note(
+        "network",
+        if interfaces.lines().skip(2).all(|l| l.trim().starts_with("lo:")) {
+            "no"
+        } else {
+            "there"
+        }
+        .into(),
+    );
+    let c = CString::new("/var/tmp/vesper-test").unwrap();
+    // SAFETY: a valid name; nothing is written.
+    let made = unsafe { libc::open(c.as_ptr(), libc::O_CREAT | libc::O_WRONLY, 0o600) };
+    // SAFETY: one byte that is there. The signal for too large a file is ignored for this.
+    let wrote = unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        libc::write(made, b"x".as_ptr().cast(), 1)
+    };
+    note("writing", if wrote < 0 { "no" } else { "done" }.into());
+    note(
+        "io_uring",
+        ended_by(|| {
+            let mut parameters = [0u64; 32];
+            // SAFETY: room for more than the structure it fills.
+            unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, parameters.as_mut_ptr()) };
+        }),
+    );
+    let mut cpu = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `cpu` outlives the call.
+    unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut cpu) };
+    note("processor time", format!("{}:{}", cpu.rlim_cur, cpu.rlim_max));
+    report
+}
+
+/// The signal that ends a child which does this, or 0.
+fn ended_by(what: impl FnOnce()) -> String {
+    // SAFETY: there is one thread, and the child ends without coming back here.
+    unsafe {
+        let child = libc::fork();
+        if child == 0 {
+            what();
+            libc::_exit(0);
+        }
+        let mut status = 0;
+        if child < 0 || libc::waitpid(child, &mut status, 0) != child {
+            return "not tried".into();
+        }
+        std::process::ExitStatus::from_raw(status)
+            .signal()
+            .unwrap_or(0)
+            .to_string()
+    }
+}
+
+// ---- The units ----
+
+fn runtime() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .expect("XDG_RUNTIME_DIR: log in first")
+        .into()
+}
+
+fn socket() -> PathBuf {
+    runtime().join(SOCKET)
+}
+
+fn systemctl(args: &[&str]) -> String {
+    let out = Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "systemctl {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The units, with this program or the real one in the place of the installed one.
+struct Units;
+
+impl Units {
+    fn start(program: &Path, more: &str) -> Units {
+        let folder = runtime().join("systemd/user");
+        fs::create_dir_all(&folder).unwrap();
+        // Programs in home can't be started with ProtectHome: it is shown to the unit elsewhere.
+        let service = SERVICE.replace("ExecStart=/usr/bin/vesper-search", "ExecStart=/tmp/helper");
+        assert_ne!(service, SERVICE);
+        let service = format!(
+            "{service}\nBindReadOnlyPaths={}:/tmp/helper\n{more}\n",
+            program.display()
+        );
+        fs::write(folder.join("vesper-search-extract@.service"), service).unwrap();
+        fs::write(folder.join("vesper-search-extract.socket"), SOCKET_UNIT).unwrap();
+        let units = Units;
+        systemctl(&["daemon-reload"]);
+        systemctl(&["restart", "vesper-search-extract.socket"]);
+        units
+    }
+
+    fn running() -> usize {
+        systemctl(&[
+            "list-units",
+            "--no-legend",
+            "--plain",
+            "--all",
+            "vesper-search-extract@*",
+        ])
+        .lines()
+        .count()
+    }
+
+    /// Waits for systemd to have cleared up after all of them.
+    fn none_left() {
+        let until = Instant::now() + PATIENCE;
+        while Units::running() > 0 {
+            assert!(
+                Instant::now() < until,
+                "a helper's unit stays: {}",
+                systemctl(&["list-units", "--all", "vesper-search-extract@*"])
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Units {
+    fn drop(&mut self) {
+        let user = |args: &[&str]| drop(Command::new("systemctl").arg("--user").args(args).output());
+        user(&[
+            "stop",
+            "vesper-search-extract.socket",
+            "vesper-search-extract@*.service",
+        ]);
+        for unit in ["vesper-search-extract@.service", "vesper-search-extract.socket"] {
+            let _ = fs::remove_file(runtime().join("systemd/user").join(unit));
+        }
+        user(&["daemon-reload"]);
+    }
+}
+
+fn connect() -> io::Result<Worker> {
+    Worker::connect(&socket(), PATIENCE)
+}
+
+/// A file whose first letter tells this program, as a helper, what to do.
+fn file(dir: &TempDir, text: &str) -> File {
+    let path = dir.file("some.txt");
+    fs::write(&path, text).unwrap();
+    File::open(path).unwrap()
+}
+
+fn text(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Text { text, .. } => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// One test, as there is one set of units.
+#[test]
+fn helpers_of_systemd_are_locked_in_and_ended() {
+    if std::env::var_os("VESPER_TEST_UNITS").is_none() {
+        eprintln!("skipped: VESPER_TEST_UNITS isn't set");
+        return;
+    }
+    // In home, so not in the temporary folder.
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let canary = home.join(format!(".vesper-test-canary-{}", std::process::id()));
+    fs::write(&canary, "canary").unwrap();
+    let result = std::panic::catch_unwind(|| {
+        the_real_helper();
+        a_helper_taken_over(&canary);
+    });
+    fs::remove_file(&canary).unwrap();
+    result.unwrap();
+}
+
+fn the_real_helper() {
+    let _units = Units::start(Path::new(env!("CARGO_BIN_EXE_vesper-search")), "");
+    let dir = TempDir::new();
+
+    let began = Instant::now();
+    let mut worker = connect().unwrap();
+    println!("a helper starts in {} ms", began.elapsed().as_millis());
+    let locks = worker.confined();
+    assert!(locks.seccomp && locks.landlock >= 6, "{locks:?}");
+    for words in ["first file", "second file"] {
+        assert_eq!(
+            text(worker.read(&file(&dir, words), Group::Text, FILE_TIME)),
+            words
+        );
+    }
+
+    // The unit's own limits hold for it, in the user's manager too.
+    let group = fs::read_to_string(format!("/proc/{}/cgroup", worker.pid())).unwrap();
+    let group = Path::new("/sys/fs/cgroup").join(group.trim().strip_prefix("0::/").unwrap());
+    for (limit, value) in [
+        ("memory.max", "805306368"),
+        ("memory.swap.max", "0"),
+        ("pids.max", "4"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(group.join(limit)).unwrap().trim(),
+            value,
+            "{limit}"
+        );
+    }
+
+    // One that did its work ends well: a helper is no failure in the journal.
+    let unit = group.file_name().unwrap().to_str().unwrap().to_string();
+    drop(worker);
+    Units::none_left();
+    let journal = Command::new("journalctl")
+        .args(["--user", "-b", "-o", "cat", "-u", &unit])
+        .output()
+        .unwrap();
+    let journal = String::from_utf8_lossy(&journal.stdout).into_owned();
+    assert!(
+        !journal.contains("Failed") && !journal.contains("Started"),
+        "{journal}"
+    );
+    let worker = connect().unwrap();
+
+    // Two at a time, and a third when one is done.
+    let second = connect().unwrap();
+    assert!(connect().is_err());
+    drop((worker, second));
+    Units::none_left();
+    connect().unwrap();
+    Units::none_left();
+
+    // From inside the daemon's own sandbox.
+    let words = home_file();
+    let mut run = Command::new("systemd-run");
+    run.args(["--user", "--pipe", "--wait", "--quiet", "--collect"]);
+    let own = [
+        "Type=",
+        "BusName=",
+        "ExecStart=",
+        "Restart",
+        "Environment=",
+        "WantedBy=",
+    ];
+    let sandbox = DAEMON.split("[Service]").nth(1).unwrap().lines();
+    for line in
+        sandbox.filter(|l| l.contains('=') && !l.starts_with('#') && !own.iter().any(|o| l.starts_with(o)))
+    {
+        // Those two make folders.
+        if !line.starts_with("StateDirectory") && !line.starts_with("ConfigurationDirectory") {
+            run.args(["-p", line]);
+        }
+    }
+    let out = run
+        .arg(format!("--setenv=VESPER_TEST_AS_DAEMON={}", words.display()))
+        .arg(std::env::current_exe().unwrap())
+        .output()
+        .unwrap();
+    fs::remove_file(words).unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("text: \"from the daemon\"") && said.contains("gone: true"),
+        "{out:?}"
+    );
+    Units::none_left();
+}
+
+/// A file that a service with a `/tmp` of its own finds too.
+fn home_file() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let path = home.join(format!(".vesper-test-words-{}", std::process::id()));
+    fs::write(&path, "from the daemon").unwrap();
+    path
+}
+
+fn a_helper_taken_over(canary: &Path) {
+    let more = format!(
+        "Environment=VESPER_TEST_CANARY={} VESPER_TEST_PID={}",
+        canary.display(),
+        std::process::id()
+    );
+    let _units = Units::start(&std::env::current_exe().unwrap(), &more);
+    let dir = TempDir::new();
+    let manager = systemctl(&["show", "-P", "UserspaceTimestampMonotonic"]);
+
+    // Before it locks itself in: what the unit's options do alone.
+    let report = text(
+        connect()
+            .unwrap()
+            .read(&file(&dir, "report"), Group::Text, FILE_TIME),
+    );
+    let expected = format!(
+        "home: no\nhome through a process: no\nhome through a process: no\nbus: no\nbus: no\n\
+         unix socket: no\ninet socket: no\nnetlink socket: no\nnetwork: no\nwriting: no\n\
+         io_uring: {}\nprocessor time: 60:61\n",
+        libc::SIGSYS
+    );
+    assert_eq!(report, expected);
+
+    // One that never finishes is ended, and is really gone.
+    let mut worker = connect().unwrap();
+    let outcome = worker.read(&file(&dir, "spin"), Group::Text, Duration::from_secs(1));
+    assert_eq!(outcome, Outcome::Failed(Fail::Timeout));
+    assert!(worker.is_done());
+    assert!(is_gone(worker.pid()));
+
+    // How one ended isn't known here, so a file gets a second helper before it is blamed.
+    for what in ["crash", "memory"] {
+        let mut started = 0;
+        let outcome = Helpers::new(|| {
+            started += 1;
+            connect()
+        })
+        .read(&file(&dir, what), Group::Text)
+        .unwrap();
+        assert_eq!((outcome, started), (Outcome::Failed(Fail::Killed), 2), "{what}");
+    }
+
+    // Nothing of it stays, the next file is read, and the user's manager is the same as before.
+    Units::none_left();
+    assert_eq!(
+        text(connect().unwrap().read(&file(&dir, "x"), Group::Text, FILE_TIME)),
+        "nothing"
+    );
+    assert_eq!(systemctl(&["show", "-P", "UserspaceTimestampMonotonic"]), manager);
+}
+
+/// Without the units there is no helper, and an error says so.
+#[test]
+fn no_socket_and_a_wrong_answer_are_errors() {
+    let dir = TempDir::new();
+    let path = dir.path("socket");
+    let error = Worker::connect(&path, PATIENCE).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    let long = dir.path(&"x".repeat(200));
+    assert_eq!(
+        Worker::connect(&long, PATIENCE).err().unwrap().kind(),
+        io::ErrorKind::InvalidInput
+    );
+
+    // Nobody answers.
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let error = Worker::connect(&path, Duration::from_millis(200)).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+    // Something answers that is no helper, with a hello that would do: this program must not
+    // take itself for one, or it would end itself.
+    drop(listener.accept().unwrap());
+    let answer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        io::Write::write_all(&mut stream, &[b'V', b'S', b'X', 1, 1, 6, 0, 0]).unwrap();
+        listener
+    });
+    let error = Worker::connect(&path, PATIENCE).err().unwrap().to_string();
+    assert!(error.contains("isn't the helper"), "{error}");
+    drop(answer.join().unwrap());
+}

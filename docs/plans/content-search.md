@@ -147,9 +147,9 @@ as an extra layer.
   calls are only in `@sandbox`; without it the worker would find no Landlock),
   `SystemCallFilter=~@aio` for io_uring, `RestrictNamespaces=yes`, `MemoryMax=768M` with `LimitAS=1G` in case the
   memory controller isn't delegated, `TasksMax=4`, `LimitFSIZE=0`, `LimitCORE=0`,
-  `LimitNOFILE=32`, `LimitCPU=60`, `RuntimeMaxSec=120`, idle CPU and I/O scheduling,
-  `Nice=19`, `OOMScoreAdjust=1000`, output to `null`. `PrivatePIDs=yes` (systemd 257) is
-  tried in step 2a's VM check and kept if it works in a user unit.
+  `LimitNOFILE=32`, `LimitCPU=60:61`, `RuntimeMaxSec=120`, idle CPU and I/O scheduling,
+  `Nice=19`, `OOMScoreAdjust=1000`, output to `null`. `PrivatePIDs=yes` (systemd 257) was
+  tried and left out (below).
 - **Protocol:** one descriptor per frame, sent with `SCM_RIGHTS`, plus a header (group,
   caps). The worker answers each file with a length-framed reply and an end marker, then
   waits for the next. A connection carries one file of `office`, `ebook`, `html` or
@@ -234,6 +234,23 @@ as an extra layer.
     date is hardly read. Until then `query` finds names only and says so. 2a can't afford that
     check at every start; it has to act on damage wherever it shows, in a search or a crawl too;
   - texts of deleted files are taken out even when no helper can be started.
+
+  Settled when the helper got its units (step 2a, first part: `extract_unit.rs`,
+  `data/vesper-search-extract.socket` and `@.service`), tried on Debian 13 (systemd 257, Linux
+  6.12, ARM) by `tests/extract_unit.rs`:
+  - with the unit's options alone, before the helper locks itself in: no file in home, not
+    through `/proc/PID/root` either, no bus, no socket of any kind, no network, no io_uring,
+    nothing written. `MemoryMax`, `MemorySwapMax` and `TasksMax` hold in the user's manager;
+  - **no `PrivatePIDs`:** it works, but all of the above holds without it, a start takes 48 ms
+    instead of 34, and almost every second one leaves a warning in the journal ("Supervising
+    process ... which is not our child");
+  - **no extra line in the journal** for a helper that did its work: `LogLevelMax=notice`, and it
+    ends by itself when its connection closes. One that is killed leaves two;
+  - `SO_PASSPIDFD` has to be set before connecting, or the hello may come without its sender;
+  - how a helper ended is known to systemd only, so any that ends while it has a file counts as
+    `killed`: the file is tried once more, by a new helper that gets it first;
+  - the units are in the package, and nothing starts the socket. The daemon will, once document
+    search is on.
 
 ### 4. The index
 
@@ -795,6 +812,4 @@ Checked on the trixie dev VM (arm64, same packages as the amd64 image), 2026-12-
 - `miniz_oxide` 0.9.1 builds and round-trips with Rust 1.85.1.
 
 Not checked (each is a step's first task):
-- `MemoryMax=` and `Accept=yes` socket units in the user manager, and the start cost and
-  journal lines per instance.
 - The memory `pdftotext` uses for a large PDF on stdin (the cap is 768 MiB for the unit).

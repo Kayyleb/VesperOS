@@ -1,0 +1,111 @@
+#!/bin/sh
+# vesper_search_extract_unit_test.sh
+#
+# The units of the helper that reads documents: what it may not reach and may not use, that they
+# are in the package, and that nothing starts them while search inside documents is off. That the
+# options do what they say is tried in a virtual machine: src/vesper-search/tests/extract_unit.rs.
+#
+# Author: Kayyleb
+# Created: 2026-12-26
+# License: GPL-3.0-or-later
+set -eu
+cd "$(dirname "$0")/../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+
+data=src/vesper-search/data
+service=vesper-search-extract@.service
+socket=vesper-search-extract.socket
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+# missing UNIT, lines on stdin: prints those that the unit doesn't have, once each and exactly.
+missing() {
+    while IFS= read -r line; do
+        [ "$(grep -cxF -- "$line" "$1")" = 1 ] || echo "$line"
+    done
+}
+
+cat >"$work/service" <<'LINES'
+ExecStart=/usr/bin/vesper-search extract-worker
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+InaccessiblePaths=-/run/dbus -/run/user
+RestrictNamespaces=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox
+SystemCallFilter=~@aio
+MemoryMax=768M
+MemorySwapMax=0
+TasksMax=4
+LimitAS=1G
+LimitCPU=60:61
+LimitNOFILE=32
+LimitFSIZE=0
+LimitCORE=0
+RuntimeMaxSec=120
+CollectMode=inactive-or-failed
+LINES
+cat >"$work/socket" <<'LINES'
+ListenStream=%t/vesper-search/extract.socket
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+Accept=yes
+MaxConnections=2
+LINES
+
+for file in "$data/$service" "$data/$socket"; do
+    unit=${file##*.}
+    gone=$(missing "$file" <"$work/$unit")
+    [ -z "$gone" ] || fail "$file needs, once: $gone"
+    # The check itself: a unit without one of the lines, or with one twice, is caught.
+    while IFS= read -r line; do
+        grep -vxF -- "$line" "$file" >"$work/less"
+        [ "$(missing "$work/less" <"$work/$unit")" = "$line" ] || fail "didn't miss $line"
+        { cat "$file"; echo "$line"; } >"$work/twice"
+        [ "$(missing "$work/twice" <"$work/$unit")" = "$line" ] || fail "took $line twice"
+    done <"$work/$unit"
+    grep -qxF "data/${file##*/} usr/lib/systemd/user" src/vesper-search/debian/install ||
+        fail "${file##*/} isn't in the package"
+done
+# A later line of these would take back what an earlier one gave.
+for key in SystemCallFilter:2 ProtectHome:1 PrivateNetwork:1 RestrictAddressFamilies:1 LimitCPU:1 MemoryMax:1 ExecStart:1; do
+    [ "$(grep -c "^${key%:*}=" "$data/$service")" = "${key#*:}" ] || fail "${key%:*} is set more often"
+done
+echo 'PASS: the reading helper is locked in, limited and in the package'
+
+if grep -n '^\[Install\]' "$data/$service" "$data/$socket"; then
+    fail 'search inside documents is off, but its units can be turned on'
+fi
+if grep -rn 'vesper-search-extract' config "$data/vesper-search.service" src/vesper-search/debian/rules; then
+    fail 'search inside documents is off, but something starts its units'
+fi
+echo 'PASS: nothing starts the reading helper'
+
+if command -v systemd-analyze >/dev/null; then
+    mkdir -m 700 "$work/runtime"
+    cp "$data/$socket" "$work/"
+    sed 's|/usr/bin/vesper-search |/bin/true |' "$data/$service" >"$work/$service"
+    XDG_RUNTIME_DIR="$work/runtime" systemd-analyze --user verify "$work/$socket" "$work/$service" >"$work/said" 2>&1 ||
+        fail "systemd-analyze: $(cat "$work/said")"
+    [ ! -s "$work/said" ] || fail "systemd-analyze: $(cat "$work/said")"
+    echo 'PASS: systemd-analyze --user verify'
+else
+    echo 'SKIP: systemd-analyze is not installed'
+fi

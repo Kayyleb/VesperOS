@@ -40,6 +40,9 @@ pub const HELLO_TIME: Duration = Duration::from_secs(5);
 pub const FILE_TIME: Duration = Duration::from_secs(30);
 /// How long to wait for a killed helper to be gone.
 const END_TIME: Duration = Duration::from_secs(2);
+/// How long one that did its work may take to end by itself.
+#[cfg(target_os = "linux")]
+const LEAVE_TIME: Duration = Duration::from_millis(500);
 
 pub(crate) const CHUNK: usize = 64 << 10;
 pub(crate) const HELLO: usize = 8;
@@ -107,8 +110,9 @@ pub enum Fail {
     Timeout,
     /// It answered something else than a reply.
     BadReply,
-    /// It was killed (SIGKILL): the kernel, out of memory, or somebody else. The file may
-    /// have caused it or not, so it may be tried once more, by a new helper.
+    /// It was killed (SIGKILL): the kernel, out of memory, or somebody else. Or systemd started
+    /// it, and how it ended isn't known here. The file may have caused it or not, so it may be
+    /// tried once more, by a new helper.
     Killed,
 }
 
@@ -207,10 +211,19 @@ pub(crate) fn parse_request(bytes: &[u8; REQUEST]) -> Option<Option<Group>> {
     ([a, b, c] == *b"VSQ" && version == PROTOCOL && rest == [0; 3]).then_some(group)
 }
 
+/// The helper's process, and so how it is ended.
+enum Process {
+    /// Started from here, by the command line and the tests.
+    Child(Child),
+    /// Started by systemd, for the daemon ([`crate::extract_unit`]).
+    #[cfg(target_os = "linux")]
+    Unit(crate::extract_unit::Process),
+}
+
 /// A running helper. Dropping it ends it.
 pub struct Worker {
     socket: UnixStream,
-    child: Child,
+    process: Process,
     confined: Confined,
     files: usize,
     /// Gone, or not to be trusted any more.
@@ -236,26 +249,43 @@ impl Worker {
             .spawn()?;
         // It holds the other end of the socket, and the end couldn't be seen from here.
         drop(command);
-        let mut worker = Worker {
-            socket: ours,
-            child,
-            confined: Confined::default(),
-            files: 0,
-            done: false,
-        };
+        let mut worker = Worker::new(ours, Process::Child(child));
         // An early return drops, and so ends, the helper.
         let mut hello = [0; HELLO];
         worker
             .receive(&mut hello, Instant::now() + patience)
             .map_err(|why| io::Error::other(format!("no hello from the reading helper: {why:?}")))?;
+        worker.greeted(hello)
+    }
+
+    /// Has systemd start a helper, by connecting to the socket of its units, and waits for its
+    /// hello. Two run at a time at most; a third is refused.
+    #[cfg(target_os = "linux")]
+    pub fn connect(socket: &Path, patience: Duration) -> io::Result<Worker> {
+        let (socket, process, hello) = crate::extract_unit::connect(socket, patience)?;
+        Worker::new(socket, Process::Unit(process)).greeted(hello)
+    }
+
+    fn new(socket: UnixStream, process: Process) -> Worker {
+        Worker {
+            socket,
+            process,
+            confined: Confined::default(),
+            files: 0,
+            done: false,
+        }
+    }
+
+    /// The helper, if its hello is one to go on with.
+    fn greeted(mut self, hello: [u8; HELLO]) -> io::Result<Worker> {
         let Some(Hello(confined)) = Hello::parse(hello) else {
             return Err(io::Error::other("the reading helper is of another version"));
         };
         if cfg!(target_os = "linux") && !confined.seccomp {
             return Err(io::Error::other("the reading helper isn't locked in"));
         }
-        worker.confined = confined;
-        Ok(worker)
+        self.confined = confined;
+        Ok(self)
     }
 
     /// Which locks hold for it.
@@ -265,7 +295,11 @@ impl Worker {
 
     #[doc(hidden)]
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        match &self.process {
+            Process::Child(child) => child.id(),
+            #[cfg(target_os = "linux")]
+            Process::Unit(process) => process.pid(),
+        }
     }
 
     /// Whether it takes no more files.
@@ -301,7 +335,14 @@ impl Worker {
             Ok(outcome) => outcome,
             Err(why) => {
                 let signal = self.end().and_then(|status| status.signal());
-                self.blame(why, signal)
+                match (why, &self.process) {
+                    // systemd knows how it ended, and nobody here: maybe it crashed, maybe it was
+                    // stopped or ran out of time that earlier files used. A second helper, which
+                    // gets this file first, will tell.
+                    #[cfg(target_os = "linux")]
+                    (Fail::Crashed, Process::Unit(_)) => Outcome::Failed(Fail::Killed),
+                    _ => self.blame(why, signal),
+                }
             }
         }
     }
@@ -322,13 +363,24 @@ impl Worker {
     /// Ends it now, whatever it does, and says how it ended. None if it doesn't end in time: a
     /// process that waits for a hung disk can't be killed. It ends when that wait does, and then
     /// its entry in the process list stays until this process ends: nobody asks for it again.
+    /// None too for a helper that systemd started: only systemd is told how that one ended.
     pub fn end(&mut self) -> Option<ExitStatus> {
         self.done = true;
+        // Elsewhere than on Linux there is only one kind.
+        #[cfg_attr(not(target_os = "linux"), allow(clippy::infallible_destructuring_match))]
+        let child = match &mut self.process {
+            Process::Child(child) => child,
+            #[cfg(target_os = "linux")]
+            Process::Unit(process) => {
+                process.end(END_TIME);
+                return None;
+            }
+        };
         // An error means that it ended already.
-        let _ = self.child.kill();
+        let _ = child.kill();
         let until = Instant::now() + END_TIME;
         loop {
-            match self.child.try_wait() {
+            match child.try_wait() {
                 Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(1)),
                 Ok(status) => return status,
                 Err(_) => return None,
@@ -439,6 +491,15 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // One that did its work ends by itself when nobody asks any more. For systemd, killing it
+        // would be a failure, with two lines in the journal.
+        #[cfg(target_os = "linux")]
+        if let (false, Process::Unit(process)) = (self.done, &self.process) {
+            let _ = self.socket.shutdown(std::net::Shutdown::Both);
+            if process.has_ended(LEAVE_TIME) {
+                return;
+            }
+        }
         self.end();
     }
 }

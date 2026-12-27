@@ -1,0 +1,62 @@
+# vesper-search-extract@.service
+#
+# One helper that reads documents for Vesper's file search: it gets open files over its
+# connection and sends back their text. A document may be made to break its reader, so the
+# helper can reach nothing else. It locks itself in before it reads anything (confine.rs);
+# what is here is a second wall around that, and the limits on memory and time.
+#
+# Author: Kayyleb
+# Created: 2026-12-26
+# License: GPL-3.0-or-later
+[Unit]
+Description=Vesper file search: reading documents
+# One that was ended isn't kept in the list of failed units.
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/vesper-search extract-worker
+# The connection, and nothing else to write to: a document's text must not reach the journal.
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+# A helper reads 64 files at most: without this, "started" would be in the journal for each.
+LogLevelMax=notice
+
+# Its files, processes and connections.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+InaccessiblePaths=-/run/dbus -/run/user
+RestrictNamespaces=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+# Landlock's and seccomp's own calls are in @sandbox. io_uring, in @aio, could open files and
+# sockets past the other filters.
+SystemCallFilter=@system-service @sandbox
+SystemCallFilter=~@aio
+
+# What it may use. The helper sets the same limits itself, but not the one on the memory of
+# the whole unit. At 60 seconds of processor time it gets a signal that says so.
+MemoryMax=768M
+MemorySwapMax=0
+TasksMax=4
+LimitAS=1G
+LimitCPU=60:61
+LimitNOFILE=32
+LimitFSIZE=0
+LimitCORE=0
+RuntimeMaxSec=120
+TimeoutStopSec=5
+
+# After everything else.
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+Nice=19
+OOMScoreAdjust=1000
