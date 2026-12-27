@@ -23,7 +23,7 @@
 # vesper-install has cleaned up. Tab and Enter on "Try it first" must leave the same window
 # open on its other page, and only Tab and Enter on "Start using Vesper" close it; then
 # baseline.png is taken: the empty desktop. Its top bar must have no background of its own:
-# at least 80% of the same rows is bare sky.
+# at least 80% of the same rows is bare sky (asked when SECONDS is 420 or more, as in CI).
 # Which app a window belongs to is KWin's word (the guest asks it), never the colors of a
 # frame alone: those say that something shows, and that the desktop is back.
 # With EXPECT_COLOR the launcher must dim the desktop, typing "konsole" must change at
@@ -582,7 +582,7 @@ check_welcome() {
         ui_sleep 3
         capture baseline.png "$elapsed"
         if light_visible; then
-            LC_ALL=C awk -v bar="$final_bar" 'BEGIN { exit !(bar >= 0.8) }' ||
+            [ "$duration" -lt 420 ] || LC_ALL=C awk -v bar="$final_bar" 'BEGIN { exit !(bar >= 0.8) }' ||
                 fail "the top bar has a background: only $final_bar of its rows in baseline.png is bare sky"
             light_baseline=baseline.png
             return

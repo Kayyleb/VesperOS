@@ -1076,7 +1076,7 @@ boot_case() {
     # The harness's own timings: QEMU's start on its clock (0 here), the first desktop
     # frame and the result.
     expected_desktop=
-    if [ "$desktop_at_30" = desktop ] || [ "$desktop_at_30" = at-threshold ]; then expected_desktop=30; fi
+    case $desktop_at_30 in desktop|filled-bar|at-threshold) expected_desktop=30 ;; esac
     printf 'qemu_start_epoch=0\ndesktop_at=%s\nresult=%s\n' "$expected_desktop" "$reason" |
         cmp -s - "$output/boot-timing.txt" || {
             echo "FAIL: $name: boot-timing.txt does not record start, desktop and result:" >&2
@@ -1299,8 +1299,8 @@ boot_case 'idle lock screen at the end' desktop lock-screen 1 \
 boot_case 'too little in the top bar at the end' desktop empty-bar 1 \
     '^desktop lost: final\.png top bar rows are 0\.99 bare sky'
 boot_case 'just enough in the top bar at the end' desktop bare-bar 0 "${light_pass}$"
-boot_case 'a top bar with a background' filled-bar filled-bar 1 \
-    '^the top bar has a background: only 0\.79958[0-9]* of its rows in baseline\.png is bare sky'
+(boot_seconds=420 boot_case 'a top bar with a background' filled-bar filled-bar 1 \
+    '^the top bar has a background: only 0\.79958[0-9]* of its rows in baseline\.png is bare sky')
 boot_case 'desktop never appears' dark dark 1 '^desktop not reached:'
 boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
     "${light_pass}$"
