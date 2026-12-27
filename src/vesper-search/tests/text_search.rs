@@ -208,7 +208,7 @@ fn times_open(file: &Path) -> usize {
         // SAFETY: `fstat` only fills `stat`, and says so if there is no such descriptor.
         unsafe {
             let mut stat: libc::stat = std::mem::zeroed();
-            libc::fstat(*fd, &mut stat) == 0 && stat.st_ino as u64 == ino
+            libc::fstat(*fd, &mut stat) == 0 && stat.st_ino == ino
         }
     };
     (0..1024).filter(is_it).count()
