@@ -147,9 +147,9 @@ as an extra layer.
   calls are only in `@sandbox`; without it the worker would find no Landlock),
   `SystemCallFilter=~@aio` for io_uring, `RestrictNamespaces=yes`, `MemoryMax=768M` with `LimitAS=1G` in case the
   memory controller isn't delegated, `TasksMax=4`, `LimitFSIZE=0`, `LimitCORE=0`,
-  `LimitNOFILE=32`, `LimitCPU=60`, `RuntimeMaxSec=120`, idle CPU and I/O scheduling,
-  `Nice=19`, `OOMScoreAdjust=1000`, output to `null`. `PrivatePIDs=yes` (systemd 257) is
-  tried in step 2a's VM check and kept if it works in a user unit.
+  `LimitNOFILE=32`, `LimitCPU=60:61`, `RuntimeMaxSec=120`, `Slice=background.slice`, the lowest I/O priority,
+  `Nice=19`, `OOMScoreAdjust=1000`, output to `null`, and `PrivatePIDs=yes` (systemd
+  257).
 - **Protocol:** one descriptor per frame, sent with `SCM_RIGHTS`, plus a header (group,
   caps). The worker answers each file with a length-framed reply and an end marker, then
   waits for the next. A connection carries one file of `office`, `ebook`, `html` or
@@ -197,8 +197,9 @@ as an extra layer.
   - a file isn't blamed when its helper was told to stop (logout, Ctrl+C) or ran out of
     processor time that earlier files used. After a SIGKILL, which may have been the kernel
     out of memory, the caller tries the file once more with a new helper;
-  - for step 2a: the unit needs `LimitCPU=60:61`, or running out of processor time looks like
-    any SIGKILL. And a helper that systemd started isn't the daemon's child, so how it ended
+  - the helper's limit on processor time is 60:61 seconds: a signal that says so at the first, or
+    running out would look like any SIGKILL. (In its unit, where it is process 1, the kernel
+    skips that signal, and it ends at 61.) And a helper that systemd started isn't the daemon's child, so how it ended
     has to come from somewhere else;
   - a long text is cut between two words;
   - the faults aren't behind a Cargo feature: the test program starts itself as a helper with
@@ -234,6 +235,34 @@ as an extra layer.
     date is hardly read. Until then `query` finds names only and says so. 2a can't afford that
     check at every start; it has to act on damage wherever it shows, in a search or a crawl too;
   - texts of deleted files are taken out even when no helper can be started.
+
+  Settled when the helper got its units (step 2a, first part: `extract_unit.rs`,
+  `data/vesper-search-extract.socket` and `@.service`), tried on Debian 13 (systemd 257, Linux
+  6.12, ARM) by `tests/extract_unit.rs`:
+  - with the unit's options alone, before the helper locks itself in: no file in home, not
+    through `/proc/PID/root` either (`PrivateUsers=yes` closes it), nor in `/media`, `/mnt` and
+    `/srv`, no bus, no socket of any kind, no network, no io_uring, no other
+    program, nothing written. `MemoryMax`, `MemorySwapMax` and `TasksMax` hold in the user's manager;
+  - **`PrivatePIDs=yes` stays,** though a start takes 48 ms instead of 34 with it: without it a
+    helper could end the user's other programs, and a filter on signals isn't enough (`fcntl`
+    with `F_SETOWN` has the kernel send one, `prlimit` takes a program's processor time away).
+    Its warning in the journal at almost every second start ("Supervising process ... which is
+    not our child") is why the unit has `LogLevelMax=err`;
+  - a helper that did its work ends by itself when its connection closes. What went wrong with a
+    file is in the index, not in the journal;
+  - **no idle class** for processor or disk: beside six busy programs a file of 2 MiB ran into its
+    30 seconds, and two were enough for no hello at all; beside 24 programs that read from the
+    same disk it took 20. In `background.slice`, whose share is a third of the apps', and with
+    the lowest usual disk priority it takes less than 0.1 s, and the user's programs still come
+    first;
+  - a file that ran out of time while its helper hardly got to work (under a quarter of the time
+    as processor time) is tried once more before it is blamed;
+  - `SO_PASSPIDFD` has to be set before connecting, or the hello may come without its sender
+    (a race that no test shows: it is rarely lost);
+  - how a helper ended is known to systemd only, so any that ends while it has a file counts as
+    `killed`: the file is tried once more, by a new helper that gets it first;
+  - the units are in the package, and nothing starts the socket. The daemon will, once document
+    search is on.
 
 ### 4. The index
 
@@ -543,7 +572,7 @@ What removes a text:
   as M3's `Reindex` walks at once because the user asked. The boot test and the latency
   gate use it, so the image needs no test-only idle switch. Deletes of stale text happen
   at once, on any power. **What that means for people:** an edited document can't be found
-  by its text until the computer has next been idle on AC; the Settings text says so. One worker at a time, idle CPU and I/O class, plus a pause
+  by its text until the computer has next been idle on AC; the Settings text says so. One worker at a time, after the user's programs (decision 3), plus a pause
   between files so NVMe's `none` scheduler doesn't hide the load.
 - **Memory:** the daemon with content on stays under 80 MB idle (M3's is 50 MB); measured in
   2a, as 1a didn't.
@@ -795,6 +824,4 @@ Checked on the trixie dev VM (arm64, same packages as the amd64 image), 2026-12-
 - `miniz_oxide` 0.9.1 builds and round-trips with Rust 1.85.1.
 
 Not checked (each is a step's first task):
-- `MemoryMax=` and `Accept=yes` socket units in the user manager, and the start cost and
-  journal lines per instance.
 - The memory `pdftotext` uses for a large PDF on stdin (the cap is 768 MiB for the unit).
