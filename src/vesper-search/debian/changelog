@@ -1,3 +1,13 @@
+vesper-search (0.1.4-1+deb13) trixie; urgency=medium
+
+  * With "content=true" in search.conf the daemon reads text documents into
+    an index of their own, on AC power while nobody uses the computer, or at
+    once with "ctl content now". Off by default; nothing shows them yet.
+  * What reads them is a service of its own, locked in by systemd.
+  * "ctl off" and "ctl reset" delete the text of documents too.
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 08:48:00 +0000
+
 vesper-search (0.1.3-1+deb13) trixie; urgency=medium
 
   * "index --content" reads documents into an index of their own. Search
