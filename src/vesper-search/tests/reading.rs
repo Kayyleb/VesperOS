@@ -347,6 +347,7 @@ fn policy(home: &Path, excludes: &[PathBuf]) -> Policy {
         content: true,
         content_max_mb: 1024,
         content_types: None,
+        content_snippets: true,
         content_excludes: Vec::new(),
     }
 }
@@ -1340,7 +1341,13 @@ fn damage_that_a_search_meets_has_the_index_made_again() {
     let search = TextSearch::start(gate, Box::new(move |_| NeverRead::new(&place, &|_| None))).unwrap();
     let rules = Arc::new(Rules::new(vec![home.path("")], Vec::new(), false));
     let ask = || {
-        let asked = search.ask(&parse("armadillo"), 20, &rules, &Arc::default(), Instant::now());
+        let asked = search.ask(
+            &parse("armadillo"),
+            (20, true),
+            &rules,
+            &Arc::default(),
+            Instant::now(),
+        );
         asked.merge(Vec::new(), 20)
     };
     let snippet = |shown: &[Shown]| shown.first().and_then(|s| s.snippet.clone());

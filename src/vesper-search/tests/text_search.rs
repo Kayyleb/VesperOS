@@ -38,6 +38,7 @@ struct Index {
     /// How long the thread is held up at each query, in ms.
     slow: Arc<AtomicU64>,
     chosen: Arc<Choice>,
+    snippets: bool,
     root: i64,
     generation: i64,
 }
@@ -68,6 +69,7 @@ impl Index {
             texts,
             slow,
             chosen: Arc::default(),
+            snippets: true,
             root,
             generation,
         }
@@ -94,9 +96,8 @@ impl Index {
         let came = Instant::now();
         let query = runner::asked(query).unwrap();
         let rules = Arc::new(Rules::new(vec![self.home.clone()], Vec::new(), false));
-        let asked = self
-            .texts
-            .ask(&query, runner::MATCHES, &rules, &self.chosen, came);
+        let most = (runner::MATCHES, self.snippets);
+        let asked = self.texts.ask(&query, most, &rules, &self.chosen, came);
         let names = runner::by_name(&self.s, &query, &rules, false).unwrap();
         let shown = asked.merge(names, runner::MATCHES);
         let table = MimeTable::parse(b"50:text/plain:*.txt\n", b"");
@@ -203,6 +204,24 @@ fn a_query_that_has_no_text_to_find_is_answered_at_once() {
     let fastest = (0..20).map(|_| {
         let started = Instant::now();
         assert_eq!(i.names("okapi"), ["okapi.txt"]);
+        started.elapsed()
+    });
+    assert!(fastest.min().unwrap() < REPLY / 2);
+}
+
+/// The files are found as before, but nothing says what is in them, and nobody waits for it.
+#[test]
+fn without_the_matching_text_only_the_names_are_shown() {
+    let mut i = Index::new();
+    i.doc("a.txt", "a pangolin has scales");
+    let shown = i.wait_for("pangolin", &["a.txt"]).remove(0);
+    assert!(shown.subtext.contains("scales"), "{shown:?}");
+    i.snippets = false;
+    let fastest = (0..20).map(|_| {
+        let started = Instant::now();
+        let hidden = i.wait_for("pangolin", &["a.txt"]).remove(0);
+        assert_eq!(hidden.subtext, "~");
+        assert_eq!(hidden.relevance, shown.relevance);
         started.elapsed()
     });
     assert!(fastest.min().unwrap() < REPLY / 2);

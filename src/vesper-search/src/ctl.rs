@@ -118,6 +118,11 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
                 let mb = mb.ok_or(Error::Usage("content limit takes a number of MiB".into()))?;
                 Request::Edit(Edit::ContentMaxMb(mb))
             }
+            Some("snippets") => match word(2) {
+                Some("on") => Request::Edit(Edit::ContentSnippets(true)),
+                Some("off") => Request::Edit(Edit::ContentSnippets(false)),
+                _ => return Err(Error::Usage("content snippets takes on or off".into())),
+            },
             Some("types") => {
                 let usage = "content types takes types of documents with commas between them, or all";
                 let types: Vec<String> = match word(2) {
@@ -131,7 +136,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
             Some("include") => Request::Edit(Edit::RemoveContentExclude(path_arg(args.get(2), false)?)),
             _ => {
                 return Err(Error::Usage(
-                    "content takes on, off, now, limit, types, exclude or include".into(),
+                    "content takes on, off, now, limit, types, snippets, exclude or include".into(),
                 ));
             }
         },
@@ -146,6 +151,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
         Request::Edit(
             Edit::ContentMaxMb(_)
             | Edit::ContentTypes(_)
+            | Edit::ContentSnippets(_)
             | Edit::AddContentExclude(_)
             | Edit::RemoveContentExclude(_),
         ) => 3,
@@ -212,6 +218,7 @@ pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, "content: {}", p.content)?;
     writeln!(out, "content_max_mb: {}", p.content_max_mb)?;
     writeln!(out, "content_types: {}", p.content_type_names().join(","))?;
+    writeln!(out, "content_snippets: {}", p.content_snippets)?;
     for r in &p.roots {
         writeln!(out, "root: {}", escape_path(r))?;
     }
@@ -361,6 +368,7 @@ mod online {
                 Edit::RememberOpens(on) => ("SetRememberOpens", Some(Arg::Bool(*on))),
                 Edit::Content(on) => ("SetContent", Some(Arg::Bool(*on))),
                 Edit::ContentMaxMb(mb) => ("SetContentMaxMb", Some(Arg::Number(*mb))),
+                Edit::ContentSnippets(on) => ("SetContentSnippets", Some(Arg::Bool(*on))),
                 Edit::ContentTypes(types) => ("SetContentTypes", Some(Arg::List(types.clone()))),
                 Edit::AddRoot(p) | Edit::AddExclude(p) | Edit::AddContentExclude(p) => {
                     let Some(s) = p.to_str() else {
@@ -475,11 +483,13 @@ mod online {
     }
 
     fn print_policy_map(m: &PropMap, out: &mut dyn Write) -> std::io::Result<()> {
+        let flag = |key: &str, out: &mut dyn Write| -> std::io::Result<()> {
+            let Some(v) = m.get(key) else { return Ok(()) };
+            let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
+            writeln!(out, "{key}: {on}")
+        };
         for key in ["enabled", "hidden", "remember_opens", "content"] {
-            if let Some(v) = m.get(key) {
-                let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
-                writeln!(out, "{key}: {on}")?;
-            }
+            flag(key, out)?;
         }
         if let Some(v) = m.get("content_max_mb") {
             writeln!(out, "content_max_mb: {}", text(&*v.0))?;
@@ -488,6 +498,7 @@ mod online {
             let types: Vec<String> = items.map(text).collect();
             writeln!(out, "content_types: {}", types.join(","))?;
         }
+        flag("content_snippets", out)?;
         for (key, label) in [
             ("roots", "root"),
             ("excludes", "exclude"),

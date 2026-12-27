@@ -144,6 +144,7 @@ pub type Never = dyn Fn(&Choice) -> io::Result<NeverRead> + Send;
 struct Ask {
     query: Query,
     limit: usize,
+    snippets: bool,
     rules: Arc<Rules>,
     choice: Arc<Choice>,
     came: Instant,
@@ -197,12 +198,13 @@ impl TextSearch {
         self.thread.is_finished()
     }
 
-    /// Starts to look for up to `limit` files with the text of `query`, which arrived at `came`.
+    /// Starts to look for up to `limit` files with the text of `query`, which arrived at `came`, and
+    /// for the text around each match if `snippets` are wanted.
     /// `rules` and the user's `choice` of what is read are those of now.
     pub fn ask(
         &self,
         query: &Query,
-        limit: usize,
+        (limit, snippets): (usize, bool),
         rules: &Arc<Rules>,
         choice: &Arc<Choice>,
         came: Instant,
@@ -212,6 +214,7 @@ impl TextSearch {
         let _ = self.asks.send(Ask {
             query: query.clone(),
             limit,
+            snippets,
             rules: Arc::clone(rules),
             choice: Arc::clone(choice),
             came,
@@ -224,7 +227,7 @@ impl TextSearch {
     }
 }
 
-/// Finds and sends the files, then the text around each match, until nobody waits any more. False
+/// Finds and sends the files, then the text around each match if wanted, until nobody waits any more. False
 /// if the query isn't one that the text is searched for.
 fn answer(store: &Store, ask: &Ask, never: &NeverRead) -> Result<bool> {
     let keep = |p: &Path| showable(&ask.rules, p) && never.file(p).is_none();
@@ -235,7 +238,7 @@ fn answer(store: &Store, ask: &Ask, never: &NeverRead) -> Result<bool> {
     let found = content::search_content(store, &ask.query, ask.limit, &keep, budget)?;
     let ids: Vec<i64> = found.hits.iter().map(|h| h.id).collect();
     let searched = found.expr.is_some();
-    if ask.to.send(Answer::Hits(found.hits)).is_err() {
+    if ask.to.send(Answer::Hits(found.hits)).is_err() || !ask.snippets {
         return Ok(searched);
     }
     let until = ask.came + REPLY;

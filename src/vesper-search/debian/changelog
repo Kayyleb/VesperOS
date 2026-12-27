@@ -1,3 +1,10 @@
+vesper-search (0.1.16-1+deb13) trixie; urgency=medium
+
+  * The text around a match in a document can be hidden from the results:
+    "vesper-search ctl content snippets off".
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 23:24:05 +0000
+
 vesper-search (0.1.15-1+deb13) trixie; urgency=medium
 
   * The types of documents that are searched can be chosen:

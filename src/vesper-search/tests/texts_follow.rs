@@ -169,6 +169,7 @@ fn policy(dir: &TempDir, hidden: bool) -> Policy {
         content: true,
         content_max_mb: 1024,
         content_types: None,
+        content_snippets: true,
         content_excludes: Vec::new(),
     }
 }

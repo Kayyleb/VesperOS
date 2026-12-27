@@ -40,6 +40,12 @@ fn toggles_report_whether_they_changed_anything() {
     assert_eq!(p.edit(Edit::RememberOpens(true)), Ok(false));
     assert_eq!(p.edit(Edit::RememberOpens(false)), Ok(true));
     assert!(!p.remember_opens);
+    // On unless the user hides it.
+    assert_eq!(p.edit(Edit::ContentSnippets(true)), Ok(false));
+    assert_eq!(p.edit(Edit::ContentSnippets(false)), Ok(true));
+    assert!(!p.content_snippets);
+    assert_eq!(p.edit(Edit::ContentSnippets(true)), Ok(true));
+    assert!(p.content_snippets);
 }
 
 #[test]

@@ -128,6 +128,10 @@ fn parse_accepts_every_command() {
         Request::Edit(Edit::ContentTypes(names))
     };
     assert_eq!(p(&["content", "types", "office"]), types(&["office"]));
+    for (word, on) in [("on", true), ("off", false)] {
+        let edit = Request::Edit(Edit::ContentSnippets(on));
+        assert_eq!(p(&["content", "snippets", word]), edit);
+    }
     assert_eq!(
         p(&["content", "types", "office,text"]),
         types(&["office", "text"])
@@ -211,6 +215,9 @@ fn parse_errors_are_usage_errors() {
         &["content", "limit", "big"],
         &["content", "limit", "-64"],
         &["content", "limit", "64", "extra"],
+        &["content", "snippets"],
+        &["content", "snippets", "maybe"],
+        &["content", "snippets", "on", "extra"],
         &["content", "types"],
         &["content", "types", "text", "office"],
         &["content", "exclude"],
@@ -254,7 +261,7 @@ fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
     assert_eq!(
         out,
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\ncontent_types: text,office\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\ncontent_types: text,office\ncontent_snippets: true\nroot: {}\n",
             p.home.display()
         )
     );

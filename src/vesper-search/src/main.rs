@@ -38,6 +38,7 @@ const USAGE: &str = "usage:
                     add PATH, remove PATH, exclude PATH, include PATH,
                     hidden on|off, reset, content on|off|now,
                     content limit MIB, content types LIST|all,
+                    content snippets on|off,
                     content exclude PATH, content include PATH)
 
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
@@ -52,8 +53,9 @@ ctl     file search's controls: through the daemon when it runs, else on the
         they say; content off deletes their text; content limit is how large that index may
         get, 64 to 65536, before the oldest documents make room; content types is what is read,
         of text and office (Word, Excel, PowerPoint and LibreOffice), with a comma between
-        them, or all; content exclude is a folder whose files are found by name, but whose
-        text isn't read
+        them, or all; content snippets off shows files found by their text without a line of
+        it; content exclude is a folder whose files are found by name, but whose text isn't
+        read
 --content  also reads the text documents and keeps their text beside FILE, never those
         that are hidden or look like keys or passwords. Needs --db: the default index has
         ctl content on. Without it, a text index beside FILE is deleted
@@ -495,6 +497,7 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     // index follows what is stored in it.
     // Opens count only when the policy file says they are remembered.
     // So do texts: one that is left there although the policy says off isn't shown.
+    let snippets = !nul && from_policy.as_ref().is_none_or(|(_, p)| p.content_snippets);
     let (rules, opens, texts) = match from_policy {
         Some((rules, p)) => (rules, p.remember_opens, p.content.then(|| p.choice())),
         None => (stored_rules(&store)?, false, (!default).then(Choice::default)),
@@ -505,25 +508,27 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     // Without a usable text index there still are the names.
     let (shown, problem) = match texts {
         None => (content::merge(names, &[], limit), None),
-        Some(choice) => match with_documents(&store, db, &query, &names, limit, (&rules, &choice), !nul) {
-            Ok(shown) => (shown, None),
-            Err(e) => {
-                let problem = if e.needs_rebuild() {
-                    // The daemon's is its to make again.
-                    let hint = if default {
-                        ""
+        Some(choice) => {
+            match with_documents(&store, db, &query, &names, limit, (&rules, &choice), snippets) {
+                Ok(shown) => (shown, None),
+                Err(e) => {
+                    let problem = if e.needs_rebuild() {
+                        // The daemon's is its to make again.
+                        let hint = if default {
+                            ""
+                        } else {
+                            "; run vesper-search index --content again"
+                        };
+                        Fail::Other(format!(
+                            "the text index is damaged or from another version, so only names were searched{hint}"
+                        ))
                     } else {
-                        "; run vesper-search index --content again"
+                        e.into()
                     };
-                    Fail::Other(format!(
-                        "the text index is damaged or from another version, so only names were searched{hint}"
-                    ))
-                } else {
-                    e.into()
-                };
-                (content::merge(names, &[], limit), Some(problem))
+                    (content::merge(names, &[], limit), Some(problem))
+                }
             }
-        },
+        }
     };
     let mut out = io::stdout().lock();
     for s in shown {

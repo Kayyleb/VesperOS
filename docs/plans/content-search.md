@@ -788,7 +788,7 @@ What removes a text:
 - **Launcher:** no change planned. Its second line elides in the middle (right for paths).
   Step 3 checks a snippet with screenshots and, if the middle cut hides the match,
   switches file rows to eliding at the end.
-- **`vesper-search ctl content on|off|now | types LIST | exclude PATH | include PATH | limit
+- **`vesper-search ctl content on|off|now | types LIST | snippets on|off | exclude PATH | include PATH | limit
   MB`**. `ctl status` gains the content lines. Offline it works as in M3: policy edits go
   to the file, and `content off` deletes `content.sqlite` under the writer lock.
 - **`vesper-search query`** prints a snippet line under content results.
@@ -904,7 +904,9 @@ Every step's PR updates the README for what it ships, and only that.
      half of the answers within 19 ms, 95% within 32 ms, and nearly every query shows a document
      (`docs/benchmarks/launcher-text-results.md`). amd64, which the gate names, is still to be
      measured;
-   - `content_snippets` (hide the matching text) isn't there yet: it comes with Settings.
+   - the matching text can be hidden since #229 (`content_snippets=false`, `ctl content snippets
+     off`): then none is read for the results, and nobody waits for it. A sandboxed app may hide it,
+     not show it. The index is the same either way.
 4. **Office files** (before Settings, so the first version people see finds more than text
    and code; EPUB and HTML can follow later). The ZIP reader, the XML walkers, the HTML stripper.
    - Fixtures: a few small real files made once by LibreOffice, Word Online and Calibre,

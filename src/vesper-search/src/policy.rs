@@ -15,6 +15,7 @@
 //! remember_opens=false
 //! content=false
 //! content_max_mb=1024
+//! content_snippets=true
 //! content_types=text
 //! root=/home/u
 //! exclude=/home/u/Private
@@ -60,6 +61,8 @@ pub struct Policy {
     /// The types of documents that are read. None means all, also those that a later version can
     /// read.
     pub content_types: Option<Vec<Group>>,
+    /// Results show the text around a match in a document. Off, only its name.
+    pub content_snippets: bool,
     /// Folders whose files are found by name, but whose text isn't read.
     pub content_excludes: Vec<PathBuf>,
 }
@@ -120,6 +123,7 @@ impl Policy {
             content: false,
             content_max_mb: CONTENT_MAX_MB,
             content_types: None,
+            content_snippets: true,
             content_excludes: Vec::new(),
         }
     }
@@ -134,6 +138,7 @@ impl Policy {
             content: false,
             content_max_mb: CONTENT_MAX_MB,
             content_types: None,
+            content_snippets: true,
             content_excludes: Vec::new(),
         };
         for (i, line) in text.split(|&b| b == b'\n').enumerate() {
@@ -153,6 +158,7 @@ impl Policy {
                 b"hidden" => p.hidden = boolean(value).ok_or_else(bad)?,
                 b"remember_opens" => p.remember_opens = boolean(value).ok_or_else(bad)?,
                 b"content" => p.content = boolean(value).ok_or_else(bad)?,
+                b"content_snippets" => p.content_snippets = boolean(value).ok_or_else(bad)?,
                 b"content_max_mb" => {
                     p.content_max_mb = std::str::from_utf8(value)
                         .ok()
@@ -215,8 +221,14 @@ impl Policy {
             .to_vec();
         out.extend_from_slice(
             format!(
-                "enabled={}\nhidden={}\nremember_opens={}\ncontent={}\ncontent_max_mb={}\n",
-                self.enabled, self.hidden, self.remember_opens, self.content, self.content_max_mb
+                "enabled={}\nhidden={}\nremember_opens={}\ncontent={}\ncontent_max_mb={}\n\
+                 content_snippets={}\n",
+                self.enabled,
+                self.hidden,
+                self.remember_opens,
+                self.content,
+                self.content_max_mb,
+                self.content_snippets
             )
             .as_bytes(),
         );
@@ -309,6 +321,7 @@ pub enum Edit {
     RememberOpens(bool),
     Content(bool),
     ContentMaxMb(u32),
+    ContentSnippets(bool),
     /// The types to read, by their names ([`Group::name`]).
     ContentTypes(Vec<String>),
     AddRoot(PathBuf),
@@ -386,6 +399,7 @@ impl Policy {
             Edit::Hidden(on) => std::mem::replace(&mut self.hidden, on) != on,
             Edit::RememberOpens(on) => std::mem::replace(&mut self.remember_opens, on) != on,
             Edit::Content(on) => std::mem::replace(&mut self.content, on) != on,
+            Edit::ContentSnippets(on) => std::mem::replace(&mut self.content_snippets, on) != on,
             Edit::ContentMaxMb(mb) => {
                 if !CONTENT_MB.contains(&mb) {
                     return Err(EditError::OutOfRange);
@@ -606,10 +620,11 @@ mod tests {
             content: true,
             content_max_mb: 200,
             content_types: Some(vec![Group::Office]),
+            content_snippets: false,
             content_excludes: vec!["/home/u/x\ny".into()],
         };
         let text = p.to_text();
-        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 12);
+        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 13);
         assert_eq!(Policy::parse(&text).unwrap(), p);
     }
 
