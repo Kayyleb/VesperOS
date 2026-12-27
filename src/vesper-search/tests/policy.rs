@@ -69,6 +69,7 @@ fn malformed_lines_report_only_the_line_number() {
         &b"secret"[..],
         b"enabled=secret",
         b"remember_opens=yes",
+        b"content=yes",
         b"hidden=TRUE-secret",
         b"root=relative-secret",
         b"exclude=relative-secret",
@@ -158,6 +159,24 @@ fn remember_opens_defaults_to_false_and_round_trips_both_values() {
         p.remember_opens = on;
         let text = String::from_utf8(p.to_text()).unwrap();
         assert!(text.lines().any(|line| line == format!("remember_opens={on}")));
+        assert_eq!(Policy::parse(text.as_bytes()).unwrap(), p);
+    }
+}
+
+#[test]
+fn content_defaults_to_false_and_round_trips_both_values() {
+    let mut p = Policy::default_for(Path::new("/home/user"), b"");
+    assert!(!p.content);
+    // A file from before there was such a key.
+    assert!(
+        !Policy::parse(b"enabled=true\nremember_opens=true\n")
+            .unwrap()
+            .content
+    );
+    for on in [false, true] {
+        p.content = on;
+        let text = String::from_utf8(p.to_text()).unwrap();
+        assert!(text.lines().any(|line| line == format!("content={on}")));
         assert_eq!(Policy::parse(text.as_bytes()).unwrap(), p);
     }
 }

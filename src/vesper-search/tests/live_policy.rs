@@ -25,6 +25,7 @@ fn policy(roots: &[&Path], excludes: &[&Path], hidden: bool) -> Policy {
         excludes: excludes.iter().map(|p| p.to_path_buf()).collect(),
         hidden,
         remember_opens: false,
+        content: false,
     }
 }
 
