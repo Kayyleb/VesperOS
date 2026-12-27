@@ -1083,6 +1083,7 @@ fn a_changed_or_deleted_files_text_goes_with_its_row() {
     // Another file at the same name keeps the row's id, not the text.
     let put = x.s.put(folder, b"plan.txt", &st(900, 15, 5000), x.g).unwrap();
     assert_eq!(put.id, changed);
+    x.s.settle_noted().unwrap();
     assert!(x.find("quokkaxylophone").is_empty(), "at once");
     assert_eq!(x.s.text_identity(changed).unwrap(), None);
     assert_eq!(pending(&x), [changed], "to be read again");
@@ -1106,6 +1107,7 @@ fn a_changed_or_deleted_files_text_goes_with_its_row() {
 
     // The folder is excluded or deleted: everything below it goes.
     x.s.delete_subtree(folder).unwrap();
+    x.s.settle_noted().unwrap();
     assert!(x.find("narwhaltrombone").is_empty() && x.find("tapirbassoonist").is_empty());
     assert_eq!(pending(&x), Vec::<i64>::new());
     assert!(x.s.checkpoint().unwrap());
@@ -1138,6 +1140,7 @@ fn any_one_change_of_a_file_takes_its_text() {
             mtime: old.mtime_ns.div_euclid(1_000_000_000) + mtime,
         };
         assert_eq!(x.s.put(x.root, b"plan.txt", &st, x.g).unwrap().id, id);
+        x.s.settle_noted().unwrap();
         assert!(x.find("quokkaxylophone").is_empty(), "{what}");
         assert_eq!(pending(&x), [id], "{what}");
         assert!(x.s.checkpoint().unwrap());
@@ -1165,6 +1168,7 @@ fn an_edit_takes_the_text_from_every_hard_link() {
     assert_eq!(sorted(x.find("quokkaxylophone")), ["one.txt", "two.txt"]);
     st.mtime += 1;
     x.s.put(x.root, b"one.txt", &st, x.g).unwrap();
+    x.s.settle_noted().unwrap();
     assert!(x.find("quokkaxylophone").is_empty());
     assert_eq!(sorted_ids(pending(&x)), sorted_ids(vec![one, two]));
     assert!(x.s.text_identity(other).unwrap().is_some());
@@ -1206,6 +1210,7 @@ fn a_text_read_before_its_file_changed_isnt_stored() {
             mtime: now.mtime_ns.div_euclid(1_000_000_000),
         };
         assert_eq!(s.put(folder, b"plan.txt", &st, g).unwrap().id, id);
+        s.settle_noted().unwrap();
     };
     let old = Identity::of(&file).unwrap();
     assert_eq!(
@@ -1246,6 +1251,7 @@ fn a_text_read_before_its_file_changed_isnt_stored() {
 
     // Gone: nothing to read again.
     s.delete_subtree(id).unwrap();
+    s.settle_noted().unwrap();
     assert_eq!(
         s.put_text(id, &new, "text", 1, "the newest").unwrap(),
         DocState::Stale
@@ -1376,6 +1382,7 @@ fn a_checkpoint_deletes_a_bounded_amount_of_text() {
     assert!(x.s.checkpoint().unwrap());
     assert!(!x.s.owes_texts());
     x.s.delete_subtree(folder).unwrap();
+    x.s.settle_noted().unwrap();
     assert!(x.find("quokka").is_empty(), "not found from the first moment");
     let left = || number(&raw(&x.content_path()), "SELECT count(*) FROM docs");
     let mut before = left();
@@ -1747,6 +1754,7 @@ fn a_rekey_leaves_the_dropped_texts_to_checkpoint() {
     // The second's had let go of its file before: it isn't taken back, but read again.
     let second = s.find(Path::new("/r/1.txt")).unwrap().unwrap();
     s.delete_subtree(second).unwrap();
+    s.settle_noted().unwrap();
     drop(s);
     // All but the first two are gone.
     let (s, ids) = names_of(&db, &files[..2]);
@@ -1816,6 +1824,7 @@ fn a_change_before_the_rekey_takes_no_other_files_text() {
     assert_eq!(found(), 1);
     st.ino = 11;
     s.put(root, b"a.txt", &st, g).unwrap();
+    s.settle_noted().unwrap();
     assert_eq!(found(), 0, "followed again");
 }
 

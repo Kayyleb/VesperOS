@@ -23,6 +23,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::content::Identity;
+use crate::never_read::{NeverRead, is_marker};
 use crate::policy::Policy;
 use crate::rules::{Rules, parse_mountinfo};
 use crate::store::{Error, Result, Rewrite, Store};
@@ -176,6 +178,13 @@ pub struct Engine<N: Notify> {
     /// be in it. `flush_deleted` retries until it succeeds.
     pub needs_checkpoint: bool,
     texts_error: Option<Error>,
+    /// Makes the rules for what is never read, once documents are read.
+    never: Option<Box<dyn Fn() -> std::io::Result<NeverRead>>>,
+    /// The private places they had the last time.
+    private_places: Vec<PathBuf>,
+    /// Events were lost: all texts are to be looked at.
+    look_at_all: bool,
+    started: Instant,
     /// Paused by the user: no walk runs (events still apply), and no clean-up.
     pub paused: bool,
     /// A clean-up of the index failed: none is tried again in this session.
@@ -207,6 +216,12 @@ pub const QUIET: Duration = Duration::from_secs(60);
 /// names would stay for good. (Names added don't disturb it: `Store::clean_fts`.)
 pub const QUIET_MOST: Duration = Duration::from_secs(600);
 
+/// How long texts are looked into at a time ([`Engine::settle`]).
+const SETTLE: Duration = Duration::from_millis(50);
+
+/// How long to wait if it can't be said what is never read, or the text index can't be closed.
+const TRY_LATER: Duration = Duration::from_secs(60);
+
 /// Entries a walk reads before queued events are applied again.
 pub const STEP: usize = 2000;
 
@@ -236,6 +251,10 @@ impl<N: Notify> Engine<N> {
             newly_unwatched: BTreeSet::new(),
             needs_checkpoint: false,
             texts_error: None,
+            never: None,
+            private_places: Vec::new(),
+            look_at_all: false,
+            started: Instant::now(),
             paused: false,
             clean_failed: false,
             quiet: QUIET,
@@ -438,6 +457,14 @@ impl<N: Notify> Engine<N> {
     fn commit(&mut self) -> Result<()> {
         self.store.commit()?;
         self.changes += 1;
+        // The texts follow in a transaction of their own, and nothing before it reads their index.
+        let mut settled = self.store.settle_noted();
+        if std::mem::take(&mut self.look_at_all) {
+            settled = settled.and_then(|()| self.store.note_all_texts());
+        }
+        if let Err(e) = settled {
+            self.texts_broke(e)?;
+        }
         if self.store.take_deleted() {
             self.needs_checkpoint = true;
         }
@@ -467,10 +494,84 @@ impl<N: Notify> Engine<N> {
             // and names go on without it.
             Err(e) if self.store.has_content() => {
                 self.store.checkpoint_names()?;
-                self.store.detach_content()?;
-                self.texts_error = Some(e);
+                self.texts_broke(e)?;
             }
             Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    /// After an error of the content index: names go on without it.
+    fn texts_broke(&mut self, e: Error) -> Result<()> {
+        // There is none open if SQLite ended it, as it does after some errors.
+        let _ = self.store.rollback();
+        self.store.detach_content()?;
+        self.texts_error = Some(e);
+        Ok(())
+    }
+
+    /// Asks again, by `never`, what may be read whenever texts are looked at ([`Engine::settle`]).
+    pub fn follow_texts(&mut self, never: impl Fn() -> std::io::Result<NeverRead> + 'static) {
+        self.never = Some(Box::new(never));
+    }
+
+    /// Looks at the files of texts that changes were noted of ([`Store::settle`]), for a moment:
+    /// call it after the names' own work, on battery and paused too, as it takes away what isn't
+    /// to be kept. When to call it again, if there is more.
+    pub fn settle(&mut self) -> Option<Duration> {
+        self.settle_for(SETTLE)
+    }
+
+    /// [`Engine::settle`] for as long as `time`.
+    pub fn settle_for(&mut self, time: Duration) -> Option<Duration> {
+        if !self.store.has_content() {
+            return None;
+        }
+        let settled = self.settle_until(Instant::now() + time);
+        if self.store.take_deleted() {
+            self.needs_checkpoint = true;
+        }
+        settled.unwrap_or_else(|e| match self.texts_broke(e) {
+            // At once, for whoever asks for the error.
+            Ok(()) => Some(Duration::ZERO),
+            // It is still there, and would fail again and again.
+            Err(e) => {
+                eprintln!("vesper-search: closing the text index: {}", e.private());
+                Some(TRY_LATER)
+            }
+        })
+    }
+
+    fn settle_until(&mut self, end: Instant) -> Result<Option<Duration>> {
+        let at = self.started.elapsed();
+        let wait = self.store.settle_in(at)?;
+        if wait != Some(Duration::ZERO) {
+            return Ok(wait);
+        }
+        let Some(never) = &self.never else {
+            return Ok(None);
+        };
+        let Ok(never) = never() else {
+            // The home folder can't be seen: nothing is known of any file. Not for lack of one.
+            return Ok(Some(TRY_LATER));
+        };
+        let private: Vec<PathBuf> = never
+            .private_below(Path::new("/"))
+            .map(Path::to_path_buf)
+            .collect();
+        self.new_private_places(&private)?;
+        self.private_places = private;
+        let time = end.saturating_duration_since(Instant::now());
+        self.store.settle(&self.rules, &never, &Identity::of, at, time)?;
+        self.store.settle_in(self.started.elapsed())
+    }
+
+    /// Notes the places that have become private since the last time, by a link or a variable.
+    fn new_private_places(&self, private: &[PathBuf]) -> Result<()> {
+        for place in private.iter().filter(|p| !self.private_places.contains(p)) {
+            if let Some(id) = self.store.find(place)? {
+                self.store.note_folder(id)?;
+            }
         }
         Ok(())
     }
@@ -526,6 +627,15 @@ impl<N: Notify> Engine<N> {
         let mut used = vec![false; events.len()];
         let mut named = Named::default();
         for (j, e) in events.iter().enumerate() {
+            // What marks a folder as private is mostly hidden, so it has no row that changes.
+            if let Event::Changed { dir, name }
+            | Event::MovedFrom { dir, name, .. }
+            | Event::MovedTo { dir, name, .. } = e
+            {
+                if is_marker(name) {
+                    self.store.note_folder(*dir)?;
+                }
+            }
             match e {
                 Event::MovedTo { dir, name, cookie } => {
                     named.to_by_cookie.entry(*cookie).or_default().push_back(j);
@@ -606,6 +716,8 @@ impl<N: Notify> Engine<N> {
                     for (id, _) in self.store.root_rows()? {
                         self.schedule_again(id)?;
                     }
+                    // The walks wait for power; what isn't to be kept doesn't.
+                    self.look_at_all = true;
                     last = None;
                 }
             }
@@ -726,6 +838,9 @@ impl<N: Notify> Engine<N> {
         let generation = self.store.generation()?;
         let put = self.store.put(dir, name, &st, generation)?;
         self.status.entries_written += 1;
+        if !st.is_dir {
+            self.store.note_file(put.id, st.ino)?;
+        }
         for d in put.gone_dirs {
             self.notify.unwatch(d);
             self.unwatched.remove(&d);
@@ -980,7 +1095,15 @@ impl<N: Notify> Engine<N> {
             self.requeue(job, urgent);
             return Ok(());
         }
-        self.finish(job)
+        // A check of everything finds what no event told of, so the texts are checked as well.
+        let all = !urgent || self.store.row(job.walk.scope)?.is_some_and(|r| r.parent == 0);
+        self.finish(job)?;
+        if all {
+            if let Err(e) = self.store.note_all_texts() {
+                self.texts_broke(e)?;
+            }
+        }
+        Ok(())
     }
 
     fn requeue(&mut self, job: Job, urgent: bool) {

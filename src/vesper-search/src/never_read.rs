@@ -173,6 +173,14 @@ impl NeverRead {
         self.folder_by_name(path).or_else(|| self.folder_on_disk(path))
     }
 
+    /// The private places in the folder at `path`, itself too.
+    pub fn private_below<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Path> {
+        self.private
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(move |place| place.starts_with(path))
+    }
+
     /// The part of `file` that needs no disk: enough to see that a new name (after a
     /// rename) isn't allowed, not that it is.
     pub fn by_path(&self, path: &Path) -> Option<Why> {
@@ -239,6 +247,11 @@ impl NeverRead {
             }
         })
     }
+}
+
+/// Whether a file of this name can say that nothing in its folder may be read.
+pub fn is_marker(name: &[u8]) -> bool {
+    name == b"CACHEDIR.TAG" || MARKERS.iter().any(|marker| name == marker.as_bytes())
 }
 
 /// Whether `folder` holds a real `CACHEDIR.TAG`: a regular file that starts with the

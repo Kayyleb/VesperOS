@@ -299,13 +299,28 @@ as an extra layer.
     again;
   - the setting is `content=true` in the policy file, by hand until the calls to change it come.
 
-  Still open, for the next part (#112). Until then nothing shows a text, but it is in the file:
-  - damage that shows while a *name* changes, through the triggers, ends the daemon's session.
-    systemd starts it again, and if the same change comes again, so does the end;
-  - a text that is stored stays when its file becomes one that is never read: renamed to
-    `passwords.txt` or, with hidden files indexed, `.a.txt`; in a folder renamed to `passwords`;
-    or beside a `.gpg-id` that is new. A rename changes neither time nor size, so no trigger sees
-    it, and files that were read aren't asked about again.
+  Settled when a text began to go with its file (#112):
+  - triggers on the names only write down what changed, in a database in memory (`notes`). After
+    each commit of the names the texts follow, in a transaction of their own. So an error of the
+    text index can't fail a change of a name: that index is detached and made again, as above.
+    Changes that concern no text (most) cost it no write, and a lock on it holds the names up for
+    0.1 s at most;
+  - what the names index can tell (gone, another file, size or time) takes the text out at once,
+    under every hard link. The rest is asked of the disk and of the rules between the writer's
+    other work, 50 ms at a time, on battery and while paused too: new names and places, files
+    an event named, and folders where a file that marks them as private came or went;
+  - for a folder that moved, the rules are asked once, then for the private places below it, not
+    for each file. All texts below a private one are let go of in one go, however many;
+  - a file that can't be seen may have been renamed again, with the event on its way: it gets a
+    second look after a second. If it still can't be seen, its text goes and it is queued;
+  - every text is looked at again at each start, after a re-key, after events were lost and after
+    each walk of everything. The re-key doesn't wait for power any more, only for the first walk;
+  - an index whose schema SQLite can't read can't be detached as usual either, and would fail
+    every change of a name: it is detached with `writable_schema` on;
+  - a folder that becomes private by a link (`~/.ssh` to `dotfiles/ssh`) is noticed when any text is
+    looked at next, at a start for one;
+  - not noticed until the next start or walk: a change in a folder without a watch; a marker above
+    the folders that are searched; an edit through a hard link that isn't in the index.
 
 ### 4. The index
 
@@ -432,13 +447,14 @@ What removes a text:
   (M3's `entries.mtime` is whole seconds, too coarse: an edit within a second at the same
   size would keep old text). A row whose identity no longer matches has its text deleted
   at once and is queued, with two exceptions. **Only `ctime_ns` differs:** a rename, `chmod`,
-  or a tag or rating set in Dolphin changes it without changing the text; the text stays
-  and the stored `ctime_ns` is updated. (A program can write a file and put its old mtime
-  back, which looks the same; the next full re-read by extractor version catches it, and
+  or a tag or rating set in Dolphin changes it without changing the text; the text stays.
+  (The stored `ctime_ns` stays as it was when the file was read, so `index --content` and a names
+  rebuild after which `dev` differs too read such a file again. A program can write a file and put
+  its old mtime back, which looks the same; the next full re-read by extractor version catches it, and
   that is accepted.) **`dev` differs:** device numbers can change at boot (btrfs, LVM, disk
   order), so `dev` only breaks ties between files that agree on everything else.
 - Deleted files, files moved into an excluded or skipped folder, and renames: the content
-  rules are checked on every upsert and move of a row with text, not only the names rules.
+  rules are checked after every upsert and move of a row with text, not only the names rules.
   `mv Taxes .Taxes` keeps the names row when `hidden=true` (`live.rs`'s `moved()` keeps
   the id when the names rules allow the new path), but its text and every descendant's
   text goes.
@@ -451,12 +467,12 @@ What removes a text:
   was queued. If any differs, the text is dropped. `put_text` itself refuses a text whose file
   is gone or isn't what was read any more (it looks at the file itself), and queues it again.
 - **An edit within the same second that keeps the size** leaves the row in `entries` as it was,
-  so nothing there says the text is old. Step 2a must compare the `docs` identity with the
-  file at every change event, not only the row. A test for it comes with 2a.
-- **Damage found while deleting texts** is an error of `checkpoint`, which would end the writer's
-  whole session, file names included. Step 2a must catch it and make the content index again.
+  so nothing there says the text is old. So the `docs` identity is compared with the file at every
+  change event, not only the row.
+- **Damage found while deleting texts** is an error of `checkpoint`, which must not end the
+  writer's session, file names included: the content index is made again.
 - **After attaching and after a re-key** texts may wait to be deleted, and nothing starts that by
-  itself: step 2a calls `take_deleted` right after both and sets `needs_checkpoint` by it.
+  itself: the daemon calls `take_deleted` right after both and sets `needs_checkpoint` by it.
 - Taking texts out is slow (45 s for 500 documents with 28 MiB of text), so `checkpoint` does a
   little per call and says that more is left; the writer does its other work in between.
 - At every start, on any power: each `docs` row is `lstat`ed through its path from
