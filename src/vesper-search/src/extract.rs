@@ -441,9 +441,12 @@ impl Worker {
             if left.is_zero() {
                 return Err(Fail::Timeout);
             }
-            self.socket
-                .set_read_timeout(Some(left))
-                .map_err(|_| Fail::Crashed)?;
+            match self.socket.set_read_timeout(Some(left)) {
+                // macOS says so once the other end is closed. What it said before can still be
+                // read, and nothing is waited for then.
+                Err(e) if e.raw_os_error() != Some(libc::EINVAL) => return Err(Fail::Crashed),
+                _ => {}
+            }
             match self.socket.read(into) {
                 Ok(0) => return Err(Fail::Crashed),
                 Ok(n) => into = &mut into[n..],
