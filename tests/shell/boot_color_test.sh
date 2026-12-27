@@ -535,7 +535,7 @@ for program, body in {
             echo vesper
         else
             # The real one deletes the text of documents when it switches.
-            [ "$FAILURE" = text-stays ] || rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/vesper/search/content.sqlite"
+            [ "$FAILURE" = text-stays ] || rm -f "$XDG_STATE_HOME/vesper/search/content.sqlite"
             echo baloo
         fi""",
     "systemctl": """
@@ -561,7 +561,7 @@ for program, body in {
             *) exit 2 ;;
         esac""",
     "vesper-search": """
-        texts=${XDG_STATE_HOME:-$HOME/.local/state}/vesper/search/content.sqlite
+        texts=$XDG_STATE_HOME/vesper/search/content.sqlite
         case "$*" in
             'ctl content on') mkdir -p "${texts%/*}" && touch "$texts" ;;
             # Read when asked for: finding it before that isn't what the step tries.
@@ -571,13 +571,14 @@ for program, body in {
                     printf '%s\n' "$HOME/vespertext.txt" "    A $2 sleeps here"
                 fi ;;
             *) [ "$FAILURE" = missing-result ] || echo "stub-index $*" ;;
-        esac""",    "journalctl": 'echo "stub-journal $*"',
+        esac""",
+    "journalctl": 'echo "stub-journal $*"',
 }.items():
     executable = guest_bin / program
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
 guest_env = dict(os.environ, HOME=str(home), PATH=f"{guest_bin}:/usr/bin:/bin", GUEST=str(guest),
-                 XDG_RUNTIME_DIR=str(runtime), VESPER_APPS=str(applications), FAILURE=failure)
+                 XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(home / ".local/state"), VESPER_APPS=str(applications), FAILURE=failure)
 
 
 def said():
