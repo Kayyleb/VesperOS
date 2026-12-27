@@ -71,8 +71,8 @@ def phrase(text, rng):
 
 
 def rare(text, rng):
-    words = re.findall(r"zorblex\d+quand", text)
-    return rng.choice(words) if words else None
+    found = re.findall(r"zorblex\d+quand", text)
+    return rng.choice(found) if found else None
 
 
 KINDS = {
@@ -84,14 +84,18 @@ KINDS = {
 }
 
 
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def queries(files, kind, many, rng):
     make, joined = KINDS[kind]
     found, tries = [], 0
-    pool = files if kind != "a rare word" else [f for f in files if b"zorblex" in open(f, "rb").read()]
+    pool = files if kind != "a rare word" else [f for f in files if "zorblex" in read(f)]
     while pool and len(found) < many and tries < many * 40:
         tries += 1
-        with open(rng.choice(pool), encoding="utf-8") as f:
-            text = f.read()
+        text = read(rng.choice(pool))
         if bool(re.search(f"[{JOINED}]", text)) != joined and kind != "a rare word":
             continue
         q = make(text, rng)

@@ -52,6 +52,15 @@ use std::path::Path;
 use rules::Rules;
 use store::Store;
 
+/// Has a panic say only where in our own source it was. The usual message may quote a piece of the
+/// string that was worked on: a document, or what was searched for.
+pub fn name_no_text_in_panics() {
+    std::panic::set_hook(Box::new(|panic| match panic.location() {
+        Some(at) => eprintln!("vesper-search: a bug at {}:{}", at.file(), at.line()),
+        None => eprintln!("vesper-search: a bug"),
+    }));
+}
+
 /// The rules stored with an index, with the default exclusions and this system's
 /// mounts.
 pub fn stored_rules(store: &Store) -> store::Result<Rules> {

@@ -1044,7 +1044,8 @@ impl Bus<'_> {
     fn ask_texts(&mut self, query: &Query, came: Instant) -> Option<Asked> {
         let on = matches!(&self.policy, PolicyState::Good(p) if p.content);
         let rules = self.rules.as_ref().filter(|_| on)?;
-        if self.texts.is_none() {
+        if self.texts.as_ref().is_none_or(TextSearch::has_ended) {
+            self.texts = None;
             let never = |chosen: &[PathBuf]| Ok(NeverRead::system()?.with(chosen));
             match TextSearch::start(Arc::clone(&self.setup.gate), Box::new(never)) {
                 Ok(texts) => self.texts = Some(texts),

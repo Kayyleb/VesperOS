@@ -17,6 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::content::{self, Budget, Shown};
@@ -39,14 +40,15 @@ pub struct Gate {
     /// The names index; the text index is beside it.
     db: PathBuf,
     inside: Mutex<Inside>,
+    /// An error that says the index is damaged, for the writer. Apart, as the writer asks at each
+    /// of its steps and must not wait for a search that is under way.
+    damaged: Mutex<Option<Error>>,
 }
 
 #[derive(Default)]
 struct Inside {
     open: bool,
     store: Option<Store>,
-    /// An error that says the index is damaged, for the writer.
-    damaged: Option<Error>,
 }
 
 impl Gate {
@@ -54,11 +56,16 @@ impl Gate {
         Arc::new(Gate {
             db: db.to_path_buf(),
             inside: Mutex::default(),
+            damaged: Mutex::default(),
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inside> {
         self.inside.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn damaged(&self) -> MutexGuard<'_, Option<Error>> {
+        self.damaged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn open(&self) {
@@ -67,7 +74,10 @@ impl Gate {
 
     /// Waits for a search that is under way, then closes its connection.
     fn close(&self) {
-        *self.lock() = Inside::default();
+        let mut inside = self.lock();
+        *inside = Inside::default();
+        // It was that index's.
+        *self.damaged() = None;
     }
 
     /// `f` with the connection, opened if it isn't yet. None while the gate is closed. After an
@@ -89,7 +99,9 @@ impl Gate {
             }
             Err(e) => {
                 let why = e.private();
-                inside.damaged = Some(e).filter(Error::needs_rebuild);
+                if e.needs_rebuild() {
+                    *self.damaged() = Some(e);
+                }
                 Err(why)
             }
         })
@@ -115,7 +127,7 @@ impl Key {
     }
 
     pub fn take_damaged(&self) -> Option<Error> {
-        self.0.lock().damaged.take()
+        self.0.damaged().take()
     }
 }
 
@@ -147,17 +159,28 @@ enum Answer {
 /// The search thread. It ends when this is dropped.
 pub struct TextSearch {
     asks: Sender<Ask>,
+    thread: JoinHandle<()>,
 }
 
 impl TextSearch {
     pub fn start(gate: Arc<Gate>, never: Box<Never>) -> io::Result<TextSearch> {
         let (asks, asked) = channel::<Ask>();
-        std::thread::Builder::new().name("texts".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("texts".into()).spawn(move || {
             let mut said = None;
             while let Ok(ask) = asked.recv() {
-                let why = match gate.with(|store| answer(store, &ask, &never)) {
-                    Some(done) => done.err(),
-                    None => continue,
+                // Nobody waits for it any more, if the one before took long.
+                if ask.came.elapsed() >= ANY {
+                    continue;
+                }
+                // Asked again at each query: a folder may have been hidden since its files were
+                // read. Not while the gate is held, as it looks at the disk.
+                let why = match never(&ask.chosen) {
+                    Err(e) => Some(format!("can't tell what is private: {:?}", e.kind())),
+                    Ok(never) => match gate.with(|store| answer(store, &ask, &never)) {
+                        Some(Ok(false)) | None => continue,
+                        Some(Ok(true)) => None,
+                        Some(Err(why)) => Some(why),
+                    },
                 };
                 // Once, not at each letter that is typed.
                 if let Some(why) = why.as_ref().filter(|_| why != said) {
@@ -166,7 +189,12 @@ impl TextSearch {
                 said = why;
             }
         })?;
-        Ok(TextSearch { asks })
+        Ok(TextSearch { asks, thread })
+    }
+
+    /// Whether the thread is gone: a bug in it must not end more than one search.
+    pub fn has_ended(&self) -> bool {
+        self.thread.is_finished()
     }
 
     /// Starts to look for up to `limit` files with the text of `query`, which arrived at `came`.
@@ -196,14 +224,9 @@ impl TextSearch {
     }
 }
 
-/// Finds and sends the files, then the text around each match, until nobody waits any more.
-fn answer(store: &Store, ask: &Ask, never: &Never) -> Result<()> {
-    // Nobody waits for it any more, if the one before took long.
-    if ask.came.elapsed() >= ANY {
-        return Ok(());
-    }
-    // Asked again here: a folder may have been hidden since its files were read.
-    let never = never(&ask.chosen)?;
+/// Finds and sends the files, then the text around each match, until nobody waits any more. False
+/// if the query isn't one that the text is searched for.
+fn answer(store: &Store, ask: &Ask, never: &NeverRead) -> Result<bool> {
     let keep = |p: &Path| showable(&ask.rules, p) && never.file(p).is_none();
     let budget = Budget {
         ranked: ask.came + RANKED,
@@ -211,8 +234,9 @@ fn answer(store: &Store, ask: &Ask, never: &Never) -> Result<()> {
     };
     let found = content::search_content(store, &ask.query, ask.limit, &keep, budget)?;
     let ids: Vec<i64> = found.hits.iter().map(|h| h.id).collect();
+    let searched = found.expr.is_some();
     if ask.to.send(Answer::Hits(found.hits)).is_err() {
-        return Ok(());
+        return Ok(searched);
     }
     let until = ask.came + REPLY;
     for id in ids {
@@ -224,7 +248,7 @@ fn answer(store: &Store, ask: &Ask, never: &Never) -> Result<()> {
             break;
         }
     }
-    Ok(())
+    Ok(searched)
 }
 
 /// An answer that is on its way.
@@ -258,5 +282,43 @@ impl Asked {
             }
         }
         shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The writer asks at each of its steps, and a search may be held up by the disk.
+    #[test]
+    fn asking_for_damage_doesnt_wait_for_a_search() {
+        let gate = Gate::new(Path::new("/nowhere/index.sqlite"));
+        let key = Key(Arc::clone(&gate));
+        *gate.damaged() = Some(Error::OldSchema);
+        let search = gate.lock();
+        let (say, said) = channel();
+        std::thread::scope(|s| {
+            s.spawn(|| say.send(key.take_damaged().is_some()).unwrap());
+            let answer = said.recv_timeout(Duration::from_secs(5));
+            drop(search);
+            assert_eq!(answer, Ok(true));
+        });
+        assert!(key.take_damaged().is_none());
+    }
+
+    /// What another error follows is still damaged; what was made again isn't.
+    #[test]
+    fn damage_is_kept_until_it_is_told_or_the_index_goes() {
+        let gate = Gate::new(Path::new("/nowhere/index.sqlite"));
+        let key = Key(Arc::clone(&gate));
+        key.open();
+        *gate.damaged() = Some(Error::OldSchema);
+        // There is no such index: an error, but not of that kind.
+        assert!(gate.with(|_| Ok(())).unwrap().is_err());
+        assert!(key.take_damaged().is_some());
+        *gate.damaged() = Some(Error::OldSchema);
+        key.close();
+        assert!(key.take_damaged().is_none());
+        assert!(gate.with(|_| Ok(())).is_none());
     }
 }

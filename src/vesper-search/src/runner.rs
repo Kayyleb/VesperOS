@@ -186,7 +186,12 @@ pub fn items(
             relevance: if by_text { 0.5 } else { 0.75 } - 0.01 * rank as f64,
             url: file_url(&h.path),
             subtext: match snippet {
-                Some(text) => format!("\u{201c}{text}\u{201d} \u{b7} {folder}"),
+                // KRunner's own window shows a line that was cut off in a tooltip, where Qt takes
+                // text with a tag in it for HTML, pictures from the web included.
+                Some(text) => format!(
+                    "\u{201c}{}\u{201d} \u{b7} {folder}",
+                    text.replace('<', "\u{2039}")
+                ),
                 None => folder,
             },
             text: name,

@@ -557,8 +557,8 @@ What removes a text:
   abandoned and the rest of the budget reads matches in rowid order (FTS5 stops at the
   `LIMIT`), so common words still show documents, just not the best-ranked ones.
 - **Latency:** content runs on its own reader thread with its own read-only connection,
-  started when `Match` arrives, in parallel with the names search on the bus thread. The reply waits for it until 30 ms after `Match`
-  arrived. Content that isn't ready by then is left out of that reply, and KRunner takes one
+  started when `Match` arrives, in parallel with the names search on the bus thread. The
+  reply waits for it until 30 ms after `Match` arrived. Content that isn't ready by then is left out of that reply, and KRunner takes one
   reply per query, so it doesn't appear later either. Targets with content on: `Match`
   median under 25 ms and p95 under 50 ms (M3's p95). The names search alone keeps M3's
   median of 20 ms. **A time target alone can be met by finding nothing**, so step 3's gate
@@ -865,10 +865,13 @@ Every step's PR updates the README for what it ships, and only that.
    - nobody may have the text index open when the writer deletes it, or the text stays on the disk.
      So the thread's connection is behind a gate that the writer's store opens once it has attached
      the index and closes before it detaches it, or when it is dropped. The writer waits for a
-     search under way, 30 ms at most unless the disk stalls;
+     search under way, 30 ms at most unless the disk stalls, but only then;
    - what may be shown is asked at each query, with the policy and the places left out of now;
-   - after an error the names go on alone, the log says it once, and a damaged index is made again by
-     the writer at its next step;
+   - after an error the names go on alone, the log says it once, and the writer makes a damaged index
+     again when it next has something to do;
+   - `<` in a snippet becomes `‹`: KRunner's own window repeats a line that was cut off in a tooltip,
+     where Qt would take a tag in it for HTML;
+   - in the launcher a line with a snippet is cut off at its end, others in the middle as before;
    - `content_snippets` (hide the matching text) isn't there yet: it comes with Settings.
 4. **Office files** (before Settings, so the first version people see finds more than text
    and code; EPUB and HTML can follow later). The ZIP reader, the XML walkers, the HTML stripper.

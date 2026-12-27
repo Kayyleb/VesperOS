@@ -149,6 +149,23 @@ fn documents_come_after_the_names_with_the_text_around_the_match() {
     ));
 }
 
+/// KRunner's own window may show the line where Qt takes tags for HTML.
+#[test]
+fn no_tag_of_a_document_is_shown() {
+    let i = Index::new();
+    i.doc(
+        "page.txt",
+        "Look: <img src=\"http://example.invalid/x\"> an okapi",
+    );
+    let found = i.wait_for("okapi", &["page.txt"]);
+    assert!(
+        found[0].subtext.contains("\u{2039}img src="),
+        "{}",
+        found[0].subtext
+    );
+    assert!(!found[0].subtext.contains('<'));
+}
+
 /// However long the text takes: the names are there on time, and what comes late isn't shown for
 /// a later query.
 #[test]
@@ -249,4 +266,29 @@ fn the_thread_goes_on_after_a_detach_that_failed() {
     assert!(i.s.detach_content().is_err());
     i.s.commit().unwrap();
     i.wait_for("okapi", &["a.txt"]);
+}
+
+/// A bug would have the log quote what was worked on. Runs this program again, as the message goes
+/// to the error output of all of it.
+#[test]
+fn a_bug_puts_no_text_in_the_log() {
+    const NAME: &str = "a_bug_puts_no_text_in_the_log";
+    if std::env::var_os("VESPER_TEST_BUG").is_some() {
+        vesper_search::name_no_text_in_panics();
+        let text = String::from("né secret");
+        // In the middle of a letter: the usual message has the whole text.
+        std::hint::black_box(&text[std::hint::black_box(2)..]);
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env("VESPER_TEST_BUG", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("vesper-search: a bug at tests/text_search.rs:"),
+        "{said}"
+    );
+    assert!(!said.contains("secret"), "{said}");
 }
