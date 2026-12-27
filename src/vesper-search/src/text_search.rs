@@ -154,11 +154,7 @@ impl TextSearch {
         let (asks, asked) = channel::<Ask>();
         std::thread::Builder::new().name("texts".into()).spawn(move || {
             let mut said = None;
-            while let Ok(mut ask) = asked.recv() {
-                // Only the newest is waited for.
-                while let Ok(newer) = asked.try_recv() {
-                    ask = newer;
-                }
+            while let Ok(ask) = asked.recv() {
                 let why = match gate.with(|store| answer(store, &ask, &never)) {
                     Some(done) => done.err(),
                     None => continue,
@@ -202,6 +198,7 @@ impl TextSearch {
 
 /// Finds and sends the files, then the text around each match, until nobody waits any more.
 fn answer(store: &Store, ask: &Ask, never: &Never) -> Result<()> {
+    // Nobody waits for it any more, if the one before took long.
     if ask.came.elapsed() >= ANY {
         return Ok(());
     }
