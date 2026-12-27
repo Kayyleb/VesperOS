@@ -33,6 +33,7 @@ pub mod inotify;
 pub mod live;
 pub mod mime;
 pub mod never_read;
+pub mod office;
 pub mod policy;
 pub mod query;
 pub mod reading;
@@ -45,6 +46,7 @@ pub mod store;
 pub mod text_file;
 pub mod text_search;
 pub mod walk;
+pub mod zip;
 
 use std::fs;
 use std::io::Write as _;

@@ -230,6 +230,8 @@ mod linux {
     /// **A call added here is one a crafted file can make.**
     const ALLOWED: &[c_long] = &[
         libc::SYS_read,
+        // From any place in the file: a ZIP archive's list is at its end.
+        libc::SYS_pread64,
         libc::SYS_write,
         libc::SYS_recvmsg,
         libc::SYS_close,

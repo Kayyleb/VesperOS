@@ -15,7 +15,7 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use busenv::{Answer, Client, Compositor, Daemon, ERR, Env, Stub, exited_cleanly, wait, wait_name_free};
@@ -123,6 +123,30 @@ fn it_is_off_and_keeps_nothing() {
             .unwrap()
             .contains("\ncontent=false\n")
     );
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// Office files, each read by a helper of its own, beside a text file; and what isn't one.
+#[test]
+fn office_files_are_found_by_their_text() {
+    let Some(env) = Env::new() else { return };
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let office = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/office");
+    for name in ["letter.odt", "letter.docx", "table.xlsx", "slides.pptx"] {
+        document(&env, name, "");
+        fs::copy(office.join(name), env.t.path("home").join(name)).unwrap();
+        set_mtime(&env.t.path("home").join(name), 1_600_000_000);
+    }
+    document(&env, "a.txt", "an armadillo");
+    document(&env, "broken.docx", "an armadillo that isn't in a document");
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the texts", 30, || number(&c, "content_docs") == 5);
+    for (word, files) in [("armadillo", 3), ("okapi", 2), ("wombat", 1), ("kakapo", 1)] {
+        assert_eq!(with_word(&env, word), files, "{word}");
+    }
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
 
@@ -515,7 +539,8 @@ fn it_is_turned_on_and_off_while_the_daemon_runs() {
 #[test]
 fn turning_it_off_ends_reading() {
     let Some(env) = Env::new() else { return };
-    for n in 0..60 {
+    // Enough that they aren't all read before the test looks.
+    for n in 0..400 {
         document(&env, &format!("{n}.txt"), &"an armadillo ".repeat(20_000));
     }
     write_policy(&env, true);
