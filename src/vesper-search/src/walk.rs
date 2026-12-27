@@ -70,7 +70,8 @@ pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-fn open_at(dir: libc::c_int, name: &[u8], flags: libc::c_int) -> io::Result<OwnedFd> {
+/// `openat`, with `flags` as they are.
+pub(crate) fn open_at(dir: libc::c_int, name: &[u8], flags: libc::c_int) -> io::Result<OwnedFd> {
     let name = CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     // SAFETY: `name` is a valid C string; openat returns a new descriptor or -1.
     let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };

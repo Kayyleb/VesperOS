@@ -29,6 +29,8 @@ struct Glob {
 pub struct MimeTable {
     globs: Vec<Glob>,
     icons: Vec<(String, String)>,
+    /// The types each type is a kind of (`text/csv` is `text/plain`).
+    parents: HashMap<String, Vec<String>>,
     /// Most patterns are a literal suffix (`*.pdf`, `*.tar.gz`): those are found by the
     /// name's suffixes from each `.` (lowercased, and as is for case-sensitive ones),
     /// so a lookup doesn't try every pattern. The index computes a type per file.
@@ -40,12 +42,45 @@ pub struct MimeTable {
 }
 
 impl MimeTable {
-    /// Reads `globs2` and `icons` from `dir`. Missing or unreadable tables give an empty
-    /// table: every file is then of the unknown type.
+    /// Reads `globs2`, `icons` and `subclasses` from `dir`. Missing or unreadable tables give
+    /// an empty table: every file is then of the unknown type.
     pub fn load(dir: &Path) -> MimeTable {
         let globs = fs::read(dir.join("globs2")).unwrap_or_default();
         let icons = fs::read(dir.join("icons")).unwrap_or_default();
-        MimeTable::parse(&globs, &icons)
+        let subclasses = fs::read(dir.join("subclasses")).unwrap_or_default();
+        MimeTable::parse(&globs, &icons).with_subclasses(&subclasses)
+    }
+
+    /// With the contents of `subclasses` (`type parent`). Lines that don't fit are skipped.
+    pub fn with_subclasses(mut self, subclasses: &[u8]) -> MimeTable {
+        for line in String::from_utf8_lossy(subclasses).lines() {
+            if let Some((mime, parent)) = line.split_once(' ') {
+                self.parents
+                    .entry(mime.to_string())
+                    .or_default()
+                    .push(parent.trim().to_string());
+            }
+        }
+        self
+    }
+
+    /// Whether the type `mime` is `other` or a kind of it, over any number of steps.
+    pub fn is_a(&self, mime: &str, other: &str) -> bool {
+        let mut seen = vec![mime];
+        let mut next = 0;
+        while let Some(&at) = seen.get(next) {
+            if at == other {
+                return true;
+            }
+            for parent in self.parents.get(at).into_iter().flatten() {
+                // A damaged table may go round in a circle.
+                if !seen.contains(&parent.as_str()) {
+                    seen.push(parent);
+                }
+            }
+            next += 1;
+        }
+        false
     }
 
     /// From the contents of `globs2` (`weight:type:pattern[:flags]`) and `icons`

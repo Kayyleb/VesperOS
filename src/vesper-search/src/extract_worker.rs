@@ -15,6 +15,7 @@ use crate::extract::{
     CHUNK, End, FILES, Group, HELLO, Hello, MAX_READ, MAX_TEXT, REQUEST, Skip, TEXT_FRAME, frame,
     parse_request,
 };
+use crate::never_read::secret_text;
 use crate::text_file;
 
 /// Reads a document: fills the text and says how it ended.
@@ -89,6 +90,10 @@ fn read_text(mut file: &File, text: &mut String) -> End {
     match text_file::decode(&bytes[..len.min(MAX_READ)], whole) {
         Ok(t) => *text = t,
         Err(why) => return End::Skipped(why),
+    }
+    // Before the cut: a key may be in the part that isn't kept.
+    if secret_text(text) {
+        return End::Skipped(Skip::Secret);
     }
     if !text_file::shorten(text, MAX_TEXT) {
         if whole {
