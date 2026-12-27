@@ -909,13 +909,16 @@ if [ -n "$expect_color" ]; then
     ui_sleep 5
     probe_file "vesperprobe-$nonce.txt" openvesper edit_probe_file
     reason="$reason, indexed file opened and saved"
+    start_step texts
+    step_says ok 90 || step_failed 'search inside documents failed: the guest did not find a file by its text'
+    reason="$reason, file found by its text"
 
     switch_file_search baloo
     # Vesper's runner is off now, so typing this in KRunner can't start the service.
     step_says ok 10 || step_failed 'the guest did not finish after the File Search page opened'
     start_step isbaloo
     step_says ok 60 ||
-        step_failed 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still enabled or running'
+        step_failed 'switch back failed: the File Search page did not switch to baloo, or vesper-search.service is still enabled or running, or the text of documents is still there'
     # The launcher itself must have changed back, not only the settings.
     probe_file "balooprobe-$nonce.txt" openbaloo
     reason="$reason, switched in Settings and back"

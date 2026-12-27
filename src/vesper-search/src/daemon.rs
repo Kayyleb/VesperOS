@@ -209,6 +209,9 @@ pub enum Cmd {
     /// repeated). Sent too when remembering is turned off, so a clear queued while the
     /// writer waits survives later policies.
     ForgetOpens,
+    /// Delete the text of documents, answered with `Note::TextsDeleted`. Sent after the policy that
+    /// turns them off. If a later one has turned them on by then, they are read anew.
+    DeleteTexts,
 }
 
 /// From the writer to the bus thread.
@@ -224,6 +227,8 @@ pub enum Note {
     Unwatched(Vec<i64>),
     /// After `Cmd::ForgetOpens`: the opens are deleted (or why not).
     Forgot(Result<(), String>),
+    /// After `Cmd::DeleteTexts`: the text index is deleted (or why not).
+    TextsDeleted(Result<(), String>),
     /// No helper that reads documents answers: have systemd listen for them.
     NeedHelpers,
     /// The writer can't go on.
@@ -479,6 +484,12 @@ impl WriterThread {
                 Err(e) => return Err(e.private()),
             }
             self.setup.counters.set_state(State::Busy);
+            for cmd in std::mem::take(&mut self.deferred) {
+                match cmd {
+                    Cmd::DeleteTexts => self.cant_delete_texts("the index is in use".into()),
+                    other => self.deferred.push(other),
+                }
+            }
             let until = Instant::now() + LOCK_RETRY;
             while let Some(left) = until.checked_duration_since(Instant::now()) {
                 match self.rx.recv_timeout(left) {
@@ -492,6 +503,9 @@ impl WriterThread {
                     Ok(Cmd::Pause) => self.paused = true,
                     Ok(Cmd::Resume) => self.paused = false,
                     Ok(Cmd::ReaderDropped) => {}
+                    // The other process may hold it for long. They go once it doesn't, by the
+                    // policy, if that still says so.
+                    Ok(Cmd::DeleteTexts) => self.cant_delete_texts("the index is in use".into()),
                     Ok(other) => self.deferred.push(other),
                     Err(RecvTimeoutError::Timeout) => break,
                     Err(RecvTimeoutError::Disconnected) => return Ok(None),
@@ -822,6 +836,17 @@ impl WriterThread {
                 };
                 self.note(Note::Forgot(result));
             }
+            Cmd::DeleteTexts => {
+                // Gives up the file that is being read.
+                *reading = None;
+                match self.delete_texts(engine) {
+                    Ok(()) => self.note(Note::TextsDeleted(Ok(()))),
+                    Err(e) => self.cant_delete_texts(e.private()),
+                }
+                if policy.content {
+                    *reading = self.reading(engine, policy);
+                }
+            }
             Cmd::Pause => {
                 engine.paused = true;
                 self.paused = true;
@@ -852,8 +877,7 @@ impl WriterThread {
             }
         };
         if !policy.content {
-            let detached = engine.store.detach_content();
-            if let Err(e) = detached.and_then(|()| content::delete_if_ours(&path)) {
+            if let Err(e) = self.delete_texts(engine) {
                 said(e, "can't delete the text index");
             }
             return None;
@@ -880,6 +904,31 @@ impl WriterThread {
                 None
             }
         }
+    }
+
+    /// Closes the text index and deletes it. What the status says follows from how that went.
+    fn delete_texts(&self, engine: &mut Engine<Inotify>) -> store::Result<()> {
+        let deleted = engine
+            .store
+            .detach_content()
+            .and_then(|()| content::delete_if_ours(&content::path_beside(&self.setup.db)?));
+        self.say_texts_deleted(deleted.is_ok());
+        deleted
+    }
+
+    fn say_texts_deleted(&self, deleted: bool) {
+        let (state, reason) = if deleted {
+            (reading::State::Off, Reason::None)
+        } else {
+            (reading::State::Error, Reason::NotDeleted)
+        };
+        let none = content::Counts::default();
+        self.setup.counters.set_content(state, reason, none, 0);
+    }
+
+    fn cant_delete_texts(&self, why: String) {
+        self.say_texts_deleted(false);
+        self.note(Note::TextsDeleted(Err(why)));
     }
 
     /// One step of reading documents, after the names' own work: when the next is due.

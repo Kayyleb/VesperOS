@@ -23,7 +23,7 @@
 # Created: 2026-12-23
 # License: GPL-3.0-or-later
 
-all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved baloo isbaloo openbaloo dark light report '
+all_steps=' welcome endinstaller reopen finish apps vesper newfile openvesper saved texts baloo isbaloo openbaloo dark light report '
 
 # shellcheck disable=SC2154  # nonce: see above.
 probe=vesperprobe-$nonce.txt
@@ -279,6 +279,26 @@ step_saved() {
     wait_for 10 grep -Fxq "edited-$nonce" ~/"$probe" || die "$probe does not hold what was typed in the editor"
 }
 
+texts=${XDG_STATE_HOME:-$HOME/.local/state}/vesper/search/content.sqlite
+
+finds_text() {
+    vesper-search query "quokka$nonce" | grep -qx "$HOME/vespertext.txt"
+}
+
+# Search inside documents: a file found by a word that is only in its text.
+step_texts() {
+    [ ! -e "$texts" ] || die 'there is a text index, though search inside documents was never on'
+    echo "A quokka$nonce sleeps here" >~/vespertext.txt || die "can't write vespertext.txt"
+    vesper-search ctl content on || die "can't turn search inside documents on"
+    vesper-search ctl content now || die "can't have documents read now"
+    wait_for 60 finds_text || die "no file found by its text; status: $(vesper-search ctl status 2>&1)"
+    [ -e "$texts" ] || die 'the text index is not where it is looked for'
+}
+
+no_texts() {
+    [ ! -e "$texts" ]
+}
+
 step_baloo() {
     open_settings
 }
@@ -292,6 +312,7 @@ baloo_again() {
 
 step_isbaloo() {
     wait_for 15 baloo_again || die "vesper-file-search says '$now', and vesper-search.service is ${enabled:-unknown} and ${active:-unknown}"
+    wait_for 15 no_texts || die 'the text of documents is still there'
 }
 
 step_dark() {

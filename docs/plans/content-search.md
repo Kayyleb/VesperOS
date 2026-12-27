@@ -550,6 +550,24 @@ What removes a text:
   would stay with nothing on screen to delete it, and files deleted later would keep
   their text there. The Settings page says so before the switch. Tests cover the helper
   doing it and a daemon start cleaning up. (Decided by the owner.)
+
+  Settled when it could be turned on and off (#113, first part):
+  - the setting is saved first, then the text is deleted, so a daemon that is stopped in between
+    does it at its next start. The folder is flushed after the delete;
+  - the reply says whether the text is gone: `Error.Failed` if it isn't, with the setting off all the
+    same. `Status` says `error` and why until it is. Turning it off again tries again, and so does
+    every other change of the policy. If another process has the index, that is the answer at once,
+    and the text goes when the daemon gets the index;
+  - on again before the delete was done: the text is deleted all the same, and documents are read
+    anew;
+  - `ctl content off` without the daemon deletes the text even if the policy can't be read or
+    written, and then fails with that error, as the setting may still be on;
+  - `vesper-file-search baloo` has an exit code of its own (7) for text that may be left, and
+    Settings offers Retry. It is not told before the switch: Settings can't turn document search on
+    yet (step 5);
+  - `vesper-search query` shows files found by their text when the setting is on. The launcher
+    doesn't yet (step 3);
+  - the file types and the folders to skip have calls of their own later (#113, second part).
 - **The user chooses** groups (`content_types`, default all that are built) and folders
   whose names are indexed but whose text isn't (`content_exclude`), on top of the names
   exclusions.
@@ -625,12 +643,13 @@ What removes a text:
     `SetRememberOpens` with true, `AddRoot`, `RemoveExclude`, `ResetPolicy`. `Policy` and
     `UnwatchedFolders` are refused too: they list folders, also those the user keeps out. The
     error is `org.freedesktop.DBus.Error.AccessDenied`. The calls to come join the list:
-    `SetContent(true)`, `SetContentTypes`, `RemoveContentExclude`, `SetContentMaxMb`;
-  - what narrows stays allowed, and so do `Match`, `Status`, `Pause`, `Resume` and `Reindex`;
+    `SetContentTypes`, `RemoveContentExclude`, `SetContentMaxMb`. `SetContent(true)` is on it since
+    #113;
+  - what narrows stays allowed, and so do `Match`, `Status`, `Pause`, `Resume`, `Reindex` and
+    `ReadContentNow`, which only has what the user turned on read sooner;
   - control calls wait in one queue while a caller is looked up, so that "off" isn't done before
     the "on" that was asked for first. The bus gets 2 s to answer, or 10 s while there is still
-    something from it to read. A caller that has left by then widens
-    nothing;
+    something from it to read. A caller that has left by then widens nothing;
   - on Debian 13 a Flatpak app's calls come from its `xdg-dbus-proxy`, or from the app with
     `--socket=session-bus`. Both are in the app's own `app-flatpak-*` unit;
   - no boundary for an app that was given the whole session bus: it can have systemd start a program

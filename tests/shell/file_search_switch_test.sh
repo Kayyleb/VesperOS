@@ -76,6 +76,8 @@ if tool == "busctl":
     sys.exit(int(os.environ["SIGNAL_RC"]))
 if tool == "systemctl":
     sys.exit(int(os.environ["SERVICE_RC"]))
+if tool == "vesper-search":
+    sys.exit(int(os.environ["TEXTS_RC"]))
 
 if "--type" not in args or args[args.index("--type") + 1] != "bool":
     print("fake KConfig expects --type bool", file=sys.stderr)
@@ -103,6 +105,7 @@ chmod +x "$work/bin/kreadconfig6"
 ln -s kreadconfig6 "$work/bin/kwriteconfig6"
 ln -s kreadconfig6 "$work/bin/systemctl"
 ln -s kreadconfig6 "$work/bin/busctl"
+ln -s kreadconfig6 "$work/bin/vesper-search"
 
 python3 -I - "$work" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
@@ -140,7 +143,7 @@ class FileSearch(unittest.TestCase):
     def invoke(self, args, keys, calls, *, rc=0, stdout=None, stderr=(),
                fail_read=0, fail_write="", lock="", service_rc=0, default_dir=False,
                runtime=work / "run", unprivileged=False, both_after=None, waiting=None,
-               signal_rc=0):
+               signal_rc=0, texts_rc=0):
         if keys is not None:
             (work / "krunnerrc").write_text(json.dumps(keys))
         (work / "calls").write_text("")
@@ -149,7 +152,8 @@ class FileSearch(unittest.TestCase):
         env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work),
                    PATH=str(work / "bin") + os.pathsep + os.environ["PATH"],
                    VESPER_RUNNER_DIR=str(runners), FAIL_READ=str(fail_read), FAIL_WRITE=fail_write,
-                   LOCK_KEY=lock, SERVICE_RC=str(service_rc), SIGNAL_RC=str(signal_rc))
+                   LOCK_KEY=lock, SERVICE_RC=str(service_rc), SIGNAL_RC=str(signal_rc),
+                   TEXTS_RC=str(texts_rc))
         if waiting:
             env["TEST_FLOCK_WAITING"] = str(waiting)
         if default_dir:
@@ -271,6 +275,9 @@ class FileSearch(unittest.TestCase):
             ("baloo", bk, vk, "plasma-runner-baloosearch.desktop", "disable"),
         ):
             service = [["systemctl", "--user", action, "--now", "vesper-search.service"]]
+            if target == "baloo":
+                # The service has stopped by then, whatever came of that.
+                service.append(["vesper-search", "ctl", "content", "off"])
             off, on = write(old, "false"), write(new, "true")
             # The outgoing key is read back before the incoming one is turned on.
             check = reads[1] if old == bk else reads[0]
@@ -322,6 +329,14 @@ class FileSearch(unittest.TestCase):
                 # The service too: the launcher's search is what the exit code is about.
                 self.invoke(args, initial, changed, rc=6, signal_rc=1, service_rc=1,
                             stderr=(untold, "vesper-search.service"))
+                if target == "baloo":
+                    # Text that is left is the worst of it, and said whatever else went wrong.
+                    left = "text of documents"
+                    for codes in ({}, {"service_rc": 1}, {"signal_rc": 1}):
+                        self.invoke(args, initial, changed, rc=7, texts_rc=1, stderr=(left,), **codes)
+                        self.assertEqual(json.loads((work / "krunnerrc").read_text()),
+                                         {old: "false", new: "true"})
+                    self.invoke(args, None, reads + tell + service)
                 # A switch that failed is that, told or not.
                 self.invoke(args, initial, change + undo, rc=1, signal_rc=1, stderr=("still says",), lock=new)
             for n in (1, 2, 3, 4, 5):
@@ -349,6 +364,16 @@ class FileSearch(unittest.TestCase):
             with self.subTest(target=target, case="unreadable undo"):
                 self.invoke(args, initial, reads + [off, check, on] + undo[:2] + tell, rc=5, fail_read=4,
                             fail_write=new + "=true", stderr=("may be incomplete",))
+
+    def test_without_vesper_search(self):
+        # Then there is no text either. Its stand-in goes; a real one must not be found instead.
+        (work / "bin/vesper-search").unlink()
+        try:
+            if not shutil.which("vesper-search"):
+                self.invoke(["baloo"], {vk: "false", bk: "true"}, reads + tell
+                            + [["systemctl", "--user", "disable", "--now", "vesper-search.service"]])
+        finally:
+            (work / "bin/vesper-search").symlink_to("kreadconfig6")
 
     def test_launcher_runners(self):
         ui = Path("src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui")

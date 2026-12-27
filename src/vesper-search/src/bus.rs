@@ -83,6 +83,7 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="Pause"/>
     <method name="Resume"/>
     <method name="Reindex"/>
+    <method name="SetContent"><arg name="content" type="b" direction="in"/></method>
     <method name="ReadContentNow"/>
   </interface>
   <interface name="org.freedesktop.DBus.Introspectable">
@@ -195,6 +196,8 @@ struct Bus<'a> {
     /// `ForgetOpens` calls waiting for the writer, in the order sent (None: no reply
     /// wanted).
     forgetting: VecDeque<Option<Deleting>>,
+    /// The same for calls that turn search inside documents off, until their text is deleted.
+    texts_going: VecDeque<Option<Deleting>>,
     /// False while the mount table can't be read: searches then find nothing.
     mounts_ok: bool,
     last_call: Instant,
@@ -289,6 +292,7 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         shows: HashMap::new(),
         opens: HashMap::new(),
         forgetting: VecDeque::new(),
+        texts_going: VecDeque::new(),
         mounts_ok: true,
         last_call: Instant::now(),
         _policy_lock: policy_lock,
@@ -685,11 +689,12 @@ impl Bus<'_> {
                 PolicyState::Good(p) => msg.method_return().append1(policy_map(p)),
                 PolicyState::Bad(why) => error(msg, "org.vesper.Search1.Error.PolicyError", why),
             },
-            "SetEnabled" | "SetHidden" | "SetRememberOpens" => match msg.read1::<bool>() {
+            "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => match msg.read1::<bool>() {
                 Ok(on) => {
                     let e = match member {
                         "SetEnabled" => Edit::Enabled(on),
                         "SetHidden" => Edit::Hidden(on),
+                        "SetContent" => Edit::Content(on),
                         _ => Edit::RememberOpens(on),
                     };
                     return self.edit(e, msg);
@@ -777,6 +782,7 @@ impl Bus<'_> {
         };
         let mut p = current.clone();
         let off = edit == Edit::Enabled(false);
+        let no_texts = edit == Edit::Content(false);
         match p.edit(edit) {
             Err(e) => Some(error(
                 msg,
@@ -786,6 +792,7 @@ impl Bus<'_> {
             // Off again: the index may still be there (a delete that failed or is under
             // way), and off means no index.
             Ok(false) if off => self.go_off(msg),
+            Ok(false) if no_texts => self.delete_texts(msg),
             Ok(false) => Some(msg.method_return()),
             Ok(true) => self.set_policy(p, msg),
         }
@@ -808,6 +815,9 @@ impl Bus<'_> {
         if !p.remember_opens {
             self.drop_pending_opens();
         }
+        // Nor may the text of documents stay, if it could be there: the reply waits for that.
+        let had_texts = !matches!(&self.policy, PolicyState::Good(old) if !old.content)
+            || self.content_reason() == Reason::NotDeleted;
         self.policy = PolicyState::Good(p.clone());
         self.update_rules();
         if !p.enabled {
@@ -828,7 +838,59 @@ impl Bus<'_> {
                 None => self.turn_on(&p),
             }
         }
+        if !p.content && had_texts {
+            return self.delete_texts(msg);
+        }
         Some(msg.method_return())
+    }
+
+    /// Deletes the text of documents: through the writer when it runs (the reply waits for it), else
+    /// here under the writer lock. While the whole index is being deleted, the reply waits for that.
+    fn delete_texts(&mut self, msg: &Message) -> Option<Message> {
+        let failed = || {
+            error(
+                msg,
+                "org.vesper.Search1.Error.Failed",
+                "can't delete the text of documents",
+            )
+        };
+        let waiter = (!msg.get_no_reply()).then(|| Deleting {
+            ok: msg.method_return(),
+            failed: failed(),
+        });
+        if self.off_sent {
+            self.deleting.extend(waiter);
+            return None;
+        }
+        match &self.writer {
+            Some(w) => {
+                w.send(Cmd::DeleteTexts);
+                self.texts_going.push_back(waiter);
+                None
+            }
+            None => {
+                let deleted = crate::delete_texts_now(&self.setup.db);
+                let reason = if deleted.is_ok() {
+                    Reason::None
+                } else {
+                    Reason::NotDeleted
+                };
+                self.counters
+                    .content_reason
+                    .store(reason as u8, Ordering::Relaxed);
+                Some(match deleted {
+                    Ok(()) => msg.method_return(),
+                    Err(e) => {
+                        eprintln!("vesper-search: can't delete the text index: {}", e.private());
+                        failed()
+                    }
+                })
+            }
+        }
+    }
+
+    fn content_reason(&self) -> Reason {
+        Reason::from_number(self.counters.content_reason.load(Ordering::Relaxed))
     }
 
     /// Deletes the index (through the writer, if one runs). The reply waits for it.
@@ -967,6 +1029,14 @@ impl Bus<'_> {
                         self.send(if result.is_ok() { d.ok } else { d.failed });
                     }
                 }
+                Note::TextsDeleted(result) => {
+                    if let Err(e) = &result {
+                        eprintln!("vesper-search: can't delete the text index: {e}");
+                    }
+                    if let Some(Some(d)) = self.texts_going.pop_front() {
+                        self.send(if result.is_ok() { d.ok } else { d.failed });
+                    }
+                }
                 Note::Deleted(result) => {
                     if let Some(w) = self.writer.take() {
                         w.join();
@@ -978,9 +1048,11 @@ impl Bus<'_> {
                     if let Err(e) = &result {
                         eprintln!("vesper-search: can't delete the index: {e}");
                     }
-                    // Forgets the writer didn't reach went with the index.
+                    // What the writer didn't reach went with the index.
                     let forgets = std::mem::take(&mut self.forgetting).into_iter().flatten();
-                    for d in std::mem::take(&mut self.deleting).into_iter().chain(forgets) {
+                    let texts = std::mem::take(&mut self.texts_going).into_iter().flatten();
+                    let all = std::mem::take(&mut self.deleting).into_iter().chain(forgets);
+                    for d in all.chain(texts) {
                         self.send(if result.is_ok() { d.ok } else { d.failed });
                     }
                     match &self.policy {
@@ -1206,13 +1278,18 @@ impl Bus<'_> {
         // Read first: with "current" the numbers are the last ones.
         let state = reading::State::from_number(c.content.load(Ordering::Acquire));
         let state = match state {
-            _ if self.off_sent => "deleting",
+            _ if self.off_sent || (!on && !self.texts_going.is_empty()) => "deleting",
+            _ if !on && self.content_reason() == Reason::NotDeleted => "error",
             _ if !on => "off",
             // The writer hasn't begun with it.
             reading::State::Off => "waiting",
             state => state.name(),
         };
         let mut values: Vec<(&'static str, Box<dyn RefArg>)> = vec![("content", Box::new(state.to_string()))];
+        let reason = self.content_reason();
+        if let Some(text) = reason.text().filter(|_| on || state == "error") {
+            values.push(("content_reason", Box::new(text.to_string())));
+        }
         if !on {
             return values;
         }
@@ -1225,10 +1302,6 @@ impl Bus<'_> {
             values.push((key, Box::new(n.load(Ordering::Relaxed))));
         }
         values.push(("content_max_bytes", Box::new(reading::Limits::default().size)));
-        let reason = Reason::from_number(c.content_reason.load(Ordering::Relaxed));
-        if let Some(text) = reason.text() {
-            values.push(("content_reason", Box::new(text.to_string())));
-        }
         values
     }
 
@@ -1342,7 +1415,7 @@ fn is_control(msg: &Message) -> bool {
 fn widens(member: &str, msg: &Message) -> bool {
     match member {
         "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" => true,
-        "SetEnabled" | "SetHidden" | "SetRememberOpens" => msg.read1::<bool>().unwrap_or(true),
+        "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => msg.read1::<bool>().unwrap_or(true),
         _ => false,
     }
 }
@@ -1359,7 +1432,7 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
             _ => None,
         },
         (CONTROL_PATH, CONTROL | "", m) => match m {
-            "SetEnabled" | "SetHidden" | "SetRememberOpens" => Some("b"),
+            "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => Some("b"),
             "AddRoot" | "AddExclude" | "RemoveRoot" | "RemoveExclude" => Some("s"),
             "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex"
             | "ForgetOpens" | "ReadContentNow" => Some(""),

@@ -682,6 +682,21 @@ Item {
                 }
             }
 
+            function test_textsMayBeLeft() {
+                vesper({helper: {switchCode: 7}})
+                press("Use Baloo")
+                settled()
+                compare(page.choice, "baloo")
+                verify(shown("The launcher uses Baloo again, but the text of your documents may still be in Vesper's search."))
+                compare(page.switchNote.type, Kirigami.MessageType.Warning)
+                const mark = events().length
+                fixture({helper: {switchCode: 0}})
+                action("Retry")
+                settled()
+                traffic(mark, [helper("baloo"), helper()])
+                verify(!inlineAction("Retry"))
+            }
+
             function test_unreadableHelper() {
                 fixture({choice: "/private/helper-garbage"})
                 openPage()
