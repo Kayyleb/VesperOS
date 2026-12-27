@@ -435,6 +435,20 @@ Settled when it was built (#114, `Store::clean_texts` and `Engine::may_clean_tex
 - turning document search off needs none, as it deletes the file;
 - one that fails isn't tried again until the daemon starts again.
 
+Much text at once (#217). With `secure-delete` on, each portion of 64 KB writes most pages of the
+index again, as common words are on all of them: skipping a folder with half of 3,000 documents
+wrote 8.4 GB for an index of 94 MB. So more than 1 MB, or a 64th of the file if that is more, is
+deleted in bulk: `secure-delete` is off meanwhile, so FTS5 only notes that the texts are gone, and
+a clean-up "at once" writes the index anew without them.
+- The texts themselves (`bodies`) are gone from the file as before; their words stay in the index
+  until that clean-up has ended. How far it is is kept in the text index, so it goes on after a
+  stop or a crash.
+- If the clean-up ends at its cap, another follows at once, four in all at most. So it does if FTS5
+  kept the notes: it drops them only when it merges into the index's top level, and not if a large
+  text has just brought all segments down to a lower one.
+- If a clean-up fails, the words stay until the daemon starts again, like the traces above.
+- `vesper-search index` does the clean-up itself, as no daemon does for an index of one's own.
+
 **This is a trade-off for privacy that the owner can change:** up to a week in which a few
 deleted words, without their text or their file, can still be read out of the index file by
 someone who has it, against the writing an SSD wears with. The Settings text doesn't promise

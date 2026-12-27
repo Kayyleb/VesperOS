@@ -368,6 +368,10 @@ fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<
     while store.owes_texts() {
         store.checkpoint()?;
     }
+    // And their words, if they were many. No daemon does that for an index of one's own.
+    while store.texts_due(store::unix_now())? == content::Due::Now {
+        store.clean_texts(vesper_search::live::CLEAN_PAGES, store::unix_now())?;
+    }
     let empty = store.checkpoint()?;
     let stats = read?;
     if !empty {

@@ -67,6 +67,9 @@ pub const CLEAN_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 /// The most work one clean-up may do ([`Store::clean_fts`]), as rows of FTS5's tables, a page
 /// each, written or deleted per page the index had when it began. Undisturbed it takes 3 to 4.
 const CLEAN_WORK: i64 = 8;
+/// The key in `meta` that says that the last clean-up ended at its cap, or merged without the
+/// index's top level ([`tops`]): notes of deleted texts may still be there.
+pub(crate) const CUT_SHORT: &str = "cut_short";
 /// What a clean-up may do besides, for a small index.
 const CLEAN_WORK_MIN: i64 = 1000;
 
@@ -320,11 +323,11 @@ impl Merge {
     }
 }
 
-/// The merges under way in an FTS5 index, from its structure record: 4 bytes of a counter, then
-/// numbers (levels, segments, a write counter; for each level how many of its segments are
-/// being merged, how many it has, and for each its number, first and last page). The output is
-/// the last segment of the next level. None if it doesn't read as that.
-fn merges(record: &[u8]) -> Option<Vec<Merge>> {
+/// The levels of an FTS5 index, from its structure record: 4 bytes of a counter, then numbers
+/// (levels, segments, a write counter; for each level how many of its segments are being merged,
+/// how many it has, and for each its number, first and last page). For each level, how many are
+/// being merged and the numbers of all. None if it doesn't read as that.
+fn levels(record: &[u8]) -> Option<Vec<(usize, Vec<i64>)>> {
     let mut rest = record.get(4..)?;
     // The form for `contentless_delete` tables, which has more numbers.
     if rest.starts_with(&[0xFF, 0, 0, 1]) {
@@ -358,6 +361,21 @@ fn merges(record: &[u8]) -> Option<Vec<Merge>> {
         }
         all.push((usize::try_from(merging).ok()?, ids));
     }
+    Some(all)
+}
+
+/// Whether the top level of an FTS5 index has a segment. A merge into it leaves out FTS5's notes
+/// of what was deleted; one into a lower level copies them, as if older segments might come after
+/// it. A full merge goes to the top, unless all segments were on one lower level already, with
+/// empty ones above: a large text can bring older segments down to its own.
+fn tops(record: &[u8]) -> bool {
+    levels(record).is_some_and(|all| all.last().is_some_and(|(_, ids)| !ids.is_empty()))
+}
+
+/// The merges under way in an FTS5 index, from its structure record. The output is the last
+/// segment of the next level. None if it doesn't read as that.
+fn merges(record: &[u8]) -> Option<Vec<Merge>> {
+    let all = levels(record)?;
     let mut out = Vec::new();
     for (i, (inputs, ids)) in all.iter().enumerate() {
         if *inputs > 0 {
@@ -1651,7 +1669,11 @@ impl Store {
             self.set_fts_meta(index, "work", left)?;
             // FTS5's documented sign that it did nothing.
             let idle = work < 2;
-            let finished = match merges(&self.fts_structure(index)?) {
+            let structure = self.fts_structure(index)?;
+            if !state.cleaning {
+                self.set_fts_meta(index, "tops", i64::from(tops(&structure)))?;
+            }
+            let finished = match merges(&structure) {
                 None => idle,
                 Some(all) if state.cleaning => {
                     let ours = self.fts_meta(index, "merge")?;
@@ -1666,6 +1688,8 @@ impl Store {
             if !finished && !idle && left > 0 {
                 return Ok(Cleaning::More);
             }
+            let whole = finished && self.fts_meta(index, "tops")? == Some(1);
+            self.set_fts_meta(index, CUT_SHORT, i64::from(!whole))?;
             let stale = !finished || self.fts_state(index)?.stale;
             take()?;
             self.set_stale(index, stale)?;
@@ -1910,6 +1934,7 @@ impl Store {
                 return Ok(false);
             }
         }
+        self.end_bulk()?;
         let names = self.checkpoint_names()?;
         let done = (!self.content.get() || self.empty_wal("content", TRIES)?) && names;
         if done {
