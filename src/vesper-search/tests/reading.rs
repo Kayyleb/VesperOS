@@ -442,6 +442,32 @@ fn a_file_changed_just_now_waits_unless_somebody_asks() {
     assert!(!home.found("capybara"));
 }
 
+/// Nobody tells of changes to a file that a program keeps in memory, and two of them can have
+/// the same time.
+#[test]
+fn a_file_changed_without_a_word_waits_by_its_own_time() {
+    let mut home = Home::new(&[("mapped.txt", "armadillo"), ("old.txt", "capybara")]);
+    home.reading.limits.settled = Duration::from_secs(3);
+    let file = home.path("mapped.txt");
+    let just_now = vesper_search::store::unix_now() as u64;
+    for text in ["pangolin", "okapi"] {
+        write(&file, text);
+        set_mtime(&file, just_now);
+        home.read();
+        assert!(!home.found("pangolin") && !home.found("okapi") && home.found("capybara"));
+        assert_eq!(home.counts(), (1, 0, 1), "it stays in the queue");
+    }
+    let until = Instant::now() + Duration::from_secs(20);
+    while !home.found("okapi") {
+        assert!(Instant::now() < until, "never read");
+        std::thread::sleep(Duration::from_millis(100));
+        home.read();
+    }
+    let waited = vesper_search::store::unix_now() as u64 - just_now;
+    assert!(waited >= 3 && !home.found("pangolin"), "{waited} s");
+    assert_eq!(home.counts(), (2, 0, 0));
+}
+
 #[test]
 fn the_numbers_follow_changes_of_files_without_counting_all_the_time() {
     let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);

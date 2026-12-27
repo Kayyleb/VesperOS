@@ -253,7 +253,7 @@ pub(crate) fn look(store: &Store, id: i64, path: &Path, group: Group, may: bool)
 
 /// What reading a file gave, and which file it was.
 pub(crate) struct Text {
-    identity: Identity,
+    pub(crate) identity: Identity,
     pub(crate) outcome: Outcome,
 }
 
