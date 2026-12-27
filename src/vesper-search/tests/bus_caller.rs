@@ -228,7 +228,7 @@ fn a_call_is_refused_if_the_bus_does_not_say_who_calls() {
     let (d, c) = start(&env);
     let calls = call_and_stop(&env, &d, &c, &[true]);
     d.signal_only(libc::SIGCONT);
-    std::thread::sleep(Duration::from_millis(2600));
+    std::thread::sleep(Duration::from_secs(4));
     bus(&env, libc::SIGCONT);
     let mut answer = c.next_message();
     assert_eq!(answer.get_reply_serial(), Some(calls[0]));
@@ -268,9 +268,11 @@ fn only_the_bus_can_say_who_calls() {
     let program = fs::read(cgroup(&env)).unwrap();
     fs::write(env.t.path("proc/1/cgroup"), program).unwrap();
     become_app(&env);
+    // The daemon numbers its messages one after the other.
+    let last = c.control("Status").unwrap().get_serial().unwrap();
     d.signal_only(libc::SIGSTOP);
     let call = c.send_control("SetHidden", |m| m.append1(true));
-    for serial in 1..500 {
+    for serial in last + 1..last + 200 {
         let mut question = Message::call_with_args(SERVICE, "/", BUS, "Any", ());
         question.set_serial(serial);
         let mut answer = Message::new_method_return(&question).unwrap().append1(1u32);
@@ -290,4 +292,20 @@ fn only_the_bus_can_say_who_calls() {
         }
     }
     assert!(!saved(&env).hidden);
+}
+
+/// While calls of this size wait, the daemon's end of the bus takes in nothing, so no answer either.
+#[test]
+fn a_huge_call_does_not_stop_the_daemon() {
+    let Some(env) = Env::new() else { return };
+    let (_d, c) = start(&env);
+    let huge = "/x".repeat(33 << 20);
+    let call = c.send_control("AddRoot", |m| m.append1(huge.as_str()));
+    c.conn.channel().flush();
+    let other = env.client();
+    assert_eq!(other.state(), "current");
+    let mut answer = c.next_message();
+    assert_eq!(answer.get_reply_serial(), Some(call));
+    assert!(answer.as_result().is_err());
+    assert_eq!(saved(&env).roots.len(), 1);
 }

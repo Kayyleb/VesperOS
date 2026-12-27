@@ -59,7 +59,8 @@ impl Drop for Bus {
 }
 
 /// A private bus with no activatable services (nothing outside the test can answer on
-/// it), its files in `t`. A missing daemon can be skipped explicitly outside CI.
+/// it), its files in `t`. Messages may be as large as on Debian's session
+/// bus. A missing daemon can be skipped explicitly outside CI.
 pub fn start_bus(t: &TempDir) -> Option<Bus> {
     start_bus_named(t, "bus", "")
 }
@@ -77,7 +78,10 @@ pub fn start_bus_named(t: &TempDir, name: &str, extra: &str) -> Option<Bus> {
              \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
              <busconfig>\n  <type>session</type>\n  <listen>{address}</listen>\n  <auth>EXTERNAL</auth>\n  \
              <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    \
-             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n  {extra}\n</busconfig>\n"
+             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n  \
+             <limit name=\"max_incoming_bytes\">1000000000</limit>\n  \
+             <limit name=\"max_outgoing_bytes\">1000000000</limit>\n  \
+             <limit name=\"max_message_size\">1000000000</limit>\n  {extra}\n</busconfig>\n"
         ),
     )
     .unwrap();

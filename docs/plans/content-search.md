@@ -568,8 +568,9 @@ What removes a text:
     error is `org.freedesktop.DBus.Error.AccessDenied`. The calls to come join the list:
     `SetContent(true)`, `SetContentTypes`, `RemoveContentExclude`, `SetContentMaxMb`;
   - what narrows stays allowed, and so do `Match`, `Status`, `Pause`, `Resume` and `Reindex`;
-  - control calls wait in one queue while a caller is looked up, for 2 s at most, so that "off"
-    isn't done before the "on" that was asked for first. A caller that has left by then widens
+  - control calls wait in one queue while a caller is looked up, so that "off" isn't done before
+    the "on" that was asked for first. The bus gets 2 s to answer, or 10 s while there is still
+    something from it to read. A caller that has left by then widens
     nothing;
   - on Debian 13 a Flatpak app's calls come from its `xdg-dbus-proxy`, or from the app with
     `--socket=session-bus`. Both are in the app's own `app-flatpak-*` unit;

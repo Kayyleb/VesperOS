@@ -118,6 +118,10 @@ const OPEN_WAIT: Duration = Duration::from_secs(120);
 /// How long the bus has to say which process a caller is, before its call is refused.
 const CALLER_WAIT: Duration = Duration::from_secs(2);
 
+/// The same when there is still something to read: the answer may be in it. Not for ever, as
+/// libdbus reads nothing more while the calls that wait hold about 63 MB.
+const CALLER_LIMIT: Duration = Duration::from_secs(10);
+
 const BUS: &str = "org.freedesktop.DBus";
 
 /// A call that waits for its turn (`Bus::queue`).
@@ -357,8 +361,9 @@ impl Bus<'_> {
                 return Ok(());
             }
             // Not by the clock alone: this thread may have been held up while the answer came.
-            if n >= 0 && fds[0].revents & libc::POLLIN == 0 {
-                self.give_up_asking();
+            if n >= 0 {
+                let quiet = fds[0].revents & libc::POLLIN == 0;
+                self.give_up_asking(if quiet { CALLER_WAIT } else { CALLER_LIMIT });
             }
             if fds[1].revents != 0 {
                 self.wake.drain();
@@ -557,10 +562,10 @@ impl Bus<'_> {
         true
     }
 
-    /// Refuses the calls whose callers the bus has said nothing about for too long.
-    fn give_up_asking(&mut self) {
+    /// Refuses the calls whose callers the bus has said nothing about for `wait`.
+    fn give_up_asking(&mut self, wait: Duration) {
         for call in &mut self.queue {
-            if matches!(call.caller, Caller::Asked(_)) && call.sent.elapsed() >= CALLER_WAIT {
+            if matches!(call.caller, Caller::Asked(_)) && call.sent.elapsed() >= wait {
                 call.caller = Caller::Unknown;
             }
         }
