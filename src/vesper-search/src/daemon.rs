@@ -438,10 +438,10 @@ impl WriterThread {
                 Ended::Stop => return Ok(()),
                 Ended::Off => {
                     // Side files too, even without a main file: a WAL left alone holds
-                    // names and opens.
-                    let mut r = store::delete_index_in(&lock, &name, store::APPLICATION_ID)
-                        .and_then(|()| store::remove_orphans_in(&lock, &name))
-                        .and_then(|()| crate::delete_texts_in(&lock, &name, &db));
+                    // names and opens. The text first, as `delete_index_now` does.
+                    let mut r = crate::delete_texts_in(&lock, &name, &db)
+                        .and_then(|()| store::delete_index_in(&lock, &name, store::APPLICATION_ID))
+                        .and_then(|()| store::remove_orphans_in(&lock, &name));
                     let moved = !store::is_in(&db, &lock);
                     drop(lock);
                     if moved {
@@ -485,10 +485,13 @@ impl WriterThread {
             }
             self.setup.counters.set_state(State::Busy);
             // The other process may have it for long, so nobody waits for that. The texts go once
-            // it is done, if the policy still says so.
+            // it is done, if the policy still says so. A policy that came before is taken now, or an older policy would undo one that comes meanwhile.
             for cmd in std::mem::take(&mut self.deferred) {
                 match cmd {
                     Cmd::DeleteTexts => self.cant_delete_texts("the index is in use".into()),
+                    Cmd::Policy(p) => *policy = p,
+                    Cmd::Pause => self.paused = true,
+                    Cmd::Resume => self.paused = false,
                     other => self.deferred.push(other),
                 }
             }
@@ -1176,5 +1179,55 @@ fn signal_fd() -> io::Result<OwnedFd> {
             return Err(io::Error::last_os_error());
         }
         Ok(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Off" that comes while another process has the index isn't undone by an "on" from before.
+    #[test]
+    fn a_policy_from_before_the_wait_for_the_index_doesnt_undo_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("vesper-daemon-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let dir = fs::canonicalize(&dir).unwrap();
+        let db = dir.join("index.sqlite");
+        let with = |content| Policy {
+            content,
+            ..Policy::default_for(&dir, b"")
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (notes, _notes) = std::sync::mpsc::channel();
+        let wake = Arc::new(EventFd::new().unwrap());
+        let mut w = WriterThread {
+            setup: WriterSetup {
+                db: db.clone(),
+                mime: Arc::new(MimeTable::load(&dir)),
+                private: Vec::new(),
+                counters: Arc::new(Counters::default()),
+                notes,
+                bus_wake: Arc::clone(&wake),
+                helpers: HelpersFrom::Here,
+            },
+            rx,
+            wake,
+            readers: Readers::start(|| Err(io::Error::other("none")), || ()).unwrap(),
+            deferred: vec![Cmd::Policy(with(true)), Cmd::Pause],
+            paused: false,
+        };
+        let held = store::lock_writer(&db).unwrap();
+        tx.send(Cmd::Policy(with(false))).unwrap();
+        tx.send(Cmd::Resume).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            drop(held);
+        });
+        let mut policy = with(false);
+        assert!(w.lock(&mut policy).unwrap().is_some());
+        release.join().unwrap();
+        assert!(!policy.content && !w.paused && w.deferred.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

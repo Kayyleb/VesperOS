@@ -502,10 +502,23 @@ fn text_that_can_t_be_deleted_is_said_and_can_be_tried_again() {
         // It isn't shown any more.
         assert_eq!(run(&env, &["query", "armadillo"]), "");
     }
-    // Another change of the policy tries it again too, and says so.
-    assert_eq!(c.refused("SetHidden", true), format!("{ERR}.Failed"));
+    // Another change of the policy isn't held up by it.
+    c.ok("SetHidden", true);
+    wait_content(&c, "error");
     c.wait_match("a.txt", "a.txt");
+    // Nor is turning everything off, which says it as well, and so does the status after it.
+    assert_eq!(c.refused("SetEnabled", false), format!("{ERR}.Failed"));
+    assert_eq!(content(&c), "error");
+    assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
+    assert_eq!(content(&c), "error");
+    c.ok("SetEnabled", true);
+    c.wait_state("current");
+    wait_content(&c, "error");
     fs::remove_file(&journal).unwrap();
+    // Any change tries it again.
+    c.ok("SetHidden", false);
+    wait("the text to go", 20, || left(&env).is_empty());
+    wait_content(&c, "off");
     c.ok("SetContent", false);
     assert_eq!((left(&env), content(&c).as_str()), (Vec::new(), "off"));
     assert!(!c.status().contains_key("content_reason"));
@@ -548,7 +561,9 @@ fn on_again_before_the_text_was_deleted_reads_it_anew() {
     write_policy(&env, true);
     let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
     let compositor = Compositor::start(&env.t);
-    let (mut d, _) = start(&env, &compositor, true);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
     wait_name_free(&env.bus);
     let lock = vesper_search::store::lock_writer(&env.db()).unwrap();
@@ -561,11 +576,35 @@ fn on_again_before_the_text_was_deleted_reads_it_anew() {
     let on = c.send_control("SetContent", |m| m.append1(true));
     assert_eq!(c.next_message().get_reply_serial(), Some(on));
     drop(lock);
-    assert_eq!(c.next_message().get_reply_serial(), Some(off));
+    let gone = c.next_message();
+    assert_eq!(
+        (gone.get_reply_serial(), gone.msg_type()),
+        (Some(off), dbus::message::MessageType::MethodReturn)
+    );
     c.wait_state("current");
+    // The old text isn't there any more: nothing is, until it is read.
+    assert_eq!(number(&c, "content_docs"), 0);
     c.control("ReadContentNow").unwrap();
     wait("the text", 20, || number(&c, "content_docs") == 1);
     assert!(is_on(&env));
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// What keeps the names from being deleted doesn't keep the text.
+#[test]
+fn turning_everything_off_deletes_the_text_even_if_the_names_have_to_stay() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    fs::write(env.db().with_file_name("index.sqlite-journal"), "a letter").unwrap();
+    assert_eq!(c.refused("SetEnabled", false), format!("{ERR}.Failed"));
+    assert!(env.db().exists());
+    assert_eq!((left(&env), content(&c).as_str()), (Vec::new(), "off"));
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
 
@@ -584,6 +623,20 @@ fn it_can_be_turned_on_and_off_while_file_search_is_off() {
     .unwrap();
     c.ok("SetContent", false);
     assert_eq!((is_on(&env), left(&env)), (false, Vec::new()));
+    // Something in the way: said at the first try already.
+    c.ok("SetContent", true);
+    let db = rusqlite::Connection::open(texts_file(&env)).unwrap();
+    db.pragma_update(None, "application_id", vesper_search::content::APPLICATION_ID)
+        .unwrap();
+    db.execute_batch("CREATE TABLE t(x)").unwrap();
+    drop(db);
+    let journal = texts_file(&env).with_file_name("content.sqlite-journal");
+    fs::write(&journal, "a letter").unwrap();
+    assert_eq!(c.refused("SetContent", false), format!("{ERR}.Failed"));
+    assert_eq!((is_on(&env), content(&c).as_str()), (false, "error"));
+    fs::remove_file(&journal).unwrap();
+    c.ok("SetContent", false);
+    assert_eq!(content(&c), "off");
 }
 
 /// `ctl` finds the policy locked by a daemon that takes its bus name only a moment later.

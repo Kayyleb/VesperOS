@@ -135,7 +135,11 @@ service() {
 # After the service has stopped, or it would be asked (if it couldn't be stopped, it is).
 no_texts() {
 	command -v vesper-search >/dev/null || return 0
-	vesper-search ctl content off || {
+	texts=0
+	vesper-search ctl content off || texts=$?
+	# 3: they are gone, but its settings couldn't be changed (damaged, perhaps). It has said so,
+	# and trying again wouldn't help.
+	[ "$texts" -eq 0 ] || [ "$texts" -eq 3 ] || {
 		echo "vesper-file-search: the text of documents in Vesper's search may still be there" >&2
 		failed=7
 	}

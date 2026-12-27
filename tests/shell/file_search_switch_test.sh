@@ -336,6 +336,8 @@ class FileSearch(unittest.TestCase):
                         self.invoke(args, initial, changed, rc=7, texts_rc=1, stderr=(left,), **codes)
                         self.assertEqual(json.loads((work / "krunnerrc").read_text()),
                                          {old: "false", new: "true"})
+                    # Gone, but the search's own settings are damaged: Baloo is in use, and that's it.
+                    self.invoke(args, initial, changed, texts_rc=3)
                     self.invoke(args, None, reads + tell + service)
                 # A switch that failed is that, told or not.
                 self.invoke(args, initial, change + undo, rc=1, signal_rc=1, stderr=("still says",), lock=new)

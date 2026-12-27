@@ -55,12 +55,18 @@ pub struct Places {
 pub enum Error {
     Usage(String),
     Failed(String),
+    /// `content off` deleted the text, but couldn't change the setting.
+    NotSaved(String),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Usage(m) | Error::Failed(m) => f.write_str(m),
+            Error::NotSaved(m) => write!(
+                f,
+                "no text of documents is left, but the setting is as it was: {m}"
+            ),
         }
     }
 }
@@ -153,6 +159,11 @@ pub fn run(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
         // lock's place): reading still works, but no change is made without it, or a
         // daemon on another bus could overwrite it.
         Err(e) if request.changes_policy() => {
+            if request == Request::Edit(Edit::Content(false)) {
+                // The text can go all the same: a running daemon has the index locked.
+                delete_texts(places)?;
+                return Err(Error::NotSaved(format!("can't lock the search policy: {e}")));
+            }
             return Err(Error::Failed(format!("can't lock the search policy: {e}")));
         }
         Err(_) => None,
@@ -238,7 +249,8 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
                         Ok(true) => save(&p, places),
                         Err(e) => Err(Error::Failed(e.to_string())),
                     });
-                return delete_texts(places).and(saved);
+                delete_texts(places)?;
+                return saved.map_err(|e| Error::NotSaved(e.to_string()));
             }
             let mut p = current.map_err(|why| Error::Failed(format!("{why}; use ctl reset")))?;
             let off = edit == Edit::Enabled(false);

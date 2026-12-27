@@ -29,6 +29,7 @@ use dbus::message::MessageType;
 use dbus::strings::ErrorName;
 
 use crate::caller;
+use crate::content;
 use crate::daemon::{self, Cmd, Counters, EventFd, Note, Options, Writer, WriterSetup, poll_fd};
 use crate::i18n::tr;
 use crate::live::rules_for;
@@ -815,9 +816,11 @@ impl Bus<'_> {
         if !p.remember_opens {
             self.drop_pending_opens();
         }
-        // Nor may the text of documents stay, if it could be there: the reply waits for that.
-        let had_texts = !matches!(&self.policy, PolicyState::Good(old) if !old.content)
-            || self.content_reason() == Reason::NotDeleted;
+        // Nor may the text of documents stay, if it could be there. Turning it off waits for that,
+        // and so does a reset; another change only has it tried again.
+        let was_on = !matches!(&self.policy, PolicyState::Good(old) if !old.content);
+        let left = self.content_reason() == Reason::NotDeleted;
+        let reset = msg.member().is_some_and(|m| &*m == "ResetPolicy");
         self.policy = PolicyState::Good(p.clone());
         self.update_rules();
         if !p.enabled {
@@ -838,8 +841,12 @@ impl Bus<'_> {
                 None => self.turn_on(&p),
             }
         }
-        if !p.content && had_texts {
+        if !p.content && (was_on || (left && reset)) {
             return self.delete_texts(msg);
+        }
+        if let (false, true, false, Some(w)) = (p.content, left, self.off_sent, &self.writer) {
+            w.send(Cmd::DeleteTexts);
+            self.texts_going.push_back(None);
         }
         Some(msg.method_return())
     }
@@ -870,14 +877,7 @@ impl Bus<'_> {
             }
             None => {
                 let deleted = crate::delete_texts_now(&self.setup.db);
-                let reason = if deleted.is_ok() {
-                    Reason::None
-                } else {
-                    Reason::NotDeleted
-                };
-                self.counters
-                    .content_reason
-                    .store(reason as u8, Ordering::Relaxed);
+                self.say_texts_left(deleted.is_ok());
                 Some(match deleted {
                     Ok(()) => msg.method_return(),
                     Err(e) => {
@@ -887,6 +887,18 @@ impl Bus<'_> {
                 })
             }
         }
+    }
+
+    /// After a delete without the writer, or its last: whether the status has to say that texts are
+    /// still there.
+    fn say_texts_left(&self, deleted: bool) {
+        let reason = if !deleted && content::is_left(&self.setup.db) {
+            Reason::NotDeleted
+        } else {
+            Reason::None
+        };
+        let c = &self.counters;
+        c.content_reason.store(reason as u8, Ordering::Relaxed);
     }
 
     fn content_reason(&self) -> Reason {
@@ -906,10 +918,9 @@ impl Bus<'_> {
                     w.send(Cmd::Off);
                 }
                 None => {
-                    return Some(match crate::delete_index_now(&self.setup.db) {
-                        Ok(()) => msg.method_return(),
-                        Err(_) => failed(),
-                    });
+                    let deleted = crate::delete_index_now(&self.setup.db).is_ok();
+                    self.say_texts_left(deleted);
+                    return Some(if deleted { msg.method_return() } else { failed() });
                 }
             }
         }
@@ -1045,6 +1056,7 @@ impl Bus<'_> {
                     self.reader = None;
                     self.unwatched.clear();
                     self.counters.reset();
+                    self.say_texts_left(result.is_ok());
                     if let Err(e) = &result {
                         eprintln!("vesper-search: can't delete the index: {e}");
                     }
@@ -1277,17 +1289,19 @@ impl Bus<'_> {
         let on = matches!(&self.policy, PolicyState::Good(p) if p.enabled && p.content);
         // Read first: with "current" the numbers are the last ones.
         let state = reading::State::from_number(c.content.load(Ordering::Acquire));
+        let left = self.content_reason() == Reason::NotDeleted;
         let state = match state {
             _ if self.off_sent || (!on && !self.texts_going.is_empty()) => "deleting",
-            _ if !on && self.content_reason() == Reason::NotDeleted => "error",
+            _ if !on && left => "error",
             _ if !on => "off",
-            // The writer hasn't begun with it.
+            // The writer hasn't begun with it, or not since it was turned on again.
             reading::State::Off => "waiting",
+            _ if left => "waiting",
             state => state.name(),
         };
         let mut values: Vec<(&'static str, Box<dyn RefArg>)> = vec![("content", Box::new(state.to_string()))];
         let reason = self.content_reason();
-        if let Some(text) = reason.text().filter(|_| on || state == "error") {
+        if let Some(text) = reason.text().filter(|_| if left { !on } else { on }) {
             values.push(("content_reason", Box::new(text.to_string())));
         }
         if !on {

@@ -555,13 +555,19 @@ What removes a text:
   - the setting is saved first, then the text is deleted, so a daemon that is stopped in between
     does it at its next start. The folder is flushed after the delete;
   - the reply says whether the text is gone: `Error.Failed` if it isn't, with the setting off all the
-    same. `Status` says `error` and why until it is. Turning it off again tries again, and so does
-    every other change of the policy. If another process has the index, that is the answer
-    within 5 s, and the text goes when the daemon gets the index;
+    same. `Status` says `error` and why until it is, also with file search off. Turning it off
+    again tries again, and so does every other change of the policy, whose reply doesn't wait for
+    it. If another process has the index, that is the answer within 5 s, and the text goes when the
+    daemon gets the index;
   - on again before the delete was done: the text is deleted all the same, and documents are read
-    anew;
+    anew. Not if "off" was answered with "in use": then the text is kept and used;
+  - deleting both indexes begins with the text: with the names gone, a link to an index elsewhere
+    leads nowhere, and text beside its target would never be found;
+  - a `content.sqlite` that isn't recognized as ours (its header overwritten, say) isn't deleted,
+    as before, and "off" succeeds;
   - `ctl content off` without the daemon deletes the text even if the policy can't be read or
-    written, and then fails with that error, as the setting may still be on;
+    written, and then fails with that error, as the setting may still be on. That has an exit code of
+    its own (3), and `vesper-file-search baloo` goes on: trying again wouldn't help;
   - `vesper-file-search baloo` has an exit code of its own (7) for text that may be left, and
     Settings offers Retry. It is not told before the switch: Settings can't turn document search on
     yet (step 5);
