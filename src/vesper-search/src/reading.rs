@@ -34,6 +34,7 @@ use crate::mime::MimeTable;
 use crate::never_read::NeverRead;
 use crate::rules::Rules;
 use crate::store::{Error, Result, Store, remove_orphan_side_files, unix_now};
+use crate::text_search::Key;
 
 /// How long a helper is kept without a file to read.
 const REST: Duration = Duration::from_secs(2);
@@ -529,6 +530,10 @@ impl Reading {
             self.outdated = true;
         }
         self.passing = false;
+        // A search met it. An index that is up to date is hardly read here.
+        if let Some(e) = names.store.key.get().and_then(Key::take_damaged) {
+            return Err(e);
+        }
         if !names.store.has_content() {
             // Whether or not it may read: the texts of files that went meanwhile are to go.
             if let Some(wait) = self.broken.as_ref().filter(|w| !w.is_over()) {

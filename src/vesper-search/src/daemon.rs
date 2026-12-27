@@ -33,6 +33,7 @@ use crate::never_read::NeverRead;
 use crate::policy::{Policy, with_real};
 use crate::reading::{self, Names, Readers, Reading, Reason};
 use crate::store::{self, Rewrite, Store};
+use crate::text_search;
 
 /// How long events wait before they are applied together.
 const BATCH: Duration = Duration::from_secs(2);
@@ -305,6 +306,8 @@ pub struct WriterSetup {
     pub notes: Sender<Note>,
     pub bus_wake: Arc<EventFd>,
     pub helpers: HelpersFrom,
+    /// Lets the search thread at the text index.
+    pub gate: Arc<text_search::Gate>,
 }
 
 /// Who starts the helpers that read documents.
@@ -579,6 +582,7 @@ impl WriterThread {
         let started = Instant::now();
         let mut engine = Engine::start(store, policy, inotify, &mountinfo, &self.setup.private)
             .map_err(|e| e.private())?;
+        engine.store.let_in(Arc::clone(&self.setup.gate));
         engine.paused = self.paused;
         // Changes made while the daemon wasn't running, found when on AC and idle.
         engine.routine_reconcile().map_err(|e| e.private())?;
@@ -1254,6 +1258,7 @@ mod tests {
                 notes,
                 bus_wake: Arc::clone(&wake),
                 helpers: HelpersFrom::Here,
+                gate: text_search::Gate::new(db),
             },
             rx,
             wake,

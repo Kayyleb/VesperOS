@@ -1,3 +1,18 @@
+vesper-search (0.1.12-1+deb13) trixie; urgency=medium
+
+  * A change that fails, on a full disk for example, never leaves the index
+    half changed or locked.
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 17:06:00 +0000
+
+vesper-search (0.1.11-1+deb13) trixie; urgency=medium
+
+  * The launcher finds documents by what they say too, if searching inside them
+    is on, and shows the text around the match. Names wait 30 ms for it at most:
+    what isn't found in the text by then is left out.
+
+ -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 16:00:00 +0000
+
 vesper-search (0.1.10-1+deb13) trixie; urgency=medium
 
   * Folders can be left out of searching inside documents, with their files

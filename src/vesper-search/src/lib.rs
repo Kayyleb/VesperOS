@@ -43,13 +43,28 @@ pub mod search;
 pub mod sources;
 pub mod store;
 pub mod text_file;
+pub mod text_search;
 pub mod walk;
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
 use rules::Rules;
 use store::Store;
+
+/// Has a panic say only where in our own source it was. The usual message may quote a piece of the
+/// string that was worked on: a document, or what was searched for.
+pub fn name_no_text_in_panics() {
+    std::panic::set_hook(Box::new(|panic| {
+        let place = panic
+            .location()
+            .map(|at| format!(" at {}:{}", at.file(), at.line()));
+        let place = place.unwrap_or_default();
+        // Not `eprintln!`: that panics when nobody listens, and a second panic ends the process.
+        let _ = writeln!(std::io::stderr(), "vesper-search: a bug{place}");
+    }));
+}
 
 /// The rules stored with an index, with the default exclusions and this system's
 /// mounts.

@@ -34,12 +34,15 @@ use crate::daemon::{self, Cmd, Counters, EventFd, Note, Options, Writer, WriterS
 use crate::i18n::tr;
 use crate::live::rules_for;
 use crate::mime::{MIME_DIR, MimeTable};
+use crate::never_read::NeverRead;
 use crate::policy::{self, Edit, Policy, escape_path, unescape_path};
+use crate::query::Query;
 use crate::reading::{self, Reason};
 use crate::rules::Rules;
 use crate::runner;
 use crate::sources::Sources;
 use crate::store::{self, Store};
+use crate::text_search::{Asked, Gate, TextSearch};
 
 pub const SERVICE: &str = "org.vesper.Search";
 pub const RUNNER_PATH: &str = "/runner";
@@ -169,7 +172,11 @@ struct Bus<'a> {
     opts: &'a Options,
     policy: PolicyState,
     /// The rules searches follow: None while search is off or the policy is bad.
-    rules: Option<Rules>,
+    rules: Option<Arc<Rules>>,
+    /// The folders whose text isn't to be read or shown.
+    content_excludes: Arc<Vec<PathBuf>>,
+    /// Searches the text of documents, from the first query on for which that is on.
+    texts: Option<TextSearch>,
     mountinfo: Vec<u8>,
     table: Arc<MimeTable>,
     /// The read connection, and the writer epoch it was opened in.
@@ -263,6 +270,7 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
     // next start.
     let table = Arc::new(MimeTable::load(Path::new(MIME_DIR)));
     let setup = WriterSetup {
+        gate: Gate::new(&db),
         mime: Arc::clone(&table),
         private,
         db,
@@ -280,6 +288,8 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         opts,
         policy,
         rules: None,
+        content_excludes: Arc::default(),
+        texts: None,
         mountinfo,
         table,
         reader: None,
@@ -1019,14 +1029,34 @@ impl Bus<'_> {
 
     /// The rules searches follow, from the policy and the mount table.
     fn update_rules(&mut self) {
-        self.rules = match &self.policy {
-            PolicyState::Good(p) if p.enabled && self.mounts_ok => Some(rules_for(
-                &daemon::resolved(p),
-                &self.mountinfo,
-                &self.setup.private,
-            )),
-            _ => None,
-        };
+        self.rules = None;
+        if let PolicyState::Good(p) = &self.policy {
+            if p.enabled && self.mounts_ok {
+                let p = daemon::resolved(p);
+                let rules = rules_for(&p, &self.mountinfo, &self.setup.private);
+                self.rules = Some(Arc::new(rules));
+                self.content_excludes = Arc::new(p.content_excludes);
+            }
+        }
+    }
+
+    /// The search of documents' text for `query`, which arrived at `came`, if that is on.
+    fn ask_texts(&mut self, query: &Query, came: Instant) -> Option<Asked> {
+        let on = matches!(&self.policy, PolicyState::Good(p) if p.content);
+        let rules = self.rules.as_ref().filter(|_| on)?;
+        if self.texts.as_ref().is_none_or(TextSearch::has_ended) {
+            self.texts = None;
+            let never = |chosen: &[PathBuf]| Ok(NeverRead::system()?.with(chosen));
+            match TextSearch::start(Arc::clone(&self.setup.gate), Box::new(never)) {
+                Ok(texts) => self.texts = Some(texts),
+                Err(e) => eprintln!(
+                    "vesper-search: can't search the text of documents: {:?}",
+                    e.kind()
+                ),
+            }
+        }
+        let texts = self.texts.as_ref()?;
+        Some(texts.ask(query, runner::MATCHES, rules, &self.content_excludes, came))
     }
 
     fn take_notes(&mut self) -> Result<(), String> {
@@ -1129,16 +1159,26 @@ impl Bus<'_> {
     }
 
     fn matches(&mut self, query: &str) -> Result<Vec<MatchTuple>, ()> {
-        if self.rules.is_none() {
+        let came = Instant::now();
+        let Some(query) = runner::asked(query).filter(|_| self.rules.is_some()) else {
             return Ok(Vec::new());
-        }
+        };
         self.ensure_reader();
+        // At the same time as the names below, which don't wait for it.
+        let texts = self.ask_texts(&query, came);
         let (Some((_, store)), Some(rules)) = (&self.reader, &self.rules) else {
             return Ok(Vec::new());
         };
         let opens = matches!(&self.policy, PolicyState::Good(p) if p.remember_opens);
-        let items =
-            runner::matches(store, query, rules, &self.table, &self.opts.home, opens).map_err(|_| {
+        let items = runner::by_name(store, &query, rules, opens)
+            .and_then(|names| {
+                let shown = match texts {
+                    Some(texts) => texts.merge(names, runner::MATCHES),
+                    None => content::merge(names, &[], runner::MATCHES),
+                };
+                runner::items(store, &query, shown, &self.table, &self.opts.home)
+            })
+            .map_err(|_| {
                 eprintln!("vesper-search: a search failed");
             })?;
         Ok(items
