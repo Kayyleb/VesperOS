@@ -219,8 +219,8 @@ pub const QUIET_MOST: Duration = Duration::from_secs(600);
 /// How long texts are looked into at a time ([`Engine::settle`]).
 const SETTLE: Duration = Duration::from_millis(50);
 
-/// How long to wait if it can't be said what is never read.
-const NO_RULES: Duration = Duration::from_secs(60);
+/// How long to wait if it can't be said what is never read, or the text index can't be closed.
+const TRY_LATER: Duration = Duration::from_secs(60);
 
 /// Entries a walk reads before queued events are applied again.
 pub const STEP: usize = 2000;
@@ -531,12 +531,14 @@ impl<N: Notify> Engine<N> {
         if self.store.take_deleted() {
             self.needs_checkpoint = true;
         }
-        settled.unwrap_or_else(|e| {
-            if let Err(e) = self.texts_broke(e) {
-                eprintln!("vesper-search: closing the text index: {}", e.private());
-            }
+        settled.unwrap_or_else(|e| match self.texts_broke(e) {
             // At once, for whoever asks for the error.
-            Some(Duration::ZERO)
+            Ok(()) => Some(Duration::ZERO),
+            // It is still there, and would fail again and again.
+            Err(e) => {
+                eprintln!("vesper-search: closing the text index: {}", e.private());
+                Some(TRY_LATER)
+            }
         })
     }
 
@@ -551,7 +553,7 @@ impl<N: Notify> Engine<N> {
         };
         let Ok(never) = never() else {
             // The home folder can't be seen: nothing is known of any file. Not for lack of one.
-            return Ok(Some(NO_RULES));
+            return Ok(Some(TRY_LATER));
         };
         let private: Vec<PathBuf> = never
             .private_below(Path::new("/"))

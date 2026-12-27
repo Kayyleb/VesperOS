@@ -2951,6 +2951,35 @@ mod tests {
         assert_eq!(a.number(triggers), 4);
     }
 
+    /// What lets SQLite pass over a schema it can't read is off again afterwards.
+    #[test]
+    fn an_index_with_an_unreadable_schema_is_detached() {
+        let a = Attached::new("unreadable");
+        let db = Connection::open(a.dir.join(FILE_NAME)).unwrap();
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+            .unwrap();
+        db.execute_batch(
+            "PRAGMA writable_schema=ON;
+             UPDATE sqlite_master SET sql = 'CREATE TABLE garbage((' WHERE name = 'docs';
+             PRAGMA schema_version=999",
+        )
+        .unwrap();
+        drop(db);
+        // Until SQLite has met it, it goes by the schema that it knows.
+        assert!(a.s.texts_owed().is_err());
+        assert!(a.s.conn.execute_batch("DETACH DATABASE content").is_err());
+        let defensive = a.s.conn.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap();
+        a.s.detach_content().unwrap();
+        assert!(!a.s.has_content());
+        assert_eq!(a.number("PRAGMA writable_schema"), 0);
+        let now = a.s.conn.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap();
+        assert_eq!(now, defensive);
+        assert_eq!(
+            a.number("SELECT count(*) FROM temp.sqlite_master WHERE name LIKE 'content_note_%'"),
+            0
+        );
+    }
+
     /// `attach_ours` itself, since `attach_content`'s folder check comes before it.
     #[test]
     fn a_content_index_of_someone_else_is_refused() {
