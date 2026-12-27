@@ -1476,8 +1476,7 @@ impl Store {
     /// the new policy or none of it. Searches use these at once, before a crawl catches
     /// up (a dropped root's files stop showing immediately).
     pub fn set_policy(&self, roots: &[PathBuf], excludes: &[PathBuf], hidden: bool) -> Result<()> {
-        self.conn.execute_batch("SAVEPOINT set_policy")?;
-        let result = (|| -> Result<()> {
+        self.atomic(|| {
             self.conn.execute("DELETE FROM roots", [])?;
             for r in roots {
                 self.conn.execute(
@@ -1489,14 +1488,7 @@ impl Store {
             self.set_include_hidden(hidden)?;
             // Marks that a policy exists, so an empty root list means "no roots".
             self.set_meta("policy", 1)
-        })();
-        match result {
-            Ok(()) => self.conn.execute_batch("RELEASE set_policy")?,
-            Err(_) => self
-                .conn
-                .execute_batch("ROLLBACK TO set_policy; RELEASE set_policy")?,
-        }
-        result
+        })
     }
 
     pub(crate) fn meta(&self, key: &str) -> Result<Option<i64>> {
@@ -2025,8 +2017,7 @@ impl Store {
 
     /// Replaces the exclusion list in one step: all of the new list or none of it.
     pub fn set_excludes(&self, paths: &[PathBuf]) -> Result<()> {
-        self.conn.execute_batch("SAVEPOINT set_excludes")?;
-        let result = (|| -> Result<()> {
+        self.atomic(|| {
             self.conn.execute("DELETE FROM excludes", [])?;
             for p in paths {
                 self.conn.execute(
@@ -2035,14 +2026,7 @@ impl Store {
                 )?;
             }
             Ok(())
-        })();
-        match result {
-            Ok(()) => self.conn.execute_batch("RELEASE set_excludes")?,
-            Err(_) => self
-                .conn
-                .execute_batch("ROLLBACK TO set_excludes; RELEASE set_excludes")?,
-        }
-        result
+        })
     }
 
     pub fn excludes(&self) -> Result<Vec<PathBuf>> {
@@ -2066,8 +2050,7 @@ impl Store {
     /// False, and nothing changed, if the entry is gone (or is a root). The writer is
     /// the only caller; deleted rows are reported by `take_deleted`.
     pub fn record_open(&self, id: i64, now: i64) -> Result<bool> {
-        self.conn.execute_batch("SAVEPOINT record_open")?;
-        let result = (|| -> Result<bool> {
+        self.atomic(|| {
             let exists = self
                 .conn
                 .query_row(
@@ -2094,14 +2077,7 @@ impl Store {
             )?;
             self.prune_opens(now)?;
             Ok(true)
-        })();
-        match result {
-            Ok(_) => self.conn.execute_batch("RELEASE record_open")?,
-            Err(_) => self
-                .conn
-                .execute_batch("ROLLBACK TO record_open; RELEASE record_open")?,
-        }
-        result
+        })
     }
 
     /// Deletes the `opens` rows whose score decayed to `now` is 0, then the lowest
@@ -3165,6 +3141,67 @@ mod tests {
         s.upsert(root, b"x.png", false, 1, 1, g).unwrap();
         s.sweep(g2).unwrap();
         assert_kinds_in_step(&s);
+    }
+
+    /// In a damaged index SQLite can refuse to undo a step; here it is told to refuse.
+    #[test]
+    fn a_change_that_fails_and_cannot_be_undone_leaves_nothing_open() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+        let s = Store::open_in_memory().unwrap();
+        let g = s.begin_crawl().unwrap();
+        let root = s.upsert_root(Path::new("/home/u"), g).unwrap();
+        let id = s.upsert(root, b"a.txt", false, 1, 1, g).unwrap();
+        let (old, new) = ([PathBuf::from("/old")], [PathBuf::from("/new")]);
+        s.set_policy(&old, &old, false).unwrap();
+        // Each change fails at its last write, after others that must not stay.
+        type Change<'a> = (&'a str, &'a str, Box<dyn Fn(&Store) -> Result<()> + 'a>);
+        let changes: [Change; 3] = [
+            (
+                "set_policy",
+                "INSERT ON meta WHEN new.key = 'policy'",
+                Box::new(|s| s.set_policy(&new, &new, true)),
+            ),
+            (
+                "set_excludes",
+                "INSERT ON excludes",
+                Box::new(|s| s.set_excludes(&new)),
+            ),
+            (
+                "record_open",
+                "INSERT ON opens",
+                Box::new(|s| s.record_open(id, 1).map(drop)),
+            ),
+        ];
+        for (name, event, change) in changes {
+            s.conn
+                .execute_batch(&format!(
+                    "CREATE TEMP TRIGGER refuse BEFORE {event} BEGIN SELECT RAISE(ABORT, 'full'); END"
+                ))
+                .unwrap();
+            s.conn
+                .authorizer(Some(|c: AuthContext<'_>| match c.action {
+                    AuthAction::Savepoint {
+                        operation: TransactionOperation::Rollback,
+                        ..
+                    } => Authorization::Deny,
+                    _ => Authorization::Allow,
+                }))
+                .unwrap();
+            let e = change(&s).expect_err(name).to_string();
+            assert!(e.contains("full"), "{name} says what went wrong: {e}");
+            assert!(s.conn.is_autocommit(), "{name} left a transaction open");
+            s.conn
+                .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                .unwrap();
+            s.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+            assert_eq!(s.excludes().unwrap(), old, "{name}");
+            assert_eq!(s.roots().unwrap(), old, "{name}");
+            // The next change works.
+            s.begin().unwrap();
+            s.commit().unwrap();
+            change(&s).unwrap();
+            s.set_policy(&old, &old, false).unwrap();
+        }
     }
 
     #[test]
