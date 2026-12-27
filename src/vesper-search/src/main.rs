@@ -159,6 +159,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
     let mut limit: usize = 20;
     let mut nul = false;
     let mut own_helpers = false;
+    let mut proc = PathBuf::from("/proc");
     let mut rest: Vec<OsString> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -170,6 +171,8 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
             Some("--content") if command == "index" => documents = true,
             Some("-0") if command == "query" => nul = true,
             Some("--own-helpers") if command == "daemon" => own_helpers = true,
+            // For tests, so not in the usage text.
+            Some("--proc") if command == "daemon" => proc = PathBuf::from(value(&mut args, "--proc")?),
             Some("--limit") if command == "query" => {
                 let v = value(&mut args, "--limit")?;
                 limit = v
@@ -210,7 +213,7 @@ fn run(args: Vec<OsString>) -> Result<(), Fail> {
         )),
         Some("index") => index(&db, rest, excludes, hidden, default, documents),
         Some("query") => query(&db, rest, limit, nul, default),
-        Some("daemon") if rest.is_empty() => daemon(&db, own_helpers),
+        Some("daemon") if rest.is_empty() => daemon(&db, own_helpers, proc),
         Some("daemon") => Err(Fail::Usage("daemon takes no arguments".into())),
         _ => Err(Fail::Usage(format!(
             "unknown command {}",
@@ -371,24 +374,25 @@ fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<
 }
 
 #[cfg(target_os = "linux")]
-fn daemon(db: &Path, own_helpers: bool) -> Result<(), Fail> {
+fn daemon(db: &Path, own_helpers: bool, proc: PathBuf) -> Result<(), Fail> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
         .ok_or_else(|| Fail::Other("HOME is not set".into()))?;
     let policy = policy::default_path().ok_or_else(|| Fail::Other("HOME is not set".into()))?;
     let db = std::path::absolute(db)?;
-    vesper_search::daemon::run(&vesper_search::daemon::Options {
+    let options = vesper_search::daemon::Options {
         db,
         policy,
         home,
         own_helpers,
-    })
-    .map_err(Fail::Other)
+        proc,
+    };
+    vesper_search::daemon::run(&options).map_err(Fail::Other)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn daemon(_: &Path, _: bool) -> Result<(), Fail> {
+fn daemon(_: &Path, _: bool, _: PathBuf) -> Result<(), Fail> {
     Err(Fail::Other("the daemon needs Linux (inotify)".into()))
 }
 

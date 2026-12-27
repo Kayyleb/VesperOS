@@ -47,7 +47,7 @@ pub fn wait(description: &str, secs: u64, mut ready: impl FnMut() -> bool) {
 
 /// The `dbus-daemon` of one test, killed when dropped.
 pub struct Bus {
-    child: Child,
+    pub child: Child,
     pub address: String,
 }
 
@@ -59,7 +59,8 @@ impl Drop for Bus {
 }
 
 /// A private bus with no activatable services (nothing outside the test can answer on
-/// it), its files in `t`. A missing daemon can be skipped explicitly outside CI.
+/// it), its files in `t`. Messages may be as large as on Debian's session
+/// bus. A missing daemon can be skipped explicitly outside CI.
 pub fn start_bus(t: &TempDir) -> Option<Bus> {
     start_bus_named(t, "bus", "")
 }
@@ -77,7 +78,10 @@ pub fn start_bus_named(t: &TempDir, name: &str, extra: &str) -> Option<Bus> {
              \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
              <busconfig>\n  <type>session</type>\n  <listen>{address}</listen>\n  <auth>EXTERNAL</auth>\n  \
              <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    \
-             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n  {extra}\n</busconfig>\n"
+             <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n  \
+             <limit name=\"max_incoming_bytes\">1000000000</limit>\n  \
+             <limit name=\"max_outgoing_bytes\">1000000000</limit>\n  \
+             <limit name=\"max_message_size\">1000000000</limit>\n  {extra}\n</busconfig>\n"
         ),
     )
     .unwrap();
@@ -308,6 +312,12 @@ impl Daemon {
             status.is_some()
         });
         status.unwrap()
+    }
+
+    /// Sends it a signal that doesn't end it.
+    pub fn signal_only(&self, signal: i32) {
+        // SAFETY: the pid belongs to our unreaped child.
+        assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, signal) }, 0);
     }
 
     pub fn signal(&mut self, signal: i32) -> ExitStatus {

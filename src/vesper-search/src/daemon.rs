@@ -57,6 +57,8 @@ pub struct Options {
     /// Reads documents with helpers of its own, not systemd's: for the tests, where there is no
     /// systemd to ask.
     pub own_helpers: bool,
+    /// `/proc`, where a caller's control group is looked up; another in tests.
+    pub proc: PathBuf,
 }
 
 pub fn run(opts: &Options) -> Result<(), String> {

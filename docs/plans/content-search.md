@@ -594,18 +594,34 @@ What removes a text:
 - **Sandboxed callers get no text.** Any process with session-bus access can call
   `org.kde.krunner1.Match`, Flatpak apps given the whole bus too. Their sandbox would
   otherwise be bypassed: a document's text would reach them past the app's file
-  permissions. The bus thread asks the bus for each caller's credentials
-  (`GetConnectionCredentials`: pid, and the process fd where dbus-daemon gives one),
-  cached per unique name and dropped when the name goes. A caller counts as sandboxed if
-  its cgroup (`/proc/<pid>/cgroup`) is an `app-flatpak-*` or `snap.*` unit. Only that: the
+  permissions. The bus thread asks the bus for the caller's process
+  (`GetConnectionUnixProcessID`). A caller counts as sandboxed if its cgroup
+  (`/proc/<pid>/cgroup`) is an `app-flatpak-*` or `snap.*` unit. Only that: the
   daemon's own sandbox puts it in a user namespace, from which `/proc/<pid>/root` of any
   other program can't be read, so looking for `.flatpak-info` would fail for Plasma and
-  Flatpak apps alike. If the cgroup can't be read, the caller counts as sandboxed; step 2a
-  checks from inside the real unit that the launcher's can. A sandboxed or
-  not-yet-identified caller gets name results only, and `SetContent`,
-  `SetContentTypes`, `RemoveContentExclude` and `SetContentMaxMb` are refused to it
-  (`AccessDenied`). Narrowing calls stay allowed. The first `Match` from a new caller
-  is answered with names while its credentials are fetched.
+  Flatpak apps alike. If the cgroup can't be read, the caller counts as sandboxed. A sandboxed
+  or not-yet-identified caller gets name results only. The first `Match` from a new caller
+  is answered with names while the bus is asked.
+
+  Settled when the check was built (#212, `caller.rs`), before there is any text to give:
+  - a sandboxed app can't widen or turn on anything, whether or not document search is on, as what
+    it changes today would count when the user turns it on: `SetEnabled`, `SetHidden` and
+    `SetRememberOpens` with true, `AddRoot`, `RemoveExclude`, `ResetPolicy`. `Policy` and
+    `UnwatchedFolders` are refused too: they list folders, also those the user keeps out. The
+    error is `org.freedesktop.DBus.Error.AccessDenied`. The calls to come join the list:
+    `SetContent(true)`, `SetContentTypes`, `RemoveContentExclude`, `SetContentMaxMb`;
+  - what narrows stays allowed, and so do `Match`, `Status`, `Pause`, `Resume` and `Reindex`;
+  - control calls wait in one queue while a caller is looked up, so that "off" isn't done before
+    the "on" that was asked for first. The bus gets 2 s to answer, or 10 s while there is still
+    something from it to read. A caller that has left by then widens
+    nothing;
+  - on Debian 13 a Flatpak app's calls come from its `xdg-dbus-proxy`, or from the app with
+    `--socket=session-bus`. Both are in the app's own `app-flatpak-*` unit;
+  - no boundary for an app that was given the whole session bus: it can have systemd start a program
+    outside its sandbox. Nor for one that may write the user's settings (`--filesystem=home`): it
+    can edit `search.conf`, which counts from the daemon's next start. Nor for one started where the
+    user has no systemd: Flatpak makes no unit there;
+  - programs started from a Snap's terminal are in its unit, so they are refused too, `ctl` as well.
 - **Logs:** counts and timings only; no text, snippet, query or path (M3's logging test
   extended to content). The user manager logs each worker instance's start and stop;
   step 2a measures that on a first pass and tries `LogLevelMax=` on the template.
