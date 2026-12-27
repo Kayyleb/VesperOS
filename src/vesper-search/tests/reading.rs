@@ -78,9 +78,16 @@ fn at_once() -> Limits {
         again: Duration::from_secs(3600),
         later: Duration::from_secs(3600),
         search: Duration::ZERO,
+        share: 0,
         pause: Duration::ZERO,
         ..Limits::default()
     }
+}
+
+fn reading(content: PathBuf, home: PathBuf) -> Reading {
+    let mut reading = Reading::new(content, table(), move || NeverRead::new(&home, &|_| None));
+    reading.limits = at_once();
+    reading
 }
 
 /// A home folder, its names and their index, and what reads its documents.
@@ -110,8 +117,7 @@ impl Home {
         drain(&mut engine, &Allow);
         let content = dir.path("content.sqlite");
         engine.store.attach_content(&content).unwrap();
-        let mut reading = Reading::new(content, table(), move || NeverRead::new(&home, &|_| None));
-        reading.limits = at_once();
+        let reading = reading(content, home);
         let (wake, woken) = channel();
         let readers = Readers::start(start, move || {
             let _ = wake.send(());
@@ -549,9 +555,7 @@ fn a_rebuilt_names_index_keeps_the_texts() {
     drain(&mut home.engine, &Allow);
     let content = home.dir.path("content.sqlite");
     home.engine.store.attach_content(&content).unwrap();
-    let place = home.path("");
-    home.reading = Reading::new(content, table(), move || NeverRead::new(&place, &|_| None));
-    home.reading.limits = at_once();
+    home.reading = reading(content, home.path(""));
     home.read();
     assert!(home.found("armadillo") && home.found("pangolin"));
     assert_eq!(home.reading.tally(), None, "none was read again");
@@ -580,4 +584,203 @@ fn numbers_become_states_and_reasons() {
         assert_eq!(Reason::from_number(reason as u8), reason);
     }
     assert_eq!(State::from_number(200), State::Off);
+}
+
+/// Does to the text index what a bad disk can do.
+fn damage(home: &Home, sql: &str) {
+    let db = rusqlite::Connection::open(home.dir.path("content.sqlite")).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_text_that_can_t_be_deleted_ends_neither_the_names_nor_the_reading() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    // Not UTF-8 any more: noticed when it is to be deleted, as its file has changed.
+    damage(&home, "UPDATE bodies SET text = CAST(x'ff' AS TEXT)");
+    write(&home.path("a.txt"), "capybara");
+    home.event("a.txt");
+    write(&home.path("c.txt"), "narwhal");
+    home.event("c.txt");
+    assert!(home.engine.store.find(&home.path("c.txt")).unwrap().is_some());
+    let e = home.engine.take_texts_error().expect("an error of the texts");
+    assert!(home.engine.take_texts_error().is_none() && !home.engine.store.has_content());
+    home.reading.broke(&home.engine.store, &e);
+    home.read();
+    for word in ["capybara", "pangolin", "narwhal"] {
+        assert!(home.found(word), "{word}");
+    }
+
+    // The second time that day it isn't made again, but names go on, and so does stopping.
+    damage(&home, "UPDATE bodies SET text = CAST(x'ff' AS TEXT)");
+    write(&home.path("a.txt"), "dugong");
+    home.event("a.txt");
+    let e = home.engine.take_texts_error().expect("an error of the texts");
+    home.reading.broke(&home.engine.store, &e);
+    assert_eq!(home.reading.state(false), (State::Error, Reason::IndexError));
+    write(&home.path("d.txt"), "okapi");
+    home.event("d.txt");
+    assert!(home.engine.store.find(&home.path("d.txt")).unwrap().is_some());
+    home.engine.flush_deleted().unwrap();
+    assert!(home.engine.take_texts_error().is_none());
+}
+
+#[test]
+fn numbers_that_can_t_be_counted_are_not_asked_for_all_the_time() {
+    let mut home = Home::new(&[("a.txt", "armadillo")]);
+    damage(&home, "DROP TABLE pending");
+    home.step(false);
+    assert!(home.reading.numbers(&home.engine.store).is_err());
+    let wait = home.reading.count_in().expect("another try");
+    assert!(wait > Duration::from_millis(500), "{wait:?}");
+}
+
+#[test]
+fn reading_comes_back_after_the_text_index_could_not_be_made_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    let folder = home.dir.0.clone();
+    let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    let before = fs::metadata(&folder).unwrap().permissions().mode();
+    damage(&home, "UPDATE docs SET grp = x'ff'");
+    write(&home.path("b.txt"), "narwhal");
+    home.event("b.txt");
+    // Others could write there, so no index is made or opened.
+    mode(0o777);
+    common::wait_for("the error", || {
+        home.step(true);
+        home.reading.state(false) == (State::Error, Reason::IndexError)
+    });
+    assert!(!home.engine.store.has_content());
+    // A file that changes meanwhile, without the index noticing.
+    write(&home.path("a.txt"), "capybara");
+    home.event("a.txt");
+    mode(before);
+    // As after the wait of ten minutes.
+    home.reading.read_now();
+    home.read();
+    assert!(home.found("capybara") && home.found("narwhal") && !home.found("armadillo"));
+    assert_eq!((home.counts(), home.state()), ((2, 0, 0), State::Current));
+}
+
+#[test]
+fn a_text_index_detached_for_a_while_lets_go_of_what_changed() {
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
+    home.read();
+    let full = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL);
+    let e = rusqlite::Error::SqliteFailure(full, None).into();
+    home.reading.broke(&home.engine.store, &e);
+    assert!(!home.engine.store.has_content());
+    assert_eq!(home.reading.numbers(&home.engine.store).unwrap().1, 0);
+    assert!(home.step(true).unwrap() > Duration::from_secs(60));
+    write(&home.path("a.txt"), "capybara");
+    home.event("a.txt");
+    fs::remove_file(home.path("b.txt")).unwrap();
+    home.event("b.txt");
+    home.reading.read_now();
+    home.read();
+    assert!(home.found("capybara") && !home.found("armadillo") && !home.found("pangolin"));
+    assert_eq!(home.counts(), (1, 0, 0));
+}
+
+#[test]
+fn time_for_files_that_are_never_read_counts_as_looking() {
+    // How long it waits before the next look, with 300 files in `folder`: the least of three.
+    let wait = |folder: &str| {
+        let names: Vec<String> = (0..300).map(|i| format!("{folder}/{i}.txt")).collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "")).collect();
+        let mut home = Home::new(&files);
+        home.read();
+        home.reading.limits.share = 10_000;
+        let mut one = |i: usize| {
+            write(&home.path(&format!("{i}.png")), "");
+            home.event(&format!("{i}.png"));
+            // For the look before.
+            home.reading.read_now();
+            home.read();
+            write(&home.path(&format!("{i}-2.png")), "");
+            home.event(&format!("{i}-2.png"));
+            home.step(true).expect("a next time")
+        };
+        (0..3).map(&mut one).min().unwrap()
+    };
+    // Those that were read are only names in a list; the others are looked for on the disk.
+    let (read, refused) = (wait("texts"), wait("passwords"));
+    assert!(refused > read * 3, "{read:?} {refused:?}");
+}
+
+#[test]
+fn dropping_it_gives_up_the_file_under_way() {
+    let mut home = Home::with(&[("slow.txt", "spin")], breakable);
+    home.send();
+    std::thread::sleep(Duration::from_millis(300));
+    let content = home.dir.path("content.sqlite");
+    let place = home.path("");
+    home.reading = reading(content, place);
+    let dropped = Instant::now();
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(
+        dropped.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        dropped.elapsed()
+    );
+    home.readers.forget();
+    // The file isn't blamed.
+    assert_eq!((home.counts(), home.doc("slow.txt")), ((0, 0, 1), None));
+}
+
+#[test]
+fn an_answer_to_the_one_before_is_not_taken() {
+    let go = Arc::new(AtomicBool::new(false));
+    let theirs = Arc::clone(&go);
+    let mut home = Home::with(&[("a.txt", "armadillo")], move || {
+        while !theirs.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        breakable()
+    });
+    home.send();
+    // Off and on again, before the first file was given up.
+    home.reading = reading(home.dir.path("content.sqlite"), home.path(""));
+    home.send();
+    go.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+        home.step(true);
+    }
+    assert!(home.found("armadillo"));
+    let third = home.woken.recv_timeout(Duration::from_millis(700));
+    assert!(third.is_err(), "it was read once more");
+}
+
+#[test]
+fn a_file_whose_row_moves_while_it_is_read_keeps_no_text() {
+    let mut home = Home::new(&[("a.txt", "armadillo")]);
+    home.send();
+    let store = &home.engine.store;
+    let root = store.find(&home.path("")).unwrap().unwrap();
+    let a = store.find(&home.path("a.txt")).unwrap().unwrap();
+    // The names index says so first; at the old name on disk everything is as it was.
+    store
+        .move_row(a, root, b"b.txt", store.generation().unwrap())
+        .unwrap();
+    home.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    home.step(false);
+    assert_eq!((home.counts(), home.found("armadillo")), ((0, 0, 1), false));
+}
+
+#[test]
+fn the_helper_goes_when_there_is_nothing_more_to_read() {
+    let pid = Arc::new(AtomicUsize::new(0));
+    let theirs = Arc::clone(&pid);
+    let mut home = Home::with(&[("a.txt", "armadillo")], move || {
+        let worker = breakable()?;
+        theirs.store(worker.pid() as usize, Ordering::SeqCst);
+        Ok(worker)
+    });
+    home.read();
+    let pid = pid.load(Ordering::SeqCst) as libc::pid_t;
+    // SAFETY: takes numbers only; asks whether there is such a process.
+    common::wait_for("the helper to go", || unsafe { libc::kill(pid, 0) } != 0);
 }

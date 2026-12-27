@@ -316,3 +316,38 @@ fn systemd_is_asked_to_listen_when_no_helper_answers() {
     c.wait_match("a.txt", "a.txt");
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
 }
+
+/// A text that can't be deleted any more, as its file changes: the daemon must live, find names
+/// and read again. It ended each time before, and systemd started it for the same.
+#[test]
+fn damage_in_the_text_index_does_not_end_the_daemon() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "an armadillo");
+    document(&env, "b.txt", "a pangolin");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait("the texts", 20, || number(&c, "content_docs") == 2);
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    wait_name_free(&env.bus);
+    let db = Connection::open(texts_file(&env)).unwrap();
+    db.execute("UPDATE bodies SET text = CAST(x'ff' AS TEXT)", [])
+        .unwrap();
+    drop(db);
+
+    let (mut d, c) = start(&env, &compositor, true);
+    wait("the texts", 20, || number(&c, "content_docs") == 2);
+    fs::write(env.home().join("a.txt"), "a capybara").unwrap();
+    wait("the damage to be met", 20, || {
+        d.logs().contains("vesper-search: the text index: ")
+    });
+    fs::write(env.home().join("new.txt"), "").unwrap();
+    c.wait_match("new.txt", "new.txt");
+    c.control("ReadContentNow").unwrap();
+    wait("the texts again", 20, || number(&c, "content_docs") == 2);
+    assert_eq!((with_word(&env, "capybara"), with_word(&env, "pangolin")), (1, 1));
+    d.alive();
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}

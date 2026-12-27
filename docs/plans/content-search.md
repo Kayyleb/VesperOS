@@ -273,7 +273,8 @@ as an extra layer.
     busy computer it would come late and blame the file;
   - `pending` is the queue. Files that change get there by the triggers. New ones are found by
     looking through all names (`Store::queue_documents`): at the start, and after names have
-    changed, once a minute at most and for no more than a hundredth of the time;
+    changed, once a minute at most and for no more than a hundredth of the time. Files that may
+    never be read (a second disk's, say) are found again each time, and that time counts too;
   - a file waits until it hasn't changed for a minute, and once read it isn't read again for an
     hour: a log that is written to all the time would be read all the time. One that can't be
     opened, or changes while it is read, is tried again after ten minutes, then later and later;
@@ -286,9 +287,9 @@ as an extra layer.
   - the daemon has systemd start the socket when no helper answers. If none does after four tries,
     `Status` says so and it goes on trying, ten minutes apart at most;
   - an error of the text index ends the reading, not the search by name: a damaged index is made
-    again once, after anything else reading rests for ten minutes. Damage that shows while a
-    *name* changes, through the triggers, still ends the daemon's session: that is for the next
-    part;
+    again, once a day at most, and after anything else reading rests for ten minutes. Until then
+    the index is detached, so that names that change don't meet the error too. Attaching it
+    lets go of the texts whose files changed meanwhile;
   - cleaning the names index waits until the documents are read;
   - measured with 3,300 text files: 65 s for all of them, 20 ms a file with the pause of 10, and
     19 MB of memory for the daemon at the end. Searches by name took 2 ms at the median and 7 at
@@ -296,6 +297,14 @@ as an extra layer.
     busy computer, it was gone in 0.05 s, its helper too, and went on from there when started
     again;
   - the setting is `content=true` in the policy file, by hand until the calls to change it come.
+
+  Still open, for the next part (#112). Until then nothing shows a text, but it is in the file:
+  - damage that shows while a *name* changes, through the triggers, ends the daemon's session.
+    systemd starts it again, and if the same change comes again, so does the end;
+  - a text that is stored stays when its file becomes one that is never read: renamed to
+    `passwords.txt` or, with hidden files indexed, `.a.txt`; in a folder renamed to `passwords`;
+    or beside a `.gpg-id` that is new. A rename changes neither time nor size, so no trigger sees
+    it, and files that were read aren't asked about again.
 
 ### 4. The index
 

@@ -308,6 +308,30 @@ impl DocState {
     }
 }
 
+/// Deletes the content index at `path`, which nothing has open, and its side files.
+fn delete_at(path: &Path) -> Result<()> {
+    // A link at `path` is followed once, here, and one to nothing is left alone, as
+    // in `delete_index_now`.
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && !path.exists() {
+        return Ok(());
+    }
+    let target = follow_link(path)?;
+    store::delete_index(&target, APPLICATION_ID)?;
+    store::remove_orphan_side_files(&target)
+}
+
+/// The same, but a file there that isn't a content index is no error: it stays, and a line in the
+/// log says so. A content index that has to stay is one.
+pub(crate) fn delete_if_ours(path: &Path) -> Result<()> {
+    match delete_at(path) {
+        Err(Error::NotAnIndex) if !matches!(existing(path, APPLICATION_ID), Ok(Existing::Ours)) => {
+            eprintln!("vesper-search: what has the text index's name isn't one, and stays");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 /// Which files are documents, by their names: the name and version of a document's reader.
 pub type Pick<'a> = dyn Fn(&[u8]) -> Option<(&'static str, i64)> + 'a;
 
@@ -853,14 +877,7 @@ impl Store {
     /// writer lock, and close other connections to it first.
     pub fn delete_content(&self, path: &Path) -> Result<()> {
         self.detach_content()?;
-        // A link at `path` is followed once, here, and one to nothing is left alone, as
-        // in `delete_index_now`.
-        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && !path.exists() {
-            return Ok(());
-        }
-        let target = follow_link(path)?;
-        store::delete_index(&target, APPLICATION_ID)?;
-        store::remove_orphan_side_files(&target)
+        delete_at(path)
     }
 
     /// Reads all of the content index to see whether it is damaged: an error for which

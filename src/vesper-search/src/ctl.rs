@@ -213,6 +213,10 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
                 // Always, not only when the old policy remembered: a reset whose clear
                 // failed and is run again must still clear.
                 forget_opens(places)?;
+                // Nor is the text of documents read any more.
+                crate::delete_texts_now(&places.db).map_err(|e| {
+                    Error::Failed(format!("can't delete the text of documents: {}", e.private()))
+                })?;
             }
             if p.enabled && changed {
                 writeln!(out, "the daemon is not running; this applies when it starts").map_err(io)?;

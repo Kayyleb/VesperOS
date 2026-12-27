@@ -143,7 +143,7 @@ pub enum Outcome {
     Failed(Fail),
     /// The helper was gone or used up before it got the file, or was told to stop (at logout,
     /// or by Ctrl+C) while it had it: ask another one. Or this side was told to stop
-    /// ([`Helpers::stopped_by`]).
+    /// ([`Helpers::stop_by`]).
     NotTried,
 }
 
@@ -326,7 +326,7 @@ impl Worker {
 
     /// Whether it takes no more files.
     pub fn is_done(&self) -> bool {
-        self.done || self.files == FILES || self.since.elapsed() > AGE
+        self.done || self.files == FILES
     }
 
     fn is_stopped(&self) -> bool {
@@ -569,6 +569,7 @@ pub struct Helpers<'a> {
     start: Box<dyn FnMut() -> io::Result<Worker> + 'a>,
     worker: Option<Worker>,
     time: Duration,
+    age: Duration,
     stop: Option<Arc<AtomicBool>>,
 }
 
@@ -579,20 +580,27 @@ impl<'a> Helpers<'a> {
             start: Box::new(start),
             worker: None,
             time: FILE_TIME,
+            age: AGE,
             stop: None,
         }
     }
 
-    /// The same, but once `stop` is true the file being read is given up, within a moment, and
-    /// comes back as [`Outcome::NotTried`], as do all others until it is false again.
-    pub fn stopped_by(mut self, stop: Arc<AtomicBool>) -> Helpers<'a> {
+    /// From now on, once `stop` is true the file being read is given up, within a moment, and
+    /// comes back as [`Outcome::NotTried`], as do all others until this is called again.
+    pub fn stop_by(&mut self, stop: Arc<AtomicBool>) {
         self.stop = Some(stop);
-        self
     }
 
     /// Lets the helper go. The next file gets a new one.
     pub fn rest(&mut self) {
         self.worker = None;
+    }
+
+    /// The same with another age at which a helper is let go, for the tests.
+    #[doc(hidden)]
+    pub fn with_age(mut self, age: Duration) -> Helpers<'a> {
+        self.age = age;
+        self
     }
 
     /// The same with less time for a file, for the tests.
@@ -618,7 +626,7 @@ impl<'a> Helpers<'a> {
                 return Ok(Outcome::NotTried);
             }
             let mut worker = match self.worker.take() {
-                Some(worker) if !worker.is_done() => worker,
+                Some(worker) if !worker.is_done() && worker.since.elapsed() < self.age => worker,
                 _ => (self.start)()?,
             };
             worker.stop.clone_from(&self.stop);

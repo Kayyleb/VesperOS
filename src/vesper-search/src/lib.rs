@@ -87,18 +87,37 @@ pub fn delete_index_now(db: &Path) -> store::Result<()> {
         return Ok(());
     }
     let target = store::follow_link(db)?;
-    let lock = store::lock_writer(&target)?;
+    let _lock = store::lock_writer(&target)?;
     store::delete_index(&target, store::APPLICATION_ID)?;
     store::remove_orphan_side_files(&target)?;
-    delete_texts_in(&lock, target.file_name().unwrap_or_default())
+    content::delete_if_ours(&content::path_beside(&target)?)
+}
+
+/// Deletes the index of documents' text without the daemon, under the writer lock. The one of
+/// names stays.
+pub fn delete_texts_now(db: &Path) -> store::Result<()> {
+    let linked = std::fs::symlink_metadata(db).is_ok_and(|m| m.file_type().is_symlink());
+    if !db.parent().is_some_and(|d| d.exists()) || (linked && !db.exists()) {
+        return Ok(());
+    }
+    let texts = content::path_beside(db)?;
+    if fs::symlink_metadata(&texts).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let _lock = store::lock_writer(db)?;
+    content::delete_if_ours(&texts)
 }
 
 /// Deletes the text index of the names index called `name`, in the folder that is locked for
-/// writing. A file of another kind with its name stays.
-pub(crate) fn delete_texts_in(folder: &fs::File, name: &std::ffi::OsStr) -> store::Result<()> {
+/// writing. A file of another kind with its name stays. A link is followed if `db`, where the
+/// names index was, still leads to that folder.
+#[cfg(target_os = "linux")]
+pub(crate) fn delete_texts_in(folder: &fs::File, name: &std::ffi::OsStr, db: &Path) -> store::Result<()> {
     let texts = content::name_beside(name);
     match store::delete_index_in(folder, &texts, content::APPLICATION_ID) {
-        Err(store::Error::NotAnIndex) => Ok(()),
+        Err(store::Error::NotAnIndex) if store::is_in(db, folder) => {
+            content::delete_if_ours(&store::follow_link(db)?.with_file_name(&texts))
+        }
         Err(e) => Err(e),
         Ok(()) => store::remove_orphans_in(folder, &texts),
     }

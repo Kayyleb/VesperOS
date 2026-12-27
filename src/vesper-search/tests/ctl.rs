@@ -15,7 +15,7 @@ use common::{TempDir, output_with_timeout, sqlite_side_contents, stored_opens};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 use vesper_search::ctl::{self, Error, Places, Request};
@@ -399,6 +399,52 @@ fn off_deletes_the_text_index_too_but_not_a_file_that_only_has_its_name() {
     let o = binary(&t, &["off"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert_eq!(fs::read(&texts).unwrap(), b"a letter");
+    assert!(stderr(&o).contains("stays"), "{}", stderr(&o));
+}
+
+/// A text index at `path`, as far as `off` looks.
+fn text_index(path: &Path) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.pragma_update(None, "application_id", vesper_search::content::APPLICATION_ID)
+        .unwrap();
+    db.execute_batch("CREATE TABLE t(x)").unwrap();
+}
+
+#[test]
+fn off_deletes_a_text_index_that_was_moved_and_linked() {
+    let t = TempDir::new();
+    let texts = make_default_index(&t).with_file_name("content.sqlite");
+    let there = t.dir("big").join("texts.sqlite");
+    fs::set_permissions(t.path("big"), fs::Permissions::from_mode(0o700)).unwrap();
+    text_index(&there);
+    symlink(&there, &texts).unwrap();
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(!there.exists());
+}
+
+#[test]
+fn off_says_so_when_the_text_index_has_to_stay() {
+    let t = TempDir::new();
+    let texts = make_default_index(&t).with_file_name("content.sqlite");
+    text_index(&texts);
+    // Not SQLite's, so nothing is deleted.
+    fs::write(texts.with_file_name("content.sqlite-wal"), "a letter").unwrap();
+    let o = binary(&t, &["off"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("can't delete the index"), "{}", stderr(&o));
+    assert!(texts.exists());
+}
+
+#[test]
+fn reset_deletes_the_text_index_and_keeps_the_names() {
+    let t = TempDir::new();
+    let names = make_default_index(&t);
+    let texts = names.with_file_name("content.sqlite");
+    text_index(&texts);
+    let o = binary(&t, &["reset"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(names.exists() && !texts.exists());
 }
 
 #[test]

@@ -434,7 +434,7 @@ impl WriterThread {
                     // names and opens.
                     let mut r = store::delete_index_in(&lock, &name, store::APPLICATION_ID)
                         .and_then(|()| store::remove_orphans_in(&lock, &name))
-                        .and_then(|()| crate::delete_texts_in(&lock, &name));
+                        .and_then(|()| crate::delete_texts_in(&lock, &name, &db));
                     let moved = !store::is_in(&db, &lock);
                     drop(lock);
                     if moved {
@@ -686,6 +686,15 @@ impl WriterThread {
                     );
                 }
             }
+            if let Some(e) = engine.take_texts_error() {
+                match &mut reading {
+                    Some(r) => r.broke(&engine.store, &e),
+                    None => eprintln!("vesper-search: the text index: {}", e.private()),
+                }
+            }
+            if reading.is_none() {
+                self.readers.forget();
+            }
             // One part each time round, so events, commands and the end of idle are seen
             // between them.
             read_in = reading.as_mut().and_then(|r| self.read(r, &mut engine, &gate));
@@ -717,7 +726,12 @@ impl WriterThread {
                     // Then `checkpoint` tries only once to take deleted names off the disk.
                     engine.store.checkpoint_names().map_err(|e| e.private())?;
                 }
-                engine.store.checkpoint().map_err(|e| e.private())?;
+                // An error of the text index is none of the names': those are safe.
+                engine.needs_checkpoint = true;
+                engine.flush_deleted().map_err(|e| e.private())?;
+                if let Some(e) = engine.take_texts_error() {
+                    eprintln!("vesper-search: the text index: {}", e.private());
+                }
                 self.setup.counters.epoch.store(0, Ordering::Release);
                 drop(engine);
                 eprintln!("vesper-search: stopped");
@@ -825,10 +839,9 @@ impl WriterThread {
             }
         };
         if !policy.content {
-            match engine.store.delete_content(&path) {
-                // Somebody else's file of that name.
-                Ok(()) | Err(store::Error::NotAnIndex) => {}
-                Err(e) => said(e, "can't delete the text index"),
+            let detached = engine.store.detach_content();
+            if let Err(e) = detached.and_then(|()| content::delete_if_ours(&path)) {
+                said(e, "can't delete the text index");
             }
             return None;
         }
@@ -891,8 +904,10 @@ impl WriterThread {
         let Some(reading) = reading else {
             return;
         };
-        // An error shows when the next document is read.
-        let (counts, size) = reading.numbers(&engine.store).unwrap_or_default();
+        let (counts, size) = reading.numbers(&engine.store).unwrap_or_else(|e| {
+            reading.broke(&engine.store, &e);
+            Default::default()
+        });
         let (state, reason) = reading.state(engine.paused);
         self.setup.counters.set_content(state, reason, counts, size);
     }

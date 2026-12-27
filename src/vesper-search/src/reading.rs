@@ -18,6 +18,7 @@
 //! Created: 2026-12-26
 //! License: GPL-3.0-or-later
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ use crate::extract::{Group, Helpers, Outcome, Worker};
 use crate::mime::MimeTable;
 use crate::never_read::NeverRead;
 use crate::rules::Rules;
-use crate::store::{Result, Store, unix_now};
+use crate::store::{Error, Result, Store, unix_now};
 
 /// How long a helper is kept without a file to read.
 const REST: Duration = Duration::from_secs(2);
@@ -51,6 +52,8 @@ const HELPER_MOST: Duration = Duration::from_secs(600);
 const HELPER_TRIES: u32 = 4;
 /// How long reading stops after an error of the index (a full disk, say).
 const ERROR_WAIT: Duration = Duration::from_secs(600);
+/// How long after a damaged index was made again it may be once more.
+const REMAKE: Duration = Duration::from_secs(24 * 3600);
 
 /// When and how much is read. Other numbers are for tests.
 #[derive(Debug, Clone)]
@@ -68,6 +71,8 @@ pub struct Limits {
     /// How long after looking through all names they are looked through again, if some changed.
     /// Or longer, if it takes long.
     pub search: Duration,
+    /// Looking for documents takes one part in so many of the time, at most.
+    pub share: u32,
     /// Between two files.
     pub pause: Duration,
 }
@@ -80,6 +85,7 @@ impl Default for Limits {
             again: Duration::from_secs(3600),
             later: Duration::from_secs(600),
             search: Duration::from_secs(60),
+            share: 100,
             pause: Duration::from_millis(10),
         }
     }
@@ -176,6 +182,8 @@ struct Task {
     path: PathBuf,
     group: Group,
     never: Arc<NeverRead>,
+    /// When true, it is given up. Each has its own, so the next can't have this one go on.
+    stop: Arc<AtomicBool>,
 }
 
 struct Answer {
@@ -188,7 +196,8 @@ struct Answer {
 pub struct Readers {
     tasks: Sender<Task>,
     answers: Receiver<Answer>,
-    stop: Arc<AtomicBool>,
+    /// The last task's.
+    stop: RefCell<Arc<AtomicBool>>,
 }
 
 impl Readers {
@@ -202,12 +211,10 @@ impl Readers {
     ) -> io::Result<Readers> {
         let (tasks, todo) = channel::<Task>();
         let (tell, answers) = channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let theirs = Arc::clone(&stop);
         std::thread::Builder::new()
             .name("vesper-search reader".into())
             .spawn(move || {
-                let mut helpers = Helpers::new(start).stopped_by(theirs);
+                let mut helpers = Helpers::new(start);
                 loop {
                     let task = match todo.recv_timeout(REST) {
                         Ok(task) => task,
@@ -220,6 +227,7 @@ impl Readers {
                         }
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
+                    helpers.stop_by(task.stop);
                     let read = read_file(&task.path, task.group, &task.never, &mut |file, group| {
                         helpers.read(file, group)
                     });
@@ -230,18 +238,22 @@ impl Readers {
                     wake();
                 }
             })?;
-        Ok(Readers { tasks, answers, stop })
+        Ok(Readers {
+            tasks,
+            answers,
+            stop: RefCell::default(),
+        })
     }
 
-    /// Has the file under way given up, if there is one.
-    fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
+    /// Forgets the texts that nobody waits for any more: call it when there is no [`Reading`].
+    pub fn forget(&self) {
+        while self.answers.try_recv().is_ok() {}
     }
 }
 
 impl Drop for Readers {
     fn drop(&mut self) {
-        self.stop();
+        self.stop.borrow().store(true, Ordering::Release);
     }
 }
 
@@ -252,6 +264,7 @@ struct UnderWay {
     id: i64,
     path: PathBuf,
     group: Group,
+    stop: Arc<AtomicBool>,
 }
 
 /// Not before this time, and how often it was put off before.
@@ -286,7 +299,7 @@ pub struct Tally {
 }
 
 /// Which documents are to be read, and what comes of them. The content index at `path` has to be
-/// attached to the store that the calls get.
+/// attached to the store that the calls get. After an error it no longer is, until reading goes on.
 pub struct Reading {
     path: PathBuf,
     table: Arc<MimeTable>,
@@ -306,8 +319,12 @@ pub struct Reading {
     next_file: Instant,
     no_helper: Option<Wait>,
     broken: Option<Wait>,
-    /// It was made again already, because it was damaged.
-    remade: bool,
+    /// When it was made again, because it was damaged.
+    remade: Option<Instant>,
+    /// Counting failed the last time.
+    uncounted: bool,
+    /// Time spent on files that weren't to be read, since there was last nothing left.
+    refusing: Duration,
     full: bool,
     private_home: bool,
     /// Whether there was something to read when last asked.
@@ -360,7 +377,9 @@ impl Reading {
             next_file: now,
             no_helper: None,
             broken: None,
-            remade: false,
+            remade: None,
+            uncounted: false,
+            refusing: Duration::ZERO,
             full: false,
             private_home: false,
             eligible: false,
@@ -398,11 +417,11 @@ impl Reading {
     }
 
     /// Has the file under way given up; it stays in the queue.
-    pub fn stop(&mut self, readers: &Readers) {
+    pub fn stop(&mut self) {
         self.eligible = false;
         self.done = false;
-        if self.under_way.is_some() {
-            readers.stop();
+        if let Some(file) = &self.under_way {
+            file.stop.store(true, Ordering::Release);
         }
     }
 
@@ -413,23 +432,38 @@ impl Reading {
         match self.try_step(names, readers, may) {
             Ok(again) => again,
             Err(e) => {
-                eprintln!("vesper-search: reading documents: {}", e.private());
-                // SQLite may have ended the transaction itself; and it may be open still.
-                let _ = names.store.rollback();
-                self.eligible = false;
-                self.stale = true;
-                self.looked = None;
-                if e.needs_rebuild() && !self.remade {
-                    self.remade = true;
-                    match self.make_again(names.store) {
-                        Ok(()) => return Some(Duration::ZERO),
-                        Err(e) => eprintln!("vesper-search: making the text index again: {}", e.private()),
-                    }
-                }
-                self.broken = Some(Wait::after(ERROR_WAIT, 0, ERROR_WAIT));
-                may.then_some(ERROR_WAIT)
+                self.broke(names.store, &e);
+                let wait = self.broken.as_ref().map_or(Duration::ZERO, Wait::left);
+                may.then_some(wait)
             }
         }
+    }
+
+    /// Call it after an error of the content index, wherever it showed. A damaged one is made
+    /// again, once a day at most. Otherwise reading stops for a while, and until then the index is
+    /// detached: it is part of every change of a name, and must not have those fail too. What
+    /// changes meanwhile is noticed when it is attached again.
+    pub fn broke(&mut self, store: &Store, e: &Error) {
+        eprintln!("vesper-search: the text index: {}", e.private());
+        // SQLite may have ended the transaction itself; and it may be open still.
+        let _ = store.rollback();
+        self.stop();
+        self.under_way = None;
+        (self.stale, self.looked) = (true, None);
+        if e.needs_rebuild() && self.remade.is_none_or(|t| t.elapsed() > REMAKE) {
+            match self.make_again(store) {
+                Ok(()) => {
+                    self.remade = Some(Instant::now());
+                    self.broken = None;
+                    return;
+                }
+                Err(e) => eprintln!("vesper-search: making the text index again: {}", e.private()),
+            }
+        }
+        if let Err(e) = store.detach_content() {
+            eprintln!("vesper-search: closing the text index: {}", e.private());
+        }
+        self.broken = Some(Wait::after(ERROR_WAIT, 0, ERROR_WAIT));
     }
 
     fn make_again(&mut self, store: &Store) -> Result<()> {
@@ -445,7 +479,7 @@ impl Reading {
         while let Ok(answer) = readers.answers.try_recv() {
             if answer.number == self.number {
                 if let Some(file) = self.under_way.take() {
-                    self.answered(names, readers, file, answer.read)?;
+                    self.answered(names, file, answer.read)?;
                 }
             }
         }
@@ -456,7 +490,7 @@ impl Reading {
             self.outdated = true;
         }
         if !may {
-            self.stop(readers);
+            self.stop();
             return Ok(None);
         }
         if self.under_way.is_some() {
@@ -467,6 +501,11 @@ impl Reading {
                 self.eligible = false;
                 return Ok(Some(wait.left()));
             }
+        }
+        if !names.store.has_content() {
+            names.store.attach_content(&self.path)?;
+            self.put_off.clear();
+            (self.stale, self.looked, self.next_look) = (true, None, Instant::now());
         }
         self.broken = None;
         if !names.store.content_current()? {
@@ -492,14 +531,18 @@ impl Reading {
                 let waits = names.store.next_document(&|_, _| true)?.is_some();
                 return Ok(waits.then_some(AGAIN));
             };
-            (self.eligible, self.done) = (true, false);
+            self.done = false;
             if !pause.is_zero() {
+                self.eligible = true;
                 return Ok(Some(pause));
             }
+            let started = Instant::now();
             if let Some(file) = self.look_at(names, id)? {
+                self.eligible = true;
                 self.send(readers, file);
                 return Ok(None);
             }
+            self.refusing += started.elapsed();
         }
         Ok(Some(Duration::ZERO))
     }
@@ -508,6 +551,10 @@ impl Reading {
     fn finished(&mut self) {
         (self.eligible, self.done) = (false, true);
         self.now = None;
+        // Files that may never be read (on another disk, say) are found again by each look through
+        // the names, so the time for them counts as part of it.
+        let wait = std::mem::take(&mut self.refusing) * self.limits.share;
+        self.next_look = self.next_look.max(Instant::now() + wait);
     }
 
     /// Looks through all names for documents that aren't in the queue.
@@ -523,7 +570,7 @@ impl Reading {
         self.looked = Some(names.changes);
         self.changed = false;
         // At most a hundredth of the time goes into looking.
-        let wait = self.limits.search.max(started.elapsed() * 100);
+        let wait = self.limits.search.max(started.elapsed() * self.limits.share);
         self.next_look = Instant::now() + wait;
         let again = self.limits.again;
         // Those that are over by long, so that this doesn't grow.
@@ -562,7 +609,12 @@ impl Reading {
         };
         let may = names.rules.allows(&path) && never.file(&path).is_none();
         match look(store, id, &path, group, may)? {
-            None => Ok(Some(UnderWay { id, path, group })),
+            None => Ok(Some(UnderWay {
+                id,
+                path,
+                group,
+                stop: Arc::default(),
+            })),
             Some(Done::Later) => {
                 self.put_off(store, id)?;
                 Ok(None)
@@ -579,12 +631,13 @@ impl Reading {
             return;
         };
         self.number += 1;
-        readers.stop.store(false, Ordering::Release);
+        readers.stop.replace(Arc::clone(&file.stop));
         let sent = readers.tasks.send(Task {
             number: self.number,
             path: file.path.clone(),
             group: file.group,
             never,
+            stop: Arc::clone(&file.stop),
         });
         if sent.is_ok() {
             self.under_way = Some(file);
@@ -592,13 +645,7 @@ impl Reading {
     }
 
     /// What came of the file that was under way.
-    fn answered(
-        &mut self,
-        names: &Names<'_>,
-        readers: &Readers,
-        file: UnderWay,
-        read: io::Result<Option<Text>>,
-    ) -> Result<()> {
+    fn answered(&mut self, names: &Names<'_>, file: UnderWay, read: io::Result<Option<Text>>) -> Result<()> {
         self.stale = true;
         let (store, id) = (names.store, file.id);
         let read = match read {
@@ -606,7 +653,7 @@ impl Reading {
             // No helper: none of the files can be read, and this one has nothing to do with it.
             Err(_) => {
                 store.queue_document(id)?;
-                if !readers.stop.load(Ordering::Acquire) {
+                if !file.stop.load(Ordering::Acquire) {
                     let tries = self.no_helper.as_ref().map_or(0, |w| w.tries);
                     self.no_helper = Some(Wait::after(HELPER_FIRST, tries, HELPER_MOST));
                 }
@@ -675,19 +722,23 @@ impl Reading {
     /// been read, and a second old at most while they are, or while files change.
     /// [`Reading::count_in`] says when to ask again.
     pub fn numbers(&mut self, store: &Store) -> Result<(Counts, u64)> {
-        if self.count_in().is_some_and(|wait| wait.is_zero()) {
-            // First, so that an error isn't met again at once.
-            self.counted = Some(Instant::now());
+        if !store.has_content() {
+            // Nothing can be counted until reading goes on, and then it is.
+            (self.counts, self.size) = (Counts::default(), 0);
+            (self.stale, self.outdated) = (false, false);
+        } else if self.count_in().is_some_and(|wait| wait.is_zero()) {
+            // An error isn't to be met again at once.
+            (self.counted, self.uncounted) = (Some(Instant::now()), true);
             self.counts = store.content_counts()?;
             self.size = store.content_size()?;
-            (self.stale, self.outdated) = (false, false);
+            (self.stale, self.outdated, self.uncounted) = (false, false, false);
         }
         Ok((self.counts, self.size))
     }
 
     /// When the numbers can be counted again; None if they are right.
     pub fn count_in(&self) -> Option<Duration> {
-        if self.stale && !self.is_busy() && self.broken.is_none() {
+        if self.stale && !self.is_busy() && !self.uncounted {
             return Some(Duration::ZERO);
         }
         let wait = |t: Instant| COUNT.saturating_sub(t.elapsed());
@@ -701,6 +752,13 @@ impl Reading {
             return None;
         }
         Some(std::mem::take(&mut self.tally))
+    }
+}
+
+impl Drop for Reading {
+    /// Gives up the file under way.
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
