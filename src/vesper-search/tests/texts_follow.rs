@@ -417,6 +417,23 @@ fn a_folder_that_became_a_place_for_keys_loses_its_texts() {
     assert!(!h.found("okapixylophone") && h.found("tapirxylophone"));
 }
 
+/// The place was private before, so only the move says that something came there.
+#[test]
+fn a_folder_moved_to_where_keys_are_kept_below_loses_those_texts() {
+    let files = ["dotfiles/ssh/quoll.txt", "x/ssh/okapi.txt", "x/tapir.txt"];
+    let mut h = Home::new(&files, false);
+    std::os::unix::fs::symlink(h.path("dotfiles/ssh"), h.path(".ssh")).unwrap();
+    h.event("x/tapir.txt");
+    h.settle();
+    assert!(!h.found("quollxylophone") && h.found("okapixylophone"));
+    // Together, so that the place is never seen without a folder.
+    let mut events = h.rename("dotfiles", "old");
+    events.extend(h.rename("x", "dotfiles"));
+    h.events(events);
+    h.settle();
+    assert!(!h.found("okapixylophone") && h.found("tapirxylophone"));
+}
+
 /// Damage that shows as a file changes. The names' transaction must not know of it.
 #[test]
 fn damage_in_the_text_index_stops_no_change_of_a_name() {
