@@ -28,6 +28,7 @@ use dbus::blocking::Connection;
 use dbus::message::MessageType;
 use dbus::strings::ErrorName;
 
+use crate::caller;
 use crate::daemon::{self, Cmd, Counters, EventFd, Note, Options, Writer, WriterSetup, poll_fd};
 use crate::i18n::tr;
 use crate::live::rules_for;
@@ -116,6 +117,34 @@ const SHOW_WAIT: Duration = Duration::from_secs(30);
 /// How long systemd has to accept a unit for its open to count.
 const OPEN_WAIT: Duration = Duration::from_secs(120);
 
+/// How long the bus has to say which process a caller is, before its call is refused.
+const CALLER_WAIT: Duration = Duration::from_secs(2);
+
+/// The same when there is still something to read: the answer may be in it. Not for ever, as
+/// libdbus reads nothing more while the calls that wait hold about 63 MB.
+const CALLER_LIMIT: Duration = Duration::from_secs(10);
+
+const BUS: &str = "org.freedesktop.DBus";
+
+/// A call that waits for its turn (`Bus::queue`).
+struct Queued {
+    msg: Message,
+    sent: Instant,
+    caller: Caller,
+}
+
+/// Whether the program that made a call may make it.
+enum Caller {
+    /// The bus was asked for its process, by the call with this serial.
+    Asked(u32),
+    May,
+    Sandboxed,
+    /// It has left the bus.
+    Gone,
+    /// The bus didn't say.
+    Unknown,
+}
+
 /// The policy file, or why it can't be used.
 enum PolicyState {
     Good(Policy),
@@ -154,6 +183,9 @@ struct Bus<'a> {
     off_sent: bool,
     /// Calls waiting for the index to be deleted.
     deleting: Vec<Deleting>,
+    /// Control calls that wait until it is known who calls, and all that came after them: "off"
+    /// must not be done before the "on" that was asked for first.
+    queue: VecDeque<Queued>,
     /// `ShowItems` calls in flight, by serial: the match, checked again before its
     /// folder is opened instead.
     shows: HashMap<u32, (String, Instant)>,
@@ -253,6 +285,7 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         unwatched: Vec::new(),
         off_sent: false,
         deleting: Vec::new(),
+        queue: VecDeque::new(),
         shows: HashMap::new(),
         opens: HashMap::new(),
         forgetting: VecDeque::new(),
@@ -298,6 +331,10 @@ impl Bus<'_> {
             } else {
                 -1
             };
+            if let Some(first) = self.queue.front() {
+                let left = CALLER_WAIT.saturating_sub(first.sent.elapsed()).as_millis() as i32 + 1;
+                timeout = if timeout < 0 { left } else { timeout.min(left) };
+            }
             if !self.mounts_ok {
                 timeout = if timeout < 0 { 1000 } else { timeout.min(1000) };
             }
@@ -329,6 +366,11 @@ impl Bus<'_> {
             }
             if fds[2].revents != 0 {
                 return Ok(());
+            }
+            // Not by the clock alone: this thread may have been held up while the answer came.
+            if n >= 0 {
+                let quiet = fds[0].revents & libc::POLLIN == 0;
+                self.give_up_asking(if quiet { CALLER_WAIT } else { CALLER_LIMIT });
             }
             if fds[1].revents != 0 {
                 self.wake.drain();
@@ -413,7 +455,7 @@ impl Bus<'_> {
         self.conn.channel().send(msg).ok()
     }
 
-    fn handle(&mut self, msg: Message) {
+    fn handle(&mut self, mut msg: Message) {
         let conn = &self.conn;
         if let Some(changed) = self.sources.as_mut().and_then(|s| s.session_message(conn, &msg)) {
             if changed {
@@ -424,12 +466,28 @@ impl Bus<'_> {
         match msg.msg_type() {
             MessageType::MethodCall => {
                 self.last_call = Instant::now();
-                let no_reply = msg.get_no_reply();
-                if let Some(reply) = self.call(&msg) {
-                    if !no_reply {
-                        self.send(reply);
-                    }
+                let control = is_control(&msg);
+                let member = msg.member().map(|m| m.to_string()).unwrap_or_default();
+                if control && widens(&member, &msg) {
+                    let caller = self.ask_caller(&msg);
+                    self.queue.push_back(Queued {
+                        msg,
+                        sent: Instant::now(),
+                        caller,
+                    });
+                    self.answer_queued();
+                } else if control && !self.queue.is_empty() {
+                    self.queue.push_back(Queued {
+                        msg,
+                        sent: Instant::now(),
+                        caller: Caller::May,
+                    });
+                } else {
+                    self.answer(&msg);
                 }
+            }
+            MessageType::MethodReturn | MessageType::Error if self.told_caller(&mut msg) => {
+                self.answer_queued();
             }
             MessageType::MethodReturn => {
                 if let Some(serial) = msg.get_reply_serial() {
@@ -465,6 +523,89 @@ impl Bus<'_> {
                 }
             }
             MessageType::Signal => {}
+        }
+    }
+
+    fn answer(&mut self, msg: &Message) {
+        let no_reply = msg.get_no_reply();
+        if let Some(reply) = self.call(msg) {
+            if !no_reply {
+                self.send(reply);
+            }
+        }
+    }
+
+    /// Asks the bus which process sent `msg`.
+    fn ask_caller(&mut self, msg: &Message) -> Caller {
+        let Some(name) = msg.sender() else {
+            return Caller::Unknown;
+        };
+        Message::new_method_call(BUS, "/org/freedesktop/DBus", BUS, "GetConnectionUnixProcessID")
+            .ok()
+            .and_then(|ask| self.send(ask.append1(name.to_string())))
+            .map_or(Caller::Unknown, Caller::Asked)
+    }
+
+    /// Whether `msg` is the bus's reply about a caller. Any program can send a message that claims
+    /// to be a reply; only the bus's own counts.
+    fn told_caller(&mut self, msg: &mut Message) -> bool {
+        let Some(serial) = msg.get_reply_serial() else {
+            return false;
+        };
+        let asked = |q: &&mut Queued| matches!(q.caller, Caller::Asked(s) if s == serial);
+        let Some(call) = self.queue.iter_mut().find(asked) else {
+            return false;
+        };
+        if msg.sender().is_none_or(|s| &*s != BUS) {
+            return true;
+        }
+        let pid = msg.as_result().and_then(|m| Ok(m.read1::<u32>()?));
+        call.caller = match pid {
+            Ok(pid) if caller::is_sandboxed(&self.opts.proc, pid) => Caller::Sandboxed,
+            Ok(_) => Caller::May,
+            Err(e) if e.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => Caller::Gone,
+            Err(_) => Caller::Unknown,
+        };
+        true
+    }
+
+    /// Refuses the calls whose callers the bus has said nothing about for `wait`.
+    fn give_up_asking(&mut self, wait: Duration) {
+        for call in &mut self.queue {
+            if matches!(call.caller, Caller::Asked(_)) && call.sent.elapsed() >= wait {
+                call.caller = Caller::Unknown;
+            }
+        }
+        self.answer_queued();
+    }
+
+    /// Does the queued calls whose turn it is, up to one whose caller isn't known yet.
+    fn answer_queued(&mut self) {
+        while let Some(first) = self.queue.front() {
+            if matches!(first.caller, Caller::Asked(_)) {
+                return;
+            }
+            let Some(Queued { msg, caller, .. }) = self.queue.pop_front() else {
+                return;
+            };
+            let (name, text) = match caller {
+                Caller::May => {
+                    self.answer(&msg);
+                    continue;
+                }
+                // Nobody waits for the answer, and nobody can say whether it was allowed.
+                Caller::Gone => continue,
+                Caller::Sandboxed => (
+                    "org.freedesktop.DBus.Error.AccessDenied",
+                    "a sandboxed app can't do that",
+                ),
+                Caller::Asked(_) | Caller::Unknown => {
+                    ("org.vesper.Search1.Error.Failed", "can't tell which program asks")
+                }
+            };
+            if !msg.get_no_reply() {
+                self.send(error(&msg, name, text));
+            }
         }
     }
 
@@ -1188,6 +1329,22 @@ fn error(msg: &Message, name: &str, text: &str) -> Message {
         .unwrap_or_else(|_| ErrorName::from("org.vesper.Search1.Error.Failed"));
     let text = CString::new(text).unwrap_or_default();
     msg.error(&name, &text)
+}
+
+/// Whether `msg` is a call to the control interface.
+fn is_control(msg: &Message) -> bool {
+    msg.path().is_some_and(|p| &*p == CONTROL_PATH)
+        && msg.interface().is_none_or(|i| i.is_empty() || &*i == CONTROL)
+}
+
+/// Whether a control call lets search cover, show or remember more, or gives out the lists of
+/// folders: not for sandboxed apps. The names of files they get from `Match` as before.
+fn widens(member: &str, msg: &Message) -> bool {
+    match member {
+        "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" => true,
+        "SetEnabled" | "SetHidden" | "SetRememberOpens" => msg.read1::<bool>().unwrap_or(true),
+        _ => false,
+    }
 }
 
 /// The arguments each method takes, checked whole before anything is done.

@@ -13,6 +13,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod bus;
+pub mod caller;
 pub mod confine;
 pub mod content;
 pub mod crawl;
