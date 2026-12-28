@@ -263,7 +263,9 @@ the page says "connected to a network", never "online".
 - **Screen reader:** every control has `Accessible.name`; swatches and tier cards are
   radio buttons with names ("Sage, selected"); headings use the heading role. Checked by
   a QML test that walks every page. Orca ships from step 3a (owner
-  decision 6); in a VM it read Welcome's pages and buttons, and the installer's, which runs as root.
+  decision 6); in a VM it read Welcome's pages and buttons, and the installer's. The installer
+  runs as root and is on the accessibility bus only because `vesper-install` hands its address
+  over: by itself Qt finds it there only with `dbus-x11` installed, which the image doesn't have.
   Limits, which the README states: Orca's own key commands may not work in every app (KWin
   has the accessibility keyboard interface they need on Wayland only from Plasma 6.4; trixie
   has 6.3), the login screen doesn't speak, and the live session's choice isn't carried over
