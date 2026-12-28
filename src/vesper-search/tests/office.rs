@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use common::TempDir;
 use miniz_oxide::deflate::compress_to_vec;
-use vesper_search::extract::{FILE_TIME, Group, MAX_OFFICE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker};
+use vesper_search::extract::{FILE_TIME, Group, Kind, MAX_OFFICE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker};
 use vesper_search::office;
 use vesper_search::zip::{MAX_MEMBER, MAX_UNPACKED, Source, Zip};
 
@@ -293,7 +293,7 @@ fn files_by_microsoft_s_programs_are_read() {
 /// The program itself, locked in: what it needs from the system it may do.
 #[test]
 fn the_helper_reads_one_office_file_and_ends() {
-    let helper = || Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search"))).unwrap();
+    let helper = || Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search")), Kind::Own).unwrap();
     for name in ["letter.odt", "letter.fodt", "table.xlsx", "powerpoint.pptx"] {
         let file = File::open(fixture(name)).unwrap();
         let mut worker = helper();
@@ -584,7 +584,7 @@ fn a_text_that_is_long_is_cut_and_says_so() {
     // And what the helper answers is what is kept.
     let dir = TempDir::new();
     fs::write(dir.path("a.docx"), &long).unwrap();
-    let mut worker = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search"))).unwrap();
+    let mut worker = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search")), Kind::Own).unwrap();
     let file = File::open(dir.path("a.docx")).unwrap();
     let Outcome::Text { text, partial } = worker.read(&file, Group::Office, FILE_TIME) else {
         panic!("no text")
@@ -598,7 +598,7 @@ fn passwords_and_keys_are_noticed() {
     let secret = |file: &[u8]| {
         let dir = TempDir::new();
         fs::write(dir.path("a"), file).unwrap();
-        let mut worker = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search"))).unwrap();
+        let mut worker = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search")), Kind::Own).unwrap();
         worker.read(&File::open(dir.path("a")).unwrap(), Group::Office, FILE_TIME)
             == Outcome::Skipped(Skip::Secret)
     };
@@ -964,7 +964,7 @@ fn the_helper_stands_the_worst() {
     for (i, file) in worst.iter().enumerate() {
         let path = dir.path(&format!("{i}"));
         fs::write(&path, file).unwrap();
-        let mut worker = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search"))).unwrap();
+        let mut worker = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search")), Kind::Own).unwrap();
         let start = Instant::now();
         let got = worker.read(&File::open(path).unwrap(), Group::Office, FILE_TIME);
         println!("{i}: {:?}", start.elapsed());

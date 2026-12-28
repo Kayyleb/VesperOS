@@ -998,7 +998,7 @@ Item {
                 const overlay = Controls.Overlay.overlay
                 tryVerify(() => buttonAt(overlay, "Turn On") && buttonAt(overlay, "Turn On").enabled, 3000, "the dialog")
                 // What is read, where the copy is, and what that means.
-                for (const said of ["text, code, office files, EPUB books and saved web pages", "~/.local/state/vesper/search", "can't recognize every secret",
+                for (const said of ["text, code, office files, PDFs, EPUB books and saved web pages", "~/.local/state/vesper/search", "can't recognize every secret",
                                     "Nothing leaves this computer", "If your disk isn't encrypted"])
                     verify(asked(said), said)
                 // Nothing is turned on before the user says so, nor after Cancel.
@@ -1029,8 +1029,9 @@ Item {
                                   return said.height > 0 && y >= 0 && y + said.height <= app.contentItem.height + 1 }, 3000)
                 const text = "Text files and code"
                 const office = "Word, Excel, PowerPoint and LibreOffice documents"
-                checkAction("SetContentTypes", () => toggle("EPUB books"), "as", [["text", "office", "html"]])
-                checkAction("SetContentTypes", () => toggle("Saved web pages"), "as", [["text", "office"]])
+                checkAction("SetContentTypes", () => toggle("EPUB books"), "as", [["text", "office", "html", "pdf"]])
+                checkAction("SetContentTypes", () => toggle("Saved web pages"), "as", [["text", "office", "pdf"]])
+                checkAction("SetContentTypes", () => toggle("PDF documents"), "as", [["text", "office"]])
                 checkAction("SetContentTypes", () => toggle(text), "as", [["office"]])
                 compare(buttonAt(page, text).checked, false)
                 // The last one stays: to read none, there is the switch.
@@ -1042,9 +1043,9 @@ Item {
 
             // A newer daemon may read types that this page has no name for.
             function test_unknownTypeIsKept() {
-                documents({}, {content_types: ["text", "pdf"]})
-                checkAction("SetContentTypes", () => toggle("Text files and code"), "as", [["pdf"]])
-                checkAction("SetContentTypes", () => toggle("Word, Excel, PowerPoint and LibreOffice documents"), "as", [["pdf", "office"]])
+                documents({}, {content_types: ["text", "mail"]})
+                checkAction("SetContentTypes", () => toggle("Text files and code"), "as", [["mail"]])
+                checkAction("SetContentTypes", () => toggle("Word, Excel, PowerPoint and LibreOffice documents"), "as", [["mail", "office"]])
             }
 
             function test_documentsFolders() {

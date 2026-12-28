@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::content;
-use crate::extract::{HELLO_TIME, Worker};
+use crate::extract::{HELLO_TIME, Kind, Worker};
 use crate::inotify::Inotify;
 use crate::live::{Engine, Gate, Notify, STEP};
 use crate::mime::MimeTable;
@@ -313,23 +313,25 @@ pub struct WriterSetup {
 /// Who starts the helpers that read documents.
 #[derive(Clone)]
 pub enum HelpersFrom {
-    /// systemd, when this socket is connected to.
+    /// systemd, when their sockets in this folder are connected to.
     Units(PathBuf),
     /// This program itself, as the command line does.
     Here,
 }
 
 impl HelpersFrom {
-    /// systemd's, whose socket is in the user's runtime folder.
+    /// systemd's, whose sockets are in the user's runtime folder.
     pub fn units() -> HelpersFrom {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
-        HelpersFrom::Units(Path::new(&runtime).join(crate::extract_unit::SOCKET))
+        HelpersFrom::Units(runtime.into())
     }
 
-    fn start(&self) -> io::Result<Worker> {
+    fn start(&self, kind: Kind) -> io::Result<Worker> {
         match self {
-            HelpersFrom::Units(socket) => Worker::connect(socket, HELLO_TIME),
-            HelpersFrom::Here => Worker::spawn(&std::env::current_exe()?),
+            HelpersFrom::Units(folder) => {
+                Worker::connect(&folder.join(crate::extract_unit::socket(kind)), kind, HELLO_TIME)
+            }
+            HelpersFrom::Here => Worker::spawn(&std::env::current_exe()?, kind),
         }
     }
 }
@@ -348,8 +350,8 @@ pub fn spawn_writer(setup: WriterSetup, policy: Policy) -> io::Result<Writer> {
         setup.notes.clone(),
         Arc::clone(&setup.bus_wake),
     );
-    let start = move || {
-        helpers.start().inspect_err(|_| {
+    let start = move |kind| {
+        helpers.start(kind).inspect_err(|_| {
             let _ = notes.send(Note::NeedHelpers);
             bus_wake.wake();
         })
@@ -1261,7 +1263,7 @@ mod tests {
             },
             rx,
             wake,
-            readers: Readers::start(|| Err(io::Error::other("none")), || ()).unwrap(),
+            readers: Readers::start(|_| Err(io::Error::other("none")), || ()).unwrap(),
             deferred: Vec::new(),
             paused: false,
             choice: Arc::default(),

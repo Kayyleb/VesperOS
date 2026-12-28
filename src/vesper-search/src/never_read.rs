@@ -128,6 +128,10 @@ pub struct NeverRead {
     private: Vec<PathBuf>,
     /// The types that are read, if the user chose, and what tells a file's type.
     types: Option<(Vec<Group>, Arc<MimeTable>)>,
+    /// Whether PDFs can be read here ([`crate::pdf::is_possible`]).
+    pdf: bool,
+    /// They can't: what tells which files are PDFs.
+    no_pdf: Option<Arc<MimeTable>>,
 }
 
 impl NeverRead {
@@ -158,6 +162,8 @@ impl NeverRead {
             dev,
             private,
             types: None,
+            pdf: crate::pdf::is_possible(),
+            no_pdf: None,
         })
     }
 
@@ -174,9 +180,28 @@ impl NeverRead {
     /// folder may be on a network drive that doesn't answer. `table` tells the files' types.
     pub fn with(mut self, choice: &Choice, table: &Arc<MimeTable>) -> NeverRead {
         self.types = choice.types.clone().map(|types| (types, Arc::clone(table)));
+        if !self.pdf {
+            self.no_pdf = Some(Arc::clone(table));
+        }
         self.private.extend_from_slice(&choice.excludes);
         self.private.sort();
         self.private.dedup();
+        self
+    }
+
+    /// Whether PDFs would be read if this computer could.
+    pub fn misses_pdf(&self) -> bool {
+        let chosen = self
+            .types
+            .as_ref()
+            .is_none_or(|(types, _)| types.contains(&Group::Pdf));
+        self.no_pdf.is_some() && chosen
+    }
+
+    /// As on a computer that can read PDFs, or can't, for the tests. Before [`NeverRead::with`].
+    #[doc(hidden)]
+    pub fn if_pdf_can_be_read(mut self, pdf: bool) -> NeverRead {
+        self.pdf = pdf;
         self
     }
 
@@ -234,6 +259,10 @@ impl NeverRead {
         if secret_file_name(name) {
             return Some(Why::SecretName);
         }
+        let is_pdf = |table: &Arc<MimeTable>| group_of(table, name.as_bytes()) == Some(Group::Pdf);
+        if self.no_pdf.as_ref().is_some_and(is_pdf) {
+            return Some(Why::NotChosen);
+        }
         let (types, table) = self.types.as_ref()?;
         // Nor one that is no document: it may have been one of a type that isn't chosen, and its
         // text still be there under another name.
@@ -243,6 +272,9 @@ impl NeverRead {
 
     /// Whether documents of the type called `name` ([`Group::name`]) are read.
     pub fn reads(&self, name: &str) -> bool {
+        if self.no_pdf.is_some() && name == Group::Pdf.name() {
+            return false;
+        }
         let Some((types, _)) = &self.types else {
             return true;
         };
@@ -462,6 +494,36 @@ pub fn secret_table(text: &str) -> bool {
         let headings: Vec<String> = l.split('\t').map(heading).collect();
         names_password_and_user(&headings.join("\t"))
     })
+}
+
+/// The same for a PDF, whose text has no tabs: of a table's row it may be a word a line, or all in
+/// one. So this looks for lines of nothing but headings, right after each other. In sentences the
+/// two words are often side by side ("Reset your account password").
+pub fn secret_headings(text: &str) -> bool {
+    let (mut password, mut user) = (false, false);
+    for line in text.lines() {
+        for word in line.split(|c: char| c.is_whitespace() || "/|,;:".contains(c)) {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            match word.as_str() {
+                "password" | "passwords" | "passwd" | "pass" | "pwd" => password = true,
+                "user" | "username" | "user-name" | "users" | "login" | "email" | "e-mail" | "account" => {
+                    user = true
+                }
+                // What else is in the first row of such a table.
+                "" | "name" | "site" | "website" | "web" | "url" | "service" | "system" | "app" | "title"
+                | "address" | "note" | "notes" | "pin" | "id" | "no" | "nr" | "old" | "new" | "date"
+                | "type" | "link" => {}
+                _ => {
+                    (password, user) = (false, false);
+                    break;
+                }
+            }
+        }
+        if password && user {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether this line has the names of two columns, one for the password and one for the user.

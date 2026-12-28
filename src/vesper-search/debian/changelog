@@ -1,3 +1,11 @@
+vesper-search (0.1.18-1+deb13) trixie; urgency=medium
+
+  * Search inside documents also reads PDFs, with pdftotext in a locked-down
+    helper of its own. Switched on, it reads those that are there now, unless
+    types were chosen. Without the kernel's Landlock, PDFs aren't read.
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 03:44:10 +0000
+
 vesper-search (0.1.17-1+deb13) trixie; urgency=medium
 
   * Search inside documents also reads EPUB books and saved web pages.

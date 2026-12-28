@@ -20,11 +20,14 @@ Architecture: any
 Depends:
  kde-cli-tools,
  libsqlite3-0 (>= 3.42.0),
+# pdftotext, and the letters of East Asian fonts.
+ poppler-data,
+ poppler-utils,
  ${misc:Depends},
  ${shlibs:Depends},
 # Rust's standard library is inside the program; debian/rules fills in its source.
 Static-Built-Using: ${rust:Static-Built-Using}
-Description: Vesper's file-name index
+Description: Vesper's file search
  Indexes file and folder names in the user's home folder for the Vesper
- launcher. Names and paths only, never file contents; nothing leaves the
- computer.
+ launcher, and, only if turned on, the text of their documents. Nothing
+ leaves the computer.

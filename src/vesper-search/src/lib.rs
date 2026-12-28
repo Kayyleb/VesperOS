@@ -36,6 +36,7 @@ pub mod live;
 pub mod mime;
 pub mod never_read;
 pub mod office;
+pub mod pdf;
 pub mod policy;
 pub mod query;
 pub mod reading;

@@ -1336,13 +1336,15 @@ impl Bus<'_> {
     /// Has systemd listen for the daemon's calls for helpers that read documents. Harmless if it
     /// does already. Nobody waits for the answer: the thread that needs them tries again.
     fn listen_for_helpers(&self) {
-        if let Ok(m) = Message::new_method_call(
-            "org.freedesktop.systemd1",
-            "/org/freedesktop/systemd1",
-            "org.freedesktop.systemd1.Manager",
-            "StartUnit",
-        ) {
-            self.send(m.append2("vesper-search-extract.socket", "replace"));
+        for unit in ["vesper-search-extract.socket", "vesper-search-extract-pdf.socket"] {
+            if let Ok(m) = Message::new_method_call(
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "StartUnit",
+            ) {
+                self.send(m.append2(unit, "replace"));
+            }
         }
     }
 

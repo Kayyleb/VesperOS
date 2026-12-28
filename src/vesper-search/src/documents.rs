@@ -116,6 +116,9 @@ pub fn group_of(table: &MimeTable, name: &[u8]) -> Option<Group> {
     if mime.eq_ignore_ascii_case("application/epub+zip") {
         return Some(Group::Ebook);
     }
+    if mime.eq_ignore_ascii_case("application/pdf") {
+        return Some(Group::Pdf);
+    }
     if HTML.iter().any(|html| mime.eq_ignore_ascii_case(html)) {
         return Some(Group::Html);
     }

@@ -1,6 +1,7 @@
 //! extract_worker.rs
 //!
-//! The helper that reads documents: `vesper-search extract-worker`. It locks itself in
+//! The helper that reads documents: `vesper-search extract-worker`, and for PDFs
+//! `vesper-search extract-pdf-worker`, which starts `pdftotext`. It locks itself in
 //! ([`crate::confine`]), says hello, and then gets one open file at a time over the socket
 //! that is its standard input, and answers each with its text or why there is none.
 //! `extract.rs` has the other end and describes the messages.
@@ -15,39 +16,69 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::path::Path;
 
-use crate::confine::confine;
+use crate::confine::{Confined, confine, confine_but};
 use crate::extract::{
-    CHUNK, End, FILES, Group, HELLO, Hello, MAX_FILE, MAX_OFFICE, MAX_READ, MAX_TEXT, REQUEST, Skip,
+    CHUNK, End, FILES, Group, HELLO, Hello, Kind, MAX_FILE, MAX_OFFICE, MAX_READ, MAX_TEXT, REQUEST, Skip,
     TEXT_FRAME, frame, parse_request,
 };
 use crate::text_file;
-use crate::{epub, html, office};
+use crate::{epub, html, office, pdf};
 
 /// Reads a document: fills the text and says how it ended.
 pub type Reader = dyn FnMut(Group, &File, &mut String) -> End;
 
 /// The helper's whole life. Never returns.
-pub fn main() -> ! {
-    run(&mut read_document)
+pub fn main(kind: Kind) -> ! {
+    match kind {
+        Kind::Own => run(&mut read_document),
+        Kind::Pdf => run_pdf(Path::new(pdf::PROGRAM)),
+    }
+}
+
+/// [`main`] for PDFs with another program: the tests' own, which does what one that was taken over
+/// would.
+#[doc(hidden)]
+pub fn run_pdf(program: &Path) -> ! {
+    let mut read = |group, file: &File, text: &mut String| match group {
+        Group::Pdf => match pdf::read(file, program) {
+            Ok(read) => keep(group, read, text),
+            // Without a word: what the file did to the program is for the caller to note.
+            // SAFETY: ends the process.
+            Err(_) => unsafe { libc::_exit(1) },
+        },
+        _ => End::Skipped(Skip::Unknown),
+    };
+    live(&|| confine_but(program), &mut read)
 }
 
 /// [`main`] with another reader: the tests' own, which do what a crafted file would.
 #[doc(hidden)]
 pub fn run(reader: &mut Reader) -> ! {
-    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(reader)));
+    live(&confine, reader)
+}
+
+fn live(
+    lock: &dyn Fn() -> io::Result<Confined>,
+    reader: &mut (dyn FnMut(Group, &File, &mut String) -> End + '_),
+) -> ! {
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(lock, reader)));
     // Straight out: the usual way makes system calls that aren't on the list.
     let code = if matches!(ended, Ok(Ok(()))) { 0 } else { 1 };
     // SAFETY: ends the process.
     unsafe { libc::_exit(code) }
 }
 
-fn serve(reader: &mut Reader) -> io::Result<()> {
+fn serve(
+    lock: &dyn Fn() -> io::Result<Confined>,
+    reader: &mut (dyn FnMut(Group, &File, &mut String) -> End + '_),
+) -> io::Result<()> {
     if !is_stream_socket(libc::STDIN_FILENO) {
         eprintln!("vesper-search: extract-worker is started by the index, not by hand");
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let confined = confine()?;
+    let confined = lock()?;
     // SAFETY: standard input stays open until the process ends.
     let socket = unsafe { BorrowedFd::borrow_raw(libc::STDIN_FILENO) };
     send(socket, &Hello::of(confined).bytes())?;
@@ -84,6 +115,8 @@ fn read_document(group: Group, file: &File, text: &mut String) -> End {
         Group::Office => keep(group, office::read(file, MAX_OFFICE), text),
         Group::Ebook => keep(group, epub::read(file, MAX_OFFICE), text),
         Group::Html => keep(group, read_page(file), text),
+        // Another helper's.
+        Group::Pdf => End::Skipped(Skip::Unknown),
     }
 }
 
@@ -210,6 +243,12 @@ fn receive(socket: BorrowedFd) -> io::Result<Option<(Option<Group>, File)>> {
     Ok(Some((group, File::from(file))))
 }
 
+#[cfg(target_os = "linux")]
+const CLOSE_ON_EXEC: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+/// There is no such flag elsewhere.
+#[cfg(not(target_os = "linux"))]
+const CLOSE_ON_EXEC: libc::c_int = 0;
+
 fn receive_some(socket: BorrowedFd, into: &mut [u8]) -> io::Result<(usize, Option<OwnedFd>)> {
     // Room for one descriptor, aligned as the kernel wants it. Any more are dropped by it: the
     // length given is without the padding (`CMSG_SPACE`), which would hold a second one.
@@ -227,7 +266,8 @@ fn receive_some(socket: BorrowedFd, into: &mut [u8]) -> io::Result<(usize, Optio
         msg.msg_control = control.as_mut_ptr().cast();
         msg.msg_controllen = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
         let n = loop {
-            let n = libc::recvmsg(socket.as_raw_fd(), &raw mut msg, 0);
+            // A program that this helper starts gets its input and nothing else.
+            let n = libc::recvmsg(socket.as_raw_fd(), &raw mut msg, CLOSE_ON_EXEC);
             if n >= 0 {
                 break n as usize;
             }

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use common::{Allow, FakeNotify, TempDir, changed, drain, set_mtime};
 use vesper_search::content::{Budget, Due, Shown, search_content};
-use vesper_search::extract::{End, Group, Worker};
+use vesper_search::extract::{End, Group, Kind, Worker};
 use vesper_search::extract_worker;
 use vesper_search::live::{Engine, Event};
 use vesper_search::mime::MimeTable;
@@ -71,7 +71,7 @@ fn breakable() -> io::Result<Worker> {
 
 fn table() -> Arc<MimeTable> {
     let globs = b"50:text/plain:*.txt\n50:image/png:*.png\n\
-        50:application/vnd.oasis.opendocument.text-flat-xml:*.fodt\n";
+        50:application/vnd.oasis.opendocument.text-flat-xml:*.fodt\n50:application/pdf:*.pdf\n";
     Arc::new(MimeTable::parse(globs, b""))
 }
 
@@ -117,10 +117,10 @@ struct Home {
 impl Home {
     /// `files` are names and texts; each changed a second after the one before, long ago.
     fn new(files: &[(&str, &str)]) -> Home {
-        Home::with(files, || Worker::spawn(Path::new(PROGRAM)))
+        Home::with(files, || Worker::spawn(Path::new(PROGRAM), Kind::Own))
     }
 
-    fn with(files: &[(&str, &str)], start: impl FnMut() -> io::Result<Worker> + Send + 'static) -> Home {
+    fn with(files: &[(&str, &str)], mut start: impl FnMut() -> io::Result<Worker> + Send + 'static) -> Home {
         let dir = TempDir::new();
         let home = dir.dir("home");
         for (i, (name, text)) in files.iter().enumerate() {
@@ -136,9 +136,12 @@ impl Home {
         engine.follow_texts(never(&home, &chosen));
         let reading = reading(content, &home, &chosen);
         let (wake, woken) = channel();
-        let readers = Readers::start(start, move || {
-            let _ = wake.send(());
-        })
+        let readers = Readers::start(
+            move |_| start(),
+            move || {
+                let _ = wake.send(());
+            },
+        )
         .unwrap();
         Home {
             dir,
@@ -149,6 +152,16 @@ impl Home {
             chosen,
             roots: Vec::new(),
         }
+    }
+
+    /// Has its documents read by other helpers.
+    fn rewire(&mut self, start: impl FnMut(Kind) -> io::Result<Worker> + Send + 'static) {
+        let (wake, woken) = channel();
+        self.readers = Readers::start(start, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        self.woken = woken;
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -478,7 +491,7 @@ fn a_file_changed_without_a_word_waits_by_its_own_time() {
     let count = Arc::clone(&started);
     let mut home = Home::with(&[("mapped.txt", "armadillo")], move || {
         count.fetch_add(1, Ordering::Relaxed);
-        Worker::spawn(Path::new(PROGRAM))
+        Worker::spawn(Path::new(PROGRAM), Kind::Own)
     });
     home.reading.limits.settled = Duration::from_secs(10);
     let file = home.path("mapped.txt");
@@ -506,7 +519,7 @@ fn a_file_changed_without_a_word_waits_by_its_own_time() {
 fn a_file_changed_without_a_word_as_it_is_read_waits_too() {
     let mut home = Home::with(&[("mapped.txt", "armadillo")], || {
         std::thread::sleep(Duration::from_millis(700));
-        Worker::spawn(Path::new(PROGRAM))
+        Worker::spawn(Path::new(PROGRAM), Kind::Own)
     });
     // The first task has the file open and waits for its helper; the second opens it after that.
     home.send();
@@ -1177,7 +1190,7 @@ fn read_while(name: &str, meanwhile: impl Fn(&Path) + Send + 'static) -> Home {
         if let Some(home) = theirs.lock().unwrap().take() {
             meanwhile(&home);
         }
-        Worker::spawn(Path::new(PROGRAM))
+        Worker::spawn(Path::new(PROGRAM), Kind::Own)
     });
     *place.lock().unwrap() = Some(home.path(""));
     home.read();
@@ -1279,6 +1292,102 @@ fn a_home_folder_for_keys_is_not_read_and_the_status_says_why() {
     assert!(Reason::PrivateHome.text().is_some());
 }
 
+/// PDFs have a helper of their own: when only that one can't be started, they wait alone.
+#[test]
+fn without_the_helper_for_pdfs_all_else_is_read() {
+    let works = Arc::new(AtomicBool::new(false));
+    // The PDFs are the newest, so they come first.
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.pdf", "pangolin"), ("c.pdf", "okapi")]);
+    let now = Arc::clone(&works);
+    home.rewire(move |kind| {
+        if kind == Kind::Own || now.load(Ordering::SeqCst) {
+            breakable()
+        } else {
+            Err(io::ErrorKind::NotFound.into())
+        }
+    });
+    let (folder, chosen) = (home.path(""), Arc::clone(&home.chosen));
+    home.reading = Reading::new(home.dir.path("content.sqlite"), table(), move || {
+        let never = NeverRead::new(&folder, &|_| None)?.if_pdf_can_be_read(true);
+        Ok(never.with(&chosen.lock().unwrap(), &table()))
+    });
+    home.reading.limits = at_once();
+    let until = Instant::now() + Duration::from_secs(30);
+    while home.reading.state(false).1 != Reason::NoPdfHelper {
+        assert!(Instant::now() < until, "{:?}", home.reading.state(false));
+        assert_ne!(home.state(), State::Error);
+        if home.step(true).is_none_or(|wait| !wait.is_zero()) {
+            let _ = home.woken.recv_timeout(Duration::from_millis(100));
+        }
+    }
+    assert!(home.found("armadillo"), "it didn't wait for them");
+    assert_eq!(home.counts(), (1, 0, 2), "they wait, and nothing is blamed");
+
+    // Taken out, they aren't missed.
+    home.chosen.lock().unwrap().types = Some(vec![Group::Text]);
+    home.reading.never_changed();
+    let (_, why) = home.reading.state(false);
+    assert_ne!(why, Reason::NoPdfHelper, "at once, not when it next reads");
+    home.read();
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+    home.chosen.lock().unwrap().types = None;
+    home.reading.never_changed();
+
+    works.store(true, Ordering::SeqCst);
+    home.reading.read_now();
+    home.read();
+    assert!(home.found("pangolin") && home.found("okapi"));
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+}
+
+/// Without Landlock (or `pdftotext`) PDFs aren't even opened, texts read earlier go, and the status
+/// says so to those who would have them read.
+#[test]
+fn where_pdfs_can_not_be_read_safely_they_are_not_read_at_all() {
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.pdf", "pangolin")]);
+    let kinds = Arc::clone(&started);
+    home.rewire(move |kind| {
+        kinds.lock().unwrap().push(kind);
+        breakable()
+    });
+    let possible = Arc::new(AtomicBool::new(false));
+    let (folder, chosen, now) = (home.path(""), Arc::clone(&home.chosen), Arc::clone(&possible));
+    home.reading = Reading::new(home.dir.path("content.sqlite"), table(), move || {
+        let never = NeverRead::new(&folder, &|_| None)?.if_pdf_can_be_read(now.load(Ordering::SeqCst));
+        Ok(never.with(&chosen.lock().unwrap(), &table()))
+    });
+    home.reading.limits = at_once();
+
+    home.read();
+    assert!(home.found("armadillo") && !home.found("pangolin"));
+    assert_eq!(home.counts(), (1, 0, 0), "it isn't waiting either");
+    assert_eq!(
+        *started.lock().unwrap(),
+        [Kind::Own],
+        "no helper was asked for it"
+    );
+    assert_eq!(home.reading.state(false), (State::Current, Reason::NoPdf));
+
+    possible.store(true, Ordering::SeqCst);
+    home.reading.never_changed();
+    home.read();
+    assert!(home.found("armadillo") && home.found("pangolin"));
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+    assert!(started.lock().unwrap().contains(&Kind::Pdf));
+
+    possible.store(false, Ordering::SeqCst);
+    home.reading.never_changed();
+    home.read();
+    assert!(home.found("armadillo") && !home.found("pangolin"));
+
+    // Nobody misses what they didn't choose.
+    home.chosen.lock().unwrap().types = Some(vec![Group::Text]);
+    home.reading.never_changed();
+    home.read();
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+}
+
 #[test]
 fn a_rebuilt_names_index_keeps_the_texts() {
     let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
@@ -1316,6 +1425,9 @@ fn numbers_become_states_and_reasons() {
         Reason::NoIndex,
         Reason::IndexError,
         Reason::PrivateHome,
+        Reason::NotDeleted,
+        Reason::NoPdf,
+        Reason::NoPdfHelper,
     ] {
         assert_eq!(Reason::from_number(reason as u8), reason);
     }

@@ -13,6 +13,8 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "common/pdf.rs"]
+mod made;
 
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -23,12 +25,25 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::TempDir;
-use vesper_search::extract::{End, FILE_TIME, Fail, Group, Helpers, Outcome, Worker};
-use vesper_search::extract_unit::SOCKET;
+use vesper_search::extract::{End, FILE_TIME, Fail, Group, Helpers, Kind, Outcome, Skip, Worker};
 use vesper_search::extract_worker;
 
-const SERVICE: &str = include_str!("../data/vesper-search-extract@.service");
-const SOCKET_UNIT: &str = include_str!("../data/vesper-search-extract.socket");
+/// The name of a kind of helper's units, its service and its socket.
+fn units(kind: Kind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        Kind::Own => (
+            "vesper-search-extract",
+            include_str!("../data/vesper-search-extract@.service"),
+            include_str!("../data/vesper-search-extract.socket"),
+        ),
+        Kind::Pdf => (
+            "vesper-search-extract-pdf",
+            include_str!("../data/vesper-search-extract-pdf@.service"),
+            include_str!("../data/vesper-search-extract-pdf.socket"),
+        ),
+    }
+}
+
 const DAEMON: &str = include_str!("../data/vesper-search.service");
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -62,14 +77,35 @@ extern "C" fn other_roles() {
             End::All
         })
     }
+    // The helper for PDFs, and then as the `pdftotext` that it starts.
+    if std::env::var_os("VESPER_TEST_PDF_HELPER").is_some() {
+        extract_worker::run_pdf(&std::env::current_exe().unwrap());
+    }
+    if std::env::args().nth(1).is_some_and(|a| a == "-enc") {
+        let orders = io::read_to_string(io::stdin()).unwrap();
+        print!("{}", as_pdftotext(orders.trim()));
+        io::Write::flush(&mut io::stdout()).unwrap();
+        std::process::exit(0);
+    }
     if let Some(file) = std::env::var_os("VESPER_TEST_AS_DAEMON") {
-        let mut worker = Worker::connect(&socket(), PATIENCE).unwrap();
+        let mut worker = Worker::connect(&socket(Kind::Own), Kind::Own, PATIENCE).unwrap();
         let outcome = worker.read(&File::open(file).unwrap(), Group::Text, FILE_TIME);
         let pid = worker.pid();
         worker.end();
         println!("{outcome:?}, gone: {}", is_gone(pid));
         std::process::exit(0);
     }
+}
+
+/// What a taken-over `pdftotext` tries.
+fn as_pdftotext(orders: &str) -> String {
+    if let Some(name) = orders.strip_prefix("send ") {
+        // Ended here, by the filter.
+        let (ours, _theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        return format!("{:?}", ours.send_to(b"forged by a test", name));
+    }
+    let seen: Vec<bool> = orders.lines().map(|path| Path::new(path).exists()).collect();
+    format!("{seen:?}")
 }
 
 /// Whether a process is gone, or only its number is left, until systemd has asked how it ended.
@@ -230,8 +266,8 @@ fn runtime() -> PathBuf {
         .into()
 }
 
-fn socket() -> PathBuf {
-    runtime().join(SOCKET)
+fn socket(kind: Kind) -> PathBuf {
+    runtime().join(vesper_search::extract_unit::socket(kind))
 }
 
 fn systemctl(args: &[&str]) -> String {
@@ -244,49 +280,39 @@ fn systemctl(args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// The units, with this program or the real one in the place of the installed one.
-struct Units;
+/// One kind's units, with this program or the real one in the place of the installed one.
+struct Units(&'static str);
 
 impl Units {
-    fn start(program: &Path, more: &str) -> Units {
+    fn start(kind: Kind, program: &Path, more: &str) -> Units {
         let folder = runtime().join("systemd/user");
         fs::create_dir_all(&folder).unwrap();
+        let (name, unit, socket) = units(kind);
         // Programs in home can't be started with ProtectHome: it is shown to the unit elsewhere.
-        let service = SERVICE.replace("ExecStart=/usr/bin/vesper-search", "ExecStart=/tmp/helper");
-        assert_ne!(service, SERVICE);
+        let service = unit.replace("ExecStart=/usr/bin/vesper-search", "ExecStart=/tmp/helper");
+        assert_ne!(service, unit);
         let service = format!(
             "{service}\nBindReadOnlyPaths={}:/tmp/helper\n{more}\n",
             program.display()
         );
-        fs::write(folder.join("vesper-search-extract@.service"), service).unwrap();
-        fs::write(folder.join("vesper-search-extract.socket"), SOCKET_UNIT).unwrap();
-        let units = Units;
+        let units = Units(name);
+        fs::write(folder.join(format!("{name}@.service")), service).unwrap();
+        fs::write(folder.join(format!("{name}.socket")), socket).unwrap();
         systemctl(&["daemon-reload"]);
-        systemctl(&["restart", "vesper-search-extract.socket"]);
+        systemctl(&["restart", &format!("{name}.socket")]);
         units
     }
 
-    fn running() -> usize {
-        systemctl(&[
-            "list-units",
-            "--no-legend",
-            "--plain",
-            "--all",
-            "vesper-search-extract@*",
-        ])
-        .lines()
-        .count()
+    fn list(&self) -> String {
+        let all = format!("{}@*", self.0);
+        systemctl(&["list-units", "--no-legend", "--plain", "--all", &all])
     }
 
     /// Waits for systemd to have cleared up after all of them.
-    fn none_left() {
+    fn none_left(&self) {
         let until = Instant::now() + PATIENCE;
-        while Units::running() > 0 {
-            assert!(
-                Instant::now() < until,
-                "a helper's unit stays: {}",
-                systemctl(&["list-units", "--all", "vesper-search-extract@*"])
-            );
+        while self.list().lines().count() > 0 {
+            assert!(Instant::now() < until, "a helper's unit stays: {}", self.list());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -295,20 +321,46 @@ impl Units {
 impl Drop for Units {
     fn drop(&mut self) {
         let user = |args: &[&str]| drop(Command::new("systemctl").arg("--user").args(args).output());
-        user(&[
-            "stop",
-            "vesper-search-extract.socket",
-            "vesper-search-extract@*.service",
-        ]);
-        for unit in ["vesper-search-extract@.service", "vesper-search-extract.socket"] {
+        let (socket, services) = (format!("{}.socket", self.0), format!("{}@*.service", self.0));
+        user(&["stop", &socket, &services]);
+        for unit in [socket, format!("{}@.service", self.0)] {
             let _ = fs::remove_file(runtime().join("systemd/user").join(unit));
         }
         user(&["daemon-reload"]);
     }
 }
 
+/// The group of a helper's unit, which has the unit's name.
+fn group_of(worker: &Worker) -> PathBuf {
+    let group = fs::read_to_string(format!("/proc/{}/cgroup", worker.pid())).unwrap();
+    Path::new("/sys/fs/cgroup").join(group.trim().strip_prefix("0::/").unwrap())
+}
+
+/// The unit's own limits hold for it, in the user's manager too.
+fn has_its_limits(group: &Path) {
+    for (limit, value) in [
+        ("memory.max", "805306368"),
+        ("memory.swap.max", "0"),
+        ("pids.max", "4"),
+    ] {
+        let is = fs::read_to_string(group.join(limit)).unwrap();
+        assert_eq!(is.trim(), value, "{limit}");
+    }
+}
+
+/// One that did its work ends well, and leaves nothing in the journal.
+fn left_no_word(group: &Path) {
+    let unit = group.file_name().unwrap().to_str().unwrap();
+    let journal = Command::new("journalctl")
+        .args(["--user", "-b", "-q", "-o", "cat", "-u", unit])
+        .output()
+        .unwrap();
+    let journal = String::from_utf8_lossy(&journal.stdout).into_owned();
+    assert!(journal.is_empty(), "{journal}");
+}
+
 fn connect() -> io::Result<Worker> {
-    Worker::connect(&socket(), PATIENCE)
+    Worker::connect(&socket(Kind::Own), Kind::Own, PATIENCE)
 }
 
 /// A file whose first letter tells this program, as a helper, what to do.
@@ -340,6 +392,7 @@ fn helpers_of_systemd_are_locked_in_and_ended() {
     fs::write(&tmp, "canary").unwrap();
     let result = std::panic::catch_unwind(|| {
         the_real_helper();
+        the_real_helper_for_pdfs();
         a_helper_taken_over(&canary);
     });
     fs::remove_file(&canary).unwrap();
@@ -348,7 +401,7 @@ fn helpers_of_systemd_are_locked_in_and_ended() {
 }
 
 fn the_real_helper() {
-    let _units = Units::start(Path::new(env!("CARGO_BIN_EXE_vesper-search")), "");
+    let units = Units::start(Kind::Own, Path::new(env!("CARGO_BIN_EXE_vesper-search")), "");
     let dir = TempDir::new();
 
     let began = Instant::now();
@@ -363,40 +416,20 @@ fn the_real_helper() {
         );
     }
 
-    // The unit's own limits hold for it, in the user's manager too.
-    let group = fs::read_to_string(format!("/proc/{}/cgroup", worker.pid())).unwrap();
-    let group = Path::new("/sys/fs/cgroup").join(group.trim().strip_prefix("0::/").unwrap());
-    for (limit, value) in [
-        ("memory.max", "805306368"),
-        ("memory.swap.max", "0"),
-        ("pids.max", "4"),
-    ] {
-        assert_eq!(
-            fs::read_to_string(group.join(limit)).unwrap().trim(),
-            value,
-            "{limit}"
-        );
-    }
-
-    // One that did its work ends well, and leaves nothing in the journal.
-    let unit = group.file_name().unwrap().to_str().unwrap().to_string();
+    let group = group_of(&worker);
+    has_its_limits(&group);
     drop(worker);
-    Units::none_left();
-    let journal = Command::new("journalctl")
-        .args(["--user", "-b", "-q", "-o", "cat", "-u", &unit])
-        .output()
-        .unwrap();
-    let journal = String::from_utf8_lossy(&journal.stdout).into_owned();
-    assert!(journal.is_empty(), "{journal}");
+    units.none_left();
+    left_no_word(&group);
     let worker = connect().unwrap();
 
     // Two at a time, and a third when one is done.
     let second = connect().unwrap();
     assert!(connect().is_err());
     drop((worker, second));
-    Units::none_left();
+    units.none_left();
     connect().unwrap();
-    Units::none_left();
+    units.none_left();
 
     // From inside the daemon's own sandbox.
     let words = home_file();
@@ -430,7 +463,83 @@ fn the_real_helper() {
         said.contains("text: \"from the daemon\"") && said.contains("gone: true"),
         "{out:?}"
     );
-    Units::none_left();
+    units.none_left();
+}
+
+/// `pdftotext` can do its work with all that the unit takes from it.
+fn the_real_helper_for_pdfs() {
+    let units = Units::start(Kind::Pdf, Path::new(env!("CARGO_BIN_EXE_vesper-search")), "");
+    let connect = || Worker::connect(&socket(Kind::Pdf), Kind::Pdf, PATIENCE);
+    let dir = TempDir::new();
+    let path = dir.path("a.pdf");
+    let read = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        let mut worker = connect().unwrap();
+        let outcome = worker.read(&File::open(&path).unwrap(), Group::Pdf, FILE_TIME);
+        assert!(worker.is_done(), "it reads one");
+        outcome
+    };
+    assert_eq!(
+        text(read(&made::pages(&["An okapi", "Page two"], ""))),
+        "An okapi\nPage two"
+    );
+    assert_eq!(read(b"no PDF"), Outcome::Skipped(Skip::Binary));
+    units.none_left();
+
+    let worker = connect().unwrap();
+    let locks = worker.confined();
+    assert!(locks.seccomp && locks.landlock >= 6, "{locks:?}");
+    let group = group_of(&worker);
+    assert!(
+        group.to_str().unwrap().contains("/vesper-search-extract-pdf@"),
+        "{group:?}"
+    );
+    has_its_limits(&group);
+    let limits = fs::read_to_string(format!("/proc/{}/limits", worker.pid())).unwrap();
+    let dumps = limits
+        .lines()
+        .find(|l| l.starts_with("Max core file size"))
+        .unwrap();
+    assert_eq!(
+        dumps.split_whitespace().skip(4).take(2).collect::<Vec<_>>(),
+        ["1", "1"]
+    );
+    drop(worker);
+    units.none_left();
+    left_no_word(&group);
+
+    drop(units);
+    a_pdftotext_taken_over();
+    let _units = Units::start(Kind::Pdf, Path::new(env!("CARGO_BIN_EXE_vesper-search")), "");
+
+    // One kind isn't taken for the other.
+    let error = Worker::connect(&socket(Kind::Pdf), Kind::Own, PATIENCE)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("isn't the helper"), "{error}");
+}
+
+/// The unit's walls and the helper's together, around a `pdftotext` that does what it likes.
+fn a_pdftotext_taken_over() {
+    let more = "Environment=VESPER_TEST_PDF_HELPER=1";
+    let units = Units::start(Kind::Pdf, &std::env::current_exe().unwrap(), more);
+    let dir = TempDir::new();
+    let read = |orders: &str| {
+        let mut worker = Worker::connect(&socket(Kind::Pdf), Kind::Pdf, PATIENCE).unwrap();
+        worker.read(&file(&dir, orders), Group::Pdf, FILE_TIME)
+    };
+    // Not even whether a file is there, but for the system's.
+    let words = home_file();
+    let orders = format!("{}\n/run/user\n/usr/lib", words.display());
+    let seen = text(read(&orders));
+    fs::remove_file(words).unwrap();
+    assert!(seen.starts_with("[false, ") && seen.ends_with("true]"), "{seen}");
+    for name in ["/run/systemd/journal/socket", "/run/systemd/journal/dev-log"] {
+        let got = read(&format!("send {name}"));
+        // How it ended is known to systemd only.
+        assert_eq!(got, Outcome::Failed(Fail::Killed), "{name}");
+    }
+    units.none_left();
 }
 
 /// A file that a service with a `/tmp` of its own finds too.
@@ -447,7 +556,7 @@ fn a_helper_taken_over(canary: &Path) {
         canary.display(),
         std::process::id()
     );
-    let _units = Units::start(&std::env::current_exe().unwrap(), &more);
+    let units = Units::start(Kind::Own, &std::env::current_exe().unwrap(), &more);
     let dir = TempDir::new();
     let manager = systemctl(&["show", "-P", "UserspaceTimestampMonotonic"]);
 
@@ -476,7 +585,7 @@ fn a_helper_taken_over(canary: &Path) {
     // How one ended isn't known here, so a file gets a second helper before it is blamed.
     for what in ["crash", "memory"] {
         let mut started = 0;
-        let outcome = Helpers::new(|| {
+        let outcome = Helpers::new(|_| {
             started += 1;
             connect()
         })
@@ -486,7 +595,7 @@ fn a_helper_taken_over(canary: &Path) {
     }
 
     // Nothing of it stays, the next file is read, and the user's manager is the same as before.
-    Units::none_left();
+    units.none_left();
     assert_eq!(
         text(connect().unwrap().read(&file(&dir, "x"), Group::Text, FILE_TIME)),
         "nothing"
@@ -499,17 +608,19 @@ fn a_helper_taken_over(canary: &Path) {
 fn no_socket_and_a_wrong_answer_are_errors() {
     let dir = TempDir::new();
     let path = dir.path("socket");
-    let error = Worker::connect(&path, PATIENCE).err().unwrap();
+    let error = Worker::connect(&path, Kind::Own, PATIENCE).err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     let long = dir.path(&"x".repeat(200));
     assert_eq!(
-        Worker::connect(&long, PATIENCE).err().unwrap().kind(),
+        Worker::connect(&long, Kind::Own, PATIENCE).err().unwrap().kind(),
         io::ErrorKind::InvalidInput
     );
 
     // Nobody answers.
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-    let error = Worker::connect(&path, Duration::from_millis(200)).err().unwrap();
+    let error = Worker::connect(&path, Kind::Own, Duration::from_millis(200))
+        .err()
+        .unwrap();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 
     // Something answers that is no helper, with a hello that would do: this program must not
@@ -520,7 +631,10 @@ fn no_socket_and_a_wrong_answer_are_errors() {
         io::Write::write_all(&mut stream, &[b'V', b'S', b'X', 1, 1, 6, 0, 0]).unwrap();
         listener
     });
-    let error = Worker::connect(&path, PATIENCE).err().unwrap().to_string();
+    let error = Worker::connect(&path, Kind::Own, PATIENCE)
+        .err()
+        .unwrap()
+        .to_string();
     assert!(error.contains("isn't the helper"), "{error}");
     drop(answer.join().unwrap());
 }

@@ -25,7 +25,7 @@ use std::time::Duration;
 use common::{TempDir, is_root, output_with_timeout};
 use vesper_search::extract::Group;
 use vesper_search::mime::MimeTable;
-use vesper_search::never_read::{Choice, NeverRead, Why, secret_text};
+use vesper_search::never_read::{Choice, NeverRead, Why, secret_headings, secret_text};
 use vesper_search::rules::Rules;
 
 struct Home {
@@ -920,5 +920,38 @@ fn no_text_takes_long_to_check() {
             in_time(move || secret_text(&text)).is_some(),
             "{piece:?} takes too long"
         );
+    }
+}
+
+/// As the text of a PDF has them: a word a line, or a table's first row in one line.
+#[test]
+fn headings_of_a_password_table_in_a_pdf_are_secret() {
+    for text in [
+        "Site User name Password Note",
+        "Accounts of the club\n\nSite\n\nUser name\n\nPassword\n\nNote\nbank okapi hunter2",
+        "Username: Password:",
+        "E-mail address, password",
+        "PASSWORD\nLOGIN",
+        "Site    Username/Password",
+        "Service / Account / Pwd / URL",
+    ] {
+        assert!(secret_headings(text), "{text}");
+    }
+    for text in [
+        "",
+        "Password",
+        "The user forgot the password.",
+        "Users can change their password in Settings.",
+        "Reset your account password in Settings.",
+        "The user password must have 8 letters.",
+        "Your login password",
+        "Change your password. Users must log in again.",
+        "Forgot password? Login here",
+        "Password\nis what the\nuser types",
+        "Ask for the password, then tell the user",
+        "The account holder signs. Passwords are kept elsewhere.",
+        "userpassword",
+    ] {
+        assert!(!secret_headings(text), "{text}");
     }
 }

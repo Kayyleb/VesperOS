@@ -368,7 +368,7 @@ impl std::fmt::Display for EditError {
             EditError::NotAFolder => "that is not a folder",
             EditError::OutOfRange => "the size must be 64 to 65536 MiB",
             EditError::UnknownType => {
-                "the types are text, office, ebook and html, and one is needed at least"
+                "the types are text, office, ebook, html and pdf, and one is needed at least"
             }
         })
     }
@@ -636,9 +636,9 @@ mod tests {
             let text = format!("content_types={v}\n");
             Policy::parse(text.as_bytes()).unwrap().content_types.unwrap()
         };
-        assert_eq!(parse("html,office,text,office,ebook"), Group::ALL);
-        assert_eq!(parse("text,pdf"), [Group::Text]);
-        for none in ["", "pdf", "TEXT", "text office", "\u{ff}"] {
+        assert_eq!(parse("html,pdf,office,text,office,ebook"), Group::ALL);
+        assert_eq!(parse("text,mail"), [Group::Text]);
+        for none in ["", "mail", "TEXT", "text office", "\u{ff}"] {
             assert_eq!(parse(none), [], "{none}");
         }
         // Kept as it is: a choice doesn't become "all, with those to come" by being saved.
