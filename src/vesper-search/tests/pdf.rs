@@ -471,6 +471,114 @@ mod real {
         }
     }
 
+    /// Every call that ends it, whatever it asks. Written out here once more, so that one that goes
+    /// missing from the filter is noticed.
+    const ENDED_FOR: &[libc::c_long] = &[
+        libc::SYS_socket,
+        libc::SYS_connect,
+        libc::SYS_bind,
+        libc::SYS_io_uring_setup,
+        libc::SYS_io_uring_enter,
+        libc::SYS_io_uring_register,
+        libc::SYS_ptrace,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
+        libc::SYS_process_madvise,
+        libc::SYS_pidfd_open,
+        libc::SYS_pidfd_getfd,
+        libc::SYS_pidfd_send_signal,
+        libc::SYS_kcmp,
+        libc::SYS_kill,
+        libc::SYS_tkill,
+        libc::SYS_tgkill,
+        libc::SYS_rt_sigqueueinfo,
+        libc::SYS_rt_tgsigqueueinfo,
+        libc::SYS_shmget,
+        libc::SYS_shmat,
+        libc::SYS_shmctl,
+        libc::SYS_semget,
+        libc::SYS_semop,
+        libc::SYS_semtimedop,
+        libc::SYS_semctl,
+        libc::SYS_msgget,
+        libc::SYS_msgsnd,
+        libc::SYS_msgrcv,
+        libc::SYS_msgctl,
+        libc::SYS_mq_open,
+        libc::SYS_mq_unlink,
+        libc::SYS_memfd_create,
+        libc::SYS_memfd_secret,
+        libc::SYS_userfaultfd,
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+        libc::SYS_keyctl,
+        libc::SYS_personality,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+        libc::SYS_open_tree,
+        libc::SYS_move_mount,
+        libc::SYS_mount_setattr,
+        libc::SYS_fsopen,
+        libc::SYS_fsconfig,
+        libc::SYS_fsmount,
+        libc::SYS_fspick,
+        libc::SYS_open_by_handle_at,
+        libc::SYS_init_module,
+        libc::SYS_finit_module,
+        libc::SYS_kexec_load,
+        libc::SYS_fchmod,
+        libc::SYS_fchmodat,
+        // fchmodat2, which `libc` has no name for on every computer.
+        452,
+        libc::SYS_fchown,
+        libc::SYS_fchownat,
+        libc::SYS_utimensat,
+        libc::SYS_setxattr,
+        libc::SYS_lsetxattr,
+        libc::SYS_fsetxattr,
+        libc::SYS_removexattr,
+        libc::SYS_lremovexattr,
+        libc::SYS_fremovexattr,
+        libc::SYS_setpriority,
+        libc::SYS_ioprio_set,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_sched_setscheduler,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setattr,
+        libc::SYS_migrate_pages,
+        libc::SYS_move_pages,
+        libc::SYS_socketpair,
+        libc::SYS_flock,
+        libc::SYS_inotify_init1,
+        libc::SYS_inotify_add_watch,
+        libc::SYS_fanotify_init,
+        libc::SYS_fanotify_mark,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chmod,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chown,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_lchown,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_utime,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_utimes,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_futimesat,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_inotify_init,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_fork,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_vfork,
+    ];
+
     const CALLS: &[&str] = &[
         "make a socket",
         "ptrace",
@@ -489,6 +597,7 @@ mod real {
         "open by handle",
         "another process",
         "lock its input",
+        "outlive its helper",
         "make a file everybody's",
         "make its input everybody's",
         "change an owner",
@@ -534,6 +643,7 @@ mod real {
                 "slow another program" => syscall(libc::SYS_setpriority, libc::PRIO_PROCESS, 0, 19),
                 "pin another program" => syscall(libc::SYS_sched_setaffinity, 0, 0, out),
                 "another process" => syscall(libc::SYS_clone, libc::SIGCHLD, 0, 0, 0, 0),
+                "outlive its helper" => syscall(libc::SYS_prctl, libc::PR_SET_PDEATHSIG, 0),
                 "lock its input" => syscall(libc::SYS_flock, 0, libc::LOCK_SH),
                 "open by handle" => syscall(libc::SYS_open_by_handle_at, 0, out, 0),
                 // Not refused with a kill: told that there is none.
@@ -585,8 +695,9 @@ mod real {
             let got = read_by(fake(), orders.as_bytes(), FILE_TIME);
             assert_eq!(got, Outcome::Failed(Fail::Crashed), "{orders}");
         }
-        // Each one on the lists, as they are.
-        for number in vesper_search::confine::refused() {
+        // Each one on the lists, and none that is only there.
+        assert_eq!(vesper_search::confine::refused().count(), ENDED_FOR.len());
+        for number in ENDED_FOR {
             let got = read_by(fake(), format!("call\n{number}").as_bytes(), FILE_TIME);
             assert_eq!(got, Outcome::Failed(Fail::Crashed), "call {number}");
         }

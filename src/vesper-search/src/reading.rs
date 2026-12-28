@@ -697,6 +697,8 @@ impl Reading {
     pub fn never_changed(&mut self) {
         self.never = None;
         self.put_off.clear();
+        // PDFs may be out now, and then nobody misses their helper. If not, this is soon found again.
+        self.no_pdf_helper = None;
     }
 
     /// Looks through all names for documents that aren't in the queue.
@@ -705,10 +707,6 @@ impl Reading {
         let never = (self.look_up)()?;
         self.private_home = never.is_home_private();
         self.misses_pdf = never.misses_pdf();
-        if !never.reads(Group::Pdf.name()) {
-            // Nobody misses it.
-            self.no_pdf_helper = None;
-        }
         // Files of a type that isn't read would only be passed over, each time again.
         let wanted = |name: &[u8]| group_of(&self.table, name).filter(|&g| never.reads(g.name()));
         names

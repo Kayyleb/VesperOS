@@ -1326,6 +1326,8 @@ fn without_the_helper_for_pdfs_all_else_is_read() {
     // Taken out, they aren't missed.
     home.chosen.lock().unwrap().types = Some(vec![Group::Text]);
     home.reading.never_changed();
+    let (_, why) = home.reading.state(false);
+    assert_ne!(why, Reason::NoPdfHelper, "at once, not when it next reads");
     home.read();
     assert_eq!(home.reading.state(false), (State::Current, Reason::None));
     home.chosen.lock().unwrap().types = None;

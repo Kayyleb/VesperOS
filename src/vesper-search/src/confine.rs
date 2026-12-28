@@ -631,6 +631,12 @@ mod linux {
         f.push(step(IF_ANY_BIT, libc::CLONE_THREAD as u32, 1, 0));
         f.push(kill());
         f.push(allow());
+        // Nor may it stay itself: it ends with the helper, which has seen to that before this.
+        f.push(step(IF_EQUAL, libc::SYS_prctl as u32, 0, 4));
+        f.push(step(LOAD, FIRST_ARGUMENT, 0, 0));
+        f.push(step(IF_EQUAL, libc::PR_SET_PDEATHSIG as u32, 0, 1));
+        f.push(kill());
+        f.push(allow());
         // It is asked whether something is a terminal, which nothing is. Others mark the user's file,
         // even through a descriptor that is only for reading.
         f.push(step(IF_EQUAL, libc::SYS_ioctl as u32, 0, 1));

@@ -1015,10 +1015,11 @@ Every step's PR updates the README for what it ships, and only that.
      open a file or its dates. `clone3` gives "no such call", since its flags can't be looked at,
      and so do calls newer than Linux 6.12.
    - A second filter is set just before `pdftotext` starts. It may start no other process, which
-     could outlive it, and have no pair of sockets: `socketpair` itself is needed to start a program,
-     but a pair for datagrams can send to any socket that has a name, the journal's for one, and
-     neither Landlock nor the unit's `RestrictAddressFamilies` stops that. It can't mark or lock the
-     user's file through its open descriptor either (`ioctl`, `flock`, most of `fcntl`).
+     could outlive it, nor take back that it ends with its helper, and have no pair of sockets:
+     `socketpair` itself is needed to start a program, but a pair for datagrams can send to any
+     socket that has a name, the journal's for one, and neither Landlock nor the unit's
+     `RestrictAddressFamilies` stops that. It can't mark or lock the user's file through its
+     open descriptor either (`ioctl`, `flock`, most of `fcntl`).
    - Not closed when started without systemd (`vesper-search index --content`): it can ask whether a
      path exists, and a file's size and dates. It has no way to send that anywhere but into the text.
    - The two units are the same but for the helper's name and `LimitCORE`. That is 1 for PDFs:
