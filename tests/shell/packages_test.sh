@@ -96,6 +96,7 @@ for package in packages:
                                                                  "plasma-workspace/env/vesper-screen-reader.sh", "plasmarc")],
               "vesper-kdeconnect": ["etc/ufw/applications.d/vesper-kdeconnect"],
               "vesper-updates": ["etc/apt/apt.conf.d/51vesper-security-updates"],
+              "vesper-startup": ["etc/apt/apt.conf.d/91vesper-efi-fallback"],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
@@ -163,6 +164,7 @@ for package in packages:
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
+             "vesper-startup": {"initramfs-tools"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"},
              "vesper-welcome": {"dbus-bin", "kde-cli-tools", "libkf6config-bin", "libkf6kcmutils-bin", "plasma-workspace",
                                 "qt6-svg-plugins", "vesper-settings"}}.get(package, set())

@@ -38,10 +38,11 @@ fallback=usr/lib/vesper/efi-fallback
 unlock=usr/lib/vesper/disk-unlock
 reader=usr/lib/vesper/keep-screen-reader
 for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$diskname/module.desc" "$diskname/main.py" \
-    "$fallback" "$unlock" "$reader"; do
+    "$unlock" "$reader"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
+cp -p "src/vesper-startup/$fallback" "$baseline/$fallback" # as its package puts it there
 # The texts vesper-espcheck reads in the installer's log, among other bytes.
 partition_module=usr/lib/x86_64-linux-gnu/calamares/modules/partition/libcalamares_viewmodule_partition.so
 mkdir -p "$baseline/$(dirname "$partition_module")"

@@ -17,7 +17,8 @@ cd "$(dirname "$0")/../.."
 includes=$PWD/config/includes.chroot
 launcher=$includes/usr/local/bin/vesper-install
 job=$includes/usr/lib/calamares/modules/vesper-espcheck/main.py
-fallback=$includes/usr/lib/vesper/efi-fallback
+startup=$PWD/src/vesper-startup
+fallback=$startup/usr/lib/vesper/efi-fallback
 
 cd "$work"
 unset XDG_RUNTIME_DIR VESPER_INSTALL_LOCKED flock_held contending_launcher
@@ -1556,7 +1557,7 @@ no_calls
 
 # apt runs the refresh after every change, and never fails because of it.
 new_case 'apt hook'
-hook=$(sed -n 's/^DPkg::Post-Invoke { "\(.*\)"; };$/\1/p' "$includes/etc/apt/apt.conf.d/91vesper-efi-fallback")
+hook=$(sed -n 's/^DPkg::Post-Invoke { "\(.*\)"; };$/\1/p' "$startup/etc/apt/apt.conf.d/91vesper-efi-fallback")
 printf '#!/bin/sh\necho "$*" >>"%s"\nexit 1\n' "$calls/hook" >bin/fallback-stub
 chmod +x bin/fallback-stub
 sh -c "$(printf '%s\n' "$hook" | sed "s,/usr/lib/vesper/efi-fallback,'$work/bin/fallback-stub',g")" ||

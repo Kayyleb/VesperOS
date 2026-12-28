@@ -10,8 +10,9 @@
 # the others' (netronome, liquidio, bnx2x, qed: config/package-lists/firmware.list.chroot
 # leaves them out), so those cards also need their firmware package from Debian. Modules that
 # depend on a removed one (their storage and RDMA offload drivers) go too, so nothing in the
-# initrd is left with a missing dependency. Runs inside mkinitramfs after the first module copy; it also edits
-# mkinitramfs's queue of modules still to copy (see below).
+# initrd is left with a missing dependency. Runs inside mkinitramfs after the first module copy;
+# it also edits mkinitramfs's queue of modules still to copy (see below). A hook that runs later
+# and asks for one of these cards gets it.
 #
 # This only saves time, so it must never cost anyone an initrd: a failing hook stops
 # mkinitramfs, and on an installed system that leaves a kernel update half done. On any
