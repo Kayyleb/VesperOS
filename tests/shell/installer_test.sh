@@ -34,7 +34,8 @@ printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
 espcheck=usr/lib/calamares/modules/vesper-espcheck
 fallback=usr/lib/vesper/efi-fallback
 unlock=usr/lib/vesper/disk-unlock
-for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock"; do
+reader=usr/lib/vesper/keep-screen-reader
+for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" "$reader"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
@@ -401,6 +402,9 @@ check_success() {
         -e '/^  - fstab$/a\
   - shellprocess@vesper_crypttab
 ' \
+        -e '/^  - displaymanager$/a\
+  - shellprocess@vesper_screen_reader
+' \
         -e '/^  - initramfs$/a\
   - shellprocess@vesper_unlock_check
 ' \
@@ -416,6 +420,9 @@ instances:
 - id: vesper_crypttab
   module: shellprocess
   config: shellprocess_vesper_crypttab.conf
+- id: vesper_screen_reader
+  module: shellprocess
+  config: shellprocess_vesper_screen_reader.conf
 - id: vesper_unlock_check
   module: shellprocess
   config: shellprocess_vesper_unlock_check.conf
@@ -628,7 +635,7 @@ instances:
   config: shellprocess_unrelated.conf
 EOF
             ;;
-        no-fstab-step|no-initramfs-step)
+        no-fstab-step|no-displaymanager-step|no-initramfs-step)
             step=${1#no-}
             sed "/^  - ${step%-step}\$/d" "$settings" >"$work/settings.edited"
             mv "$work/settings.edited" "$settings" ;;
@@ -645,6 +652,13 @@ EOF
             sed 's/^crypttabOptions: .*/crypttabOptions: luks,keyscript=\/bin\/cat/' \
                 "$target/etc/calamares/modules/fstab.conf" >"$work/fstab.edited"
             mv "$work/fstab.edited" "$target/etc/calamares/modules/fstab.conf" ;;
+        reader-first)
+            awk '/^- exec:$/ { on = 1 } on && $0 == "  - users" { next } { print }
+                on && $0 == "  - displaymanager" { print "  - users" }' "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
+        reader-not-cleaned)
+            sed '/keep-screen-reader/d' "$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf" \
+                >"$target/etc/calamares/modules/shellprocess_vesper_cleanup.conf" ;;
         unlock-not-cleaned)
             sed '/disk-unlock/d' "$includes/etc/calamares/modules/shellprocess_vesper_cleanup.conf" \
                 >"$target/etc/calamares/modules/shellprocess_vesper_cleanup.conf" ;;
@@ -828,7 +842,7 @@ PY
     while IFS= read -r file; do
         [ ! -e "$file" ] && [ ! -L "$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done <"$work/live-files"
-    for file in "$component" usr/local/bin/vesper-install "$espcheck" "$unlock"; do
+    for file in "$component" usr/local/bin/vesper-install "$espcheck" "$unlock" "$reader"; do
         [ ! -e "$target/$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done
     grep -Fxq keep "$target/usr/lib/vesper/unrelated"
@@ -934,12 +948,15 @@ run_case 'installer: rejects a plan check that is not told to be one' reject_hoo
 run_case "installer: rejects a Calamares without its partition module" reject_hook missing-helper \
     "Calamares' partition module no longer logs" "$partition_module"
 run_case 'installer: rejects a Calamares that logs its plan in other words' reject_hook other-log-texts "no longer logs 'mountPoint:'"
-for step in fstab initramfs; do
+for step in fstab displaymanager initramfs; do
     run_case "installer: rejects a missing $step step" reject_hook "no-$step-step" "no single '  - $step' step"
 done
 run_case 'installer: rejects a crypttab step in another place' reject_hook misplaced-crypttab 'not right after fstab and initramfs'
 run_case 'installer: rejects an initrd made before the kernel is in place' reject_hook initramfs-first "the installer's steps have another order"
 run_case 'installer: rejects other options for crypttab' reject_hook other-crypttab-options 'crypttabOptions is not'
+run_case 'installer: rejects a new account made after its screen reader is set' reject_hook reader-first 'does not come after the new account'
+run_case 'installer: rejects a cleanup that leaves keep-screen-reader' reject_hook reader-not-cleaned 'does not remove /usr/lib/vesper/keep-screen-reader'
+run_case 'installer: requires keep-screen-reader' reject_hook missing-helper 'missing' "$reader"
 run_case 'installer: rejects a cleanup that leaves disk-unlock' reject_hook unlock-not-cleaned 'does not remove /usr/lib/vesper/disk-unlock'
 run_case 'installer: rejects an unrelated instances block' reject_hook unrelated-instances 'instance vesper_crypttab not defined exactly once'
 run_case 'installer: requires the EFI fallback module' reject_hook missing-efi-fallback 'shellprocess_vesper_efi_fallback.conf'
@@ -1010,6 +1027,13 @@ check_unlock_modules() {
     done
 }
 run_case 'installer: the steps for an encrypted disk run in the target chroot and must succeed' check_unlock_modules
+# In the live session, where the screen reader runs; the installation goes on if it fails.
+check_reader_module() {
+    module=$includes/etc/calamares/modules/shellprocess_vesper_screen_reader.conf
+    grep -qx 'dontChroot: true' "$module"
+    [ "$(module_commands "$module")" = '-/usr/lib/vesper/keep-screen-reader ${gs[rootMountPoint]} ${gs[username]}' ]
+}
+run_case 'installer: the step for the screen reader runs in the live session and may fail' check_reader_module
 # Calamares drops the whole list, and says so only in its log, if an entry has no name or size.
 check_partition_conf() {
     grep -vE '^[[:space:]]*(#|$)' "$includes/etc/calamares/modules/partition.conf" >"$work/partition.actual"

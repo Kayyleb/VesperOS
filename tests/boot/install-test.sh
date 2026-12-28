@@ -524,6 +524,16 @@ need 300 live-status '^on: welcome$' 'the live session did not come up with Welc
 note "live: Welcome open after $(since) s"
 sleep 3
 shot live
+# One of the two installations is made with the screen reader on (keep-screen-reader). Pressed
+# again only if nothing came of it: a second time turns it off.
+if [ -n "$beside" ]; then
+	for try in 1 2 3 none; do
+		[ "$try" != none ] || fail 'Meta+Alt+S does not turn the screen reader on'
+		keys meta_l-alt-s
+		! await 40 live-status '^on: reader$' || break
+	done
+	echo reader=on >>guest-values
+fi
 for try in 1 2 3 none; do
 	[ "$try" != none ] || fail '"Install Vesper" in Welcome did not start the installer'
 	keys tab ret
