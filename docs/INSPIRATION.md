@@ -20,4 +20,4 @@ says otherwise and names the license. A project listed here doesn't endorse Vesp
 | [Everything](https://www.voidtools.com) (voidtools) | Planned: search filters such as `ext:`, `folder:` and `path:`. |
 | [Arke](https://github.com/Koimsurai/Arke) | The same filter idea (Arke follows Everything's syntax), and publishing a plain table of timings against the tool being replaced. |
 | [VeloFiles](https://github.com/shixiaozhong/VeloFiles) | Planned: acronym matching (`ir` finds `invoice-report.pdf`) and ranking files you open often higher. |
-| [rexplorer](https://github.com/CodingDiego/rexplorer) | Planned for the launcher: a loading placeholder only after about 120 ms, results shown as they arrive, icons loaded only for visible rows. |
+| [rexplorer](https://github.com/CodingDiego/rexplorer) | In the launcher: a loading placeholder only after about 120 ms, results shown and usable as they arrive, icons loaded only for visible rows. |
