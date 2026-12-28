@@ -1,0 +1,16 @@
+#!/bin/sh
+# postinst
+#
+# When the package is new on this computer, nobody has allowed KDE Connect yet. If it was
+# there before and is running, it stops; from now on only the check starts it.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+if [ "$1" = configure ] && [ -z "$2" ]; then
+	pkill -x kdeconnectd || :
+fi
+
+#DEBHELPER#

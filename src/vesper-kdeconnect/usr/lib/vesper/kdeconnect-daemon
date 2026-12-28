@@ -38,7 +38,9 @@ case ${1:-} in
 	exit
 	;;
 esac
-if allowed; then
-	exec "${VESPER_KDECONNECTD:-/usr/lib/vesper/kdeconnect/kdeconnectd}" "$@"
+program=${VESPER_KDECONNECTD:-/usr/lib/vesper/kdeconnect/kdeconnectd}
+# Not there while KDE Connect is removed: its login entry can stay behind, and this does too.
+if allowed && [ -x "$program" ]; then
+	exec "$program" "$@"
 fi
 [ -z "${DBUS_STARTER_ADDRESS:-}" ]

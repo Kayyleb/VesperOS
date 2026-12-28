@@ -2,7 +2,8 @@
 #
 # KDE Connect in the launcher (the app), in the place of Debian's entry: it asks before
 # anything starts. From KDE Connect 25.04.2 (https://invent.kde.org/network/kdeconnect-kde),
-# with its translations. Changed for Vesper: what it runs, and the action to turn it off.
+# with its translations. Changed for Vesper: what it runs, that it hides while KDE Connect is
+# not installed (TryExec), and the action to turn it off.
 #
 # Author: KDE Connect's authors and translators; changes by Kayyleb
 # Created: 2026-12-28
@@ -170,6 +171,7 @@ Comment[x-test]=xxMake all your devices onexx
 Comment[zh_CN]=连接您所有设备
 Comment[zh_TW]=將所有裝置合而為一
 Exec=vesper-kdeconnect
+TryExec=kdeconnect-app
 Icon=kdeconnect
 Type=Application
 Terminal=false

@@ -333,6 +333,9 @@ on one allow
 as one sh "$gate" --replace && grep -qx 'started--replace' "$work/started" || fail 'allow: the daemon lost its arguments'
 opened allow
 off two 'allowed for one'
+mv "$work/fake-daemon" "$work/removed"
+off one 'allowed, but KDE Connect is removed'
+mv "$work/removed" "$work/fake-daemon"
 [ "$(ls "$work/home-one/.config/vesper")" = kdeconnect-allowed ] || fail 'allow: left something else in ~/.config/vesper'
 # Not asked again.
 wrap one 1 1
@@ -526,6 +529,15 @@ if helper --remove-all one; then fail 'remove-all: accepted a user'; fi
 echo 'PASS: kdeconnect-allow is root only, local networks only, all or nothing, and removes only its own rules'
 
 # --- The files behind the rest. ---
+# The way to turn it off that the question names: a right-click in the launcher.
+app=$kdeconnect/usr/share/applications/org.kde.kdeconnect.app.desktop
+[ "$(grep '^Actions=' "$app")" = 'Actions=VesperOff;' ] && [ "$(tail -n 3 "$app")" = '[Desktop Action VesperOff]
+Name=Turn Off KDE Connect
+Exec=vesper-kdeconnect --off' ] || fail "$app has no Turn Off action"
+for name in app sms; do
+	grep -qx "TryExec=kdeconnect-$name" "$kdeconnect/usr/share/applications/org.kde.kdeconnect.$name.desktop" ||
+		fail "the $name entry would stay in the launcher without KDE Connect"
+done
 profile=$kdeconnect/etc/ufw/applications.d/vesper-kdeconnect
 [ "$(grep -m 1 -v -e '^#' -e '^$' "$profile")" = '[KDE Connect]' ] || fail "$profile: the profile is not named KDE Connect"
 grep -qx 'ports=1714:1764/tcp|1714:1764/udp' "$profile" || fail "$profile: wrong ports"

@@ -61,9 +61,9 @@ for f in etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop usr/share/dbus-1/se
 	[ -f "$root/$f" ] || fail "missing /$f"
 	[ "$(grep '^Exec=' "$root/$f")" = 'Exec=/usr/bin/kdeconnectd' ] || fail "/$f does not run /usr/bin/kdeconnectd"
 done
-# ...and the package's launcher entries are Debian's, but for what they run, the action to turn
-# it off, and translations.
-plain() { awk '/^\[Desktop Action VesperOff\]$/ { exit } /^#/ || /^[A-Za-z]+\[/ || $0 == "Actions=VesperOff;" { next } { print }' "$1"; }
+# ...and the package's launcher entries are Debian's, but for what they run, TryExec, the action
+# to turn it off, and translations.
+plain() { awk '/^\[Desktop Action VesperOff\]$/ { exit } /^#/ || /^[A-Za-z]+\[/ || /^TryExec=/ || $0 == "Actions=VesperOff;" { next } { print }' "$1"; }
 entry() { # NAME PROGRAM COMMAND
 	theirs=$root/usr/share/vesper/kdeconnect/$1
 	ours=$root/usr/share/applications/$1

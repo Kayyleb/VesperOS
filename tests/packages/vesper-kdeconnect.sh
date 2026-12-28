@@ -1,8 +1,8 @@
 #!/bin/sh
 # vesper-kdeconnect.sh FOLDER: install the package in FOLDER with Debian's KDE Connect, and see
 # that nothing starts its program before a user has allowed it: not by name, not over D-Bus.
-# Then allow it, bring a newer KDE Connect, and remove the package: Debian's files are back. As
-# root in a throwaway trixie container; CI's deb job runs it.
+# Then allow it, remove KDE Connect and install it again, bring a newer one, and remove the
+# package: Debian's files are back. As root in a throwaway trixie container; CI's deb job runs it.
 #
 # Author: Kayyleb
 # Created: 2026-12-28
@@ -42,8 +42,13 @@ guarded() {
 install kdeconnect desktop-file-utils
 debian_again 'before'
 cksum <$program >"$work/program"
+# One that runs already is stopped: nobody was asked.
+cp /bin/sleep "$work/kdeconnectd"
+"$work/kdeconnectd" 600 &
+running=$!
 install "$deb"
 guarded 'installed'
+if kill -0 $running 2>/dev/null && ! grep -q '^State:.*zombie' /proc/$running/status; then fail 'a running KDE Connect went on'; fi
 cksum <$aside | cmp - "$work/program" || fail 'the program is another one now'
 desktop-file-validate $entries/org.kde.kdeconnect.app.desktop $entries/org.kde.kdeconnect.sms.desktop >"$work/log" ||
 	{ cat "$work/log" >&2; fail 'a launcher entry is not valid'; }
@@ -96,6 +101,17 @@ ask || : # the stand-in never takes the name
 grep -q '^program' /tmp/ran || fail 'allowed, but D-Bus does not start it'
 rm /tmp/ran
 mv "$work/kept" $aside
+
+# Removed, without the check: its entries hide, and nothing complains. Installed again, it still
+# needs permission.
+apt-get remove -y -qq kdeconnect </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing kdeconnect'; }
+[ "$(dpkg-query -W -f '${db:Status-Status}' vesper-kdeconnect)" = installed ] || fail 'removing kdeconnect took the check along'
+[ ! -e $aside ] && as $program || fail 'without KDE Connect the check fails at login'
+command -v kdeconnect-app kdeconnect-sms && fail 'the entries would still show'
+rm /home/somebody/.config/vesper/kdeconnect-allowed
+install kdeconnect
+guarded 'kdeconnect installed again'
+if as $program && pgrep -x kdeconnectd; then fail 'installed again, it starts without permission'; fi
 
 # A newer KDE Connect: its program goes aside too, the check stays, and nothing is asked.
 (cd "$work" && apt-get download kdeconnect >/dev/null 2>&1) || fail 'cannot download kdeconnect'

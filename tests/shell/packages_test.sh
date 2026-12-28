@@ -150,7 +150,7 @@ for package in packages:
     needs = {"calamares": {"os-prober"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
-             "vesper-kdeconnect": {"kdeconnect", "kdialog", "pkexec", "procps", "ufw"},
+             "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
@@ -159,6 +159,8 @@ for package in packages:
                                 "qt6-svg-plugins", "vesper-settings"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
+    # Or removing KDE Connect would take its check along, and installing it again not bring it back.
+    check(package != "vesper-kdeconnect" or "kdeconnect" not in depends, "must outlive kdeconnect")
     if package == "vesper-settings":
         # Each costs one tile. As a dependency, removing it would take Settings away too.
         tiles = {"bluedevil", "kinfocenter", "kscreen", "plasma-discover", "plasma-nm", "plasma-pa", "powerdevil"}
