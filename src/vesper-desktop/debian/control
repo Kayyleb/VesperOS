@@ -9,21 +9,28 @@ Homepage: https://github.com/Kayyleb/VesperOS
 Rules-Requires-Root: no
 
 # What the image and every installed Vesper have, in one place: a package added here comes with
-# the next update. In the section "metapackages" apt keeps what this package brought in when the
-# package itself goes. In any other, removing one part would offer to remove the whole desktop.
+# the next update. When this package goes because a part of it was removed, apt keeps the rest, as
+# this is in the section "metapackages". In any other, the whole desktop would be cleared away.
 Package: vesper-desktop
 Section: metapackages
 Architecture: all
-# Without these it isn't Vesper, or isn't a desktop. Removing one takes this package along (and
-# nothing else), and then nothing new arrives: so only what nobody removes on a whim.
+# Without these it isn't Vesper, or isn't a desktop. Removing one takes this package along, and
+# then nothing new arrives: so only what nobody removes on a whim, and what those parts need.
+# KDE's own collection, kde-plasma-desktop, is below: it can't be had without Dolphin.
 Depends:
  dbus-user-session,
- kde-plasma-desktop,
+ kwin-wayland,
  network-manager,
  pipewire-audio,
+ plasma-desktop,
  plasma-nm,
  plasma-pa,
+ plasma-workspace,
+ powerdevil,
  sddm,
+ sudo,
+ udisks2,
+ upower,
  vesper-branding,
  vesper-defaults,
  vesper-icons-fluent,
@@ -41,11 +48,11 @@ Recommends:
  vesper-kdeconnect,
  vesper-search,
  vesper-welcome,
-# The pages of some of Settings' tiles
+# The rest of KDE's own choice, and the pages of some of Settings' tiles
  bluedevil,
+ kde-plasma-desktop,
  kinfocenter,
  kscreen,
- powerdevil,
 # Apps, and where more come from. Video and music: KDE's players
  ark,
  dolphin,
@@ -64,7 +71,6 @@ Recommends:
 # Protection, and the clock: without the right time apt refuses signatures as "not yet valid"
  apparmor,
  apparmor-utils,
- sudo,
  systemd-timesyncd,
  ufw,
 # When memory runs short

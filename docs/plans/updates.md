@@ -79,10 +79,13 @@ itself decides: the kernel, firmware, the live session, the installer and a few 
 tests. Of Vesper's packages `vesper-desktop` is the only one marked as wanted for its own sake
 (hook 0975), checked on the installed disk with `apt-mark` and a simulated `autoremove`.
 
-`vesper-desktop` is in Debian's section `metapackages`, and that matters: apt keeps what such a
-package brought in when the package itself goes. In any other section, removing one part (the
-sound applet, say) would remove `vesper-desktop`, and the clearing up that app stores do after it
-would take the whole desktop. `tests/packages/vesper-desktop.sh` plans both removals.
+`vesper-desktop` is in Debian's section `metapackages`, and that matters. When such a package goes
+because one of its parts was removed (the sound applet, say), apt keeps the other parts. In any
+other section, the clearing up that app stores do after a removal would take the whole desktop.
+`tests/packages/vesper-desktop.sh` plans the removal of every recommended package, and of one part.
+Two things to know: removing `vesper-desktop` itself by name, and clearing up after it, does offer
+to remove the desktop, as with Debian's own desktop packages. And an app that a later version no
+longer recommends is cleared away from systems that have it, so dropping one needs a release note.
 
 Versions: each package has its own version, raised whenever its bytes change (Fluent
 keeps its pin's version across Vesper releases; `vesper-search` gets a packaging revision

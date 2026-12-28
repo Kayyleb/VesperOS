@@ -59,7 +59,27 @@ for package in linux-image-amd64 vesper-theme kde-plasma-desktop marknote qml6-m
 	grep -qx "$package" "$work/asked" || { echo "FAIL: image-packages.sh lacks $package" >&2; exit 1; }
 done
 if grep -vxE '[a-z0-9][a-z0-9.+-]+' "$work/asked"; then echo 'FAIL: image-packages.sh: not names of packages' >&2; exit 1; fi
-echo 'PASS: image-packages.sh names what the image asks for'
+# Half a list would let every check of it pass.
+for without in config/package-lists/base.list.chroot src/vesper-desktop/debian/control lists controls; do
+	rm -rf "$work/copy"
+	mkdir -p "$work/copy/tools/build" "$work/copy/config"
+	cp tools/build/image-packages.sh "$work/copy/tools/build/"
+	cp -R config/package-lists "$work/copy/config/"
+	for control in src/vesper-*/debian/control; do
+		mkdir -p "$work/copy/${control%/*}"
+		cp "$control" "$work/copy/$control"
+	done
+	case $without in
+		lists) rm "$work/copy/config/package-lists/"* ;;
+		controls) rm -r "$work/copy/src/"* ;;
+		*) rm "$work/copy/$without" && ln -s nowhere "$work/copy/$without" ;;
+	esac
+	if sh "$work/copy/tools/build/image-packages.sh" >/dev/null 2>&1; then
+		echo "FAIL: image-packages.sh is content without $without" >&2
+		exit 1
+	fi
+done
+echo 'PASS: image-packages.sh names what the image asks for, or fails'
 
 # The hook, with stand-ins for a system that is right, and one thing wrong at a time.
 mkdir "$work/bin"

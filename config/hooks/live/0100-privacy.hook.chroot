@@ -19,7 +19,7 @@ fail() {
 
 # set_line FILE KEY VALUE: replace the KEY= line (it must exist) with KEY=VALUE.
 set_line() {
-	[ -f "$root$1" ] || fail "missing $1 (is its package in config/package-lists/privacy.list.chroot?)"
+	[ -f "$root$1" ] || fail "missing $1 (does vesper-desktop still bring in its package?)"
 	grep -q "^$2=" "$root$1" || fail "no $2= line in $1"
 	sed "s|^$2=.*|$2=$3|" "$root$1" >"$root$1.vesper-new"
 	cat "$root$1.vesper-new" >"$root$1"
