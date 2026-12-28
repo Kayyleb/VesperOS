@@ -1,8 +1,10 @@
 vesper-settings (0.1.2-1+deb13) trixie; urgency=medium
 
-  * File Search: search inside documents can be turned on, after a page that
+  * File Search: search inside documents can be turned on, after a dialog that
     says what is read and where the copy is kept. Also its types, folders,
-    matching text and status.
+    matching text and status
+  * File Search: the page follows the keyboard, and shows the result of an
+    action at the lower edge of the window
 
  -- Vesper <vesper@example.invalid>  Sun, 27 Dec 2026 23:47:39 +0000
 

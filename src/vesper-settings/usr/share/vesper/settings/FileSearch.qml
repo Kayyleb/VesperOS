@@ -166,6 +166,45 @@ Kirigami.ScrollablePage {
         page.back();
     }
 
+    // The page is longer than its window: it follows the keyboard's focus. Not the mouse's:
+    // a page that moves under a pressed button loses the click.
+    readonly property Item focused: current ? Window.activeFocusItem : null
+    // What the keyboard focused last. Its control is disabled during its action and has the focus
+    // again after it, but then no longer as the keyboard's.
+    property Item byKeyboard: null
+    onFocusedChanged: {
+        if (focused && focused.visualFocus === true)
+            byKeyboard = focused;
+        else if (focused && focused.focusReason === Qt.MouseFocusReason)
+            byKeyboard = null;
+        showFocused();
+    }
+    Connections {
+        target: page.flickable
+        // The last action's result takes some of it.
+        function onHeightChanged() {
+            page.showFocused();
+        }
+    }
+    function showFocused() {
+        if (!focused || focused !== byKeyboard)
+            return;
+        const all = page.flickable.contentItem;
+        for (let item = focused; item; item = item.parent) {
+            if (item === all) {
+                const margin = Kirigami.Units.largeSpacing;
+                const top = focused.mapToItem(all, 0, 0).y - margin;
+                const end = top + focused.height + 2 * margin;
+                const view = page.flickable;
+                if (top < view.contentY)
+                    view.contentY = Math.max(view.originY - view.topMargin, top);
+                else if (end > view.contentY + view.height)
+                    view.contentY = Math.min(end, view.contentHeight + view.bottomMargin) - view.height;
+                return;
+            }
+        }
+    }
+
     // --- Reading replies ------------------------------------------------------------
 
     function isList(v) {
@@ -953,7 +992,7 @@ Kirigami.ScrollablePage {
     // --- Dialogs ----------------------------------------------------------------------
 
     // What the user agrees to before any document is read.
-    readonly property string documentsConsent: "Vesper will read the text of documents in the folders above (text, "
+    readonly property string documentsConsent: "Vesper will read the text of documents in the folders listed on this page (text, "
         + "code and office files for now) and keep a copy in an index on this computer, in ~/.local/state/vesper/search.\n\n"
         + "It doesn't read hidden folders, and it skips key files and files that look like password exports or tokens, "
         + "but it can't recognize every secret: skip folders that hold them.\n\n"
@@ -1038,6 +1077,14 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
             }
         }
+    }
+
+    // The last action's result: below the page, as the control may be far down.
+    footer: Kirigami.InlineMessage {
+        position: Kirigami.InlineMessage.Position.Footer
+        visible: page.note !== null && page.choice === "vesper" && page.switchingTo === ""
+        type: page.note ? page.note.type : Kirigami.MessageType.Information
+        text: page.note ? page.note.text : ""
     }
 
     ColumnLayout {
@@ -1192,12 +1239,6 @@ Kirigami.ScrollablePage {
                 visible: page.readError !== ""
                 type: Kirigami.MessageType.Error
                 text: page.readError
-            }
-            Kirigami.InlineMessage {
-                Layout.fillWidth: true
-                visible: page.note !== null
-                type: page.note ? page.note.type : Kirigami.MessageType.Information
-                text: page.note ? page.note.text : ""
             }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true

@@ -923,6 +923,46 @@ Item {
                 verify(!shown("/unwatched"))
             }
 
+            // Whoever uses the keyboard sees where they are; the mouse doesn't move the page.
+            function test_keyboardFocusIsInView() {
+                documents()
+                const view = page.flickable
+                verify(view.contentHeight > 1.3 * view.height, "longer than the window")
+                compare(view.contentY, 0)
+                const inView = item => {
+                    const y = item.mapToItem(view.contentItem, 0, 0).y
+                    return y >= view.contentY && y + item.height <= view.contentY + view.height
+                }
+                const last = buttonAt(page, "Reset to Defaults…")
+                verify(!inView(last))
+                last.forceActiveFocus(Qt.MouseFocusReason)
+                compare(view.contentY, 0)
+                buttonAt(page, "Back").forceActiveFocus(Qt.TabFocusReason)
+                const seen = []
+                for (let i = 0; i < 40 && !last.activeFocus; ++i) {
+                    keyClick(Qt.Key_Tab)
+                    const item = app.activeFocusItem
+                    if (!visual(view.contentItem, x => x === item))
+                        continue
+                    seen.push(item.text)
+                    verify(inView(item), item.text + " at " + view.contentY)
+                }
+                verify(last.activeFocus && seen.includes(inside), seen.join())
+                verify(view.contentY > 0)
+                // The result of an action takes some room: still in view.
+                const height = view.height
+                const rescan = buttonAt(page, "Rescan Now")
+                view.contentY = rescan.mapToItem(view.contentItem, 0, 0).y + rescan.height + 10 - view.height
+                rescan.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Space)
+                settled()
+                tryVerify(() => view.height < height - 30, 5000, "the result")
+                wait(500)  // It unfolds.
+                verify(inView(rescan), "in view above the result")
+                buttonAt(page, "Use Baloo").forceActiveFocus(Qt.BacktabFocusReason)
+                verify(inView(buttonAt(page, "Use Baloo")))
+            }
+
             readonly property string inside: "Search inside documents"
             readonly property string mayBeLeft: "The text of your documents may not have been deleted."
 
@@ -967,7 +1007,11 @@ Item {
                 compare(buttonAt(page, "Show matching text in results").checked, false)
                 checkAction("SetContentSnippets", () => toggle("Show matching text in results"), "b", [true])
                 checkAction("ReadContentNow", () => press("Read Documents Now"))
-                verify(shown("only while it's plugged in"))
+                // In sight, though the button is far down the page.
+                const said = visual(page, i => i instanceof Kirigami.InlineMessage && i.text.includes("only while it's plugged in"))
+                verify(!!said, "the result")
+                tryVerify(() => { const y = said.mapToItem(app.contentItem, 0, 0).y
+                                  return said.height > 0 && y >= 0 && y + said.height <= app.contentItem.height + 1 }, 3000)
                 const text = "Text files and code"
                 const office = "Word, Excel, PowerPoint and LibreOffice documents"
                 checkAction("SetContentTypes", () => toggle(text), "as", [["office"]])
