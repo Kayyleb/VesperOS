@@ -122,7 +122,7 @@ import time
 import unittest
 
 work = Path(sys.argv.pop()).resolve()
-switch = Path("config/includes.chroot/usr/local/bin/vesper-file-search").resolve()
+switch = Path("src/vesper-search/data/vesper-file-search").resolve()
 runners = work / "runners"
 vk, bk = "vesper-searchEnabled", "baloosearchEnabled"
 flags = ["--file", "krunnerrc", "--group", "Plugins", "--key"]

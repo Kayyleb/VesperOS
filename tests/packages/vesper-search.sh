@@ -14,6 +14,10 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$deb" >/dev/null
 
 dpkg-deb -f "$deb" Depends | grep -F "libsqlite3-0 (>= 3.42.0)"
 dpkg-deb -f "$deb" Depends | grep -F libdbus-1-3
+# What vesper-file-search runs: KConfig's commands, systemctl and busctl.
+for needs in libkf6config-bin systemd; do
+	dpkg-deb -f "$deb" Depends | tr ',' '\n' | grep -Eqx " *$needs"
+done
 # Rust's standard library is in the program. Its source must be named, in the version that
 # dpkg's own record of the build says was installed there.
 std=$(sed -n 's/^ libstd-rust-dev (= \([^)]*\)),*$/\1/p' "${deb%.deb}.buildinfo" | sed 's/+b[0-9]*$//')
@@ -37,4 +41,15 @@ mkdir "$home/Docs"
 touch "$home/Docs/Smoke Test.txt"
 HOME=$home vesper-search index "$home"
 HOME=$home vesper-search query smoke | grep -Fx "$home/Docs/Smoke Test.txt"
+
+# The installed switch, with KDE's real commands: Baloo until somebody chooses, then Vesper's. No
+# session's systemd runs here, so it can't start the service, and says so (3).
+[ "$(command -v vesper-file-search)" = /usr/bin/vesper-file-search ]
+mkdir -m 700 "$home/run"
+switch() { HOME=$home XDG_CONFIG_HOME=$home/.config XDG_RUNTIME_DIR=$home/run dbus-run-session vesper-file-search "$@"; }
+[ "$(switch)" = baloo ]
+code=0
+switch vesper || code=$?
+[ "$code" -eq 3 ]
+[ "$(switch)" = vesper ]
 rm -r "$home"

@@ -16,13 +16,16 @@ Package: vesper-search
 Architecture: any
 # The libraries come from the binary (dpkg-shlibdeps), but it sees C symbols only. The
 # index needs FTS5's secure-delete, which SQLite has from 3.42 (trixie: 3.46). Opening a
-# result runs kde-open over D-Bus.
+# result runs kde-open over D-Bus. vesper-file-search reads and writes KRunner's settings with
+# KConfig's commands, and uses systemctl and busctl.
 Depends:
  kde-cli-tools,
+ libkf6config-bin,
  libsqlite3-0 (>= 3.42.0),
 # pdftotext, and the letters of East Asian fonts.
  poppler-data,
  poppler-utils,
+ systemd,
  ${misc:Depends},
  ${shlibs:Depends},
 # Rust's standard library is inside the program; debian/rules fills in its source.
@@ -31,3 +34,7 @@ Description: Vesper's file search
  Indexes file and folder names in the user's home folder for the Vesper
  launcher, and, only if turned on, the text of their documents. Nothing
  leaves the computer.
+ .
+ Also vesper-file-search, a command that switches the launcher between this
+ search and KDE's (Baloo). Whoever uses this search should run
+ "vesper-file-search baloo" before removing the package.

@@ -17,8 +17,8 @@ the build hooks (`config/hooks/live`), and the packages the image needs are list
 - Branding: os-release (`LOGO=vesper`, diverted), the logo icon, the login screen's
   background and font, GRUB's menu settings (`/etc/default/grub.d/vesper.cfg`).
 - The launcher and the top bar's search button (plasmoids), Vesper Settings and
-  `vesper-settings`, `vesper-appearance`, `vesper-file-search`, `vesper-ai-tier` (in
-  `/usr/local/bin`).
+  `vesper-settings`, `vesper-appearance`, `vesper-file-search`, `vesper-ai-tier` (the last
+  in `/usr/local/bin`).
 - Defaults in `/etc/xdg` (`kdeglobals`, `plasmarc`, `baloofilerc`, `mimeapps.list`, ...)
   and privacy settings (ufw enabled and denying incoming, AppArmor).
 - Third-party sources: Brave's repo, the Flathub remote.
@@ -57,12 +57,12 @@ pattern for the rest ("How a package is made", below):
 
 | Package | Holds | Depends on (examples) |
 |---|---|---|
-| `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo (not moved yet: still copied to `/usr/local/bin`) | as now |
+| `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo. Removing the package while its search is in use leaves no file search (#244) | as now |
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
-| `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`); Settings leaves that tile out |
+| `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
