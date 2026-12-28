@@ -705,6 +705,10 @@ impl Reading {
         let never = (self.look_up)()?;
         self.private_home = never.is_home_private();
         self.misses_pdf = never.misses_pdf();
+        if !never.reads(Group::Pdf.name()) {
+            // Nobody misses it.
+            self.no_pdf_helper = None;
+        }
         // Files of a type that isn't read would only be passed over, each time again.
         let wanted = |name: &[u8]| group_of(&self.table, name).filter(|&g| never.reads(g.name()));
         names

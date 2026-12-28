@@ -42,7 +42,7 @@ pub fn read(file: &File, program: &Path) -> io::Result<Result<(String, bool), Sk
         .stdout(Stdio::piped())
         // As this helper's own, which goes nowhere. (Another would have to be opened, and it can't.)
         .stderr(Stdio::inherit());
-    end_with_us(&mut command);
+    hold(&mut command);
     let mut child = command.spawn()?;
     // One more than is used, to see whether there is more.
     let mut bytes = Vec::new();
@@ -63,12 +63,14 @@ pub fn read(file: &File, program: &Path) -> io::Result<Result<(String, bool), Sk
     }
 }
 
-/// Has the kernel end the program when this process ends, however that happens.
+/// Has the kernel end the program when this process ends, however that happens, and hold it to less
+/// than this process.
 #[cfg(target_os = "linux")]
-fn end_with_us(command: &mut Command) {
+fn hold(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     let us = std::process::id();
-    // SAFETY: two system calls with numbers only, allowed between `fork` and `exec`.
+    let held = crate::confine::Held::new();
+    // SAFETY: a few system calls and no memory taken, which is allowed between `fork` and `exec`.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) < 0 {
@@ -78,13 +80,13 @@ fn end_with_us(command: &mut Command) {
             if std::os::unix::process::parent_id() != us {
                 libc::_exit(1);
             }
-            Ok(())
+            held.now()
         });
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn end_with_us(_: &mut Command) {}
+fn hold(_: &mut Command) {}
 
 /// What the program wrote as lines with one space between words, and whether that is all of the
 /// document's text. There is a form feed after each page. `cut`: it goes on after `bytes`.

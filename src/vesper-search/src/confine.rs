@@ -86,6 +86,37 @@ pub fn before_filter_but(program: &Path) -> io::Result<u8> {
     }
 }
 
+/// What `program` is held to besides, set by the helper's child just before it starts it: from there on
+/// it is the file that may be in charge ([`Held::now`]).
+#[cfg(target_os = "linux")]
+pub struct Held(Vec<libc::sock_filter>);
+
+#[cfg(target_os = "linux")]
+impl Held {
+    pub fn new() -> Held {
+        Held(linux::filter_when_started())
+    }
+
+    /// One system call or two, and no memory taken: allowed between `fork` and `exec`.
+    pub fn now(&self) -> io::Result<()> {
+        linux::seccomp(&self.0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Default for Held {
+    fn default() -> Held {
+        Held::new()
+    }
+}
+
+/// The calls that a started program is killed for, whatever it asks of them. For the tests.
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub fn refused() -> impl Iterator<Item = libc::c_long> {
+    linux::REFUSED.iter().chain(linux::REFUSED_WHEN_STARTED).copied()
+}
+
 /// Whether a helper for PDFs can be locked in on this computer.
 #[cfg(target_os = "linux")]
 pub fn has_landlock() -> bool {
@@ -375,10 +406,11 @@ mod linux {
     ];
 
     // Where `struct seccomp_data` has the number, the architecture, and the low halves of the
-    // first and the third argument (both architectures are little-endian).
+    // first three arguments (both architectures are little-endian).
     const NUMBER: u32 = 0;
     const ARCHITECTURE: u32 = 4;
     const FIRST_ARGUMENT: u32 = 16;
+    const SECOND_ARGUMENT: u32 = 16 + 8;
     const THIRD_ARGUMENT: u32 = 16 + 2 * 8;
 
     fn step(code: u32, k: u32, yes: u8, no: u8) -> sock_filter {
@@ -427,9 +459,9 @@ mod linux {
     /// (X11 has some), in looking into other processes, and in what `io_uring` does. Nor in who may
     /// open a file, its dates and other marks, or in how much time and memory another program gets.
     /// New namespaces and mounts could put other files where it lets this read.
-    /// `socketpair` stays: its two ends reach only each other, and the standard library starts
-    /// programs with one.
-    const REFUSED: &[c_long] = &[
+    /// `socketpair` stays here, as the standard library starts programs with one. The program itself
+    /// may not have one ([`REFUSED_WHEN_STARTED`]).
+    pub const REFUSED: &[c_long] = &[
         libc::SYS_socket,
         libc::SYS_connect,
         libc::SYS_bind,
@@ -554,6 +586,63 @@ mod linux {
         f.push(step(LOAD, FIRST_ARGUMENT, 0, 0));
         f.push(step(IF_ANY_BIT, NEW_NAMESPACES, 0, 1));
         f.push(kill());
+        f.push(allow());
+        f
+    }
+
+    /// What `pdftotext` may not do besides. A pair of sockets can send to any other socket that has a
+    /// name, the journal's for one. A lock on the user's file would hold up who wants to write to it, and
+    /// watches tell the names of files.
+    pub const REFUSED_WHEN_STARTED: &[c_long] = &[
+        libc::SYS_socketpair,
+        libc::SYS_flock,
+        libc::SYS_inotify_init1,
+        libc::SYS_inotify_add_watch,
+        libc::SYS_fanotify_init,
+        libc::SYS_fanotify_mark,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_inotify_init,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_fork,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_vfork,
+    ];
+
+    /// The uses of `fcntl` that are about a descriptor. Others lock files, or send signals.
+    const DESCRIPTORS: [c_int; 5] = [
+        libc::F_DUPFD,
+        libc::F_DUPFD_CLOEXEC,
+        libc::F_GETFD,
+        libc::F_SETFD,
+        libc::F_GETFL,
+    ];
+
+    /// For the program that the helper starts, on top of [`filter_to_run`].
+    pub fn filter_when_started() -> Vec<sock_filter> {
+        let error = |e: c_int| step(RETURN, libc::SECCOMP_RET_ERRNO | e as u32, 0, 0);
+        let mut f = number();
+        for &call in REFUSED_WHEN_STARTED {
+            f.push(step(IF_EQUAL, call as u32, 0, 1));
+            f.push(kill());
+        }
+        // Threads, but no other process: one could stay when this one is ended.
+        f.push(step(IF_EQUAL, libc::SYS_clone as u32, 0, 4));
+        f.push(step(LOAD, FIRST_ARGUMENT, 0, 0));
+        f.push(step(IF_ANY_BIT, libc::CLONE_THREAD as u32, 1, 0));
+        f.push(kill());
+        f.push(allow());
+        // It is asked whether something is a terminal, which nothing is. Others mark the user's file,
+        // even through a descriptor that is only for reading.
+        f.push(step(IF_EQUAL, libc::SYS_ioctl as u32, 0, 1));
+        f.push(error(libc::ENOTTY));
+        let uses = DESCRIPTORS.len() as u8;
+        f.push(step(IF_EQUAL, libc::SYS_fcntl as u32, 0, uses + 3));
+        f.push(step(LOAD, SECOND_ARGUMENT, 0, 0));
+        for (left, &what) in (1..=uses).rev().zip(&DESCRIPTORS) {
+            f.push(step(IF_EQUAL, what as u32, left, 0));
+        }
+        f.push(error(libc::EPERM));
+        f.push(allow());
         f.push(allow());
         f
     }

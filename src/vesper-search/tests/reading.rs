@@ -1306,10 +1306,10 @@ fn without_the_helper_for_pdfs_all_else_is_read() {
             Err(io::ErrorKind::NotFound.into())
         }
     });
-    let folder = home.path("");
+    let (folder, chosen) = (home.path(""), Arc::clone(&home.chosen));
     home.reading = Reading::new(home.dir.path("content.sqlite"), table(), move || {
         let never = NeverRead::new(&folder, &|_| None)?.if_pdf_can_be_read(true);
-        Ok(never.with(&Choice::default(), &table()))
+        Ok(never.with(&chosen.lock().unwrap(), &table()))
     });
     home.reading.limits = at_once();
     let until = Instant::now() + Duration::from_secs(30);
@@ -1322,6 +1322,14 @@ fn without_the_helper_for_pdfs_all_else_is_read() {
     }
     assert!(home.found("armadillo"), "it didn't wait for them");
     assert_eq!(home.counts(), (1, 0, 2), "they wait, and nothing is blamed");
+
+    // Taken out, they aren't missed.
+    home.chosen.lock().unwrap().types = Some(vec![Group::Text]);
+    home.reading.never_changed();
+    home.read();
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+    home.chosen.lock().unwrap().types = None;
+    home.reading.never_changed();
 
     works.store(true, Ordering::SeqCst);
     home.reading.read_now();

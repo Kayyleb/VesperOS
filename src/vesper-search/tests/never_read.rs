@@ -932,6 +932,7 @@ fn headings_of_a_password_table_in_a_pdf_are_secret() {
         "Username: Password:",
         "E-mail address, password",
         "PASSWORD\nLOGIN",
+        "Site    Username/Password",
         "Service / Account / Pwd / URL",
     ] {
         assert!(secret_headings(text), "{text}");
@@ -941,6 +942,12 @@ fn headings_of_a_password_table_in_a_pdf_are_secret() {
         "Password",
         "The user forgot the password.",
         "Users can change their password in Settings.",
+        "Reset your account password in Settings.",
+        "The user password must have 8 letters.",
+        "Your login password",
+        "Change your password. Users must log in again.",
+        "Forgot password? Login here",
+        "Password\nis what the\nuser types",
         "Ask for the password, then tell the user",
         "The account holder signs. Passwords are kept elsewhere.",
         "userpassword",

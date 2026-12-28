@@ -77,6 +77,16 @@ extern "C" fn other_roles() {
             End::All
         })
     }
+    // The helper for PDFs, and then as the `pdftotext` that it starts.
+    if std::env::var_os("VESPER_TEST_PDF_HELPER").is_some() {
+        extract_worker::run_pdf(&std::env::current_exe().unwrap());
+    }
+    if std::env::args().nth(1).is_some_and(|a| a == "-enc") {
+        let orders = io::read_to_string(io::stdin()).unwrap();
+        print!("{}", as_pdftotext(orders.trim()));
+        io::Write::flush(&mut io::stdout()).unwrap();
+        std::process::exit(0);
+    }
     if let Some(file) = std::env::var_os("VESPER_TEST_AS_DAEMON") {
         let mut worker = Worker::connect(&socket(Kind::Own), Kind::Own, PATIENCE).unwrap();
         let outcome = worker.read(&File::open(file).unwrap(), Group::Text, FILE_TIME);
@@ -85,6 +95,17 @@ extern "C" fn other_roles() {
         println!("{outcome:?}, gone: {}", is_gone(pid));
         std::process::exit(0);
     }
+}
+
+/// What a taken-over `pdftotext` tries.
+fn as_pdftotext(orders: &str) -> String {
+    if let Some(name) = orders.strip_prefix("send ") {
+        // Ended here, by the filter.
+        let (ours, _theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        return format!("{:?}", ours.send_to(b"forged by a test", name));
+    }
+    let seen: Vec<bool> = orders.lines().map(|path| Path::new(path).exists()).collect();
+    format!("{seen:?}")
 }
 
 /// Whether a process is gone, or only its number is left, until systemd has asked how it ended.
@@ -487,11 +508,38 @@ fn the_real_helper_for_pdfs() {
     units.none_left();
     left_no_word(&group);
 
+    drop(units);
+    a_pdftotext_taken_over();
+    let _units = Units::start(Kind::Pdf, Path::new(env!("CARGO_BIN_EXE_vesper-search")), "");
+
     // One kind isn't taken for the other.
     let error = Worker::connect(&socket(Kind::Pdf), Kind::Own, PATIENCE)
         .err()
         .unwrap();
     assert!(error.to_string().contains("isn't the helper"), "{error}");
+}
+
+/// The unit's walls and the helper's together, around a `pdftotext` that does what it likes.
+fn a_pdftotext_taken_over() {
+    let more = "Environment=VESPER_TEST_PDF_HELPER=1";
+    let units = Units::start(Kind::Pdf, &std::env::current_exe().unwrap(), more);
+    let dir = TempDir::new();
+    let read = |orders: &str| {
+        let mut worker = Worker::connect(&socket(Kind::Pdf), Kind::Pdf, PATIENCE).unwrap();
+        worker.read(&file(&dir, orders), Group::Pdf, FILE_TIME)
+    };
+    // Not even whether a file is there, but for the system's.
+    let words = home_file();
+    let orders = format!("{}\n/run/user\n/usr/lib", words.display());
+    let seen = text(read(&orders));
+    fs::remove_file(words).unwrap();
+    assert!(seen.starts_with("[false, ") && seen.ends_with("true]"), "{seen}");
+    for name in ["/run/systemd/journal/socket", "/run/systemd/journal/dev-log"] {
+        let got = read(&format!("send {name}"));
+        // How it ended is known to systemd only.
+        assert_eq!(got, Outcome::Failed(Fail::Killed), "{name}");
+    }
+    units.none_left();
 }
 
 /// A file that a service with a `/tmp` of its own finds too.

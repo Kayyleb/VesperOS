@@ -51,7 +51,8 @@ fn a_pdf_has_a_helper_of_its_own() {
 mod real {
     use std::fs::{self, File};
     use std::net::{TcpListener, TcpStream};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+    use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -375,7 +376,7 @@ mod real {
                             .open("/proc/self/fd/0")
                             .map(drop),
                     ),
-                    said(Command::new("/bin/sh").arg("-c").arg("true").status().map(drop)),
+                    said(Err(Command::new("/bin/true").exec())),
                     // What it may read, it may not change (as root, that is Landlock's doing alone).
                     said(
                         fs::OpenOptions::new()
@@ -394,6 +395,42 @@ mod real {
             }
             "socket" => said(UnixStream::connect(rest[0]).map(drop)),
             "tcp" => said(TcpStream::connect(("127.0.0.1", rest[0].parse().unwrap())).map(drop)),
+            // What the kernel says to these, as numbers of errors.
+            "answers" => {
+                let mut flags: libc::c_long = 0;
+                let mut lock = libc::flock {
+                    l_type: libc::F_RDLCK as _,
+                    l_whence: 0,
+                    l_start: 0,
+                    l_len: 0,
+                    l_pid: 0,
+                };
+                // SAFETY: what is pointed at outlives the calls.
+                let got = unsafe {
+                    let error = |r: i32| if r < 0 { *libc::__errno_location() } else { 0 };
+                    [
+                        error(libc::ioctl(0, libc::FS_IOC_GETFLAGS, &raw mut flags)),
+                        error(libc::ioctl(0, libc::FS_IOC_SETFLAGS, &raw mut flags)),
+                        error(libc::fcntl(0, libc::F_SETLK, &raw mut lock)),
+                        error(libc::fcntl(0, libc::F_SETLEASE, libc::F_RDLCK)),
+                        error(libc::fcntl(0, libc::F_SETOWN, 1)),
+                    ]
+                };
+                // And this works, as the list says.
+                // SAFETY: takes numbers only.
+                let copy = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 10) };
+                let thread = std::thread::spawn(|| 7).join().unwrap();
+                format!("{got:?} {copy} {thread}")
+            }
+            "a datagram" => {
+                let (ours, _theirs) = UnixDatagram::pair().unwrap();
+                said(ours.send_to(b"forged", rest[0]).map(drop))
+            }
+            "call" => {
+                // SAFETY: nothing is asked for, and it isn't meant to get that far.
+                let got = unsafe { syscall(rest[0].parse().unwrap(), 0, 0, 0, 0, 0, 0) };
+                format!("came back with {got}")
+            }
             "what it has" => {
                 let open: Vec<i32> = (0..1024)
                     // SAFETY: asks for a descriptor's flags.
@@ -450,6 +487,8 @@ mod real {
         "namespace with clone",
         "mount",
         "open by handle",
+        "another process",
+        "lock its input",
         "make a file everybody's",
         "make its input everybody's",
         "change an owner",
@@ -494,6 +533,8 @@ mod real {
                 }
                 "slow another program" => syscall(libc::SYS_setpriority, libc::PRIO_PROCESS, 0, 19),
                 "pin another program" => syscall(libc::SYS_sched_setaffinity, 0, 0, out),
+                "another process" => syscall(libc::SYS_clone, libc::SIGCHLD, 0, 0, 0, 0),
+                "lock its input" => syscall(libc::SYS_flock, 0, libc::LOCK_SH),
                 "open by handle" => syscall(libc::SYS_open_by_handle_at, 0, out, 0),
                 // Not refused with a kill: told that there is none.
                 "clone3" | "a later call" => {
@@ -544,10 +585,45 @@ mod real {
             let got = read_by(fake(), orders.as_bytes(), FILE_TIME);
             assert_eq!(got, Outcome::Failed(Fail::Crashed), "{orders}");
         }
+        // Each one on the lists, as they are.
+        for number in vesper_search::confine::refused() {
+            let got = read_by(fake(), format!("call\n{number}").as_bytes(), FILE_TIME);
+            assert_eq!(got, Outcome::Failed(Fail::Crashed), "call {number}");
+        }
         // So that means something: these are answered, but do nothing.
         for call in ["clone3", "a later call"] {
             let got = text_of(read_by(fake(), call.as_bytes(), FILE_TIME));
             assert_eq!(got, format!("came back with {}", libc::ENOSYS), "{call}");
+        }
+    }
+
+    /// A pair of sockets can send to any other that has a name: the journal's, or a program's.
+    #[test]
+    fn a_taken_over_pdftotext_sends_nothing_to_another_program() {
+        if !possible() {
+            return;
+        }
+        let dir = TempDir::new();
+        let listener = UnixDatagram::bind(dir.path("s")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // It would arrive.
+        let (ours, _theirs) = UnixDatagram::pair().unwrap();
+        ours.send_to(b"x", dir.path("s")).unwrap();
+        assert_eq!(listener.recv(&mut [0; 8]).unwrap(), 1);
+        let orders = format!("a datagram\n{}", dir.path("s").display());
+        let got = read_by(fake(), orders.as_bytes(), FILE_TIME);
+        assert_eq!(got, Outcome::Failed(Fail::Crashed));
+        let kind = listener.recv(&mut [0; 8]).unwrap_err().kind();
+        assert_eq!(kind, std::io::ErrorKind::WouldBlock);
+    }
+
+    /// The user's file stays as it is, with no marks and no locks, though it is open.
+    #[test]
+    fn a_taken_over_pdftotext_can_not_mark_or_lock_its_input() {
+        if possible() {
+            let got = text_of(read_by(fake(), b"answers", FILE_TIME));
+            let (no, not_it) = (libc::EPERM, libc::ENOTTY);
+            assert_eq!(got, format!("[{not_it}, {not_it}, {no}, {no}, {no}] 10 7"));
         }
     }
 

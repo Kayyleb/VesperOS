@@ -1014,6 +1014,13 @@ Every step's PR updates the README for what it ships, and only that.
      shared memory, other processes and their limits, namespaces and mounts, and changing who may
      open a file or its dates. `clone3` gives "no such call", since its flags can't be looked at,
      and so do calls newer than Linux 6.12.
+   - A second filter is set just before `pdftotext` starts. It may start no other process, which
+     could outlive it, and have no pair of sockets: `socketpair` itself is needed to start a program,
+     but a pair for datagrams can send to any socket that has a name, the journal's for one, and
+     neither Landlock nor the unit's `RestrictAddressFamilies` stops that. It can't mark or lock the
+     user's file through its open descriptor either (`ioctl`, `flock`, most of `fcntl`).
+   - Not closed when started without systemd (`vesper-search index --content`): it can ask whether a
+     path exists, and a file's size and dates. It has no way to send that anywhere but into the text.
    - The two units are the same but for the helper's name and `LimitCORE`. That is 1 for PDFs:
      when dumps go to a program, the kernel ignores 0 and takes 1 for "none", and `pdftotext`
      can't be marked as not to be dumped.
@@ -1023,8 +1030,8 @@ Every step's PR updates the README for what it ships, and only that.
      `Status` and Settings say why.
    - A scan counts as read, with no text. One that needs a password to open, or is too damaged, is
      skipped; one that only forbids copying is read.
-   - A table of passwords has no tabs in a PDF's text, so its headings are looked for beside each
-     other ("Site, User name, Password"). One with other headings isn't noticed.
+   - A table of passwords has no tabs in a PDF's text, so its headings are looked for: lines of
+     nothing but such words ("Site, User name, Password"). One with other headings isn't noticed.
    - Measured (arm64 VM): 5,000 pages in 0.6 s and 25 MB of memory, a 200 MB scan in 0.1 s and
      270 MB, 1 GB of spaces packed into 1 MB in 5.3 s and 17 MB.
 

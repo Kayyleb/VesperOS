@@ -497,21 +497,27 @@ pub fn secret_table(text: &str) -> bool {
 }
 
 /// The same for a PDF, whose text has no tabs: of a table's row it may be a word a line, or all in
-/// one. So this looks for headings beside each other, with nothing else between them.
+/// one. So this looks for lines of nothing but headings, right after each other. In sentences the
+/// two words are often side by side ("Reset your account password").
 pub fn secret_headings(text: &str) -> bool {
     let (mut password, mut user) = (false, false);
-    for word in text.split_whitespace() {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        match word.as_str() {
-            "password" | "passwords" | "passwd" | "pass" | "pwd" => password = true,
-            "user" | "username" | "user-name" | "users" | "login" | "email" | "e-mail" | "account" => {
-                user = true
+    for line in text.lines() {
+        for word in line.split(|c: char| c.is_whitespace() || "/|,;:".contains(c)) {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            match word.as_str() {
+                "password" | "passwords" | "passwd" | "pass" | "pwd" => password = true,
+                "user" | "username" | "user-name" | "users" | "login" | "email" | "e-mail" | "account" => {
+                    user = true
+                }
+                // What else is in the first row of such a table.
+                "" | "name" | "site" | "website" | "web" | "url" | "service" | "system" | "app" | "title"
+                | "address" | "note" | "notes" | "pin" | "id" | "no" | "nr" | "old" | "new" | "date"
+                | "type" | "link" => {}
+                _ => {
+                    (password, user) = (false, false);
+                    break;
+                }
             }
-            // What else is in the first row of such a table.
-            "" | "name" | "site" | "website" | "web" | "url" | "service" | "system" | "app" | "title"
-            | "address" | "note" | "notes" | "pin" | "id" | "no" | "nr" | "old" | "new" | "date" | "type"
-            | "link" => {}
-            _ => (password, user) = (false, false),
         }
         if password && user {
             return true;
