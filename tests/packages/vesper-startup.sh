@@ -36,12 +36,16 @@ initrd=$(ls /boot/initrd.img-*)
 has "$card" || fail "Debian's initrd has none of the cards: nothing to test"
 if has "$keyboard"; then fail "Debian's initrd has the keyboard: nothing to test"; fi
 
-# Hooks that ask for every network driver, as live-boot's does: ours still has the last word.
-for hook in live zzz; do
-	printf '%s\n' '#!/bin/sh' '[ "$1" != prereqs ] || exit 0' '. /usr/share/initramfs-tools/hook-functions' 'auto_add_modules net' \
-		>/usr/share/initramfs-tools/hooks/$hook
-	chmod 755 /usr/share/initramfs-tools/hooks/$hook
-done
+# Hooks that ask for every network driver: ours still has the last word. The first is like
+# live-boot's, which knows nothing of prereqs and prints its progress; the words count as names
+# of hooks it needs, so it comes late. The others are ones that mkinitramfs skips: one switched
+# off, and one with a mistake.
+hooks=/usr/share/initramfs-tools/hooks
+printf '%s\n' '#!/bin/sh' 'echo "live-boot: core filesystems"' '. /usr/share/initramfs-tools/hook-functions' 'auto_add_modules net' >$hooks/live
+printf '%s\n' '#!/bin/sh' '[ "$1" != prereqs ] || exit 0' '. /usr/share/initramfs-tools/hook-functions' 'auto_add_modules net' >$hooks/zzz
+printf '%s\n' '#!/bin/sh' 'exit 1' >$hooks/off
+printf '%s\n' '#!/bin/sh' 'if then' >$hooks/broken
+chmod 755 $hooks/live $hooks/zzz $hooks/broken
 
 # Every installation makes it again, with both hooks and without a word from them.
 install "$deb"
@@ -80,7 +84,7 @@ install "$work/repaired.deb"
 has "$keyboard" && ! has '^vesper-new$' || fail 'not repaired by the next update'
 [ -z "$(dpkg --audit)" ] || fail "not set up: $(dpkg --audit)"
 
-rm /usr/share/initramfs-tools/hooks/live /usr/share/initramfs-tools/hooks/zzz
+rm $hooks/live $hooks/zzz $hooks/off $hooks/broken
 
 # Removed: Debian's own initrd again. apt's setting stays until the package is purged, and does nothing.
 apt_ remove -y -qq vesper-startup

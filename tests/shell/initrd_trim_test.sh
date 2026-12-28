@@ -24,7 +24,12 @@ fail() {
 # Last of the hooks in its folder, so it names all the others, and not itself.
 mkdir "$work/hooks"
 cp "$hook" "$work/hooks/"
-touch "$work/hooks/live" "$work/hooks/zzz"
+touch "$work/hooks/live" "$work/hooks/zzz" "$work/hooks/zzz~" "$work/hooks/a name" "$work/hooks/off" "$work/hooks/README"
+echo 'if then' >"$work/hooks/broken"
+mkdir "$work/hooks/folder"
+chmod 755 "$work/hooks"/*
+chmod 644 "$work/hooks/off" "$work/hooks/README"
+# mkinitramfs runs what is named, so nothing may be named that it would skip.
 [ "$(sh "$work/hooks/vesper-trim" prereqs)" = 'live zzz ' ] || fail "prereqs: $(sh "$work/hooks/vesper-trim" prereqs)"
 [ "$(mkdir "$work/alone" && cp "$hook" "$work/alone/" && sh "$work/alone/vesper-trim" prereqs)" = '' ] || fail 'prereqs, alone'
 
