@@ -36,4 +36,5 @@ Description: Vesper's file search
  leaves the computer.
  .
  Also vesper-file-search, a command that switches the launcher between this
- search and KDE's (Baloo).
+ search and KDE's (Baloo). Whoever uses this search should run
+ "vesper-file-search baloo" before removing the package.
