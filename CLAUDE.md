@@ -42,10 +42,11 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 
 ## Status
 
-The image is built and started in a virtual machine on every push that changes more than docs,
-and installed there too when a change touches the installer or the startup. `README.md` says what works, `docs/ARCHITECTURE.md`
-how it fits together, `docs/ROADMAP.md` which groups of issues and which steps come next: first a
-test release, then version 1.
+The image is built and started in a virtual machine on every push that changes more than docs or
+the website. On `main`, and when a change touches the installer or the startup, it is installed
+there too. `README.md` says what works, `docs/ARCHITECTURE.md` how it fits together, and
+`docs/ROADMAP.md` which groups of issues and which steps come next: first a test release, then
+version 1.
 
 ## How we work
 
