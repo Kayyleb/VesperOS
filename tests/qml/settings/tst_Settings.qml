@@ -74,6 +74,16 @@ Item {
                 return found
             }
 
+            // Before the tests below, which write app.dark themselves.
+            function test_dark_mode_goes_by_the_colors() {
+                const control = darkSwitch()
+                app.Kirigami.Theme.inherit = false
+                for (const color of ["#1c1d21", "#fafafb", "#1c1d21", "#fafafb"]) {
+                    app.Kirigami.Theme.backgroundColor = color
+                    tryCompare(control, "checked", color === "#1c1d21", 2000, color)
+                }
+            }
+
             // Made up as if the colors had changed: with no Plasma here they don't.
             function test_dark_mode_shows_what_is() {
                 const control = darkSwitch()
@@ -90,13 +100,19 @@ Item {
                 mouseClick(control)
                 compare(control.checked, true)
                 compare(app.settingMode, "dark")
-                // Two more clicks meanwhile: only the last wish is carried out, after the first.
+                // Three more clicks meanwhile: only the last wish is carried out, after the first. The
+                // first one's colors arrive in between, and the switch still shows the last wish.
                 mouseClick(control)
+                app.dark = true
+                compare(control.checked, false)
                 mouseClick(control)
+                compare(control.checked, true)
                 mouseClick(control)
                 compare(control.checked, false)
                 compare(app.settingMode, "dark")
                 tryCompare(app, "settingMode", "light", 5000)
+                compare(control.checked, false)
+                app.dark = false
                 tryCompare(app, "settingMode", "", 5000)
                 verify(!says("The mode could not be changed."))
                 // With the keyboard; the colors follow, and the switch with them from then on.
@@ -108,6 +124,7 @@ Item {
                 tryCompare(app, "settingMode", "", 5000)
                 wait(2300)
                 compare(control.checked, true)
+                verify(!says("The mode could not be changed."))
                 app.dark = false
                 compare(control.checked, false)
             }
@@ -121,6 +138,17 @@ Item {
                 compare(control.checked, false)
                 tryVerify(() => says("The mode could not be changed."), 5000, "says nothing")
                 tryCompare(control, "checked", true, 1000, "the switch doesn't go back")
+            }
+
+            // The command says that all is well, but the colors stay.
+            function test_dark_mode_without_new_colors() {
+                tryVerify(() => !says("The mode could not be changed."), 20000, "the last test's message stays")
+                const control = darkSwitch()
+                app.dark = true
+                mouseClick(control)
+                compare(control.checked, false)
+                tryVerify(() => says("The mode could not be changed."), 8000, "says nothing")
+                compare(control.checked, true)
             }
 
             function test_every_tile_unless_told() {

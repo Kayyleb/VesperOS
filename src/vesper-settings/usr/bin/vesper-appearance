@@ -13,8 +13,8 @@
 # The current mode and accent come from the active color scheme's name
 # (Vesper<Mode><Accent>, e.g. VesperDarkSage); a non-Vesper scheme counts as light Neutral.
 # Changing them applies the matching color scheme and the icon theme of the matching
-# global theme (Vesper Light or Vesper Dark), unless somebody chose icons of another theme, and
-# records that global theme. It does not
+# global theme (Vesper Light or Vesper Dark), and records that global theme. Icons of another
+# theme somebody chose stay, and --accent alone leaves any icons as they are. It does not
 # apply the whole global theme, because that would also reset the wallpaper; the Vesper
 # wallpaper switches to its dark images by itself. The panel layout is never touched.
 #
@@ -176,7 +176,10 @@ package=$(package_of "$new_mode")
 icons=$(icons_of "$package")
 
 plasma-apply-colorscheme "$scheme" >/dev/null
-case $(kreadconfig6 --file kdeglobals --group Icons --key Theme) in
+now=$(kreadconfig6 --file kdeglobals --group Icons --key Theme)
+# Only another accent, in the same mode: the icons there are.
+case ${mode:-none}:$current in none:VesperLight?* | none:VesperDark?*) [ -z "$now" ] || icons=$now ;; esac
+case $now in
 	# Vesper's own, those of KDE's own themes, or none set. Any other somebody chose: they stay.
 	'' | breeze | breeze-dark | "$(icons_of "$(package_of light)")" | "$(icons_of "$(package_of dark)")") set_icons "$icons" ;;
 esac

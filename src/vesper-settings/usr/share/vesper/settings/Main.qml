@@ -155,10 +155,11 @@ Kirigami.ApplicationWindow {
     // however the mode was changed, and with any color scheme.
     property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor)
                         === Kirigami.ColorUtils.Dark
-    // One change at a time: the mode being set now, and the last one asked for.
+    // One change at a time: the mode being set now, and the last one asked for. Until that is
+    // there, or failed, the switch shows the wish: colors of the change before may still arrive.
     property string settingMode: ""
     property string wantedMode: ""
-    signal modeSettled
+    readonly property bool darkShown: wantedMode === "" ? dark : wantedMode === "dark"
 
     function setDark(on) {
         wantedMode = on ? "dark" : "light";
@@ -170,7 +171,8 @@ Kirigami.ApplicationWindow {
         settled.stop();
         settingMode = wantedMode;
         opened++;
-        modeChanger.connectSource("vesper-appearance --mode " + settingMode + " >/dev/null 2>&1 # " + opened);
+        // In the background, so that closing this window doesn't stop it halfway.
+        modeChanger.connectSource("timeout 30 vesper-appearance --mode " + settingMode + " >/dev/null 2>&1 & wait $! # " + opened);
     }
 
     P5Support.DataSource {
@@ -181,20 +183,27 @@ Kirigami.ApplicationWindow {
             const failed = data["exit code"] !== 0;
             const again = root.wantedMode !== root.settingMode;
             root.settingMode = "";
-            if (again && !failed)
-                return root.changeMode();
             if (failed)
-                root.showPassiveNotification("The mode could not be changed.", "long");
-            // The new colors arrive a moment after the command has ended.
-            settled.interval = failed ? 0 : 2000;
-            settled.restart();
+                root.modeSettled(false);
+            else if (again)
+                root.changeMode();
+            else
+                settled.restart();
         }
     }
 
-    // Then the switch shows what is, whatever was asked for.
+    // The new colors arrive a moment after the command has ended.
     Timer {
         id: settled
-        onTriggered: root.modeSettled()
+        interval: 2000
+        onTriggered: root.modeSettled(root.dark === (root.wantedMode === "dark"))
+    }
+
+    // From now on the switch shows what is, whatever was asked for.
+    function modeSettled(changed) {
+        wantedMode = "";
+        if (!changed)
+            showPassiveNotification("The mode could not be changed.", "long");
     }
 
     P5Support.DataSource {
@@ -232,16 +241,9 @@ Kirigami.ApplicationWindow {
                     Keys.onDownPressed: grid.forceActiveFocus()
                 }
                 VesperSwitch {
-                    id: darkSwitch
                     text: "Dark mode"
-                    checked: root.dark
+                    checked: root.darkShown
                     onToggled: root.setDark(checked)
-                    Connections {
-                        target: root
-                        function onModeSettled() {
-                            darkSwitch.checked = Qt.binding(() => root.dark);
-                        }
-                    }
                 }
             }
         }
