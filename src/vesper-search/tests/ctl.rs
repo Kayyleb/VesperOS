@@ -138,7 +138,7 @@ fn parse_accepts_every_command() {
     );
     assert_eq!(
         p(&["content", "types", "all"]),
-        types(&["text", "office", "ebook", "html"])
+        types(&["text", "office", "ebook", "html", "pdf"])
     );
     assert_eq!(
         p(&["content", "exclude", "/h/Diary"]),
@@ -264,7 +264,7 @@ fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
     assert_eq!(
         out,
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\ncontent_types: text,office,ebook,html\ncontent_snippets: true\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\ncontent_types: text,office,ebook,html,pdf\ncontent_snippets: true\nroot: {}\n",
             p.home.display()
         )
     );
@@ -316,7 +316,7 @@ fn the_types_of_documents_are_chosen_by_name() {
     let o = binary(&t, &["content", "types", "text,ofice"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(
-        stderr(&o).contains("text, office, ebook and html"),
+        stderr(&o).contains("text, office, ebook, html and pdf"),
         "{}",
         stderr(&o)
     );

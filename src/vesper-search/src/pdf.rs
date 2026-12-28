@@ -67,11 +67,16 @@ pub fn read(file: &File, program: &Path) -> io::Result<Result<(String, bool), Sk
 #[cfg(target_os = "linux")]
 fn end_with_us(command: &mut Command) {
     use std::os::unix::process::CommandExt;
-    // SAFETY: one system call with numbers only, allowed between `fork` and `exec`.
+    let us = std::process::id();
+    // SAFETY: two system calls with numbers only, allowed between `fork` and `exec`.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            // It may have ended just before.
+            if std::os::unix::process::parent_id() != us {
+                libc::_exit(1);
             }
             Ok(())
         });

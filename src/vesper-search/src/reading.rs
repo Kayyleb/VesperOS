@@ -144,6 +144,8 @@ pub enum Reason {
     PrivateHome,
     /// Turned off, but texts are still there.
     NotDeleted,
+    /// All but PDFs ([`crate::pdf::is_possible`]).
+    NoPdf,
 }
 
 impl State {
@@ -175,13 +177,14 @@ impl State {
 }
 
 impl Reason {
-    const ALL: [Reason; 6] = [
+    const ALL: [Reason; 7] = [
         Reason::None,
         Reason::NoHelper,
         Reason::NoIndex,
         Reason::IndexError,
         Reason::PrivateHome,
         Reason::NotDeleted,
+        Reason::NoPdf,
     ];
 
     pub fn text(self) -> Option<&'static str> {
@@ -194,6 +197,7 @@ impl Reason {
                 "nothing in the home folder is read: it is left out, or marked as a place for keys, caches or programs' data",
             ),
             Reason::NotDeleted => Some("the text of documents can't be deleted; turn it off again"),
+            Reason::NoPdf => Some("PDFs aren't read: that needs pdftotext, and Landlock in the kernel"),
         }
     }
 
@@ -358,6 +362,7 @@ pub struct Reading {
     /// The bytes in use when last looked.
     used: u64,
     private_home: bool,
+    misses_pdf: bool,
     /// Whether there was something to read when last asked.
     eligible: bool,
     /// All that may be read by now was, when last asked.
@@ -415,6 +420,7 @@ impl Reading {
             full: false,
             used: 0,
             private_home: false,
+            misses_pdf: false,
             eligible: false,
             done: false,
             changed: true,
@@ -681,6 +687,7 @@ impl Reading {
         let started = Instant::now();
         let never = (self.look_up)()?;
         self.private_home = never.is_home_private();
+        self.misses_pdf = never.misses_pdf();
         // Files of a type that isn't read would only be passed over, each time again.
         let wanted = |name: &[u8]| group_of(&self.table, name).filter(|&g| never.reads(g.name()));
         names
@@ -857,25 +864,27 @@ impl Reading {
 
     /// What it is doing, `paused` by the user or not.
     pub fn state(&self, paused: bool) -> (State, Reason) {
-        let private = if self.private_home {
+        let less = if self.private_home {
             Reason::PrivateHome
+        } else if self.misses_pdf {
+            Reason::NoPdf
         } else {
             Reason::None
         };
         if paused {
-            (State::Paused, private)
+            (State::Paused, less)
         } else if self.broken.is_some() {
             (State::Error, Reason::IndexError)
         } else if self.no_helper.as_ref().is_some_and(|w| w.tries >= HELPER_TRIES) {
             (State::Error, Reason::NoHelper)
         } else if self.is_busy() {
-            (State::Reading, private)
+            (State::Reading, less)
         } else if self.full {
-            (State::Full, private)
+            (State::Full, less)
         } else if !self.done && (self.counts.waiting > 0 || self.changed) {
-            (State::Waiting, private)
+            (State::Waiting, less)
         } else {
-            (State::Current, private)
+            (State::Current, less)
         }
     }
 

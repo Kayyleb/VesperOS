@@ -636,9 +636,9 @@ mod tests {
             let text = format!("content_types={v}\n");
             Policy::parse(text.as_bytes()).unwrap().content_types.unwrap()
         };
-        assert_eq!(parse("html,office,text,office,ebook"), Group::ALL);
-        assert_eq!(parse("text,pdf"), [Group::Text]);
-        for none in ["", "pdf", "TEXT", "text office", "\u{ff}"] {
+        assert_eq!(parse("html,pdf,office,text,office,ebook"), Group::ALL);
+        assert_eq!(parse("text,mail"), [Group::Text]);
+        for none in ["", "mail", "TEXT", "text office", "\u{ff}"] {
             assert_eq!(parse(none), [], "{none}");
         }
         // Kept as it is: a choice doesn't become "all, with those to come" by being saved.

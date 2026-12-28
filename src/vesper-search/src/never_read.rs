@@ -126,10 +126,12 @@ pub struct NeverRead {
     /// Home's own filesystem.
     dev: u64,
     private: Vec<PathBuf>,
-    /// The types that are read, if that isn't all of them, and what tells a file's type.
+    /// The types that are read, if the user chose, and what tells a file's type.
     types: Option<(Vec<Group>, Arc<MimeTable>)>,
     /// Whether PDFs can be read here ([`crate::pdf::is_possible`]).
     pdf: bool,
+    /// They can't: what tells which files are PDFs.
+    no_pdf: Option<Arc<MimeTable>>,
 }
 
 impl NeverRead {
@@ -161,6 +163,7 @@ impl NeverRead {
             private,
             types: None,
             pdf: crate::pdf::is_possible(),
+            no_pdf: None,
         })
     }
 
@@ -176,22 +179,29 @@ impl NeverRead {
     /// in the folders followed already ([`crate::policy::with_real`]): this is asked often, and a
     /// folder may be on a network drive that doesn't answer. `table` tells the files' types.
     pub fn with(mut self, choice: &Choice, table: &Arc<MimeTable>) -> NeverRead {
-        let mut types = choice.types.clone();
+        self.types = choice.types.clone().map(|types| (types, Arc::clone(table)));
         if !self.pdf {
-            let all = types.unwrap_or_else(|| Group::ALL.to_vec());
-            types = Some(all.into_iter().filter(|&g| g != Group::Pdf).collect());
+            self.no_pdf = Some(Arc::clone(table));
         }
-        self.types = types.map(|types| (types, Arc::clone(table)));
         self.private.extend_from_slice(&choice.excludes);
         self.private.sort();
         self.private.dedup();
         self
     }
 
-    /// As on a computer that can't read PDFs, for the tests.
+    /// Whether PDFs would be read if this computer could.
+    pub fn misses_pdf(&self) -> bool {
+        let chosen = self
+            .types
+            .as_ref()
+            .is_none_or(|(types, _)| types.contains(&Group::Pdf));
+        self.no_pdf.is_some() && chosen
+    }
+
+    /// As on a computer that can read PDFs, or can't, for the tests. Before [`NeverRead::with`].
     #[doc(hidden)]
-    pub fn without_pdf(mut self) -> NeverRead {
-        self.pdf = false;
+    pub fn if_pdf_can_be_read(mut self, pdf: bool) -> NeverRead {
+        self.pdf = pdf;
         self
     }
 
@@ -249,6 +259,10 @@ impl NeverRead {
         if secret_file_name(name) {
             return Some(Why::SecretName);
         }
+        let is_pdf = |table: &Arc<MimeTable>| group_of(table, name.as_bytes()) == Some(Group::Pdf);
+        if self.no_pdf.as_ref().is_some_and(is_pdf) {
+            return Some(Why::NotChosen);
+        }
         let (types, table) = self.types.as_ref()?;
         // Nor one that is no document: it may have been one of a type that isn't chosen, and its
         // text still be there under another name.
@@ -258,6 +272,9 @@ impl NeverRead {
 
     /// Whether documents of the type called `name` ([`Group::name`]) are read.
     pub fn reads(&self, name: &str) -> bool {
+        if self.no_pdf.is_some() && name == Group::Pdf.name() {
+            return false;
+        }
         let Some((types, _)) = &self.types else {
             return true;
         };

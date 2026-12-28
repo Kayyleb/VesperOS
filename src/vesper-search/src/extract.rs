@@ -607,9 +607,20 @@ impl Worker {
     }
 }
 
-/// The processor time a process has used so far. None if that can't be told.
+/// The processor time a helper has used so far, with the program it started, if any: for a PDF
+/// that one does the work. None if that can't be told.
 #[cfg(target_os = "linux")]
 fn processor_time(pid: u32) -> Option<Duration> {
+    let own = time_of(pid)?;
+    let started = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    let started = started
+        .split_whitespace()
+        .filter_map(|pid| time_of(pid.parse().ok()?));
+    Some(own + started.sum::<Duration>())
+}
+
+#[cfg(target_os = "linux")]
+fn time_of(pid: u32) -> Option<Duration> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // After the name, which may hold anything: the state is field 3, and 14 and 15 are the times
     // for itself and in the kernel.

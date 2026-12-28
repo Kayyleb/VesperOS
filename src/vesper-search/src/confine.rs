@@ -165,7 +165,11 @@ mod linux {
             unsafe {
                 check(libc::getrlimit(what, &mut now).into())?;
                 // Never raised: a lower one set outside (the unit's) stays.
-                let most = most.min(now.rlim_max).min(now.rlim_cur);
+                let mut most = most.min(now.rlim_max);
+                // Dumps are the exception: 1 means fewer than 0 does.
+                if what != libc::RLIMIT_CORE {
+                    most = most.min(now.rlim_cur);
+                }
                 // At the first it gets SIGXCPU, which tells what happened, and at the
                 // second SIGKILL.
                 let extra = if what == libc::RLIMIT_CPU { 1 } else { 0 };

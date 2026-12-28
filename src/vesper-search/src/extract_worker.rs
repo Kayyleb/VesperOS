@@ -243,6 +243,12 @@ fn receive(socket: BorrowedFd) -> io::Result<Option<(Option<Group>, File)>> {
     Ok(Some((group, File::from(file))))
 }
 
+#[cfg(target_os = "linux")]
+const CLOSE_ON_EXEC: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+/// There is no such flag elsewhere.
+#[cfg(not(target_os = "linux"))]
+const CLOSE_ON_EXEC: libc::c_int = 0;
+
 fn receive_some(socket: BorrowedFd, into: &mut [u8]) -> io::Result<(usize, Option<OwnedFd>)> {
     // Room for one descriptor, aligned as the kernel wants it. Any more are dropped by it: the
     // length given is without the padding (`CMSG_SPACE`), which would hold a second one.
@@ -260,7 +266,8 @@ fn receive_some(socket: BorrowedFd, into: &mut [u8]) -> io::Result<(usize, Optio
         msg.msg_control = control.as_mut_ptr().cast();
         msg.msg_controllen = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
         let n = loop {
-            let n = libc::recvmsg(socket.as_raw_fd(), &raw mut msg, 0);
+            // A program that this helper starts gets its input and nothing else.
+            let n = libc::recvmsg(socket.as_raw_fd(), &raw mut msg, CLOSE_ON_EXEC);
             if n >= 0 {
                 break n as usize;
             }

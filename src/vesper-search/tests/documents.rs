@@ -195,9 +195,9 @@ fn with_the_system_s_types_office_files_are_read() {
     }
 }
 
-/// The same for books and web pages.
+/// The same for books, web pages and PDFs.
 #[test]
-fn with_the_system_s_types_books_and_web_pages_are_read() {
+fn with_the_system_s_types_books_web_pages_and_pdfs_are_read() {
     if !Path::new(MIME_DIR).join("subclasses").exists() {
         return;
     }
@@ -209,11 +209,13 @@ fn with_the_system_s_types_books_and_web_pages_are_read() {
         ("a.htm", Group::Html),
         ("a.xhtml", Group::Html),
         ("a.xht", Group::Html),
+        ("a.pdf", Group::Pdf),
+        ("A.PDF", Group::Pdf),
     ] {
         assert_eq!(group_of(&t, name.as_bytes()), Some(group), "{name}");
     }
     // Not one file with all that belongs to a page, nor books of other kinds.
-    for name in "a.mhtml a.mht a.mobi a.fb2 a.azw3 a.djvu a.cbz".split_whitespace() {
+    for name in "a.mhtml a.mht a.mobi a.fb2 a.azw3 a.djvu a.cbz a.ps a.pdf.gz a.xps".split_whitespace() {
         assert_eq!(group_of(&t, name.as_bytes()), None, "{name}");
     }
 }

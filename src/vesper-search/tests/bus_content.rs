@@ -541,7 +541,7 @@ fn the_types_of_documents_are_chosen_while_the_daemon_runs() {
         let names = policy["content_types"].0.as_iter().unwrap();
         names.map(|name| name.as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(types(&c), ["text", "office", "ebook", "html"]);
+    assert_eq!(types(&c), ["text", "office", "ebook", "html", "pdf"]);
 
     // At once in the launcher: while somebody else writes to the index, the daemon can't have deleted
     // the text yet.
@@ -570,7 +570,7 @@ fn the_types_of_documents_are_chosen_while_the_daemon_runs() {
     }
     assert_eq!(types(&c), ["text"]);
 
-    c.ok("SetContentTypes", vec!["html", "office", "ebook", "text"]);
+    c.ok("SetContentTypes", vec!["pdf", "html", "office", "ebook", "text"]);
     c.control("ReadContentNow").unwrap();
     wait("the text to come back", 30, || with_word(&env, "okapi") == 1);
     let saved = fs::read_to_string(env.policy_file()).unwrap();

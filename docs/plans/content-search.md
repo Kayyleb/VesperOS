@@ -976,7 +976,7 @@ Every step's PR updates the README for what it ships, and only that.
      third of a second.
 5. **Settings.** A "Search inside documents" section on the File Search page, shown while
    Vesper's search is in use and on: the switch (off), and before turning on, a dialog:
-   "Vesper will read the text of documents in the folders listed on this page (text, code, office files, EPUB books and saved web pages for now)
+   "Vesper will read the text of documents in the folders listed on this page (text, code, office files, PDFs, EPUB books and saved web pages for now)
    and keep a copy in an index on this computer, in ~/.local/state/vesper/search. It
    doesn't read hidden folders or other drives, and it skips key files and files that look like password
    exports or tokens, but it can't recognise every secret: skip folders that hold them. It
@@ -998,13 +998,33 @@ Every step's PR updates the README for what it ships, and only that.
      page has no name for are kept as they are;
    - the page is longer than its window now: it follows the keyboard, and the result of an action
      is shown at the window's lower edge.
-6. **PDF.** `poppler-utils` and `poppler-data` in the package list (the 0440 hook checks
+6. **PDF** (#120): `pdf.rs`, `tests/pdf.rs`. `poppler-utils` and `poppler-data` in the package list (the 0440 hook checks
    `pdftotext`); the `pdf` group through its own worker with its Landlock grant; refused when
    Landlock is missing. Tests: text PDFs, a scanned PDF (empty, counted), an encrypted one,
    a truncated one, a page-tree loop, 5,000 pages (cut at 1,000), a CJK PDF. Timeouts use
    a fake `pdftotext` through the fault hook (a real PDF can't be relied on to take 30 s).
    The fake also tries the `/proc` and bus escapes after `exec`. Risk: Poppler bugs; they
    stay inside the worker (Debian fixes some of them, decision 2).
+
+   As built:
+   - The two packages come with `vesper-search`, which depends on them.
+   - Landlock gives back `/usr/lib`, `/usr/share/poppler`, `/usr/share/zoneinfo` and
+     `/etc/ld.so.cache` to read, and `pdftotext` to run: nothing else of `/usr` or `/etc`, as
+     nothing else was opened. Seccomp refuses what leads around Landlock: sockets, `io_uring`,
+     shared memory, other processes, namespaces and mounts. `clone3` gives "no such call", since
+     its flags can't be looked at.
+   - The two units are the same but for the helper's name and `LimitCORE`. That is 1 for PDFs:
+     when dumps go to a program, the kernel ignores 0 and takes 1 for "none", and `pdftotext`
+     can't be marked as not to be dumped.
+   - Each PDF gets a new helper. The one for other files stays.
+   - Without Landlock or `pdftotext`, PDFs aren't opened, texts read before are deleted, and
+     `Status` and Settings say why.
+   - A scan counts as read, with no text. One that needs a password to open, or is too damaged, is
+     skipped; one that only forbids copying is read.
+   - A table of passwords has no tabs in a PDF's text, so its headings are looked for beside each
+     other ("Site, User name, Password"). One with other headings isn't noticed.
+   - Measured (arm64 VM): 5,000 pages in 0.6 s and 25 MB of memory, a 200 MB scan in 0.1 s and
+     270 MB, 1 GB of spaces packed into 1 MB in 5.3 s and 17 MB.
 
 Each group starts at extractor version 1; a version bump re-reads only that group.
 

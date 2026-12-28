@@ -71,7 +71,7 @@ fn breakable() -> io::Result<Worker> {
 
 fn table() -> Arc<MimeTable> {
     let globs = b"50:text/plain:*.txt\n50:image/png:*.png\n\
-        50:application/vnd.oasis.opendocument.text-flat-xml:*.fodt\n";
+        50:application/vnd.oasis.opendocument.text-flat-xml:*.fodt\n50:application/pdf:*.pdf\n";
     Arc::new(MimeTable::parse(globs, b""))
 }
 
@@ -152,6 +152,16 @@ impl Home {
             chosen,
             roots: Vec::new(),
         }
+    }
+
+    /// Has its documents read by other helpers.
+    fn rewire(&mut self, start: impl FnMut(Kind) -> io::Result<Worker> + Send + 'static) {
+        let (wake, woken) = channel();
+        self.readers = Readers::start(start, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        self.woken = woken;
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -1282,6 +1292,54 @@ fn a_home_folder_for_keys_is_not_read_and_the_status_says_why() {
     assert!(Reason::PrivateHome.text().is_some());
 }
 
+/// Without Landlock (or `pdftotext`) PDFs aren't even opened, texts read earlier go, and the status
+/// says so to those who would have them read.
+#[test]
+fn where_pdfs_can_not_be_read_safely_they_are_not_read_at_all() {
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.pdf", "pangolin")]);
+    let kinds = Arc::clone(&started);
+    home.rewire(move |kind| {
+        kinds.lock().unwrap().push(kind);
+        breakable()
+    });
+    let possible = Arc::new(AtomicBool::new(false));
+    let (folder, chosen, now) = (home.path(""), Arc::clone(&home.chosen), Arc::clone(&possible));
+    home.reading = Reading::new(home.dir.path("content.sqlite"), table(), move || {
+        let never = NeverRead::new(&folder, &|_| None)?.if_pdf_can_be_read(now.load(Ordering::SeqCst));
+        Ok(never.with(&chosen.lock().unwrap(), &table()))
+    });
+    home.reading.limits = at_once();
+
+    home.read();
+    assert!(home.found("armadillo") && !home.found("pangolin"));
+    assert_eq!(home.counts(), (1, 0, 0), "it isn't waiting either");
+    assert_eq!(
+        *started.lock().unwrap(),
+        [Kind::Own],
+        "no helper was asked for it"
+    );
+    assert_eq!(home.reading.state(false), (State::Current, Reason::NoPdf));
+
+    possible.store(true, Ordering::SeqCst);
+    home.reading.never_changed();
+    home.read();
+    assert!(home.found("armadillo") && home.found("pangolin"));
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+    assert!(started.lock().unwrap().contains(&Kind::Pdf));
+
+    possible.store(false, Ordering::SeqCst);
+    home.reading.never_changed();
+    home.read();
+    assert!(home.found("armadillo") && !home.found("pangolin"));
+
+    // Nobody misses what they didn't choose.
+    home.chosen.lock().unwrap().types = Some(vec![Group::Text]);
+    home.reading.never_changed();
+    home.read();
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+}
+
 #[test]
 fn a_rebuilt_names_index_keeps_the_texts() {
     let mut home = Home::new(&[("a.txt", "armadillo"), ("b.txt", "pangolin")]);
@@ -1319,6 +1377,8 @@ fn numbers_become_states_and_reasons() {
         Reason::NoIndex,
         Reason::IndexError,
         Reason::PrivateHome,
+        Reason::NotDeleted,
+        Reason::NoPdf,
     ] {
         assert_eq!(Reason::from_number(reason as u8), reason);
     }

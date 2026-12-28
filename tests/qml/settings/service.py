@@ -79,7 +79,7 @@ class Search(dbus.service.Object):
 
     def reset(self):
         self.policy = dict(enabled=True, hidden=True, remember_opens=False, roots=[], excludes=[],
-                           content=False, content_types=["text", "office", "ebook", "html"], content_snippets=True,
+                           content=False, content_types=["text", "office", "ebook", "html", "pdf"], content_snippets=True,
                            content_excludes=[], content_max_mb=1024)
         self.status = dict(state="current", entries=0, folders=0, unwatched=0, on_ac=False, idle=False,
                            content="off")
