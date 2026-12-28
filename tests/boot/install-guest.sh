@@ -411,6 +411,8 @@ check_welcome() (
 # $reader is "on" when it was on while the system was installed. It is then on now, at the first
 # login; and otherwise nothing of it is there.
 check_screen_reader() (
+	# It may start a little later than the desktop.
+	[ "${reader:-}" != on ] || wait_for "${READER_WAIT:-30}" pgrep -u "$user" -x orca >/dev/null
 	pgrep -u "$user" -x orca >/dev/null
 	running=$?
 	[ "$running" -le 1 ] || wrong 'cannot tell whether the screen reader runs'

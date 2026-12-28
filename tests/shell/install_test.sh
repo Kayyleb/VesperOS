@@ -170,6 +170,8 @@ def start():
     state.update(page="app" if live else "question", lines=1, focus="", fields={}, encrypt=False, selected=False, typed="",
                  confirmed=False, chosen=False, popup=False, guest=bool(guest), installed=installed,
                  checks=[], report="opt/org.vesper.boot-profile" in given)
+    state["says_reader"] = "say 'on: reader'" in guest
+    state["told_reader"] = "\nreader=on\n" in "\n" + guest
     if state["starts"] == 2 and guest:
         # Source the delivered script with its actual values, keeping those off the command line.
         state["checks"] = subprocess.check_output(
@@ -232,6 +234,8 @@ def later():
         pending("checks", 30)
         return
     answers = ["ok: " + check for check in state["checks"]]
+    if state["told_reader"] != bool(state.get("reader")):
+        answers[answers.index("ok: screen_reader")] = "bad: screen_reader: not as during the installation"
     if fault == "bad-check":
         answers[2] = "bad: sudo: sudo does not ask for the password"
     if fault == "check-missing":
@@ -333,7 +337,7 @@ def press(name):
     if page == "app":  # Welcome to Vesper
         if name == "meta_l-alt-s":  # The screen reader, on and off again.
             state["reader"] = not state.get("reader") and fault != "no-reader"
-            if state["reader"]:
+            if state["reader"] and state["says_reader"]:
                 tell("on: reader")
         elif name == "tab":
             state["focus"] = "install"
@@ -990,12 +994,15 @@ answer() {
 	sed -n '/^ok: /p; /^bad: /p' "$guest/dev/ttyS1"
 }
 }
-# bad CHECK TEXT [VARIABLE=VALUE]: must fail and say TEXT.
+# bad CHECK TEXT [VARIABLE=VALUE...]: must fail and say TEXT.
 bad() {
-	said=$(answer "$1" ${3:+"$3"})
+	looked=$1
+	text=$2
+	shift 2
+	said=$(answer "$looked" "$@")
 	case $said in
-	"bad: $1: "*"$2"*) ;;
-	*) fail "$1 [$2]: ${said:-no answer}" ;;
+	"bad: $looked: "*"$text"*) ;;
+	*) fail "$looked [$text]: ${said:-no answer}" ;;
 	esac
 }
 
@@ -1116,7 +1123,7 @@ broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
 new_guest
 said=$(answer screen_reader reader=on GUEST_FAULT=reader)
 [ "$said" = 'ok: screen_reader' ] || fail "the screen reader stayed on: $said"
-bad screen_reader 'is off now' reader=on
+bad screen_reader 'is off now' reader=on READER_WAIT=1
 said=$(answer screen_reader reader=on GUEST_FAULT=reader READER_OWNER=root)
 case $said in 'bad: screen_reader: its setting belongs to root'*) ;; *) fail "a setting of root's: $said" ;; esac
 broken screen_reader 'set to start' "mkdir home/tester/.config; printf '[ScreenReader]\nEnabled=true\n' >home/tester/.config/kaccessrc"
@@ -1165,7 +1172,7 @@ if : | sh tests/boot/install-files.sh; then fail 'install-files.sh: no files'; f
 # By name, and hooks and package scripts by what they run.
 {
 	git ls-files auto config src | sed 's,^config/hooks/live/,config/hooks/,' |
-		grep -E 'grub|efi[-_/.]|initramfs|crypt|disk-unlock|sleep\.conf|calamares|vesper-install$|sddm|plymouth|sudoers|pam\.d|/live/|bootloaders|package-lists' |
+		grep -E 'grub|efi[-_/.]|initramfs|crypt|disk-unlock|sleep\.conf|calamares|vesper-install$|sddm|plymouth|sudoers|pam\.d|/live/|bootloaders|package-lists|keep-screen-reader' |
 		sed 's,^config/hooks/,config/hooks/live/,'
 	grep -lE '^[^#]*(update-initramfs|update-grub|grub-install|cryptsetup)' config/hooks/live/* src/*/debian/post*
 } | sort -u >"$work/matter"
@@ -1396,6 +1403,8 @@ beside_cases() {
     job caught_mutant install-guest.sh '/umount "\$at"/d' 'cannot open partition 4' neighbour_guest tables
     job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/private=yes/:/' 'took a picture that shows a secret' \
         beside_pass slow-users
+    job beside_mutant 'the installed system is not as it should be' install-test.sh '/echo reader=on/d'
+    job beside_mutant 'Meta+Alt+S does not turn the screen reader on' install-guest.sh "/say 'on: reader'/d"
     job caught_mutant install-guest.sh 's/sector % 2048/sector % 1/' 'sector 66510850' neighbour_guest grid
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }
