@@ -14,6 +14,7 @@
 //! License: GPL-3.0-or-later
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
@@ -191,6 +192,12 @@ impl<'a, S: Source + ?Sized> Zip<'a, S> {
     /// The number of the member `name` (upper or lower case, as Windows has it).
     pub fn find(&self, name: &[u8]) -> Option<usize> {
         self.names().position(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// All names, in lower case, and their members' numbers: to look for many.
+    pub fn numbers(&self) -> BTreeMap<Vec<u8>, usize> {
+        let names = self.names().enumerate();
+        names.map(|(n, name)| (name.to_ascii_lowercase(), n)).collect()
     }
 
     /// Whether the disk gave an error while a member was read.

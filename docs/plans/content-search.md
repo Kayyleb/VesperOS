@@ -950,27 +950,30 @@ Every step's PR updates the README for what it ships, and only that.
      it (`docs/plans/updates.md`).
 
    **4b. EPUB books and web pages** (#118): `html.rs`, `epub.rs`, `tests/pages.rs`.
-   - A page's text comes in lines as it is laid out by its tags, a table's row on one line. Styles
-     aren't looked at, so text that they hide is found too. No page is refused for being badly
-     written. By XML's rules (`<script/>` is a whole element) if it begins with `<?xml`, whatever its
-     name. Scripts, styles, comments and templates end where they do in a browser, also in the odd
-     spellings that browsers accept. `noscript`, frames and what is written only in an attribute (`alt`) are left out, and
-     how a word is read, printed small above it in Japanese and Chinese.
+   - A page's text comes in lines as it is laid out by its tags, a table's row on one line.
+     Styles aren't looked at, so text that they hide is found too. No page is refused for being
+     badly written. By XML's rules (`<script/>` is a whole element) if it begins with `<?xml`,
+     whatever its name. Scripts, styles, comments and templates end where they do in a browser,
+     also in the odd spellings that browsers accept. `noscript`, frames and what is written only
+     in an attribute (`alt`) are left out, and how a word is read, printed small above it in
+     Japanese and Chinese.
    - A page may name another encoding than UTF-8 only if that makes no difference to its letters.
-   - Pages are as large as text files may be (16 MiB) and are read whole, as a saved one can begin
-     with megabytes of styles. They share a helper with text files: reading them is our own safe
-     Rust alone, with no unpacking.
+   - Pages are as large as text files may be (16 MiB) and are read whole, as a saved one can
+     begin with megabytes of styles. They share a helper with text files: reading them is our own
+     safe Rust alone, with no unpacking.
    - A book is its title, its authors and its chapters in reading order. Chapters that are locked
-     by a shop, are in another encoding or have no text are left out; without any other, as in most
-     comics, the book is skipped. What isn't in the reading order isn't read, nor are entities a book defines itself.
+     by a shop, are in another encoding or have no text are left out; without any other, as in
+     most comics, the book is skipped. What isn't in the reading order isn't read, nor are
+     entities a book defines itself.
    - Passwords in a table keep a page or a book out, as in office documents.
-   - Without a choice of types (`content_types`), search inside documents also reads these once this
-     version is there: that is what "all" means (#113).
+   - Without a choice of types (`content_types`), search inside documents also reads these once
+     this version is there: that is what "all" means (#113).
    - Not read: `.mhtml`, FB2, MOBI and Kindle's formats.
-   - Tried with 1,581 pages of documentation and the 37 sample books of the EPUB 3 project that are
-     under 8 MB: all pages and 31 books have the same words in the same order as with Python's own
-     HTML parser, one book is split differently where letters are placed one by one, and five have
-     only pictures or drawings for pages and are skipped. The slowest book took a third of a second.
+   - Tried with 1,581 pages of documentation and the 37 sample books of the EPUB 3 project that
+     are under 8 MB: all pages and 31 books have the same words in the same order as with
+     Python's own HTML parser, one book is split differently where letters are placed one by one,
+     and five have only pictures or drawings for pages and are skipped. The slowest book took a
+     third of a second.
 5. **Settings.** A "Search inside documents" section on the File Search page, shown while
    Vesper's search is in use and on: the switch (off), and before turning on, a dialog:
    "Vesper will read the text of documents in the folders listed on this page (text, code, office files, EPUB books and saved web pages for now)

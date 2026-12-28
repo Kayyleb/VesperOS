@@ -130,6 +130,11 @@ fn a_page_in_disorder_is_read_all_the_same() {
             "ab c d",
         ),
         ("a<svg></svg><title/>b</title>c", "a\nb\nc"),
+        ("a<svg/><title/>b</title>c", "a\nb\nc"),
+        ("a<svg><svg></svg><style/></svg>b<style>c</style>d", "abd"),
+        // From a page in XML that doesn't say so. With an end further on it is as in a browser.
+        ("a<script src=x/><style/>b", "ab"),
+        ("a<script src=x/>b</script>c", "ac"),
         // A script in a comment in a script.
         (
             "a<script><!-- w(\"<script src=x></script>\"); b //--></script>c",
@@ -148,6 +153,19 @@ fn a_page_in_disorder_is_read_all_the_same() {
             "aef",
         ),
         ("a<template>b", "a"),
+        ("a<template><title>b</title></template>c", "ac"),
+        (
+            "a<template>b<template shadowrootmode=open>c</template>d</template>e",
+            "ae",
+        ),
+        (
+            "a<template data-shadowrootmode=x title='shadowrootmode'>b</template>c",
+            "ac",
+        ),
+        (
+            "a<table><tr><td>b<template><tr><td>c<p>d<title>e</title></table></template><td>f",
+            "a\nb\tf",
+        ),
         (
             "<p>a<template shadowrootmode=open>b<template>c</template>d</template>e",
             "abde",
@@ -224,9 +242,11 @@ fn only_letters_that_are_known_are_read() {
     assert_eq!(refused(b"\x89PNG\r\n\0\0"), Skip::Binary);
 }
 
-/// Each of these would take hours if every beginning had all that follows searched for its end.
+/// Each of these would take hours if every beginning had all that follows searched for its end,
+/// whether there is one at the very end or not.
 #[test]
 fn a_page_made_to_be_slow_is_not() {
+    const ENDS: &str = "\"'>--></title></iframe></script></template></table>x";
     let started = Instant::now();
     for piece in [
         "<a b=\"",
@@ -240,6 +260,9 @@ fn a_page_made_to_be_slow_is_not() {
         "<template>",
         "<script><!--<script>",
         "<x:title>",
+        "<title/>",
+        "<script/>",
+        "<iframe/>",
         "</x:",
         "<!",
         "<",
@@ -263,12 +286,13 @@ fn a_page_made_to_be_slow_is_not() {
         "<p>",
         "é<é",
     ] {
-        let source = piece.repeat(MAX_FILE as usize / piece.len());
         let before = Instant::now();
-        let _ = html::read(source.as_bytes());
-        // In an XML page some are different.
-        let book = book(&[("a.xhtml", &source[..source.floor_char_boundary_(2 << 20)])]);
-        let _ = epub::read(book.as_slice(), MAX_OFFICE);
+        for (start, end) in [("", ""), ("", ENDS), ("<script><!--", ENDS), ("<?xml?>", ENDS)] {
+            let source = format!("{start}{}{end}", piece.repeat((2 << 20) / piece.len()));
+            let _ = html::read(source.as_bytes());
+            let book = book(&[("a.xhtml", &source)]);
+            let _ = epub::read(book.as_slice(), MAX_OFFICE);
+        }
         assert!(
             before.elapsed() < Duration::from_secs(8),
             "{piece}: {:?}",
@@ -280,20 +304,6 @@ fn a_page_made_to_be_slow_is_not() {
         "{:?}",
         started.elapsed()
     );
-}
-
-/// `str::floor_char_boundary` isn't in Rust 1.85.
-trait Floor {
-    fn floor_char_boundary_(&self, at: usize) -> usize;
-}
-
-impl Floor for str {
-    fn floor_char_boundary_(&self, at: usize) -> usize {
-        (0..=at.min(self.len()))
-            .rev()
-            .find(|&i| self.is_char_boundary(i))
-            .unwrap()
-    }
 }
 
 // ---- Books ----
@@ -541,6 +551,20 @@ fn a_book_that_is_too_much_ends_early() {
         let (text, _) = read_book(&bytes).unwrap();
         assert!(text.matches("once").count() <= 10_000);
     }
+    // As many names as an archive may have, and as many links that are none of them.
+    let long = "x".repeat(700);
+    let names: Vec<String> = (0..9_990).map(|i| format!("{long}{i}")).collect();
+    let links: Vec<String> = (0..9_990).map(|i| format!("{long}{i}y")).collect();
+    let items: Vec<_> = links.iter().map(|l| (l.as_str(), l.as_str(), XHTML)).collect();
+    let order: Vec<_> = links.iter().map(String::as_str).collect();
+    let list = list(&items, &order);
+    let mut parts = vec![
+        ("META-INF/container.xml", CONTAINER.as_bytes()),
+        ("OEBPS/content.opf", list.as_bytes()),
+    ];
+    parts.extend(names.iter().map(|name| (name.as_str(), &b""[..])));
+    assert_eq!(read_book(&zip(&parts)), Err(Skip::Binary));
+
     let long = "word ".repeat(MAX_READ / 5 + 10);
     let (text, whole) = read_book(&book(&[("a", &long), ("b", "last")])).unwrap();
     assert!(!whole && text.len() <= MAX_READ + 4, "{}", text.len());

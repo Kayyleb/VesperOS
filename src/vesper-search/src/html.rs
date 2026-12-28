@@ -159,7 +159,7 @@ pub(crate) fn strip(page: &str, kind: Kind, out: &mut Out) {
         cells: Vec::new(),
         pre: false,
         reading: false,
-        drawing: false,
+        drawings: 0,
         templates: Vec::new(),
         hidden: 0,
         unclosed: Vec::new(),
@@ -177,8 +177,8 @@ struct Strip<'a, 'o> {
     cells: Vec<bool>,
     pre: bool,
     reading: bool,
-    /// In a drawing (`<svg>`), where a tag may end with `/>` in any page.
-    drawing: bool,
+    /// How many drawings (`<svg>`) are around this. In one, a tag may end with `/>` in any page.
+    drawings: usize,
     /// Whether each `<template>` around this hides what is in it, and how many do.
     templates: Vec<bool>,
     hidden: usize,
@@ -266,14 +266,21 @@ impl<'a> Strip<'a, '_> {
     }
 
     fn start(&mut self, name: &str, attributes: &str) {
-        let whole = attributes.ends_with('/') && (self.kind.xml || self.drawing);
+        let whole = attributes.ends_with('/') && (self.kind.xml || self.drawings > 0);
         if name == "title" && !self.kind.titled {
-            if let Some((_, rest)) = self.up_to_end(name).filter(|_| !whole) {
-                self.rest = rest;
+            // Asked in this order: a search for each of a million `<title/>` would take hours.
+            if !whole {
+                if let Some((_, rest)) = self.up_to_end(name) {
+                    self.rest = rest;
+                }
             }
             return;
         }
         let tag = tag(name);
+        // What isn't shown makes no lines and cells either.
+        if self.hidden > 0 && !matches!(tag, Tag::Template | Tag::Drawing | Tag::Raw | Tag::Words) {
+            return;
+        }
         self.reading = match tag {
             Tag::Reading => !whole,
             Tag::Same => self.reading,
@@ -281,11 +288,14 @@ impl<'a> Strip<'a, '_> {
         };
         match tag {
             Tag::Same | Tag::Read | Tag::Reading => {}
-            Tag::Drawing => self.drawing = !attributes.ends_with('/'),
+            Tag::Drawing => self.drawings += usize::from(!attributes.ends_with('/')),
             Tag::Template if whole => {}
             Tag::Template => {
                 // Programs that save pages write what is shown in such ones, too.
-                let hides = !attributes.to_ascii_lowercase().contains("shadowrootmode");
+                let mut names = attributes
+                    .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                    .filter_map(|a| a.split('=').next());
+                let hides = !names.any(|name| name.eq_ignore_ascii_case("shadowrootmode"));
                 self.templates.push(hides);
                 self.hidden += usize::from(hides);
             }
@@ -308,9 +318,13 @@ impl<'a> Strip<'a, '_> {
             }
             Tag::Raw if whole => {}
             Tag::Raw => {
-                // Without an end it goes on to the page's: what follows isn't text.
-                let (_, rest) = self.up_to_end(name).unwrap_or(("", ""));
-                self.rest = rest;
+                if let Some((_, rest)) = self.up_to_end(name) {
+                    self.rest = rest;
+                } else if !attributes.ends_with('/') {
+                    // Without an end it goes on to the page's: what follows isn't text. But
+                    // `<script/>` is from a page in XML that doesn't begin by saying so.
+                    self.rest = "";
+                }
             }
             Tag::Words if whole => {}
             Tag::Words => {
@@ -327,12 +341,15 @@ impl<'a> Strip<'a, '_> {
 
     fn end(&mut self, name: &str) {
         let tag = tag(name);
+        if self.hidden > 0 && !matches!(tag, Tag::Template | Tag::Drawing) {
+            return;
+        }
         if tag != Tag::Same {
             self.reading = false;
         }
         match tag {
             Tag::Same | Tag::Raw | Tag::Read | Tag::Reading => {}
-            Tag::Drawing => self.drawing = false,
+            Tag::Drawing => self.drawings = self.drawings.saturating_sub(1),
             Tag::Template => self.hidden -= usize::from(self.templates.pop() == Some(true)),
             Tag::Line | Tag::Words => self.line(),
             Tag::Pre => {
@@ -396,6 +413,9 @@ impl<'a> Strip<'a, '_> {
 
     /// A line ends here, or a word if this is in a cell: a row is one line.
     fn line(&mut self) {
+        if self.hidden > 0 {
+            return;
+        }
         self.out.gap(if self.in_cell() { ' ' } else { '\n' });
     }
 

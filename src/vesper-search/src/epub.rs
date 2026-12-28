@@ -42,40 +42,46 @@ pub fn read(source: &(impl Source + ?Sized), most: u64) -> Result<(String, bool)
 }
 
 fn book<S: Source + ?Sized>(zip: &Zip<'_, S>) -> Result<(String, bool), Skip> {
-    let part = |name: &str| zip.member(zip.find(name.as_bytes())?).map(BufReader::new);
-    // A link's name in the archive. Some tools write a link as the name is, `%20` and all.
+    // Once for all: a list may name thousands that aren't there.
+    let numbers = zip.numbers();
+    let part = |number: usize| zip.member(number).map(BufReader::new);
+    // The part that a link names, and its name. Some tools write a link as the name is, `%20` and
+    // all.
     let named = |folder: &str, link: &str| {
-        let name = inside(folder, link);
-        match zip.find(name.as_bytes()) {
-            None => Some(format!("{folder}{link}")).filter(|n| zip.find(n.as_bytes()).is_some()),
-            Some(_) => Some(name),
-        }
+        let names = [inside(folder, link), format!("{folder}{link}")];
+        names.into_iter().find_map(|name| {
+            let number = *numbers.get(&name.as_bytes().to_ascii_lowercase())?;
+            Some((number, name))
+        })
     };
     // What an archive is, this says; its `mimetype` is missing in some.
-    let container = part("META-INF/container.xml").ok_or(Skip::Binary)?;
-    let list = first_book(container).and_then(|link| named("", &link));
-    let list = list.ok_or(Skip::Binary)?;
+    let (container, _) = named("", "META-INF/container.xml").ok_or(Skip::Binary)?;
+    let list = part(container).and_then(first_book);
+    let (list, name) = list.and_then(|link| named("", &link)).ok_or(Skip::Binary)?;
     let mut out = Out::default();
-    let chapters = chapters(part(&list).ok_or(Skip::Binary)?, &mut out);
-    let folder = list.rfind('/').map_or("", |i| &list[..=i]);
+    let chapters = chapters(part(list).ok_or(Skip::Binary)?, &mut out);
+    let folder = name.rfind('/').map_or("", |i| &name[..=i]);
     let mut all = true;
-    let mut seen = BTreeSet::new();
+    let mut open = BTreeSet::new();
     let mut pages = Vec::new();
     for chapter in chapters {
         match named(folder, &chapter) {
             // Each once: a list may name a page twice, for two of its parts.
-            Some(name) if seen.insert(name.clone()) => pages.push(name),
+            Some((page, _)) if open.insert(page) => pages.push(page),
             Some(_) => {}
             None => all = false,
         }
     }
-    let mut open = seen;
-    if let Some(list) = part("META-INF/encryption.xml") {
-        leave_locked(list, &mut open);
+    if let Some(list) = named("", "META-INF/encryption.xml").and_then(|(number, _)| part(number)) {
+        for link in locked(list) {
+            if let Some((number, _)) = named("", &link) {
+                open.remove(&number);
+            }
+        }
     }
     let mut read = false;
     for page in pages {
-        let text = open.contains(&page).then(|| part(&page)).flatten();
+        let text = open.contains(&page).then(|| part(page)).flatten();
         match text.and_then(chapter_text) {
             Some(text) => {
                 let before = out.text.len();
@@ -171,19 +177,19 @@ fn chapters(list: impl BufRead, out: &mut Out) -> Vec<String> {
     chapters
 }
 
-/// Takes the parts that can't be read without a key out of `open`.
-fn leave_locked(list: impl BufRead, open: &mut BTreeSet<String>) {
+/// The parts that can't be read without a key, as links.
+fn locked(list: impl BufRead) -> impl Iterator<Item = String> {
     let mut xml = Xml::new(list);
-    while let Ok(Some(event)) = xml.next() {
-        if let Event::Start(e) | Event::Empty(e) = event {
-            if e.local_name().as_ref() == b"CipherReference" {
-                if let Some(at) = attribute(&e, b"URI") {
-                    open.remove(&inside("", &at));
-                    open.remove(&at);
+    std::iter::from_fn(move || {
+        while let Ok(Some(event)) = xml.next() {
+            if let Event::Start(e) | Event::Empty(e) = event {
+                if e.local_name().as_ref() == b"CipherReference" {
+                    return Some(attribute(&e, b"URI").unwrap_or_default());
                 }
             }
         }
-    }
+        None
+    })
 }
 
 /// The name in the archive that `link` stands for in a page in `folder`: `../text/one%20two.html#top`
