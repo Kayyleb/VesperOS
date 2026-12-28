@@ -61,7 +61,8 @@ unit=app-org.kde.discover.notifier@autostart.service
 [ -f "$work/units/$unit" ] || fail "systemd makes other units from login entries now: $(ls "$work/units")"
 [ -f "/usr/lib/systemd/user/$unit.d/vesper.conf" ] || fail "nothing of ours beside $unit"
 # As systemd reads the two together.
-SYSTEMD_UNIT_PATH="$work/units:/usr/lib/systemd/user" systemd-analyze --user verify "$work/units/$unit" >"$work/log" 2>&1 ||
+XDG_RUNTIME_DIR=$work SYSTEMD_UNIT_PATH="$work/units:/usr/lib/systemd/user" \
+	systemd-analyze --user --man=no verify "$work/units/$unit" >"$work/log" 2>&1 ||
 	{ cat "$work/log" >&2; fail "systemd doesn't accept the notifier's unit"; }
 sh -c "$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "/usr/lib/systemd/user/$unit.d/vesper.conf")"
 [ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "Discover's notifier runs with: $(cat "$work/ran")"
