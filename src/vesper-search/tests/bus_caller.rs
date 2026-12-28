@@ -161,6 +161,7 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     c.ok("RemoveRoot", other.as_str());
     c.ok("SetEnabled", false);
     assert!(!saved(&env).enabled && saved(&env).excludes.len() == 2);
+    assert!(!saved(&env).content_snippets);
     d.assert_private(&env, &["docs", "alpha"]);
 }
 
