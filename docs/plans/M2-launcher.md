@@ -71,11 +71,11 @@ use exist (see Tests), so a change fails the build instead of shipping a broken 
   the list while it is empty and in the footer after that.
 - **Keyboard:** handled in the search field, because `DashboardWindow.keyEventProxy` does
   not forward arrows, Enter or Tab. Enter runs the selection, only if the results belong to
-  the current text (no stale match after fast typing) and there is one, or as soon as there is; grid: arrows move
-  (Up/Down a row), clamped; list: Up/Down with wrap; Left/Right stay with the text caret
-  while there is text; input methods (composition) are left alone. Typing resets the
-  selection; hovering selects. Esc closes at once (Plasma's dashboard clears the text on
-  the first Esc; the prototype closes).
+  the current text (no stale match after fast typing) and there is one, or as soon as there
+  is; grid: arrows move (Up/Down a row), clamped; list: Up/Down with wrap; Left/Right stay
+  with the text caret while there is text; input methods (composition) are left alone.
+  Typing resets the selection; hovering selects. Esc closes at once (Plasma's dashboard
+  clears the text on the first Esc; the prototype closes).
 - **Window:** one `DashboardWindow` (full screen on the dock's output, scrim as its
   background), `visualParent` the dock button, one `toggle()` shared by the button and
   `Plasmoid.activated` (Meta). It does not close on focus loss by itself, so the launcher
