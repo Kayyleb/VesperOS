@@ -898,6 +898,25 @@ run_case() {
 
 failed=0
 set +e
+# A changed program of Debian's needs its reason in the list of sources, or the build fails at its
+# very end (settings in /etc don't).
+check_changed_are_known() {
+    target=$work/changed-files
+    cp -R "$baseline" "$target"
+    run_hook "$target"
+    (cd "$baseline" && find usr -type f) | sort >"$work/debian-files"
+    changed=0
+    while IFS= read -r file; do
+        ! cmp -s "$baseline/$file" "$target/$file" || continue
+        changed=$((changed + 1))
+        grep -q "^changed  */$file " tools/build/source-bundle.known || {
+            echo "the hook changes /$file, and tools/build/source-bundle.known doesn't say why" >&2
+            return 1
+        }
+    done <"$work/debian-files"
+    [ "$changed" -ge 3 ]
+}
+run_case 'installer: every file of Debian that changes has its reason' check_changed_are_known
 run_case 'installer: offline EFI and BIOS package lists cover Calamares and keep conflicting GRUB packages apart' check_installer_package_lists
 run_case 'installer: brands the Debian fixtures, renders PNGs and preserves the tree on repeat' success_and_repeat
 run_case 'installer: handles a root path with spaces' space_in_path

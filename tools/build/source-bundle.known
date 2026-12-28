@@ -29,6 +29,7 @@ diverted /usr/lib/os-release  0200-branding, to put Vesper's in its place
 made     /usr/local/share/applications/org.kde.kdeconnect.app.desktop  0170-desktop-defaults, from KDE Connect's own entry
 made     /usr/local/share/applications/org.kde.kdeconnect.sms.desktop  0170-desktop-defaults, from KDE Connect's own entry
 changed  /usr/share/applications/calamares-install-debian.desktop  0400-installer: "Install Vesper"
+changed  /usr/bin/calamares-install-debian  0400-installer: the installer finds the screen reader (a script)
 changed  /usr/share/calamares/helpers/calamares-sources-final  0400-installer: keeps contrib for installed systems
 changed  /etc/calamares/branding/vesper/branding.desc  0400-installer fills in the version
 
