@@ -49,7 +49,10 @@ echo "ssh $*" >>"$WORK/ssh-log"
 for a; do last=$a; done
 case $last in
 	*poweroff*) case $last in *'sudo systemctl poweroff'*) ;; *) exit 1 ;; esac
-		rm "$WORK/up"; [ -e "$WORK/stays-on" ] || kill "$(cat "$VESPER_VM_DIR/pid")" ;;
+		# Going off cuts the connection, which ssh calls an error; the machine needs a moment.
+		rm "$WORK/up"
+		[ -e "$WORK/stays-on" ] || (sleep 0.2; sleep 0.2; : >"$WORK/went-off"; kill "$(cat "$VESPER_VM_DIR/pid")") >/dev/null 2>&1 &
+		exit 255 ;;
 	cloud-init*) ;;
 	*) HOME=$WORK/guest PATH=$WORK/guest-bin:$PATH sh -c "$last" ;;
 esac
@@ -57,7 +60,7 @@ FAKE
 cat >"$work/bin/qemu-system-x86_64" <<'FAKE'
 #!/bin/sh
 echo "qemu $*" >>"$WORK/log"
-sh -c 'while :; do sleep 0.2; done' qemu "$VESPER_VM_DIR/disk.qcow2" >/dev/null 2>&1 &
+sh -c 'while :; do sleep 0.2; done' "qemu $*" >/dev/null 2>&1 &
 echo $! >"$VESPER_VM_DIR/pid"
 [ -e "$WORK/hangs" ] || : >"$WORK/up"
 FAKE
@@ -68,7 +71,7 @@ printf '#!/bin/sh\necho "make $*" >>"$WORK/log"\n[ ! -e "$WORK/make-fails" ]\n' 
 printf '#!/bin/sh\necho "apt-get $*" >>"$WORK/log"\n' >"$work/guest-bin/apt-get"
 printf '#!/bin/sh\nexec env "$@"\n' >"$work/guest-bin/sudo"
 # Waiting takes no time here, but for what counts on a process ending.
-printf '#!/bin/sh\n[ "$1" = 0.2 ] || set -- 0.05\nPATH=%s exec sleep "$1"\n' "$PATH" >"$work/bin/sleep"
+printf '#!/bin/sh\n[ "$1" = 0.2 ] || set -- 0.05\nPATH="%s" exec sleep "$1"\n' "$PATH" >"$work/bin/sleep"
 # The real one is Debian's; macOS's, which may stand in for it here, doesn't know this option.
 printf '#!/bin/sh\nset -- $(printf "%%s\\n" "$@" | grep -v ^--warning=)\nexec %s "$@"\n' "$(command -v tar)" >"$work/guest-bin/tar"
 chmod +x "$work"/bin/* "$work"/guest-bin/*
@@ -96,7 +99,10 @@ stuck=$(cat "$work/vm/pid")
 : >"$work/log"
 if vm up; then fail 'up again, though it never answers'; fi
 if grep -q '^qemu ' "$work/log"; then fail 'a second machine on the same disk'; fi
+# At once, not only after a minute: this stand-in for a minute's waiting takes about four seconds.
+before=$(date +%s)
 vm delete || fail "delete, stuck: $(cat "$work/out")"
+[ $(($(date +%s) - before)) -le 2 ] || fail 'delete waits for a machine that never answers'
 if kill -0 "$stuck" 2>/dev/null || [ -e "$work/vm/disk.qcow2" ]; then fail 'delete leaves a stuck machine'; fi
 rm "$work/hangs"
 pass 'a machine that never answers can be deleted'
@@ -173,6 +179,7 @@ pass 'one failing among all of them fails'
 
 vm down || fail "down: $(cat "$work/out")"
 [ ! -e "$work/up" ] && [ -f "$work/vm/disk.qcow2" ] || fail 'down does not keep the disk, or it still runs'
+[ -e "$work/went-off" ] || fail 'down stopped a machine that was going off by itself'
 pass 'down keeps the disk'
 
 # After a crash: the number in the file belongs to a program of the user's by now.
@@ -183,6 +190,19 @@ echo $! >"$work/vm/pid"
 vm down || fail "down, with an old number: $(cat "$work/out")"
 kill -0 "$(cat "$work/pids")" || fail 'down stopped a program that is not the machine'
 pass 'down leaves other programs alone'
+
+# The folder under another name, and the port of last time.
+export VESPER_VM_DIR="$work/vm/" VESPER_VM_PORT=7
+vm up || fail "up, other port: $(cat "$work/out")"
+unset VESPER_VM_PORT
+: >"$work/ssh-log"
+export VESPER_VM_DIR="$work/vm"
+running=$(cat "$work/vm/pid")
+(cd "$work" && VESPER_VM_DIR=vm vm down) || fail "down, other name: $(cat "$work/out")"
+if kill -0 "$running" 2>/dev/null; then fail 'down says off, and the machine runs'; fi
+if grep -v ' -p 7 ' "$work/ssh-log"; then fail 'down asks at another port'; fi
+export VESPER_VM_PORT=1
+pass 'down finds the machine, however it was started'
 
 # It answers, but doesn't go off by itself: stopped in the end, never deleted while it runs.
 vm up || fail "up after down: $(cat "$work/out")"
