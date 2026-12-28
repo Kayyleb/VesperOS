@@ -18,11 +18,15 @@ fail() {
 	exit 1
 }
 
-# A short network problem shouldn't throw away the whole build, so it tries for a minute.
+# A short network problem shouldn't throw away the whole build, so it tries four times. flatpak
+# writes the remote first and checks the signature of Flathub's list of apps last. If that
+# fails, the remote stays, and the next try would find it there and call that a success: so
+# what is left of a failed try is removed.
 tries=4
-until flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; do
+until timeout 60 flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; do
 	tries=$((tries - 1))
 	[ "$tries" -gt 0 ] || fail "can't add Flathub (see above); start the build again when dl.flathub.org answers"
+	flatpak remote-delete --system --force flathub 2>/dev/null || :
 	sleep 20
 done
 
