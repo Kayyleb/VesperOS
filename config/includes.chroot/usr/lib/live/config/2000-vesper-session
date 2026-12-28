@@ -78,7 +78,7 @@ Relogin=true
 CONF
 
 # "Switch User" asks SDDM for a second login screen. It would log the same user in there too, on
-# a screen that stays empty. With this KDE doesn't offer it.
+# a screen that probably stays empty. With this KDE doesn't offer it.
 cat >> "$root/etc/xdg/kdeglobals" <<'CONF'
 
 [KDE Action Restrictions]
