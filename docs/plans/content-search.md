@@ -952,7 +952,7 @@ Every step's PR updates the README for what it ships, and only that.
    Vesper's search is in use and on: the switch (off), and before turning on, a dialog:
    "Vesper will read the text of documents in the folders listed on this page (text, code and office files for now)
    and keep a copy in an index on this computer, in ~/.local/state/vesper/search. It
-   doesn't read hidden folders, and it skips key files and files that look like password
+   doesn't read hidden folders or other drives, and it skips key files and files that look like password
    exports or tokens, but it can't recognise every secret: skip folders that hold them. It
    reads only while the computer is plugged in and you're away. Nothing leaves this
    computer, but a backup of your home folder may include the copy. If your disk isn't encrypted, the copy is as readable as the files."
@@ -966,7 +966,8 @@ Every step's PR updates the README for what it ships, and only that.
    Done (#119, #113 and #229), with these choices:
    - the size limit stays a matter of `ctl content limit`; the page shows how much of it is used;
    - the warning about text that may still be there also comes from what the daemon says, so it
-     is there after a restart too;
+     is there after a restart too; after a switch to Baloo that couldn't confirm it, the page itself
+     remembers it while Settings is open;
    - with a `vesper-search` that can't do it, the section isn't shown; types of documents that the
      page has no name for are kept as they are;
    - the page is longer than its window now: it follows the keyboard, and the result of an action

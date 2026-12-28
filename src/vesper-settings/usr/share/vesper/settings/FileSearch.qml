@@ -94,7 +94,8 @@ Kirigami.ScrollablePage {
     // turn-off, or turning search back on (which retires the retry).
     property bool deleteUnconfirmed: false
     property int deleteToken: 0
-    // The same for the text of documents: SetContent(false) was sent.
+    // The same for the text of documents: SetContent(false) was sent, or a switch to Baloo
+    // couldn't confirm that it is gone.
     property bool textsUnconfirmed: false
     property int textsToken: 0
     // UnwatchedFolders(), read only when the user asks for it; cleared when the policy
@@ -107,8 +108,8 @@ Kirigami.ScrollablePage {
     // daemon is an older one that can't do it.
     readonly property var documents: policy !== null ? policy.documents : null
     readonly property var documentsStatus: status !== null ? status.documents : null
-    // It is off, but the daemon says that texts are still there.
-    readonly property bool textsLeft: documents !== null && !documents.on
+    // It is off, by itself or with file search, but the daemon says that texts are still there.
+    readonly property bool textsLeft: documents !== null && !documentsOn(policy)
         && documentsStatus !== null && documentsStatus.state === "error"
     // The types of documents this page has words for. Others (of a newer daemon) are kept.
     readonly property var documentTypes: [
@@ -175,12 +176,20 @@ Kirigami.ScrollablePage {
     onFocusedChanged: {
         if (focused && focused.visualFocus === true)
             byKeyboard = focused;
-        else if (focused && focused.focusReason === Qt.MouseFocusReason)
-            byKeyboard = null;
         showFocused();
     }
+    property bool following: false
     Connections {
         target: page.flickable
+        // Scrolled out of sight by the user: they look at something else now.
+        function onContentYChanged() {
+            const view = page.flickable;
+            if (page.following || !page.byKeyboard)
+                return;
+            const y = page.byKeyboard.mapToItem(view.contentItem, 0, 0).y;
+            if (y + page.byKeyboard.height <= view.contentY || y >= view.contentY + view.height)
+                page.byKeyboard = null;
+        }
         // The last action's result takes some of it.
         function onHeightChanged() {
             page.showFocused();
@@ -196,10 +205,12 @@ Kirigami.ScrollablePage {
                 const top = focused.mapToItem(all, 0, 0).y - margin;
                 const end = top + focused.height + 2 * margin;
                 const view = page.flickable;
+                following = true;
                 if (top < view.contentY)
                     view.contentY = Math.max(view.originY - view.topMargin, top);
                 else if (end > view.contentY + view.height)
                     view.contentY = Math.min(end, view.contentHeight + view.bottomMargin) - view.height;
+                following = false;
                 return;
             }
         }
@@ -311,8 +322,9 @@ Kirigami.ScrollablePage {
         if (typeof p.enabled !== "boolean" || typeof p.hidden !== "boolean" || typeof p.rememberOpens !== "boolean"
             || p.roots === null || p.excludes === null)
             return null;
+        // Older daemons have none of these, or only some: then the section isn't shown.
         p.documents = null;
-        if (unwrap(m.content) !== undefined) {
+        if (![m.content, m.content_types, m.content_snippets, m.content_excludes].some(v => unwrap(v) === undefined)) {
             const d = {
                 on: unwrap(m.content),
                 types: strings(m.content_types),
@@ -324,6 +336,11 @@ Kirigami.ScrollablePage {
             p.documents = d;
         }
         return p;
+    }
+
+    // Whether documents are read with these settings.
+    function documentsOn(p) {
+        return p !== null && p.enabled && p.documents !== null && p.documents.on;
     }
 
     // A folder as the user sees it: ~ for the home folder and what is under it. The token
@@ -448,7 +465,8 @@ Kirigami.ScrollablePage {
         const name = reply.error.name;
         switch (name) {
         case errorPrefix + "NotRunning":
-            return "File search is off, so that can't be done now.";
+            return member === "ReadContentNow" ? "Search inside documents is off, so none are read."
+                                               : "File search is off, so that can't be done now.";
         case errorPrefix + "PolicyError":
             return "Vesper's search settings have an error. Reset them to fix it.";
         case errorPrefix + "NotAbsolute":
@@ -676,6 +694,9 @@ Kirigami.ScrollablePage {
                     // The unwatched folders were for the old settings.
                     if (JSON.stringify(p) !== JSON.stringify(policy))
                         clearUnwatched();
+                    // Nor does an error from before it was turned off mean that texts are left.
+                    if (status !== null && documentsOn(p) !== documentsOn(policy))
+                        status = Object.assign({}, status, { documents: null });
                     policy = p;
                     readError = "";
                 } else {
@@ -921,8 +942,11 @@ Kirigami.ScrollablePage {
 
     function switched(which, code) {
         switchingTo = "";
-        // Baloo in use means that the texts were deleted (else the helper says 7).
-        if (which === "baloo" && code === 0)
+        // The helper says 7 if the texts may still be there, whatever else went wrong; with the
+        // other codes for Baloo in use they are gone.
+        if (which === "baloo" && code === 7)
+            textsUnconfirmed = true;
+        else if (which === "baloo" && [0, 3, 6].includes(code))
             textsUnconfirmed = false;
         if (helperVisit === visit) {
             const vesper = which === "vesper";
@@ -994,7 +1018,7 @@ Kirigami.ScrollablePage {
     // What the user agrees to before any document is read.
     readonly property string documentsConsent: "Vesper will read the text of documents in the folders listed on this page (text, "
         + "code and office files for now) and keep a copy in an index on this computer, in ~/.local/state/vesper/search.\n\n"
-        + "It doesn't read hidden folders, and it skips key files and files that look like password exports or tokens, "
+        + "It doesn't read hidden folders or other drives, and it skips key files and files that look like password exports or tokens, "
         + "but it can't recognize every secret: skip folders that hold them.\n\n"
         + "It reads only while the computer is plugged in and you're away. Nothing leaves this computer, but a backup "
         + "of your home folder may include the copy. If your disk isn't encrypted, the copy is as readable as the files."
@@ -1137,10 +1161,14 @@ Kirigami.ScrollablePage {
                 + "you turn file search off on this page."
         }
         QQC2.Label {
-            visible: page.choice === "vesper" && page.documents !== null && page.documents.on
+            // Also where the page can't tell whether it is on.
+            readonly property bool unknown: page.choice === "both" || page.choice === "vesper"
+                && (page.policyError !== "" || page.ownerKnown && page.owner === "")
+            visible: unknown || page.choice === "vesper" && page.documents !== null && page.documents.on
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: "If you go back to Baloo, search inside documents is turned off and the copy of their text is deleted."
+            text: unknown ? "If search inside documents is on, using only Baloo turns it off and deletes the copy of their text."
+                          : "If you go back to Baloo, search inside documents is turned off and the copy of their text is deleted."
         }
         RowLayout {
             spacing: Kirigami.Units.smallSpacing
@@ -1183,6 +1211,22 @@ Kirigami.ScrollablePage {
                     visible: !!(page.switchNote && page.switchNote.retry)
                     enabled: page.switchingTo === ""
                     onTriggered: page.useSearch(page.switchNote.retry)
+                }
+            ]
+        }
+
+        // After a switch whose own message is gone (Back). Vesper's daemon is stopped, so this asks
+        // the helper again.
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: page.textsUnconfirmed && page.switchNote === null && page.switchingTo === ""
+                && ["baloo", "both", "none"].includes(page.choice)
+            type: Kirigami.MessageType.Warning
+            text: "The text of your documents may still be in Vesper's search."
+            actions: [
+                Kirigami.Action {
+                    text: "Retry Deleting the Text"
+                    onTriggered: page.useSearch("baloo")
                 }
             ]
         }
@@ -1328,7 +1372,10 @@ Kirigami.ScrollablePage {
                             page.setEnabled(true);
                         else
                             page.confirm("Turn off file search?",
-                                         "Turning it off deletes Vesper's index of your files. The launcher finds no files until it is back on.",
+                                         "Turning it off deletes Vesper's index of your files"
+                                         + (page.documentsOn(page.policy) ? ", with the text of your documents" : "")
+                                         + ". The launcher finds no files until it is back on."
+                                         + (page.documentsOn(page.policy) ? " Then documents are read again too." : ""),
                                          "Turn Off", () => page.setEnabled(false));
                     }
                 }
@@ -1598,8 +1645,8 @@ Kirigami.ScrollablePage {
                 text: "Reset to Defaults…"
                 onClicked: page.confirm("Reset file search settings?",
                                         "The folders, skipped folders and options go back to Vesper's defaults."
-                                        + (page.documents !== null
-                                           ? " Search inside documents is turned off, and the copy of their text is deleted." : ""),
+                                        + (page.documents !== null || page.policyError !== ""
+                                           ? " Search inside documents is turned off, and any copy of their text is deleted." : ""),
                                         "Reset", () => page.simple("ResetPolicy", "Settings reset to defaults.", reply => {
                                             // The defaults have no texts: the reply waits until they are gone.
                                             if (!reply.isError)

@@ -959,6 +959,12 @@ Item {
                 tryVerify(() => view.height < height - 30, 5000, "the result")
                 wait(500)  // It unfolds.
                 verify(inView(rescan), "in view above the result")
+                // Scrolled away by the user: a new height (a resized window) doesn't move it back.
+                view.contentY = 0
+                app.height -= 40
+                wait(300)
+                compare(view.contentY, 0)
+                app.height += 40
                 buttonAt(page, "Use Baloo").forceActiveFocus(Qt.BacktabFocusReason)
                 verify(inView(buttonAt(page, "Use Baloo")))
             }
@@ -1112,6 +1118,91 @@ Item {
                 verify(!shown(mayBeLeft))
             }
 
+            // Turned off with file search: its own setting stays on.
+            function test_documentsLeftWithSearchOff() {
+                vesper({policy: {enabled: false, content: true},
+                        status: {state: "off", content: "error", content_reason: "the text of documents can't be deleted; turn it off again"}})
+                verify(shown(mayBeLeft))
+                checkAction("SetContent", () => action("Retry Deleting the Text"), "b", [false])
+                verify(!shown(mayBeLeft))
+            }
+
+            // An error from before isn't one about deleting.
+            function test_oldErrorIsNoWarning_data() { return [{tag: "held"}, {tag: "failed"}] }
+
+            function test_oldErrorIsNoWarning(row) {
+                documents({content: "error", content_reason: "the helper that reads documents can't be started"})
+                verify(!shown(mayBeLeft))
+                const start = events().length
+                fixture(row.tag === "held" ? {hold: "Status"} : {errors: {Status: [prefix + "Failed", ""]}})
+                toggle(inside)
+                confirm("Turn Off")
+                tryVerify(() => events().slice(start).some(e => e.member === "Status"), 5000, "Status asked")
+                tryVerify(() => !page.documents.on)
+                wait(200)
+                verify(shown("the copy of their text is deleted.") && !shown(mayBeLeft))
+                fixture({release: true})
+                settled()
+                verify(!shown(mayBeLeft))
+            }
+
+            function test_textsMayBeLeftAfterBack() {
+                vesper({helper: {switchCode: 7}})
+                press("Use Baloo")
+                settled()
+                const said = "The text of your documents may still be in Vesper's search."
+                // Once: the switch says it itself.
+                verify(!shown(said))
+                back()
+                openPage()
+                compare(page.choice, "baloo")
+                verify(shown(said))
+                const mark = events().length
+                fixture({helper: {switchCode: 6}})
+                action("Retry Deleting the Text")
+                settled()
+                traffic(mark, [helper("baloo"), helper()])
+                // The launcher couldn't be told, but the texts are gone.
+                verify(!page.textsUnconfirmed && !shown(said))
+            }
+
+            // The page says what happens to the texts also where it can't know whether there are any.
+            function test_textsMayBeDeletedUnknown_data() { return [{tag: "both"}, {tag: "damaged"}, {tag: "stopped"}] }
+
+            function test_textsMayBeDeletedUnknown(row) {
+                const said = "If search inside documents is on, using only Baloo turns it off"
+                if (row.tag === "both") {
+                    fixture({choice: "both"})
+                    openPage()
+                } else if (row.tag === "damaged") {
+                    vesper({errors: {Policy: [prefix + "PolicyError", "invalid setting on line 4"]}})
+                    press("Reset to Defaults…")
+                    tryVerify(() => asked("any copy of their text is deleted"), 3000)
+                    confirm("Cancel")
+                    dialogClosed()
+                } else {
+                    fixture({choice: "vesper", drop: true})
+                    openPage()
+                    verify(shown("isn't running"))
+                }
+                verify(shown(said))
+            }
+
+            function test_turnOffSaysTheTextsGo() {
+                documents()
+                toggle("File search")
+                tryVerify(() => asked("with the text of your documents") && asked("documents are read again too"), 3000)
+                confirm("Cancel")
+                dialogClosed()
+            }
+
+            function test_readNowWhileOff() {
+                documents()
+                fixture({errors: {ReadContentNow: [prefix + "NotRunning", ""]}})
+                checkAction("ReadContentNow", () => press("Read Documents Now"))
+                verify(shown("Search inside documents is off, so none are read."))
+            }
+
             function test_whatElseDeletesTheText_data() {
                 return [{tag: "reset"}, {tag: "off"}, {tag: "baloo"}]
             }
@@ -1122,7 +1213,7 @@ Item {
                 verify(shown(mayBeLeft))
                 if (row.tag === "reset") {
                     press("Reset to Defaults…")
-                    tryVerify(() => asked("Search inside documents is turned off, and the copy"), 3000, "said in the dialog")
+                    tryVerify(() => asked("Search inside documents is turned off, and any copy"), 3000, "said in the dialog")
                     confirm("Reset")
                 } else if (row.tag === "off") {
                     toggle("File search")
@@ -1134,8 +1225,15 @@ Item {
                 settled()
             }
 
-            function test_olderDaemon() {
-                vesper({without: ["content", "content_types", "content_snippets", "content_excludes"]})
+            // The keys came one after the other.
+            function test_olderDaemon_data() {
+                return [{tag: "none", without: ["content", "content_types", "content_snippets", "content_excludes"]},
+                        {tag: "first", without: ["content_types", "content_snippets", "content_excludes"]},
+                        {tag: "0.1.15", without: ["content_snippets"]}]
+            }
+
+            function test_olderDaemon(row) {
+                vesper({without: row.without})
                 verify(!buttonAt(page, inside) && !shown(mayBeLeft))
                 verify(!!buttonAt(page, "File search"))
                 press("Reset to Defaults…")
