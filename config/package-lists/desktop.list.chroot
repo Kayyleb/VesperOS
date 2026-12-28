@@ -7,5 +7,9 @@
 # Created: 2026-12-05
 # License: GPL-3.0-or-later
 
+# vesper-desktop recommends it as well. Named here, it is there before a library that recommends
+# "a terminal", for which apt would add another one (zutty). Hook 0975 marks it as brought in.
+konsole
+
 # Draws the installer's pictures (0400 hook) and the boot menu's background (live-build)
 librsvg2-bin

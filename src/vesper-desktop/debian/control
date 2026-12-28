@@ -17,7 +17,10 @@ Architecture: all
 # Without these it isn't Vesper, or isn't a desktop. Removing one takes this package along, and
 # then nothing new arrives: so only what nobody removes on a whim, and what those parts need.
 # KDE's own collection, kde-plasma-desktop, is below: it can't be had without Dolphin.
+# The login screen's theme comes first: apt goes through this in order, and for sddm it would take
+# Debian's theme, with Debian's wallpapers and start screen.
 Depends:
+ sddm-theme-breeze,
  dbus-user-session,
  kwin-wayland,
  network-manager,
