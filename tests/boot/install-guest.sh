@@ -12,6 +12,7 @@
 # serial port, a line each:
 #   on: WORD          reached, see live and installed below
 #   lost: WORD        never reached; nothing follows but what it knows about it
+#   again: live       the desktop is there, but it took more than one login
 #   ok: CHECK         installed system: this check passed
 #   bad: CHECK: why   it did not
 #   | ...             anything worth knowing, for whoever reads the log
@@ -60,12 +61,27 @@ progress() {
 	echo
 }
 
+# What the login screen and the desktop said. SDDM's own lines come first: a user service of
+# KDE's (drkonqi) that can't run there repeats itself until nothing else is left of the rest.
+live_log() {
+	journalctl -b --no-pager -u sddm | tail -n 60 | tell
+	journalctl -b --no-pager | grep -v drkonqi-coredump-launcher | tail -n 300 | tell
+}
+
+live_logins() {
+	journalctl -b --no-pager | grep -c 'pam_unix(sddm-autologin:session): session opened'
+}
+
 live() {
 	say 'on: live'
 	if ! wait_for 240 live_welcome; then
 		say 'lost: welcome'
-		journalctl -b --no-pager | tail -n 200 | tell
+		live_log
 		return
+	fi
+	if [ "$(live_logins)" -gt 1 ]; then
+		say 'again: live'
+		live_log
 	fi
 	say 'on: welcome'
 	wait_for 600 runs calamares || return

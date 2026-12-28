@@ -522,6 +522,9 @@ start_machine live calamares -cdrom live.iso -nic none \
 	${beside:+-device virtio-tablet-pci -qmp unix:live.qmp,server=on,wait=off}
 need 300 live-status '^on: welcome$' 'the live session did not come up with Welcome'
 note "live: Welcome open after $(since) s"
+# Not a failure: the live system is made to log in again. But the first session shouldn't end.
+! has live-status '^again: live$' ||
+	note "live: the first session ended by itself, and a second one began (#253; see live-status.txt)"
 sleep 3
 shot live
 for try in 1 2 3 none; do

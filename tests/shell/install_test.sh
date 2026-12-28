@@ -177,7 +177,8 @@ def start():
             text=True).split()
     if live:
         write("serial", 'BdsDxe: starting Boot0002 "UEFI QEMU DVD-ROM QM00005 " from PciRoot(0x0)')
-        tell("on: live", *(["on: welcome"] if fault != "no-welcome" else []))
+        tell("on: live", *(["again: live"] if fault == "second-login" else []),
+             *(["on: welcome"] if fault != "no-welcome" else []))
         return
     if not installed or not installed.get("password"):
         write("serial", "BdsDxe: No bootable option or device was found.")
@@ -578,6 +579,11 @@ refused() {
 	grep -Fq "$2" "$work/said" || { cat "$work/said" >&2; fail "$1: wrong reason"; }
 }
 installed_with() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$SIM/installed" "$1"; }
+# The live session began twice: passes, and says so.
+second_login() {
+	passes 'a second login' FAULT=second-login
+	grep -q 'a second one began' "$work/said" || fail 'says nothing about a second login'
+}
 # secrets_typed: both secrets of the last run, from what was typed in the installer.
 secrets_typed() {
 	python3 -I -c 'import json, sys
@@ -919,7 +925,16 @@ case "$tool $*" in
     if fault swapon-fails; then echo /dev/vda3; exit; fi
     echo /dev/zram0
     if fault plain-swap; then echo /dev/vda3; elif ! fault no-swap; then echo /swapfile; fi ;;
-'journalctl '*) if fault asked-again; then echo 'Please unlock disk vda3_crypt'; elif fault journal-secret; then echo 'got word5ecret'; else echo 'nothing'; fi
+'journalctl '*) if fault login1 || fault login2; then
+        # As in the live system: SDDM's lines, then one service that fills the log.
+        for login in 1 2; do
+            [ $login = 1 ] || fault login2 || break
+            echo "sddm-helper[$login]: pam_unix(sddm-autologin:session): session opened for user user(uid=1000)"
+            echo "the session said $login"
+        done
+        case $* in *'-u sddm'*) exit ;; esac
+        i=0; while [ $i -lt 400 ]; do echo 'systemd[9]: drkonqi-coredump-launcher.socket: again'; i=$((i + 1)); done
+    elif fault asked-again; then echo 'Please unlock disk vda3_crypt'; elif fault journal-secret; then echo 'got word5ecret'; else echo 'nothing'; fi
     ! fault no-journal ;;
 'grep -rlF '*) echo 'grep: /var/log/x: Input/output error' >&2; exit 2 ;; # only with the fault grep-fails
 'efibootmgr ')
@@ -1062,6 +1077,25 @@ broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
 broken welcome 'counts as seen' 'mkdir home/tester/.config; echo Shown=1 >home/tester/.config/vesper-welcomerc'
 echo 'PASS: install-guest.sh notices each fault in a made-up system'
+
+# live_says FAULT: what the live part says, up to Welcome, without waiting for anything.
+live_says() {
+	: >"$guest/dev/ttyS1"
+	GUEST_FAULT=$1 PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; wait_for() { [ "$1" != 600 ] || return 1; shift; "$@"; }; live' \
+		"${harness:-$repo/tests/boot}/install-guest.sh" || :
+	cat "$guest/dev/ttyS1"
+}
+new_guest
+said=$(live_says login1)
+case $said in *'lost: welcome'*'the session said 1'*) ;; *) fail "no Welcome: $said" ;; esac
+case $said in *drkonqi* | *'on: welcome'*) fail "no Welcome: $said" ;; esac
+mkdir "$guest/home/tester/.config"
+echo Shown=1 >"$guest/home/tester/.config/vesper-welcomerc"
+said=$(live_says login1 | tr '\n' ' ')
+[ "$said" = 'on: live on: welcome ' ] || fail "one login: $said"
+said=$(live_says login2)
+case $said in *'again: live'*'the session said 1'*'the session said 2'*'on: welcome') ;; *) fail "two logins: $said" ;; esac
+echo 'PASS: install-guest.sh says when the live session was lost or began twice, and why'
 
 }
 
@@ -1341,6 +1375,7 @@ job good_image
 for key in ${INSTALL_TEST_LOST:-3 7 9 13 44 72 114 120 130 154}; do job lost_key "$key"; done
 job passes 'a password in the wrong field' LOST=72 HURRY_LIVE=35
 job refused no-welcome 'did not come up with Welcome'
+job second_login
 job refused plain 'the plan on the Summary page is not the one asked for'
 job refused other-disk 'the plan on the Summary page is not the one asked for'
 job installer_fails

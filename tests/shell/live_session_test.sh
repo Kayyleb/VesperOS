@@ -210,6 +210,10 @@ for case_dir in sorted(work.glob("*/root")):
     require(all(group[:1] != ("LowBattery",) for group in power_groups),
             f"{power} contains a LowBattery group")
 
+    login = case_dir / "etc/sddm.conf.d/vesper-live.conf"
+    require(kde_ini(login) == {(): {}, ("Autologin",): {"Relogin": "true"}},
+            f"{login}: expected only Relogin=true, got {login.read_text()!r}")
+
     if case_dir.parent.name.endswith("-seeded"):
         for path in (locker, power):
             original = (work / path.name).read_bytes()
