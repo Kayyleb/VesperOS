@@ -12,7 +12,12 @@ set -eu
 cd "$(dirname "$0")/../.."
 script=$PWD/tools/vm/dev-vm.sh
 work=$(mktemp -d)
-trap 'rm -rf "$work"' 0
+# The made-up machines that still run, and the folder.
+clean_up() {
+	for pid in $(cat "$work/pids" "$work/vm/pid" 2>/dev/null); do kill "$pid" 2>/dev/null || :; done
+	rm -rf "$work"
+}
+trap clean_up 0
 trap 'exit 1' HUP INT TERM
 
 fail() {
@@ -40,9 +45,11 @@ FAKE
 cat >"$work/bin/ssh" <<'FAKE'
 #!/bin/sh
 [ -e "$WORK/up" ] || exit 255
+echo "ssh $*" >>"$WORK/ssh-log"
 for a; do last=$a; done
 case $last in
-	*poweroff*) rm "$WORK/up" "$VESPER_VM_DIR/pid" ;;
+	*poweroff*) case $last in *'sudo systemctl poweroff'*) ;; *) exit 1 ;; esac
+		rm "$WORK/up"; [ -e "$WORK/stays-on" ] || kill "$(cat "$VESPER_VM_DIR/pid")" ;;
 	cloud-init*) ;;
 	*) HOME=$WORK/guest PATH=$WORK/guest-bin:$PATH sh -c "$last" ;;
 esac
@@ -50,14 +57,21 @@ FAKE
 cat >"$work/bin/qemu-system-x86_64" <<'FAKE'
 #!/bin/sh
 echo "qemu $*" >>"$WORK/log"
-echo 999999 >"$VESPER_VM_DIR/pid"
-: >"$WORK/up"
+sh -c 'while :; do sleep 0.2; done' qemu "$VESPER_VM_DIR/disk.qcow2" >/dev/null 2>&1 &
+echo $! >"$VESPER_VM_DIR/pid"
+[ -e "$WORK/hangs" ] || : >"$WORK/up"
 FAKE
 cp "$work/bin/qemu-system-x86_64" "$work/bin/qemu-system-aarch64"
 printf '#!/bin/sh\necho "qemu-img $*" >>"$WORK/log"\n' >"$work/bin/qemu-img"
 mkdir "$work/guest-bin"
-printf '#!/bin/sh\necho "make $*" >>"$WORK/log"\n' >"$work/guest-bin/make"
-chmod +x "$work"/bin/* "$work/guest-bin/make"
+printf '#!/bin/sh\necho "make $*" >>"$WORK/log"\n[ ! -e "$WORK/make-fails" ]\n' >"$work/guest-bin/make"
+printf '#!/bin/sh\necho "apt-get $*" >>"$WORK/log"\n' >"$work/guest-bin/apt-get"
+printf '#!/bin/sh\nexec env "$@"\n' >"$work/guest-bin/sudo"
+# Waiting takes no time here, but for what counts on a process ending.
+printf '#!/bin/sh\n[ "$1" = 0.2 ] || set -- 0.05\nPATH=%s exec sleep "$1"\n' "$PATH" >"$work/bin/sleep"
+# The real one is Debian's; macOS's, which may stand in for it here, doesn't know this option.
+printf '#!/bin/sh\nset -- $(printf "%%s\\n" "$@" | grep -v ^--warning=)\nexec %s "$@"\n' "$(command -v tar)" >"$work/guest-bin/tar"
+chmod +x "$work"/bin/* "$work"/guest-bin/*
 echo 'not really Debian' >"$work/image"
 export PATH="$work/bin:$PATH"
 
@@ -74,7 +88,21 @@ if [ -e "$work/vm/disk.qcow2" ] || grep -q '^qemu ' "$work/log"; then fail 'a ch
 rm "$work/bad-sum"
 pass 'an image with another checksum is not used'
 
+# A first start that never answers can be thrown away, and the process with it.
+: >"$work/hangs"
+if vm up; then fail 'up, though it never answers'; fi
+grep -q 'delete, then up' "$work/out" || fail "does not say how to go on: $(cat "$work/out")"
+stuck=$(cat "$work/vm/pid")
+: >"$work/log"
+if vm up; then fail 'up again, though it never answers'; fi
+if grep -q '^qemu ' "$work/log"; then fail 'a second machine on the same disk'; fi
+vm delete || fail "delete, stuck: $(cat "$work/out")"
+if kill -0 "$stuck" 2>/dev/null || [ -e "$work/vm/disk.qcow2" ]; then fail 'delete leaves a stuck machine'; fi
+rm "$work/hangs"
+pass 'a machine that never answers can be deleted'
+
 vm up || fail "up: $(cat "$work/out")"
+grep -q 'ssh -F /dev/null -i [^ ]*/key -o IdentitiesOnly=yes' "$work/ssh-log" || fail 'other keys and settings are used'
 [ -f "$work/vm/disk.qcow2" ] || fail 'no disk'
 grep -q '^qemu .*hostfwd=tcp:127\.0\.0\.1:1-:22' "$work/log" || fail "reached from elsewhere: $(cat "$work/log")"
 grep -qF "$(cat "$work/vm/key.pub")" "$work/vm/seed/user-data" || fail 'the key is not in it'
@@ -86,6 +114,16 @@ pass 'made, and reached only from this computer with its key'
 vm up || fail "up again: $(cat "$work/out")"
 [ ! -s "$work/log" ] || fail "up again did: $(cat "$work/log")"
 pass 'up again does nothing'
+
+: >"$work/log"
+vm setup || fail "setup: $(cat "$work/out")"
+grep '^apt-get install' "$work/log" | tr ' ' '\n' >"$work/packages"
+# All that the window tests get on GitHub, and what some tests skip themselves without.
+for package in $(sed -n '/^  settings-qml:/,/^  [a-z-]*:$/p' .github/workflows/build-iso.yml | grep -v '^ *#' | tr ' ' '\n' | grep -E '^(qml|qt6|plasma|python3|dbus)[a-z0-9-]*$') nodejs librsvg2-bin; do
+	grep -qx "$package" "$work/packages" || fail "setup does not install $package"
+done
+[ "$(wc -l <"$work/packages")" -gt 30 ] || fail "setup installs only: $(cat "$work/packages")"
+pass 'setup installs what the tests on GitHub get'
 
 # A checkout with a changed, a new, a deleted and an ignored file, one of them with a space.
 repo=$work/repo
@@ -127,10 +165,33 @@ pass 'a failing test fails, and so does one there is not'
 vm test || fail "test: $(cat "$work/out")"
 [ "$(cat "$work/log")" = 'make lint test' ] || fail "all tests: $(cat "$work/log")"
 pass 'without a name, all of them'
+: >"$work/make-fails"
+if vm test; then fail 'all tests, one of them failing, pass'; fi
+if grep -q 'all passed' "$work/out"; then fail 'says that all passed'; fi
+rm "$work/make-fails"
+pass 'one failing among all of them fails'
 
 vm down || fail "down: $(cat "$work/out")"
 [ ! -e "$work/up" ] && [ -f "$work/vm/disk.qcow2" ] || fail 'down does not keep the disk, or it still runs'
 pass 'down keeps the disk'
+
+# After a crash: the number in the file belongs to a program of the user's by now.
+sleep 0.2 # the machine's own process ends
+(exec sh -c 'while :; do sleep 0.2; done' mine >/dev/null 2>&1) &
+echo $! >>"$work/pids"
+echo $! >"$work/vm/pid"
+vm down || fail "down, with an old number: $(cat "$work/out")"
+kill -0 "$(cat "$work/pids")" || fail 'down stopped a program that is not the machine'
+pass 'down leaves other programs alone'
+
+# It answers, but doesn't go off by itself: stopped in the end, never deleted while it runs.
+vm up || fail "up after down: $(cat "$work/out")"
+: >"$work/stays-on"
+slow=$(cat "$work/vm/pid")
+vm down || fail "down, slow: $(cat "$work/out")"
+if kill -0 "$slow" 2>/dev/null; then fail 'down says off, and it runs'; fi
+rm "$work/stays-on"
+pass 'down waits until it is really off'
 
 echo mine >"$work/vm/mine"
 vm delete || fail "delete: $(cat "$work/out")"

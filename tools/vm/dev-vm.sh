@@ -26,7 +26,7 @@ site=https://cloud.debian.org/images/cloud/trixie/latest
 
 # What make test uses, and Qt with KDE's parts for the window tests.
 packages='age cargo dbus-daemon git libdbus-1-dev libsqlite3-dev make nodejs ovmf pkgconf
-	poppler-data poppler-utils python3-dbus python3-gi qemu-system-x86 librsvg2-bin rustc
+	poppler-data poppler-utils python3 python3-dbus python3-gi qemu-system-x86 librsvg2-bin rustc
 	shared-mime-info shellcheck squashfs-tools xorriso zstd
 	plasma-workspace qml-qt6 qml6-module-org-kde-kirigami
 	qml6-module-org-kde-plasma-plasma5support qml6-module-qtcore qml6-module-qtquick
@@ -45,13 +45,22 @@ case $(uname -m) in
 esac
 image=debian-13-genericcloud-$arch.qcow2
 
+# Only its own key, and nothing from this computer's ssh settings.
 remote() {
-	ssh -i "$dir/key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+	ssh -F /dev/null -i "$dir/key" -o IdentitiesOnly=yes -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 		-o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=5 dev@127.0.0.1 "$@"
 }
 
 sha512() {
 	if command -v sha512sum >/dev/null; then sha512sum "$1"; else shasum -a 512 "$1"; fi | cut -d ' ' -f 1
+}
+
+# Its process, if there is one. After a crash the number in the file may be somebody else's by
+# now, so the command has to be the one that uses this disk.
+process() {
+	[ -f "$dir/pid" ] || return 1
+	pid=$(cat "$dir/pid")
+	case $(ps -ww -o command= -p "$pid" 2>/dev/null) in *"$dir/disk.qcow2"*) ;; *) return 1 ;; esac
 }
 
 create() {
@@ -84,10 +93,25 @@ up() {
 		command -v "$tool" >/dev/null || fail "$tool is missing; docs/SETUP.md says what to install"
 	done
 	[ -f "$dir/disk.qcow2" ] || create
-	if remote true 2>/dev/null; then
+	if ! process; then
+		start
+	elif remote true 2>/dev/null; then
 		echo 'dev-vm: it is running already'
 		return
 	fi
+	echo 'dev-vm: starting'
+	tries=0
+	until remote true 2>/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 100 ] && process ||
+			fail "it doesn't answer; its messages are in $dir/console.log. To begin again: delete, then up"
+		sleep 3
+	done
+	remote 'cloud-init status --wait >/dev/null' || :
+	echo 'dev-vm: running'
+}
+
+start() {
 	if [ "$(uname -s)" = Darwin ]; then
 		set -- -accel hvf -cpu host
 	elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
@@ -110,15 +134,6 @@ up() {
 		-drive "if=virtio,format=raw,readonly=on,file.driver=vvfat,file.dir=$dir/seed,file.label=cidata" \
 		-nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:22" \
 		-display none -serial "file:$dir/console.log" -pidfile "$dir/pid" -daemonize
-	echo 'dev-vm: starting'
-	tries=0
-	until remote true 2>/dev/null; do
-		tries=$((tries + 1))
-		[ "$tries" -lt 100 ] || fail "it doesn't answer; its console is in $dir/console.log"
-		sleep 3
-	done
-	remote 'cloud-init status --wait >/dev/null' || :
-	echo 'dev-vm: running'
 }
 
 running() {
@@ -129,7 +144,9 @@ setup() {
 	running
 	echo 'dev-vm: installing what the tests need'
 	# shellcheck disable=SC2086 # a list
-	remote "sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+	# Debian looks for updates by itself, and only one at a time can: wait for it.
+	remote "for try in 1 2 3 4 5 6; do sudo apt-get update -qq && break; sleep 10; done
+		sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o DPkg::Lock::Timeout=300 \
 		--no-install-recommends $(echo $packages) >/tmp/setup.log 2>&1 ||
 		{ tail -n 5 /tmp/setup.log; exit 1; }"
 	echo 'dev-vm: ready for: sh tools/vm/dev-vm.sh test'
@@ -147,7 +164,7 @@ run_tests() {
 	(cd "$top" && git ls-files -z -co --exclude-standard |
 		xargs -0 sh -c 'for file; do if [ -e "$file" ] || [ -L "$file" ]; then printf "%s\0" "$file"; fi; done' sh |
 		COPYFILE_DISABLE=1 tar --null -T - -cf -) |
-		remote 'rm -rf ~/vesper && mkdir ~/vesper && cd ~/vesper && tar -xf - 2>/dev/null && git init -q &&
+		remote 'rm -rf ~/vesper && mkdir ~/vesper && cd ~/vesper && tar -xf - --warning=no-unknown-keyword && git init -q &&
 			git add -A && git -c user.name=dev -c user.email=dev@localhost commit -qm copy'
 	if [ -z "$names" ]; then
 		remote 'cd ~/vesper && make lint test'
@@ -158,11 +175,14 @@ run_tests() {
 }
 
 down() {
-	if remote 'sync; sudo systemctl poweroff' 2>/dev/null || [ -f "$dir/pid" ]; then
+	if process; then
+		# One that doesn't answer can't be asked. QEMU ends when it is told to.
+		remote 'sync; sudo systemctl poweroff' 2>/dev/null || kill "$pid"
 		tries=0
-		while [ -f "$dir/pid" ] && kill -0 "$(cat "$dir/pid")" 2>/dev/null; do
+		while process; do
 			tries=$((tries + 1))
-			[ "$tries" -lt 60 ] || fail "it doesn't shut down (process $(cat "$dir/pid"))"
+			[ "$tries" != 60 ] || kill "$pid"
+			[ "$tries" -lt 70 ] || fail "it doesn't shut down (process $pid)"
 			sleep 1
 		done
 	fi
