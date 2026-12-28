@@ -31,7 +31,7 @@ while IFS= read -r file; do
 		config/package-lists/* | config/apt/* | config/includes.binary/* | auto/* | \
 		tools/gen/installer.py) ;;
 	# Starting from the disk: boot loader, kernel, initramfs, encryption.
-	config/includes.chroot/usr/lib/vesper/efi-fallback | config/includes.chroot/etc/default/grub* | \
+	src/vesper-startup/* | config/includes.chroot/etc/default/grub* | \
 		config/includes.chroot/usr/lib/vesper/disk-unlock | \
 		src/vesper-defaults/usr/lib/systemd/sleep.conf.d/* | \
 		config/includes.chroot/etc/grub.d/* | config/includes.chroot/etc/initramfs-tools/* | \

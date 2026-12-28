@@ -1,0 +1,25 @@
+Source: vesper-startup
+Section: admin
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-startup
+Architecture: all
+# What reads the two hooks. Not GRUB nor shim: efi-fallback does nothing without them, and
+# computers without UEFI have others.
+Depends:
+ initramfs-tools,
+ ${misc:Depends},
+Description: Vesper's helpers for starting the computer
+ Two hooks for the files Linux starts from (the initramfs): one leaves out the
+ drivers of data-centre network cards, which makes starting faster, and one
+ adds keyboards that Debian leaves out, so that the disk's passphrase can be
+ typed on them.
+ .
+ Also keeps a copy of the boot loader where a computer looks that has lost its
+ boot entries, up to date and only while no other system uses that place.

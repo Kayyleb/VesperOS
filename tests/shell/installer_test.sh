@@ -33,10 +33,11 @@ printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
 espcheck=usr/lib/calamares/modules/vesper-espcheck
 fallback=usr/lib/vesper/efi-fallback
 unlock=usr/lib/vesper/disk-unlock
-for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock"; do
+for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$unlock"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
+cp -p "src/vesper-startup/$fallback" "$baseline/$fallback" # as its package puts it there
 # The texts vesper-espcheck reads in the installer's log, among other bytes.
 partition_module=usr/lib/x86_64-linux-gnu/calamares/modules/partition/libcalamares_viewmodule_partition.so
 mkdir -p "$baseline/$(dirname "$partition_module")"

@@ -90,6 +90,7 @@ for package in packages:
               "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
               "vesper-kdeconnect": ["etc/ufw/applications.d/vesper-kdeconnect"],
+              "vesper-startup": ["etc/apt/apt.conf.d/91vesper-efi-fallback"],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
@@ -156,6 +157,7 @@ for package in packages:
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
+             "vesper-startup": {"initramfs-tools"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"},
              "vesper-welcome": {"dbus-bin", "kde-cli-tools", "libkf6config-bin", "libkf6kcmutils-bin", "plasma-workspace",
                                 "qt6-svg-plugins", "vesper-settings"}}.get(package, set())

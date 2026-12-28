@@ -1,0 +1,13 @@
+#!/usr/bin/make -f
+# rules
+#
+# How vesper-startup's Debian package is built. debhelper sees the hooks for the startup files
+# and adds dpkg's trigger for them: every installation, update and removal of this package
+# makes those files again.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+
+%:
+	dh $@

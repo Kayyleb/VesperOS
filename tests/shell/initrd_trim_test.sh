@@ -10,7 +10,7 @@
 set -eu
 
 cd "$(dirname "$0")/../.."
-hook=$PWD/config/includes.chroot/etc/initramfs-tools/hooks/vesper-trim
+hook=$PWD/src/vesper-startup/usr/share/initramfs-tools/hooks/vesper-trim
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
