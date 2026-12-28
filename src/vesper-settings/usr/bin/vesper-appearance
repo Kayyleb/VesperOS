@@ -7,6 +7,8 @@
 #   vesper-appearance --accent ACCENT      (one of the installed Vesper schemes)
 #   vesper-appearance --mode dark --accent sage
 #   vesper-appearance --list               print the available accents
+#   vesper-appearance --follow             after a change of the color scheme elsewhere: the
+#                                          icons of its mode (vesper-icons.path runs this)
 #
 # The current mode and accent come from the active color scheme's name
 # (Vesper<Mode><Accent>, e.g. VesperDarkSage); a non-Vesper scheme counts as light Neutral.
@@ -14,6 +16,10 @@
 # global theme (Vesper Light or Vesper Dark), and records that global theme. It does not
 # apply the whole global theme, because that would also reset the wallpaper; the Vesper
 # wallpaper switches to its dark images by itself. The panel layout is never touched.
+#
+# The recorded global theme says which mode the icons were last chosen for. When a scheme of the
+# other mode was picked on KDE's Colors page, --follow changes the icons, but only from the one
+# mode's own to the other's: icons somebody chose stay, also Vesper's dark ones in light mode.
 #
 # VESPER_SCHEMES_DIR and VESPER_LNF_DIR override where schemes and global themes are
 # looked up (tests use them).
@@ -54,11 +60,13 @@ accents() {
 mode=
 accent=
 list=false
+follow=false
 while [ "$#" -gt 0 ]; do
 	case $1 in
 		--mode) [ "$#" -ge 2 ] || usage; mode=$2; shift 2 ;;
 		--accent) [ "$#" -ge 2 ] || usage; accent=$2; shift 2 ;;
 		--list) list=true; shift ;;
+		--follow) follow=true; shift ;;
 		-h|--help) usage ;;
 		*) usage ;;
 	esac
@@ -69,6 +77,31 @@ if [ "$list" = true ]; then
 	exit 0
 fi
 
+# package_of MODE: its global theme. icons_of PACKAGE: the icon theme that one names.
+package_of() { if [ "$1" = light ]; then echo org.vesper.desktop.light; else echo org.vesper.desktop; fi; }
+icons_of() {
+	defaults=$lnf_dir/$1/contents/defaults
+	[ -f "$defaults" ] || die "global theme $1 not found"
+	name=$(kreadconfig6 --file "$defaults" --group kdeglobals --group Icons --key Theme)
+	[ -n "$name" ] || die "no icon theme in $defaults"
+	echo "$name"
+}
+
+set_icons() {
+	changeicons=
+	# VESPER_CHANGEICONS replaces the helper search (tests; empty means no helper).
+	for f in ${VESPER_CHANGEICONS-/usr/lib/*/libexec/plasma-changeicons /usr/libexec/plasma-changeicons}; do
+		if [ -x "$f" ]; then changeicons=$f; break; fi
+	done
+	if [ -n "$changeicons" ]; then
+		"$changeicons" "$1" >/dev/null
+	else
+		kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"
+	fi
+}
+
+record() { kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage "$1"; }
+
 # Current state from the active scheme.
 current=$(kreadconfig6 --file kdeglobals --group General --key ColorScheme 2>/dev/null || :)
 case $current in
@@ -76,6 +109,21 @@ case $current in
 	VesperDark?*) cur_mode=dark; cur_accent=${current#VesperDark} ;;
 	*) cur_mode=light; cur_accent=Neutral ;;
 esac
+
+if [ "$follow" = true ]; then
+	[ -z "$mode$accent" ] || usage
+	# Another scheme or another global theme: whoever chose it chose the icons too.
+	case $current in VesperLight?* | VesperDark?*) ;; *) exit 0 ;; esac
+	package=$(package_of "$cur_mode")
+	was=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)
+	case $was in org.vesper.desktop | org.vesper.desktop.light) ;; *) exit 0 ;; esac
+	[ "$was" != "$package" ] || exit 0
+	old=$(icons_of "$was")
+	new=$(icons_of "$package")
+	[ "$(kreadconfig6 --file kdeglobals --group Icons --key Theme)" != "$old" ] || set_icons "$new"
+	record "$package"
+	exit 0
+fi
 cur_accent=$(printf '%s' "$cur_accent" | tr '[:upper:]' '[:lower:]')
 
 if [ -z "$mode" ] && [ -z "$accent" ]; then
@@ -96,24 +144,10 @@ esac
 scheme="Vesper$(cap "$new_mode")$(cap "$new_accent")"
 [ -f "$schemes/$scheme.colors" ] || die "unknown accent '$new_accent' (no $scheme; try --list)"
 
-if [ "$new_mode" = light ]; then package=org.vesper.desktop.light; else package=org.vesper.desktop; fi
-defaults=$lnf_dir/$package/contents/defaults
-[ -f "$defaults" ] || die "global theme $package not found"
-icons=$(kreadconfig6 --file "$defaults" --group kdeglobals --group Icons --key Theme)
-[ -n "$icons" ] || die "no icon theme in $defaults"
+package=$(package_of "$new_mode")
+icons=$(icons_of "$package")
 
 plasma-apply-colorscheme "$scheme" >/dev/null
-
-changeicons=
-# VESPER_CHANGEICONS replaces the helper search (tests; empty means no helper).
-for f in ${VESPER_CHANGEICONS-/usr/lib/*/libexec/plasma-changeicons /usr/libexec/plasma-changeicons}; do
-	if [ -x "$f" ]; then changeicons=$f; break; fi
-done
-if [ -n "$changeicons" ]; then
-	"$changeicons" "$icons" >/dev/null
-else
-	kwriteconfig6 --file kdeglobals --group Icons --key Theme "$icons"
-fi
-
-kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage "$package"
+set_icons "$icons"
+record "$package"
 printf 'mode=%s accent=%s\n' "$new_mode" "$new_accent"

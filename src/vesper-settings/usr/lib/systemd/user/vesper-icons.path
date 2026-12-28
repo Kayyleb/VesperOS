@@ -1,0 +1,15 @@
+# vesper-icons.path
+#
+# When KDE's settings change, looks whether the color scheme went from light to dark or back
+# somewhere else than in vesper-appearance, which changes the icons itself. On in every
+# graphical session, by a link in graphical-session.target.wants (debian/links).
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+[Unit]
+Description=Watch for a new color scheme, to change the icons with it
+PartOf=graphical-session.target
+
+[Path]
+PathChanged=%E/kdeglobals
