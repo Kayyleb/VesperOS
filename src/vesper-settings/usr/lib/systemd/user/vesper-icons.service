@@ -1,7 +1,8 @@
 # vesper-icons.service
 #
 # Changes Vesper's light icons to its dark ones, or back, after a color scheme of the other mode
-# was chosen. Icons somebody chose themselves stay. vesper-icons.path starts it.
+# was chosen. Icons somebody chose themselves stay. vesper-icons.path starts it, when the session
+# begins and after each change of KDE's settings; it ends when they were quiet for a second.
 #
 # Author: Kayyleb
 # Created: 2026-12-28

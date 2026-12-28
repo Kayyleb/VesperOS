@@ -10,6 +10,8 @@
 [Unit]
 Description=Watch for a new color scheme, to change the icons with it
 PartOf=graphical-session.target
+# Once at the start too: it has to know the mode before a change.
+Wants=vesper-icons.service
 
 [Path]
 PathChanged=%E/kdeglobals

@@ -81,6 +81,7 @@ local user dbus.socket kde-baloo.service plasma-ksmserver.service plasma-plasmas
 local user pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service filter-chain.service - sound
 local user mpris-proxy.service - media keys of Bluetooth devices
 local user speech-dispatcher.socket - the screen reader's voice
+local user vesper-icons.path - icons that follow the color scheme
 local user gpg-agent.socket gpg-agent-browser.socket gpg-agent-extra.socket gpg-agent-ssh.socket keyboxd.socket ssh-agent.service ssh-agent.socket - keys
 local user pk-debconf-helper.socket - questions packages ask while they are installed
 
