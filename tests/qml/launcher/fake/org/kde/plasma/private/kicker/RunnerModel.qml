@@ -20,6 +20,8 @@ QtObject {
         "by text": "\u201cthe text around the word that was found\u201d \u00b7 ~/Documents"
     })
     readonly property Results results: Results {}
+    /// Leaves the answer to the test: a query starts, and the rows stay as they were.
+    property bool byHand: false
 
     function modelForRow(row) {
         return row === 0 ? results : null;
@@ -27,9 +29,15 @@ QtObject {
 
     onQueryChanged: {
         count = 1;
+        if (byHand && query.trim() !== "") {
+            results.queryString = query;
+            results.querying = true;
+            return;
+        }
         results.clear();
         if (query.trim() !== "")
             results.append({ display: "found: " + query, decoration: "", description: lines[query] || "", group: "Files" });
         results.queryString = query;
+        results.querying = false;
     }
 }

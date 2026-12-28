@@ -64,10 +64,14 @@ use exist (see Tests), so a change fails the build instead of shipping a broken 
   `krunner_services` (apps), `krunner_systemsettings` (KDE settings pages), `baloosearch`
   (files; KRunner asks it only from 3 characters), `calculator`, `krunner_sessions` and
   `krunner_powerdevil` (actions). Order: KRunner's merged ranking.
-- **Empty state:** `No matches for "<q>"`.
+- **Empty state:** `No matches for "<q>"`, once every source has answered.
+- **Slow sources (#125):** rows are shown and can be opened as they arrive. With a source that is
+  still at work KRunner hands out the first rows after 250 ms, then what comes later. The selection
+  stays on its result, also when a later one lands above it. "Searching…" appears after 120 ms, in
+  the list while it is empty and in the footer after that.
 - **Keyboard:** handled in the search field, because `DashboardWindow.keyEventProxy` does
   not forward arrows, Enter or Tab. Enter runs the selection, only if the results belong to
-  the current text (no stale match after fast typing) and there is one; grid: arrows move
+  the current text (no stale match after fast typing) and there is one, or as soon as there is; grid: arrows move
   (Up/Down a row), clamped; list: Up/Down with wrap; Left/Right stay with the text caret
   while there is text; input methods (composition) are left alone. Typing resets the
   selection; hovering selects. Esc closes at once (Plasma's dashboard clears the text on

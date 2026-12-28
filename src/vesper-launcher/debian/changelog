@@ -1,3 +1,14 @@
+vesper-launcher (0.1.4-1+deb13) trixie; urgency=medium
+
+  * Enter and a click open a result as soon as it is shown, without waiting
+    for slower sources
+  * The selection stays on its result when others arrive above it. Before,
+    Enter could open one that had just taken its place
+  * "Searching…" is shown when an answer takes longer than a moment, and
+    icons are loaded only for the rows in sight
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 06:18:03 +0000
+
 vesper-launcher (0.1.3-1+deb13) trixie; urgency=medium
 
   * The top bar has no background, edge or shadow of its own any more: its

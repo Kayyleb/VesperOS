@@ -37,14 +37,23 @@ Kicker.DashboardWindow {
     readonly property int visibleRows: Math.max(1, Math.min(tokens.maxResults,
         Math.floor((scrim.height - panel.y - tokens.dockReserve - header.height - footer.height
                     - 90) / rowHeight)))  // the header label, margins and separators
-    // The rows belong to the text in the field only once KRunner has finished the query
-    // for it: queryString changes as a query starts, while the previous rows are still
-    // shown. KRunner compares queries without surrounding spaces, and so does this.
+    // The query for the text in the field has finished. KRunner compares queries without
+    // surrounding spaces, and so does this.
     readonly property bool resultsCurrent: results !== null && !results.querying
                                            && results.queryString.trim() === search.text.trim()
-    // Enter pressed before the query finished: run the first match when it does.
+    // The rows belong to the text in the field, though slower sources may still add some.
+    // queryString can't tell: it changes as a query starts, while the previous rows are
+    // still shown. The first change of the rows after that can (see settleRows).
+    property bool rowsCurrent: false
+    // No answer from every source yet, for longer than one would notice.
+    property bool slow: false
+    readonly property bool waiting: searching && slow && !resultsCurrent
+    // Enter pressed before there were rows for this text: run the first match when there are.
     property bool enterPending: false
     property int selected: 0
+    // Rows that arrive later may land above the selected one, so what is held is the result
+    // and not its row number.
+    onSelectedChanged: holdSelected()
     property int chip: 0
     property QtObject gridModel: null
     readonly property int gridCount: gridModel ? gridModel.count : 0
@@ -133,6 +142,46 @@ Kicker.DashboardWindow {
     }
 
 
+    function holdSelected() {
+        if (rowsCurrent && selected < resultCount) {
+            held.setCurrentIndex(results.index(selected, 0), ItemSelectionModel.NoUpdate);
+        }
+    }
+
+    // The selection goes where its result went. One that is gone, or pushed below the last
+    // row shown, leaves it on the nearest row: Enter never runs what isn't in sight.
+    function followSelected() {
+        if (rowsCurrent && resultCount > 0) {
+            const row = held.currentIndex.valid ? held.currentIndex.row : selected;
+            selected = Math.min(row, resultCount - 1);
+            holdSelected();
+        }
+    }
+
+    // The rows changed. One answer changes them in several steps, so this waits for the last.
+    function rowsChanged() {
+        noteFirstResult();
+        Qt.callLater(settleRows);
+    }
+
+    function settleRows() {
+        if (!searching || !results || results.queryString.trim() !== search.text.trim()) {
+            return;
+        }
+        if (rowsCurrent) {
+            followSelected();
+        } else if (resultCount > 0) {
+            // The first rows for this text.
+            rowsCurrent = true;
+            selected = Math.min(selected, resultCount - 1);
+            holdSelected();
+        }
+        if (enterPending && rowsCurrent) {
+            enterPending = false;
+            runSelected();
+        }
+    }
+
     // Time to the first row for this query. KRunner may also replace rows in place.
     function noteFirstResult() {
         if (firstResultMs < 0 && results && results.count > 0
@@ -141,8 +190,8 @@ Kicker.DashboardWindow {
         }
     }
 
-    // Called whenever the results may have become current: note the time, and run an
-    // Enter that was pressed while the query was still going.
+    // Called whenever the query may have finished: note the time, and settle the rows also
+    // when they are the same as for the text before, which changes nothing in the model.
     function checkFinished() {
         if (!searching || !resultsCurrent) {
             return;
@@ -154,10 +203,8 @@ Kicker.DashboardWindow {
             console.debug("vesper-launcher: first result", firstResultMs, "ms, finished",
                           finishedMs, "ms,", results.count, "results");
         }
-        if (enterPending) {
-            enterPending = false;
-            runSelected();
-        }
+        settleRows();
+        enterPending = false;
     }
 
     // Rows follow the pointer only when it moves: rows appearing under a still pointer
@@ -196,13 +243,15 @@ Kicker.DashboardWindow {
     function runSelected(fromPointer) {
         let ran = false;
         if (searching) {
-            if (!resultsCurrent) {
-                if (!fromPointer) {
-                    // Still searching for this text: run the selection once the query finishes.
+            if (!rowsCurrent) {
+                if (!fromPointer && !(resultsCurrent && resultCount === 0)) {
+                    // Nothing for this text yet: run the selection once there is.
                     enterPending = true;
                 }
                 return;
             }
+            // Rows may have come in just now.
+            followSelected();
             if (resultCount === 0 || selected >= resultCount) {
                 return;
             }
@@ -228,6 +277,7 @@ Kicker.DashboardWindow {
             if (n === 0) {
                 return false;
             }
+            followSelected();
             if (key === Qt.Key_Down) {
                 selected = (selected + 1) % n;
             } else if (key === Qt.Key_Up) {
@@ -307,14 +357,23 @@ Kicker.DashboardWindow {
 
         Connections {
             target: win.results
-            function onCountChanged() {
-                win.noteFirstResult();
+            function onRowsInserted() {
+                win.rowsChanged();
+            }
+            function onRowsRemoved() {
+                win.rowsChanged();
+            }
+            function onRowsMoved() {
+                win.rowsChanged();
+            }
+            function onLayoutChanged() {
+                win.rowsChanged();
             }
             function onDataChanged() {
-                win.noteFirstResult();
+                win.rowsChanged();
             }
             function onModelReset() {
-                win.noteFirstResult();
+                win.rowsChanged();
             }
             function onQueryingChanged() {
                 win.checkFinished();
@@ -329,6 +388,18 @@ Kicker.DashboardWindow {
                 search.text = term;
                 search.cursorPosition = term.length;
             }
+        }
+
+        // Holds the selected result: Qt keeps its index right as rows come, go and move.
+        ItemSelectionModel {
+            id: held
+            model: win.results
+        }
+
+        Timer {
+            id: patience
+            interval: 120
+            onTriggered: win.slow = true
         }
 
         KCoreAddons.KUser {
@@ -395,8 +466,11 @@ Kicker.DashboardWindow {
                         Accessible.name: i18n("Search")
 
                         onTextChanged: {
+                            win.rowsCurrent = false;
                             win.selected = 0;
                             win.enterPending = false;
+                            win.slow = false;
+                            patience.restart();
                             win.queryStart = Date.now();
                             win.firstResultMs = -1;
                             win.finishedMs = -1;
@@ -601,6 +675,18 @@ Kicker.DashboardWindow {
                         bottomPadding: 22
                     }
 
+                    // As tall as a row, which mostly takes its place.
+                    QQC2.Label {
+                        visible: win.waiting && win.resultCount === 0
+                        text: i18n("Searching…")
+                        font.pixelSize: 14
+                        color: tokens.sub
+                        verticalAlignment: Text.AlignVCenter
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: win.rowHeight
+                        leftPadding: 14
+                    }
+
                     Repeater {
                         model: win.searching ? win.results : null
 
@@ -637,7 +723,8 @@ Kicker.DashboardWindow {
                                         anchors.centerIn: parent
                                         width: 24
                                         height: 24
-                                        source: row.model.decoration
+                                        // KRunner may have more rows than are shown.
+                                        source: row.index < win.visibleRows ? row.model.decoration : ""
                                     }
                                 }
                                 ColumnLayout {
@@ -745,9 +832,10 @@ Kicker.DashboardWindow {
                         Layout.fillWidth: true
                     }
                     QQC2.Label {
-                        visible: win.searching && win.resultsCurrent
-                        text: i18np("%1 result", "%1 results", win.resultCount)
-                              + (win.finishedMs >= 0 ? " · " + i18n("%1 ms", win.finishedMs) : "")
+                        visible: win.searching && (win.resultsCurrent || (win.waiting && win.resultCount > 0))
+                        text: !win.resultsCurrent ? i18n("Searching…")
+                              : i18np("%1 result", "%1 results", win.resultCount)
+                                + (win.finishedMs >= 0 ? " · " + i18n("%1 ms", win.finishedMs) : "")
                         font.pixelSize: 12
                         color: tokens.sub
                     }
