@@ -92,7 +92,8 @@ for package in packages:
               "vesper-browser": ["etc/apt/apt.conf.d/90vesper-browser", "etc/apt/sources.list.d/brave-browser-release.sources"],
               "vesper-defaults": ["etc/apt/apt.conf.d/85vesper-updates"] +
                                  [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
-                                                                 "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
+                                                                 "kcm-about-distrorc", "kdeglobals", "mimeapps.list",
+                                                                 "plasma-workspace/env/vesper-screen-reader.sh", "plasmarc")],
               "vesper-kdeconnect": ["etc/ufw/applications.d/vesper-kdeconnect"],
               "vesper-updates": ["etc/apt/apt.conf.d/51vesper-security-updates"],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
@@ -155,7 +156,7 @@ for package in packages:
     # What it can't work without and no tool would notice.
     needs = {"calamares": {"os-prober"},
              "vesper-browser": {"ca-certificates", "libkf6kcmutils-bin", "plasma-workspace", "polkitd"},
-             "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
+             "vesper-defaults": {"dconf-cli", "fonts-noto-mono", "libkf6config-bin", "vesper-theme"},
              "vesper-updates": {"gir1.2-glib-2.0", "libnotify-bin", "pkexec", "powermgmt-base", "python3-gi", "unattended-upgrades"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
