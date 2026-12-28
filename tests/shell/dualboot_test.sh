@@ -105,6 +105,10 @@ case $tool in
                 exec "$@" ;;
             *) bad_call "$@" ;;
         esac ;;
+    timeout)
+        [ "$1 $2" = '10 busctl' ] || bad_call "$@"
+        shift
+        exec "$@" ;;
     busctl)
         [ "$*" = '--user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress' ] || bad_call "$@"
         [ -n "${a11y_answer:-}" ] || exit 1
@@ -167,7 +171,7 @@ case $tool in
 esac
 SH
 chmod +x bin/stub
-for tool in lsblk findmnt sudo timedatectl busctl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
+for tool in lsblk findmnt sudo timedatectl timeout busctl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
     ln -s stub "bin/$tool"
 done
 
@@ -514,7 +518,7 @@ rm bin/flock
     partition /dev/sda1 "$gpt" debian
     # Allow the fixture and launcher commands without borrowing the host PATH.
     mkdir no-flock
-    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sort tr wc; do
+    for tool in awk cat diff find grep head ln mkdir mktemp rm rmdir sed sort tr wc; do
         ln -s "$(command -v "$tool")" "no-flock/$tool"
     done
     export XDG_RUNTIME_DIR="$runtime_dir" PATH="$work/bin:$work/no-flock"

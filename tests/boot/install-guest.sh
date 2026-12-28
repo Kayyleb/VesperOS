@@ -63,9 +63,10 @@ progress() {
 # What the screen reader could read of the installer: roles and names, from the live session's
 # accessibility bus. Ends with an error when the installer isn't on it.
 installer_read() {
-	run=$(find "$root"/run/user -mindepth 1 -maxdepth 1 ! -name 0 | head -n 1)
-	[ -n "$run" ] || return 1
-	runuser -u "$(id -nu "${run##*/}")" -- env XDG_RUNTIME_DIR="$run" DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" \
+	# The live session is of the account Welcome opened for.
+	for home in "$root"/home/*; do [ ! -f "$home/.config/vesper-welcomerc" ] || person=${home##*/}; done
+	run=/run/user/$(id -u "${person:-}") || return 1
+	runuser -u "$person" -- env XDG_RUNTIME_DIR="$run" DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" \
 		timeout 20 python3 -I -c '
 import gi
 gi.require_version("Atspi", "2.0")
@@ -82,7 +83,7 @@ for at in range(desktop.get_child_count()):
     if program and program.get_name().lower() == "calamares":
         seen = [line for line in walk(program) if not line.endswith(": ")]
         print("\n".join(seen))
-        # Its window, and the button to go on.
+        # Without the button to go on, its first page is not there yet.
         raise SystemExit(not any(line.startswith(("button: ", "push button: ")) and "Next" in line for line in seen))
 raise SystemExit("the installer is not there")
 ' 2>&1
@@ -100,8 +101,13 @@ live() {
 	say 'on: calamares'
 	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
 	tail -n +1 -F "$calamares_log" 2>/dev/null >>"$root/dev/ttyS2" &
-	if wait_for 30 installer_read >/dev/null; then say 'on: read-aloud'; else say 'lost: read-aloud'; fi
-	installer_read | head -n 60 | tell
+	if wait_for 30 installer_read >"$root/tmp/read-aloud"; then
+		grep -v '^list item: ' "$root/tmp/read-aloud" | tell # A hundred languages are in lists.
+		say 'on: read-aloud'
+	else
+		tail -n 5 "$root/tmp/read-aloud" | tell
+		say 'lost: read-aloud'
+	fi
 	seconds=0
 	while runs calamares; do
 		sleep 1
