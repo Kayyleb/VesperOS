@@ -50,6 +50,11 @@ has '/(e1000e|igb|r8169|virtio_net)\.ko' || fail 'ordinary network cards are not
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
+# dracut takes initramfs-tools' place, but not this package's: the boot loader's copy needs it.
+apt-get install -s --no-install-recommends dracut >"$work/log" || fail "can't try dracut"
+grep -q '^Remv initramfs-tools ' "$work/log" || fail "dracut doesn't remove initramfs-tools: nothing to test"
+if grep '^Remv vesper-startup' "$work/log"; then fail 'dracut would remove the package'; fi
+
 # An update that changes a hook reaches the initrd by itself.
 hook=usr/share/initramfs-tools/hooks/vesper-keyboard
 again 9 "$work/new.deb" "echo 'echo new >\"\$DESTDIR/vesper-new\"' >>$hook"
