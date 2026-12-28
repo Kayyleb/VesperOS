@@ -309,3 +309,15 @@ etc/xdg/kded5rc|[Module-geotimezoned]|autoload=true
 etc/xdg/kded6rc|[Module-geotimezoned][$i]|autoload=1
 etc/skel/.config/kded5rc|[Module-geotimezoned]|autoload[$i]=true
 EOF
+# What this repository itself starts at login, when a network connects or on a schedule is in the
+# list. The image would say so too, half an hour later.
+ours=$(find src config/includes.chroot -type f \( -path '*/etc/xdg/autostart/*' -o -path '*/plasma-workspace/env/*' \
+	-o -path '*/plasma-workspace/shutdown/*' -o -path '*/etc/X11/Xsession.d/*' -o -path '*/etc/profile.d/*' \
+	-o -path '*/dispatcher.d/*' -o -path '*/etc/network/if-*' -o -path '*/etc/cron.*' \))
+[ -n "$ours" ] || fail 'found nothing of our own that starts by itself'
+for file in $ours; do
+	name=$(basename "$(dirname "$file")")/$(basename "$file")
+	awk -v name="$name" '/^(local|asked|claim:[a-z]+) / { for (i = 3; i <= NF && $i != "-"; i++) { n = split($i, part, "/")
+		if ($i == name || "autostart/" $i == name || (n > 1 && part[n - 1] "/" part[n] == name)) found = 1 } }
+		END { exit !found }' "$hook" || fail "$file starts by itself and is not in the list of $hook"
+done

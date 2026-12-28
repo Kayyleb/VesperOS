@@ -111,6 +111,7 @@ local login X11/Xsession.d/90gpg-agent X11/Xsession.d/90x11-common_ssh-agent - k
 local login X11/Xsession.d/90qt-a11y X11/Xsession.d/90xbrlapi - accessibility; xbrlapi talks to a braille display's service on this computer
 local login X11/Xsession.d/20vdpau-va-gl - video decoding (all of it commented out)
 local login X11/Xsession.d/20flatpak profile.d/flatpak.sh profile.d/flatpak.csh - where Flatpak apps' launchers are (flatpak --installations reads local settings)
+local login plasma-workspace/env/vesper-screen-reader.sh - ours: the screen reader as its shortcut left it, from its setting to KDE's settings file
 local login profile.d/70-systemd-shell-extra.sh profile.d/bash_completion.sh - the shell's prompt and completion
 LIST
 }
