@@ -491,10 +491,11 @@ for program, body in {
         case "$*" in
             *' loadScript ss '*)
                 [ "$FAILURE" != kwin-silent ] || { echo 'i -1'; exit; }
-                echo "$8" >"$GUEST/kwin-tag"
-                echo 'i 7' ;;
-            *' /Scripting/Script7 org.kde.kwin.Script run')
-                read -r tag <"$GUEST/kwin-tag"
+                # Each script has a number of its own: two are asked for at the same time.
+                echo "$8" >"$GUEST/kwin-tag.$$"
+                echo "i $$" ;;
+            *' /Scripting/Script'*' org.kde.kwin.Script run')
+                read -r tag <"$GUEST/kwin-tag.${4##*Script}"
                 kind=active
                 if [ -e "$GUEST/app-window" ]; then window "$(cat "$GUEST/app-window")"; fi
                 if [ -e "$GUEST/settings-open" ]; then window '{settings} org.vesper.settings.qml 30 KIND Settings'; fi
@@ -803,6 +804,13 @@ class Settings:
             self.text += char
 
 
+def in_one_step(path, text):
+    """The guest's programs wait for the file or read it meanwhile, and must not find it empty."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    new.replace(path)
+
+
 class Screen:
     """The desktop with the dock, the launcher and the apps they open."""
 
@@ -815,10 +823,7 @@ class Screen:
 
     def show(self, app, title):
         """KWin knows the window from now on."""
-        # In one step: the guest's programs read it meanwhile, and must not find it empty.
-        new = app_window.with_name("app-window.new")
-        new.write_text(f"{{app}} {app} 50 KIND {title}\n")
-        new.replace(app_window)
+        in_one_step(app_window, f"{{app}} {app} 50 KIND {title}\n")
 
     def open_app(self, app, word):
         self.app = word
@@ -886,7 +891,7 @@ class Screen:
                 if failure != "no-window":
                     self.editor = {"opened": now, "text": found[0].read_text()}
                     self.show("org.kde.kwrite", f"{found[0].name} - KWrite")
-                opened_from.write_text({"vesper": "org.vesper.Search", "baloo": "org.kde.runners.baloo"}[search])
+                in_one_step(opened_from, {"vesper": "org.vesper.Search", "baloo": "org.kde.runners.baloo"}[search])
                 wait_real(krunner.done)
         elif key == "tab":
             if failure == "tab-lost" and not self.chip:
