@@ -74,6 +74,26 @@ for prog in kcmshell6 kioclient vesper-settings vesper-welcome; do
     printf '#!/bin/sh\necho "%s $*" >>"$WELCOME_TEST_DIR/ran.log"\n' "$prog" >"$work/bin/$prog"
     chmod +x "$work/bin/$prog"
 done
+# One that keeps the mode and the accent in a file, takes a moment for a change as the real one
+# does, and fails while there is look.broken.
+cat >"$work/bin/vesper-appearance" <<'FAKE'
+#!/bin/sh
+state=$WELCOME_TEST_DIR/look.state
+[ -f "$state" ] || echo 'mode=light accent=neutral' >"$state"
+case ${1:-} in
+'') cat "$state"; exit ;;
+--list) printf '%s\n' amber blue neutral rose sage teal 'No name' 'x;y'; exit ;;
+esac
+read -r mode accent <"$state"
+while [ $# -gt 0 ]; do
+    case $1 in --mode) mode=mode=$2 ;; --accent) accent=accent=$2 ;; esac
+    shift 2
+done
+sleep 0.3
+[ ! -e "$WELCOME_TEST_DIR/look.broken" ] || exit 1
+echo "$mode $accent" >"$state"
+FAKE
+chmod +x "$work/bin/vesper-appearance"
 export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
 
 # suite FOLDER IMPORTS: runs it. Qt only warns about a binding loop, whether it is in Main.qml

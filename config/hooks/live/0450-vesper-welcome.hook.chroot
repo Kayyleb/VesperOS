@@ -25,7 +25,7 @@ fail() {
 	exit 1
 }
 
-for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$pages/mark-light.svg" "$pages/mark-dark.svg" \
+for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$pages/Look.qml" "$pages/mark-light.svg" "$pages/mark-dark.svg" \
 	"$entry" "$autostart"; do
 	[ -f "$f" ] || fail "missing $f"
 done
@@ -58,6 +58,8 @@ for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
 done
 [ -x "$root/usr/bin/vesper-settings" ] || fail "missing /usr/bin/vesper-settings"
+# What the Look page asks and changes the colors with.
+[ -x "$root/usr/bin/vesper-appearance" ] || fail "missing /usr/bin/vesper-appearance"
 # The settings pages its buttons open, where kcmshell6 looks for them.
 for page in kcm_networkmanagement kcm_clock; do
 	grep -qF "\"kcmshell6 $page\"" "$qml" || fail "$qml does not open $page"

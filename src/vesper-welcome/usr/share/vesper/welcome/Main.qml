@@ -129,7 +129,7 @@ QQC2.ApplicationWindow {
     // someone who is on it.
     property string currentId: mode === "live" ? "live" : "welcome"
     readonly property var pages: {
-        const wanted = mode === "live" ? ["live", "network"] : ["welcome", "network", "tour"];
+        const wanted = mode === "live" ? ["live", "network"] : ["welcome", "network", "look", "tour"];
         const keepNetwork = mode === "live" || reopened || !connected || currentId === "network";
         return wanted.filter(id => id !== "network" || keepNetwork);
     }
@@ -137,10 +137,25 @@ QQC2.ApplicationWindow {
     readonly property bool first: index === 0
     readonly property bool last: index === pages.length - 1
 
+    // The Look page is made when it is first reached, and stays: its last change may still run.
+    property bool lookReached: false
+    onCurrentIdChanged: {
+        if (currentId === "look")
+            lookReached = true;
+    }
+
     function go(id) {
         currentId = id;
         scroll.contentY = 0; // Every page starts at its top.
         Qt.callLater(focusHeading);
+    }
+
+    // Scroll no more than it takes to have the item in view, with some room around it.
+    function reveal(item) {
+        const top = item.mapToItem(scroll.contentItem, 0, 0).y - unit;
+        const bottom = top + item.height + 2 * unit;
+        const most = Math.max(0, scroll.contentHeight - scroll.height);
+        scroll.contentY = Math.max(0, Math.min(most, top, Math.max(scroll.contentY, bottom - scroll.height)));
     }
 
     function next() {
@@ -174,7 +189,8 @@ QQC2.ApplicationWindow {
             run(command);
     }
 
-    // What each page says. icon: a theme icon, or "vesper" for the logo without its tile (the
+    // What each page says. icon: a theme icon, "" for none (the Look page's cards are its
+    // picture), or "vesper" for the logo without its tile (the
     // mark-light.svg or mark-dark.svg here). lines: at most two. note: small print. buttons: the main one, then
     // at most one alternative.
     function content(id) {
@@ -207,6 +223,11 @@ QQC2.ApplicationWindow {
                      note: "Screen reader: Meta+Alt+S turns it on and off.",
                      buttons: [{ text: "Show me around", command: "next" },
                                zoneAsked ? { text: "Set the time zone", command: "kcmshell6 kcm_clock" } : { text: "Not now", command: "close" }] };
+        if (id === "look")
+            return { icon: "", title: "Make it yours",
+                     lines: ["Light or dark, and a color. You can change both later in Settings."],
+                     note: "",
+                     buttons: [{ text: "Continue", command: "next" }] };
         return { icon: "user-desktop", title: "Finding your way",
                  lines: ["The launcher opens with the Meta key or the dock's first button. It finds apps, files and settings.",
                          "Your apps are in the dock, the tray and clock in the top bar."],
@@ -306,7 +327,8 @@ QQC2.ApplicationWindow {
                             objectName: "picture"
                             readonly property bool logo: root.page.icon === "vesper"
                             // Only when it and the words fit; the words don't depend on it.
-                            visible: scroll.height >= texts.implicitHeight + Layout.preferredHeight + Layout.bottomMargin
+                            visible: root.page.icon !== ""
+                                     && scroll.height >= texts.implicitHeight + Layout.preferredHeight + Layout.bottomMargin
                                                       + block.spacing + 2 * block.margin
                             Layout.alignment: Qt.AlignHCenter
                             Layout.preferredWidth: root.unit * 5
@@ -376,6 +398,21 @@ QQC2.ApplicationWindow {
                                 }
                             }
                         }
+
+                        // The Look page's own content.
+                        Loader {
+                            id: choices
+                            objectName: "choices"
+                            active: root.lookReached
+                            visible: root.currentId === "look"
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.topMargin: Kirigami.Units.largeSpacing
+                            sourceComponent: Look {
+                                unit: root.unit
+                                colors: tokens
+                                onReached: choice => root.reveal(choice)
+                            }
+                        }
                     }
                 }
             }
@@ -402,6 +439,11 @@ QQC2.ApplicationWindow {
                         onClicked: root.act(modelData.command)
                     }
                 }
+                // Room for the second button, so the main one is in the same spot on every page.
+                Item {
+                    visible: root.page.buttons.length < 2
+                    Layout.preferredHeight: backButton.implicitHeight
+                }
             }
 
             QQC2.Label {
@@ -425,6 +467,7 @@ QQC2.ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.unit * 3
                 PageButton {
+                    id: backButton
                     objectName: "backButton"
                     visible: !root.first
                     text: "Back"
