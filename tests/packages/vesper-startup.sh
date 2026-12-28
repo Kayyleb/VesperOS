@@ -36,6 +36,13 @@ initrd=$(ls /boot/initrd.img-*)
 has "$card" || fail "Debian's initrd has none of the cards: nothing to test"
 if has "$keyboard"; then fail "Debian's initrd has the keyboard: nothing to test"; fi
 
+# Hooks that ask for every network driver, as live-boot's does: ours still has the last word.
+for hook in live zzz; do
+	printf '%s\n' '#!/bin/sh' '[ "$1" != prereqs ] || exit 0' '. /usr/share/initramfs-tools/hook-functions' 'auto_add_modules net' \
+		>/usr/share/initramfs-tools/hooks/$hook
+	chmod 755 /usr/share/initramfs-tools/hooks/$hook
+done
+
 # Every installation makes it again, with both hooks and without a word from them.
 install "$deb"
 if grep '^W: vesper' "$work/log"; then fail 'a hook has a problem'; fi
@@ -72,6 +79,8 @@ again 11 "$work/repaired.deb" :
 install "$work/repaired.deb"
 has "$keyboard" && ! has '^vesper-new$' || fail 'not repaired by the next update'
 [ -z "$(dpkg --audit)" ] || fail "not set up: $(dpkg --audit)"
+
+rm /usr/share/initramfs-tools/hooks/live /usr/share/initramfs-tools/hooks/zzz
 
 # Removed: Debian's own initrd again. apt's setting stays until the package is purged, and does nothing.
 apt_ remove -y -qq vesper-startup

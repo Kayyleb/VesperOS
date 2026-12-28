@@ -24,8 +24,15 @@
 # Author: Kayyleb
 # Created: 2026-12-19
 # License: GPL-3.0-or-later
-PREREQ=""
-prereqs() { echo "$PREREQ"; }
+#
+# It has to run last of the hooks in this folder: others, live-boot's for one, ask for every
+# network driver. mkinitramfs orders them only by what each says it needs, so this one names
+# all the others. (Hooks in /etc/initramfs-tools run after all of these.)
+prereqs() {
+	for other in "${0%/*}"/*; do
+		[ "${other##*/}" = "${0##*/}" ] || printf '%s ' "${other##*/}"
+	done
+}
 case $1 in
 prereqs) prereqs; exit 0 ;;
 esac
