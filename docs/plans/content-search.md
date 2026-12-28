@@ -49,8 +49,8 @@ users ask for legacy `.doc`, MOBI or FB2.
 |---|---|---|---|
 | `text` | `text/plain` and its subclasses in shared-mime-info (Markdown, source code, shell, JSON, YAML, TOML, CSV, ...), minus HTML, SVG, XML and RTF, and minus mail, calendars and contacts (`.eml .mbox .ics .vcf` and the like, which shared-mime-info also counts as plain text; the owner's decision, below) | UTF-8 (BOM stripped), UTF-16 with a BOM; anything else is skipped | 1b |
 | `office` | ODF text, spreadsheet, presentation (`.odt .ods .odp .fodt`); OOXML (`.docx .xlsx .pptx`) | own ZIP reader + `quick-xml` | 4 |
-| `ebook` | EPUB 2 and 3 | own ZIP reader, `container.xml` to the OPF spine, XHTML through `quick-xml` | 4 or later |
-| `html` | `.html .htm` | own small stripper (below), not an XML parser | 4 or later |
+| `ebook` | EPUB 2 and 3 | own ZIP reader, `container.xml` to the OPF spine, XHTML through the stripper for `html` | 4b |
+| `html` | `.html .htm .xhtml` | own small stripper (below), not an XML parser | 4b |
 | `pdf` | PDF | `pdftotext` from `poppler-utils`, with `poppler-data` for CJK fonts' encodings | 6 |
 
 - The type comes from the name (the daemon's `globs2` table, as for categories).
@@ -59,7 +59,8 @@ users ask for legacy `.doc`, MOBI or FB2.
   common type it misses.
 - `text` binary check: a NUL byte in the first 8 KiB, or more than 1% invalid UTF-8,
   skips the file.
-- HTML stripper: UTF-8 only (a `charset` other than UTF-8 skips the file); tags dropped;
+- HTML stripper: UTF-8, or UTF-16 with a mark (another `charset` skips the file, unless it has
+  only ASCII's letters and that encoding writes those the same); tags dropped;
   `script`, `style` and comments dropped with their contents; unclosed tags end at the
   next `>` or the file's end; numeric references and the HTML 4 named entities decoded,
   others left as text.
@@ -152,8 +153,8 @@ as an extra layer.
   257).
 - **Protocol:** one descriptor per frame, sent with `SCM_RIGHTS`, plus a header (group,
   caps). The worker answers each file with a length-framed reply and an end marker, then
-  waits for the next. A connection carries one file of `office`, `ebook`, `html` or
-  `pdf`, or up to 64 small (under 256 KiB) `text` files, one at a time, so a crash or
+  waits for the next. A connection carries one file of `office`, `ebook` or
+  `pdf`, or up to 64 `text` and `html` files, one at a time, so a crash or
   timeout blames only the file in flight; the rest go back in the queue.
 - **Caps, enforced by the worker and again by the daemon:**
   - input: `text` files over 16 MiB are skipped (logs, data dumps) and only the first
@@ -909,7 +910,7 @@ Every step's PR updates the README for what it ships, and only that.
      not show it. The index is the same either way. A version before 0.1.16 shows the text all the
      same, and forgets the choice when it next saves the settings.
 4. **Office files** (before Settings, so the first version people see finds more than text
-   and code; EPUB and HTML can follow later). The ZIP reader, the XML walkers, the HTML stripper.
+   and code; EPUB and HTML followed as 4b). The ZIP reader, the XML walkers, the HTML stripper.
    - Fixtures: a few small real files made once by LibreOffice, Word Online and Calibre,
      committed with a script that regenerates the LibreOffice ones; hostile archives
      built by the tests with a small test-only ZIP writer (stored and deflate through
@@ -945,12 +946,37 @@ Every step's PR updates the README for what it ships, and only that.
      are by the programs themselves, and of several versions.
    - All 713 Word, Excel and PowerPoint files in those tests were read, but for three encrypted
      ones; what LibreOffice made of 404 of them has nearly the same words.
-   - EPUB and HTML, with the HTML stripper, come later in a step of their own.
    - This shouldn't go out in a release before Vesper's package repository can deliver fixes to
      it (`docs/plans/updates.md`).
+
+   **4b. EPUB books and web pages** (#118): `html.rs`, `epub.rs`, `tests/pages.rs`.
+   - A page's text comes in lines as it is laid out by its tags, a table's row on one line.
+     Styles aren't looked at, so text that they hide is found too. No page is refused for being
+     badly written. By XML's rules (`<script/>` is a whole element) if it begins with `<?xml`,
+     whatever its name. Scripts, styles, comments and templates end where they do in a browser,
+     also in the odd spellings that browsers accept. `noscript`, frames and what is written only
+     in an attribute (`alt`) are left out, and how a word is read, printed small above it in
+     Japanese and Chinese.
+   - A page may name another encoding than UTF-8 only if that makes no difference to its letters.
+   - Pages are as large as text files may be (16 MiB) and are read whole, as a saved one can
+     begin with megabytes of styles. They share a helper with text files: reading them is our own
+     safe Rust alone, with no unpacking.
+   - A book is its title, its authors and its chapters in reading order. Chapters that are locked
+     by a shop, are in another encoding or have no text are left out; without any other, as in
+     most comics, the book is skipped. What isn't in the reading order isn't read, nor are
+     entities a book defines itself.
+   - Passwords in a table keep a page or a book out, as in office documents.
+   - Without a choice of types (`content_types`), search inside documents also reads these once
+     this version is there: that is what "all" means (#113).
+   - Not read: `.mhtml`, FB2, MOBI and Kindle's formats.
+   - Tried with 1,581 pages of documentation and the 37 sample books of the EPUB 3 project that
+     are under 8 MB: all pages and 31 books have the same words in the same order as with
+     Python's own HTML parser, one book is split differently where letters are placed one by one,
+     and five have only pictures or drawings for pages and are skipped. The slowest book took a
+     third of a second.
 5. **Settings.** A "Search inside documents" section on the File Search page, shown while
    Vesper's search is in use and on: the switch (off), and before turning on, a dialog:
-   "Vesper will read the text of documents in the folders listed on this page (text, code and office files for now)
+   "Vesper will read the text of documents in the folders listed on this page (text, code, office files, EPUB books and saved web pages for now)
    and keep a copy in an index on this computer, in ~/.local/state/vesper/search. It
    doesn't read hidden folders or other drives, and it skips key files and files that look like password
    exports or tokens, but it can't recognise every secret: skip folders that hold them. It

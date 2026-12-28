@@ -1,8 +1,9 @@
 //! zip.rs
 //!
-//! Reads single files out of a ZIP archive, for office documents (`office.rs`). Runs in the
-//! locked-down helper (`extract_worker`), on bytes from anywhere: every number in the archive is
-//! taken for a lie until it is checked, and there is a limit to all that is unpacked.
+//! Reads single files out of a ZIP archive, for office documents (`office.rs`) and books
+//! (`epub.rs`). Runs in the locked-down helper (`extract_worker`), on bytes from anywhere: every
+//! number in the archive is taken for a lie until it is checked, and there is a limit to all that
+//! is unpacked.
 //!
 //! Only what documents need: stored and deflated members, found by the list at the archive's end
 //! (the one that office programs go by too). No encryption, no archives in parts. ZIP64 is read,
@@ -13,6 +14,7 @@
 //! License: GPL-3.0-or-later
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
@@ -190,6 +192,12 @@ impl<'a, S: Source + ?Sized> Zip<'a, S> {
     /// The number of the member `name` (upper or lower case, as Windows has it).
     pub fn find(&self, name: &[u8]) -> Option<usize> {
         self.names().position(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// All names, in lower case, and their members' numbers: to look for many.
+    pub fn numbers(&self) -> BTreeMap<Vec<u8>, usize> {
+        let names = self.names().enumerate();
+        names.map(|(n, name)| (name.to_ascii_lowercase(), n)).collect()
     }
 
     /// Whether the disk gave an error while a member was read.

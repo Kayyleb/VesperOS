@@ -236,14 +236,14 @@ fn root(part: impl BufRead) -> Option<(Vec<u8>, String)> {
 // ---- XML ----
 
 /// The events of an XML file, for as long as it is sound and not too deep.
-struct Xml<R> {
+pub(crate) struct Xml<R> {
     reader: Reader<R>,
     buf: Vec<u8>,
     depth: usize,
 }
 
 impl<R: BufRead> Xml<R> {
-    fn new(from: R) -> Xml<R> {
+    pub(crate) fn new(from: R) -> Xml<R> {
         let mut reader = Reader::from_reader(from);
         let config = reader.config_mut();
         // Text goes by the elements' starts; a wrong end does no harm.
@@ -257,7 +257,7 @@ impl<R: BufRead> Xml<R> {
     }
 
     /// The next event; None at the end, an error if that comes too early.
-    fn next(&mut self) -> Result<Option<Event<'_>>, ()> {
+    pub(crate) fn next(&mut self) -> Result<Option<Event<'_>>, ()> {
         self.buf.clear();
         let event = self.reader.read_event_into(&mut self.buf).map_err(|_| ())?;
         match &event {
@@ -272,7 +272,7 @@ impl<R: BufRead> Xml<R> {
 }
 
 /// The value of the attribute `name`, whatever its prefix.
-fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+pub(crate) fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     let mut all = element.attributes();
     // Whether one is there twice isn't asked: that takes long if there are many.
     let found = all
@@ -314,7 +314,7 @@ fn reference(name: &str) -> Option<char> {
 }
 
 /// The letters of an event, if it is text.
-fn letters(event: &Event<'_>, mut to: impl FnMut(&str)) {
+pub(crate) fn letters(event: &Event<'_>, mut to: impl FnMut(&str)) {
     match event {
         Event::Text(t) => to(&String::from_utf8_lossy(t)),
         Event::CData(t) => to(&String::from_utf8_lossy(t)),
@@ -330,13 +330,13 @@ fn letters(event: &Event<'_>, mut to: impl FnMut(&str)) {
 
 /// The text so far. Between words there is one space, or one tab, or one new line.
 #[derive(Default)]
-struct Out {
-    text: String,
+pub(crate) struct Out {
+    pub(crate) text: String,
     gap: Option<char>,
 }
 
 impl Out {
-    fn push(&mut self, letters: &str) {
+    pub(crate) fn push(&mut self, letters: &str) {
         for c in letters.chars() {
             if self.is_full() {
                 return;
@@ -351,14 +351,14 @@ impl Out {
     }
 
     /// Something ends here: a word, a cell or a line. The largest counts.
-    fn gap(&mut self, c: char) {
+    pub(crate) fn gap(&mut self, c: char) {
         let rank = |c| " \t\n".find(c);
         if !self.text.is_empty() && self.gap.and_then(rank) < rank(c) {
             self.gap = Some(c);
         }
     }
 
-    fn is_full(&self) -> bool {
+    pub(crate) fn is_full(&self) -> bool {
         self.text.len() >= MAX_READ
     }
 }

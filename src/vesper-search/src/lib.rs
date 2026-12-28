@@ -21,11 +21,13 @@ pub mod ctl;
 #[cfg(target_os = "linux")]
 pub mod daemon;
 pub mod documents;
+pub mod epub;
 pub mod extract;
 #[cfg(target_os = "linux")]
 pub mod extract_unit;
 pub mod extract_worker;
 pub mod fuzzy;
+pub mod html;
 pub mod i18n;
 pub mod idle;
 #[cfg(target_os = "linux")]

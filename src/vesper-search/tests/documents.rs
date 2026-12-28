@@ -165,7 +165,7 @@ fn text_is_read_and_what_only_counts_as_text_is_not() {
     for name in [
         "a.png",
         "a.svg",
-        "a.html",
+        "a.xml",
         "a.eml",
         "a.conf",
         "a.ini",
@@ -176,6 +176,8 @@ fn text_is_read_and_what_only_counts_as_text_is_not() {
     ] {
         assert_eq!(group_of(&t, name.as_bytes()), None, "{name}");
     }
+    // Text to the system, and web pages with a reader of their own.
+    assert_eq!(group_of(&t, b"a.html"), Some(Group::Html));
 }
 
 /// What Debian's own table makes of office files' names.
@@ -190,6 +192,29 @@ fn with_the_system_s_types_office_files_are_read() {
         .split_whitespace()
     {
         assert_eq!(group_of(&t, name.as_bytes()), Some(Group::Office), "{name}");
+    }
+}
+
+/// The same for books and web pages.
+#[test]
+fn with_the_system_s_types_books_and_web_pages_are_read() {
+    if !Path::new(MIME_DIR).join("subclasses").exists() {
+        return;
+    }
+    let t = MimeTable::system();
+    for (name, group) in [
+        ("a.epub", Group::Ebook),
+        ("A.EPUB", Group::Ebook),
+        ("a.html", Group::Html),
+        ("a.htm", Group::Html),
+        ("a.xhtml", Group::Html),
+        ("a.xht", Group::Html),
+    ] {
+        assert_eq!(group_of(&t, name.as_bytes()), Some(group), "{name}");
+    }
+    // Not one file with all that belongs to a page, nor books of other kinds.
+    for name in "a.mhtml a.mht a.mobi a.fb2 a.azw3 a.djvu a.cbz".split_whitespace() {
+        assert_eq!(group_of(&t, name.as_bytes()), None, "{name}");
     }
 }
 
@@ -212,8 +237,8 @@ fn with_the_system_s_types_common_documents_are_read() {
     {
         assert_eq!(group_of(&t, name.as_bytes()), Some(Group::Text), "{name}");
     }
-    for name in "a.html a.xhtml a.xml a.svg a.rtf a.eml a.mbox a.ics a.vcs a.vcf a.ps a.eps a.pfb a.hqx \
-                 a.uue a.ldif a.pcf a.ica a.p7s a.obj a.m3u a.gltf a.pdf a.doc a.ott a.odg a.dotx a.xlsb a.epub a.png \
+    for name in "a.xml a.svg a.rtf a.eml a.mbox a.ics a.vcs a.vcf a.ps a.eps a.pfb a.hqx \
+                 a.uue a.ldif a.pcf a.ica a.p7s a.obj a.m3u a.gltf a.pdf a.doc a.ott a.odg a.dotx a.xlsb a.png \
                  a.mp4 a.zip a.deb a.sqlite3 a.conf a.ini a.cfg a.env a.unknown a"
         .split_whitespace()
     {

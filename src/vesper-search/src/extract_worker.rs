@@ -18,11 +18,11 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use crate::confine::confine;
 use crate::extract::{
-    CHUNK, End, FILES, Group, HELLO, Hello, MAX_OFFICE, MAX_READ, MAX_TEXT, REQUEST, Skip, TEXT_FRAME, frame,
-    parse_request,
+    CHUNK, End, FILES, Group, HELLO, Hello, MAX_FILE, MAX_OFFICE, MAX_READ, MAX_TEXT, REQUEST, Skip,
+    TEXT_FRAME, frame, parse_request,
 };
-use crate::office;
 use crate::text_file;
+use crate::{epub, html, office};
 
 /// Reads a document: fills the text and says how it ended.
 pub type Reader = dyn FnMut(Group, &File, &mut String) -> End;
@@ -81,12 +81,24 @@ fn serve(reader: &mut Reader) -> io::Result<()> {
 fn read_document(group: Group, file: &File, text: &mut String) -> End {
     match group {
         Group::Text => read_text(file, text),
-        Group::Office => read_office(file, text),
+        Group::Office => keep(group, office::read(file, MAX_OFFICE), text),
+        Group::Ebook => keep(group, epub::read(file, MAX_OFFICE), text),
+        Group::Html => keep(group, read_page(file), text),
     }
 }
 
-fn read_office(file: &File, text: &mut String) -> End {
-    let whole = match office::read(file, MAX_OFFICE) {
+fn read_page(file: &File) -> Result<(String, bool), Skip> {
+    // Its text may be anywhere in it: a saved page can begin with megabytes of style.
+    let (bytes, whole) = read_start(file, MAX_FILE as usize).map_err(|_| Skip::Unreadable)?;
+    if !whole {
+        return Err(Skip::TooBig);
+    }
+    html::read(&bytes)
+}
+
+/// What was read of a file that isn't plain text: a part of it may be kept, or nothing.
+fn keep(group: Group, read: Result<(String, bool), Skip>, text: &mut String) -> End {
+    let whole = match read {
         Ok((t, whole)) => {
             *text = t;
             whole
@@ -94,7 +106,7 @@ fn read_office(file: &File, text: &mut String) -> End {
         Err(why) => return End::Skipped(why),
     };
     // Before the cut: a key may be in the part that isn't kept.
-    if Group::Office.holds_secret(text) {
+    if group.holds_secret(text) {
         return End::Skipped(Skip::Secret);
     }
     if text_file::shorten(text, MAX_TEXT) || !whole {
@@ -104,20 +116,28 @@ fn read_office(file: &File, text: &mut String) -> End {
     }
 }
 
-fn read_text(mut file: &File, text: &mut String) -> End {
+/// Up to `most` bytes of a file from its start, and whether that is all of it.
+fn read_start(mut file: &File, most: usize) -> io::Result<(Vec<u8>, bool)> {
     // One more than is used, to see whether the file goes on.
-    let mut bytes = vec![0; MAX_READ + 1];
+    let mut bytes = vec![0; most + 1];
     let mut len = 0;
     while len < bytes.len() {
         match file.read(&mut bytes[len..]) {
             Ok(0) => break,
             Ok(n) => len += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return End::Skipped(Skip::Unreadable),
+            Err(e) => return Err(e),
         }
     }
-    let whole = len <= MAX_READ;
-    match text_file::decode(&bytes[..len.min(MAX_READ)], whole) {
+    bytes.truncate(len.min(most));
+    Ok((bytes, len <= most))
+}
+
+fn read_text(file: &File, text: &mut String) -> End {
+    let Ok((bytes, whole)) = read_start(file, MAX_READ) else {
+        return End::Skipped(Skip::Unreadable);
+    };
+    match text_file::decode(&bytes, whole) {
         Ok(t) => *text = t,
         Err(why) => return End::Skipped(why),
     }

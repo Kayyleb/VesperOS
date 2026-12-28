@@ -51,9 +51,9 @@ called **Vesper**.
   found by name (KDE's indexer, file names only); turn that off in Settings, File Search,
   Baloo Settings.
 - **Search inside documents (in progress, off by default):** Vesper's own search can also find
-  text files, and Word, Excel, PowerPoint and LibreOffice documents, by what they say, all on
-  this computer. In Settings, File Search, choose Vesper's search, then turn on "Search inside
-  documents". It first says what is read and where the copy is kept.
+  text files, Word, Excel, PowerPoint and LibreOffice documents, EPUB books and saved web pages
+  by what they say, all on this computer. In Settings, File Search, choose Vesper's search, then
+  turn on "Search inside documents". It first says what is read and where the copy is kept.
 
 <p>
   <img src="docs/screenshots/launcher-documents.png" alt="The launcher finds Trip notes.txt by the word sunscreen in its text" width="49%">
@@ -153,7 +153,7 @@ computer's boot menu next to the other system.
 |---|---|
 | `auto/config` | live-build settings |
 | `config/` | Package lists, build hooks, and files copied into the image |
-| `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them). It can also read text and office documents in the background, off unless you turn it on (in Settings, or `vesper-search ctl content on`; `content off` deletes what it kept): the launcher (with this search switched on, below) and `vesper-search query` then find them by what they say too (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and Settings, File Search or `vesper-file-search vesper` switches to it for a trial and starts the service) |
+| `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them). It can also read text, office documents, EPUB books and web pages in the background, off unless you turn it on (in Settings, or `vesper-search ctl content on`; `content off` deletes what it kept): the launcher (with this search switched on, below) and `vesper-search query` then find them by what they say too (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and Settings, File Search or `vesper-file-search vesper` switches to it for a trial and starts the service) |
 | `src/vesper-icons-fluent/` | How the [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons become a package: upstream's release, pinned in `tools/build/fetch-fluent.sh`, with Vesper's changes |
 | `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with one fix of ours, so that "Install alongside" lines Vesper's partitions up with the disk |
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |

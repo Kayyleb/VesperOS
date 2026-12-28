@@ -367,7 +367,9 @@ impl std::fmt::Display for EditError {
             EditError::SystemFolder => "that is a system folder and can't be indexed",
             EditError::NotAFolder => "that is not a folder",
             EditError::OutOfRange => "the size must be 64 to 65536 MiB",
-            EditError::UnknownType => "the types are text and office, and one is needed at least",
+            EditError::UnknownType => {
+                "the types are text, office, ebook and html, and one is needed at least"
+            }
         })
     }
 }
@@ -634,7 +636,7 @@ mod tests {
             let text = format!("content_types={v}\n");
             Policy::parse(text.as_bytes()).unwrap().content_types.unwrap()
         };
-        assert_eq!(parse("office,text,office"), Group::ALL);
+        assert_eq!(parse("html,office,text,office,ebook"), Group::ALL);
         assert_eq!(parse("text,pdf"), [Group::Text]);
         for none in ["", "pdf", "TEXT", "text office", "\u{ff}"] {
             assert_eq!(parse(none), [], "{none}");
