@@ -91,7 +91,7 @@ for package in packages:
     in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
               "vesper-browser": ["etc/apt/apt.conf.d/90vesper-browser", "etc/apt/sources.list.d/brave-browser-release.sources"],
               "vesper-defaults": ["etc/apt/apt.conf.d/85vesper-updates"] +
-                                 [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
+                                 [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "discoverrc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list",
                                                                  "plasma-workspace/env/vesper-screen-reader.sh", "plasmarc")],
               "vesper-kdeconnect": ["etc/ufw/applications.d/vesper-kdeconnect"],

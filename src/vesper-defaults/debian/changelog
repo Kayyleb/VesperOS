@@ -1,10 +1,17 @@
-vesper-defaults (0.1.2-1+deb13) trixie; urgency=medium
+vesper-defaults (0.1.3-1+deb13) trixie; urgency=medium
 
   * In an update dpkg doesn't stop to ask about a settings file in /etc that
     was changed on this computer: that file stays, and the new one is beside
     it
 
  -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 13:05:00 +0000
+
+vesper-defaults (0.1.2-1+deb13) trixie; urgency=medium
+
+  * System updates are downloaded at once and installed at the next restart;
+    the screen says so while it happens
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 22:45:16 +0000
 
 vesper-defaults (0.1.1-1+deb13) trixie; urgency=medium
 

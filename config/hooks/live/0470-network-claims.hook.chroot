@@ -55,6 +55,7 @@ local system ufw.service apparmor.service - firewall and AppArmor
 claim:updates system apt-daily.timer apt-daily-upgrade.timer apt-daily.service - look for updates (Debian, Brave) and install Debian's security updates (nothing else, checked below), once a day
 local system unattended-upgrades.service - at shutdown, waits for an update that is just being installed
 local system packagekit-offline-update.service - installs updates that Discover has already downloaded
+local system vesper-update-screen.service - says so on the screen meanwhile
 local system dpkg-db-backup.timer logrotate.timer man-db.timer systemd-tmpfiles-clean.timer - housekeeping
 local system e2scrub_all.timer e2scrub_reap.service fstrim.timer smartmontools.service - disks
 local system snapper-boot.timer snapper-cleanup.timer snapper-timeline.timer snapperd.service - btrfs snapshots
