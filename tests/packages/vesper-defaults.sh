@@ -12,6 +12,7 @@ dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/vesper-defaults_*_all.deb)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
+export LC_ALL=C.UTF-8 # Else KDE's commands complain about the container's.
 work=$(mktemp -d)
 apt-get update -qq
 install() { apt-get install -y -qq --no-install-recommends "$@" </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }; }
