@@ -481,6 +481,45 @@ fn a_folder_can_be_left_out_and_taken_in_again() {
     assert!(!run(&env, &["ctl", "policy"]).contains("content_exclude"));
 }
 
+/// Neither in the launcher nor by command, and the file is found all the same.
+#[test]
+fn the_text_around_a_match_can_be_hidden() {
+    let Some(env) = Env::new() else { return };
+    document(&env, "a.txt", "There is an armadillo here.");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    wait("power", 20, || number(&c, "on_ac") == 1);
+    c.control("ReadContentNow").unwrap();
+    wait("the text", 20, || number(&c, "content_docs") == 1);
+    let subtext = || c.find("armadillo").first().map(|i| i.subtext.clone());
+    let with_text = || subtext().is_some_and(|s| s.contains("There is an armadillo here."));
+    wait("the text around the match", 20, with_text);
+    assert_eq!(c.policy()["content_snippets"].0.as_i64(), Some(1));
+
+    run(&env, &["ctl", "content", "snippets", "off"]);
+    // Each time, not only until the text would have been there.
+    c.wait_match("armadillo", "a.txt");
+    for _ in 0..20 {
+        assert!(subtext().is_none_or(|s| s == "~"));
+    }
+    assert_eq!(c.policy()["content_snippets"].0.as_i64(), Some(0));
+    assert!(run(&env, &["ctl", "policy"]).contains("\ncontent_snippets: false\n"));
+    let found = run(&env, &["query", "armadillo"]);
+    assert!(
+        found.ends_with("/a.txt\n") && !found.contains("There is"),
+        "{found}"
+    );
+    // Nothing is read again for it.
+    assert_eq!(number(&c, "content_docs"), 1);
+
+    c.ok("SetContentSnippets", true);
+    wait("the text around the match", 20, with_text);
+    assert!(run(&env, &["query", "armadillo"]).contains("There is an armadillo here."));
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
 /// By command and over the bus, and an unknown type changes nothing.
 #[test]
 fn the_types_of_documents_are_chosen_while_the_daemon_runs() {

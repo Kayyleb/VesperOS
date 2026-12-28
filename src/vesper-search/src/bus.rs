@@ -92,6 +92,7 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="SetContent"><arg name="content" type="b" direction="in"/></method>
     <method name="SetContentMaxMb"><arg name="mb" type="u" direction="in"/></method>
     <method name="SetContentTypes"><arg name="types" type="as" direction="in"/></method>
+    <method name="SetContentSnippets"><arg name="shown" type="b" direction="in"/></method>
     <method name="ReadContentNow"/>
   </interface>
   <interface name="org.freedesktop.DBus.Introspectable">
@@ -706,18 +707,21 @@ impl Bus<'_> {
                 PolicyState::Good(p) => msg.method_return().append1(policy_map(p)),
                 PolicyState::Bad(why) => error(msg, "org.vesper.Search1.Error.PolicyError", why),
             },
-            "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => match msg.read1::<bool>() {
-                Ok(on) => {
-                    let e = match member {
-                        "SetEnabled" => Edit::Enabled(on),
-                        "SetHidden" => Edit::Hidden(on),
-                        "SetContent" => Edit::Content(on),
-                        _ => Edit::RememberOpens(on),
-                    };
-                    return self.edit(e, msg);
+            "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" | "SetContentSnippets" => {
+                match msg.read1::<bool>() {
+                    Ok(on) => {
+                        let e = match member {
+                            "SetEnabled" => Edit::Enabled(on),
+                            "SetHidden" => Edit::Hidden(on),
+                            "SetContent" => Edit::Content(on),
+                            "SetContentSnippets" => Edit::ContentSnippets(on),
+                            _ => Edit::RememberOpens(on),
+                        };
+                        return self.edit(e, msg);
+                    }
+                    Err(_) => invalid(msg),
                 }
-                Err(_) => invalid(msg),
-            },
+            }
             "SetContentMaxMb" => match msg.read1::<u32>() {
                 Ok(mb) => return self.edit(Edit::ContentMaxMb(mb), msg),
                 Err(_) => invalid(msg),
@@ -1047,8 +1051,11 @@ impl Bus<'_> {
 
     /// The search of documents' text for `query`, which arrived at `came`, if that is on.
     fn ask_texts(&mut self, query: &Query, came: Instant) -> Option<Asked> {
-        let on = matches!(&self.policy, PolicyState::Good(p) if p.content);
-        let rules = self.rules.as_ref().filter(|_| on)?;
+        let snippets = match &self.policy {
+            PolicyState::Good(p) if p.content => p.content_snippets,
+            _ => return None,
+        };
+        let rules = self.rules.as_ref()?;
         if self.texts.as_ref().is_none_or(TextSearch::has_ended) {
             self.texts = None;
             let table = Arc::clone(&self.table);
@@ -1062,7 +1069,7 @@ impl Bus<'_> {
             }
         }
         let texts = self.texts.as_ref()?;
-        Some(texts.ask(query, runner::MATCHES, rules, &self.choice, came))
+        Some(texts.ask(query, (runner::MATCHES, snippets), rules, &self.choice, came))
     }
 
     fn take_notes(&mut self) -> Result<(), String> {
@@ -1469,6 +1476,10 @@ fn policy_map(p: &Policy) -> PropMap {
         Variant(Box::new(types.collect::<Vec<String>>()) as Box<dyn RefArg>),
     );
     map.insert(
+        "content_snippets".into(),
+        Variant(Box::new(p.content_snippets) as Box<dyn RefArg>),
+    );
+    map.insert(
         "roots".into(),
         Variant(Box::new(paths(&p.roots)) as Box<dyn RefArg>),
     );
@@ -1503,7 +1514,9 @@ fn widens(member: &str, msg: &Message) -> bool {
         "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" => true,
         // More of the texts are kept, or many are lost.
         "SetContentMaxMb" | "SetContentTypes" | "RemoveContentExclude" => true,
-        "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => msg.read1::<bool>().unwrap_or(true),
+        "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" | "SetContentSnippets" => {
+            msg.read1::<bool>().unwrap_or(true)
+        }
         _ => false,
     }
 }
@@ -1520,7 +1533,9 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
             _ => None,
         },
         (CONTROL_PATH, CONTROL | "", m) => match m {
-            "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => Some("b"),
+            "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" | "SetContentSnippets" => {
+                Some("b")
+            }
             "SetContentMaxMb" => Some("u"),
             "SetContentTypes" => Some("as"),
             "AddRoot"

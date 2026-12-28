@@ -108,7 +108,13 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     ] {
         assert_eq!(c.refused(member, arg.as_str()), DENIED, "{member}");
     }
-    for member in ["SetEnabled", "SetHidden", "SetRememberOpens", "SetContent"] {
+    for member in [
+        "SetEnabled",
+        "SetHidden",
+        "SetRememberOpens",
+        "SetContent",
+        "SetContentSnippets",
+    ] {
         assert_eq!(c.refused(member, true), DENIED, "{member}");
     }
     // Lower, texts would be lost; higher, more of them kept.
@@ -146,6 +152,7 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     c.ok("AddContentExclude", other.as_str());
     c.ok("SetHidden", false);
     c.ok("SetContent", false);
+    c.ok("SetContentSnippets", false);
     // It would only have what the user turned on read sooner.
     assert_eq!(
         c.refused0("ReadContentNow"),
@@ -154,6 +161,7 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     c.ok("RemoveRoot", other.as_str());
     c.ok("SetEnabled", false);
     assert!(!saved(&env).enabled && saved(&env).excludes.len() == 2);
+    assert!(!saved(&env).content_snippets);
     d.assert_private(&env, &["docs", "alpha"]);
 }
 
