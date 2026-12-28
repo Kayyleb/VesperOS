@@ -9,3 +9,7 @@
 
 %:
 	dh $@
+
+# Nothing starts vesper-update-screen.service but the start that installs updates
+# (debian/links); otherwise installing this package would.
+override_dh_installsystemd:
