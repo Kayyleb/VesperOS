@@ -419,7 +419,7 @@ class World:
         commit lacks (extra_code), more archives, and lack one or have it damaged."""
         upstream = version.rsplit('-', 1)[0]
         stanza = ''.join(f'\nPackage: {name}\nArchitecture: any\n' for name in packages)
-        code = code or ({'Cargo.lock': LOCK, 'Cargo.toml': b'[package]\nname = "vesper-search"\n'} if source == 'vesper-search'
+        code = code if code is not None else ({'Cargo.lock': LOCK, 'Cargo.toml': b'[package]\nname = "vesper-search"\n'} if source == 'vesper-search'
                         else {'data/thing': source.encode()})
         packaging = {'debian/control': f'Source: {source}\n{stanza}'.encode(), 'debian/rules': b'#!/usr/bin/make -f\n'}
         self.repo.update({f'src/{source}/{path}': data for path, data in (packaging if upstream_archive else {**packaging, **code}).items()})

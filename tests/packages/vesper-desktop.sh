@@ -55,7 +55,7 @@ while IFS= read -r package; do
 done <"$work/wanted"
 if grep -i brave "$work/new"; then fail 'the browser comes from Brave, never in the image'; fi
 # Where a package recommends one of several, apt must not choose Debian's look for us. Nor in the
-# image, which installs Vesper's packages by name, together with what its lists ask for.
+# image, which installs Vesper's packages by name, together with what its desktop list asks for.
 debian='desktop-base|plymouth|plymouth-.*|sddm-theme-debian-.*'
 if grep -xE "$debian" "$work/new"; then fail "these came along, though nobody asked for them"; fi
 listed=$(awk '!/^#/ { print $1 }' "$src/../config/package-lists/desktop.list.chroot")

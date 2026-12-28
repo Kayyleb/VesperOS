@@ -832,7 +832,21 @@ if good(world.run(), "a package of somebody else's archive, pinned") and {'name'
         next(one for one in world.manifest['own_sources'] if one['name'] == 'vesper-icons')['files']:
     fail("the pinned archive is not in the manifest")
 bad("a package of somebody else's archive, another one than pinned", somebody_elses(tarball({'icons-2/icon.svg': b'other'}, 'gz')),
-    r"vesper-icons_2\.orig\.tar\.xz isn't an archive that a tools/build/fetch-\*\.sh of this commit pins")
+    r"vesper-icons_2\.orig\.tar\.xz isn't an archive that a tools/build/fetch-\*\.sh of this commit pins, and has files this commit lacks, for example icon\.svg")
+
+
+# A package that only names others has no code: its archive holds the license, and nothing more.
+def names_others(**kind):
+    return lambda world: world.own('vesper-desktop', '1-1', {'vesper-desktop': {'/usr/share/doc/vesper-desktop/copyright': b'free'}}, code={}, **kind)
+
+
+world = World()
+names_others()(world)
+good(world.run(), 'a package without code of its own')
+bad('a package without code of its own, with a stray file', names_others(extra_code={'run': b'#!/bin/sh\n'}),
+    r"vesper-desktop_1\.orig\.tar\.xz isn't an archive .* for example run")
+bad('the same with another license', names_others(extra_code={'LICENSE': b'not free'}), r"vesper-desktop_1\.orig\.tar\.xz isn't an archive .* for example LICENSE")
+bad('the same, damaged', names_others(damage='.orig.'), r'vesper-desktop_1\.orig\.tar\.xz: cannot read it')
 
 
 world = World()
