@@ -1,66 +1,46 @@
 # Roadmap
 
-## Milestone 0: first boot
-- [x] `make iso` succeeds on a clean machine (GitHub Actions runner)
-- [x] ISO boots in QEMU with UEFI (CI boot test with screenshots)
-- [x] ISO boots on one real laptop (UEFI): Lenovo, Ryzen 6000 with Radeon 680M; Wi-Fi,
-      Bluetooth, sound, video, USB and brightness work
-- [x] Live session reaches the Plasma desktop with the Vesper Dark scheme (about 60 s in QEMU)
-- [x] Calamares installs to disk, with encryption (QEMU: UEFI, Secure Boot, offline)
+What works today is in the [README](../README.md), how it fits together in
+[ARCHITECTURE.md](ARCHITECTURE.md). Everything that is still to do is an
+[issue on GitHub](https://github.com/Kayyleb/VesperOS/issues), in one of the groups and one of the
+steps below. GitHub shows how far each one is.
 
-## Milestone 1: look and feel
-- [x] Look-and-feel package (light and dark) built from `docs/DESIGN.md`
-- [x] Wallpaper set (moon and ridges, light and dark)
-- [x] Floating dock configured through Plasma panel defaults
-- [x] Settings: accent color picker works from System Settings (Colors page, ten schemes)
-- [x] Fluent icon theme as the default (replaces Papirus): a pinned upstream release built
-      into the ISO, light and dark variants following the mode
+## Steps
 
-## Milestone 2: launcher and search
-- [x] Launcher widget (QML): search bar, category chips, app grid, results list
-- [x] Wired to Baloo and KRunner
-- [ ] Measure search latency on a real home folder (`tools/bench/search-bench.sh` on the owner's laptop)
+1. **[First test release](https://github.com/Kayyleb/VesperOS/milestone/1):** what has to work before testers
+   get an image. Installed systems get updates for Vesper's own parts, the complete source
+   code is beside the image, and it was tried on real laptops.
+2. **[Version 1](https://github.com/Kayyleb/VesperOS/milestone/2):** the base, with all of Vesper's core
+   features: its own search, Settings pages, linked notes, optional AI, and an installation that
+   anybody gets through.
+3. **[Later](https://github.com/Kayyleb/VesperOS/milestone/3):** good ideas that version 1 doesn't wait for.
 
-## Milestone 3: own index
-- [ ] Rust indexing daemon, incremental, idle and plugged-in only
-  - [x] Store, crawler, ranking and CLI (step 1)
-  - [x] Live index from file events, policy file (step 2a)
-  - [x] KRunner runner and control over D-Bus, `ctl` (2b)
-  - [x] Service, sandbox, power and idle, ISO (2c)
-  - [x] Search filters (`ext:`, `folder:`, `in:`, file type), acronym matching, ranking
-        by files opened, opt-in (2d; ideas credited in `docs/INSPIRATION.md`)
-- [ ] D-Bus interface used by the launcher
-- [x] Settings page for what gets indexed (Settings, File Search: folders, options, status; step 3a)
+There are no dates. A step is done when its issues are.
 
-## Milestone 4: optional AI
-Plan (draft, tiers to be confirmed by tests): `docs/plans/M4-ai.md`.
-- [ ] Measure the tiers on real machines (the plan's test table; `tools/bench/ai-bench.py`)
-- [ ] Tier detection and the AI choice at first login after install (nothing runs before it)
-- [ ] Model manager (signed manifest; download, verify, swap, remove)
-- [ ] Semantic search and file tagging, from the Basic tier up
-- [ ] Search inside documents (their text), optional and off by default; works with AI off
-      (plan, draft: `docs/plans/content-search.md`)
-- [ ] Opt-in cloud mode with a visible indicator
+## Groups
 
-## Milestone 5: public release
-- [x] License chosen: GPL-3.0-or-later
-- [ ] Matching source published with every ISO (the GPL asks for it): Debian's source packages
-      in the exact versions, Fluent, vesper-search's crates and the Vesper commit, which the
-      image should record (plan, draft: `docs/plans/sources.md`)
-- [x] Brave Origin isn't in the ISO (its terms don't clearly allow that): it installs from
-      Brave's own repository the first time the browser is opened
-- [ ] Docs site, issue templates, contribution guide (project page, issue forms and
-      `CONTRIBUTING.md` done; user docs to come)
-- [ ] "Welcome to Vesper" app for first login and the live session: Vesper's own, after the
-      design of KDE's Welcome Center (install button in the live session, network, privacy,
-      look, apps, settings tour); plan in `docs/plans/welcome.md`
-  - [x] The window, and the live session's pages, which open at login (steps 1 and 2)
-  - [x] What the privacy page will promise: known timers and login programs only, no location
-        lookup in the installer; and a screen reader (step 3a)
-  - [ ] The first-login pages (steps 3b to 5)
-- [ ] Signed APT repo for project packages, update path tested (plan, draft:
-      `docs/plans/updates.md`; meant to land before v1, for the testers)
-- [ ] Notes that link: a current Marknote, then backlinks, tags and a graph
-      (`docs/plans/marknote.md`)
-- [ ] Dual-boot with Debian on the same disk (Debian's signed GRUB reads `EFI/debian`
-      first; see `docs/plans/M1-look-and-feel.md` item 14)
+| Group | Works | Still to do | Plans |
+|---|---|---|---|
+| [Search](https://github.com/Kayyleb/VesperOS/issues/101) | Launcher for apps, settings and files. Vesper's own search, by name and by what documents say, off by default | Making it the default, search by meaning | [launcher](plans/M2-launcher.md), [search](plans/M3-search-daemon.md), [documents](plans/content-search.md) |
+| [Welcome and first login](https://github.com/Kayyleb/VesperOS/issues/102) | The window, and its pages in the live session | The pages for each new user after installing | [welcome](plans/welcome.md) |
+| [Settings and look](https://github.com/Kayyleb/VesperOS/issues/103) | Light and dark, five accents, wallpaper, dock, top bar, icons; Settings as tiles | Pages of our own for appearance, dock and about | [look](plans/M1-look-and-feel.md), [settings](plans/settings-and-accent.md) |
+| [Installing and starting up](https://github.com/Kayyleb/VesperOS/issues/104) | Installing with encryption, on an empty disk and beside another system, tested in a virtual machine | Real laptops, beside Windows with BitLocker, a passphrase screen of our own | [other systems](plans/dual-boot.md), [passphrase](plans/disk-unlock.md), [speed](plans/speed.md) |
+| [Packages and updates](https://github.com/Kayyleb/VesperOS/issues/105) | Most of Vesper's parts are packages, each installed and updated in a test | The rest as packages, the signed repository, tested updates | [updates](plans/updates.md) |
+| [First public release](https://github.com/Kayyleb/VesperOS/issues/106) | The website, the license, and a list of the exact source of everything in an image | A download, with its source code | [sources](plans/sources.md) |
+| [Apps and notes](https://github.com/Kayyleb/VesperOS/issues/107) | Marknote, Brave Origin, KDE's apps, Flathub | Links between notes, backlinks, tags and a map | [notes](plans/marknote.md) |
+| [Optional AI](https://github.com/Kayyleb/VesperOS/issues/108) | Nothing yet. `vesper-ai-tier` only guesses what a computer could run | The choice at first login, models that run on the computer, search by meaning | [AI](plans/M4-ai.md) |
+| [Accessibility and languages](https://github.com/Kayyleb/VesperOS/issues/109) | A screen reader with a shortcut, in the live session too | The login screen, all of the launcher by keyboard, translations | |
+| [Contributing and project care](https://github.com/Kayyleb/VesperOS/issues/96) | [Contribution guide](../CONTRIBUTING.md), templates, tests on every push | A guide for setting up a computer | |
+
+## The milestones in the plans
+
+The plans and older pull requests count in milestones, from before the groups:
+
+| Milestone | Was about | Today |
+|---|---|---|
+| 0 | First boot | Done, also on one real laptop as a live system (Lenovo, Ryzen 6000) |
+| 1 | Look and feel | Done; what is left is in "Settings and look" |
+| 2 | Launcher | Done, except [measuring it on a real home folder](https://github.com/Kayyleb/VesperOS/issues/122) |
+| 3 | Vesper's own search | Built; [not the default yet](https://github.com/Kayyleb/VesperOS/issues/124) |
+| 4 | Optional AI | Not started, but for a script that measures models |
+| 5 | Public release | Now the groups "First public release", "Packages and updates" and "Welcome" |
