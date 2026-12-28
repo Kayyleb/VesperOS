@@ -54,6 +54,14 @@ while IFS= read -r package; do
 	grep -qx "$package" "$work/new" || dpkg-query -W "$package" >/dev/null 2>&1 || fail "$package doesn't come"
 done <"$work/wanted"
 if grep -i brave "$work/new"; then fail 'the browser comes from Brave, never in the image'; fi
+# Where a package recommends one of several, apt must not choose Debian's look for us. Nor in the
+# image, which installs Vesper's packages by name, together with what its lists ask for.
+debian='desktop-base|plymouth|plymouth-.*|sddm-theme-debian-.*'
+if grep -xE "$debian" "$work/new"; then fail "these came along, though nobody asked for them"; fi
+listed=$(awk '!/^#/ { print $1 }' "$src/../config/package-lists/desktop.list.chroot")
+# shellcheck disable=SC2086,SC2046 # one word per package
+apt-get -s install $listed $(cd "$work/source" && ls ./*.deb | sed 's,^\./,,;s/_.*//') >"$work/plan" 2>&1 || { tail -n 20 "$work/plan" >&2; fail 'the image cannot be installed'; }
+if awk '$1 == "Inst" { print $2 }' "$work/plan" | grep -xE "$debian|zutty|xterm"; then fail 'these came along in the image, though nobody asked for them'; fi
 
 # The made-up system: what is installed here, and all of that. Only vesper-desktop was asked for.
 mkdir -p "$work/system/info" "$work/state"

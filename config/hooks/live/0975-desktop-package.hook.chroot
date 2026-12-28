@@ -28,7 +28,7 @@ done
 
 others=$(dpkg-query -W -f '${db:Status-Status} ${Package}\n' 'vesper-*' | sed -n 's/^installed //p' | grep -vx vesper-desktop)
 # shellcheck disable=SC2086 # one word per package
-apt-mark auto $others >/dev/null
+apt-mark auto $others konsole >/dev/null
 apt-mark manual vesper-desktop >/dev/null
 wanted=$(apt-mark showmanual 'vesper-*')
 [ "$wanted" = vesper-desktop ] || fail "of Vesper's packages these count as wanted for their own sake: $wanted"

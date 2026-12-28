@@ -41,10 +41,13 @@ need({"vesper-browser", "vesper-kdeconnect", "vesper-search", "vesper-welcome"} 
 need(not any("brave" in name for name in both), "Brave stays out of the image")
 
 # In one place: a package that is in the image's lists too wouldn't reach installed systems when
-# it is dropped here, and nobody would notice.
+# it is dropped here, and nobody would notice. But for konsole, which the list explains; the hook
+# makes it count as brought in.
 listed = {word for path in Path("config/package-lists").glob("*.list.chroot")
           for line in path.read_text().splitlines() for word in line.partition("#")[0].split()}
-need(not listed & (set(both) | ours), f"in vesper-desktop and in config/package-lists: {listed & (set(both) | ours)}")
+twice = listed & (set(both) | ours)
+need(twice == {"konsole"}, f"in vesper-desktop and in config/package-lists: {twice}")
+need(list(depends).index("sddm-theme-breeze") < list(depends).index("sddm"), "sddm's theme must come before it, or apt adds Debian's")
 
 # It carries Vesper's version.
 version = re.search(r"^VERSION_ID=\"(.*)\"$", Path("src/vesper-branding/usr/share/vesper/os-release").read_text(), re.M)[1]
@@ -104,7 +107,7 @@ printf '#!/bin/sh\n[ -z "${LEFT:-}" ] || echo "Remv $LEFT [1]"\n[ -z "${BROKEN:-
 chmod +x "$work"/bin/*
 hook() { env WORK="$work" PATH="$work/bin:$PATH" "$@" sh config/hooks/live/0975-desktop-package.hook.chroot >"$work/out" 2>&1; }
 hook A=1 || { cat "$work/out" >&2; echo 'FAIL: 0975 on a right system' >&2; exit 1; }
-[ "$(cat "$work/marks")" = 'auto vesper-theme vesper-search
+[ "$(cat "$work/marks")" = 'auto vesper-theme vesper-search konsole
 manual vesper-desktop' ] || { echo "FAIL: 0975 marks: $(cat "$work/marks")" >&2; exit 1; }
 for wrong in 'MISSING=vesper-desktop:not installed' 'MISSING=orca:orca is not in the image' 'STAYS=vesper-theme:own sake' \
 	'LEFT=liba:nothing asks for these' 'BROKEN=1:cannot plan'; do
