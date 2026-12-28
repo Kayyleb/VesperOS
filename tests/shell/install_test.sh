@@ -335,7 +335,7 @@ def press(name):
             state["focus"] = "install"
         elif name == "ret" and state["focus"] == "install":
             state["page"] = "welcome"
-            tell("on: calamares")
+            tell("on: calamares", "lost: read-aloud" if fault == "silent" else "on: read-aloud")
             log("All requirements have been checked. ")
         return
     if name == "tab" or name == "shift-tab":
@@ -1341,6 +1341,7 @@ job good_image
 for key in ${INSTALL_TEST_LOST:-3 7 9 13 44 72 114 120 130 154}; do job lost_key "$key"; done
 job passes 'a password in the wrong field' LOST=72 HURRY_LIVE=35
 job refused no-welcome 'did not come up with Welcome'
+job refused silent 'the screen reader cannot read the installer'
 job refused plain 'the plan on the Summary page is not the one asked for'
 job refused other-disk 'the plan on the Summary page is not the one asked for'
 job installer_fails

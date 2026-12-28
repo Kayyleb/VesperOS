@@ -60,6 +60,34 @@ progress() {
 	echo
 }
 
+# What the screen reader could read of the installer: roles and names, from the live session's
+# accessibility bus. Ends with an error when the installer isn't on it.
+installer_read() {
+	run=$(find "$root"/run/user -mindepth 1 -maxdepth 1 ! -name 0 | head -n 1)
+	[ -n "$run" ] || return 1
+	runuser -u "$(id -nu "${run##*/}")" -- env XDG_RUNTIME_DIR="$run" DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" \
+		timeout 20 python3 -I -c '
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+def walk(thing, depth=0):
+    if thing is None or depth > 12:
+        return
+    yield f"{thing.get_role_name()}: {thing.get_name()}"
+    for at in range(thing.get_child_count()):
+        yield from walk(thing.get_child_at_index(at), depth + 1)
+desktop = Atspi.get_desktop(0)
+for at in range(desktop.get_child_count()):
+    program = desktop.get_child_at_index(at)
+    if program and program.get_name().lower() == "calamares":
+        seen = [line for line in walk(program) if not line.endswith(": ")]
+        print("\n".join(seen))
+        # Its window, and the button to go on.
+        raise SystemExit(not any(line.startswith(("button: ", "push button: ")) and "Next" in line for line in seen))
+raise SystemExit("the installer is not there")
+' 2>&1
+}
+
 live() {
 	say 'on: live'
 	if ! wait_for 240 live_welcome; then
@@ -72,6 +100,8 @@ live() {
 	say 'on: calamares'
 	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
 	tail -n +1 -F "$calamares_log" 2>/dev/null >>"$root/dev/ttyS2" &
+	if wait_for 30 installer_read >/dev/null; then say 'on: read-aloud'; else say 'lost: read-aloud'; fi
+	installer_read | head -n 60 | tell
 	seconds=0
 	while runs calamares; do
 		sleep 1

@@ -105,6 +105,10 @@ case $tool in
                 exec "$@" ;;
             *) bad_call "$@" ;;
         esac ;;
+    busctl)
+        [ "$*" = '--user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress' ] || bad_call "$@"
+        [ -n "${a11y_answer:-}" ] || exit 1
+        printf '%s\n' "$a11y_answer" ;;
     timedatectl)
         [ "$*" = 'show --property=Timezone --value' ] || bad_call "$@"
         [ -n "$live_zone" ] || exit 1
@@ -149,6 +153,7 @@ case $tool in
     calamares-install-debian)
         cp "$VESPER_LOCALE_CONF" "$calls/locale.seen" 2>/dev/null || :  # What the installer would read.
         printf '%s\n' "${VESPER_INSTALL_LOCKED-unset}" >"$calls/calamares.env"
+        printf '%s\n' "${VESPER_A11Y_BUS-unset}" >"$calls/a11y.seen"
         if [ -n "${contending_launcher:-}" ]; then
             # Start a second copy while this installer is still running.
             mkdir "$calls/contender"
@@ -162,7 +167,7 @@ case $tool in
 esac
 SH
 chmod +x bin/stub
-for tool in lsblk findmnt sudo timedatectl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
+for tool in lsblk findmnt sudo timedatectl busctl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
     ln -s stub "bin/$tool"
 done
 
@@ -272,6 +277,18 @@ for layout in ubuntu Microsoft BOOT empty; do
     partition /dev/sda1 "$gpt" "$layout"
     launch silent /dev/sda1
 done
+# The screen reader's bus: its address goes along, and anything else doesn't.
+bus='unix:path=/run/user/1000/at-spi/bus_0,guid=0123abcd'
+export a11y_answer
+for answer in "$bus" '' 'tcp:host=elsewhere' none; do
+    a11y_answer=$(printf 's "%s"' "$answer")
+    if [ "$answer" = none ]; then a11y_answer=; fi
+    new_launcher_case "accessibility bus ($answer)"
+    launch silent
+    case $answer in unix:*) expected=$bus ;; *) expected= ;; esac
+    [ "$(cat "$calls/a11y.seen")" = "$expected" ] || fail "the installer got $(cat "$calls/a11y.seen")"
+done
+unset a11y_answer
 new_launcher_case 'no ESP'
 launch silent
 
