@@ -114,7 +114,9 @@ Kirigami.ScrollablePage {
     // The types of documents this page has words for. Others (of a newer daemon) are kept.
     readonly property var documentTypes: [
         { name: "text", label: "Text files and code" },
-        { name: "office", label: "Word, Excel, PowerPoint and LibreOffice documents" }
+        { name: "office", label: "Word, Excel, PowerPoint and LibreOffice documents" },
+        { name: "ebook", label: "EPUB books" },
+        { name: "html", label: "Saved web pages" }
     ]
     // The note on unwatched folders, and so the list it expands.
     readonly property bool unwatchedShown: status !== null && status.unwatched > 0
@@ -1017,7 +1019,7 @@ Kirigami.ScrollablePage {
 
     // What the user agrees to before any document is read.
     readonly property string documentsConsent: "Vesper will read the text of documents in the folders listed on this page (text, "
-        + "code and office files for now) and keep a copy in an index on this computer, in ~/.local/state/vesper/search.\n\n"
+        + "code, office files, EPUB books and saved web pages for now) and keep a copy in an index on this computer, in ~/.local/state/vesper/search.\n\n"
         + "It doesn't read hidden folders or other drives, and it skips key files and files that look like password exports or tokens, "
         + "but it can't recognize every secret: skip folders that hold them.\n\n"
         + "It reads only while the computer is plugged in and you're away. Nothing leaves this computer, but a backup "
@@ -1494,7 +1496,7 @@ Kirigami.ScrollablePage {
                         visible: page.documents !== null && !page.documents.on
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
-                        text: "Finds text files and office documents by what they say, not only by name. Everything stays on this computer."
+                        text: "Finds text files, office documents, EPUB books and saved web pages by what they say, not only by name. Everything stays on this computer."
                     }
 
                     ColumnLayout {
