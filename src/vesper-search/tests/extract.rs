@@ -526,15 +526,17 @@ fn a_file_is_not_blamed_when_somebody_ends_the_helper() {
         (libc::SIGKILL, Outcome::Failed(Fail::Killed)),
         (libc::SIGSEGV, Outcome::Failed(Fail::Crashed)),
     ] {
+        // Before the clock starts: a busy disk takes its time over it.
+        let file = some_file(&dir, "a");
         let mut helper = start("spin").unwrap();
         let pid = helper.pid() as i32;
         let sender = std::thread::spawn(move || {
-            // Time to get the file.
-            std::thread::sleep(Duration::from_millis(200));
+            // Time to get the file. Ended before that, the helper hasn't tried it.
+            std::thread::sleep(Duration::from_millis(800));
             // SAFETY: the child is this test's, and not waited for until it is gone.
             unsafe { libc::kill(pid, signal) }
         });
-        let got = helper.read(&some_file(&dir, "a"), Group::Text, FILE_TIME);
+        let got = helper.read(&file, Group::Text, FILE_TIME);
         assert_eq!(sender.join().unwrap(), 0);
         assert_eq!(got, want, "signal {signal}");
     }

@@ -815,7 +815,10 @@ class Screen:
 
     def show(self, app, title):
         """KWin knows the window from now on."""
-        app_window.write_text(f"{{app}} {app} 50 KIND {title}\n")
+        # In one step: the guest's programs read it meanwhile, and must not find it empty.
+        new = app_window.with_name("app-window.new")
+        new.write_text(f"{{app}} {app} 50 KIND {title}\n")
+        new.replace(app_window)
 
     def open_app(self, app, word):
         self.app = word
@@ -1333,7 +1336,8 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 (launcher_failure=other-terminal boot_case "another terminal with Konsole's colors" desktop desktop 1 \
     '^searching for Konsole opened another app \(launcher-launched\.png\)'
  cmp "$work/konsole.png" "$output/launcher-launched.png"
- grep -q '^{app} org.example.terminal 50 active ' "$output/guest-report.log")
+ grep -q '^{app} org.example.terminal 50 active ' "$output/guest-report.log" ||
+     { echo "FAIL: $name: the guest's report doesn't list the terminal in front:" >&2; cat "$output/guest-report.log" >&2; exit 1; })
 (launcher_failure=kwin-silent boot_case 'KWin does not answer' desktop desktop 1 \
     '^starting Welcome again did not leave exactly one window')
 (launcher_failure=dock-dead boot_case 'the dock opens nothing' desktop desktop 1 \
