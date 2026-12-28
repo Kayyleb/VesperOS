@@ -137,6 +137,28 @@ QQC2.ApplicationWindow {
     readonly property bool first: index === 0
     readonly property bool last: index === pages.length - 1
 
+    // Closed while the Look page still has a choice to set: the window goes at once, and the
+    // program when that is done, or after a minute if it never is.
+    property var quit: () => Qt.quit() // Tests change it.
+    property bool leaving: false
+    readonly property bool done: leaving && !(choices.item && choices.item.pending)
+    onDoneChanged: {
+        if (done)
+            quit();
+    }
+    onClosing: event => {
+        if (choices.item && choices.item.pending) {
+            event.accepted = false;
+            visible = false;
+            leaving = true;
+        }
+    }
+    Timer {
+        interval: 60000
+        running: root.leaving
+        onTriggered: root.quit()
+    }
+
     // The Look page is made when it is first reached, and stays: its last change may still run.
     property bool lookReached: false
     onCurrentIdChanged: {

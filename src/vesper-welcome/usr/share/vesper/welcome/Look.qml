@@ -36,10 +36,15 @@ ColumnLayout {
     // The last change didn't take.
     property bool failed: false
 
+    // A choice still has to be set, or is being set.
+    readonly property bool pending: wantedMode !== "" || wantedAccent !== ""
+
     // What the running command was asked for.
     property string askedMode: ""
     property string askedAccent: ""
     property bool busy: false
+    // Seconds a change may take (tests set less).
+    property int patience: 30
 
     // A choice has the keyboard focus: it has to be in view, also in a small window.
     signal reached(Item choice)
@@ -78,14 +83,13 @@ ColumnLayout {
         }
     }
 
-    // In the background, so a change goes on when Welcome is closed meanwhile (the engine ends
-    // the shell it started, not what that has started).
+    // Welcome's program stays until it is done, also when the window is closed (Main.qml).
     function start(change) {
         askedMode = wantedMode;
         askedAccent = wantedAccent;
         busy = true;
-        appearance.connectSource((change ? "timeout 30 vesper-appearance" + change + " >/dev/null 2>&1 & wait $!; echo status=$?; " : "")
-                                 + "vesper-appearance --list; vesper-appearance");
+        appearance.connectSource((change ? "timeout " + patience + " vesper-appearance" + change + " >/dev/null 2>&1; echo status=$?; " : "")
+                                 + "timeout 10 vesper-appearance --list; timeout 10 vesper-appearance");
     }
 
     // The accents' names, a line each, and "mode=light accent=sage"; before them, after a change,
@@ -95,15 +99,15 @@ ColumnLayout {
         const names = text.split("\n").filter(line => /^[a-z]+$/.test(line));
         // In our own order; one we don't know comes last.
         const known = Object.keys(colors.accents);
-        const sorted = known.filter(name => names.includes(name)).concat(names.filter(name => !known.includes(name)));
-        // The same list again would only make the swatches anew, and lose the keyboard focus.
-        if (sorted.join() !== accents.join())
-            accents = sorted;
+        accents = known.filter(name => names.includes(name)).concat(names.filter(name => !known.includes(name)));
         mode = state ? state[1] : "";
         accent = state ? state[2] : "";
         busy = false;
-        failed = (askedMode !== "" && askedMode !== mode) || (askedAccent !== "" && askedAccent !== accent)
-                 || /^status=[1-9]/m.test(text);
+        // A failure stays until the next choice, also when another change works meanwhile. One that
+        // a newer wish has replaced doesn't matter any more.
+        const error = /^status=[1-9]/m.test(text);
+        failed = failed || (askedMode !== "" && wantedMode === askedMode && (error || askedMode !== mode))
+                        || (askedAccent !== "" && wantedAccent === askedAccent && (error || askedAccent !== accent));
         // Done, or it won't be; a wish that came meanwhile is next.
         if (wantedMode === askedMode)
             wantedMode = "";
@@ -130,7 +134,11 @@ ColumnLayout {
         property bool picked: false
         property bool only: false // Nothing is picked yet: Tab goes to the first one.
         property real radius: 0
-        checkable: false
+        // Qt tells a screen reader these itself when one is turned on, so they have to be right too.
+        checkable: true
+        autoExclusive: true
+        checked: picked
+        Accessible.onToggleAction: click()
         onVisualFocusChanged: {
             if (visualFocus)
                 look.reached(choice);
@@ -342,7 +350,12 @@ ColumnLayout {
     QQC2.Label {
         objectName: "accentName"
         Layout.alignment: Qt.AlignHCenter
-        visible: look.accents.length > 0
+        visible: look.failed || look.accents.length > 0
+        // As wide as the page's cards, not as its words.
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
         text: look.failed ? "That didn't work. Colors & Accent in Settings can do it too."
                           : look.shownAccent.charAt(0).toUpperCase() + look.shownAccent.slice(1) || " "
         color: look.colors.sub
