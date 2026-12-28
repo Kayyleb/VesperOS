@@ -11,6 +11,7 @@ import QtQuick
 ListModel {
     property bool querying: false
     property string queryString
+    /// How many rows KRunner hands over, shared out among the categories; 0: all.
     property int limit
     property var runnerManager: null
     property var triggered: []

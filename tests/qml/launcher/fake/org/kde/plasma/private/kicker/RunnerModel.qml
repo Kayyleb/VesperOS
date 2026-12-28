@@ -20,6 +20,15 @@ QtObject {
         "by text": "\u201cthe text around the word that was found\u201d \u00b7 ~/Documents"
     })
     readonly property Results results: Results {}
+    /// Leaves the answer to the test: a query starts, and the rows stay as they were.
+    property bool byHand: false
+    /// And the start too: Kicker waits 10 ms for more letters.
+    property bool notYet: false
+
+    function start() {
+        results.queryString = query;
+        results.querying = true;
+    }
 
     function modelForRow(row) {
         return row === 0 ? results : null;
@@ -27,9 +36,16 @@ QtObject {
 
     onQueryChanged: {
         count = 1;
+        if (byHand && query.trim() !== "") {
+            // A space more or less is no new query.
+            if (!notYet && query.trim() !== results.queryString.trim())
+                start();
+            return;
+        }
         results.clear();
         if (query.trim() !== "")
-            results.append({ display: "found: " + query, decoration: "", description: lines[query] || "", group: "Files" });
+            results.append({ display: "found: " + query, decoration: "", description: lines[query] || "", group: "Files", url: "" });
         results.queryString = query;
+        results.querying = false;
     }
 }
