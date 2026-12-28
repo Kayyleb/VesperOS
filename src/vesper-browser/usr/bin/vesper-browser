@@ -55,7 +55,7 @@ flock 8
 if ! flock -n 9; then
 	keep "$@"
 	exec 8>&- 9>&-
-	"$lib/raise-window" org.vesper.browser.qml
+	[ ! -x "$lib/raise-window" ] || "$lib/raise-window" org.vesper.browser.qml
 	exit 0
 fi
 rm -f "$links"

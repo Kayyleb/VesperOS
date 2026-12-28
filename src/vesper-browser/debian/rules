@@ -11,5 +11,5 @@
 	dh $@
 
 # The service that installs Brave is started by opening the browser, never by installing this
-# package, which is what debhelper would do. systemd's own trigger tells it about the unit.
+# package, which is what debhelper would do. postinst tells systemd about a changed unit.
 override_dh_installsystemd:

@@ -650,11 +650,12 @@ entry_case() { # NAME BRAVE(dpkg's word, or no) BEFORE X-WWW-BROWSER WANT [NOTE]
 	setup "entry-$1"
 	shown=$root/usr/share/applications/brave-origin.desktop
 	cp "$stand_in" "$root/usr/share/vesper/browser/"
-	[ "$2" = no ] || {
+	# Without Brave its package's key is gone too.
+	if [ "$2" = no ]; then rm "$root/usr/share/keyrings/brave-browser-archive-keyring.gpg"; else
 		has_brave "$2"
 		mkdir "$root/usr/share/vesper/browser/own"
 		echo 'Exec=/usr/bin/brave-origin-stable %U' >"$root/usr/share/vesper/browser/own/brave-origin.desktop"
-	}
+	fi
 	[ -z "${6:-}" ] || : >"$root/$note"
 	[ "${6:-}" != unfinished ] || echo triggers-pending >"$FAKE/menus.state"
 	case $3 in
@@ -667,6 +668,8 @@ entry_case() { # NAME BRAVE(dpkg's word, or no) BEFORE X-WWW-BROWSER WANT [NOTE]
 	if [ ! -e "$shown" ]; then got=none; elif cmp -s "$shown" "$stand_in"; then got=ours
 	elif grep -qx 'Exec=/usr/bin/brave-origin-stable %U' "$shown"; then got=braves; else got=other; fi
 	same "$got" "$5" "launcher entry ($1)"
+	cmp -s "$root/usr/share/keyrings/brave-browser-archive-keyring.gpg" "$root/usr/share/vesper/browser/brave-browser-archive-keyring.gpg" ||
+		fail "Brave's signing key is missing ($1)"
 	same "$(find "$root/usr/share/applications" -type f ! -name brave-origin.desktop)" '' "left in the launcher's folder ($1)"
 }
 vesper=/usr/bin/vesper-browser

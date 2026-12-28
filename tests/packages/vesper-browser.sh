@@ -30,15 +30,11 @@ package() {
 	(cd "$work/tree" && eval "${3:-:}")
 	dpkg-deb -b --root-owner-group "$work/tree" "$work/$1_$2.deb" >/dev/null
 }
-# Another job's package, tried there.
-if ! dpkg-query -W -f '${db:Status-Status}' vesper-welcome 2>/dev/null | grep -qx installed; then
-	package vesper-welcome 9
-	install "$work/vesper-welcome_9.deb"
-fi
 package brave-keyring 1 'mkdir -p usr/share/keyrings; echo newer >usr/share/keyrings/brave-browser-archive-keyring.gpg'
 brave() { # VERSION [ITS POSTINST'S LAST LINE]
 	package brave-origin "$1" '
-		mkdir -p usr/bin usr/share/applications
+		mkdir -p usr/bin usr/share/applications opt/brave.com/brave-origin
+		echo program >opt/brave.com/brave-origin/brave
 		printf "#!/bin/sh\necho brave\n" >usr/bin/brave-origin-stable; chmod 755 usr/bin/brave-origin-stable
 		printf "[Desktop Entry]\nType=Application\nName=Brave Origin\nExec=/usr/bin/brave-origin-stable %%U\nX-Version='"$1"'\n" \
 			>usr/share/applications/brave-origin.desktop
@@ -65,7 +61,7 @@ cmp $key /usr/share/vesper/browser/brave-browser-archive-keyring.gpg || fail "Br
 grep -qx "Signed-By: $key" $source || fail "Brave's software source names another key"
 apt-get update --print-uris | grep -q "^'https://brave-browser-apt-release.s3.brave.com/" || fail "apt does not know Brave's software source"
 # Installing the package must never start the service: that would install Brave unasked.
-if dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./postinst | grep -E 'deb-systemd|systemctl'; then fail 'the postinst starts something'; fi
+if dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./postinst | grep -v 'systemctl daemon-reload' | grep -E 'deb-systemd|systemctl'; then fail 'the postinst starts something'; fi
 if grep '^\[Install\]' /usr/lib/systemd/system/vesper-browser-install.service; then fail 'the service could start at boot'; fi
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
@@ -84,6 +80,11 @@ if apt-get install -y -qq "$work/brave-origin_3.deb" </dev/null >"$work/log" 2>&
 shows stand-in "Brave's update cut short"
 install "$work/brave-origin_2.deb" --allow-downgrades
 shows 2 'repaired'
+# Brave removed and installed with dpkg alone, which runs nothing of apt's.
+dpkg -r brave-origin >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'dpkg -r'; }
+shows stand-in 'Brave removed with dpkg'
+dpkg -i "$work/brave-origin_2.deb" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'dpkg -i'; }
+shows 2 'Brave installed with dpkg'
 # An update of this package while Brave is there: Brave keeps its key and its entry.
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 shows 2 'upgraded with Brave'
@@ -99,7 +100,20 @@ shows 2 'installed when Brave was there'
 # Brave goes for good, and its key with it. The entry comes back, and so does the way to install it.
 apt-get purge -y -qq brave-origin brave-keyring </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing Brave'; }
 shows stand-in 'Brave removed'
+cmp $key /usr/share/vesper/browser/brave-browser-archive-keyring.gpg || fail "Brave's source stays, but its key is gone"
 [ "$(readlink -f /usr/bin/x-www-browser)" = /usr/bin/vesper-browser ] || fail 'Brave removed: links go nowhere'
+
+# Installed where another browser is: the entry is there all the same, and an update leaves it.
+printf '#!/bin/sh\n' >/usr/bin/other-browser; chmod 755 /usr/bin/other-browser
+update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/other-browser 100 >/dev/null
+apt-get remove -y -qq vesper-browser </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing'; }
+shows nothing 'removed, without Brave'
+install "$deb"
+shows stand-in 'installed beside another browser'
+install --reinstall "$deb"
+shows stand-in 'updated beside another browser'
+update-alternatives --remove x-www-browser /usr/bin/other-browser >/dev/null
+rm /usr/bin/other-browser
 
 # A failed installation changes nothing.
 apt-get purge -y -qq vesper-browser </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'purging'; }

@@ -149,7 +149,7 @@ for package in packages:
 
     # What it can't work without and no tool would notice.
     needs = {"calamares": {"os-prober"},
-             "vesper-browser": {"ca-certificates", "libkf6kcmutils-bin", "plasma-workspace", "polkitd", "vesper-welcome"},
+             "vesper-browser": {"ca-certificates", "libkf6kcmutils-bin", "plasma-workspace", "polkitd"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},

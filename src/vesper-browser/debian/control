@@ -12,7 +12,7 @@ Package: vesper-browser
 Architecture: all
 # Qt's qml runtime with the modules the window imports, what runs its commands (plasma-workspace's
 # engine), and those: systemctl, which polkitd lets people use for this one service, and
-# kcmshell6 (libkf6kcmutils-bin). vesper-welcome has raise-window.
+# kcmshell6 (libkf6kcmutils-bin).
 Depends:
  ca-certificates,
  libkf6kcmutils-bin,
@@ -25,11 +25,12 @@ Depends:
  qml6-module-qtquick-controls,
  qml6-module-qtquick-layouts,
  systemd,
- vesper-welcome,
  ${misc:Depends},
-# Brave Origin's icon, for the time before it is installed.
+# Brave Origin's icon, for the time before it is installed, and raise-window, which brings the
+# window that is open already to the front.
 Recommends:
  vesper-icons-fluent,
+ vesper-welcome,
 Description: Vesper's browser, installed the first time it is opened
  Brave Origin can't be part of Vesper's image. With this package it is in the
  launcher and the dock anyway: opening it the first time installs it from

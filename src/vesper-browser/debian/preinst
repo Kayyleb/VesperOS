@@ -14,6 +14,9 @@ install | upgrade)
 	mkdir -p /usr/share/vesper/browser/own
 	dpkg-divert --package vesper-browser --rename \
 		--divert /usr/share/vesper/browser/own/brave-origin.desktop --add /usr/share/applications/brave-origin.desktop
+	# postinst fills this one, also where another browser is installed: whoever installs this
+	# package wants its entry. (An update doesn't bring back one that browser-entry took away.)
+	[ "$1" = upgrade ] || : >/usr/share/applications/brave-origin.desktop
 	;;
 esac
 

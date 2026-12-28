@@ -2,21 +2,30 @@
 # postinst
 #
 # Puts Brave's signing key and the launcher entry in their places, and makes vesper-browser what
-# opens links for programs that don't ask the desktop.
+# opens links for programs that don't ask the desktop. When dpkg installs or removes Brave, also
+# without apt, the trigger puts the entry right (debian/triggers).
 #
 # Author: Kayyleb
 # Created: 2026-12-28
 # License: GPL-3.0-or-later
 set -e
 
+entry=/usr/share/applications/brave-origin.desktop
 key=/usr/share/keyrings/brave-browser-archive-keyring.gpg
-if [ "$1" = configure ]; then
+case $1 in
+configure | abort-remove)
 	# Once Brave is installed the key belongs to its brave-keyring package, which renews it.
 	dpkg-query -S "$key" >/dev/null 2>&1 ||
 		install -D -m 644 /usr/share/vesper/browser/brave-browser-archive-keyring.gpg "$key"
 	# Brave's own has priority 201, so it takes over once it is installed.
 	update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/vesper-browser 10
+	# The empty one from preinst.
+	[ ! -e "$entry" ] || [ -s "$entry" ] || cp /usr/share/vesper/browser/brave-origin.desktop "$entry"
 	/usr/lib/vesper/browser-entry
-fi
+	# An update may have changed the service.
+	[ ! -d /run/systemd/system ] || systemctl daemon-reload || :
+	;;
+triggered) /usr/lib/vesper/browser-entry ;;
+esac
 
 #DEBHELPER#
