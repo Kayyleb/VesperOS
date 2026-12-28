@@ -86,6 +86,6 @@ while [ ! -f "$SETTINGS_TEST_DIR/ready" ]; do
 done
 "$1" -input "$SETTINGS_TEST_DIR/qml" -platform offscreen
 SESSION
-# What the switch ran: each wish once, and of three clicks in a row only the last.
-[ "$(tr '\n' ' ' <"$work/modes")" = '--mode dark --mode light --mode dark --mode light ' ] ||
+# What the switch ran: each wish once, and of the clicks while one ran only the last.
+[ "$(tr '\n' ' ' <"$work/modes")" = '--mode dark --mode light --mode dark --mode light --mode light ' ] ||
     { echo "FAIL: the dark mode switch ran: $(cat "$work/modes")" >&2; exit 1; }
