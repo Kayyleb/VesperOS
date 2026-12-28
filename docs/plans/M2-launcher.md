@@ -65,10 +65,13 @@ use exist (see Tests), so a change fails the build instead of shipping a broken 
   (files; KRunner asks it only from 3 characters), `calculator`, `krunner_sessions` and
   `krunner_powerdevil` (actions). Order: KRunner's merged ranking.
 - **Empty state:** `No matches for "<q>"`, once every source has answered.
-- **Slow sources (#125):** rows are shown and can be opened as they arrive. With a source that is
-  still at work KRunner hands out the first rows after 250 ms, then what comes later. The selection
-  stays on its result, also when a later one lands above it. "Searching…" appears after 120 ms, in
-  the list while it is empty and in the footer after that.
+- **Slow sources (#125):** rows are shown and can be opened as they arrive. With a source that
+  is still at work KRunner hands out the first rows after 250 ms, then what comes later. The
+  selection stays on its result, also when a later one lands above it. KRunner shares its few
+  rows out among the categories, so a late one can take the selected result's row; the launcher
+  then asks for all rows until the text changes, and the result is back. A space before or after
+  the text changes nothing. "Searching…" appears after 120 ms, in the list while it is empty and
+  in the footer after that.
 - **Keyboard:** handled in the search field, because `DashboardWindow.keyEventProxy` does
   not forward arrows, Enter or Tab. Enter runs the selection, only if the results belong to
   the current text (no stale match after fast typing) and there is one, or as soon as there

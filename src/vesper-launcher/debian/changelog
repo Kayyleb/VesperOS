@@ -2,8 +2,8 @@ vesper-launcher (0.1.4-1+deb13) trixie; urgency=medium
 
   * Enter and a click open a result as soon as it is shown, without waiting
     for slower sources
-  * The selection stays on its result when others arrive above it. Before,
-    Enter could open one that had just taken its place
+  * The selection stays on its result when others arrive, above it or in its
+    place. Before, Enter could open one that had just come there
   * "Searching…" is shown when an answer takes longer than a moment, and
     icons are loaded only for the rows in sight
 

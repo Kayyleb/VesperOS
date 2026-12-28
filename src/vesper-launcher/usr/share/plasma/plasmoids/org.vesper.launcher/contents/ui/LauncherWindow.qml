@@ -48,6 +48,8 @@ Kicker.DashboardWindow {
     // No answer from every source yet, for longer than one would notice.
     property bool slow: false
     readonly property bool waiting: searching && slow && !resultsCurrent
+    // The text that was searched last.
+    property string asked: ""
     // Enter pressed before there were rows for this text: run the first match when there are.
     property bool enterPending: false
     property int selected: 0
@@ -142,20 +144,53 @@ Kicker.DashboardWindow {
     }
 
 
+    // Two ways to know the selected result again: Qt's (held), which can tell two with the
+    // same name apart, and by what the row says, for when KRunner has taken it out.
+    property string heldName: ""
     function holdSelected() {
         if (rowsCurrent && selected < resultCount) {
-            held.setCurrentIndex(results.index(selected, 0), ItemSelectionModel.NoUpdate);
+            held.select(results.index(selected, 0), ItemSelectionModel.ClearAndSelect);
+            heldName = nameAt(selected);
         }
+    }
+
+    function nameAt(row) {
+        return resultList.itemAt(row)?.name ?? "";
+    }
+
+    // The row where the selected result is now, or -1.
+    function heldRow() {
+        const row = held.hasSelection ? held.selectedIndexes[0].row : -1;
+        if (row >= 0 && nameAt(row) === heldName) {
+            return row;
+        }
+        for (let i = 0; i < resultList.count; ++i) {
+            if (nameAt(i) === heldName) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     // The selection goes where its result went. One that is gone, or pushed below the last
     // row shown, leaves it on the nearest row: Enter never runs what isn't in sight.
     function followSelected() {
-        if (rowsCurrent && resultCount > 0) {
-            const row = held.currentIndex.valid ? held.currentIndex.row : selected;
-            selected = Math.min(row, resultCount - 1);
-            holdSelected();
+        if (!rowsCurrent || resultCount === 0) {
+            return;
         }
+        let row = heldRow();
+        if (row < 0 && results.limit !== 0) {
+            // KRunner shares its few rows out among the categories, so one that answers late
+            // takes rows from the others. Without a limit they are back.
+            results.limit = 0;
+            row = heldRow();
+        }
+        if (row < 0 && held.hasSelection) {
+            // Still there, and says something else now.
+            row = held.selectedIndexes[0].row;
+        }
+        selected = Math.min(row < 0 ? selected : row, resultCount - 1);
+        holdSelected();
     }
 
     // The rows changed. One answer changes them in several steps, so this waits for the last.
@@ -171,9 +206,10 @@ Kicker.DashboardWindow {
         if (rowsCurrent) {
             followSelected();
         } else if (resultCount > 0) {
-            // The first rows for this text.
+            // The first rows for this text. A row chosen among those before them doesn't count.
+            results.limit = tokens.maxResults;
             rowsCurrent = true;
-            selected = Math.min(selected, resultCount - 1);
+            selected = 0;
             holdSelected();
         }
         if (enterPending && rowsCurrent) {
@@ -190,8 +226,8 @@ Kicker.DashboardWindow {
         }
     }
 
-    // Called whenever the query may have finished: note the time, and settle the rows also
-    // when they are the same as for the text before, which changes nothing in the model.
+    // Called whenever the query may have finished: note the time, and see to an Enter that
+    // still waits.
     function checkFinished() {
         if (!searching || !resultsCurrent) {
             return;
@@ -238,16 +274,12 @@ Kicker.DashboardWindow {
     }
 
 
-    // fromPointer: a click on a row. A row shown for an earlier query is not run (the
-    // click meant that row, which the new query will replace); Enter waits instead.
-    function runSelected(fromPointer) {
+    function runSelected() {
         let ran = false;
         if (searching) {
             if (!rowsCurrent) {
-                if (!fromPointer && !(resultsCurrent && resultCount === 0)) {
-                    // Nothing for this text yet: run the selection once there is.
-                    enterPending = true;
-                }
+                // Nothing for this text yet: run the first match once there is one, if any.
+                enterPending = !(resultsCurrent && resultCount === 0);
                 return;
             }
             // Rows may have come in just now.
@@ -375,11 +407,11 @@ Kicker.DashboardWindow {
             function onModelReset() {
                 win.rowsChanged();
             }
-            function onQueryingChanged() {
-                win.checkFinished();
-            }
-            // Deferred: when no runner takes the new text, KRunner reports "not querying"
+            // Both deferred: when no runner takes the new text, KRunner reports "not querying"
             // at once and clears the old rows only in a queued call; this runs after it.
+            function onQueryingChanged() {
+                Qt.callLater(win.checkFinished);
+            }
             function onQueryStringChanged() {
                 Qt.callLater(win.checkFinished);
             }
@@ -466,6 +498,13 @@ Kicker.DashboardWindow {
                         Accessible.name: i18n("Search")
 
                         onTextChanged: {
+                            // KRunner takes no notice of a space before or after the text:
+                            // it is the same query, and its rows stay good.
+                            if (text.trim() === win.asked) {
+                                win.runnerModel.query = text;
+                                return;
+                            }
+                            win.asked = text.trim();
                             win.rowsCurrent = false;
                             win.selected = 0;
                             win.enterPending = false;
@@ -688,12 +727,14 @@ Kicker.DashboardWindow {
                     }
 
                     Repeater {
+                        id: resultList
                         model: win.searching ? win.results : null
 
                         delegate: QQC2.AbstractButton {
                             id: row
                             required property int index
                             required property var model
+                            readonly property string name: [model.display, model.description, model.group].join("\n")
                             visible: index < win.visibleRows
                             Layout.fillWidth: true
                             Layout.preferredHeight: visible ? implicitHeight : 0
@@ -705,8 +746,11 @@ Kicker.DashboardWindow {
                             Accessible.name: model.display
                             Accessible.description: model.description || ""
                             onClicked: {
-                                win.selected = index;
-                                win.runSelected(true);
+                                // Not one of the text before, which is about to go.
+                                if (win.rowsCurrent) {
+                                    win.selected = index;
+                                    win.runSelected();
+                                }
                             }
                             background: Rectangle {
                                 radius: tokens.rowRadius

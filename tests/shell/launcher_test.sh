@@ -169,10 +169,14 @@ locate(window, """visibleRows: Math.max(1, Math.min(tokens.maxResults,
 locate(window, 'property bool enterPending: false')
 field = body(window, 'QQC2.TextField')
 changed = body(field, 'onTextChanged:')
+# A space before or after the text is the same query for KRunner: nothing starts over.
+same, changed = split_block(changed, 'if (text.trim() === win.asked)')
+assert same == tokens('win.runnerModel.query = text; return;')
+locate(changed, 'win.asked = text.trim()')
 queried = locate(changed, 'win.runnerModel.query = text')
-for reset in ('selected = 0', 'enterPending = false', 'firstResultMs = -1', 'finishedMs = -1'):
+for reset in ('rowsCurrent = false', 'selected = 0', 'enterPending = false', 'firstResultMs = -1', 'finishedMs = -1'):
     locate(changed[:queried], 'win.' + reset)
-# A trailing-space edit doesn't start a query, so the field checks at once.
+# The query may be over already, so the field checks at once.
 locate(changed[queried:], 'win.checkFinished()')
 
 
@@ -193,16 +197,24 @@ assert 'onQueryFinished' not in runner_events, 'RunnerModel.queryFinished can fi
 finished = body(window, 'function checkFinished()')
 guard, after_guard = split_block(finished, 'if (!searching || !resultsCurrent)')
 assert guard == tokens('return;')
-pending = body(after_guard, 'if (enterPending)')
+# With no match, an Enter that waits is given up.
+settled = locate(after_guard, 'settleRows()')
+locate(after_guard[settled:], 'enterPending = false')
+assert 'runSelected' not in finished
+result_events = connections('results')
+# Deferred, so KRunner's queued clearing of old rows lands first when no runner runs.
+for event in ('onQueryingChanged', 'onQueryStringChanged'):
+    assert body(result_events, 'function ' + event + '()') == tokens('Qt.callLater(win.checkFinished);'), event
+# Rows count for this text only: after a change of the rows, once its query has started. One
+# answer changes them in steps, so that is looked at after the last.
+settle = body(window, 'function settleRows()')
+guard, after_guard = split_block(
+    settle, 'if (!searching || !results || results.queryString.trim() !== search.text.trim())')
+assert guard == tokens('return;')
+pending = body(after_guard, 'if (enterPending && rowsCurrent)')
 cleared = locate(pending, 'enterPending = false')
 locate(pending[cleared:], 'runSelected()')
-assert finished.count('runSelected') == 1
-result_events = connections('results')
-locate(body(result_events, 'function onQueryingChanged()'), 'win.checkFinished()')
-# Deferred, so KRunner's queued clearing of old rows lands first when no runner runs.
-query_changed = body(result_events, 'function onQueryStringChanged()')
-locate(query_changed, 'Qt.callLater(win.checkFinished)')
-assert 'win . checkFinished (' not in ' '.join(query_changed), 'finish check also runs synchronously'
+assert body(window, 'function rowsChanged()') == tokens('noteFirstResult(); Qt.callLater(settleRows);')
 # RunnerModel never emits requestUpdateQuery; the results model's signal is the live one.
 update = body(result_events, 'function onRequestUpdateQueryString(term)')
 locate(update, 'search.text = term')
@@ -212,14 +224,16 @@ timing = body(window, 'function noteFirstResult()')
 first = body(timing, """if (firstResultMs < 0 && results && results.count > 0
                          && results.queryString.trim() === search.text.trim())""")
 locate(first, 'firstResultMs = Date.now() - queryStart')
-for event in ('onDataChanged', 'onModelReset', 'onCountChanged'):
-    locate(body(result_events, 'function ' + event + '()'), 'win.noteFirstResult()')
+for event in ('onRowsInserted', 'onRowsRemoved', 'onRowsMoved', 'onLayoutChanged', 'onDataChanged',
+              'onModelReset'):
+    assert body(result_events, 'function ' + event + '()') == tokens('win.rowsChanged();'), event
 locate(finished, 'noteFirstResult()')
 
-run = body(window, 'function runSelected(fromPointer)')
+run = body(window, 'function runSelected()')
 search_run, after_search = split_block(run, 'if (searching)')
-stale, after_stale = split_block(search_run, 'if (!resultsCurrent)')
-assert stale == tokens('if (!fromPointer) { enterPending = true; } return;')
+stale, after_stale = split_block(search_run, 'if (!rowsCurrent)')
+assert stale == tokens('enterPending = !(resultsCurrent && resultCount === 0); return;')
+assert after_stale[:len(tokens('followSelected();'))] == tokens('followSelected();')
 bounds, valid = split_block(after_stale, 'if (resultCount === 0 || selected >= resultCount)')
 assert bounds == tokens('return;')
 history, after_history = split_block(valid, 'if (results.runnerManager)')
@@ -232,7 +246,7 @@ assert body(after_grid, 'if (ran)') == tokens('dismiss();')
 assert run.count('dismiss') == 1, 'dismiss must depend on the trigger return value'
 row = body(window[locate(window, 'model: win.searching ? win.results : null'):], 'delegate: QQC2.AbstractButton')
 locate(direct(row), 'visible: index < win.visibleRows')
-assert body(row, 'onClicked:') == tokens('win.selected = index; win.runSelected(true);')
+assert body(row, 'onClicked:') == tokens('if (win.rowsCurrent) { win.selected = index; win.runSelected(); }')
 # The grid stays above the dock and shows whole rows only.
 grid_view = body(window, 'GridView')
 locate(grid_view, 'scrim.height - panel.y - tokens.dockReserve')
@@ -270,9 +284,12 @@ locate(body(scrim, 'onWindowActiveChanged:'), 'if (!windowActive && win.visible)
 mainitem_at = locate(window, 'mainItem: MouseArea') - len(tokens('mainItem: MouseArea'))
 _, after_scrim = split_block(window, 'mainItem: MouseArea')
 outside = window[:mainitem_at] + after_scrim
-for helper in ('Tokens', 'ListModel', 'Connections', 'KUser', 'SessionManagement'):
+for helper in ('Tokens', 'ListModel', 'Timer', 'Connections', 'KUser', 'SessionManagement'):
     assert helper not in outside, f'{helper} assigned to the window (its default property is mainItem)'
     locate(direct(scrim), helper + ' {')
+# The window's own functions name its constants, so only the object itself counts here.
+assert 'ItemSelectionModel {' not in ' '.join(outside), 'ItemSelectionModel assigned to the window'
+locate(direct(scrim), 'ItemSelectionModel {')
 # Rows follow the pointer only when it moves, not when rows appear under it. One
 # tracker on the scrim sees every move, so the baseline is current over the scrim too.
 assert 'onHoveredChanged' not in window
@@ -288,20 +305,18 @@ if shutil.which('node'):
         let selected = 4, hit = 1, lastPointer = {x: -1, y: -1};
         function itemIndexAt() { return hit; }
         function pointerAt(position) { POINTER_BODY }
-        let searching = true, resultsCurrent = false, enterPending = false, resultCount = 5;
+        let searching = true, resultsCurrent = false, rowsCurrent = false, enterPending = false, resultCount = 5;
+        function followSelected() {}
         let calls = 0, closes = 0;
         const results = {trigger(i) { if (i !== selected) throw Error("wrong row"); calls++; return true; }};
         function dismiss() { closes++; }
-        function runSelected(fromPointer) { RUN_BODY }
-        runSelected(true);
-        if (enterPending || calls || closes) throw Error("stale click activated");
+        function runSelected() { RUN_BODY }
         runSelected();
         if (!enterPending || calls || closes) throw Error("stale Enter should wait");
         enterPending = false;
-        resultsCurrent = true;
-        runSelected(true);
+        rowsCurrent = true;
         runSelected();
-        if (enterPending || calls !== 2 || closes !== 2) throw Error("current result activation");
+        if (enterPending || calls !== 1 || closes !== 1) throw Error("current result activation");
         function point(x, y, row, expected) {
             hit = row;
             pointerAt({x, y});
@@ -317,7 +332,7 @@ if shutil.which('node'):
     # Preserve line breaks for JavaScript's automatic semicolon insertion.
     matches = [m for m in lexer.finditer(source) if not m[0].startswith(('//', '/*'))]
     for placeholder, header, block in [('POINTER_BODY', 'function pointerAt(position)', pointer),
-                                       ('RUN_BODY', 'function runSelected(fromPointer)', run)]:
+                                       ('RUN_BODY', 'function runSelected()', run)]:
         start = locate(window, header + ' {')
         js = js.replace(placeholder, source[matches[start - 1].end():matches[start + len(block)].start()])
     subprocess.run(['node', '-'], input=js, text=True, check=True)

@@ -70,7 +70,7 @@ Item {
             tryVerify(() => win.rowsCurrent);
             runner.byHand = true;
             field.text = text;
-            return { win, field, rows: runner.results };
+            return { win, field, runner, rows: runner.results };
         }
         function row(name) {
             return { display: name, decoration: "icon-" + name, description: "", group: "" };
@@ -83,6 +83,9 @@ Item {
         }
         function shows(win, text) {
             return find(win.mainItem, i => i.text === text && i.visible) !== null;
+        }
+        function click(win, name) {
+            find(win.mainItem, i => i.Accessible.name === name && i.clicked !== undefined).clicked();
         }
         function selectedName(s) {
             return s.rows.get(s.win.selected).display;
@@ -113,7 +116,7 @@ Item {
             s.rows.clear();
             s.rows.querying = false;
             tryVerify(() => shows(s.win, "No matches for “fire”"));
-            verify(!s.win.enterPending);
+            tryVerify(() => !s.win.enterPending);
             s.win.runSelected();
             verify(!s.win.enterPending);
             compare(s.rows.triggered, []);
@@ -121,12 +124,125 @@ Item {
 
         function test_a_click_on_a_row_of_the_text_before_runs_nothing() {
             const s = slowLauncher("fire");
-            s.win.runSelected(true);
-            answer(s.rows, "Firefox");
+            answer(s.rows, "Firefox", "Firewall");
+            tryVerify(() => s.win.rowsCurrent);
+            s.field.text = "fi";
+            click(s.win, "Firewall");
+            compare(s.win.selected, 0);
+            answer(s.rows, "Files", "Fingerprints");
             tryVerify(() => s.win.rowsCurrent);
             compare(s.rows.triggered, []);
-            s.win.runSelected(true);
-            compare(s.rows.triggered, ["Firefox"], "one on its own row does, before all have answered");
+            compare(selectedName(s), "Files");
+            click(s.win, "Fingerprints");
+            compare(s.rows.triggered, ["Fingerprints"], "one on its own row does, before all have answered");
+        }
+
+        function test_a_row_chosen_among_those_of_the_text_before_does_not_count() {
+            const s = slowLauncher("fire");
+            answer(s.rows, "Firefox", "Firewall", "Fireworks");
+            tryVerify(() => s.win.rowsCurrent);
+            s.field.text = "fi";
+            s.win.moveSelection(Qt.Key_Down);
+            s.win.runSelected();
+            answer(s.rows, "Files", "Fingerprints");
+            tryCompare(s.rows, "triggered", ["Files"]);
+        }
+
+        function test_a_space_after_the_text_changes_nothing() {
+            const s = slowLauncher("fire");
+            answer(s.rows, "Firefox", "Firewall");
+            tryVerify(() => s.win.rowsCurrent);
+            s.win.moveSelection(Qt.Key_Down);
+            s.field.text = "fire ";
+            compare(s.runner.query, "fire ");
+            s.win.runSelected();
+            compare(s.rows.triggered, ["Firewall"]);
+        }
+
+        // Rows can change once more for the text before: Kicker starts a query 10 ms later.
+        function test_a_late_change_for_the_text_before_does_not_count() {
+            const s = slowLauncher("fire");
+            answer(s.rows, "Firefox");
+            tryVerify(() => s.win.rowsCurrent);
+            s.runner.notYet = true;
+            s.field.text = "fi";
+            s.rows.append(row("Fireworks"));
+            wait(20);
+            verify(!s.win.rowsCurrent);
+            s.runner.start();
+            answer(s.rows, "Files");
+            tryVerify(() => s.win.rowsCurrent);
+        }
+
+        // KRunner replaces rows in place when their number stays the same, or only sorts them.
+        function test_rows_changed_in_place_count() {
+            const s = slowLauncher("fire");
+            s.rows.set(0, row("Firefox"));
+            tryVerify(() => s.win.rowsCurrent);
+            s.field.text = "fi";
+            verify(!s.win.rowsCurrent);
+            s.rows.layoutChanged();
+            tryVerify(() => s.win.rowsCurrent);
+        }
+
+        // Seven applications, the sixth selected; then a slow source finds files. KRunner gives
+        // them rows that were the applications', until it may give more than seven.
+        function test_a_result_that_loses_its_row_to_another_category_is_brought_back() {
+            const s = slowLauncher("fire");
+            const apps = [0, 1, 2, 3, 4, 5, 6].map(i => "app" + i);
+            answer(s.rows, ...apps);
+            tryVerify(() => s.win.rowsCurrent);
+            const limit = s.rows.limit;
+            verify(limit > 0);
+            for (let i = 0; i < 5; ++i)
+                s.win.moveSelection(Qt.Key_Down);
+            compare(selectedName(s), "app5");
+            const more = () => {
+                if (s.rows.limit === 0)
+                    s.rows.insert(3, apps.slice(3).map(row));
+            };
+            s.rows.limitChanged.connect(more);
+            s.rows.remove(3, 4);
+            s.rows.append(["file0", "file1", "file2", "file3"].map(row));
+            tryCompare(s.rows, "limit", 0);
+            s.rows.limitChanged.disconnect(more);
+            compare(selectedName(s), "app5");
+            s.field.text = "fi";
+            answer(s.rows, "Files");
+            tryVerify(() => s.win.rowsCurrent);
+            compare(s.rows.limit, limit, "a new text starts with the limit again");
+        }
+
+        function test_a_result_that_is_renamed_stays_selected() {
+            const s = slowLauncher("fire");
+            answer(s.rows, "Firefox", "Firewall");
+            tryVerify(() => s.win.rowsCurrent);
+            s.win.moveSelection(Qt.Key_Down);
+            s.rows.insert(0, row("Fire"));
+            s.rows.setProperty(2, "display", "Firewall, on");
+            tryCompare(s.win, "selected", 2);
+        }
+
+        function test_a_result_that_is_sorted_elsewhere_stays_selected() {
+            const s = slowLauncher("fire");
+            answer(s.rows, "Firefox", "Firewall", "Fireworks");
+            tryVerify(() => s.win.rowsCurrent);
+            wait(0);
+            s.rows.move(0, 2, 1);
+            tryCompare(s.win, "selected", 2);
+            // The rows stay, and what they say changes: that is another result now.
+            s.rows.set(2, row("Campfire"));
+            s.rows.set(0, row("Firefox"));
+            tryCompare(s.win, "selected", 0);
+        }
+
+        function test_two_results_with_the_same_name_are_told_apart() {
+            const s = slowLauncher("fire");
+            answer(s.rows, "Firefox", "Firefox", "Firewall");
+            tryVerify(() => s.win.rowsCurrent);
+            s.win.moveSelection(Qt.Key_Down);
+            s.rows.insert(0, row("Fire"));
+            tryCompare(s.win, "selected", 2);
         }
 
         function test_the_same_rows_for_a_new_text_count_when_the_query_ends() {
@@ -189,10 +305,10 @@ Item {
         function test_searching_is_said_only_after_a_moment() {
             const s = slowLauncher("fire");
             s.rows.clear();
+            const start = Date.now();
             verify(!shows(s.win, "Searching…"));
-            wait(60);
-            verify(!shows(s.win, "Searching…"), "not at once");
-            tryVerify(() => shows(s.win, "Searching…"), 1000);
+            tryVerify(() => shows(s.win, "Searching…"), 2000);
+            verify(Date.now() - start > 90, "not at once");
             verify(!shows(s.win, "No matches for “fire”"));
             answer(s.rows, "Firefox");
             tryVerify(() => s.win.rowsCurrent);
