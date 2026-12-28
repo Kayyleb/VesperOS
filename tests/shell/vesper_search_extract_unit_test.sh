@@ -114,7 +114,7 @@ LINES
     echo 'PASS: only the daemon starts the reading helper'
 
     if command -v systemd-analyze >/dev/null; then
-        mkdir -p -m 700 "$work/runtime"
+        [ -d "$work/runtime" ] || mkdir -m 700 "$work/runtime"
         cp "$data/$socket" "$work/"
         sed 's|/usr/bin/vesper-search |/bin/true |' "$data/$service" >"$work/$service"
         XDG_RUNTIME_DIR="$work/runtime" systemd-analyze --user verify "$work/$socket" "$work/$service" >"$work/said" 2>&1 ||
