@@ -1,0 +1,39 @@
+Source: vesper-browser
+Section: web
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-browser
+Architecture: all
+# Qt's qml runtime with the modules the window imports, what runs its commands (plasma-workspace's
+# engine), and those: systemctl, which polkitd lets people use for this one service, and
+# kcmshell6 (libkf6kcmutils-bin). vesper-welcome has raise-window.
+Depends:
+ ca-certificates,
+ libkf6kcmutils-bin,
+ plasma-workspace,
+ polkitd,
+ qml-qt6,
+ qml6-module-org-kde-kirigami,
+ qml6-module-org-kde-plasma-plasma5support,
+ qml6-module-qtquick,
+ qml6-module-qtquick-controls,
+ qml6-module-qtquick-layouts,
+ systemd,
+ vesper-welcome,
+ ${misc:Depends},
+# Brave Origin's icon, for the time before it is installed.
+Recommends:
+ vesper-icons-fluent,
+Description: Vesper's browser, installed the first time it is opened
+ Brave Origin can't be part of Vesper's image. With this package it is in the
+ launcher and the dock anyway: opening it the first time installs it from
+ Brave's own repository, without a password, and then opens it.
+ .
+ Holds Brave's software source and its signing key for that. When Brave is
+ removed, the launcher entry stays and installs it again.

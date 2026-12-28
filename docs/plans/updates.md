@@ -66,6 +66,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, and when Discover first looks for updates. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
 | `vesper-kdeconnect` | KDE Connect stays off until its user allows it: the check in the place of its program, `vesper-kdeconnect`, which asks and opens the firewall, the two launcher entries that run it, and the firewall's name for its ports | `ufw`, `kdialog`, `pkexec`, `procps`; recommends `kdeconnect` |
+| `vesper-browser` | Brave Origin's place until it is installed: `vesper-browser`, which installs it the first time it is opened, its window, and Brave's software source and key | `vesper-welcome` (`raise-window`), `plasma-workspace`, `polkitd`, the QML modules it imports; recommends `vesper-icons-fluent` (the icon). Never Brave itself |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -175,9 +176,12 @@ Rules:
 - **No file another package owns, and no editing other packages' files.** One exception:
   `/etc/xdg/kcm-about-distrorc` is also in Debian's `desktop-base`, which GNOME brings along;
   `vesper-defaults` declares `Replaces`, so dpkg keeps Vesper's in either order.
-  - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
-    now, because apt needs both before it can resolve `brave-origin`. On the installed
-    disk the key ends up owned by `brave-keyring` once the browser's first use installs it.
+  - Brave (done): `vesper-browser` holds Brave's software source and its key, because apt needs
+    both before it can find `brave-origin`. The key's place is `brave-keyring`'s own, so the
+    package keeps its copy under `/usr/share/vesper/browser` and `postinst` puts it there only
+    while no package owns it. Brave's launcher entry is kept aside with `dpkg-divert`; the one
+    people see is a copy of it, or of ours while Brave isn't there or its installation was cut
+    short (`browser-entry`, after each dpkg run). Removing the package puts Brave's back.
   - ufw: Debian's ufw already denies incoming; Vesper only enables it, by preseeding
     ufw's debconf question in the image before ufw is configured. A package's `postinst`
     would be too late for that.
@@ -392,8 +396,8 @@ release could change them on installed machines.
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
    `vesper-branding`, `vesper-launcher`, `vesper-settings`, `vesper-welcome`,
-   `vesper-defaults` and `vesper-kdeconnect` first (done), then the browser's first-use install
-   (#246) and the startup helpers (#247). Each gets its `Depends` and the ownership checks
+   `vesper-defaults`, `vesper-kdeconnect` and `vesper-browser` first (done), then the startup
+   helpers (#247). Each gets its `Depends` and the ownership checks
    from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.

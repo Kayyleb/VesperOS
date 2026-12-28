@@ -1,0 +1,20 @@
+#!/bin/sh
+# preinst
+#
+# Keeps Brave's own launcher entry aside, also when Brave is installed or updated later:
+# /usr/lib/vesper/browser-entry puts it, or Vesper's stand-in, in the place people see.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+case $1 in
+install | upgrade)
+	mkdir -p /usr/share/vesper/browser/own
+	dpkg-divert --package vesper-browser --rename \
+		--divert /usr/share/vesper/browser/own/brave-origin.desktop --add /usr/share/applications/brave-origin.desktop
+	;;
+esac
+
+#DEBHELPER#

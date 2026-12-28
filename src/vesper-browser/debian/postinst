@@ -1,0 +1,22 @@
+#!/bin/sh
+# postinst
+#
+# Puts Brave's signing key and the launcher entry in their places, and makes vesper-browser what
+# opens links for programs that don't ask the desktop.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+key=/usr/share/keyrings/brave-browser-archive-keyring.gpg
+if [ "$1" = configure ]; then
+	# Once Brave is installed the key belongs to its brave-keyring package, which renews it.
+	dpkg-query -S "$key" >/dev/null 2>&1 ||
+		install -D -m 644 /usr/share/vesper/browser/brave-browser-archive-keyring.gpg "$key"
+	# Brave's own has priority 201, so it takes over once it is installed.
+	update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/vesper-browser 10
+	/usr/lib/vesper/browser-entry
+fi
+
+#DEBHELPER#
