@@ -51,7 +51,7 @@ is kdeglobals KDE LookAndFeelPackage org.vesper.desktop.light
 # The screen reader, as the shortcut left it (dconf) and as KDE reads it at login (kaccessrc).
 # login: what Plasma does with the file before it starts a session.
 login() {
-	HOME=$work XDG_CONFIG_HOME=$work/config sh -ec '. "$0" >/dev/null; echo on' \
+	HOME=$work XDG_CONFIG_HOME=$work/config PATH=${1:-$PATH} /bin/sh -ec '. "$0" >/dev/null; echo on' \
 		/etc/xdg/plasma-workspace/env/vesper-screen-reader.sh >"$work/log" 2>&1 || :
 	[ "$(cat "$work/log")" = on ] || fail "the session would not start: $(cat "$work/log")"
 }
@@ -80,7 +80,18 @@ rm -r "$work/config/dconf"
 echo broken >"$work/config/dconf"
 login
 reader true
-rm "$work/config/dconf" "$work/config/kaccessrc"
+# Without dconf, and with a kwriteconfig6 that can't write.
+login /nowhere
+rm "$work/config/dconf"
+left false
+mkdir "$work/broken"
+printf '#!/bin/sh\necho false\n' >"$work/broken/dconf"
+printf '#!/bin/sh\necho tried >>"%s/tried"\nexit 1\n' "$work" >"$work/broken/kwriteconfig6"
+chmod 755 "$work/broken/dconf" "$work/broken/kwriteconfig6"
+login "$work/broken"
+[ -s "$work/tried" ] || fail 'the setting was not even tried'
+reader true
+rm -r "$work/config/dconf" "$work/config/kaccessrc"
 
 systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=no' || fail 'hibernation is on'
 
