@@ -110,7 +110,7 @@ Kirigami.ScrollablePage {
     readonly property var documentsStatus: status !== null ? status.documents : null
     // It is off, by itself or with file search, but the daemon says that texts are still there.
     readonly property bool textsLeft: documents !== null && !documentsOn(policy)
-        && documentsStatus !== null && documentsStatus.state === "error"
+        && documentsStatus !== null && documentsStatus.state === "error" && !documentsStatus.counted
     // The types of documents this page has words for. Others (of a newer daemon) are kept.
     readonly property var documentTypes: [
         { name: "text", label: "Text files and code" },
@@ -176,15 +176,16 @@ Kirigami.ScrollablePage {
     onFocusedChanged: {
         if (focused && focused.visualFocus === true)
             byKeyboard = focused;
+        else if (focused && focused.focusReason === Qt.MouseFocusReason)
+            byKeyboard = null;
         showFocused();
     }
-    property bool following: false
     Connections {
         target: page.flickable
         // Scrolled out of sight by the user: they look at something else now.
         function onContentYChanged() {
             const view = page.flickable;
-            if (page.following || !page.byKeyboard)
+            if (!page.byKeyboard)
                 return;
             const y = page.byKeyboard.mapToItem(view.contentItem, 0, 0).y;
             if (y + page.byKeyboard.height <= view.contentY || y >= view.contentY + view.height)
@@ -205,12 +206,10 @@ Kirigami.ScrollablePage {
                 const top = focused.mapToItem(all, 0, 0).y - margin;
                 const end = top + focused.height + 2 * margin;
                 const view = page.flickable;
-                following = true;
                 if (top < view.contentY)
                     view.contentY = Math.max(view.originY - view.topMargin, top);
                 else if (end > view.contentY + view.height)
                     view.contentY = Math.min(end, view.contentHeight + view.bottomMargin) - view.height;
-                following = false;
                 return;
             }
         }
@@ -290,6 +289,9 @@ Kirigami.ScrollablePage {
             const d = {
                 state: unwrap(m.content),
                 reason: unwrap(m.content_reason),
+                // The daemon gives numbers only while it is on: an error with them isn't one about
+                // texts that are left, whatever the settings read before say.
+                counted: unwrap(m.content_docs) !== undefined,
                 docs: count(m.content_docs),
                 pending: count(m.content_pending),
                 failed: count(m.content_failed),
@@ -324,6 +326,7 @@ Kirigami.ScrollablePage {
             return null;
         // Older daemons have none of these, or only some: then the section isn't shown.
         p.documents = null;
+        p.readsSome = unwrap(m.content) === true;
         if (![m.content, m.content_types, m.content_snippets, m.content_excludes].some(v => unwrap(v) === undefined)) {
             const d = {
                 on: unwrap(m.content),
@@ -694,9 +697,6 @@ Kirigami.ScrollablePage {
                     // The unwatched folders were for the old settings.
                     if (JSON.stringify(p) !== JSON.stringify(policy))
                         clearUnwatched();
-                    // Nor does an error from before it was turned off mean that texts are left.
-                    if (status !== null && documentsOn(p) !== documentsOn(policy))
-                        status = Object.assign({}, status, { documents: null });
                     policy = p;
                     readError = "";
                 } else {
@@ -1162,8 +1162,9 @@ Kirigami.ScrollablePage {
         }
         QQC2.Label {
             // Also where the page can't tell whether it is on.
-            readonly property bool unknown: page.choice === "both" || page.choice === "vesper"
-                && (page.policyError !== "" || page.ownerKnown && page.owner === "")
+            readonly property bool unknown: ["both", "none"].includes(page.choice)
+                || page.choice === "vesper" && page.documents === null && !page.reading
+                    && (page.policy === null || page.policy.readsSome)
             visible: unknown || page.choice === "vesper" && page.documents !== null && page.documents.on
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -1215,11 +1216,11 @@ Kirigami.ScrollablePage {
             ]
         }
 
-        // After a switch whose own message is gone (Back). Vesper's daemon is stopped, so this asks
+        // After a switch whose own message, with its Retry, is gone (Back). Vesper's daemon is stopped, so this asks
         // the helper again.
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: page.textsUnconfirmed && page.switchNote === null && page.switchingTo === ""
+            visible: page.textsUnconfirmed && !(page.switchNote && page.switchNote.retry) && page.switchingTo === ""
                 && ["baloo", "both", "none"].includes(page.choice)
             type: Kirigami.MessageType.Warning
             text: "The text of your documents may still be in Vesper's search."
@@ -1645,7 +1646,7 @@ Kirigami.ScrollablePage {
                 text: "Reset to Defaults…"
                 onClicked: page.confirm("Reset file search settings?",
                                         "The folders, skipped folders and options go back to Vesper's defaults."
-                                        + (page.documents !== null || page.policyError !== ""
+                                        + (page.documents !== null || page.policyError !== "" || page.policy.readsSome
                                            ? " Search inside documents is turned off, and any copy of their text is deleted." : ""),
                                         "Reset", () => page.simple("ResetPolicy", "Settings reset to defaults.", reply => {
                                             // The defaults have no texts: the reply waits until they are gone.

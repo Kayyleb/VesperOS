@@ -965,6 +965,15 @@ Item {
                 wait(300)
                 compare(view.contentY, 0)
                 app.height += 40
+                // Nor does it move under the mouse: a control that the keyboard had, half in view.
+                buttonAt(page, "Back").forceActiveFocus(Qt.TabFocusReason)
+                rescan.forceActiveFocus(Qt.TabFocusReason)
+                verify(inView(rescan))
+                buttonAt(page, "Pause").forceActiveFocus(Qt.MouseFocusReason)
+                view.contentY = rescan.mapToItem(view.contentItem, 0, 0).y + 10 - view.height
+                const before = view.contentY
+                rescan.forceActiveFocus(Qt.MouseFocusReason)
+                compare(view.contentY, before)
                 buttonAt(page, "Use Baloo").forceActiveFocus(Qt.BacktabFocusReason)
                 verify(inView(buttonAt(page, "Use Baloo")))
             }
@@ -1127,6 +1136,16 @@ Item {
                 verify(!shown(mayBeLeft))
             }
 
+            // Turned on elsewhere, and in trouble: the settings here are the old ones until read again.
+            function test_errorWhileOnElsewhereIsNoWarning() {
+                vesper()
+                fixture({policy: {content: true}, status: {content: "error", content_docs: 0,
+                         content_reason: "the helper that reads documents can't be started"}})
+                page.poll()
+                tryVerify(() => !page.reading && page.documentsStatus.state === "error")
+                verify(!shown(mayBeLeft))
+            }
+
             // An error from before isn't one about deleting.
             function test_oldErrorIsNoWarning_data() { return [{tag: "held"}, {tag: "failed"}] }
 
@@ -1157,6 +1176,11 @@ Item {
                 openPage()
                 compare(page.choice, "baloo")
                 verify(shown(said))
+                // Another switch is running: the Retry stays.
+                fixture({helper: {switchCode: 4}})
+                action("Retry Deleting the Text")
+                settled()
+                verify(shown("Another switch is in progress") && shown(said))
                 const mark = events().length
                 fixture({helper: {switchCode: 6}})
                 action("Retry Deleting the Text")
@@ -1167,13 +1191,21 @@ Item {
             }
 
             // The page says what happens to the texts also where it can't know whether there are any.
-            function test_textsMayBeDeletedUnknown_data() { return [{tag: "both"}, {tag: "damaged"}, {tag: "stopped"}] }
+            function test_textsMayBeDeletedUnknown_data() { return [{tag: "both"}, {tag: "none"}, {tag: "damaged"}, {tag: "stopped"}, {tag: "silent"}, {tag: "older"}] }
 
             function test_textsMayBeDeletedUnknown(row) {
                 const said = "If search inside documents is on, using only Baloo turns it off"
-                if (row.tag === "both") {
-                    fixture({choice: "both"})
+                if (row.tag === "both" || row.tag === "none") {
+                    fixture({choice: row.tag})
                     openPage()
+                } else if (row.tag === "silent") {
+                    vesper({errors: {Policy: ["org.freedesktop.DBus.Error.NoReply", ""]}})
+                } else if (row.tag === "older") {
+                    vesper({policy: {content: true}, without: ["content_snippets"]})
+                    press("Reset to Defaults…")
+                    tryVerify(() => asked("any copy of their text is deleted"), 3000)
+                    confirm("Cancel")
+                    dialogClosed()
                 } else if (row.tag === "damaged") {
                     vesper({errors: {Policy: [prefix + "PolicyError", "invalid setting on line 4"]}})
                     press("Reset to Defaults…")
