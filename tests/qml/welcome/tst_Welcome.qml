@@ -34,6 +34,7 @@ Item {
                 live: ["--live", "--installer"],
                 liveNoInstaller: ["--live"],
                 first: [],
+                noZone: ["--zone-unset"],
                 reopened: ["--reopened"]
             })
 
@@ -42,6 +43,12 @@ Item {
             function initTestCase() {
                 usualFont = app.textFont
                 usualBase = app.base
+            }
+
+            // Before each test: nobody has picked a time zone, whatever this computer has.
+            function init() {
+                app.zoneCommand = "echo /usr/share/zoneinfo/Atlantic/St_Helena"
+                app.zoneSet = false
             }
 
             // Also after a failure, so one test's font or colors don't fail the next.
@@ -482,7 +489,7 @@ Item {
             }
 
             function test_every_page_is_named() {
-                for (const setup of [[modes.live, 1], [modes.liveNoInstaller, 1], [modes.first, 1], [modes.reopened, 4]]) {
+                for (const setup of [[modes.live, 1], [modes.liveNoInstaller, 1], [modes.first, 1], [modes.noZone, 1], [modes.reopened, 4]]) {
                     reset(setup[0], setup[1])
                     for (const id of app.pages) {
                         app.go(id)
@@ -523,7 +530,7 @@ Item {
                     verify(app.unit > usualUnit * 1.2, "the window's sizes follow the font: " + app.unit)
                 const unit = app.unit
                 for (const size of [[920, 410], [unit * 22, unit * 20], [unit * 34, unit * 28]]) {
-                    for (const setup of [modes.live, modes.liveNoInstaller, modes.first, modes.reopened]) {
+                    for (const setup of [modes.live, modes.liveNoInstaller, modes.first, modes.noZone, modes.reopened]) {
                         reset(setup, 1)
                         app.width = size[0]
                         app.height = size[1]
@@ -679,6 +686,33 @@ Item {
                 compare(button("pageButton0").text, "Continue")
             }
 
+            function test_time_zone_nobody_picked() {
+                reset(modes.noZone, 4)
+                verify(app.zoneUnset)
+                verify(spoken().indexOf("The clock shows UTC") >= 0)
+                compare(button("pageButton0").text, "Show me around")
+                compare(button("pageButton1").text, "Set the time zone")
+                mouseClick(button("pageButton1"))
+                compare(ran.signalArguments[0][0], "kcmshell6 kcm_clock")
+                // Back from the settings page, with nothing picked and then with a zone.
+                app.activeChanged()
+                wait(500)
+                verify(app.zoneUnset, "still nobody picked one")
+                app.zoneCommand = "echo oops; exit 1"
+                app.activeChanged()
+                wait(500)
+                verify(app.zoneUnset, "a failed look says nothing")
+                app.zoneCommand = "echo /usr/share/zoneinfo/Europe/Berlin"
+                app.activeChanged()
+                tryCompare(app, "zoneUnset", false, 5000, "somebody picked one")
+                verify(spoken().indexOf("UTC") < 0)
+                compare(button("pageButton1").text, "Not now")
+                tryVerify(() => app.activeFocusItem === app.heading, 1000, "the page has changed, so it is read again")
+                reset(modes.first, 4)
+                verify(!app.zoneUnset)
+                compare(button("pageButton1").text, "Not now")
+            }
+
             function test_tour_page() {
                 reset(modes.reopened, 4)
                 app.go("tour")
@@ -689,8 +723,8 @@ Item {
             }
 
             function test_commands_are_fixed_strings() {
-                const allowed = /^(kioclient exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|vesper-settings)$/
-                for (const setup of [[modes.live, 1], [modes.reopened, 1]]) {
+                const allowed = /^(kioclient exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|kcmshell6 kcm_clock|vesper-settings)$/
+                for (const setup of [[modes.live, 1], [modes.reopened, 1], [modes.noZone, 1]]) {
                     reset(setup[0], setup[1])
                     for (const id of ["live", "network", "welcome", "tour"]) {
                         app.currentId = id

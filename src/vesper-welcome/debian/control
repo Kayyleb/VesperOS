@@ -22,6 +22,7 @@ Depends:
  kde-cli-tools,
  libkf6config-bin,
  libkf6kcmutils-bin,
+ plasma-desktop,
  plasma-nm,
  plasma-workspace,
  qml-qt6,

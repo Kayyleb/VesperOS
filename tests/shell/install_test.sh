@@ -173,7 +173,7 @@ def start():
     if state["starts"] == 2 and guest:
         # Source the delivered script with its actual values, keeping those off the command line.
         state["checks"] = subprocess.check_output(
-            ["sh"], input=guest + '\nprintf "%s" "$checks"', env={**os.environ, "GUEST_ROOT": str(sim)},
+            ["sh"], input=guest + '\nprintf "%s" "$checks $logins"', env={**os.environ, "GUEST_ROOT": str(sim)},
             text=True).split()
     if live:
         write("serial", 'BdsDxe: starting Boot0002 "UEFI QEMU DVD-ROM QM00005 " from PciRoot(0x0)')
@@ -938,25 +938,40 @@ case "$tool $*" in
     ! fault no-user-bus || { echo 'Failed to connect to user scope bus' >&2; exit 1; } ;;
 'timeout 180 systemctl is-system-running --wait') if fault unit; then echo degraded; else echo running; fi ;;
 'systemctl --failed '*) echo 'y.service loaded failed failed' ;;
-'pgrep -f /usr/share/vesper/welcome/Main.qml') if fault no-pgrep; then exit 3; fi; fault welcome ;;
+'pgrep -f /usr/share/vesper/welcome/Main.qml') if fault no-pgrep; then exit 3; fi; fault welcome-again ;;
+'pgrep -u '*' -af /usr/share/vesper/welcome/Main.qml')
+    [ "$(cat "$GUEST_ROOT/session")" = "$2" ] && ! fault welcome-closed || exit 1
+    echo "4242 qml6 /usr/share/vesper/welcome/Main.qml -- --first-login$(fault untold || echo ' --zone-unset') --report-shown" ;;
+# Sessions: loginctl ends them, and SDDM, started again, opens one for whom its settings name.
+'pgrep -u '*' -x plasmashell') [ "$(cat "$GUEST_ROOT/session")" = "$2" ] ;;
+'loginctl terminate-user '*) [ "$(cat "$GUEST_ROOT/session")" = "$2" ] || exit 1; fault stays || : >"$GUEST_ROOT/session" ;;
+'systemctl restart sddm')
+    fault no-login || sed -n '/^\[Autologin\]$/,/^\[/s/^User=//p' "$GUEST_ROOT/etc/sddm.conf.d/zz-install-test.conf" >"$GUEST_ROOT/session" ;;
+'useradd -m -s /bin/bash other')
+    mkdir -p "$GUEST_ROOT/home/other/.config"
+    fault welcome-once || printf '[General]\nShown=1\n' >"$GUEST_ROOT/home/other/.config/vesper-welcomerc" ;;
+'sleep '*) ;;
 'id -u tester') echo 1000 ;;
 *) echo "unexpected: $tool $*" >&2; exit 99 ;;
 esac
 SH
 chmod +x "$GUEST_BIN/stub"
 ln -s stub "$GUEST_BIN/stub-grep"
-for tool in sfdisk mount umount dpkg-query dpkg apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep id; do
+for tool in sfdisk mount umount dpkg-query dpkg apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl loginctl useradd sleep pgrep id; do
 	ln -s stub "$GUEST_BIN/$tool"
 done
 new_guest() {
 	rm -rf "$guest"
 	for dir in dev etc/apt/sources.list.d etc/sudoers.d etc/sddm.conf.d usr/lib/sddm/sddm.conf.d usr/lib/vesper usr/lib/shim \
-		home/tester/Desktop root tmp var/log var/tmp proc boot/efi/EFI/BOOT boot/efi/EFI/vesper; do
+		home/tester/Desktop home/tester/.config root tmp var/log var/tmp proc boot/efi/EFI/BOOT boot/efi/EFI/vesper; do
 		mkdir -p "$guest/$dir"
 	done
 	printf '%s\n' 'root:x:0:0::/root:/bin/sh' 'sddm:x:110:1::/:/bin/false' 'tester:x:1000:1000::/home/tester:/bin/sh' \
 		'nobody:x:65534:1::/:/bin/false' >"$guest/etc/passwd"
 	printf 'ID=vesper\n' >"$guest/etc/os-release"
+	echo tester >"$guest/session"
+	printf '[General]\nTried=1\nShown=1\n' >"$guest/home/tester/.config/vesper-welcomerc"
+	ln -s /usr/share/zoneinfo/Atlantic/St_Helena "$guest/etc/localtime"
 	echo vesper >"$guest/etc/hostname"
 	echo 'BOOT_IMAGE=/boot/vmlinuz quiet' >"$guest/proc/cmdline"
 	printf '%%sudo ALL=(ALL:ALL) ALL\n# x NOPASSWD: ALL\n' >"$guest/etc/sudoers"
@@ -996,10 +1011,11 @@ bad() {
 guest_test() {
 guest_setup
 new_guest
-for name in $(sed -n "s/^checks='\(.*\)'$/\1/p" tests/boot/install-guest.sh); do
+for name in $(sed -n "s/^checks='\(.*\)'$/\1/p; s/^logins='\(.*\)'$/\1/p" tests/boot/install-guest.sh); do
 	said=$(answer "$name")
 	[ "$said" = "ok: $name" ] || fail "a good system: $said"
 done
+new_guest # The last ones have logged in as somebody else.
 for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:live-left' 'packages:half installed:half' \
 	'packages:dpkg --audit:audit' 'packages:apt-get check:apt' 'encryption:not encrypted:plain-root' \
 	'encryption:swap on /dev/vda3, not on:plain-swap' 'encryption:no swap file is on:no-swap' 'encryption:asked for again:asked-again' \
@@ -1009,7 +1025,8 @@ for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:
 	'encryption:a key to the disk in:key-in-initrd' 'encryption:it would hibernate:hibernates' \
 	'boot_files:two more kernels need 244000:full-boot' 'boot_files:the firmware started:other-entry' \
 	'boot_files:GRUB updates:debconf' 'sudo:does not ask:free-sudo' 'sudo:does not take:no-sudo' \
-	'units:the system is degraded:unit' 'units:failed in the session:user-unit' 'welcome:Welcome opened:welcome' \
+	'units:the system is degraded:unit' 'units:failed in the session:user-unit' 'welcome:not open any more:welcome-closed' \
+	'welcome:time zone is /usr/share/zoneinfo/Atlantic/St_Helena:untold' \
 	'no_secrets:in the journal:journal-secret'; do
 	rest=${case#*:}
 	bad "${case%%:*}" "${rest%:*}" "GUEST_FAULT=${rest##*:}"
@@ -1020,7 +1037,10 @@ for case in 'installer_gone:cannot read the packages:no-dpkg' 'packages:cannot r
 	'encryption:cannot read how /dev/vda3:no-header' 'encryption:cannot read:no-lsinitramfs' 'encryption:cannot ask:no-logind' \
 	'encryption:cannot read the journal:no-journal' 'no_secrets:cannot read the journal:no-journal' \
 	'no_secrets:Input/output error:grep-fails' 'units:do not answer:no-user-bus' 'sudo:fails without asking:sudo-broken' \
-	"boot_files:cannot read the firmware's entries:no-efibootmgr" 'welcome:cannot tell:no-pgrep'; do
+	"boot_files:cannot read the firmware's entries:no-efibootmgr" 'welcome_once:cannot tell:no-pgrep' \
+	'welcome_once:Welcome opened again:welcome-again' 'welcome_once:cannot log in a second time:no-login' \
+	'welcome_once:cannot log in a second time:stays' 'welcome_other:the new account cannot log in:no-login' \
+	'welcome_other:Welcome did not open:welcome-once'; do
 	rest=${case#*:}
 	new_guest
 	bad "${case%%:*}" "${rest%:*}" "GUEST_FAULT=${rest##*:}"
@@ -1060,7 +1080,9 @@ broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
 broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'
 broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
-broken welcome 'counts as seen' 'mkdir home/tester/.config; echo Shown=1 >home/tester/.config/vesper-welcomerc'
+broken welcome 'did not open' 'echo Tried=1 >home/tester/.config/vesper-welcomerc'
+broken welcome 'Berlin, and Welcome runs as' 'ln -sf /usr/share/zoneinfo/Europe/Berlin etc/localtime'
+broken welcome 'cannot read the time zone' 'rm etc/localtime'
 echo 'PASS: install-guest.sh notices each fault in a made-up system'
 
 }
