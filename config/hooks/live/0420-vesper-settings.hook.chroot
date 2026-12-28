@@ -81,10 +81,9 @@ done
 
 # Programs the tiles, the launcher and the File Search page run (the switch takes a
 # lock with flock).
-for prog in qml6 kcmshell6 systemsettings plasma-discover flock; do
+for prog in qml6 kcmshell6 systemsettings plasma-discover flock vesper-file-search; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
 done
-[ -x "$root/usr/local/bin/vesper-file-search" ] || fail "missing /usr/local/bin/vesper-file-search"
 # QML modules it imports (D-Bus from plasma-workspace, the folder dialog), and the
 # engine that runs its commands.
 for module in QtCore QtQuick/Controls QtQuick/Dialogs QtQuick/Layouts org/kde/kirigami \

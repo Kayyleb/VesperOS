@@ -1,3 +1,10 @@
+vesper-search (0.1.19-1+deb13) trixie; urgency=medium
+
+  * The command vesper-file-search, which switches the launcher between this
+    search and Baloo, is in this package now
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 07:00:57 +0000
+
 vesper-search (0.1.18-1+deb13) trixie; urgency=medium
 
   * Search inside documents also reads PDFs, with pdftotext in a locked-down

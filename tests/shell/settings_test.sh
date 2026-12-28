@@ -30,20 +30,17 @@ import unittest
 
 work = Path(sys.argv.pop())
 package = Path('src/vesper-settings').resolve()
-# Not in the package yet: which file search is used.
-includes = Path('config/includes.chroot').resolve()
 hook = Path('config/hooks/live/0420-vesper-settings.hook.chroot').resolve()
 qml = Path('usr/share/vesper/settings/Main.qml')
 launcher = Path('usr/bin/vesper-settings')
 appearance = launcher.with_name('vesper-appearance')
 file_search = qml.with_name('FileSearch.qml')
 vesper_switch = qml.with_name('VesperSwitch.qml')
-switch = Path('usr/local/bin/vesper-file-search')
 desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
 qt = Path('usr/lib/x86_64-linux-gnu/qt6')
 kcms = qt / 'plugins/plasma/kcms'
 engine = qt / 'plugins/plasma5support/dataengine/plasma_engine_executable.so'
-programs = ('qml6', 'kcmshell6', 'systemsettings', 'plasma-discover', 'flock')
+programs = ('qml6', 'kcmshell6', 'systemsettings', 'plasma-discover', 'flock', 'vesper-file-search')
 modules = ('QtCore', 'QtQuick/Controls', 'QtQuick/Dialogs', 'QtQuick/Layouts', 'org/kde/kirigami',
            'org/kde/plasma/plasma5support', 'org/kde/plasma/workspace/dbus')
 
@@ -184,9 +181,12 @@ class Settings(unittest.TestCase):
         add(kcms / 'systemsettings/other.so')
         self.assertEqual(run('--option'), [window, '--option', '--', '--installed',
                                            'kcm_about-distro', 'kcm_colors', 'kcm_clock'])
+        add('usr/bin/vesper-file-search')
+        self.assertNotIn('filesearch', run())
+        add('usr/bin/vesper-file-search', 0o755)
         add('usr/bin/plasma-discover', 0o755)
         add('usr/bin/systemsettings', 0o755)
-        self.assertEqual(run()[-2:], ['updates', 'all'])
+        self.assertEqual(run()[-3:], ['updates', 'filesearch', 'all'])
 
     def test_only_installed_tiles(self):
         shown = re.search(r'shownTiles: tiles\.filter\((.*?)\)\n', source, re.S)
@@ -220,9 +220,9 @@ class Settings(unittest.TestCase):
 
     def test_build_hook(self):
         root = work / 'image root'
-        for path in (qml, file_search, vesper_switch, launcher, appearance, switch, desktop):
+        for path in (qml, file_search, vesper_switch, launcher, appearance, desktop):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
-            shutil.copy2((includes if path == switch else package) / path, root / path)
+            shutil.copy2(package / path, root / path)
 
         def touch(path):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
@@ -282,7 +282,7 @@ class Settings(unittest.TestCase):
         run_hook('keep each tile on one line')
         (root / qml).write_text(source)
 
-        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, vesper_switch, launcher, appearance, switch, baloo,
+        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, vesper_switch, launcher, appearance, baloo,
                      desktop]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')

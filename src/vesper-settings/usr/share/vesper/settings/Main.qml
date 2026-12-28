@@ -73,7 +73,7 @@ Kirigami.ApplicationWindow {
     // Qt gives a list that is not a JS array, so it is copied first.
     readonly property var words: Array.prototype.slice.call(argv)
     readonly property int installedAt: words.indexOf("--installed")
-    readonly property var shownTiles: tiles.filter(t => t.id === "filesearch" || installedAt < 0
+    readonly property var shownTiles: tiles.filter(t => installedAt < 0
                                                         || words.indexOf(t.id, installedAt + 1) > 0)
     onShownTilesChanged: page.refill()
 
