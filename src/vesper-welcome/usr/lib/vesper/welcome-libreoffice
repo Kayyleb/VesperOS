@@ -1,0 +1,206 @@
+#!/usr/bin/python3
+# welcome-libreoffice
+#
+# Installs LibreOffice from Flathub for Welcome's page about apps, and says how far it is.
+#
+#   welcome-libreoffice state     one line: "available", "installing 42" (percent), "installed",
+#                                 "failed offline|space|refused|other", or "unavailable" (no
+#                                 Flatpak, or Flathub isn't among its sources)
+#   welcome-libreoffice install   starts it, in a unit of the user's, so that it goes on when
+#                                 Welcome closes; does nothing when it is running or installed
+#   welcome-libreoffice run       what that unit runs
+#
+# For everyone on this computer, as Discover does it, which then brings its updates. Flatpak asks
+# for an administrator's password where the account isn't one. Nothing but "install" contacts a
+# server.
+#
+# Tests set VESPER_FLATPAK (default /var/lib/flatpak) and put stand-ins for gi and systemd-run
+# in the way.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+
+import fcntl
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+APP = "org.libreoffice.LibreOffice"
+REMOTE = "flathub"
+SERVER = ("dl.flathub.org", 443)
+UNIT = "vesper-libreoffice"
+
+flatpak = Path(os.environ.get("VESPER_FLATPAK", "/var/lib/flatpak"))
+data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+# How far the last try got; it is held (flock) for as long as that runs. Gone after a restart.
+status = Path(os.environ.get("XDG_RUNTIME_DIR") or sys.exit("XDG_RUNTIME_DIR is not set")) / "vesper-libreoffice"
+
+
+def running():
+    """Is an installation at work? Its lock goes with it, however it ends."""
+    try:
+        with open(status, "rb") as file:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def state():
+    if running():
+        # Empty for the moment before its first word.
+        return status.read_text().strip() or "installing 0"
+    if any((place / "app" / APP / "current").exists() for place in (flatpak, data / "flatpak")):
+        return "installed"
+    try:
+        sources = (flatpak / "repo/config").read_text()
+    except OSError:
+        sources = ""
+    if f'[remote "{REMOTE}"]' not in sources:
+        return "unavailable"
+    try:
+        last = status.read_text().strip()
+    except OSError:
+        return "available"
+    if last == "installed":
+        return "available"  # and removed since
+    # One that never got to say how it ended was stopped.
+    return last if last.startswith("failed ") else "failed other"
+
+
+def said():
+    """When the status was last written."""
+    try:
+        return status.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def install():
+    if running() or state() in ("installed", "unavailable"):
+        return
+    before = said()
+    # --collect: a failed one doesn't stand in the way of the next try.
+    unit = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
+                           "--description=Installs LibreOffice", "--", os.path.abspath(__file__), "run"])
+    # Until it has said something, so that "state" right after this isn't about the last try. An
+    # error is a second start at the same moment, whose first one speaks up too, or a real one.
+    for _ in range(100 if unit.returncode == 0 else 20):
+        if said() != before:
+            return
+        time.sleep(0.1)
+    status.write_text("failed other\n")
+    sys.exit("welcome-libreoffice: the installation did not start")
+
+
+def reason(error, flatpak_error, gio):
+    """Why it failed, in one of the page's words."""
+    def is_(domain, *codes):
+        return any(error.matches(domain, code) for code in codes)
+
+    if is_(flatpak_error.quark(), flatpak_error.OUT_OF_SPACE) or is_(gio.io_error_quark(), gio.IOErrorEnum.NO_SPACE):
+        return "space"
+    if (is_(flatpak_error.quark(), flatpak_error.PERMISSION_DENIED, flatpak_error.AUTHENTICATION_FAILED)
+            or is_(gio.dbus_error_quark(), gio.DBusError.ACCESS_DENIED, gio.DBusError.AUTH_FAILED)
+            or is_(gio.io_error_quark(), gio.IOErrorEnum.PERMISSION_DENIED)):
+        return "refused"
+    # Without a network Flatpak says that Flathub has no such app. So Flathub is asked itself.
+    try:
+        socket.create_connection(SERVER, timeout=10).close()
+    except OSError:
+        return "offline"
+    return "other"
+
+
+def run():
+    with open(status, "a+") as file:
+        # "state" holds it for an instant, another installation for longer.
+        for _ in range(20):
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.1)
+        else:
+            return 0
+
+        def say(words):
+            file.seek(0)
+            file.truncate()
+            file.write(words + "\n")
+            file.flush()
+
+        say("installing 0")
+        # Only here: they take a moment to load, and the page asks for the state every second.
+        try:
+            import gi
+            gi.require_version("Flatpak", "1.0")
+            from gi.repository import Flatpak, Gio, GLib
+        except (ImportError, ValueError) as error:
+            print(f"welcome-libreoffice: {error}", file=sys.stderr)
+            say("failed other")
+            return 1
+
+        sizes = {}  # of what is downloaded, by name
+        done = 0
+        shown = 0
+        why = []  # What went wrong, first things first; run() only says that something did.
+
+        def ready(transaction):
+            for operation in transaction.get_operations():
+                sizes[operation.get_ref()] = max(1, operation.get_download_size())
+            return True
+
+        def started(_transaction, operation, progress):
+            def changed(progress):
+                nonlocal shown
+                part = sizes.get(operation.get_ref(), 0) * progress.get_progress() / 100
+                # Flatpak's own numbers go back at times. The last percent is what comes after
+                # the downloads.
+                shown = max(shown, min(99, int(100 * (done + part) / max(1, sum(sizes.values())))))
+                say(f"installing {shown}")
+            progress.set_update_frequency(500)
+            progress.connect("changed", changed)
+
+        def finished(_transaction, operation, *_):
+            nonlocal done
+            done += sizes.get(operation.get_ref(), 0)
+
+        def failed(_transaction, operation, error, _details):
+            print(f"welcome-libreoffice: {operation.get_ref()}: {error.message}", file=sys.stderr)
+            why.append(reason(error, Flatpak.Error, Gio))
+            # True: go on without it. LibreOffice works without translations and the like, and the
+            # next update tries again. What it does need fails LibreOffice too, right after. (The
+            # details would say this, but reach Python as 0.)
+            return why[-1] == "other" and not operation.get_ref().startswith("app/")
+
+        try:
+            transaction = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_system(None), None)
+            transaction.connect("ready", ready)
+            transaction.connect("new-operation", started)
+            transaction.connect("operation-done", finished)
+            transaction.connect("operation-error", failed)
+            transaction.add_install(REMOTE, f"app/{APP}/{Flatpak.get_default_arch()}/stable", None)
+            transaction.run(None)
+        except GLib.Error as error:
+            print(f"welcome-libreoffice: {error.message}", file=sys.stderr)
+            if error.matches(Flatpak.Error.quark(), Flatpak.Error.ALREADY_INSTALLED):
+                say("installed")
+                return 0
+            say("failed " + (why[0] if why else reason(error, Flatpak.Error, Gio)))
+            return 1
+        say("installed")
+        return 0
+
+
+if __name__ == "__main__":
+    commands = {"state": lambda: print(state()), "install": install, "run": run}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit("usage: welcome-libreoffice state|install|run")
+    sys.exit(commands[sys.argv[1]]())

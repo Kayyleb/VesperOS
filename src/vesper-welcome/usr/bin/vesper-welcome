@@ -19,8 +19,8 @@
 #
 # Tests set VESPER_CMDLINE (the command line's text, instead of /proc/cmdline),
 # VESPER_QML (the window's QML file), VESPER_APPS (where desktop files are looked up),
-# VESPER_LIB (where raise-window is), VESPER_LOCALTIME (instead of /etc/localtime) and
-# XDG_CONFIG_HOME.
+# VESPER_LIB (where raise-window is), VESPER_LOCALTIME (instead of /etc/localtime),
+# VESPER_SOURCES (instead of Vesper's software source, vesper.sources) and XDG_CONFIG_HOME.
 #
 # Author: Kayyleb
 # Created: 2026-12-21
@@ -31,6 +31,7 @@ qml=${VESPER_QML:-/usr/share/vesper/welcome/Main.qml}
 apps=${VESPER_APPS:-/usr/share/applications}
 lib=${VESPER_LIB:-/usr/lib/vesper}
 localtime=${VESPER_LOCALTIME:-/etc/localtime}
+sources=${VESPER_SOURCES:-/etc/apt/sources.list.d/vesper.sources}
 rc=${XDG_CONFIG_HOME:-$HOME/.config}/vesper-welcomerc
 # The lock is in the user's own runtime dir; in a shared /tmp another user could hold it.
 [ -n "${XDG_RUNTIME_DIR:-}" ] || { echo 'vesper-welcome: XDG_RUNTIME_DIR is not set' >&2; exit 1; }
@@ -108,6 +109,7 @@ fi
 # /etc/calamares/modules).
 if [ "$mode" = first-login ]; then
 	case $(readlink "$localtime" || :) in */Atlantic/St_Helena) args="$args --zone-unset" ;; esac
+	[ ! -f "$sources" ] || args="$args --vesper-updates"
 fi
 if $autostart; then
 	# The window records Shown at its first frame. The try is recorded before it opens; if an

@@ -94,6 +94,16 @@ sleep 0.3
 echo "$mode $accent" >"$state"
 FAKE
 chmod +x "$work/bin/vesper-appearance"
+# And one for LibreOffice's installation; the suite says what it answers.
+cat >"$work/office" <<'FAKE'
+#!/bin/sh
+sleep 0.1
+case $1 in
+state) cat "$WELCOME_TEST_DIR/office.now" ;;
+install) cp "$WELCOME_TEST_DIR/office.after" "$WELCOME_TEST_DIR/office.now" ;;
+esac
+FAKE
+chmod +x "$work/office"
 export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
 
 # suite FOLDER IMPORTS: runs it. Qt only warns about a binding loop, whether it is in Main.qml

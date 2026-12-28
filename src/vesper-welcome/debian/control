@@ -15,9 +15,12 @@ Architecture: all
 # plasma-nm), what draws its pictures (qt6-svg-plugins) and runs its buttons' commands
 # (plasma-workspace's engine), and those commands: kcmshell6 (libkf6kcmutils-bin), kioclient
 # (kde-cli-tools), and vesper-settings and vesper-appearance (vesper-settings). vesper-welcome
-# itself runs dbus-send and kwriteconfig6 (libkf6config-bin).
+# itself runs dbus-send and kwriteconfig6 (libkf6config-bin). welcome-libreoffice installs LibreOffice
+# with Flatpak's library, from Python; without Flatpak itself or Discover, that part of Welcome is left
+# out or does nothing.
 Depends:
  dbus-bin,
+ gir1.2-flatpak-1.0,
  hicolor-icon-theme,
  kde-cli-tools,
  libkf6config-bin,
@@ -25,6 +28,8 @@ Depends:
  plasma-desktop,
  plasma-nm,
  plasma-workspace,
+ python3,
+ python3-gi,
  qml-qt6,
  qml6-module-org-kde-kirigami,
  qml6-module-org-kde-plasma-plasma5support,
@@ -35,6 +40,9 @@ Depends:
  qt6-svg-plugins,
  vesper-settings,
  ${misc:Depends},
+Recommends:
+ flatpak,
+ plasma-discover,
 Description: Welcome to Vesper
  The window that opens when Vesper is started from a USB stick (install Vesper,
  connect to a network, or try it first) and at an account's first login on an

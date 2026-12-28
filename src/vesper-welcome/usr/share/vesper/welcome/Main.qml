@@ -74,6 +74,9 @@ QQC2.ApplicationWindow {
     readonly property bool reopened: words.indexOf("--reopened") >= 0
     readonly property bool installerAvailable: words.indexOf("--installer") >= 0
 
+    // Vesper's own packages update too: its software source is set up.
+    readonly property bool vesperUpdates: words.indexOf("--vesper-updates") >= 0
+
     // Nobody picked a time zone, so the first page says so and offers it. Looked at again when
     // the window is back in front, as it is after the settings page it opens.
     property bool zoneSet: false
@@ -129,7 +132,7 @@ QQC2.ApplicationWindow {
     // someone who is on it.
     property string currentId: mode === "live" ? "live" : "welcome"
     readonly property var pages: {
-        const wanted = mode === "live" ? ["live", "network"] : ["welcome", "network", "look", "tour"];
+        const wanted = mode === "live" ? ["live", "network"] : ["welcome", "network", "look", "apps", "tour"];
         const keepNetwork = mode === "live" || reopened || !connected || currentId === "network";
         return wanted.filter(id => id !== "network" || keepNetwork);
     }
@@ -160,10 +163,15 @@ QQC2.ApplicationWindow {
     }
 
     // The Look page is made when it is first reached, and stays: its last change may still run.
+    // So does the card on the page about apps, which only then asks what is installed.
     property bool lookReached: false
+    property bool appsReached: false
+    property string officeHelper: "/usr/lib/vesper/welcome-libreoffice" // Tests change it.
     onCurrentIdChanged: {
         if (currentId === "look")
             lookReached = true;
+        if (currentId === "apps")
+            appsReached = true;
     }
 
     function go(id) {
@@ -250,6 +258,13 @@ QQC2.ApplicationWindow {
                      lines: ["Light or dark, and a color. You can change both later in Settings."],
                      note: "",
                      buttons: [{ text: "Continue", command: "next" }] };
+        if (id === "apps")
+            return { icon: "", title: "Apps and updates",
+                     lines: ["Discover is the app store. It finds apps from Debian and Flathub, and brings their updates.",
+                             vesperUpdates ? "Vesper's own updates come with them."
+                                           : "Vesper's own parts don't update this way yet."],
+                     note: "",
+                     buttons: [{ text: "Continue", command: "next" }, { text: "Open Discover", command: "plasma-discover" }] };
         return { icon: "user-desktop", title: "Finding your way",
                  lines: ["The launcher opens with the Meta key or the dock's first button. It finds apps, files and settings.",
                          "Your apps are in the dock, the tray and clock in the top bar."],
@@ -433,6 +448,21 @@ QQC2.ApplicationWindow {
                                 unit: root.unit
                                 colors: tokens
                                 onReached: choice => root.reveal(choice)
+                            }
+                        }
+
+                        // The page about apps: LibreOffice in one click.
+                        Loader {
+                            objectName: "office"
+                            active: root.appsReached
+                            visible: root.currentId === "apps"
+                            Layout.fillWidth: true
+                            Layout.topMargin: Kirigami.Units.largeSpacing
+                            sourceComponent: Office {
+                                helper: root.officeHelper
+                                unit: root.unit
+                                colors: tokens
+                                onReached: item => root.reveal(item)
                             }
                         }
                     }

@@ -25,11 +25,11 @@ fail() {
 	exit 1
 }
 
-for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$pages/Look.qml" "$pages/mark-light.svg" "$pages/mark-dark.svg" \
+for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$pages/Look.qml" "$pages/Office.qml" "$pages/mark-light.svg" "$pages/mark-dark.svg" \
 	"$entry" "$autostart"; do
 	[ -f "$f" ] || fail "missing $f"
 done
-for prog in usr/bin/vesper-welcome usr/lib/vesper/raise-window; do
+for prog in usr/bin/vesper-welcome usr/lib/vesper/raise-window usr/lib/vesper/welcome-libreoffice; do
 	[ -x "$root/$prog" ] || fail "missing $root/$prog"
 done
 grep -qx 'Exec=vesper-welcome --autostart' "$autostart" || fail "$autostart does not run vesper-welcome --autostart"
@@ -85,6 +85,9 @@ found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plas
 # here; -1 means its module didn't load, and the Network page would never know the
 # connection's state.
 if [ -z "$root" ]; then
+	# What installs LibreOffice needs Flatpak's library for Python.
+	python3 -c 'import gi; gi.require_version("Flatpak", "1.0"); from gi.repository import Flatpak' ||
+		fail "Flatpak's library for Python does not load (gir1.2-flatpak-1.0)"
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	cp "$pages"/*.qml "$pages"/*.svg "$tmp/"

@@ -157,10 +157,12 @@ runs there).
    files. If the choice was already made (another user, or Settings), the page shows it
    and points to Settings. Welcome only shows and records; tiers, downloads and state
    belong to M4.
-6. **Apps and updates.** Discover is the app store, with Flathub; what's preinstalled;
-   installing needs the internet. **Open Discover** and **Install LibreOffice** (owner
-   decision; for this user or for everyone, its password prompt, progress, failure and
-   being offline are designed in step 3b; it contacts Flathub, and the button says so).
+6. **Apps and updates** (built). Discover is the app store, with Flathub; what's preinstalled;
+   installing needs the internet. **Open Discover** and LibreOffice with
+   **Install from Flathub** (owner decision). `welcome-libreoffice` installs it for everyone, as
+   Discover does, which then updates it; an administrator isn't asked for a password, others are.
+   It runs in a unit of its own and goes on when Welcome closes. The card shows the progress, or
+   that Flathub can't be reached, the disk is full, or it wasn't allowed. No Flathub, no card.
    Updates: until the Vesper repository exists (`docs/plans/updates.md`): Debian's,
    Brave's and Flathub's updates come through Discover; Vesper's own parts update by
    reinstalling from a newer ISO (the README's wording). Once
@@ -327,10 +329,10 @@ the page says "connected to a network", never "online".
      passes it on), and else on St Helena (`etc/calamares/modules/locale.conf` says why): nobody
      takes that for their own, and left alone the clock shows UTC. The first login's first page
      points it out while `/etc/localtime` still leads to `Atlantic/St_Helena`.
-   - **3b, the pages:** Welcome, Network, Look and Tour are there, and open at an account's first
+   - **3b, the pages:** Welcome, Network, Look, Apps and updates, and Tour are there, and open at an account's first
      login on an installed system (the install test checks the first login, the second and that of
-     a second account). Still to come: Privacy, Apps and updates; `--disk-state`;
-     LibreOffice's button. QML tests with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
+     a second account). Still to come: Privacy, `--disk-state`.
+     QML tests with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
      with as many swatches as the fake lists; the Network page is left out for Full and
      kept for every other state; Updates picks its text from a fake sources file; Privacy
      words itself from each `--disk-state` answer.
