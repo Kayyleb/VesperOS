@@ -323,7 +323,9 @@ if shutil.which('node'):
             if (selected !== expected) throw Error(JSON.stringify({x, y, row, expected, selected}));
         }
         point(10, 10, 1, 4);   // First observation establishes the baseline.
+        if (chosen) throw Error("a pointer that hasn't moved chose a row");
         point(11, 10, 2, 2);   // Horizontal movement onto a row.
+        if (!chosen) throw Error("a row under a moving pointer is chosen");
         point(11, 10, 3, 2);   // New row under a stationary pointer.
         point(11, 12, 3, 3);   // Vertical movement onto that row.
         point(20, 20, -1, 3);  // Move onto bare scrim.

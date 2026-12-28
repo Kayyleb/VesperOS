@@ -212,6 +212,7 @@ Kicker.DashboardWindow {
             // The first rows for this text. A row chosen among those before them doesn't count.
             results.limit = tokens.maxResults;
             rowsCurrent = true;
+            chosen = false;
             selected = 0;
             holdSelected();
         }

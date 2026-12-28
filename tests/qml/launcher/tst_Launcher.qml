@@ -332,6 +332,9 @@ Item {
             s.win.moveSelection(Qt.Key_Down);
             // A choice for one text is none for the next.
             s.field.text = "fire";
+            verify(!s.win.chosen);
+            // Nor is one made while the old rows were still there.
+            s.win.moveSelection(Qt.Key_Down);
             answer(s.rows, "Firefox");
             tryVerify(() => s.win.rowsCurrent);
             for (let i = 0; i < 9; ++i)
