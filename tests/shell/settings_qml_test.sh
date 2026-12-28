@@ -33,7 +33,8 @@ if ! command -v dbus-run-session >/dev/null || ! python3 -B -c 'import dbus, dbu
 fi
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' 0
+# Where xdg-document-portal is installed, it has a mount in there until a moment after the session.
+trap 'rm -rf "$work" 2>/dev/null || { sleep 2; rm -rf "$work"; }' 0
 trap 'exit 1' HUP INT TERM
 export SETTINGS_TEST_DIR="$work" HOME="$work/home" TMPDIR="$work/tmp"
 export XDG_RUNTIME_DIR="$work/run" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
@@ -50,8 +51,15 @@ cat >"$work/bin/kcmshell6" <<'FAKE'
 #!/bin/sh
 case $1 in kcm_mouse) exec sleep 10 ;; kcm_users) exit 0 ;; *) exit 1 ;; esac
 FAKE
-printf '#!/nowhere/sh\n' >"$work/bin/plasma-discover"
-chmod +x "$work/bin/kcmshell6" "$work/bin/plasma-discover"
+# As if there were none, also on a computer that has the real one.
+printf '#!/bin/sh\nexit 127\n' >"$work/bin/plasma-discover"
+cat >"$work/bin/vesper-appearance" <<'FAKE'
+#!/bin/sh
+echo "$*" >>"$SETTINGS_TEST_DIR/modes"
+sleep 1
+[ "$(wc -l <"$SETTINGS_TEST_DIR/modes")" -ne 4 ]
+FAKE
+chmod +x "$work/bin/kcmshell6" "$work/bin/plasma-discover" "$work/bin/vesper-appearance"
 export PATH="$work/bin:$PATH"
 
 # A real activating call wakes the fixture even after it releases the search
@@ -78,3 +86,6 @@ while [ ! -f "$SETTINGS_TEST_DIR/ready" ]; do
 done
 "$1" -input "$SETTINGS_TEST_DIR/qml" -platform offscreen
 SESSION
+# What the switch ran: each wish once, and of three clicks in a row only the last.
+[ "$(tr '\n' ' ' <"$work/modes")" = '--mode dark --mode light --mode dark --mode light ' ] ||
+    { echo "FAIL: the dark mode switch ran: $(cat "$work/modes")" >&2; exit 1; }

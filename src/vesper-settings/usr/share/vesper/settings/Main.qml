@@ -3,7 +3,8 @@
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
 // System Settings, unchanged; File Search opens Vesper's own page (FileSearch.qml) in
-// this window. Nothing in KDE is hidden or patched.
+// this window. A switch beside the search changes between light and dark mode
+// (vesper-appearance). Nothing in KDE is hidden or patched.
 //
 // Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
@@ -150,6 +151,52 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // Light or dark mode. The window's own colors say which it is, so the switch is right
+    // however the mode was changed, and with any color scheme.
+    property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor)
+                        === Kirigami.ColorUtils.Dark
+    // One change at a time: the mode being set now, and the last one asked for.
+    property string settingMode: ""
+    property string wantedMode: ""
+    signal modeSettled
+
+    function setDark(on) {
+        wantedMode = on ? "dark" : "light";
+        if (settingMode === "")
+            changeMode();
+    }
+
+    function changeMode() {
+        settled.stop();
+        settingMode = wantedMode;
+        opened++;
+        modeChanger.connectSource("vesper-appearance --mode " + settingMode + " >/dev/null 2>&1 # " + opened);
+    }
+
+    P5Support.DataSource {
+        id: modeChanger
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            const failed = data["exit code"] !== 0;
+            const again = root.wantedMode !== root.settingMode;
+            root.settingMode = "";
+            if (again && !failed)
+                return root.changeMode();
+            if (failed)
+                root.showPassiveNotification("The mode could not be changed.", "long");
+            // The new colors arrive a moment after the command has ended.
+            settled.interval = failed ? 0 : 2000;
+            settled.restart();
+        }
+    }
+
+    // Then the switch shows what is, whatever was asked for.
+    Timer {
+        id: settled
+        onTriggered: root.modeSettled()
+    }
+
     P5Support.DataSource {
         id: launcher
         engine: "executable"
@@ -169,17 +216,33 @@ Kirigami.ApplicationWindow {
         title: root.title
 
         header: QQC2.ToolBar {
-            contentItem: Kirigami.SearchField {
-                id: search
-                focus: true
-                placeholderText: "Search settings"
-                // Kirigami's SearchField accepts by itself after a pause and when cleared;
-                // only a key press opens the first match.
-                autoAccept: false
-                onTextChanged: page.refill()
-                Keys.onReturnPressed: page.openFirst()
-                Keys.onEnterPressed: page.openFirst()
-                Keys.onDownPressed: grid.forceActiveFocus()
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.largeSpacing
+                Kirigami.SearchField {
+                    id: search
+                    focus: true
+                    Layout.fillWidth: true
+                    placeholderText: "Search settings"
+                    // Kirigami's SearchField accepts by itself after a pause and when cleared;
+                    // only a key press opens the first match.
+                    autoAccept: false
+                    onTextChanged: page.refill()
+                    Keys.onReturnPressed: page.openFirst()
+                    Keys.onEnterPressed: page.openFirst()
+                    Keys.onDownPressed: grid.forceActiveFocus()
+                }
+                VesperSwitch {
+                    id: darkSwitch
+                    text: "Dark mode"
+                    checked: root.dark
+                    onToggled: root.setDark(checked)
+                    Connections {
+                        target: root
+                        function onModeSettled() {
+                            darkSwitch.checked = Qt.binding(() => root.dark);
+                        }
+                    }
+                }
             }
         }
 
