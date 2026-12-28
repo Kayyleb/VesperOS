@@ -9,6 +9,7 @@ import json
 import os
 import re
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -28,8 +29,9 @@ CHECKSUM = re.compile(r'[0-9a-f]{64}')
 README = '''The source code of Vesper {version}
 {line}
 
-This is the source of every program in the image {iso}
+This is the source of the programs in the image {iso}
 (build {build_id}, SHA-256 {sha256}).
+{excused}
 
 debian/        Debian's source packages, one folder each, in the exact versions of the image
 packages/      the source packages of Vesper's own packages, and of those Vesper changed
@@ -47,8 +49,8 @@ To build a package again, on Debian 13 (those in packages/ too):
     dpkg-buildpackage -b -us -uc
 
 To build an image, on a computer with Docker: unpack the file in vesper/ into a folder of its
-own and run "make iso" there. It takes Debian's packages from Debian's servers, so it gets
-the versions of that day.
+own and run "make iso" there. It downloads Debian's packages, in the versions of that day,
+and what Vesper's own packages are built from.
 
 Each package's license is in its debian/copyright. Vesper's own is in LICENSE, in vesper/.
 Some firmware in the image comes from its makers without source code.
@@ -58,124 +60,198 @@ Some firmware in the image comes from its makers without source code.
 class Fetcher:
     """Gets Debian's source files into a folder, each proven by the manifest's checksum. What is
     there already, from a run that was cut short, isn't fetched again."""
+    MOST_FAILURES = 5  # in a row, without an answer: then a server isn't asked any more
+    LONGEST_ANSWER = 16 << 20  # of snapshot.debian.org about one package
 
     def __init__(self, folder, mirror, snapshot, seconds, wait):
         self.folder, self.mirror, self.snapshot, self.wait = folder, mirror, snapshot, wait
         self.end, self.seconds = time.monotonic() + seconds, seconds
-        self.lock, self.answers, self.old, self.bytes = threading.Lock(), {}, [], 0
+        self.lock, self.answers, self.failures = threading.Lock(), {}, {}
+        self.old, self.bytes, self.stopped = [], 0, ''
         folder.mkdir(parents=True, exist_ok=True)
 
-    def open(self, url):
+    def stop(self, why):
+        """For something that would fail every other file too."""
+        self.stopped = self.stopped or why
+        raise Failure(why)
+
+    def pieces(self, url):
+        """What a server has at url, piece by piece, so that a trickle can't last."""
         left = self.end - time.monotonic()
-        if left <= 0:
-            raise TimeoutError(f'the {self.seconds:.0f} seconds for downloads are used up')
-        request = urllib.request.Request(url, headers={'User-Agent': 'source-bundle'})
-        return urllib.request.urlopen(request, timeout=min(self.wait, left))
+        if left > 0:
+            request = urllib.request.Request(url, headers={'User-Agent': 'source-bundle'})
+            with urllib.request.urlopen(request, timeout=min(self.wait, left)) as answer:
+                while time.monotonic() < self.end:
+                    if not (piece := answer.read1(1 << 18)):
+                        return
+                    yield piece
+        self.stop(f'the {self.seconds:.0f} seconds for downloads are used up; what has arrived is kept for the next run')
 
     def tried(self, url, action):
-        """(True, what action makes of the answer), or (False, why there was none)."""
+        """(True, what action makes of the pieces), or (False, why there was no answer)."""
+        server, answered = urllib.parse.urlsplit(url).netloc, False
         for attempt in range(3):
+            if self.failures.get(server, 0) >= self.MOST_FAILURES:
+                return False, f"{server} can't be reached"
             try:
-                with self.open(url) as answer:
-                    return True, action(answer)
+                result = action(self.pieces(url))
+                self.failures[server] = 0
+                return True, result
             except (OSError, ValueError, HTTPException) as error:
                 why = f'{url}: {error or type(error).__name__}'
-                if getattr(error, 'code', None) in (404, 410) or attempt == 2 or self.end - time.monotonic() < 5:
-                    return False, why
-                time.sleep(attempt * 3)
+                answered = isinstance(error, urllib.error.HTTPError)
+                if answered and error.code in (404, 410):
+                    break
+                if attempt < 2:
+                    time.sleep(attempt * 3)
+        with self.lock:
+            self.failures[server] = 0 if answered else self.failures.get(server, 0) + 1
+        return False, why
 
     def download(self, url, file, target):
         """'' if url had the file, else what was wrong."""
-        part = target.with_name(target.name + '.part')
+        part = None
 
-        def save(answer):
+        def save(pieces):
             checksum, size = hashlib.sha256(), 0
-            with open(part, 'wb') as out:
-                while block := answer.read(1 << 18):
-                    size += len(block)
-                    if size > file['size']:
-                        break
-                    checksum.update(block)
-                    out.write(block)
-                    if time.monotonic() > self.end:
-                        raise TimeoutError(f'the {self.seconds:.0f} seconds for downloads are used up')
+            part.seek(0)
+            part.truncate()
+            for piece in pieces:
+                size += len(piece)
+                if size > file['size']:
+                    return False
+                checksum.update(piece)
+                try:
+                    part.write(piece)
+                    part.flush()
+                except OSError as error:
+                    self.stop(f'{part.name}: {error}')
             if size < file['size']:
                 raise ValueError(f'ends after {size:,} of {file["size"]:,} bytes')
-            return size == file['size'] and checksum.hexdigest() == file['sha256']
+            return checksum.hexdigest() == file['sha256']
         try:
-            done, result = self.tried(url, save)
-            if done and result:
-                os.replace(part, target)
-                with self.lock:
-                    self.bytes += file['size']
-                return ''
-            return f'{url}: another file than the one Debian signed' if done else result
-        finally:
-            part.unlink(missing_ok=True)
+            # A name of its own: another run may be at the same file.
+            part = tempfile.NamedTemporaryFile(dir=self.folder, suffix='.part', delete=False)
+        except OSError as error:
+            self.stop(f'{self.folder}: {error}')
+        with part:
+            try:
+                done, result = self.tried(url, save)
+                if done and result:
+                    os.replace(part.name, target)
+                    with self.lock:
+                        self.bytes += file['size']
+                    return ''
+                return f'{url}: another file than the one Debian signed' if done else result
+            finally:
+                Path(part.name).unlink(missing_ok=True)
 
     def in_snapshot(self, source, file):
         """Where snapshot.debian.org has a file Debian replaced since: by the SHA-1 it lists for the
         name. Whether it is the right one, the manifest's checksum says."""
         query = '/'.join(urllib.parse.quote(source[key], safe='') for key in ('name', 'version'))
         url = f'{self.snapshot}/mr/package/{query}/srcfiles?fileinfo=1'
-        with self.lock:
-            known = url in self.answers
-        if not known:
-            done, result = self.tried(url, lambda answer: json.loads(answer.read()))
-            with self.lock:
-                self.answers[url] = result if done else {}
-        answer = self.answers[url]
-        places = answer.get('fileinfo') if isinstance(answer, dict) else None
-        return [f'{self.snapshot}/file/{sha1}' for sha1, found in (places or {}).items()
-                if re.fullmatch('[0-9a-f]{40}', sha1) and any(json_text(one, 'name') == file['name'] for one in found)]
 
-    def fetch(self, source, file):
-        """The file's path; Failure if it can't be had."""
+        def read(pieces):
+            text = b''
+            for piece in pieces:
+                text += piece
+                if len(text) > self.LONGEST_ANSWER:
+                    raise ValueError('an answer without an end')
+            return json.loads(text)
+        with self.lock:
+            answer = self.answers.get(url)
+        if answer is None:
+            done, answer = self.tried(url, read)
+            answer = answer if done else {}
+            with self.lock:
+                self.answers[url] = answer
+        places = answer.get('fileinfo') if isinstance(answer, dict) else None
+        return [f'{self.snapshot}/file/{sha1}' for sha1, found in (places if isinstance(places, dict) else {}).items()
+                if re.fullmatch('[0-9a-f]{40}', sha1) and isinstance(found, list)
+                and any(json_text(one, 'name') == file['name'] for one in found)]
+
+    def fetch(self, places):
+        """Get one file, which the manifest has at these places, each (source, file): its path, or
+        Failure if it can't be had."""
+        if self.stopped:
+            raise Failure(self.stopped)
+        source, file = places[0]
         target = self.folder / file['sha256']
         if target.is_file() and target.stat().st_size == file['size'] and sha256(target) == file['sha256']:
             return target
-        archive = 'debian-security' if source['suite'] == 'trixie-security' else 'debian'
-        base = f'{self.mirror}/{archive}' if source['list'] == 'image' else source['list']
-        path = urllib.parse.quote(f'{source["directory"]}/{file["name"]}', safe='/+~')
-        if not (why := self.download(f'{base}/{path}', file, target)):
-            return target
-        for url in self.in_snapshot(source, file):
-            if not self.download(url, file, target):
-                with self.lock:
-                    self.old.append(file['name'])
+        why = []
+        for source, file in places:
+            archive = 'debian-security' if source['suite'] == 'trixie-security' else 'debian'
+            base = f'{self.mirror}/{archive}' if source['list'] == 'image' else source['list']
+            path = urllib.parse.quote(f'{source["directory"]}/{file["name"]}', safe='/+~')
+            if not (wrong := self.download(f'{base}/{path}', file, target)):
                 return target
-        raise Failure(f'{file["name"]} of {source["name"]} {source["version"]}: {why}; nor does {self.snapshot} have it')
+            why.append(wrong)
+        server = urllib.parse.urlsplit(self.mirror).netloc
+        if self.failures.get(server, 0) >= self.MOST_FAILURES:
+            # All of it from snapshot.debian.org would be too much to ask of it.
+            self.stop(f"{server} can't be reached; what has arrived is kept for the next run")
+        for source, file in places:
+            for url in self.in_snapshot(source, file):
+                if not (wrong := self.download(url, file, target)):
+                    with self.lock:
+                        self.old.append(file['name'])
+                    return target
+                why.append(wrong)
+        raise Failure(f'{file["name"]} of {source["name"]} {source["version"]}: {"; ".join(why)}; '
+                      f'not on {urllib.parse.urlsplit(self.snapshot).netloc} either')
+
+
+def names_of(*values):
+    """All are text that can be a file's name."""
+    return all(isinstance(value, str) and NAME.fullmatch(value) for value in values)
 
 
 def read_manifest(path):
-    """MANIFEST.json, if it is of an ISO that may be given away."""
+    """MANIFEST.json as it is, and what it says, if it is of an ISO that may be given away."""
     try:
-        manifest = json.loads(path.read_bytes())
+        raw = path.read_bytes()
+        manifest = json.loads(raw)
         if manifest['format'] != 1:
             raise Failure(f'{path}: format {manifest["format"]}, which this script does not know')
         if manifest['problems'] != 0:
             raise Failure(f'{path}: "list" found {manifest["problems"]} problems with this ISO')
-        vesper = manifest['vesper']
-        if not re.fullmatch('[0-9a-f]{40}', vesper['commit']) or not NAME.fullmatch(vesper['version']):
-            raise ValueError('no usable version or commit')
+        vesper, iso = manifest['vesper'], manifest['iso']
+        if not re.fullmatch('[0-9a-f]{40}', vesper['commit']) or not names_of(vesper['version'], vesper['build_id'], iso['name']):
+            raise ValueError('no usable version, build ID, commit or name of the ISO')
         if not vesper['build_id'].endswith('-g' + vesper['commit'][:12]):
             raise Failure(f'{path}: the build {vesper["build_id"]} is not from a commit without changes')
-        if not CHECKSUM.fullmatch(manifest['log']) or not manifest['sources'] or not manifest['own_sources']:
-            raise ValueError('no checksum of the build log, or no sources')
-        manifest['iso']['name'], manifest['iso']['sha256']
+        for what in ('log', 'checkout'):
+            if not CHECKSUM.fullmatch(manifest[what]):
+                raise ValueError(f'no checksum: {what}')
+        if not CHECKSUM.fullmatch(iso['sha256']) or not manifest['sources'] or not manifest['own_sources']:
+            raise ValueError('no checksum of the ISO, or no sources')
         for source in manifest['sources'] + manifest['own_sources']:
             names = [file['name'] for file in source['files']]
-            if not all(map(NAME.fullmatch, [source['name'], source['version'], *names])) or len(set(names)) < len(names):
+            if not names_of(source['name'], source['version'], *names) or len(set(names)) < len(names):
                 raise ValueError(f'names of {source["name"]!r} that cannot be used')
             if sum(name.endswith('.dsc') for name in names) != 1:
                 raise ValueError(f'{source["name"]} has no .dsc, or several')
-            if not all(CHECKSUM.fullmatch(file['sha256']) and isinstance(file['size'], int) for file in source['files']):
+            if not all(CHECKSUM.fullmatch(file['sha256']) and type(file['size']) is int for file in source['files']):
                 raise ValueError(f'checksums of {source["name"]}')
         for source in manifest['sources']:
-            source['suite'], source['list'], source['directory']
+            if not re.match('image$|https?://', source['list']) or not source['directory'] or not source['suite']:
+                raise ValueError(f'no server for {source["name"]}')
+        excused = set()
+        for one in manifest['without_source']:
+            if not all(isinstance(one[key], str) for key in ('name', 'version', 'reason')):
+                raise ValueError('without_source')
+            excused.update(one['needed_by'])
+        # "list" has made sure of that; a second look costs nothing.
+        here = {(one['name'], one['version']) for one in manifest['sources'] + manifest['own_sources']}
+        for package in manifest['packages']:
+            for one in [package['source'], *package['built_using']]:
+                if (one['name'], one['version']) not in here and package['name'] not in excused:
+                    raise Failure(f'{path}: {package["name"]} {package["version"]} has no source in it')
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise Failure(f'{path}: not a manifest that "list" wrote: {type(error).__name__}: {error}') from None
-    return manifest
+    return raw, manifest
 
 
 def check_dsc(source, path):
@@ -216,18 +292,24 @@ def own_files(manifest, folder):
 
 def debian_files(manifest, fetcher, jobs):
     """{path in the bundle: file} of Debian's source packages. Names all that can't be had."""
-    wanted = [(source, file) for source in manifest['sources'] for file in source['files']]
+    places = {}  # by checksum: two versions of a package can share a file
+    for source in manifest['sources']:
+        for file in source['files']:
+            places.setdefault(file['sha256'], []).append((source, file))
 
-    def one(item):
+    def one(group):
         try:
-            return fetcher.fetch(*item), ''
+            return fetcher.fetch(group), ''
         except Failure as error:
             return None, str(error)
     with ThreadPoolExecutor(jobs) as pool:
-        results = list(pool.map(one, wanted))
-    if missing := [why for _, why in results if why]:
+        results = dict(zip(places, pool.map(one, places.values())))
+    if fetcher.stopped:
+        raise Failure(fetcher.stopped)
+    if missing := [why for _, why in results.values() if why]:
         raise Failure(f'{len(missing)} files are missing:\n  ' + '\n  '.join(missing))
-    return {f'debian/{folder_of(source)}/{file["name"]}': path for (source, file), (path, _) in zip(wanted, results)}
+    return {f'debian/{folder_of(source)}/{file["name"]}': results[checksum][0]
+            for checksum, group in places.items() for source, file in group}
 
 
 def write_tar(target, top, contents, when):
@@ -267,11 +349,10 @@ def check_tar(path, top, sums):
         raise Failure(f'{path.name}: {", ".join(sorted(left)[:5])} missing')
 
 
-def pack(manifest_path, archive, commit, when, log, own, fetcher, output, jobs):
+def pack(manifest_path, archive, commit, when, contents_sum, log, own, fetcher, output, jobs):
     """Write OUTPUT/vesper-VERSION-amd64-source.tar and its list of contents. archive is the git
-    archive of commit, whose files have the date `when`."""
-    raw = manifest_path.read_bytes()
-    manifest = read_manifest(manifest_path)
+    archive of commit, whose files have the date `when` and together this checksum."""
+    raw, manifest = read_manifest(manifest_path)
     vesper, iso = manifest['vesper'], manifest['iso']
     top = f'vesper-{vesper["version"]}-amd64-source'
     target, listing = output / f'{top}.tar', output / f'{top}.contents'
@@ -280,6 +361,8 @@ def pack(manifest_path, archive, commit, when, log, own, fetcher, output, jobs):
     listing.unlink(missing_ok=True)
     if vesper['commit'] != commit:
         raise Failure(f'the ISO was built from {vesper["commit"]}, but the files given are those of {commit}')
+    if manifest['checkout'] != contents_sum:
+        raise Failure('the files of the commit are not all there, or not as they were when the ISO was checked')
     if not log.is_file() or sha256(log) != manifest['log']:
         raise Failure(f'{log} is not the build log the ISO was checked with')
 
@@ -292,8 +375,12 @@ def pack(manifest_path, archive, commit, when, log, own, fetcher, output, jobs):
             for kind, sources in (('debian', manifest['sources']), ('packages', manifest['own_sources']))
             for source in sources for file in source['files']}
     title = f'The source code of Vesper {vesper["version"]}'
-    readme = README.format(line='=' * len(title), iso=iso['name'], sha256=iso['sha256'], **vesper).encode()
+    excused = [f'{one["name"]} {one["version"]}: {one["reason"]}' for one in manifest['without_source']]
+    readme = README.format(line='=' * len(title), iso=iso['name'], sha256=iso['sha256'], excused=''.join(
+        ['\nNot here, and why:\n\n', *(f'- {one}\n' for one in excused)] if excused else []), **vesper).encode()
     files |= {f'vesper/vesper-{vesper["build_id"]}.tar': archive, 'build/build.log': log, 'MANIFEST.json': raw, 'README': readme}
+    # As it was when it was compared: somebody may have built another image since.
+    sums['build/build.log'] = manifest['log']
     for name, content in files.items():
         if name not in sums:
             sums[name] = digest(content) if isinstance(content, bytes) else sha256(content)
@@ -311,4 +398,4 @@ def pack(manifest_path, archive, commit, when, log, own, fetcher, output, jobs):
     finally:
         part.unlink(missing_ok=True)
     listing.write_bytes(text)
-    return target, len(contents)
+    return target, len(contents), excused

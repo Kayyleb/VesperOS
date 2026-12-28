@@ -63,7 +63,7 @@ What the licenses say (checked in their text):
 | Fluent icons (GPL-3.0) | The pinned archive (7 MB) and our changes: both are in the source package of `vesper-icons-fluent` |
 | Calamares (GPL-3.0) | Debian's archive (5 MB) and packaging, and our patch: all in the source package of `calamares` |
 | Vesper's own code | The whole repository at the exact commit: design tokens and generators, not only what they generate |
-| How the image is made | `auto/`, `config/`, `Makefile`, `tools/` (in the repository), and the build log. live-build's source as well: a general tool, so probably not required, but tiny, and our boot menus started from its templates |
+| How the image is made | `auto/`, `config/`, `Makefile`, `tools/` (in the repository), and the build log. live-build itself is a general tool, so probably not required; it isn't in the tar |
 
 Not needed:
 
@@ -244,8 +244,9 @@ commands, because the first is cheap enough for every build and the second is no
    Debian's signed lists, so apt isn't needed to check signatures. A file already replaced there
    comes from snapshot.debian.org.
 2. Compares each file with its checksum, each source package's own list of files (`.dsc`) with the
-   manifest, and the finished tar, read once more, with both. A file that is missing, changed or
-   too much stops it, and no tar is left.
+   manifest, and everything in the finished tar, read once more, with the checksums. A file that is
+   missing, changed or too much stops it, and no tar is left. What `source-bundle.known` excuses is
+   named in the README, with the reason.
 3. Writes `vesper-<version>-amd64-source.tar`, not compressed again (its contents already
    are), with a `.contents` list of the checksums, which is in the tar as `SHA256SUMS`. The tar gets
    a line in the release's signed `SHA256SUMS` (step 7).
