@@ -23,7 +23,7 @@
 # Where the global theme changed too, KDE is changing the icons itself, and --follow does nothing.
 #
 # VESPER_SCHEMES_DIR and VESPER_LNF_DIR override where schemes and global themes are
-# looked up, and VESPER_SETTLE how many seconds --follow waits for another change (tests use them).
+# looked up (tests use them).
 #
 # Author: Kayyleb
 # Created: 2026-12-06
@@ -146,7 +146,7 @@ if [ "$follow" = true ]; then
 	while :; do
 		seen=$current
 		follow_scheme
-		sleep "${VESPER_SETTLE:-1}"
+		sleep 1
 		read_scheme
 		[ "$current" != "$seen" ] || exit 0
 	done
