@@ -313,9 +313,10 @@ VESPER_CHANGEICONS='' # sh keeps what was set for a function
 export XDG_STATE_HOME="$work/state"
 seen=$XDG_STATE_HOME/vesper/icons-mode
 settings() { printf '[General]\nColorScheme=%s\n[Icons]\nTheme=%s\n[KDE]\nLookAndFeelPackage=%s\n' "$1" "$2" "$3"; }
-# In place of its wait: no wait, and what somebody changes meanwhile ($work/meanwhile), once.
+# In place of its wait of a second: no wait, and what somebody changes meanwhile ($work/meanwhile), once.
 cat >"$work/bin/sleep" <<EOF
 #!/bin/sh
+[ "\$*" = 1 ] || { echo "waits '\$*', not a second" >&2; exit 1; }
 [ ! -f "$work/meanwhile" ] || mv "$work/meanwhile" "$kdeglobals"
 EOF
 chmod +x "$work/bin/sleep"
@@ -350,7 +351,7 @@ check_follow 'icons somebody chose stay in the other mode' light VesperDarkSage 
 check_follow "Vesper's dark icons, chosen in light mode" light VesperLightSage Fluent-dark $light Fluent-dark $light light
 check_follow "Vesper's light icons, chosen in dark mode" dark VesperDarkSage Fluent-light $dark Fluent-light $dark dark
 check_follow 'the first time it only remembers' - VesperDarkSage Fluent-light $light Fluent-light $light dark
-check_follow 'a scheme that is not from Vesper' light BreezeDark Fluent-dark $dark Fluent-dark $dark light
+check_follow 'a scheme that is not from Vesper' dark BreezeDark Fluent-dark $dark Fluent-dark $dark dark
 check_follow 'another global theme' light VesperDarkSage breeze org.kde.breeze.desktop breeze org.kde.breeze.desktop dark
 # KDE's theme page and its light and dark buttons write the theme first, the scheme later.
 check_follow 'a global theme whose scheme is still to come' light VesperLightSage Fluent-light $dark Fluent-light $dark light
