@@ -52,7 +52,10 @@ Kicker.DashboardWindow {
     property string asked: ""
     // Enter pressed before there were rows for this text: run the first match when there are.
     property bool enterPending: false
+    // The selected tile or row; -1 when the chosen result is out of sight.
     property int selected: 0
+    // The row was chosen, with the keys or the pointer, and isn't just the first.
+    property bool chosen: false
     // Rows that arrive later may land above the selected one, so what is held is the result
     // and not its row number.
     onSelectedChanged: holdSelected()
@@ -148,7 +151,7 @@ Kicker.DashboardWindow {
     // same name apart, and by what the row says, for when KRunner has taken it out.
     property string heldName: ""
     function holdSelected() {
-        if (rowsCurrent && selected < resultCount) {
+        if (rowsCurrent && selected >= 0 && selected < resultCount) {
             held.select(results.index(selected, 0), ItemSelectionModel.ClearAndSelect);
             heldName = nameAt(selected);
         }
@@ -172,8 +175,8 @@ Kicker.DashboardWindow {
         return -1;
     }
 
-    // The selection goes where its result went. One that is gone, or pushed below the last
-    // row shown, leaves it on the nearest row: Enter never runs what isn't in sight.
+    // The selection goes where its result went. If that is gone, or below the last row shown,
+    // Enter runs nothing that nobody chose: it waits for a new choice.
     function followSelected() {
         if (!rowsCurrent || resultCount === 0) {
             return;
@@ -189,7 +192,7 @@ Kicker.DashboardWindow {
             // Still there, and says something else now.
             row = held.selectedIndexes[0].row;
         }
-        selected = Math.min(row < 0 ? selected : row, resultCount - 1);
+        selected = row >= 0 && row < resultCount ? row : chosen ? -1 : 0;
         holdSelected();
     }
 
@@ -256,6 +259,7 @@ Kicker.DashboardWindow {
         const index = itemIndexAt(position);
         if (index >= 0) {
             selected = index;
+            chosen = true;
         }
     }
 
@@ -284,7 +288,7 @@ Kicker.DashboardWindow {
             }
             // Rows may have come in just now.
             followSelected();
-            if (resultCount === 0 || selected >= resultCount) {
+            if (selected < 0 || selected >= resultCount) {
                 return;
             }
             if (results.runnerManager) {
@@ -305,18 +309,19 @@ Kicker.DashboardWindow {
 
     function moveSelection(key) {
         if (searching) {
+            followSelected();
             const n = resultCount;
             if (n === 0) {
                 return false;
             }
-            followSelected();
             if (key === Qt.Key_Down) {
                 selected = (selected + 1) % n;
             } else if (key === Qt.Key_Up) {
-                selected = (selected - 1 + n) % n;
+                selected = (selected > 0 ? selected : n) - 1;
             } else {
                 return false;   // Left and Right move the text caret
             }
+            chosen = true;
             return true;
         }
         const n = gridCount;
@@ -504,7 +509,12 @@ Kicker.DashboardWindow {
                                 win.runnerModel.query = text;
                                 return;
                             }
+                            if (win.asked === "" && win.results) {
+                                // The last search may have asked for all rows.
+                                win.results.limit = tokens.maxResults;
+                            }
                             win.asked = text.trim();
+                            win.chosen = false;
                             win.rowsCurrent = false;
                             win.selected = 0;
                             win.enterPending = false;
@@ -734,7 +744,7 @@ Kicker.DashboardWindow {
                             id: row
                             required property int index
                             required property var model
-                            readonly property string name: [model.display, model.description, model.group].join("\n")
+                            readonly property string name: [model.display, model.description, model.group, model.url].join("\n")
                             visible: index < win.visibleRows
                             Layout.fillWidth: true
                             Layout.preferredHeight: visible ? implicitHeight : 0

@@ -69,9 +69,11 @@ use exist (see Tests), so a change fails the build instead of shipping a broken 
   is still at work KRunner hands out the first rows after 250 ms, then what comes later. The
   selection stays on its result, also when a later one lands above it. KRunner shares its few
   rows out among the categories, so a late one can take the selected result's row; the launcher
-  then asks for all rows until the text changes, and the result is back. A space before or after
-  the text changes nothing. "Searching…" appears after 120 ms, in the list while it is empty and
-  in the footer after that.
+  then asks for all rows until the text changes, and the result is back (late files may then
+  stay out of sight: a list that keeps still is better than one that jumps). A chosen result
+  that can't be shown any more leaves nothing selected, and Enter does nothing. A space before
+  or after the text changes nothing. "Searching…" appears after 120 ms, in the list while it is
+  empty and in the footer after that.
 - **Keyboard:** handled in the search field, because `DashboardWindow.keyEventProxy` does
   not forward arrows, Enter or Tab. Enter runs the selection, only if the results belong to
   the current text (no stale match after fast typing) and there is one, or as soon as there

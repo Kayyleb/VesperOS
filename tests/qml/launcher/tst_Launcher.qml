@@ -70,10 +70,10 @@ Item {
             tryVerify(() => win.rowsCurrent);
             runner.byHand = true;
             field.text = text;
-            return { win, field, runner, rows: runner.results };
+            return { launcher, win, field, runner, rows: runner.results };
         }
         function row(name) {
-            return { display: name, decoration: "icon-" + name, description: "", group: "" };
+            return { display: name, decoration: "icon-" + name, description: "", group: "", url: "" };
         }
         // The rows for a new text take the place of the old ones, in steps, as KRunner's do.
         function answer(rows, ...names) {
@@ -187,30 +187,54 @@ Item {
 
         // Seven applications, the sixth selected; then a slow source finds files. KRunner gives
         // them rows that were the applications', until it may give more than seven.
-        function test_a_result_that_loses_its_row_to_another_category_is_brought_back() {
+        function crowdedLauncher() {
             const s = slowLauncher("fire");
-            const apps = [0, 1, 2, 3, 4, 5, 6].map(i => "app" + i);
-            answer(s.rows, ...apps);
+            // Installed twice, one from Debian and one from Flathub: the same in all but its file.
+            const apps = [0, 1, 2, 3, 4, 5, 6].map(i => Object.assign(row("app" + i), { url: "file:///" + i }));
+            apps[1].display = apps[5].display;
+            s.rows.append(apps);
+            s.rows.remove(0, 1);
             tryVerify(() => s.win.rowsCurrent);
-            const limit = s.rows.limit;
-            verify(limit > 0);
+            verify(s.rows.limit > 0);
             for (let i = 0; i < 5; ++i)
                 s.win.moveSelection(Qt.Key_Down);
-            compare(selectedName(s), "app5");
-            const more = () => {
+            s.rows.limitChanged.connect(() => {
                 if (s.rows.limit === 0)
-                    s.rows.insert(3, apps.slice(3).map(row));
-            };
-            s.rows.limitChanged.connect(more);
+                    s.rows.insert(3, apps.slice(3));
+            });
+            // Fewer rows than the selected one's number.
             s.rows.remove(3, 4);
-            s.rows.append(["file0", "file1", "file2", "file3"].map(row));
+            s.rows.append(row("file0"));
+            return s;
+        }
+
+        function test_a_result_that_loses_its_row_to_another_category_is_brought_back() {
+            const s = crowdedLauncher();
+            const limit = s.rows.limit;
             tryCompare(s.rows, "limit", 0);
-            s.rows.limitChanged.disconnect(more);
-            compare(selectedName(s), "app5");
+            compare(s.win.selected, 5);
+            compare(s.rows.get(5).url, "file:///5");
             s.field.text = "fi";
             answer(s.rows, "Files");
             tryVerify(() => s.win.rowsCurrent);
             compare(s.rows.limit, limit, "a new text starts with the limit again");
+        }
+
+        function test_a_key_right_after_the_rows_changed_moves_from_the_right_one() {
+            const s = crowdedLauncher();
+            s.win.moveSelection(Qt.Key_Down);
+            compare(selectedName(s), "app6");
+        }
+
+        function test_the_next_search_after_closing_has_the_limit_from_the_start() {
+            const s = crowdedLauncher();
+            const limit = s.rows.limit;
+            tryCompare(s.rows, "limit", 0);
+            s.win.dismiss();
+            s.launcher.toggle();
+            s.field.text = "a";
+            verify(!s.win.rowsCurrent);
+            compare(s.rows.limit, limit);
         }
 
         function test_a_result_that_is_renamed_stays_selected() {
@@ -275,19 +299,47 @@ Item {
             compare(s.rows.triggered, ["Fireworks"]);
         }
 
-        function test_a_selected_result_that_goes_leaves_a_row_in_sight() {
+        // Enter opens nothing that nobody chose.
+        function test_a_chosen_result_that_is_out_of_sight_leaves_nothing_selected() {
             const s = slowLauncher("fire");
-            answer(s.rows, "Firefox", "Firewall");
+            answer(s.rows, "Firefox", "Firewall", "Fireworks");
             tryVerify(() => s.win.rowsCurrent);
             s.win.moveSelection(Qt.Key_Down);
-            s.rows.remove(1, 1);
-            tryCompare(s.win, "selected", 0);
             // More rows than are shown, all above it.
             for (let i = 0; i < 9; ++i)
                 s.rows.insert(0, row("other " + i));
-            tryCompare(s.win, "selected", s.win.visibleRows - 1);
+            tryCompare(s.win, "selected", -1);
             s.win.runSelected();
-            compare(s.rows.triggered, ["other " + (9 - s.win.visibleRows)]);
+            compare(s.rows.triggered, []);
+            verify(s.win.visible);
+            s.rows.remove(0, 9);
+            tryCompare(s.win, "selected", 1, 5000, "back in sight");
+            s.rows.remove(1, 1);
+            tryCompare(s.win, "selected", -1, 5000, "gone");
+            s.win.moveSelection(Qt.Key_Up);
+            compare(selectedName(s), "Fireworks", "the last row");
+            s.rows.remove(1, 1);
+            tryCompare(s.win, "selected", -1);
+            s.win.moveSelection(Qt.Key_Down);
+            s.win.runSelected();
+            compare(s.rows.triggered, ["Firefox"]);
+        }
+
+        function test_when_nobody_has_chosen_there_is_always_a_first_row() {
+            const s = slowLauncher("fi");
+            answer(s.rows, "Files", "Fingerprints");
+            tryVerify(() => s.win.rowsCurrent);
+            s.win.moveSelection(Qt.Key_Down);
+            // A choice for one text is none for the next.
+            s.field.text = "fire";
+            answer(s.rows, "Firefox");
+            tryVerify(() => s.win.rowsCurrent);
+            for (let i = 0; i < 9; ++i)
+                s.rows.insert(0, row("other " + i));
+            wait(20);
+            compare(s.win.selected, 0);
+            s.win.runSelected();
+            compare(s.rows.triggered, ["other 8"]);
         }
 
         function test_a_new_text_starts_at_the_first_row() {
@@ -305,10 +357,9 @@ Item {
         function test_searching_is_said_only_after_a_moment() {
             const s = slowLauncher("fire");
             s.rows.clear();
-            const start = Date.now();
             verify(!shows(s.win, "Searching…"));
             tryVerify(() => shows(s.win, "Searching…"), 2000);
-            verify(Date.now() - start > 90, "not at once");
+            verify(Date.now() - s.win.queryStart >= 100, "not at once");
             verify(!shows(s.win, "No matches for “fire”"));
             answer(s.rows, "Firefox");
             tryVerify(() => s.win.rowsCurrent);

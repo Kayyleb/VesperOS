@@ -234,7 +234,7 @@ search_run, after_search = split_block(run, 'if (searching)')
 stale, after_stale = split_block(search_run, 'if (!rowsCurrent)')
 assert stale == tokens('enterPending = !(resultsCurrent && resultCount === 0); return;')
 assert after_stale[:len(tokens('followSelected();'))] == tokens('followSelected();')
-bounds, valid = split_block(after_stale, 'if (resultCount === 0 || selected >= resultCount)')
+bounds, valid = split_block(after_stale, 'if (selected < 0 || selected >= resultCount)')
 assert bounds == tokens('return;')
 history, after_history = split_block(valid, 'if (results.runnerManager)')
 locate(history, 'results.runnerManager.historyEnabled = false')
@@ -263,8 +263,8 @@ move = body(window, 'function moveSelection(key)')
 listing = body(move, 'if (searching)')
 locate(listing, 'const n = resultCount')
 locate(listing, '''if (key === Qt.Key_Down) { selected = (selected + 1) % n; }
-                   else if (key === Qt.Key_Up) { selected = (selected - 1 + n) % n; }
-                   else { return false; } return true;''')
+                   else if (key === Qt.Key_Up) { selected = (selected > 0 ? selected : n) - 1; }
+                   else { return false; } chosen = true; return true;''')
 grid = move[locate(move, 'if (searching) {') + len(listing) + 1:]
 locate(grid, 'const n = gridCount')
 for key, step in [('Left', '-1'), ('Right', '1'), ('Up', '-tokens.columns'), ('Down', 'tokens.columns')]:
@@ -302,7 +302,7 @@ pointer = body(window, 'function pointerAt(position)')
 # A row may appear under an idle pointer, including after a move over the scrim.
 if shutil.which('node'):
     js = """
-        let selected = 4, hit = 1, lastPointer = {x: -1, y: -1};
+        let selected = 4, chosen = false, hit = 1, lastPointer = {x: -1, y: -1};
         function itemIndexAt() { return hit; }
         function pointerAt(position) { POINTER_BODY }
         let searching = true, resultsCurrent = false, rowsCurrent = false, enterPending = false, resultCount = 5;

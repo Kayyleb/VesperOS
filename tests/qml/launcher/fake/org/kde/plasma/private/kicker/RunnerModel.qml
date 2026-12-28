@@ -44,7 +44,7 @@ QtObject {
         }
         results.clear();
         if (query.trim() !== "")
-            results.append({ display: "found: " + query, decoration: "", description: lines[query] || "", group: "Files" });
+            results.append({ display: "found: " + query, decoration: "", description: lines[query] || "", group: "Files", url: "" });
         results.queryString = query;
         results.querying = false;
     }
