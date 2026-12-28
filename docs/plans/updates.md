@@ -63,7 +63,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`); Settings leaves that tile out |
-| `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo (once the open changes to it are merged) | `plasma-nm`, the QML modules it imports |
+| `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
@@ -169,7 +169,7 @@ Rules:
 - Programs move from `/usr/local/bin` to `/usr/bin` or `/usr/lib/vesper` (packages never
   own `/usr/local`).
 - Files go under `/usr` wherever the program reads them from there. `/etc` only for what
-  must be there, declared as conffiles (debhelper does that; so far only GRUB's setting).
+  must be there, declared as conffiles (debhelper does that; so far GRUB's setting and Welcome's login entry).
 - **No file another package owns, and no editing other packages' files.**
   - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
     now, because apt needs both before it can resolve `brave-origin`. On the installed
@@ -370,8 +370,8 @@ release could change them on installed machines.
    `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
-   `vesper-branding`, `vesper-launcher` and `vesper-settings` first (done), then
-   `vesper-welcome` and `vesper-defaults`. Each gets its `Depends` and the ownership checks
+   `vesper-branding`, `vesper-launcher`, `vesper-settings` and `vesper-welcome` first
+   (done), then `vesper-defaults`. Each gets its `Depends` and the ownership checks
    from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.

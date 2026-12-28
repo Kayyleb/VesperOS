@@ -1069,10 +1069,10 @@ files_test() {
 # ---- install-files.sh ----
 files() { printf '%s\n' "$@" | sh tests/boot/install-files.sh; }
 if files README.md src/vesper-search/src/live.rs tests/shell/dualboot_test.sh >/dev/null; then fail 'install-files.sh: other files'; fi
-for file in config/includes.chroot/usr/share/vesper/welcome/Main.qml config/includes.chroot/usr/local/bin/vesper-welcome \
-	config/includes.chroot/usr/lib/systemd/system/vesper-boot-profile.service config/includes.chroot/usr/lib/vesper/raise-window \
+for file in src/vesper-welcome/usr/share/vesper/welcome/Main.qml src/vesper-welcome/usr/bin/vesper-welcome \
+	config/includes.chroot/usr/lib/systemd/system/vesper-boot-profile.service src/vesper-welcome/usr/lib/vesper/raise-window \
 	tests/boot/publish.py; do
-	[ -e "$file" ] || case $file in *welcome*) [ -d src/vesper-welcome ] ;; *) false ;; esac || fail "$file has moved: tell install-files.sh"
+	[ -e "$file" ] || fail "$file has moved: tell install-files.sh"
 	[ "$(files "$file")" = "$file" ] || fail "install-files.sh leaves out $file"
 done
 # Against a base, in a small repository of its own.

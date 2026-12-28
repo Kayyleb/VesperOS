@@ -42,7 +42,7 @@ for style in /usr/lib/*/qt6/qml/org/kde/breeze/qmldir; do
 done
 mkdir -p "$HOME" "$TMPDIR" "$work/with" "$work/without" "$work/bin"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-app=config/includes.chroot/usr/share/vesper/welcome
+app=src/vesper-welcome/usr/share/vesper/welcome
 # Welcome's own files beside each suite, as in the image.
 cp "$app"/*.qml "$app"/*.svg "$work/with/"
 cp "$app"/*.qml "$app"/*.svg "$work/without/"

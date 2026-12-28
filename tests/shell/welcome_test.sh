@@ -1,7 +1,7 @@
 #!/bin/sh
 # welcome_test.sh
 #
-# Tests for /usr/local/bin/vesper-welcome, its desktop entry and the app id. The command runs
+# Tests for /usr/bin/vesper-welcome, its desktop entry and the app id. The command runs
 # with fake qml6, kwriteconfig6, flock and dbus-send, and a PATH that holds only those and
 # the basic tools, so nothing on this machine is started. Everything is written in a
 # temporary directory.
@@ -12,11 +12,12 @@
 set -eu
 cd "$(dirname "$0")/../.."
 repo=$(pwd)
-cmd=$repo/config/includes.chroot/usr/local/bin/vesper-welcome
-share=$repo/config/includes.chroot/usr/share
+package=$repo/src/vesper-welcome
+cmd=$package/usr/bin/vesper-welcome
+share=$package/usr/share
 entry=$share/applications/org.vesper.welcome.qml.desktop
-autostart=$repo/config/includes.chroot/etc/xdg/autostart/org.vesper.welcome.qml.desktop
-lib=$repo/config/includes.chroot/usr/lib/vesper
+autostart=$package/etc/xdg/autostart/org.vesper.welcome.qml.desktop
+lib=$package/usr/lib/vesper
 qml=$share/vesper/welcome/Main.qml
 
 work=$(mktemp -d)
@@ -353,7 +354,7 @@ same "$(akey Exec)" "vesper-welcome --autostart" "autostart Exec"
 same "$(akey OnlyShowIn)" "KDE;" "autostart OnlyShowIn"
 if grep -q '^Hidden=\|^NotShowIn=\|^X-KDE-autostart-condition=\|^AutostartCondition=' "$autostart"; then fail "the autostart entry is switched off"; fi
 # One entry only: a second one would open it again.
-same "$(grep -l vesper-welcome "$repo"/config/includes.chroot/etc/xdg/autostart/* | wc -l | tr -d ' ')" 1 "autostart entries that run Welcome"
+same "$(grep -rl vesper-welcome "$repo"/config/includes.chroot/etc "$repo"/src/*/etc | wc -l | tr -d ' ')" 1 "autostart entries that run Welcome"
 
 # ---- the command itself ----
 [ -x "$cmd" ] || fail "vesper-welcome is not executable"
@@ -373,10 +374,10 @@ cp "$autostart" "$image/etc/xdg/autostart/"
 cp "$lib/raise-window" "$image/usr/lib/vesper/"
 installer=usr/share/applications/calamares-install-debian.desktop
 printf '[Desktop Entry]\nType=Application\nName=Install Vesper\nExec=vesper-install\n' >"$image/$installer"
-cp "$cmd" "$image/usr/local/bin/vesper-welcome"
+cp "$cmd" "$image/usr/bin/vesper-welcome"
 printf '#!/bin/sh\n' >"$image/usr/bin/vesper-settings"
 printf '#!/bin/sh\n' >"$image/usr/local/bin/vesper-install"
-chmod +x "$image"/usr/local/bin/* "$image/usr/bin/vesper-settings" "$image/usr/lib/vesper/raise-window"
+chmod +x "$image"/usr/local/bin/* "$image/usr/bin/vesper-welcome" "$image/usr/bin/vesper-settings" "$image/usr/lib/vesper/raise-window"
 for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	printf '#!/bin/sh\n: >"$HOOK_QML_CALLED"\nexit 1\n' >"$image/usr/bin/$prog"
 	chmod +x "$image/usr/bin/$prog"
@@ -411,7 +412,7 @@ hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
 	usr/share/vesper/welcome/NetworkProbe.qml usr/share/vesper/welcome/mark-light.svg \
 	usr/share/vesper/welcome/mark-dark.svg "$qt/plugins/imageformats/libqsvg.so" usr/share/applications/org.vesper.welcome.qml.desktop \
-	usr/local/bin/vesper-welcome usr/bin/vesper-settings usr/local/bin/vesper-install \
+	usr/bin/vesper-welcome usr/bin/vesper-settings usr/local/bin/vesper-install \
 	"$installer" etc/xdg/autostart/org.vesper.welcome.qml.desktop usr/lib/vesper/raise-window usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
 	usr/bin/kwriteconfig6 usr/bin/kcmshell6 usr/bin/kioclient \
 	"$qt/qml/QtQuick/Controls" "$qt/qml/QtQuick/Layouts" "$qt/qml/QtQuick/Window" "$qt/qml/org/kde/kirigami" \
@@ -422,9 +423,9 @@ for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qm
 	mv "$work/removed" "$image/$path"
 done
 # Not executable counts as missing.
-chmod -x "$image/usr/local/bin/vesper-welcome"
+chmod -x "$image/usr/bin/vesper-welcome"
 hook vesper-welcome
-chmod +x "$image/usr/local/bin/vesper-welcome"
+chmod +x "$image/usr/bin/vesper-welcome"
 # The launcher must be Vesper's (0400-installer), the page must open that launcher, and the
 # autostart entry must run --autostart.
 printf '[Desktop Entry]\nExec=calamares-install-debian\n' >"$work/other"

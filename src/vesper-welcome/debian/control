@@ -1,0 +1,40 @@
+Source: vesper-welcome
+Section: kde
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+ python3,
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-welcome
+Architecture: all
+# Qt's qml runtime with the modules the window imports (org.kde.plasma.networkmanagement is in
+# plasma-nm), what draws its pictures (qt6-svg-plugins) and runs its buttons' commands
+# (plasma-workspace's engine), and those commands: kcmshell6 (libkf6kcmutils-bin), kioclient
+# (kde-cli-tools) and vesper-settings. vesper-welcome itself runs dbus-send and kwriteconfig6
+# (libkf6config-bin).
+Depends:
+ dbus-bin,
+ hicolor-icon-theme,
+ kde-cli-tools,
+ libkf6config-bin,
+ libkf6kcmutils-bin,
+ plasma-nm,
+ plasma-workspace,
+ qml-qt6,
+ qml6-module-org-kde-kirigami,
+ qml6-module-org-kde-plasma-plasma5support,
+ qml6-module-qtquick,
+ qml6-module-qtquick-controls,
+ qml6-module-qtquick-layouts,
+ qml6-module-qtquick-window,
+ qt6-svg-plugins,
+ vesper-settings,
+ ${misc:Depends},
+Description: Welcome to Vesper
+ The window that opens when Vesper is started from a USB stick: install Vesper,
+ connect to a network, or try it first. It can be opened again from the
+ launcher.

@@ -47,10 +47,7 @@ while IFS= read -r file; do
 	# The package with the boot files.
 	src/vesper-branding/*) ;;
 	# Welcome, whose first button starts the installer, and how it opens at login.
-	config/includes.chroot/usr/local/bin/vesper-welcome | config/includes.chroot/usr/share/vesper/welcome/* | \
-		config/includes.chroot/usr/lib/vesper/raise-window | config/includes.chroot/etc/xdg/autostart/* | \
-		config/includes.chroot/usr/share/applications/org.vesper.welcome.* | config/hooks/live/0450-* | \
-		src/vesper-welcome/*) ;;
+	src/vesper-welcome/* | config/hooks/live/0450-* | config/includes.chroot/etc/xdg/autostart/*) ;;
 	# What this test is made of.
 	tests/boot/install-* | tests/boot/hmp.py | tests/boot/frame_color.py | tests/boot/check-privacy.sh | tests/boot/check-build-id.sh | \
 		tests/boot/publish.py | config/includes.chroot/usr/lib/vesper/boot-profile | \
