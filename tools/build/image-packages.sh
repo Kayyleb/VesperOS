@@ -12,12 +12,16 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
+# Step by step, not in one pipe: a file that can't be read has to stop this.
+listed=$(awk '{ sub(/#.*/, ""); for (i = 1; i <= NF; i++) print $i }' config/package-lists/*.list.chroot)
+# A field goes on in the lines that begin with a space; those with a "#" are comments.
+asked=$(awk '
+	/^#/ { next }
+	/^[^ \t]/ { inside = /^(Depends|Recommends):/; sub(/^[^:]*:/, "") }
+	inside { print }
+' src/vesper-*/debian/control)
+[ -n "$listed" ] && [ -n "$asked" ] || { echo 'image-packages: a list is empty' >&2; exit 1; }
 {
-	awk '{ sub(/#.*/, ""); for (i = 1; i <= NF; i++) print $i }' config/package-lists/*.list.chroot
-	# A field goes on in the lines that begin with a space; those with a "#" are comments.
-	awk '
-		/^#/ { next }
-		/^[^ \t]/ { inside = /^(Depends|Recommends):/; sub(/^[^:]*:/, "") }
-		inside { print }
-	' src/vesper-*/debian/control | tr ',' '\n' | sed 's/[|(].*//; s/\${[^}]*}//g' | tr -d ' \t' | grep .
+	printf '%s\n' "$listed"
+	printf '%s\n' "$asked" | tr ',' '\n' | sed 's/[|(].*//; s/\${[^}]*}//g' | tr -d ' \t' | grep .
 } | LC_ALL=C sort -u

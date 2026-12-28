@@ -1,15 +1,16 @@
 #!/bin/sh
 # vesper-desktop.sh FOLDER: does the package in FOLDER bring in the desktop, and what goes when a
 # person removes a part of it? The desktop itself (1.5 GB) is never downloaded: apt says what it
-# would install, and then plans removals on a made-up system that has exactly that. Empty packages
-# stand in for Vesper's own, which other jobs build and try. As root in a throwaway trixie
-# container; CI's deb job runs it.
+# would install, and then plans removals on a made-up system that has exactly that. For Vesper's own
+# packages, which other jobs build and try, stand empty ones with the same dependencies. As root
+# in a throwaway trixie container; CI's deb job runs it.
 #
 # Author: Kayyleb
 # Created: 2026-12-28
 # License: GPL-3.0-or-later
 set -eu
 dir=$(cd "$1" && pwd)
+src=$(cd "$(dirname "$0")/../../src" && pwd)
 deb=$(ls "$dir"/vesper-desktop_*_all.deb)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
@@ -27,8 +28,18 @@ mkdir "$work/source"
 cp "$deb" "$work/source"
 for package in $(grep '^vesper-' "$work/wanted"); do
 	mkdir -p "$work/$package/DEBIAN"
-	printf 'Package: %s\nVersion: 0\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: stand-in\n' \
-		"$package" >"$work/$package/DEBIAN/control"
+	# Empty, but with the real dependencies; what the build fills in (${...}) is left out.
+	awk -v version="$(sed -n '1s/.*(\(.*\)).*/\1/p' "$src/$package/debian/changelog")" '
+		function done() { sub(/[ ,]+$/, "", value); if (value) print name value; value = "" }
+		/^#/ { next }
+		/^[^ ]/ { done(); wanted = 0 }
+		/^Package:/ { binary = 1; print; print "Version: " version; print "Architecture: all"
+			print "Maintainer: Test <test@example.invalid>"; print "Description: stand-in"; next }
+		binary && /^(Pre-Depends|Depends|Recommends|Provides|Conflicts|Breaks|Replaces):/ {
+			wanted = 1; name = $1 " "; sub(/^[^:]*:/, "") }
+		wanted { gsub(/\$\{[^}]*\},?/, ""); value = value $0 }
+		END { done() }
+	' "$src/$package/debian/control" >"$work/$package/DEBIAN/control"
 	dpkg-deb -b --root-owner-group "$work/$package" "$work/source" >/dev/null
 done
 (cd "$work/source" && apt-ftparchive packages . >Packages)
@@ -58,12 +69,26 @@ made_up() { apt-get -s -o Dir::State="$work/state" -o Dir::State::status="$work/
 goes() { made_up remove --autoremove "$@" >"$work/plan" 2>&1 || { tail "$work/plan" >&2; fail "removing $*"; }; awk '$1 == "Remv" { print $2 }' "$work/plan"; }
 
 [ -z "$(made_up autoremove | awk '$1 == "Remv"')" ] || fail "apt would clear away: $(made_up autoremove | grep ^Remv)"
-# An app: vesper-desktop stays, and so does everything else it asks for.
-for app in kate elisa vesper-welcome ufw orca; do
-	gone=$(goes "$app")
-	printf '%s\n' "$gone" | grep -qx "$app" || fail "$app doesn't go"
-	left=$(printf '%s\n' "$gone" | grep -vx "$app" | grep -xF -f "$work/wanted" -e vesper-desktop) || continue
-	fail "removing $app takes away: $(echo $left)"
+# Everything recommended, one at a time: vesper-desktop stays, and so does the rest of what it asks
+# for, but for what can't be without the removed one.
+for package in $(names Recommends); do
+	case $package in
+		apparmor) with=apparmor-utils ;;
+		dolphin) with=kde-plasma-desktop ;; # KDE's collection of programs, which is only a list.
+		flatpak | plasma-discover) with=plasma-discover-backend-flatpak ;;
+		ufw) with=vesper-kdeconnect ;; # It opens the firewall for KDE Connect, when asked to.
+		speech-dispatcher) with='orca speech-dispatcher-espeak-ng' ;;
+		*) with= ;;
+	esac
+	goes "$package" >"$work/gone"
+	grep -qx "$package" "$work/gone" || fail "$package doesn't go"
+	for other in $with; do
+		grep -qx "$other" "$work/gone" || fail "$other stays without $package: this list is out of date"
+	done
+	left=$(grep -xF -f "$work/wanted" -e vesper-desktop "$work/gone" | tr '\n' ' ')
+	for other in $left; do
+		case " $package $with " in *" $other "*) ;; *) fail "removing $package takes away: $left" ;; esac
+	done
 done
 # A part of the desktop: vesper-desktop goes with it, and nothing else of the desktop does.
 gone=$(goes plasma-pa)

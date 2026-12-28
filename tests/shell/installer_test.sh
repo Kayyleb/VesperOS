@@ -1096,6 +1096,11 @@ check_installer_leaves() {
         echo 'calamares is listed by name, so it stays on installed systems' >&2
         return 1
     fi
+    # What vesper-desktop and the others ask for stays just the same.
+    if sh tools/build/image-packages.sh | grep -qx calamares; then
+        echo 'a package of ours asks for calamares, so it stays on installed systems' >&2
+        return 1
+    fi
     grep -qx calamares-settings-debian "$work/chroot.packages"
 }
 run_case 'installer: calamares itself is not listed, so it leaves with its settings' check_installer_leaves
