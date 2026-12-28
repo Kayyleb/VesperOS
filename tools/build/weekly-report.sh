@@ -23,7 +23,8 @@ result=$1
 run=$2
 case $result in good | bad) ;; *) usage ;; esac
 
-open=$(gh issue list --state open --app github-actions --limit 200 --json number,title \
+# Not --app github-actions: GitHub then answers with the issues of deleted accounts.
+open=$(gh issue list --state open --author 'github-actions[bot]' --limit 200 --json number,title \
 	--jq "map(select(.title == \"$title\")) | sort_by(.number) | .[0].number // empty")
 case $result$open in
 good) echo 'weekly: all is well' ;;
@@ -31,7 +32,7 @@ good*) gh issue close "$open" --comment "It passes again: $run" ;;
 bad)
 	gh issue create --title "$title" --label bug --label 'area: updates' --body "Vesper's packages, windows and login screen were tried with today's Debian 13, and something failed: $run
 
-People who installed Vesper get the same Debian packages with their next updates, so this may be broken for them already, or soon.
+People who installed Vesper get the same Debian packages with their next updates, so this may be broken for them already, or soon. It can also be a new security advisory for one of the search's Rust crates, or a download that failed.
 
 Look at the run for the job that failed. If Debian changed something, fix it in Vesper's package and publish a new version. The next good run closes this issue."
 	;;

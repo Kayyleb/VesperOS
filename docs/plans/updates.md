@@ -345,7 +345,7 @@ trixie, which runs the launcher, Settings and login checks (`0430`, `0420`,
 `tests/packages/vesper-theme.sh`), because the launcher uses Plasma's private `kicker` module
 and the login screen Breeze's files, and a Debian point release could change them on installed
 machines. A failure opens an issue (`tools/build/weekly-report.sh`), and the next good run
-closes it.
+closes it. GitHub stops such weekly runs after 60 days without a commit, without a word here.
 
 ### 6. Debian releases
 
