@@ -83,6 +83,8 @@ is_set() { # GROUP KEY VALUE
 is_set General ColorScheme VesperDarkSage
 is_set Icons Theme Fluent-dark
 is_set KDE LookAndFeelPackage org.vesper.desktop
+appearance --follow # sees dark mode for the first time
+is_set Icons Theme Fluent-dark
 # A light scheme chosen on KDE's own page changes only the scheme; --follow brings the icons.
 HOME=$work XDG_CONFIG_HOME=$work/config QT_QPA_PLATFORM=offscreen plasma-apply-colorscheme VesperLightSage >"$work/log" 2>&1 ||
 	{ cat "$work/log" >&2; fail 'plasma-apply-colorscheme'; }
@@ -114,7 +116,7 @@ shown=$(tiles)
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
 apt-get purge -y -qq vesper-settings </dev/null >/dev/null 2>&1
-left=$(find /usr/bin /usr/share/vesper /usr/share/applications -iname '*vesper*' 2>/dev/null || :)
+left=$(find /usr/bin /usr/share/vesper /usr/share/applications /usr/lib/systemd/user -iname '*vesper*' 2>/dev/null || :)
 [ -z "$left" ] || fail "left behind after removal: $left"
 rm -r "$work"
 echo 'vesper-settings: ok'

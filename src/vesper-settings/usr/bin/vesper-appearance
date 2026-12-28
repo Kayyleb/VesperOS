@@ -17,12 +17,13 @@
 # apply the whole global theme, because that would also reset the wallpaper; the Vesper
 # wallpaper switches to its dark images by itself. The panel layout is never touched.
 #
-# The recorded global theme says which mode the icons were last chosen for. When a scheme of the
-# other mode was picked on KDE's Colors page, --follow changes the icons, but only from the one
+# --follow keeps the scheme's mode it saw last in ~/.local/state/vesper/icons-mode. When a scheme
+# of the other mode was picked on KDE's Colors page, it changes the icons, but only from the one
 # mode's own to the other's: icons somebody chose stay, also Vesper's dark ones in light mode.
+# Where the global theme changed too, KDE is changing the icons itself, and --follow does nothing.
 #
 # VESPER_SCHEMES_DIR and VESPER_LNF_DIR override where schemes and global themes are
-# looked up (tests use them).
+# looked up, and VESPER_SETTLE how many seconds --follow waits for another change (tests use them).
 #
 # Author: Kayyleb
 # Created: 2026-12-06
@@ -103,26 +104,52 @@ set_icons() {
 record() { kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage "$1"; }
 
 # Current state from the active scheme.
-current=$(kreadconfig6 --file kdeglobals --group General --key ColorScheme 2>/dev/null || :)
-case $current in
-	VesperLight?*) cur_mode=light; cur_accent=${current#VesperLight} ;;
-	VesperDark?*) cur_mode=dark; cur_accent=${current#VesperDark} ;;
-	*) cur_mode=light; cur_accent=Neutral ;;
-esac
+read_scheme() {
+	current=$(kreadconfig6 --file kdeglobals --group General --key ColorScheme 2>/dev/null || :)
+	case $current in
+		VesperLight?*) cur_mode=light; cur_accent=${current#VesperLight} ;;
+		VesperDark?*) cur_mode=dark; cur_accent=${current#VesperDark} ;;
+		*) cur_mode=light; cur_accent=Neutral ;;
+	esac
+}
+read_scheme
+
+# The icons for the scheme as it is now, if its mode isn't the one seen last.
+follow_scheme() {
+	# Another scheme: whoever chose it chose the icons too.
+	case $current in VesperLight?* | VesperDark?*) ;; *) return 0 ;; esac
+	last=
+	[ ! -f "$state/icons-mode" ] || read -r last <"$state/icons-mode" || :
+	[ "$last" != "$cur_mode" ] || return 0
+	# Seen for the first time: remember it, there is no change to follow yet.
+	if [ -n "$last" ]; then
+		package=$(package_of "$cur_mode")
+		was=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)
+		case $was in
+			"$package") ;; # The whole theme was chosen: its icons come with it.
+			org.vesper.desktop | org.vesper.desktop.light)
+				old=$(icons_of "$was")
+				new=$(icons_of "$package")
+				[ "$(kreadconfig6 --file kdeglobals --group Icons --key Theme)" != "$old" ] || set_icons "$new"
+				record "$package"
+				;;
+		esac
+	fi
+	mkdir -p "$state"
+	echo "$cur_mode" >"$state/icons-mode"
+}
 
 if [ "$follow" = true ]; then
 	[ -z "$mode$accent" ] || usage
-	# Another scheme or another global theme: whoever chose it chose the icons too.
-	case $current in VesperLight?* | VesperDark?*) ;; *) exit 0 ;; esac
-	package=$(package_of "$cur_mode")
-	was=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)
-	case $was in org.vesper.desktop | org.vesper.desktop.light) ;; *) exit 0 ;; esac
-	[ "$was" != "$package" ] || exit 0
-	old=$(icons_of "$was")
-	new=$(icons_of "$package")
-	[ "$(kreadconfig6 --file kdeglobals --group Icons --key Theme)" != "$old" ] || set_icons "$new"
-	record "$package"
-	exit 0
+	state=${XDG_STATE_HOME:-$HOME/.local/state}/vesper
+	# systemd doesn't watch while this runs. So wait, and look again, until nothing changed.
+	while :; do
+		seen=$current
+		follow_scheme
+		sleep "${VESPER_SETTLE:-1}"
+		read_scheme
+		[ "$current" != "$seen" ] || exit 0
+	done
 fi
 cur_accent=$(printf '%s' "$cur_accent" | tr '[:upper:]' '[:lower:]')
 
