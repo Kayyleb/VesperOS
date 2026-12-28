@@ -948,6 +948,26 @@ Item {
                 app.visible = true
             }
 
+            // After a minute the program ends anyway: Qt.quit() closes the window once more, and
+            // that has to be accepted, though a choice is still pending.
+            function test_look_ends_at_the_limit() {
+                openLook("light", "neutral")
+                app.quit = () => {}
+                const answers = []
+                const listen = event => answers.push(event.accepted)
+                app.closing.connect(listen)
+                mouseClick(button("accent-rose"))
+                app.close()
+                verify(look.pending && app.leaving)
+                app.close()
+                app.closing.disconnect(listen)
+                compare(answers.join(), "false,true")
+                tryVerify(() => !look.pending, 5000)
+                app.leaving = false
+                app.visible = true
+                settle()
+            }
+
             // The check mark can be seen on each color, in light and dark.
             function test_look_check_mark_shows() {
                 openLook("light", "neutral")
@@ -999,7 +1019,7 @@ Item {
                 settle()
                 compare(button("choices").width, wide)
                 verify(button("accentName").width <= wide)
-                verify(button("accentName").lineCount >= 1 && button("accentName").implicitWidth > 0)
+                verify(button("accentName").lineCount > 1)
                 const at = app.heading.mapToItem(root(), 0, 0).x
                 verify(at >= 0 && at + app.heading.width <= root().width, "the heading is inside")
                 look.failed = false

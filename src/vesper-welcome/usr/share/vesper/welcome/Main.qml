@@ -150,7 +150,8 @@ QQC2.ApplicationWindow {
             quit();
     }
     onClosing: event => {
-        if (choices.item && choices.item.pending) {
+        // Only once: Qt.quit() asks the window again, hidden or not, and stops if it refuses.
+        if (!leaving && choices.item && choices.item.pending) {
             event.accepted = false;
             visible = false;
             leaving = true;

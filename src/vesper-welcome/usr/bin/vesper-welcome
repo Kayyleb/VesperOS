@@ -90,7 +90,8 @@ if $autostart && has Shown; then
 	exit 0
 fi
 
-# One window at a time: this shell holds the lock on descriptor 9 until the window closes.
+# One window at a time: this shell holds the lock on descriptor 9 until the window's program ends.
+# Just closed, that may still set the last choice, for a minute at most; there is no window to raise.
 exec 9>>"$lock"
 if ! flock -n 9; then
 	"$lib/raise-window" org.vesper.welcome.qml
