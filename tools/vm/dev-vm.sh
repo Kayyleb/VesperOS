@@ -21,7 +21,11 @@ set -eu
 
 top=$(cd "$(dirname "$0")/../.." && pwd)
 dir=${VESPER_VM_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vesper-dev-vm}
-port=${VESPER_VM_PORT:-2229}
+# One folder has one name, whatever is written: process() below looks for it.
+case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
+while [ "$dir" != "${dir%/}" ]; do dir=${dir%/}; done
+# The one it was started with last, unless told otherwise.
+port=${VESPER_VM_PORT:-$(cat "$dir/port" 2>/dev/null || echo 2229)}
 site=https://cloud.debian.org/images/cloud/trixie/latest
 
 # What make test uses, and Qt with KDE's parts for the window tests.
@@ -112,6 +116,7 @@ up() {
 }
 
 start() {
+	echo "$port" >"$dir/port"
 	if [ "$(uname -s)" = Darwin ]; then
 		set -- -accel hvf -cpu host
 	elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
@@ -177,11 +182,16 @@ run_tests() {
 down() {
 	if process; then
 		# One that doesn't answer can't be asked. QEMU ends when it is told to.
-		remote 'sync; sudo systemctl poweroff' 2>/dev/null || kill "$pid"
+		# How asking ends says nothing: the connection may be cut by going off.
+		if remote true 2>/dev/null; then
+			remote 'sync; sudo systemctl poweroff' 2>/dev/null || :
+		else
+			kill "$pid" 2>/dev/null || :
+		fi
 		tries=0
 		while process; do
 			tries=$((tries + 1))
-			[ "$tries" != 60 ] || kill "$pid"
+			[ "$tries" != 60 ] || kill "$pid" 2>/dev/null || :
 			[ "$tries" -lt 70 ] || fail "it doesn't shut down (process $pid)"
 			sleep 1
 		done
@@ -203,7 +213,7 @@ case $command:$# in
 		down
 		# Only what this script made; anything else stays, and so does the folder then.
 		rm -f "$dir/disk.qcow2" "$dir/$image" "$dir/SHA512SUMS" "$dir/key" "$dir/key.pub" "$dir/console.log" \
-			"$dir/pid" "$dir/seed/meta-data" "$dir/seed/user-data"
+			"$dir/pid" "$dir/port" "$dir/seed/meta-data" "$dir/seed/user-data"
 		rmdir "$dir/seed" "$dir" 2>/dev/null || :
 		echo 'dev-vm: deleted'
 		;;

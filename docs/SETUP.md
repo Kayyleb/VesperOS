@@ -97,7 +97,7 @@ GitHub builds it for every pull request that changes more than docs or the websi
   the computer's firmware settings.
 - **"it doesn't answer":** the machine's own messages are in `~/.cache/vesper-dev-vm/console.log`. `delete` and
   then `up` makes a new one.
-- **Port 2229 is taken:** put `VESPER_VM_PORT=2230` before each command.
+- **Port 2229 is taken:** put `VESPER_VM_PORT=2230` before `up`.
 - **A test says "SKIP":** it lacks a program; run `setup` again. Two always do on Debian 13: one needs a Mac, one an
   old Python.
 - **Anything else:** open an issue. A step that is missing here is a bug in this guide.
