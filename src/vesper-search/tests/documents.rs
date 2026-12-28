@@ -240,7 +240,7 @@ fn with_the_system_s_types_common_documents_are_read() {
         assert_eq!(group_of(&t, name.as_bytes()), Some(Group::Text), "{name}");
     }
     for name in "a.xml a.svg a.rtf a.eml a.mbox a.ics a.vcs a.vcf a.ps a.eps a.pfb a.hqx \
-                 a.uue a.ldif a.pcf a.ica a.p7s a.obj a.m3u a.gltf a.pdf a.doc a.ott a.odg a.dotx a.xlsb a.png \
+                 a.uue a.ldif a.pcf a.ica a.p7s a.obj a.m3u a.gltf a.doc a.ott a.odg a.dotx a.xlsb a.png \
                  a.mp4 a.zip a.deb a.sqlite3 a.conf a.ini a.cfg a.env a.unknown a"
         .split_whitespace()
     {

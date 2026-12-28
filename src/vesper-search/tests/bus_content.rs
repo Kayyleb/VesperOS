@@ -562,7 +562,7 @@ fn the_types_of_documents_are_chosen_while_the_daemon_runs() {
     wait("the status to say so", 5, || number(&c, "content_docs") == 1);
     c.control("ReadContentNow").unwrap();
     stays(&c, 1);
-    for bad in [vec!["pdf"], vec!["office", "pdf"], vec![]] {
+    for bad in [vec!["mail"], vec!["office", "mail"], vec![]] {
         assert_eq!(
             c.refused("SetContentTypes", bad),
             "org.vesper.Search1.Error.UnknownType"

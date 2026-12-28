@@ -195,6 +195,34 @@ mod real {
         assert_eq!(read(&pages(&[prose], "")), all(prose));
     }
 
+    /// From the file to the result: found by its words, which are shown.
+    #[test]
+    fn a_pdf_is_found_by_what_it_says() {
+        if !possible() || !Path::new("/usr/share/mime/globs2").exists() {
+            return;
+        }
+        let dir = TempDir::new();
+        fs::create_dir(dir.path("home")).unwrap();
+        fs::write(dir.path("home/a.pdf"), pages(&["An okapi in the rain"], "")).unwrap();
+        fs::write(dir.path("home/scan.pdf"), scan()).unwrap();
+        let run = |args: &[&str]| {
+            let db = dir.path("state/index.sqlite");
+            let mut command = dir.command();
+            command.args([args[0], "--db"]).arg(db).args(&args[1..]);
+            let out = crate::common::output_with_timeout(&mut command);
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap()
+        };
+        let home = dir.path("home");
+        let said = run(&["index", "--content", home.to_str().unwrap()]);
+        assert!(said.contains("read 2 documents (0 in part)"), "{said}");
+        let found = run(&["query", "okapi"]);
+        assert!(
+            found.contains("a.pdf") && found.contains("An okapi in the rain"),
+            "{found}"
+        );
+    }
+
     /// Each kind of helper reads its own files only.
     #[test]
     fn a_helper_does_not_read_the_other_kinds_files() {

@@ -1043,9 +1043,9 @@ Item {
 
             // A newer daemon may read types that this page has no name for.
             function test_unknownTypeIsKept() {
-                documents({}, {content_types: ["text", "pdf"]})
-                checkAction("SetContentTypes", () => toggle("Text files and code"), "as", [["pdf"]])
-                checkAction("SetContentTypes", () => toggle("Word, Excel, PowerPoint and LibreOffice documents"), "as", [["pdf", "office"]])
+                documents({}, {content_types: ["text", "mail"]})
+                checkAction("SetContentTypes", () => toggle("Text files and code"), "as", [["mail"]])
+                checkAction("SetContentTypes", () => toggle("Word, Excel, PowerPoint and LibreOffice documents"), "as", [["mail", "office"]])
             }
 
             function test_documentsFolders() {

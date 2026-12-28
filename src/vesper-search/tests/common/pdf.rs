@@ -38,7 +38,8 @@ pub fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
 
 /// One page for each of these, a line of text for each of its lines.
 pub fn pages(texts: &[&str], more: &str) -> Vec<u8> {
-    let kids: String = (0..texts.len()).map(|i| format!("{} 0 R ", 4 + 2 * i)).collect();
+    let kids: Vec<String> = (0..texts.len()).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
+    let kids = kids.join(" ");
     let mut objects = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", texts.len()).into_bytes(),
@@ -53,7 +54,8 @@ pub fn pages(texts: &[&str], more: &str) -> Vec<u8> {
             )
             .into_bytes(),
         );
-        let lines: String = text.lines().map(|l| format!("({l}) Tj T* ")).collect();
+        let lines: Vec<String> = text.lines().map(|l| format!("({l}) Tj T* ")).collect();
+        let lines = lines.concat();
         objects.push(stream(
             "",
             format!("BT /F 12 Tf 14 TL 50 700 Td {lines}ET").as_bytes(),
