@@ -14,7 +14,8 @@
 # (Vesper<Mode><Accent>, e.g. VesperDarkSage); a non-Vesper scheme counts as light Neutral.
 # Changing them applies the matching color scheme and the icon theme of the matching
 # global theme (Vesper Light or Vesper Dark), and records that global theme. Icons of another
-# theme somebody chose stay, and --accent alone leaves any icons as they are. It does not
+# theme somebody chose stay, and so do any icons with --accent alone, if the color scheme before
+# was one of ours. It does not
 # apply the whole global theme, because that would also reset the wallpaper; the Vesper
 # wallpaper switches to its dark images by itself. The panel layout is never touched.
 #
