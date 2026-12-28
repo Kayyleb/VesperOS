@@ -27,6 +27,8 @@ Rectangle {
     property int percent: 0
     property string reason: "" // offline, space, refused or other
     property string asking: "" // The command at work.
+    // From the click until the installation runs by itself: Welcome's end would stop it.
+    readonly property bool pending: asking.startsWith(helper + " install;")
 
     // The keyboard focus is in the card: it has to be in view, also in a small window.
     signal reached(Item item)

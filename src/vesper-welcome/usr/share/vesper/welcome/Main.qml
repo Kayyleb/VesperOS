@@ -140,18 +140,20 @@ QQC2.ApplicationWindow {
     readonly property bool first: index === 0
     readonly property bool last: index === pages.length - 1
 
-    // Closed while the Look page still has a choice to set: the window goes at once, and the
-    // program when that is done, or after a minute if it never is.
+    // Closed while the Look page still has a choice to set, or LibreOffice's installation is just
+    // starting: the window goes at once, and the program when that is done, or after a minute if
+    // it never is.
     property var quit: () => Qt.quit() // Tests change it.
     property bool leaving: false
-    readonly property bool done: leaving && !(choices.item && choices.item.pending)
+    readonly property bool pending: (choices.item?.pending ?? false) || (card.item?.pending ?? false)
+    readonly property bool done: leaving && !pending
     onDoneChanged: {
         if (done)
             quit();
     }
     onClosing: event => {
         // Only once: Qt.quit() asks the window again, hidden or not, and stops if it refuses.
-        if (!leaving && choices.item && choices.item.pending) {
+        if (!leaving && pending) {
             event.accepted = false;
             visible = false;
             leaving = true;
@@ -454,6 +456,7 @@ QQC2.ApplicationWindow {
 
                         // The page about apps: LibreOffice in one click.
                         Loader {
+                            id: card
                             objectName: "office"
                             active: root.appsReached
                             visible: root.currentId === "apps"

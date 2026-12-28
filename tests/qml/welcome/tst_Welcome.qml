@@ -1136,6 +1136,26 @@ Item {
                 compare(app.activeFocusItem.objectName, "pageButton0")
             }
 
+            // Closed right after the click: the program stays until the installation has started.
+            function test_office_starts_when_welcome_closes() {
+                openApps("available", "installing 4")
+                let quits = 0
+                app.quit = () => quits++
+                mouseClick(button("officeButton"))
+                app.close()
+                verify(!app.visible, "the window goes at once")
+                compare(quits, 0, "the program doesn't")
+                tryVerify(() => quits === 1, 5000)
+                compare(office.percent, 4, "it had started by then")
+                app.leaving = false
+                app.visible = true
+                settle()
+                // From then on it goes on by itself.
+                app.close()
+                verify(!app.visible && !app.leaving)
+                app.visible = true
+            }
+
             function test_office_without_flathub() {
                 openApps("unavailable")
                 compare(office.opacity, 0)
