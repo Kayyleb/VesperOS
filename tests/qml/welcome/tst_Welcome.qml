@@ -45,10 +45,16 @@ Item {
                 usualBase = app.base
             }
 
-            // Before each test: nobody has picked a time zone, whatever this computer has.
+            // Before each test: nobody has picked a time zone, whatever this computer has. The
+            // command is always the same, as in use; what it finds changes.
             function init() {
-                app.zoneCommand = "echo /usr/share/zoneinfo/Atlantic/St_Helena"
+                setZone("Atlantic/St_Helena")
+                app.zoneCommand = "readlink \"$WELCOME_TEST_DIR/localtime\""
                 app.zoneSet = false
+            }
+            function setZone(zone) {
+                app.run("ln -sfn /usr/share/zoneinfo/" + zone + " \"$WELCOME_TEST_DIR/localtime\"")
+                wait(200)
             }
 
             // Also after a failure, so one test's font or colors don't fail the next.
@@ -698,16 +704,28 @@ Item {
                 app.activeChanged()
                 wait(500)
                 verify(app.zoneUnset, "still nobody picked one")
-                app.zoneCommand = "echo oops; exit 1"
+                app.run("rm \"$WELCOME_TEST_DIR/localtime\"")
+                wait(200)
                 app.activeChanged()
                 wait(500)
                 verify(app.zoneUnset, "a failed look says nothing")
-                app.zoneCommand = "echo /usr/share/zoneinfo/Europe/Berlin"
+                setZone("Europe/Berlin")
                 app.activeChanged()
                 tryCompare(app, "zoneUnset", false, 5000, "somebody picked one")
                 verify(spoken().indexOf("UTC") < 0)
-                compare(button("pageButton1").text, "Not now")
+                compare(button("pageButton1").text, "Set the time zone", "no other button under the pointer")
                 tryVerify(() => app.activeFocusItem === app.heading, 1000, "the page has changed, so it is read again")
+                // On another page nothing changes, so the focus stays where it is.
+                setZone("Atlantic/St_Helena")
+                app.zoneSet = false
+                app.go("tour")
+                settle()
+                button("pageButton1").forceActiveFocus()
+                setZone("Europe/Berlin")
+                app.activeChanged()
+                tryCompare(app, "zoneUnset", false, 5000)
+                wait(100)
+                compare(app.activeFocusItem.objectName, "pageButton1")
                 reset(modes.first, 4)
                 verify(!app.zoneUnset)
                 compare(button("pageButton1").text, "Not now")

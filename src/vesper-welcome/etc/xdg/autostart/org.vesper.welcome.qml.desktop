@@ -1,6 +1,6 @@
 # org.vesper.welcome.qml.desktop
 #
-# Runs at every login. For now Welcome opens only in the live session, once.
+# Runs at every login. Welcome opens at an account's first one; the live session is always one.
 #
 # Author: Kayyleb
 # Created: 2026-12-22

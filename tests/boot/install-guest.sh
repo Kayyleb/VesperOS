@@ -8,8 +8,8 @@
 #   user=...  password=...  passphrase=...   (the last two only for the installed system)
 #   neighbour_...=...   if there is another system on the disk (install-neighbour.sh)
 #
-# It only looks; the installer is driven by keyboard from outside. It answers on the second
-# serial port, a line each:
+# It only looks (the installer is driven by keyboard from outside), but for the end: there it
+# adds an account and logs in twice more. It answers on the second serial port, a line each:
 #   on: WORD          reached, see live and installed below
 #   lost: WORD        never reached; nothing follows but what it knows about it
 #   ok: CHECK         installed system: this check passed
@@ -378,24 +378,38 @@ no_session() { ! desktop; }
 log_in_as() {
 	mkdir -p "$root/etc/sddm.conf.d" || return 1
 	printf '[Autologin]\nUser=%s\nSession=plasma\n' "$1" >"$root/etc/sddm.conf.d/zz-install-test.conf" || return 1
-	loginctl terminate-user "$user" && wait_for 60 no_session && systemctl restart sddm && wait_for 120 session_of "$1"
+	! desktop || loginctl terminate-user "$user" || return 1
+	wait_for 60 no_session && systemctl restart sddm && wait_for 120 session_of "$1"
+}
+# no_login WHY: with the journal, for the boot report came before.
+no_login() {
+	journalctl -b --no-pager | tail -n 200
+	wrong "$1"
+}
+
+# What Plasma starts at login runs as a unit of the session. This one has ended.
+welcome_ran() {
+	ended=$(as_user systemctl --user show -P ExecMainExitTimestampMonotonic 'app-org.vesper.welcome.qml@autostart.service') &&
+		[ "${ended:-0}" -gt 0 ]
 }
 
 # These two come last: they end the session that the others look at.
 check_welcome_once() (
-	log_in_as "$user" || wrong 'cannot log in a second time'
-	sleep 25 # Longer than it took the first time.
+	log_in_as "$user" || no_login 'cannot log in a second time'
+	wait_for 90 welcome_ran
+	ran=$?
 	pgrep -f /usr/share/vesper/welcome/Main.qml >/dev/null
 	case $? in
 	1) ;;
 	0) wrong 'Welcome opened again' ;;
 	*) wrong 'cannot tell whether Welcome is open' ;;
 	esac
+	[ "$ran" = 0 ] || wrong 'nothing started it, so this proves nothing'
 )
 
 check_welcome_other() (
 	useradd -m -s /bin/bash other || wrong 'cannot add an account'
-	log_in_as other || wrong 'the new account cannot log in'
+	log_in_as other || no_login 'the new account cannot log in'
 	user=other
 	check_welcome
 )

@@ -136,7 +136,9 @@ runs there).
 
 ### First login after install
 
-1. **Welcome.** "Welcome to Vesper", one line on what it is, and how to open it again.
+1. **Welcome.** "Welcome to Vesper", one line on what it is, and how to open it again. When
+   nobody picked a time zone while installing, it asks about that instead, and its second
+   button opens the settings page for it.
 2. **Privacy.** See "The privacy statement" below.
 3. **Network**, when the page list is built and the state isn't Full (below): the live
    session's page 2 without the live-only lines.

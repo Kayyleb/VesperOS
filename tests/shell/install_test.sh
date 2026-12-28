@@ -934,6 +934,8 @@ case "$tool $*" in
     if fault sudo-broken; then echo 'sudo: unable to resolve host' >&2; else echo 'sudo: a password is required' >&2; fi
     exit 1 ;;
 "runuser -u tester -- sudo -k -S "*) read -r typed && [ "$typed" = word5ecret ] && ! fault no-sudo && echo 0 ;;
+'runuser -u '*'ExecMainExitTimestampMonotonic app-org.vesper.welcome.qml@autostart.service')
+    if fault not-started || fault welcome-again; then echo 0; else echo 4242; fi ;;
 'runuser -u tester -- env '*) if fault user-unit; then echo 'x.service loaded failed'; fi
     ! fault no-user-bus || { echo 'Failed to connect to user scope bus' >&2; exit 1; } ;;
 'timeout 180 systemctl is-system-running --wait') if fault unit; then echo degraded; else echo running; fi ;;
@@ -1039,7 +1041,7 @@ for case in 'installer_gone:cannot read the packages:no-dpkg' 'packages:cannot r
 	'no_secrets:Input/output error:grep-fails' 'units:do not answer:no-user-bus' 'sudo:fails without asking:sudo-broken' \
 	"boot_files:cannot read the firmware's entries:no-efibootmgr" 'welcome_once:cannot tell:no-pgrep' \
 	'welcome_once:Welcome opened again:welcome-again' 'welcome_once:cannot log in a second time:no-login' \
-	'welcome_once:cannot log in a second time:stays' 'welcome_other:the new account cannot log in:no-login' \
+	'welcome_once:cannot log in a second time:stays' 'welcome_once:proves nothing:not-started' 'welcome_other:the new account cannot log in:no-login' \
 	'welcome_other:Welcome did not open:welcome-once'; do
 	rest=${case#*:}
 	new_guest

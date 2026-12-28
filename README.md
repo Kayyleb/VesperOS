@@ -160,7 +160,7 @@ computer's boot menu next to the other system.
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
-| `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
+| `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session and at the first login, as a package |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
