@@ -296,6 +296,18 @@ for mode in light dark; do
     done <"$work/accents"
 done
 
+# Icons somebody chose stay; those of KDE's own themes make way.
+for icons in Papirus:Papirus breeze-dark:Fluent-light; do
+    printf '[General]\nColorScheme=VesperDarkSage\n[Icons]\nTheme=%s\n' "${icons%:*}" >"$kdeglobals"
+    label="--mode light with the icons ${icons%:*}"
+    run_appearance --mode light
+    expect_success
+    grep -qx "Theme=${icons#*:}" "$kdeglobals" && grep -qx ColorScheme=VesperLightSage "$kdeglobals" ||
+        fail "$label: $(cat "$kdeglobals")"
+    printf 'PASS: %s\n' "$label"
+done
+seed_scheme VesperLightAmber
+
 label='icon helper override'
 VESPER_CHANGEICONS="$work/bin/plasma-changeicons" run_appearance --mode dark --accent sage
 expect_success

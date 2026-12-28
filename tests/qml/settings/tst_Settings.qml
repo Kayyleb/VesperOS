@@ -1,9 +1,10 @@
 // tst_Settings.qml
 //
 // Vesper Settings' tiles: the ones whose page isn't installed are left out, also of the search,
-// and a page that doesn't open says so. The programs are stand-ins (tests/shell/settings_qml_test.sh):
+// and a page that doesn't open says so. The switch for dark mode. The programs are stand-ins (tests/shell/settings_qml_test.sh):
 // kcmshell6 stays open for kcm_mouse, ends well for kcm_users and fails for kcm_colors, and
-// plasma-discover can't be started at all.
+// plasma-discover can't be started at all. vesper-appearance notes how it was called, and fails
+// the fourth time.
 //
 // Author: Kayyleb
 // Created: 2026-12-23
@@ -57,9 +58,69 @@ Item {
                 return find(app.contentItem, shows) !== null || find(app.Controls.Overlay.overlay, shows) !== null
             }
 
+            function initTestCase() {
+                app.requestActivate()
+                tryVerify(() => app.active && app.activeFocusItem !== null, 5000, "the window has no focus")
+            }
+
             function init() {
                 app.argv = ["qml6", "Main.qml"]
                 search("")
+            }
+
+            function darkSwitch() {
+                const found = find(app.contentItem, item => item.text === "Dark mode" && item.checked !== undefined)
+                verify(found, "the switch")
+                return found
+            }
+
+            // Made up as if the colors had changed: with no Plasma here they don't.
+            function test_dark_mode_shows_what_is() {
+                const control = darkSwitch()
+                for (const dark of [true, false, true, false]) {
+                    app.dark = dark
+                    compare(control.checked, dark)
+                }
+            }
+
+            function test_dark_mode_switches() {
+                const control = darkSwitch()
+                app.dark = false
+                compare(control.checked, false)
+                mouseClick(control)
+                compare(control.checked, true)
+                compare(app.settingMode, "dark")
+                // Two more clicks meanwhile: only the last wish is carried out, after the first.
+                mouseClick(control)
+                mouseClick(control)
+                mouseClick(control)
+                compare(control.checked, false)
+                compare(app.settingMode, "dark")
+                tryCompare(app, "settingMode", "light", 5000)
+                tryCompare(app, "settingMode", "", 5000)
+                verify(!says("The mode could not be changed."))
+                // With the keyboard; the colors follow, and the switch with them from then on.
+                control.forceActiveFocus()
+                tryCompare(control, "activeFocus", true)
+                keyClick(Qt.Key_Space)
+                compare(control.checked, true)
+                app.dark = true
+                tryCompare(app, "settingMode", "", 5000)
+                wait(2300)
+                compare(control.checked, true)
+                app.dark = false
+                compare(control.checked, false)
+            }
+
+            function test_dark_mode_that_fails() {
+                const control = darkSwitch()
+                app.dark = true
+                compare(control.checked, true)
+                // The stand-in's fourth call, after the three above: it fails.
+                mouseClick(control)
+                compare(control.checked, false)
+                tryVerify(() => says("The mode could not be changed."), 5000, "says nothing")
+                tryCompare(control, "checked", true, 1000, "the switch doesn't go back")
             }
 
             function test_every_tile_unless_told() {

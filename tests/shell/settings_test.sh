@@ -102,7 +102,7 @@ class Settings(unittest.TestCase):
                          r'sleep 3; kill -0 \$! 2>/dev/null \|\| wait \$! # " \+ opened \+ " " \+ id\);$')
 
     def test_keyboard(self):
-        field = self.qml_block(r'contentItem:\s*Kirigami\.SearchField')
+        field = self.qml_block(r'Kirigami\.SearchField')
         self.assertRegex(field, r'(?m)^\s*autoAccept:\s*false\s*;?\s*$')
         self.assertNotRegex(field, r'\bonAccepted\s*:')
         delegate = self.qml_block(r'delegate:\s*QQC2\.ItemDelegate')

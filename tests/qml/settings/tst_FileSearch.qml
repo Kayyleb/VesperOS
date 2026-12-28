@@ -257,7 +257,7 @@ Item {
                 traffic(start, [...(before || []), call(member, service, signature, args), ...reads()])
             }
 
-            function search() { return tilesPage.header.contentItem }
+            function search() { return tilesPage.header.contentItem.children[0] }
 
             // Kirigami's own Back: its PageRow's StandardKey.Back shortcut.
             function altLeft() {
@@ -289,7 +289,7 @@ Item {
             function test_navigation() {
                 // This filter also matches Wi-Fi. Restoring focus to the first
                 // tile unconditionally must not satisfy the Back check.
-                tilesPage.header.contentItem.text = "fi"
+                search().text = "fi"
                 // The grid refills as the filter changes: let it render, then look the tile up.
                 waitForRendering(app.contentItem)
                 tryVerify(() => { const t = tile(); if (!t) return false; t.forceActiveFocus(); return t.activeFocus },
@@ -310,7 +310,7 @@ Item {
                 tryCompare(app.pageStack, "currentItem", tilesPage)
                 tryVerify(() => tile() && tile().highlighted)
                 traffic(0, [helper(), helper()])
-                tilesPage.header.contentItem.text = "file search"
+                search().text = "file search"
             }
 
             function test_balooThenSwitch() {
