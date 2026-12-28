@@ -505,8 +505,9 @@ if tar --version 2>/dev/null | grep -q 'GNU tar' && command -v xz >/dev/null; th
     works fetch "real archives"
     mv "$out" "$work/first"
     find "$crate" -type f -exec touch -t 200001010000 {} +
-    # As with a stricter umask. Whether a file is a program is part of it: git keeps that too.
-    find "$crate" -type f -exec chmod go-rwx {} +
+    # As with a looser umask (they were made with 077). Whether a file is a program is part of
+    # it, and stays: git keeps that too.
+    find "$crate" -type f -exec chmod go+rX {} +
     works files "again"
     LC_ALL=C sort -r "$out/vesper-search.files" >"$work/list"
     cp "$work/list" "$out/vesper-search.files"
