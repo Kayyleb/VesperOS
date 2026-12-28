@@ -68,8 +68,9 @@ fn what_is_written_in_lines_stays_in_lines() {
 fn how_a_word_is_read_does_not_split_it() {
     let ruby = "<ruby>東<rp>(</rp><rt>とう</rt><rp>)</rp>京<rt>きょう</ruby>へ";
     assert_eq!(page(ruby), "東京へ");
-    // Never closed: up to the next line at most.
+    // Never closed: up to the line's end at most.
     assert_eq!(page("<rt>lost<p>kept"), "kept");
+    assert_eq!(page("<p><rt>lost</p>kept"), "kept");
 }
 
 #[test]
@@ -81,8 +82,12 @@ fn letters_with_names_and_numbers() {
         // Windows' numbers, and the sign left out.
         ("don&#146;t &#150; AT&ampT &lt3 a&nbspb", "don’t – AT&T <3 a b"),
         (
-            "&unknown; &; & &# &#x; &#xZ; a&b=c&copy=1 &Lt;",
-            "&unknown; &; & &# &#x; &#xZ; a&b=c&copy=1 &Lt;",
+            "&unknown; &; & &# &#x; &#xZ; a&b=c &Lt; &apos",
+            "&unknown; &; & &# &#x; &#xZ; a&b=c &Lt; &apos",
+        ),
+        (
+            "&copy 2020 caf&eacute au &frac12cup &para &alpha",
+            "© 2020 café au ½cup ¶ &alpha",
         ),
         ("&#0;&#xD800;&#x110000;", "\u{FFFD}\u{FFFD}\u{FFFD}"),
         ("&#99999999999;", "&#99999999999;"),
@@ -117,12 +122,64 @@ fn a_page_in_disorder_is_read_all_the_same() {
         ("a<script/>b</script>c", "ac"),
         ("<title>a<p>b", "a\nb"),
         ("</td></table></table><td>a</td>b", "a\tb"),
-        ("<svg:title>a</svg:title><SCRIPT>b</script>", "a"),
+        ("<SCRIPT/x>a</script\n>b<style>c</style/>d", "bd"),
+        // Names that only begin like these, or have a prefix, mean nothing in HTML.
+        ("<script>a</script_b>c</script:d>e</script>f", "f"),
+        (
+            "<svg:style>a</svg:style>b <st1:address>c</st1:address> d",
+            "ab c d",
+        ),
+        ("a<svg></svg><title/>b</title>c", "a\nb\nc"),
+        // A script in a comment in a script.
+        (
+            "a<script><!-- w(\"<script src=x></script>\"); b //--></script>c",
+            "ac",
+        ),
+        ("a<script><!-- b --> '<script>' </script>c", "ac"),
+        ("a<script><!-- '<scripts>' </script>c", "ac"),
+        ("a<style><!-- <style> </style>b", "ab"),
+        ("a<!-- b --!>c<!-- d -->e<!--->f<!-- > -- > g --->h", "acefh"),
+        (
+            "a<iframe>b</iframe>c<object>d</object>e<noembed>f</noembed>g<noframes>h</noframes>i",
+            "acegi",
+        ),
+        (
+            "a<template>b<template>c</template>d</template>e</template>f",
+            "aef",
+        ),
+        ("a<template>b", "a"),
+        (
+            "<p>a<template shadowrootmode=open>b<template>c</template>d</template>e",
+            "abde",
+        ),
+        (
+            "a<svg><style/><path/><title/></svg>b<svg/><title/>c</title>d",
+            "ab\nc\nd",
+        ),
         ("<é>a", "<é>a"),
         ("<svg><text><tspan>a</tspan>b</text><text>c</text></svg>", "ab\nc"),
     ] {
         assert_eq!(page(source), want, "{source}");
     }
+}
+
+/// By how it begins, whatever it is called.
+#[test]
+fn a_page_in_xml_is_read_by_xml_s_rules() {
+    let start = "<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'>";
+    let source = format!(
+        "\n{start}<head><title>T</title><script src='a.js'/><style/></head><body>a<![CDATA[<b>]]></body>"
+    );
+    assert_eq!(page(&source), "T\na<b>");
+    let source = format!(
+        "{start}<h:head><h:title>T</h:title><h:script>a</h:script></h:head><h:p>b</h:p><s:style>c</style>d\
+         <x:script><!-- '<script>' --></x:script>e"
+    );
+    assert_eq!(page(&source), "T\nb\nde");
+    // Only that: many pages say so of themselves and aren't.
+    let source =
+        "<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Strict//EN'><html xmlns='x'><script/>a</script>b";
+    assert_eq!(page(source), "b");
 }
 
 #[test]
@@ -134,6 +191,8 @@ fn only_letters_that_are_known_are_read() {
         "<meta charset=\"ISO-8859-1\">",
         "<META http-equiv=Content-Type content='text/html; charset=iso-8859-15'>",
         "<?xml version='1.0' encoding='windows-1251'?>",
+        "<meta charset=iso8859-1>",
+        "<meta charset=iso_8859-1>",
         "<!-- <meta charset=utf-8> --><meta name=charset-x content=a><meta charset = 'latin1'>",
     ] {
         assert_eq!(refused(format!("{start}é").as_bytes()), Skip::Encoding, "{start}");
@@ -152,6 +211,8 @@ fn only_letters_that_are_known_are_read() {
         "",
         "<meta charset=UTF-8>",
         "<meta charset='utf8'>",
+        "<meta charset=unicode-1-1-utf-8>",
+        "<meta charset=utf-16>",
         "<body><meta charset=x>",
         "<!-- <meta charset=x>",
     ] {
@@ -172,6 +233,14 @@ fn a_page_made_to_be_slow_is_not() {
         "<a b='",
         "<a b=\"' c='\" ",
         "<!--",
+        "<!--->",
+        "<!-- --!",
+        "<!-- -",
+        "<svg><style/>",
+        "<template>",
+        "<script><!--<script>",
+        "<x:title>",
+        "</x:",
         "<!",
         "<",
         "</",
@@ -404,6 +473,56 @@ fn what_isn_t_a_book_is_skipped() {
         assert_eq!(read_book(&bytes), Err(Skip::Binary), "{what}");
     }
     assert_eq!(epub::read(book(&[("a", "b")]).as_slice(), 100), Err(Skip::TooBig));
+}
+
+/// Comics are made like this. A title alone would make them look read.
+#[test]
+fn a_book_of_pictures_is_skipped_and_one_with_some_is_whole() {
+    let picture = "<html><head><title>1</title></head><body><img src='1.jpg' alt='x'/></body></html>";
+    assert_eq!(
+        read_book(&book(&[("a", picture), ("b", picture)])),
+        Err(Skip::Binary)
+    );
+    let text = "The Heron & I\nAda Moss\none";
+    assert_eq!(
+        read_book(&book(&[("a", picture), ("b", "one")])),
+        Ok((text.into(), true))
+    );
+}
+
+/// Links as tools write them: one that is the part's name as it is, and one page under two names.
+#[test]
+fn links_are_found_as_they_are_written_too() {
+    let items = [
+        ("a", "a%20b.html", XHTML),
+        ("b", "c.html", XHTML),
+        ("c", "c.html#two", XHTML),
+    ];
+    let list = list(&items, &["a", "b", "c"]);
+    let container = CONTAINER.replace("OEBPS/content.opf", "OE%20#1/content.opf");
+    let read = |lock: &str| {
+        read_book(&zip(&[
+            ("META-INF/container.xml", container.as_bytes()),
+            (
+                "META-INF/encryption.xml",
+                format!("<x><CipherReference URI='{lock}'/></x>").as_bytes(),
+            ),
+            ("OE%20#1/content.opf", list.as_bytes()),
+            ("OE%20#1/a%20b.html", b"one"),
+            ("OE%20#1/c.html", b"two"),
+        ]))
+    };
+    let title = "The Heron & I\nAda Moss\n";
+    assert_eq!(read("x"), Ok((format!("{title}one\ntwo"), true)));
+    assert_eq!(read("OE%20#1/a%20b.html"), Ok((format!("{title}two"), false)));
+}
+
+/// Larger than any that a person wrote: the others are still read.
+#[test]
+fn a_chapter_that_is_too_large_is_left_out() {
+    let large = " ".repeat(MAX_FILE as usize) + "a";
+    let got = read_book(&book(&[("a", &large), ("b", "one")]));
+    assert_eq!(got, Ok(("The Heron & I\nAda Moss\none".into(), false)));
 }
 
 /// A list that names a chapter over and over, or a million of them.

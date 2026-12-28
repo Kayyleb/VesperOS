@@ -24,8 +24,10 @@ const LOOK: usize = 4 << 10;
 /// a letter more: what is kept is for the caller to cut.
 pub fn read(bytes: &[u8]) -> Result<(String, bool), Skip> {
     let page = decode(bytes)?;
+    // By how it begins, as its name doesn't say: many are called `.html` and are XML, or the other way.
+    let xml = page.trim_start().starts_with("<?xml");
     let mut out = Out::default();
-    strip(&page, false, &mut out);
+    strip(&page, Kind { xml, titled: true }, &mut out);
     let all = out.text.len() < MAX_READ;
     Ok((out.text, all))
 }
@@ -39,9 +41,19 @@ pub fn decode(bytes: &[u8]) -> Result<String, Skip> {
     if !marked {
         let start = &bytes[..bytes.len().min(LOOK)];
         let readable = match charset(start).as_deref() {
-            None | Some("utf-8" | "utf8" | "us-ascii" | "ascii") => true,
+            None | Some("utf-8" | "utf8" | "unicode-1-1-utf-8" | "us-ascii" | "ascii") => true,
+            // Its letters would have two bytes each, this name too: a browser takes it for UTF-8.
+            Some("utf-16" | "utf-16le" | "utf-16be") => true,
             Some(other) => {
-                let one_byte = ["iso-8859-", "windows-125", "latin", "cp125", "macintosh"];
+                let one_byte = [
+                    "iso-8859-",
+                    "iso8859-",
+                    "iso_8859-",
+                    "windows-125",
+                    "cp125",
+                    "latin",
+                    "macintosh",
+                ];
                 one_byte.iter().any(|name| other.starts_with(name)) && bytes.is_ascii()
             }
         };
@@ -102,6 +114,8 @@ enum Tag {
     /// How a word is read, printed small above it, and what is around that.
     Reading,
     Read,
+    Drawing,
+    Template,
 }
 
 fn tag(name: &str) -> Tag {
@@ -116,54 +130,71 @@ fn tag(name: &str) -> Tag {
         "tr" | "thead" | "tbody" | "tfoot" => Tag::Row,
         "td" | "th" => Tag::Cell,
         // `noscript` is for browsers without scripts, mostly to say that they need them.
-        "script" | "style" | "noscript" | "template" | "iframe" | "object" | "noembed" | "noframes" => {
-            Tag::Raw
-        }
+        "script" | "style" | "noscript" | "iframe" | "object" | "noembed" | "noframes" => Tag::Raw,
         "title" | "textarea" | "xmp" => Tag::Words,
         "rt" | "rtc" | "rp" => Tag::Reading,
         "ruby" | "rb" => Tag::Read,
+        "svg" => Tag::Drawing,
+        "template" => Tag::Template,
         _ => Tag::Same,
     }
 }
 
-/// Puts what is text in `page` into `out`, until that is full. A page of a `book` is XML: a tag that
-/// ends with `/>` has no end tag, and there may be `<![CDATA[`. And its title is mostly the book's,
-/// again and again: that is left out.
-pub(crate) fn strip(page: &str, book: bool, out: &mut Out) {
+/// How a page is to be read.
+#[derive(Clone, Copy)]
+pub(crate) struct Kind {
+    /// By XML's rules: a tag that ends with `/>` has no end tag, a name may have a prefix, and there
+    /// may be `<![CDATA[`.
+    pub xml: bool,
+    /// Whether its title is text. That of a book's page is mostly the book's, again and again.
+    pub titled: bool,
+}
+
+/// Puts what is text in `page` into `out`, until that is full.
+pub(crate) fn strip(page: &str, kind: Kind, out: &mut Out) {
     let mut strip = Strip {
         rest: page,
+        kind,
         out,
         cells: Vec::new(),
         pre: false,
         reading: false,
+        drawing: false,
+        templates: Vec::new(),
+        hidden: 0,
         unclosed: Vec::new(),
     };
     while !strip.rest.is_empty() && !strip.out.is_full() {
-        strip.step(book);
+        strip.step();
     }
 }
 
 struct Strip<'a, 'o> {
     rest: &'a str,
+    kind: Kind,
     out: &'o mut Out,
     /// Whether this is in a cell, for each table around it.
     cells: Vec<bool>,
     pre: bool,
     reading: bool,
+    /// In a drawing (`<svg>`), where a tag may end with `/>` in any page.
+    drawing: bool,
+    /// Whether each `<template>` around this hides what is in it, and how many do.
+    templates: Vec<bool>,
+    hidden: usize,
     /// The names whose end was looked for up to the page's and isn't there. Not to be looked for
     /// again: a page of a million beginnings would take hours.
     unclosed: Vec<&'static str>,
 }
 
 /// All names whose end is looked for.
-const CLOSED: [&str; 11] = [
-    "script", "style", "noscript", "template", "iframe", "object", "noembed", "noframes", "title",
-    "textarea", "xmp",
+const CLOSED: [&str; 10] = [
+    "script", "style", "noscript", "iframe", "object", "noembed", "noframes", "title", "textarea", "xmp",
 ];
 
 impl<'a> Strip<'a, '_> {
     /// Takes text up to the next tag, or a tag.
-    fn step(&mut self, book: bool) {
+    fn step(&mut self) {
         let rest = self.rest;
         let Some(tag) = rest.strip_prefix('<') else {
             let end = rest.find('<').unwrap_or(rest.len());
@@ -172,13 +203,8 @@ impl<'a> Strip<'a, '_> {
             return;
         };
         if let Some(comment) = tag.strip_prefix("!--") {
-            // `<!-->` is a whole one. One without an end hides all that follows, as in a browser.
-            self.rest = if let Some(after) = comment.strip_prefix('>') {
-                after
-            } else {
-                after(comment, "-->")
-            };
-        } else if let Some(data) = tag.strip_prefix("![CDATA[").filter(|_| book) {
+            self.rest = after_comment(comment);
+        } else if let Some(data) = tag.strip_prefix("![CDATA[").filter(|_| self.kind.xml) {
             let end = data.find("]]>").unwrap_or(data.len());
             self.plain(&data[..end]);
             self.rest = after(data, "]]>");
@@ -186,7 +212,7 @@ impl<'a> Strip<'a, '_> {
             let end = tag.find('>').unwrap_or(tag.len());
             // A document type with entities of its own, which aren't followed.
             self.rest = match tag[..end].contains('[') {
-                true if book => after(after(tag, "]"), ">"),
+                true if self.kind.xml => after(after(tag, "]"), ">"),
                 _ => after(tag, ">"),
             };
         } else if let Some(name) = tag.strip_prefix('/') {
@@ -197,23 +223,16 @@ impl<'a> Strip<'a, '_> {
                 self.rest = after(name, ">");
             }
         } else if tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            let (name, whole) = self.tag(tag);
-            let whole = whole && book;
-            if name == "title" && book && !whole {
-                if let Some((_, rest)) = self.up_to_end(&name) {
-                    self.rest = rest;
-                }
-                return;
-            }
-            self.start(&name, whole);
+            let (name, attributes) = self.tag(tag);
+            self.start(&name, attributes);
         } else {
             self.words("<");
             self.rest = tag;
         }
     }
 
-    /// Takes a tag from its name on. Its name, and whether it ends with `/>`.
-    fn tag(&mut self, from: &'a str) -> (String, bool) {
+    /// Takes a tag from its name on. Its name, and what is after that.
+    fn tag(&mut self, from: &'a str) -> (String, &'a str) {
         let end = from.find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>');
         let (name, inside) = from.split_at(end.unwrap_or(from.len()));
         // The first `>` that isn't in a value's quotes.
@@ -234,13 +253,26 @@ impl<'a> Strip<'a, '_> {
             }
         }
         self.rest = inside.get(at + 1..).unwrap_or("");
-        let whole = at > 0 && bytes.get(at) == Some(&b'>') && bytes[at - 1] == b'/';
-        // A prefix, as some books have.
-        let name = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
-        (name, whole)
+        // A prefix, as some books have. To a browser such a name means nothing in HTML.
+        let name = match name.split_once(':') {
+            Some((_, after)) if self.kind.xml => after,
+            _ => name,
+        };
+        // One that never ends is nothing but its name.
+        (
+            name.to_ascii_lowercase(),
+            if at < bytes.len() { &inside[..at] } else { "" },
+        )
     }
 
-    fn start(&mut self, name: &str, whole: bool) {
+    fn start(&mut self, name: &str, attributes: &str) {
+        let whole = attributes.ends_with('/') && (self.kind.xml || self.drawing);
+        if name == "title" && !self.kind.titled {
+            if let Some((_, rest)) = self.up_to_end(name).filter(|_| !whole) {
+                self.rest = rest;
+            }
+            return;
+        }
         let tag = tag(name);
         self.reading = match tag {
             Tag::Reading => !whole,
@@ -249,6 +281,14 @@ impl<'a> Strip<'a, '_> {
         };
         match tag {
             Tag::Same | Tag::Read | Tag::Reading => {}
+            Tag::Drawing => self.drawing = !attributes.ends_with('/'),
+            Tag::Template if whole => {}
+            Tag::Template => {
+                // Programs that save pages write what is shown in such ones, too.
+                let hides = !attributes.to_ascii_lowercase().contains("shadowrootmode");
+                self.templates.push(hides);
+                self.hidden += usize::from(hides);
+            }
             Tag::Line => self.line(),
             Tag::Pre => {
                 self.line();
@@ -286,9 +326,14 @@ impl<'a> Strip<'a, '_> {
     }
 
     fn end(&mut self, name: &str) {
-        match tag(name) {
-            Tag::Same | Tag::Raw => {}
-            Tag::Read | Tag::Reading => self.reading = false,
+        let tag = tag(name);
+        if tag != Tag::Same {
+            self.reading = false;
+        }
+        match tag {
+            Tag::Same | Tag::Raw | Tag::Read | Tag::Reading => {}
+            Tag::Drawing => self.drawing = false,
+            Tag::Template => self.hidden -= usize::from(self.templates.pop() == Some(true)),
             Tag::Line | Tag::Words => self.line(),
             Tag::Pre => {
                 self.line();
@@ -312,14 +357,27 @@ impl<'a> Strip<'a, '_> {
         if self.unclosed.contains(known) {
             return None;
         }
-        let rest = self.rest;
-        for (at, _) in rest.match_indices("</") {
-            let end = &rest[at + 2..];
-            let same = end
-                .get(..name.len())
-                .is_some_and(|n| n.eq_ignore_ascii_case(name));
-            if same && !end[name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-') {
-                return Some((&rest[..at], after(end, ">")));
+        let (rest, xml) = (self.rest, self.kind.xml);
+        // A script may write another, in a comment as old ones have: that one's end isn't its own.
+        let nests = name == "script";
+        let (mut comment, mut inner) = (false, false);
+        for (at, _) in rest.match_indices(['<', '-']) {
+            let text = &rest[at..];
+            if let Some(end) = text.strip_prefix("</") {
+                if is_named(end, name, xml) {
+                    if !inner {
+                        return Some((&rest[..at], after(end, ">")));
+                    }
+                    inner = false;
+                }
+            } else if !nests {
+                continue;
+            } else if text.starts_with("<!--") {
+                comment = true;
+            } else if text.starts_with("-->") {
+                (comment, inner) = (false, false);
+            } else if comment && text.starts_with('<') && is_named(&text[1..], name, false) {
+                inner = true;
             }
         }
         self.unclosed.push(known);
@@ -368,7 +426,7 @@ impl<'a> Strip<'a, '_> {
     }
 
     fn plain(&mut self, text: &str) {
-        if self.reading {
+        if self.reading || self.hidden > 0 {
             return;
         }
         // Where a word may be cut at a line's end: it is still one word.
@@ -385,6 +443,31 @@ impl<'a> Strip<'a, '_> {
             }
         }
     }
+}
+
+/// Whether a tag whose name begins `text` is called `name`; with any prefix, if it is XML.
+fn is_named(text: &str, name: &str, xml: bool) -> bool {
+    let ends = |c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>');
+    // No further than the next tag, or a page of nothing but beginnings would take hours.
+    let prefix = text.find(|c: char| ends(c) || matches!(c, ':' | '<'));
+    let text = match prefix {
+        Some(at) if xml && text[at..].starts_with(':') => &text[at + 1..],
+        _ => text,
+    };
+    text.get(..name.len())
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        && (text.len() == name.len() || text[name.len()..].starts_with(ends))
+}
+
+/// What comes after a comment, whose `<!--` is before `text`. As in a browser: `<!-->` and `<!--->`
+/// are whole ones, `--!>` ends one too, and one without an end hides all that follows.
+fn after_comment(text: &str) -> &str {
+    if let Some(after) = text.strip_prefix('>').or(text.strip_prefix("->")) {
+        return after;
+    }
+    let mut ends = text.match_indices('>').map(|(at, _)| text.split_at(at));
+    let end = ends.find(|(before, _)| before.ends_with("--") || before.ends_with("--!"));
+    end.map_or("", |(_, after)| &after[1..])
 }
 
 /// What comes after the first `end` in `text`; nothing if there is none.
@@ -420,16 +503,13 @@ fn reference(text: &str) -> Option<(char, usize)> {
         let known = NAMES.binary_search_by_key(&name, |(n, _)| n).ok()?;
         return Some((NAMES[known].1, end + 1));
     }
-    // These also count without the sign after them, even in the middle of a word.
-    let bare = [
-        ("amp", '&'),
-        ("lt", '<'),
-        ("gt", '>'),
-        ("quot", '"'),
-        ("nbsp", ' '),
-    ];
-    let (name, c) = bare.into_iter().find(|(n, _)| name.starts_with(n))?;
-    Some((c, name.len()))
+    // The older of them, those up to 255, also count without the sign after them, even in the
+    // middle of a word. The longest are six letters.
+    (2..=name.len().min(6)).rev().find_map(|len| {
+        let known = NAMES.binary_search_by_key(&&name[..len], |(n, _)| n).ok()?;
+        let (name, c) = NAMES[known];
+        (c <= '\u{FF}' && name != "apos").then_some((c, len))
+    })
 }
 
 /// What Windows' numbers 128 to 159 stand for (its code page 1252).

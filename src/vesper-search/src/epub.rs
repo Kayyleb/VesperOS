@@ -7,8 +7,8 @@
 //! that list names outside the archive is never opened, and chapters that a shop has locked are
 //! left out.
 //!
-//! No `HashMap` here: it asks the system for random numbers, and the helper is ended for that
-//! (`confine`).
+//! No `HashMap` here: it asks for random numbers, for which Debian's C library blocks signals, and
+//! the helper is ended for that call (`confine`).
 //!
 //! Author: Kayyleb
 //! Created: 2026-12-28
@@ -43,25 +43,51 @@ pub fn read(source: &(impl Source + ?Sized), most: u64) -> Result<(String, bool)
 
 fn book<S: Source + ?Sized>(zip: &Zip<'_, S>) -> Result<(String, bool), Skip> {
     let part = |name: &str| zip.member(zip.find(name.as_bytes())?).map(BufReader::new);
+    // A link's name in the archive. Some tools write a link as the name is, `%20` and all.
+    let named = |folder: &str, link: &str| {
+        let name = inside(folder, link);
+        match zip.find(name.as_bytes()) {
+            None => Some(format!("{folder}{link}")).filter(|n| zip.find(n.as_bytes()).is_some()),
+            Some(_) => Some(name),
+        }
+    };
     // What an archive is, this says; its `mimetype` is missing in some.
     let container = part("META-INF/container.xml").ok_or(Skip::Binary)?;
-    let list = first_book(container).ok_or(Skip::Binary)?;
+    let list = first_book(container).and_then(|link| named("", &link));
+    let list = list.ok_or(Skip::Binary)?;
     let mut out = Out::default();
     let chapters = chapters(part(&list).ok_or(Skip::Binary)?, &mut out);
-    if chapters.is_empty() {
-        return Err(Skip::Binary);
-    }
-    let locked = part("META-INF/encryption.xml").map_or_else(BTreeSet::new, locked);
     let folder = list.rfind('/').map_or("", |i| &list[..=i]);
     let mut all = true;
-    let mut read = false;
+    let mut seen = BTreeSet::new();
+    let mut pages = Vec::new();
     for chapter in chapters {
-        let name = inside(folder, &chapter);
-        let page = (!locked.contains(&name)).then(|| part(&name)).flatten();
-        match page.and_then(chapter_text) {
-            Some(page) => {
-                html::strip(&page, true, &mut out);
-                read = true;
+        match named(folder, &chapter) {
+            // Each once: a list may name a page twice, for two of its parts.
+            Some(name) if seen.insert(name.clone()) => pages.push(name),
+            Some(_) => {}
+            None => all = false,
+        }
+    }
+    let mut open = seen;
+    if let Some(list) = part("META-INF/encryption.xml") {
+        leave_locked(list, &mut open);
+    }
+    let mut read = false;
+    for page in pages {
+        let text = open.contains(&page).then(|| part(&page)).flatten();
+        match text.and_then(chapter_text) {
+            Some(text) => {
+                let before = out.text.len();
+                html::strip(
+                    &text,
+                    html::Kind {
+                        xml: true,
+                        titled: false,
+                    },
+                    &mut out,
+                );
+                read |= out.text.len() > before;
             }
             None => all = false,
         }
@@ -70,7 +96,7 @@ fn book<S: Source + ?Sized>(zip: &Zip<'_, S>) -> Result<(String, bool), Skip> {
         }
         out.gap('\n');
     }
-    // A title alone would make the book look read.
+    // Locked, or nothing but pictures: a title alone would make the book look read.
     if !read {
         return Err(Skip::Binary);
     }
@@ -99,7 +125,7 @@ fn first_book(container: impl BufRead) -> Option<String> {
         if e.local_name().as_ref() == b"rootfile"
             && attribute(&e, b"media-type").is_none_or(|t| t == "application/oebps-package+xml")
         {
-            return attribute(&e, b"full-path").map(|p| inside("", &p));
+            return attribute(&e, b"full-path");
         }
     }
     None
@@ -145,18 +171,19 @@ fn chapters(list: impl BufRead, out: &mut Out) -> Vec<String> {
     chapters
 }
 
-/// The parts that can't be read without a key.
-fn locked(list: impl BufRead) -> BTreeSet<String> {
+/// Takes the parts that can't be read without a key out of `open`.
+fn leave_locked(list: impl BufRead, open: &mut BTreeSet<String>) {
     let mut xml = Xml::new(list);
-    let mut locked = BTreeSet::new();
     while let Ok(Some(event)) = xml.next() {
         if let Event::Start(e) | Event::Empty(e) = event {
-            if e.local_name().as_ref() == b"CipherReference" && locked.len() < MAX_PARTS {
-                locked.extend(attribute(&e, b"URI").map(|at| inside("", &at)));
+            if e.local_name().as_ref() == b"CipherReference" {
+                if let Some(at) = attribute(&e, b"URI") {
+                    open.remove(&inside("", &at));
+                    open.remove(&at);
+                }
             }
         }
     }
-    locked
 }
 
 /// The name in the archive that `link` stands for in a page in `folder`: `../text/one%20two.html#top`

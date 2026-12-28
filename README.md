@@ -52,8 +52,8 @@ called **Vesper**.
   Baloo Settings.
 - **Search inside documents (in progress, off by default):** Vesper's own search can also find
   text files, Word, Excel, PowerPoint and LibreOffice documents, EPUB books and saved web pages
-  by what they say, all on this computer. In Settings, File Search, choose Vesper's search, then turn on "Search inside
-  documents". It first says what is read and where the copy is kept.
+  by what they say, all on this computer. In Settings, File Search, choose Vesper's search, then
+  turn on "Search inside documents". It first says what is read and where the copy is kept.
 
 <p>
   <img src="docs/screenshots/launcher-documents.png" alt="The launcher finds Trip notes.txt by the word sunscreen in its text" width="49%">
