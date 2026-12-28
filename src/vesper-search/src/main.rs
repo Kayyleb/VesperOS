@@ -53,8 +53,8 @@ ctl     file search's controls: through the daemon when it runs, else on the
         while the computer is plugged in and nobody uses it, so that they are found by what
         they say; content off deletes their text; content limit is how large that index may
         get, 64 to 65536, before the oldest documents make room; content types is what is read,
-        of text and office (Word, Excel, PowerPoint and LibreOffice), with a comma between
-        them, or all; content snippets off shows files found by their text without a line of
+        of text, office (Word, Excel, PowerPoint and LibreOffice), ebook (EPUB) and html (web
+        pages), with a comma between them, or all; content snippets off shows files found by their text without a line of
         it; content exclude is a folder whose files are found by name, but whose text isn't
         read
 --content  also reads the text documents and keeps their text beside FILE, never those

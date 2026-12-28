@@ -36,11 +36,11 @@ use std::time::{Duration, Instant};
 use crate::confine::Confined;
 use crate::never_read::{secret_table, secret_text};
 
-/// Text files over this many bytes aren't read: logs and data dumps.
+/// Text files and web pages over this many bytes aren't read: logs and data dumps.
 pub const MAX_FILE: u64 = 16 << 20;
-/// Nor office files over this many. Most of a large one is pictures, which aren't unpacked.
+/// Nor office files and books over this many. Most of a large one is pictures, which aren't unpacked.
 pub const MAX_OFFICE: u64 = 256 << 20;
-/// Bytes read from a text file's start, and of text from an office file.
+/// Bytes read from a text file's start, and of text from any other.
 pub const MAX_READ: usize = 2 << 20;
 /// Bytes of text taken from one file.
 pub const MAX_TEXT: usize = 1 << 20;
@@ -74,15 +74,21 @@ pub enum Group {
     Text,
     /// Word, Excel, PowerPoint and LibreOffice files ([`crate::office`]).
     Office,
+    /// EPUB books ([`crate::epub`]).
+    Ebook,
+    /// Web pages ([`crate::html`]).
+    Html,
 }
 
 impl Group {
-    pub const ALL: [Group; 2] = [Group::Text, Group::Office];
+    pub const ALL: [Group; 4] = [Group::Text, Group::Office, Group::Ebook, Group::Html];
 
     fn number(self) -> u8 {
         match self {
             Group::Text => 1,
             Group::Office => 2,
+            Group::Ebook => 3,
+            Group::Html => 4,
         }
     }
 
@@ -91,26 +97,29 @@ impl Group {
         match self {
             Group::Text => "text",
             Group::Office => "office",
+            Group::Ebook => "ebook",
+            Group::Html => "html",
         }
     }
 
     /// The largest file that is read.
     pub fn max_file(self) -> u64 {
         match self {
-            Group::Text => MAX_FILE,
-            Group::Office => MAX_OFFICE,
+            Group::Text | Group::Html => MAX_FILE,
+            Group::Office | Group::Ebook => MAX_OFFICE,
         }
     }
 
     /// Whether a helper that has read such a file reads no other: these are the files that could
-    /// take it over, and then it could say what it likes about the next.
+    /// take it over, and then it could say what it likes about the next. They need others' code
+    /// to be unpacked; a web page is only letters, as text is.
     pub fn is_last(self) -> bool {
-        self != Group::Text
+        matches!(self, Group::Office | Group::Ebook)
     }
 
     /// Whether `text`, all that was read of a file, holds a key, a password export or a token.
     pub fn holds_secret(self, text: &str) -> bool {
-        secret_text(text) || (self == Group::Office && secret_table(text))
+        secret_text(text) || (self != Group::Text && secret_table(text))
     }
 
     /// Its reader's version. One that would read a file otherwise, or take another text for a
@@ -118,7 +127,7 @@ impl Group {
     /// again.
     pub fn version(self) -> i64 {
         match self {
-            Group::Text | Group::Office => 1,
+            Group::Text | Group::Office | Group::Ebook | Group::Html => 1,
         }
     }
 }

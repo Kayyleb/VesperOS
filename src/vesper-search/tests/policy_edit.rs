@@ -52,8 +52,8 @@ fn toggles_report_whether_they_changed_anything() {
 fn types_are_chosen_by_name_and_all_of_them_is_no_choice() {
     let types = |names: &[&str]| Edit::ContentTypes(names.iter().map(|n| n.to_string()).collect());
     let mut p = policy();
-    assert_eq!(p.content_type_names(), ["text", "office"]);
-    assert_eq!(p.edit(types(&["office", "text"])), Ok(false));
+    assert_eq!(p.content_type_names(), ["text", "office", "ebook", "html"]);
+    assert_eq!(p.edit(types(&["html", "office", "ebook", "text"])), Ok(false));
     assert_eq!(p.edit(types(&["office", "office"])), Ok(true));
     assert_eq!(p.content_types, Some(vec![Group::Office]));
     assert_eq!(p.content_type_names(), ["office"]);
@@ -63,7 +63,7 @@ fn types_are_chosen_by_name_and_all_of_them_is_no_choice() {
     }
     assert_eq!(p.content_types, Some(vec![Group::Office]));
     // Types that are added later are read too then.
-    assert_eq!(p.edit(types(&["office", "text"])), Ok(true));
+    assert_eq!(p.edit(types(&["html", "office", "ebook", "text"])), Ok(true));
     assert_eq!(p.content_types, None);
     // The error says what there is.
     let text = EditError::UnknownType.to_string();

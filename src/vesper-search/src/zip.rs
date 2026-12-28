@@ -1,8 +1,9 @@
 //! zip.rs
 //!
-//! Reads single files out of a ZIP archive, for office documents (`office.rs`). Runs in the
-//! locked-down helper (`extract_worker`), on bytes from anywhere: every number in the archive is
-//! taken for a lie until it is checked, and there is a limit to all that is unpacked.
+//! Reads single files out of a ZIP archive, for office documents (`office.rs`) and books
+//! (`epub.rs`). Runs in the locked-down helper (`extract_worker`), on bytes from anywhere: every
+//! number in the archive is taken for a lie until it is checked, and there is a limit to all that
+//! is unpacked.
 //!
 //! Only what documents need: stored and deflated members, found by the list at the archive's end
 //! (the one that office programs go by too). No encryption, no archives in parts. ZIP64 is read,

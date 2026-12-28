@@ -31,7 +31,7 @@ use crate::store::{Result, Store, ext_of, fold};
 use crate::walk::{open_at, open_dir};
 
 /// Types that count as plain text in shared-mime-info and aren't read, with every type below
-/// them: XML and web pages (they need readers of their own), mail, calendars and contacts (the
+/// them: XML, web pages (they have a reader of their own), mail, calendars and contacts (the
 /// owner's decision), settings that are there to hold a password, and things that are only
 /// written in letters, such as PostScript.
 const NOT_TEXT: &[&str] = &[
@@ -100,6 +100,9 @@ const OFFICE: &[&str] = &[
     "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
 ];
 
+/// Web pages, also those written as XML. Not one file with all that belongs to it (`.mhtml`).
+const HTML: &[&str] = &["text/html", "application/xhtml+xml"];
+
 /// The group of a file called `name`, or None if it isn't a document that is read.
 pub fn group_of(table: &MimeTable, name: &[u8]) -> Option<Group> {
     let lname = fold(name);
@@ -109,6 +112,12 @@ pub fn group_of(table: &MimeTable, name: &[u8]) -> Option<Group> {
     let mime = table.type_of(name);
     if OFFICE.iter().any(|office| mime.eq_ignore_ascii_case(office)) {
         return Some(Group::Office);
+    }
+    if mime.eq_ignore_ascii_case("application/epub+zip") {
+        return Some(Group::Ebook);
+    }
+    if HTML.iter().any(|html| mime.eq_ignore_ascii_case(html)) {
+        return Some(Group::Html);
     }
     // Pictures, models and playlists written as text aren't something to read either.
     let document = mime.starts_with("text/") || mime.starts_with("application/");

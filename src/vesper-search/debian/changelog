@@ -1,3 +1,10 @@
+vesper-search (0.1.17-1+deb13) trixie; urgency=medium
+
+  * Search inside documents also reads EPUB books and saved web pages.
+    Switched on, it reads those that are there now, unless types were chosen.
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 01:09:22 +0000
+
 vesper-search (0.1.16-1+deb13) trixie; urgency=medium
 
   * The text around a match in a document can be hidden from the results:
