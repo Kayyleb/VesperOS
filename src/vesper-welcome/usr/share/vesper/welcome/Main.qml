@@ -12,8 +12,9 @@
 //   still on the zone the installer starts with), --report-shown (started at login: record
 //   that it was seen once it is on screen).
 // Commands are fixed strings below, run by Plasma's "executable" engine; nothing typed
-// reaches them. Nothing is fetched from the network. The files this needs are checked at
-// build time (config/hooks/live/0450-vesper-welcome.hook.chroot).
+// reaches them. Nothing is fetched from the network, unless somebody clicks Install on the card
+// for LibreOffice (Office.qml). The files this needs are checked at build time
+// (config/hooks/live/0450-vesper-welcome.hook.chroot).
 //
 // Author: Kayyleb
 // Created: 2026-12-21

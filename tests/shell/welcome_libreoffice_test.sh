@@ -34,7 +34,7 @@ FAKE
 chmod +x "$work/bin/systemd-run"
 echo 'def require_version(*_): pass' >"$work/lib/gi/__init__.py"
 # Flatpak's library: three downloads (300, 100 and 600 bytes), LibreOffice last. $PLAN says what
-# goes wrong: "PART DOMAIN CODE", or "add DOMAIN CODE" before anything is downloaded.
+# goes wrong: "PART DOMAIN CODE", also several, or "add DOMAIN CODE" before anything is downloaded.
 cat >"$work/lib/gi/repository/__init__.py" <<'FAKE'
 import os, time
 from pathlib import Path
@@ -85,8 +85,9 @@ class Transaction:
             self.calls["new-operation"](self, operation, progress)
             progress.at(50)
             progress.at(20)
-            if self.plan and self.plan[0] in operation.get_ref():
-                if not self.calls["operation-error"](self, operation, Failure(*self.plan[1:]), 0):
+            error = next((self.plan[i + 1:i + 3] for i in range(0, len(self.plan), 3) if self.plan[i] in operation.get_ref()), None)
+            if error:
+                if not self.calls["operation-error"](self, operation, Failure(*error), 0):
                     raise Failure("flatpak", "ABORTED")
                 continue
             progress.at(100)
@@ -102,6 +103,7 @@ FAKE
 cat >"$work/lib/socket.py" <<'FAKE'
 import os
 def create_connection(address, timeout):
+    open(os.environ["WORK"] + "/asked", "a").close()
     assert address == ("dl.flathub.org", 443)
     if os.path.exists(os.environ["WORK"] + "/offline"): raise OSError("no route")
     class Connection:
@@ -145,6 +147,7 @@ mkdir -p "$work/home/.local/share/flatpak/app/org.libreoffice.LibreOffice"
 : >"$work/home/.local/share/flatpak/app/org.libreoffice.LibreOffice/current"
 is installed "installed for this person only"
 rm -r "$work/home/.local"
+[ ! -e "$work/asked" ] || fail 'it asked Flathub, though nothing had gone wrong'
 
 # What can go wrong, and that the next try starts anew.
 while IFS='|' read -r plan network expected; do
@@ -164,6 +167,8 @@ app/ io TIMED_OUT||failed other
 add flatpak REMOTE_REF_NOT_FOUND|offline|failed offline
 Platform io FAILED|offline|failed offline
 Locale io FAILED||installed
+Locale io FAILED app/ flatpak OUT_OF_SPACE||failed space
+Platform io FAILED app/ flatpak SKIPPED||failed other
 add flatpak ALREADY_INSTALLED||available
 EOF
 unset PLAN

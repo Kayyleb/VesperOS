@@ -60,6 +60,8 @@ done
 [ -x "$root/usr/bin/vesper-settings" ] || fail "missing /usr/bin/vesper-settings"
 # What the Look page asks and changes the colors with.
 [ -x "$root/usr/bin/vesper-appearance" ] || fail "missing /usr/bin/vesper-appearance"
+# What installs LibreOffice; under another name the page would just leave it out.
+grep -qF '"/usr/lib/vesper/welcome-libreoffice"' "$qml" || fail "$qml does not run welcome-libreoffice"
 # The settings pages its buttons open, where kcmshell6 looks for them.
 for page in kcm_networkmanagement kcm_clock; do
 	grep -qF "\"kcmshell6 $page\"" "$qml" || fail "$qml does not open $page"
@@ -85,9 +87,6 @@ found=$(find "$root"/usr/lib/*/qt6/plugins/plasma5support/dataengine -name 'plas
 # here; -1 means its module didn't load, and the Network page would never know the
 # connection's state.
 if [ -z "$root" ]; then
-	# What installs LibreOffice needs Flatpak's library for Python.
-	python3 -c 'import gi; gi.require_version("Flatpak", "1.0"); from gi.repository import Flatpak' ||
-		fail "Flatpak's library for Python does not load (gir1.2-flatpak-1.0)"
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	cp "$pages"/*.qml "$pages"/*.svg "$tmp/"
@@ -98,6 +97,34 @@ Main {
 }
 QML
 	mkdir -m 700 "$tmp/run"
+	# What installs LibreOffice knows Flatpak's library by names that only show when they are used:
+	# give it errors of the real library, one for each answer. Nobody is asked for the last one.
+	XDG_RUNTIME_DIR=$tmp/run python3 -B - "$root/usr/lib/vesper/welcome-libreoffice" <<'PY' ||
+import sys
+from importlib import machinery, util
+import gi
+gi.require_version("Flatpak", "1.0")
+from gi.repository import Flatpak, Gio, GLib
+
+class Offline:
+    @staticmethod
+    def create_connection(*_, **__):
+        raise OSError
+
+loader = machinery.SourceFileLoader("helper", sys.argv[1])
+helper = util.module_from_spec(util.spec_from_loader("helper", loader))
+loader.exec_module(helper)
+helper.socket = Offline
+flatpak, files, bus = Flatpak.Error.quark(), Gio.io_error_quark(), Gio.dbus_error_quark()
+for domain, code, answer in ((flatpak, Flatpak.Error.OUT_OF_SPACE, "space"), (files, Gio.IOErrorEnum.NO_SPACE, "space"),
+                             (flatpak, Flatpak.Error.PERMISSION_DENIED, "refused"), (bus, Gio.DBusError.ACCESS_DENIED, "refused"),
+                             (files, Gio.IOErrorEnum.FAILED, "offline")):
+    got = helper.reason(GLib.Error.new_literal(domain, "made up", code), Flatpak.Error, Gio)
+    if got != answer:
+        sys.exit(f"{code}: {got}, not {answer}")
+Flatpak.Transaction.new_for_installation, Flatpak.Transaction.add_install, Flatpak.Error.ALREADY_INSTALLED
+PY
+		fail "welcome-libreoffice and Flatpak's library for Python don't fit (gir1.2-flatpak-1.0)"
 	for mode in first-login live; do
 		if ! out=$(cd "$tmp" && HOME=$tmp XDG_RUNTIME_DIR=$tmp/run XDG_CACHE_HOME=$tmp/cache \
 			XDG_CONFIG_HOME=$tmp/config XDG_DATA_HOME=$tmp/data QML_DISABLE_DISK_CACHE=1 \

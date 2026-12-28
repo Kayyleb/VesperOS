@@ -95,6 +95,8 @@ def install():
         if said() != before:
             return
         time.sleep(0.1)
+    if running():
+        return
     status.write_text("failed other\n")
     sys.exit("welcome-libreoffice: the installation did not start")
 
@@ -193,7 +195,10 @@ def run():
             if error.matches(Flatpak.Error.quark(), Flatpak.Error.ALREADY_INSTALLED):
                 say("installed")
                 return 0
-            say("failed " + (why[0] if why else reason(error, Flatpak.Error, Gio)))
+            # What it went on after ("other") matters less than what stopped it; when one of its
+            # parts did, the error of LibreOffice itself is only that it was skipped.
+            why = why or [reason(error, Flatpak.Error, Gio)]
+            say("failed " + next((one for one in why if one != "other"), "other"))
             return 1
         say("installed")
         return 0

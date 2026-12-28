@@ -157,12 +157,11 @@ runs there).
    files. If the choice was already made (another user, or Settings), the page shows it
    and points to Settings. Welcome only shows and records; tiers, downloads and state
    belong to M4.
-6. **Apps and updates** (built). Discover is the app store, with Flathub; what's preinstalled;
-   installing needs the internet. **Open Discover** and LibreOffice with
+6. **Apps and updates** (built). Discover is the app store, with Flathub. **Open Discover** and LibreOffice with
    **Install from Flathub** (owner decision). `welcome-libreoffice` installs it for everyone, as
    Discover does, which then updates it; an administrator isn't asked for a password, others are.
    It runs in a unit of its own and goes on when Welcome closes. The card shows the progress, or
-   that Flathub can't be reached, the disk is full, or it wasn't allowed. No Flathub, no card.
+   that Flathub couldn't be reached, the disk was full, or it wasn't allowed. No Flathub, no card.
    Updates: until the Vesper repository exists (`docs/plans/updates.md`): Debian's,
    Brave's and Flathub's updates come through Discover; Vesper's own parts update by
    reinstalling from a newer ISO (the README's wording). Once

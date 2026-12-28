@@ -39,8 +39,9 @@ Rectangle {
         case "installed": return "Installed. You'll find it in the launcher.";
         case "failed":
             switch (reason) {
-            case "offline": return "Flathub can't be reached. Connect to the internet, then try again.";
-            case "space": return "There isn't enough room on the disk. It needs about 3 GB.";
+            // In the past tense: it may have been hours ago.
+            case "offline": return "Flathub couldn't be reached. Connect to the internet, then try again.";
+            case "space": return "There wasn't enough room on the disk. It needs about 3 GB.";
             case "refused": return "Not installed. That needs an administrator's password.";
             default: return "That didn't work. Discover can install it too.";
             }
@@ -76,7 +77,8 @@ Rectangle {
     function answered(text) {
         const said = text.trim().split(" ");
         asking = "";
-        percent = said[0] === "installing" ? Number(said[1]) || 0 : 0;
+        // Never back: an answer can fall into the moment in which the helper writes the next one.
+        percent = said[0] === "installing" ? Math.max(percent, Number(said[1]) || 0) : 0;
         reason = said[0] === "failed" ? said[1] || "" : "";
         stage = ["available", "installing", "installed", "failed"].includes(said[0]) ? said[0] : "unavailable";
     }
@@ -116,6 +118,7 @@ Rectangle {
 
     GridLayout {
         id: row
+        visible: office.opacity > 0 // Else a screen reader would still find what is in it.
         anchors.fill: parent
         anchors.margins: office.unit
         columnSpacing: office.unit

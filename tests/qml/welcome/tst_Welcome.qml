@@ -1091,6 +1091,8 @@ Item {
                 officeSays("installing 63")
                 tryCompare(office, "percent", 63, 5000, "it asks again by itself")
                 verify(bar.children[0].width > earlier * 3)
+                office.answered("installing 0")
+                compare(office.percent, 63, "never back")
                 // On another page nobody asks; back here, it is up to date.
                 app.go("tour")
                 officeSays("installed")
@@ -1103,7 +1105,7 @@ Item {
             }
 
             function test_office_says_what_went_wrong_data() {
-                return [{ tag: "offline", word: "Flathub can't be reached" }, { tag: "space", word: "room on the disk" },
+                return [{ tag: "offline", word: "Flathub couldn't be reached" }, { tag: "space", word: "room on the disk" },
                         { tag: "refused", word: "administrator" }, { tag: "other", word: "Discover" }]
             }
             function test_office_says_what_went_wrong(data) {
@@ -1160,6 +1162,7 @@ Item {
                 openApps("unavailable")
                 compare(office.opacity, 0)
                 verify(!office.enabled && office.Accessible.ignored)
+                verify(!button("officeStatus").visible, "a screen reader doesn't find its words")
                 app.focusHeading()
                 keyClick(Qt.Key_Tab)
                 compare(app.activeFocusItem.objectName, "pageButton0", "Tab passes it by")
