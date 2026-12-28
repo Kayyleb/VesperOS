@@ -1,0 +1,24 @@
+Source: vesper-defaults
+Section: kde
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-defaults
+Architecture: all
+# The look that kdeglobals names (vesper-theme, with the Inter font) and its font for code
+# (Noto Mono, in fonts-noto-mono).
+Depends:
+ fonts-noto-mono,
+ vesper-theme,
+ ${misc:Depends},
+Description: Vesper's default settings
+ What a new user of Vesper starts with: the look and the fonts, the default
+ browser, file search by name, and when Discover first looks for updates.
+ Everybody's own settings always win.
+ .
+ Also turns hibernation off, which Vesper's disk layout can't use.

@@ -64,7 +64,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
-| `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
+| `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, and when Discover first looks for updates. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -169,7 +169,8 @@ Rules:
 - Programs move from `/usr/local/bin` to `/usr/bin` or `/usr/lib/vesper` (packages never
   own `/usr/local`).
 - Files go under `/usr` wherever the program reads them from there. `/etc` only for what
-  must be there, declared as conffiles (debhelper does that; so far GRUB's setting and Welcome's login entry).
+  must be there, declared as conffiles (debhelper does that; so far GRUB's setting, Welcome's login entry and
+  the defaults in `/etc/xdg`).
 - **No file another package owns, and no editing other packages' files.**
   - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
     now, because apt needs both before it can resolve `brave-origin`. On the installed
@@ -186,6 +187,14 @@ Rules:
   - GRUB (done): only `/etc/default/grub.d/vesper.cfg`, then `update-grub` in `postinst` when
     `/boot/grub/grub.cfg` exists, and again on purge. Never `GRUB_DISTRIBUTOR`: the
     installer sets it, and grub's postinst picks the EFI folder from it.
+- **Another package's login entry** (`/etc/xdg/autostart`, a conffile) is never edited: with a
+  changed one, that package's next change of it stops the update with a question. systemd makes a
+  unit from each entry, so a drop-in beside it (`/usr/lib/systemd/user/app-NAME@autostart.service.d/`)
+  changes what runs (done for Discover's notifier; tried on trixie).
+- **`/etc/skel` stays the image's:** what is there reaches new users only, never by an update, and
+  Debian's rules keep packages out of it. It holds one file, for Dolphin to show hidden files.
+- **State stays state:** ufw switched on, AppArmor's service, the masked firmware timer and the
+  Flathub remote are set once in the image and are then the system's own, so no package holds them.
 - os-release (done): diverted by the package: `dpkg-divert --package vesper-branding
   --no-rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`,
   kept on upgrade, removed in `postrm` on remove and on a failed first install
@@ -199,8 +208,7 @@ Rules:
   - Tested on a booted system: the update of `base-files` from 13.8+deb13u7 to u8 leaves
     Vesper's file alone, an update of `vesper-branding` keeps `BUILD_ID`, and purging it
     restores the newest Debian file.
-- The Flathub remote ships in `/usr/share/flatpak/remotes.d/` (a vendor default the
-  user's `/etc` can override); no network in a maintainer script.
+- No network in a maintainer script.
 - What a hook does at build time moves into the package build (rendering, fetching) or
   its maintainer scripts. Scripts must be idempotent and work with no running init system
   (they run in the image chroot too). First-install policy stays in the image or
@@ -370,8 +378,9 @@ release could change them on installed machines.
    `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
-   `vesper-branding`, `vesper-launcher`, `vesper-settings` and `vesper-welcome` first
-   (done), then `vesper-defaults`. Each gets its `Depends` and the ownership checks
+   `vesper-branding`, `vesper-launcher`, `vesper-settings`, `vesper-welcome` and
+   `vesper-defaults` first (done), then KDE Connect's permission check (#245), the browser's
+   first-use install (#246) and the startup helpers (#247). Each gets its `Depends` and the ownership checks
    from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.
