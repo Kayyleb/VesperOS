@@ -1161,10 +1161,12 @@ Kirigami.ScrollablePage {
                 + "you turn file search off on this page."
         }
         QQC2.Label {
-            // Also where the page can't tell whether it is on.
+            // Also where the page can't tell whether it is on. Only by what stays while the page reads
+            // everything again: a line that goes and comes back would move the button below it.
             readonly property bool unknown: ["both", "none"].includes(page.choice)
-                || page.choice === "vesper" && page.documents === null && !page.reading
-                    && (page.policy === null || page.policy.readsSome)
+                || page.choice === "vesper" && page.documents === null
+                    && (page.policy !== null ? page.policy.readsSome
+                        : page.policyError !== "" || page.readError !== "" || page.ownerKnown && page.owner === "")
             visible: unknown || page.choice === "vesper" && page.documents !== null && page.documents.on
             Layout.fillWidth: true
             wrapMode: Text.Wrap

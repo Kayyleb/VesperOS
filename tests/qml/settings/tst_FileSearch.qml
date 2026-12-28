@@ -1218,6 +1218,18 @@ Item {
                     verify(shown("isn't running"))
                 }
                 verify(shown(said))
+                // And all the while it is read again: the button below stays where it is.
+                const use = buttonAt(page, "Use Baloo")
+                const top = () => use.mapToItem(page, 0, 0).y
+                const before = top()
+                let still = true
+                const look = () => still = still && shown(said) && top() === before
+                page.readingChanged.connect(look)
+                page.refresh()
+                verify(page.reading)
+                tryVerify(() => { look(); return !page.reading && !page.checking }, 3000)
+                page.readingChanged.disconnect(look)
+                verify(still)
             }
 
             function test_turnOffSaysTheTextsGo() {
