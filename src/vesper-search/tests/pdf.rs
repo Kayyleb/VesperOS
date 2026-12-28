@@ -254,6 +254,14 @@ mod real {
     static BEFORE_MAIN: extern "C" fn() = before_main;
 
     extern "C" fn before_main() {
+        if std::env::var_os("VESPER_TEST_NO_LANDLOCK").is_some() {
+            // SAFETY: there is one thread.
+            unsafe { take_landlock_away() };
+            print!("possible: {}. ", pdf::is_possible());
+            let error = vesper_search::confine::confine_but(Path::new(pdf::PROGRAM)).err();
+            println!("{error:?}");
+            std::process::exit(0);
+        }
         if std::env::var_os("VESPER_TEST_PDF_HELPER").is_some() {
             extract_worker::run_pdf(&std::env::current_exe().unwrap());
         }
@@ -268,6 +276,67 @@ mod real {
             // SAFETY: ends the process.
             unsafe { libc::_exit(0) };
         }
+    }
+
+    /// Has the kernel say that it has no Landlock, as an older one would.
+    ///
+    /// # Safety
+    /// Changes what this whole process can do.
+    unsafe fn take_landlock_away() {
+        let step = |code: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+            code: code as u16,
+            jt,
+            jf,
+            k,
+        };
+        let steps = [
+            // The call's number.
+            step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+            step(
+                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                libc::SYS_landlock_create_ruleset as u32,
+                0,
+                1,
+            ),
+            step(
+                libc::BPF_RET | libc::BPF_K,
+                libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
+                0,
+                0,
+            ),
+            step(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW, 0, 0),
+        ];
+        let program = libc::sock_fprog {
+            len: steps.len() as u16,
+            filter: steps.as_ptr().cast_mut(),
+        };
+        // SAFETY: `steps` outlives the calls.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            let got = libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER,
+                &raw const program,
+            );
+            assert_eq!(got, 0);
+        }
+    }
+
+    #[test]
+    fn a_kernel_without_landlock_reads_no_pdf() {
+        if !possible() {
+            return;
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "this is a helper"])
+            .env("VESPER_TEST_NO_LANDLOCK", "1");
+        let out = crate::common::output_with_timeout(&mut command);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            said.starts_with("possible: false. Some(") && said.contains("no Landlock"),
+            "{out:?}"
+        );
     }
 
     fn fake() -> Worker {
@@ -307,8 +376,13 @@ mod real {
                             .map(drop),
                     ),
                     said(Command::new("/bin/sh").arg("-c").arg("true").status().map(drop)),
-                    // What it may read, it may not change.
-                    said(File::create("/usr/lib/vesper-test").map(drop)),
+                    // What it may read, it may not change (as root, that is Landlock's doing alone).
+                    said(
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .open("/etc/ld.so.cache")
+                            .map(drop),
+                    ),
                     // So the rest means something.
                     said(File::open("/etc/ld.so.cache").map(drop)),
                     said(fs::read_dir("/usr/lib").map(drop)),
@@ -376,6 +450,14 @@ mod real {
         "namespace with clone",
         "mount",
         "open by handle",
+        "make a file everybody's",
+        "make its input everybody's",
+        "change an owner",
+        "change a date",
+        "mark a file",
+        "limit another program",
+        "slow another program",
+        "pin another program",
     ];
 
     unsafe fn forbidden(call: &str) -> c_long {
@@ -400,10 +482,23 @@ mod real {
                     syscall(libc::SYS_clone, libc::CLONE_NEWUSER | libc::SIGCHLD, 0, 0, 0, 0)
                 }
                 "mount" => syscall(libc::SYS_mount, 0, c"/".as_ptr(), 0, 0, 0),
+                "make a file everybody's" => {
+                    syscall(libc::SYS_fchmodat, libc::AT_FDCWD, c"/x".as_ptr(), 0o777)
+                }
+                "make its input everybody's" => syscall(libc::SYS_fchmod, 0, 0o600),
+                "change an owner" => syscall(libc::SYS_fchown, 0, -1, -1),
+                "change a date" => syscall(libc::SYS_utimensat, 0, 0, 0, 0),
+                "mark a file" => syscall(libc::SYS_fsetxattr, 0, c"user.x".as_ptr(), 0, 0, 0),
+                "limit another program" => {
+                    syscall(libc::SYS_prlimit64, libc::getppid(), libc::RLIMIT_CPU, 0, out)
+                }
+                "slow another program" => syscall(libc::SYS_setpriority, libc::PRIO_PROCESS, 0, 19),
+                "pin another program" => syscall(libc::SYS_sched_setaffinity, 0, 0, out),
                 "open by handle" => syscall(libc::SYS_open_by_handle_at, 0, out, 0),
                 // Not refused with a kill: told that there is none.
-                "clone3" => {
-                    let r = syscall(libc::SYS_clone3, out, 88);
+                "clone3" | "a later call" => {
+                    let number = if call == "clone3" { libc::SYS_clone3 } else { 463 };
+                    let r = syscall(number, out, 88);
                     assert_eq!(r, -1);
                     c_long::from(*libc::__errno_location())
                 }
@@ -449,9 +544,11 @@ mod real {
             let got = read_by(fake(), orders.as_bytes(), FILE_TIME);
             assert_eq!(got, Outcome::Failed(Fail::Crashed), "{orders}");
         }
-        // So that means something: another way to ask is answered.
-        let got = text_of(read_by(fake(), b"clone3", FILE_TIME));
-        assert_eq!(got, format!("came back with {}", libc::ENOSYS));
+        // So that means something: these are answered, but do nothing.
+        for call in ["clone3", "a later call"] {
+            let got = text_of(read_by(fake(), call.as_bytes(), FILE_TIME));
+            assert_eq!(got, format!("came back with {}", libc::ENOSYS), "{call}");
+        }
     }
 
     #[test]

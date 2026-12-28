@@ -417,12 +417,16 @@ mod linux {
         ]
     }
 
+    /// `libc` has no name for it yet. The same on both architectures.
+    const FCHMODAT2: c_long = 452;
+
     /// What can lead around Landlock, or reach another process of the user's. `pdftotext` needs
     /// none of it, but a list of what it does need would break with a new version of a library.
     ///
     /// Landlock has no say in Unix sockets with a name, in memory and messages shared by number
-    /// (X11 has some), in looking into other processes, and in what `io_uring` does; new
-    /// namespaces and mounts could put other files where it lets this read.
+    /// (X11 has some), in looking into other processes, and in what `io_uring` does. Nor in who may
+    /// open a file, its dates and other marks, or in how much time and memory another program gets.
+    /// New namespaces and mounts could put other files where it lets this read.
     /// `socketpair` stays: its two ends reach only each other, and the standard library starts
     /// programs with one.
     const REFUSED: &[c_long] = &[
@@ -484,7 +488,44 @@ mod linux {
         libc::SYS_init_module,
         libc::SYS_finit_module,
         libc::SYS_kexec_load,
+        libc::SYS_fchmod,
+        libc::SYS_fchmodat,
+        FCHMODAT2,
+        libc::SYS_fchown,
+        libc::SYS_fchownat,
+        libc::SYS_utimensat,
+        libc::SYS_setxattr,
+        libc::SYS_lsetxattr,
+        libc::SYS_fsetxattr,
+        libc::SYS_removexattr,
+        libc::SYS_lremovexattr,
+        libc::SYS_fremovexattr,
+        libc::SYS_setpriority,
+        libc::SYS_ioprio_set,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_sched_setscheduler,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setattr,
+        libc::SYS_migrate_pages,
+        libc::SYS_move_pages,
+        // Older names of some of these.
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chmod,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chown,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_lchown,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_utime,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_utimes,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_futimesat,
     ];
+
+    /// The first call that came after Linux 6.12, Debian 13's. What it and later ones do wasn't
+    /// looked at here: a program is told that there is none, as on an older kernel.
+    const LATER: u32 = 463;
 
     /// `CLONE_NEW...`: a new process in namespaces of its own.
     const NEW_NAMESPACES: u32 = 0x7E02_0000;
@@ -498,8 +539,17 @@ mod linux {
         }
         // Its flags are in memory, where a filter can't look. Told that there is no such call, the C
         // library takes `clone`.
+        let no_such_call = || step(RETURN, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32, 0, 0);
         f.push(step(IF_EQUAL, libc::SYS_clone3 as u32, 0, 1));
-        f.push(step(RETURN, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32, 0, 0));
+        f.push(no_such_call());
+        f.push(step(IF_AT_LEAST, LATER, 0, 1));
+        f.push(no_such_call());
+        // Limits: its own (0), not another program's.
+        f.push(step(IF_EQUAL, libc::SYS_prlimit64 as u32, 0, 4));
+        f.push(step(LOAD, FIRST_ARGUMENT, 0, 0));
+        f.push(step(IF_EQUAL, 0, 1, 0));
+        f.push(kill());
+        f.push(allow());
         f.push(step(IF_EQUAL, libc::SYS_clone as u32, 0, 3));
         f.push(step(LOAD, FIRST_ARGUMENT, 0, 0));
         f.push(step(IF_ANY_BIT, NEW_NAMESPACES, 0, 1));
