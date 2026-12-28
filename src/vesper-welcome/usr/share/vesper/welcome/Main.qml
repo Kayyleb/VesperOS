@@ -8,8 +8,9 @@
 //
 // Run by Qt's qml runtime through /usr/bin/vesper-welcome, which passes the mode:
 //   --live | (nothing: first login), --reopened (started by hand: every page is shown),
-//   --installer (the installer's launcher exists on this system), --report-shown (started at
-//   login: record that it was seen once it is on screen).
+//   --installer (the installer's launcher exists on this system), --zone-unset (the clock is
+//   still on the zone the installer starts with), --report-shown (started at login: record
+//   that it was seen once it is on screen).
 // Commands are fixed strings below, run by Plasma's "executable" engine; nothing typed
 // reaches them. Nothing is fetched from the network. The files this needs are checked at
 // build time (config/hooks/live/0450-vesper-welcome.hook.chroot).
@@ -72,6 +73,18 @@ QQC2.ApplicationWindow {
     readonly property string mode: words.indexOf("--live") >= 0 ? "live" : "first-login"
     readonly property bool reopened: words.indexOf("--reopened") >= 0
     readonly property bool installerAvailable: words.indexOf("--installer") >= 0
+
+    // Nobody picked a time zone, so the first page says so and offers it. Looked at again when
+    // the window is back in front, as it is after the settings page it opens.
+    property bool zoneSet: false
+    readonly property bool zoneUnset: !zoneSet && words.indexOf("--zone-unset") >= 0
+    property string zoneCommand: "readlink /etc/localtime" // Tests change it.
+    onActiveChanged: {
+        if (active && zoneUnset)
+            zoneProbe.connectSource(zoneCommand);
+    }
+    // The page changes, and with it what its second button does.
+    onZoneUnsetChanged: Qt.callLater(focusHeading)
 
     // The window has drawn a frame: only now has anyone seen it. Until this is recorded, the
     // next login tries again.
@@ -182,6 +195,12 @@ QQC2.ApplicationWindow {
                              networkState].filter(line => line !== ""),
                      note: "",
                      buttons: [mode === "live" ? { text: "Start using Vesper", command: "close" } : { text: "Continue", command: "next" }, settings] };
+        if (id === "welcome" && zoneUnset)
+            return { icon: "vesper", title: "Welcome to Vesper",
+                     lines: ["A quick look around before you start.", "The clock shows UTC. Is that your time zone?"],
+                     note: "Screen reader: Meta+Alt+S turns it on and off.",
+                     buttons: [{ text: "Show me around", command: "next" },
+                               { text: "Set the time zone", command: "kcmshell6 kcm_clock" }] };
         if (id === "welcome")
             return { icon: "vesper", title: "Welcome to Vesper",
                      lines: ["A quick look around before you start.", "To open this again, search the launcher for Welcome."],
@@ -205,6 +224,16 @@ QQC2.ApplicationWindow {
         id: launcher
         engine: "executable"
         onNewData: (source, data) => disconnectSource(source)
+    }
+
+    P5Support.DataSource {
+        id: zoneProbe
+        engine: "executable"
+        onNewData: (source, data) => {
+            disconnectSource(source);
+            if (data["exit code"] === 0 && !data.stdout.trim().endsWith("/Atlantic/St_Helena"))
+                root.zoneSet = true;
+        }
     }
 
     // plasma-nm's QML module isn't a public API and needs the system bus: a failure to load

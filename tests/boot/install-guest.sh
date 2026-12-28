@@ -439,16 +439,45 @@ check_packages() (
 	printf '%s\n' "$sources" | grep -qE '^deb .* trixie main contrib non-free-firmware$' || wrong 'no Debian in sources.list'
 )
 
-# Welcome opens by itself only in the live session for now (vesper-welcome --autostart).
+# Welcome opens at an account's first login, and only then.
+welcome_seen() { grep -qsx Shown=1 "$root/home/$user/.config/vesper-welcomerc"; }
+
+# Its window has drawn a frame, and it knows whether somebody picked a time zone.
 check_welcome() (
+	wait_for 60 welcome_seen || wrong 'Welcome did not open'
+	open=$(pgrep -u "$user" -af /usr/share/vesper/welcome/Main.qml) || wrong 'Welcome is not open any more'
+	zone=$(readlink "$root/etc/localtime") || wrong 'cannot read the time zone'
+	case $zone in */Atlantic/St_Helena) unset=yes ;; *) unset= ;; esac
+	case $open in *' --zone-unset'*) told=yes ;; *) told= ;; esac
+	[ "$unset" = "$told" ] || wrong "the time zone is $zone, and Welcome runs as: $open"
+)
+
+# log_in_as NAME: end the sessions, and let SDDM open one for NAME without a password.
+session_of() { pgrep -u "$1" -x plasmashell >/dev/null; }
+no_session() { ! desktop; }
+log_in_as() {
+	mkdir -p "$root/etc/sddm.conf.d" || return 1
+	printf '[Autologin]\nUser=%s\nSession=plasma\n' "$1" >"$root/etc/sddm.conf.d/zz-install-test.conf" || return 1
+	loginctl terminate-user "$user" && wait_for 60 no_session && systemctl restart sddm && wait_for 120 session_of "$1"
+}
+
+# These two come last: they end the session that the others look at.
+check_welcome_once() (
+	log_in_as "$user" || wrong 'cannot log in a second time'
+	sleep 25 # Longer than it took the first time.
 	pgrep -f /usr/share/vesper/welcome/Main.qml >/dev/null
 	case $? in
 	1) ;;
-	0) wrong 'Welcome opened' ;;
+	0) wrong 'Welcome opened again' ;;
 	*) wrong 'cannot tell whether Welcome is open' ;;
 	esac
-	seen=$(read_all "$root/home/$user/.config/vesper-welcomerc") || wrong "cannot read Welcome's file"
-	nothing 'Welcome counts as seen, though it never opened' "$seen" '^Shown=1$'
+)
+
+check_welcome_other() (
+	useradd -m -s /bin/bash other || wrong 'cannot add an account'
+	log_in_as other || wrong 'the new account cannot log in'
+	user=other
+	check_welcome
 )
 
 # $reader is "on" when it was on while the system was installed. It is then on now, at the first
@@ -482,6 +511,7 @@ greeter() { pgrep -f sddm-greeter >/dev/null; }
 desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
 checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome screen_reader units'
+logins='welcome_once welcome_other'
 [ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
 
 # Logins that SDDM has refused since the start.
@@ -515,7 +545,7 @@ installed() {
 		fi
 	done
 	say 'on: desktop'
-	sleep 20 # Welcome would have opened, and the session's services have started or failed.
+	sleep 20 # Welcome has opened, and the session's services have started or failed.
 	for name in $checks; do check "$name"; done
 	{
 		lsblk -o NAME,TYPE,FSTYPE,SIZE,MOUNTPOINTS
@@ -532,8 +562,10 @@ installed() {
 		# Next time, and only then, GRUB starts the other system, as if it had been picked in the menu.
 		grub-reboot "$(menu_entry)" 2>&1 | tell
 	fi
-	# The boot report (firewall, AppArmor, what listens, the build ID) takes two minutes more.
+	# The boot report (firewall, AppArmor, what listens, the build ID) takes two minutes more, and
+	# is of the first session.
 	wait_for 300 sh -c '! systemctl -q is-active vesper-boot-profile.service'
+	for name in $logins; do check "$name"; done
 	say 'on: end'
 	systemctl poweroff
 }

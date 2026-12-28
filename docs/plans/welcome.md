@@ -323,15 +323,15 @@ the page says "connected to a network", never "online".
      always has a zone and its Next button is always on, and with none configured it takes New
      York. So it starts on the zone set in the live session, if there is one (`vesper-install`
      passes it on), and else on St Helena (`etc/calamares/modules/locale.conf` says why): nobody
-     takes that for their own, and left alone the clock shows UTC. Step 3b's first page could
-     point it out when `/etc/timezone` still says `Atlantic/St_Helena`.
-   - **3b, the pages:** Welcome, Privacy, Network, Look, Apps and updates, Tour;
-     `--autostart` on installed systems; `--disk-state`; LibreOffice's button. QML tests
-     with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
+     takes that for their own, and left alone the clock shows UTC. The first login's first page
+     points it out while `/etc/localtime` still leads to `Atlantic/St_Helena`.
+   - **3b, the pages:** Welcome, Network and Tour are there, and open at an account's first
+     login on an installed system (the install test checks the first login, the second and that of
+     a second account). Still to come: Privacy, Look, Apps and updates; `--disk-state`;
+     LibreOffice's button. QML tests with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
      with as many swatches as the fake lists; the Network page is left out for Full and
      kept for every other state; Updates picks its text from a fake sources file; Privacy
-     words itself from each `--disk-state` answer. Checked by hand once in QEMU on an
-     installed disk: shown at first login, not at the second, shown for a second user.
+     words itself from each `--disk-state` answer.
 4. **AI page**, with M4's "tier detection and the AI choice at first login". M4 defines
    the detector's output and the command that records a choice; QML tests feed fake
    detector output: no preselection, Off always offered, unknown hardware (Off and Basic

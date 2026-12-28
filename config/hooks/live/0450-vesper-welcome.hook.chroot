@@ -58,6 +58,12 @@ for prog in qml6 flock dbus-send kwriteconfig6 kcmshell6 kioclient; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
 done
 [ -x "$root/usr/bin/vesper-settings" ] || fail "missing /usr/bin/vesper-settings"
+# The settings pages its buttons open, where kcmshell6 looks for them.
+for page in kcm_networkmanagement kcm_clock; do
+	grep -qF "\"kcmshell6 $page\"" "$qml" || fail "$qml does not open $page"
+	found=$(find "$root"/usr/lib/*/qt6/plugins/plasma/kcms -name "$page.so" 2>/dev/null | head -n 1)
+	[ -n "$found" ] || fail "missing the settings page $page"
+done
 # QML modules it imports; plasma-nm's own module gives the connection state (behind a
 # Loader, so Welcome would still open without it, but the Network page would lose it).
 for module in QtQuick/Controls QtQuick/Layouts QtQuick/Window org/kde/kirigami \

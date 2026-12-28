@@ -68,7 +68,7 @@ replace= # and Vesper takes the place of a third one
 choice='Config::Erase "erase"'
 # What install-guest.sh must have checked on the installed system. Its own list says what it
 # does; this one says what counts, so that neither can lose a check alone.
-required='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome screen_reader units'
+required='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome screen_reader units welcome_once welcome_other'
 reason='unexpected error'
 pid=
 tmp=
@@ -720,7 +720,7 @@ private=
 note "installed: desktop after $(since) s"
 sleep 15
 shot desktop
-need 700 installed-status '^on: end$' 'the checks on the installed system did not finish'
+need 1100 installed-status '^on: end$' 'the checks on the installed system did not finish'
 await_end 120 || fail 'the installed system did not turn off'
 note "installed: off after $(since) s"
 

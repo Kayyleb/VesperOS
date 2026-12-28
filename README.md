@@ -69,7 +69,8 @@ called **Vesper**.
   with Flathub. Links between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
 - **Welcome (in progress):** the live session opens "Welcome to Vesper" at login: install
   Vesper or keep trying it, the network, and what works without one. The launcher opens it
-  again. An installed system has only a short tour so far, opened from the launcher.
+  again. On an installed system it opens once, at each account's first login, with a short
+  tour; if nobody picked a time zone while installing, it says so and opens the settings for it.
 - **Screen reader:** Orca with espeak-ng's voices; Meta+Alt+S turns it on and off, in the
   live session too, and at the next login it is as you left it. Its limits: Orca's own key
   commands may not work in every app (Plasma 6.3 lacks the part they need on Wayland), and
