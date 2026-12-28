@@ -3,7 +3,8 @@
 // Vesper Settings: the File Search page. It shows which file search the launcher uses
 // (Baloo, or Vesper's own, vesper-search), lets the user try Vesper's or go back, and,
 // while Vesper's is in use, shows its status and settings over D-Bus (org.vesper.Search1).
-// Design: docs/plans/M3-search-daemon.md, "Step 3a design".
+// Design: docs/plans/M3-search-daemon.md, "Step 3a design"; searching inside documents:
+// docs/plans/content-search.md, step 5.
 //
 // Main.qml pushes it from the File Search tile and pops it on back(). The switch runs
 // vesper-file-search with fixed command strings through Plasma's "executable" engine;
@@ -93,12 +94,28 @@ Kirigami.ScrollablePage {
     // turn-off, or turning search back on (which retires the retry).
     property bool deleteUnconfirmed: false
     property int deleteToken: 0
+    // The same for the text of documents: SetContent(false) was sent, or a switch to Baloo
+    // couldn't confirm that it is gone.
+    property bool textsUnconfirmed: false
+    property int textsToken: 0
     // UnwatchedFolders(), read only when the user asks for it; cleared when the policy
     // changes or no folder is unwatched. A reply counts only for the same token.
     property var unwatched: null
     property int unwatchedToken: 0
 
     readonly property bool idle: action === "" && switchingTo === ""
+    // Search inside documents: its settings and its state, null while unknown or when the
+    // daemon is an older one that can't do it.
+    readonly property var documents: policy !== null ? policy.documents : null
+    readonly property var documentsStatus: status !== null ? status.documents : null
+    // It is off, by itself or with file search, but the daemon says that texts are still there.
+    readonly property bool textsLeft: documents !== null && !documentsOn(policy)
+        && documentsStatus !== null && documentsStatus.state === "error" && !documentsStatus.counted
+    // The types of documents this page has words for. Others (of a newer daemon) are kept.
+    readonly property var documentTypes: [
+        { name: "text", label: "Text files and code" },
+        { name: "office", label: "Word, Excel, PowerPoint and LibreOffice documents" }
+    ]
     // The note on unwatched folders, and so the list it expands.
     readonly property bool unwatchedShown: status !== null && status.unwatched > 0
     // Vesper's controls: nothing in flight, and Vesper's search confirmed on this visit.
@@ -148,6 +165,54 @@ Kirigami.ScrollablePage {
     onBackRequested: event => {
         event.accepted = true;
         page.back();
+    }
+
+    // The page is longer than its window: it follows the keyboard's focus. Not the mouse's:
+    // a page that moves under a pressed button loses the click.
+    readonly property Item focused: current ? Window.activeFocusItem : null
+    // What the keyboard focused last. Its control is disabled during its action and has the focus
+    // again after it, but then no longer as the keyboard's.
+    property Item byKeyboard: null
+    onFocusedChanged: {
+        if (focused && focused.visualFocus === true)
+            byKeyboard = focused;
+        else if (focused && focused.focusReason === Qt.MouseFocusReason)
+            byKeyboard = null;
+        showFocused();
+    }
+    Connections {
+        target: page.flickable
+        // Scrolled out of sight by the user: they look at something else now.
+        function onContentYChanged() {
+            const view = page.flickable;
+            if (!page.byKeyboard)
+                return;
+            const y = page.byKeyboard.mapToItem(view.contentItem, 0, 0).y;
+            if (y + page.byKeyboard.height <= view.contentY || y >= view.contentY + view.height)
+                page.byKeyboard = null;
+        }
+        // The last action's result takes some of it.
+        function onHeightChanged() {
+            page.showFocused();
+        }
+    }
+    function showFocused() {
+        if (!focused || focused !== byKeyboard)
+            return;
+        const all = page.flickable.contentItem;
+        for (let item = focused; item; item = item.parent) {
+            if (item === all) {
+                const margin = Kirigami.Units.largeSpacing;
+                const top = focused.mapToItem(all, 0, 0).y - margin;
+                const end = top + focused.height + 2 * margin;
+                const view = page.flickable;
+                if (top < view.contentY)
+                    view.contentY = Math.max(view.originY - view.topMargin, top);
+                else if (end > view.contentY + view.height)
+                    view.contentY = Math.min(end, view.contentHeight + view.bottomMargin) - view.height;
+                return;
+            }
+        }
     }
 
     // --- Reading replies ------------------------------------------------------------
@@ -219,6 +284,28 @@ Kirigami.ScrollablePage {
             else if (typeof s[key] !== "boolean")
                 return null;
         }
+        s.documents = null;
+        if (unwrap(m.content) !== undefined) {
+            const d = {
+                state: unwrap(m.content),
+                reason: unwrap(m.content_reason),
+                // The daemon gives numbers only while it is on: an error with them isn't one about
+                // texts that are left, whatever the settings read before say.
+                counted: unwrap(m.content_docs) !== undefined,
+                docs: count(m.content_docs),
+                pending: count(m.content_pending),
+                failed: count(m.content_failed),
+                bytes: count(m.content_bytes),
+                maxBytes: count(m.content_max_bytes)
+            };
+            if (d.reason === undefined)
+                d.reason = "";
+            if (typeof d.state !== "string" || typeof d.reason !== "string"
+                || [d.docs, d.pending, d.failed, d.bytes, d.maxBytes].includes(null))
+                return null;
+            d.reason = shownReason(d.reason);
+            s.documents = d;
+        }
         return s;
     }
 
@@ -237,7 +324,26 @@ Kirigami.ScrollablePage {
         if (typeof p.enabled !== "boolean" || typeof p.hidden !== "boolean" || typeof p.rememberOpens !== "boolean"
             || p.roots === null || p.excludes === null)
             return null;
+        // Older daemons have none of these, or only some: then the section isn't shown.
+        p.documents = null;
+        p.readsSome = unwrap(m.content) === true;
+        if (![m.content, m.content_types, m.content_snippets, m.content_excludes].some(v => unwrap(v) === undefined)) {
+            const d = {
+                on: unwrap(m.content),
+                types: strings(m.content_types),
+                snippets: unwrap(m.content_snippets),
+                excludes: strings(m.content_excludes)
+            };
+            if (typeof d.on !== "boolean" || typeof d.snippets !== "boolean" || d.types === null || d.excludes === null)
+                return null;
+            p.documents = d;
+        }
         return p;
+    }
+
+    // Whether documents are read with these settings.
+    function documentsOn(p) {
+        return p !== null && p.enabled && p.documents !== null && p.documents.on;
     }
 
     // A folder as the user sees it: ~ for the home folder and what is under it. The token
@@ -248,7 +354,7 @@ Kirigami.ScrollablePage {
         return token;
     }
 
-    // Rows of a folder list; member removes one (RemoveRoot or RemoveExclude).
+    // Rows of a folder list; member removes one (RemoveRoot, for example).
     function rows(tokens, member) {
         return (tokens || []).map(t => ({ token: t, label: label(t), member: member }));
     }
@@ -278,20 +384,58 @@ Kirigami.ScrollablePage {
         return Number(n).toLocaleString(Qt.locale(), "f", 0) + " " + (n === 1 ? one : many);
     }
 
+    // " because ..." for a status that waits, or "".
+    function waitingFor(s) {
+        const why = [];
+        if (s.onAc === false)
+            why.push("the computer is on battery");
+        if (s.idle === false)
+            why.push("you're using the computer");
+        return why.length ? ", because " + why.join(" and ") : "";
+    }
+
+    function documentsText(s) {
+        switch (s.documents.state) {
+        case "waiting":
+            return "Waiting to read documents" + waitingFor(s);
+        case "reading":
+            return "Reading documents";
+        case "current":
+            return "Up to date";
+        case "full":
+            return "Full, so some documents can't be found by their text";
+        case "paused":
+            return "Paused";
+        case "off":
+            return "Off";
+        case "deleting":
+            return "Deleting the text of documents";
+        case "error":
+            return "Error";
+        default:
+            return "Unknown";
+        }
+    }
+
+    // How much is read, how much room it takes, and what isn't.
+    function documentsCount(d) {
+        const size = n => Qt.locale().formattedDataSize(n, 1);
+        const parts = [plural(d.docs, "document", "documents") + ", " + size(d.bytes) + " of " + size(d.maxBytes)];
+        if (d.pending > 0)
+            parts.push(plural(d.pending, "waits", "wait") + " to be read");
+        if (d.failed > 0)
+            parts.push(Number(d.failed).toLocaleString(Qt.locale(), "f", 0) + " couldn't be read");
+        return parts.join(" · ");
+    }
+
     function statusText(s) {
         switch (s.state) {
         case "starting":
             return "Starting";
         case "indexing":
             return "Indexing";
-        case "waiting": {
-            const why = [];
-            if (s.onAc === false)
-                why.push("the computer is on battery");
-            if (s.idle === false)
-                why.push("you're using the computer");
-            return why.length ? "Waiting to index, because " + why.join(" and ") : "Waiting to index";
-        }
+        case "waiting":
+            return "Waiting to index" + waitingFor(s);
         case "current":
             return "Up to date";
         case "paused":
@@ -324,7 +468,8 @@ Kirigami.ScrollablePage {
         const name = reply.error.name;
         switch (name) {
         case errorPrefix + "NotRunning":
-            return "File search is off, so that can't be done now.";
+            return member === "ReadContentNow" ? "Search inside documents is off, so none are read."
+                                               : "File search is off, so that can't be done now.";
         case errorPrefix + "PolicyError":
             return "Vesper's search settings have an error. Reset them to fix it.";
         case errorPrefix + "NotAbsolute":
@@ -333,6 +478,8 @@ Kirigami.ScrollablePage {
             return "That's a system folder, which can't be searched.";
         case errorPrefix + "NotAFolder":
             return "That isn't a folder, or it no longer exists.";
+        case errorPrefix + "UnknownType":
+            return "Vesper's search can't read that type of document.";
         case "org.freedesktop.DBus.Error.NoReply":
         case "org.freedesktop.DBus.Error.Timeout":
             return "Vesper's search didn't answer in time, so the change may or may not have been made.";
@@ -342,6 +489,8 @@ Kirigami.ScrollablePage {
         case errorPrefix + "Failed":
             if (member === "SetEnabled" && on === false)
                 return "Couldn't delete the index.";
+            if (member === "SetContent" && on === false)
+                return "Couldn't delete the text of your documents.";
             if (member === "ForgetOpens")
                 return "Couldn't forget the opened files.";
             return "Vesper's search couldn't do that.";
@@ -386,7 +535,7 @@ Kirigami.ScrollablePage {
 
     // A call to Vesper's daemon, at the unique name (reads) or the well-known name
     // (actions, which may start it). One argument is sent with a signature of "(s)" or
-    // "(b)": the module encodes the whole argument list against it.
+    // "(b)", or "(as)" for a list: the module encodes the whole argument list against it.
     function call(target, member, args, signature, gen, done) {
         const msg = { service: target, path: objectPath, iface: iface, member: member };
         if (args !== undefined) {
@@ -629,11 +778,11 @@ Kirigami.ScrollablePage {
         return true;
     }
 
-    function simple(member, ok) {
+    function simple(member, ok, settle) {
         return act(member, undefined, "", reply => {
             note = reply.isError ? { type: Kirigami.MessageType.Error, text: errorText(reply, member) }
                                  : ok ? { type: Kirigami.MessageType.Positive, text: ok } : null;
-        });
+        }, settle);
     }
 
     function setEnabled(on) {
@@ -652,6 +801,39 @@ Kirigami.ScrollablePage {
             // SetEnabled(false) deletes the index, and a failed turn-on keeps the warning.
             if (token === deleteToken && !reply.isError)
                 deleteUnconfirmed = false;
+            // The index took the text of documents with it.
+            if (!on && !reply.isError)
+                textsUnconfirmed = false;
+        });
+    }
+
+    // As setEnabled: off is saved first, and the reply says that the texts are gone.
+    function setDocuments(on) {
+        if (!canAct)
+            return false;
+        const token = ++textsToken;
+        if (!on)
+            textsUnconfirmed = true;
+        return act("SetContent", [on], "(b)", reply => {
+            note = reply.isError ? { type: Kirigami.MessageType.Error, text: errorText(reply, "SetContent", on) }
+                 : on ? null : { type: Kirigami.MessageType.Positive,
+                                 text: "Search inside documents is off, and the copy of their text is deleted." };
+        }, reply => {
+            if (token === textsToken && !reply.isError)
+                textsUnconfirmed = false;
+        });
+    }
+
+    // Reads documents of this type, or not. What else is chosen stays, also a type this page
+    // doesn't know.
+    function setDocumentType(name, on) {
+        if (documents === null)
+            return false;
+        const types = documents.types.filter(t => t !== name);
+        if (on)
+            types.push(name);
+        return act("SetContentTypes", [types], "(as)", reply => {
+            note = reply.isError ? { type: Kirigami.MessageType.Error, text: errorText(reply, "SetContentTypes") } : null;
         });
     }
 
@@ -668,7 +850,7 @@ Kirigami.ScrollablePage {
         });
     }
 
-    // From the folder dialog: AddRoot or AddExclude. The dialog is a window of its own,
+    // From the folder dialog: AddRoot, AddExclude or AddContentExclude. The dialog is a window of its own,
     // and the launcher's search may have been switched while it was open: which search
     // is in use is read again first, and the folder is added only if that is Vesper's.
     function addFolder(member, url) {
@@ -760,6 +942,12 @@ Kirigami.ScrollablePage {
 
     function switched(which, code) {
         switchingTo = "";
+        // The helper says 7 if the texts may still be there, whatever else went wrong; with the
+        // other codes for Baloo in use they are gone.
+        if (which === "baloo" && code === 7)
+            textsUnconfirmed = true;
+        else if (which === "baloo" && [0, 3, 6].includes(code))
+            textsUnconfirmed = false;
         if (helperVisit === visit) {
             const vesper = which === "vesper";
             if (code === 0)
@@ -826,6 +1014,14 @@ Kirigami.ScrollablePage {
     }
 
     // --- Dialogs ----------------------------------------------------------------------
+
+    // What the user agrees to before any document is read.
+    readonly property string documentsConsent: "Vesper will read the text of documents in the folders listed on this page (text, "
+        + "code and office files for now) and keep a copy in an index on this computer, in ~/.local/state/vesper/search.\n\n"
+        + "It doesn't read hidden folders or other drives, and it skips key files and files that look like password exports or tokens, "
+        + "but it can't recognize every secret: skip folders that hold them.\n\n"
+        + "It reads only while the computer is plugged in and you're away. Nothing leaves this computer, but a backup "
+        + "of your home folder may include the copy. If your disk isn't encrypted, the copy is as readable as the files."
 
     function confirm(title, text, okText, run) {
         confirmDialog.title = title;
@@ -907,6 +1103,14 @@ Kirigami.ScrollablePage {
         }
     }
 
+    // The last action's result: below the page, as the control may be far down.
+    footer: Kirigami.InlineMessage {
+        position: Kirigami.InlineMessage.Position.Footer
+        visible: page.note !== null && page.choice === "vesper" && page.switchingTo === ""
+        type: page.note ? page.note.type : Kirigami.MessageType.Information
+        text: page.note ? page.note.text : ""
+    }
+
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
 
@@ -956,6 +1160,19 @@ Kirigami.ScrollablePage {
                 + "Baloo's index is kept. If you go back to Baloo, Vesper's index stays until "
                 + "you turn file search off on this page."
         }
+        QQC2.Label {
+            // Also where the page can't tell whether it is on. Only by what stays while the page reads
+            // everything again: a line that goes and comes back would move the button below it.
+            readonly property bool unknown: ["both", "none"].includes(page.choice)
+                || page.choice === "vesper" && page.documents === null
+                    && (page.policy !== null ? page.policy.readsSome
+                        : page.policyError !== "" || page.readError !== "" || page.ownerKnown && page.owner === "")
+            visible: unknown || page.choice === "vesper" && page.documents !== null && page.documents.on
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: unknown ? "If search inside documents is on, using only Baloo turns it off and deletes the copy of their text."
+                          : "If you go back to Baloo, search inside documents is turned off and the copy of their text is deleted."
+        }
         RowLayout {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Button {
@@ -997,6 +1214,22 @@ Kirigami.ScrollablePage {
                     visible: !!(page.switchNote && page.switchNote.retry)
                     enabled: page.switchingTo === ""
                     onTriggered: page.useSearch(page.switchNote.retry)
+                }
+            ]
+        }
+
+        // After a switch whose own message, with its Retry, is gone (Back). Vesper's daemon is stopped, so this asks
+        // the helper again.
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: page.textsUnconfirmed && !(page.switchNote && page.switchNote.retry) && page.switchingTo === ""
+                && ["baloo", "both", "none"].includes(page.choice)
+            type: Kirigami.MessageType.Warning
+            text: "The text of your documents may still be in Vesper's search."
+            actions: [
+                Kirigami.Action {
+                    text: "Retry Deleting the Text"
+                    onTriggered: page.useSearch("baloo")
                 }
             ]
         }
@@ -1056,12 +1289,6 @@ Kirigami.ScrollablePage {
             }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
-                visible: page.note !== null
-                type: page.note ? page.note.type : Kirigami.MessageType.Information
-                text: page.note ? page.note.text : ""
-            }
-            Kirigami.InlineMessage {
-                Layout.fillWidth: true
                 visible: page.deleteUnconfirmed && page.action !== "SetEnabled"
                 type: Kirigami.MessageType.Warning
                 text: "The index may not have been deleted."
@@ -1070,6 +1297,20 @@ Kirigami.ScrollablePage {
                         text: "Retry Deleting the Index"
                         enabled: page.canAct
                         onTriggered: page.setEnabled(false)
+                    }
+                ]
+            }
+            // From what this page sent, or from what the daemon says (also after a restart).
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: (page.textsUnconfirmed || page.textsLeft) && page.action !== "SetContent"
+                type: Kirigami.MessageType.Warning
+                text: "The text of your documents may not have been deleted."
+                actions: [
+                    Kirigami.Action {
+                        text: "Retry Deleting the Text"
+                        enabled: page.canAct
+                        onTriggered: page.setDocuments(false)
                     }
                 ]
             }
@@ -1134,7 +1375,10 @@ Kirigami.ScrollablePage {
                             page.setEnabled(true);
                         else
                             page.confirm("Turn off file search?",
-                                         "Turning it off deletes Vesper's index of your files. The launcher finds no files until it is back on.",
+                                         "Turning it off deletes Vesper's index of your files"
+                                         + (page.documentsOn(page.policy) ? ", with the text of your documents" : "")
+                                         + ". The launcher finds no files until it is back on."
+                                         + (page.documentsOn(page.policy) ? " Then documents are read again too." : ""),
                                          "Turn Off", () => page.setEnabled(false));
                     }
                 }
@@ -1219,6 +1463,134 @@ Kirigami.ScrollablePage {
                     Keys.onEnterPressed: clicked()
                 }
 
+                // Search inside documents. It reads what is in files, so it is off until the user
+                // has seen what that means.
+                ColumnLayout {
+                    visible: page.documents !== null && page.policy.enabled
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.largeSpacing
+
+                    Kirigami.Heading {
+                        text: "Documents"
+                        level: 4
+                    }
+                    VesperSwitch {
+                        text: "Search inside documents"
+                        enabled: page.canAct
+                        checked: page.documents ? page.documents.on : false
+                        onToggled: {
+                            const on = checked;
+                            checked = Qt.binding(() => page.documents ? page.documents.on : false);
+                            if (on)
+                                page.confirm("Search inside documents?", page.documentsConsent,
+                                             "Turn On", () => page.setDocuments(true));
+                            else
+                                page.confirm("Stop searching inside documents?",
+                                             "Turning it off deletes the copy of your documents' text. Files are still found by name.",
+                                             "Turn Off", () => page.setDocuments(false));
+                        }
+                    }
+                    QQC2.Label {
+                        visible: page.documents !== null && !page.documents.on
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: "Finds text files and office documents by what they say, not only by name. Everything stays on this computer."
+                    }
+
+                    ColumnLayout {
+                        visible: page.documents !== null && page.documents.on
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.largeSpacing
+
+                        QQC2.Label {
+                            visible: page.documentsStatus !== null
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            // The reason is the daemon's text.
+                            textFormat: Text.PlainText
+                            text: {
+                                const d = page.documentsStatus;
+                                if (!d)
+                                    return "";
+                                const line = "Status: " + page.documentsText(page.status);
+                                return d.reason !== "" ? line + " (" + d.reason + ")" : line;
+                            }
+                        }
+                        QQC2.Label {
+                            visible: page.documentsStatus !== null
+                                && !["off", "deleting", "error"].includes(page.documentsStatus.state)
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: page.documentsStatus ? page.documentsCount(page.documentsStatus) : ""
+                        }
+                        QQC2.Button {
+                            visible: page.documentsStatus !== null
+                                && ["waiting", "reading", "current", "full"].includes(page.documentsStatus.state)
+                            enabled: page.canAct
+                            text: "Read Documents Now"
+                            onClicked: page.simple("ReadContentNow",
+                                                   "Documents are read now, also while you use the computer, but only while it's plugged in.")
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                        }
+
+                        VesperSwitch {
+                            text: "Show matching text in results"
+                            enabled: page.canAct
+                            checked: page.documents ? page.documents.snippets : false
+                            onToggled: {
+                                const on = checked;
+                                checked = Qt.binding(() => page.documents ? page.documents.snippets : false);
+                                page.setFlag("SetContentSnippets", on, "");
+                            }
+                        }
+
+                        Kirigami.Heading {
+                            text: "Types of documents"
+                            level: 4
+                        }
+                        Repeater {
+                            model: page.documentTypes
+                            delegate: QQC2.CheckBox {
+                                required property var modelData
+                                readonly property bool chosen: page.documents !== null
+                                    && page.documents.types.includes(modelData.name)
+                                text: modelData.label
+                                // One type is needed at least: to read none, there is the switch.
+                                enabled: page.canAct && !(chosen && page.documents.types.length === 1)
+                                checked: chosen
+                                onToggled: {
+                                    const on = checked;
+                                    checked = Qt.binding(() => chosen);
+                                    page.setDocumentType(modelData.name, on);
+                                }
+                            }
+                        }
+
+                        Kirigami.Heading {
+                            text: "Folders whose documents aren't read"
+                            level: 4
+                        }
+                        Repeater {
+                            model: page.documents ? page.rows(page.documents.excludes, "RemoveContentExclude") : []
+                            delegate: folderRow
+                        }
+                        QQC2.Label {
+                            visible: page.documents !== null && page.documents.excludes.length === 0
+                            text: "No folders. Skipped folders aren't read either."
+                        }
+                        QQC2.Button {
+                            text: "Add…"
+                            icon.name: "list-add"
+                            enabled: page.canAct
+                            Accessible.name: "Add a folder whose documents aren't read"
+                            onClicked: page.chooseFolder("AddContentExclude", "Add a Folder Whose Documents Aren't Read")
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                        }
+                    }
+                }
+
                 // Indexing. These queue a command: the status shows the result.
                 RowLayout {
                     visible: page.policy !== null && page.policy.enabled && page.status !== null
@@ -1275,8 +1647,14 @@ Kirigami.ScrollablePage {
                 enabled: page.canAct
                 text: "Reset to Defaults…"
                 onClicked: page.confirm("Reset file search settings?",
-                                        "The folders, skipped folders and options go back to Vesper's defaults.",
-                                        "Reset", () => page.simple("ResetPolicy", "Settings reset to defaults."))
+                                        "The folders, skipped folders and options go back to Vesper's defaults."
+                                        + (page.documents !== null || page.policyError !== "" || page.policy.readsSome
+                                           ? " Search inside documents is turned off, and any copy of their text is deleted." : ""),
+                                        "Reset", () => page.simple("ResetPolicy", "Settings reset to defaults.", reply => {
+                                            // The defaults have no texts: the reply waits until they are gone.
+                                            if (!reply.isError)
+                                                page.textsUnconfirmed = false;
+                                        }))
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
             }
@@ -1309,7 +1687,8 @@ Kirigami.ScrollablePage {
     }
 
     Timer {
-        interval: page.status !== null && ["indexing", "deleting", "starting"].includes(page.status.state) ? 2000 : 10000
+        interval: page.status !== null && (["indexing", "deleting", "starting"].includes(page.status.state)
+            || page.documentsStatus !== null && ["reading", "deleting"].includes(page.documentsStatus.state)) ? 2000 : 10000
         repeat: true
         running: page.polling
         onTriggered: page.poll()

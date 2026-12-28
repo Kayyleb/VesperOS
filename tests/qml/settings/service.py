@@ -67,13 +67,22 @@ class Search(dbus.service.Object):
     RemoveRoot = search_method("RemoveRoot", "s")
     RemoveExclude = search_method("RemoveExclude", "s")
     ResetPolicy = search_method("ResetPolicy")
+    SetContent = search_method("SetContent", "b")
+    SetContentSnippets = search_method("SetContentSnippets", "b")
+    SetContentTypes = search_method("SetContentTypes", "as")
+    AddContentExclude = search_method("AddContentExclude", "s")
+    RemoveContentExclude = search_method("RemoveContentExclude", "s")
+    ReadContentNow = search_method("ReadContentNow")
     Pause = search_method("Pause")
     Resume = search_method("Resume")
     Reindex = search_method("Reindex")
 
     def reset(self):
-        self.policy = dict(enabled=True, hidden=True, remember_opens=False, roots=[], excludes=[])
-        self.status = dict(state="current", entries=0, folders=0, unwatched=0, on_ac=False, idle=False)
+        self.policy = dict(enabled=True, hidden=True, remember_opens=False, roots=[], excludes=[],
+                           content=False, content_types=["text", "office"], content_snippets=True,
+                           content_excludes=[], content_max_mb=1024)
+        self.status = dict(state="current", entries=0, folders=0, unwatched=0, on_ac=False, idle=False,
+                           content="off")
         self.unwatched = ["/unwatched"]
         self.errors = {}
         self.hold = ""
@@ -81,7 +90,8 @@ class Search(dbus.service.Object):
 
     def respond(self, message, success, failure):
         member = message.get_member()
-        args = [bool(x) if isinstance(x, dbus.Boolean) else x for x in message.get_args_list()]
+        args = [bool(x) if isinstance(x, dbus.Boolean) else list(x) if isinstance(x, dbus.Array) else x
+                for x in message.get_args_list()]
         record(member=member, args=args, signature=str(message.get_signature()),
                interface=message.get_interface(), path=message.get_path(),
                destination=message.get_destination())
@@ -99,6 +109,13 @@ class Search(dbus.service.Object):
             elif member in ("SetEnabled", "SetHidden", "SetRememberOpens"):
                 key = {"SetEnabled": "enabled", "SetHidden": "hidden", "SetRememberOpens": "remember_opens"}[member]
                 self.policy[key] = args[0]
+            elif member == "SetContent":
+                self.policy["content"] = args[0]
+                self.status["content"] = "waiting" if args[0] else "off"
+            elif member == "SetContentSnippets":
+                self.policy["content_snippets"] = args[0]
+            elif member == "SetContentTypes":
+                self.policy["content_types"] = args[0]
             elif member in ("Pause", "Resume"):
                 self.status["state"] = "paused" if member == "Pause" else "current"
             reply = lambda: success(*result)
@@ -152,6 +169,10 @@ class Fixture(dbus.service.Object):
             (WORK / "choice").write_text(cmd["choice"])
         search.policy.update(cmd.get("policy", {}))
         search.status.update(cmd.get("status", {}))
+        # An older daemon: it doesn't have these keys.
+        for key in cmd.get("without", []):
+            search.policy.pop(key, None)
+            search.status.pop(key, None)
         if "errors" in cmd:
             search.errors = cmd["errors"]
         if "unwatched" in cmd:
