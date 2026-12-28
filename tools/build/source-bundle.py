@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # source-bundle.py
-"""Which source belongs to an ISO (docs/plans/sources.md).
+"""Which source belongs to an ISO, and all of it in one file (docs/plans/sources.md).
 
 Usage: make sources [ISO=FILE]     (in a Debian container; CI runs it on every ISO)
        python3 tools/build/source-bundle.py list ISO [--log build.log] [--checkout TAR] [--own dist]
                                       [--cache cache] [--output dist/MANIFEST.json] [--offline]
+       python3 tools/build/source-bundle.py pack [dist/MANIFEST.json] [--log build.log] [--checkout TAR]
+                                      [--own dist] [--cache cache/sources] [--output dist]
 
 Whoever hands out programs under the GPL also owes their exact source. "list" reads a
 finished ISO and finds the source of every program in it, down to each source file's size
@@ -20,8 +22,16 @@ and SHA-256, and writes that to MANIFEST.json. It takes nothing on the image's w
 - Vesper's own files, and the source packages of its own, are those of the ISO's commit, which
   is read from git and not from the working tree.
 
-It prints everything it finds, not only the first problem. No source is downloaded; that will
-be "pack" (not written yet).
+It prints everything it finds, not only the first problem. No source is downloaded.
+
+"pack" does that, for a release: about 6 GB. From a manifest without problems it writes
+vesper-VERSION-amd64-source.tar, with Debian's source packages, Vesper's own from the same build, the
+files of the commit and the build log, and next to it a list of the checksums in it (.contents).
+Every file is compared with the manifest's checksum when it arrives, and again in the finished
+tar. Debian's servers come first; what was replaced there since is on snapshot.debian.org. What is
+missing, changed or too much stops it, and then there is no tar. The same manifest, commit and log
+always make the same tar. A run that was cut short goes on with the files it had; the folder
+cache/sources can be deleted afterwards. Needs nothing but Python and, without --checkout, git.
 
 Files that are there for a good reason are listed in tools/build/source-bundle.known. Beside the
 manifest goes unowned.txt: every file no package owns, and why that is fine if we know it.
@@ -33,9 +43,9 @@ own. The pipe uses every processor, needs neither root nor 6 GB of disk, and eac
 read once. Needs: xorriso, unsquashfs (4.6), gpgv, debian-archive-keyring, zstd, grub-mkimage.
 
 The parts are in tools/build/sourcebundle: image (the ISO), debian (packages, lists, servers), own
-(Vesper's packages), system, boot, initrd, and common (the problems and what to do about them).
+(Vesper's packages), system, boot, initrd, pack, and common (the problems and what to do about them).
 
-Exit status: 0 all accounted for, 1 problems found, 2 it couldn't do its work.
+Exit status: 0 all accounted for or packed, 1 problems found, 2 it couldn't do its work.
 Python standard library only (3.11+).
 """
 # Author: Kayyleb
@@ -57,24 +67,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / 'tools/build'))
 from sourcebundle.boot import Boot, boot_packages, check_iso, check_kernel  # noqa: E402
-from sourcebundle.common import NOT_CHECKED, Failure, Report, json_text, shown, text_of  # noqa: E402
+from sourcebundle.common import NOT_CHECKED, Failure, Report, json_text, sha256, shown, text_of  # noqa: E402
 from sourcebundle.debian import Debian, Debs, Lists, Package, installed, lists_in_image, read_deb  # noqa: E402
 from sourcebundle.initrd import check_initrd  # noqa: E402
 from sourcebundle.image import read_system, unpack_iso  # noqa: E402
 from sourcebundle.own import HASH, Builds, crates  # noqa: E402
+from sourcebundle.pack import Fetcher, pack  # noqa: E402
 from sourcebundle.system import Known, Owned, check_diversions, check_ours, check_packages, check_unowned  # noqa: E402
 
 KEYRING = '/usr/share/keyrings/debian-archive-keyring.gpg'
 # For all questions to Debian's servers together, and for one answer; CI stops the step after 15
 # minutes, and the report would be lost.
 NETWORK_SECONDS, ANSWER_SECONDS = 300, 20
+# The same for "pack", which downloads gigabytes and runs by itself.
+PACK_SECONDS, PACK_ANSWER_SECONDS, PACK_JOBS = 3 * 3600, 60, 6
 
 
 # ---- which commit ----
 
-def checkout(source, target):
-    """Unpack "git archive COMMIT" (a file, "-" for standard input, or None to run it) into target.
-    Returns the commit, which git writes into the archive."""
+def archive(source):
+    """"git archive COMMIT" (a file, "-" for standard input, or None to run it): its bytes, the commit,
+    which git writes into it, and the commit's time, which all its files have."""
     if source is None:
         try:
             done = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD'],
@@ -88,12 +101,22 @@ def checkout(source, target):
         data = sys.stdin.buffer.read() if source == '-' else Path(source).read_bytes()
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            tar.extractall(target, filter='data')
-            commit = tar.pax_headers.get('comment', '')
+            commit, first = tar.pax_headers.get('comment', ''), tar.next()
     except (tarfile.TarError, EOFError) as error:
         raise Failure(f'--checkout: not a git archive: {error}') from None
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise Failure('--checkout: the archive names no commit (make it with git archive COMMIT)')
+    return data, commit, int(first.mtime) if first else 0
+
+
+def checkout(source, target):
+    """Unpack the archive of a commit into target. Returns the commit."""
+    data, commit, _ = archive(source)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            tar.extractall(target, filter='data')
+    except (tarfile.TarError, EOFError) as error:
+        raise Failure(f'--checkout: not a git archive: {error}') from None
     return commit
 
 
@@ -315,6 +338,7 @@ def list_sources(args):
         'problems': report.count(),
         'iso': {'name': iso.name, 'size': size, 'sha256': checksum, 'kernel': kernel},
         'vesper': image,
+        'log': sha256(Path(args.log)) if Path(args.log).is_file() else '',
         'packages': [{'name': package.name, 'version': package.version, 'architecture': package.arch, 'place': package.place,
                       'source': dict(zip(('name', 'version'), package.source or ('', ''))),
                       'built_using': [dict(zip(('name', 'version'), source)) for source in package.built_using]}
@@ -342,10 +366,40 @@ def list_sources(args):
     return 0
 
 
+# ---- pack ----
+
+def pack_sources(args):
+    started = time.monotonic()
+    data, commit, when = archive(args.checkout)
+    fetcher = Fetcher(Path(args.cache), args.mirror, args.snapshot, args.network_seconds, args.answer_seconds)
+    target, count = pack(Path(args.manifest), data, commit, when, Path(args.log), Path(args.own), fetcher,
+                         Path(args.output), PACK_JOBS)
+    print(f'source-bundle: {target}, {count:,} files, {target.stat().st_size / 1e9:.2f} GB')
+    print(f'  {fetcher.bytes / 1e9:.2f} GB downloaded, all in {time.monotonic() - started:.0f} s')
+    if fetcher.old:
+        print(f'  no longer on the mirror, from snapshot.debian.org: {", ".join(sorted(fetcher.old))}')
+    print(f'  SHA-256 {sha256(target)}')
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description='Which source belongs to an ISO (docs/plans/sources.md).')
-    command = parser.add_subparsers(dest='command', required=True).add_parser(
-        'list', help='find the source of everything in a finished ISO')
+    commands = parser.add_subparsers(dest='command', required=True)
+    command = commands.add_parser('pack', help='download that source and put it into one tar file')
+    command.set_defaults(run=pack_sources)
+    command.add_argument('manifest', nargs='?', default=str(ROOT / 'dist/MANIFEST.json'))
+    command.add_argument('--log', default=str(ROOT / 'build.log'), help='the log of the same build')
+    command.add_argument('--checkout', help='as for "list"')
+    command.add_argument('--own', default=str(ROOT / 'dist'), help="the folder with Vesper's source packages")
+    command.add_argument('--cache', default=str(ROOT / 'cache/sources'), help='where the downloads go')
+    command.add_argument('--output', default=str(ROOT / 'dist'), help='the folder for the tar file')
+    command.add_argument('--network-seconds', type=float, default=PACK_SECONDS, help='for all downloads together')
+    command.add_argument('--mirror', default='https://deb.debian.org', help=argparse.SUPPRESS)
+    command.add_argument('--snapshot', default='https://snapshot.debian.org', help=argparse.SUPPRESS)
+    command.add_argument('--answer-seconds', type=float, default=PACK_ANSWER_SECONDS, help=argparse.SUPPRESS)
+
+    command = commands.add_parser('list', help='find the source of everything in a finished ISO')
+    command.set_defaults(run=list_sources)
     command.add_argument('iso')
     command.add_argument('--log', default=str(ROOT / 'build.log'), help='the log of the build that made the ISO')
     command.add_argument('--checkout', help='"git archive COMMIT" of the commit the ISO must be from; '
@@ -363,7 +417,8 @@ def main():
     command.add_argument('--network-seconds', type=float, default=NETWORK_SECONDS, help=argparse.SUPPRESS)
     command.add_argument('--answer-seconds', type=float, default=ANSWER_SECONDS, help=argparse.SUPPRESS)
     try:
-        return list_sources(parser.parse_args())
+        args = parser.parse_args()
+        return args.run(args)
     except Failure as error:
         print(f'source-bundle: {error}', file=sys.stderr)
         return 2
