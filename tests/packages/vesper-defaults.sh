@@ -48,6 +48,40 @@ printf '[General]\nBrowserApplication=other.desktop\n' >"$work/config/kdeglobals
 is kdeglobals General BrowserApplication other.desktop
 is kdeglobals KDE LookAndFeelPackage org.vesper.desktop.light
 
+# The screen reader, as the shortcut left it (dconf) and as KDE reads it at login (kaccessrc).
+# login: what Plasma does with the file before it starts a session.
+login() {
+	HOME=$work XDG_CONFIG_HOME=$work/config sh -ec '. "$0" >/dev/null; echo on' \
+		/etc/xdg/plasma-workspace/env/vesper-screen-reader.sh >"$work/log" 2>&1 || :
+	[ "$(cat "$work/log")" = on ] || fail "the session would not start: $(cat "$work/log")"
+}
+left() {
+	mkdir -p "$work/config/dconf" "$work/keys"
+	printf '[org/gnome/desktop/a11y/applications]\nscreen-reader-enabled=%s\n' "$1" >"$work/keys/reader"
+	dconf compile "$work/config/dconf/user" "$work/keys"
+}
+reader() { is kaccessrc ScreenReader Enabled "$1"; }
+login
+[ ! -e "$work/config/kaccessrc" ] || fail 'a new account gets a setting for the screen reader'
+# Turned on by the installer (keep-screen-reader), before any session.
+printf '[ScreenReader]\nEnabled=true\n' >"$work/config/kaccessrc"
+login
+reader true
+left false
+login
+reader false
+touch -d '2001-01-01' "$work/config/kaccessrc"
+login
+[ -z "$(find "$work/config/kaccessrc" -newermt 2002-01-01)" ] || fail 'written again without a change'
+left true
+login
+reader true
+rm -r "$work/config/dconf"
+echo broken >"$work/config/dconf"
+login
+reader true
+rm "$work/config/dconf" "$work/config/kaccessrc"
+
 systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=no' || fail 'hibernation is on'
 
 # The entry of Discover's notifier, made into a unit as at login, runs with Vesper's delay.
