@@ -206,7 +206,8 @@ Rules:
   update of `kdeconnect`. Two of its launcher entries are diverted for ours, which ask; hook 0170
   fails the build when Debian's change. Removing the package closes the firewall again first. It only
   recommends `kdeconnect`: if it needed it, removing KDE Connect would take the check along, and
-  installing it again would bring back only the program.
+  installing it again would bring back only the program. Who had allowed it still has: the
+  permission and the firewall's rules stay until "Turn Off" or until this package is removed.
 - os-release (done): diverted by the package: `dpkg-divert --package vesper-branding
   --no-rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`,
   kept on upgrade, removed in `postrm` on remove and on a failed first install

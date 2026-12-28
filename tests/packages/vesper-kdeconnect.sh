@@ -42,13 +42,14 @@ guarded() {
 install kdeconnect desktop-file-utils
 debian_again 'before'
 cksum <$program >"$work/program"
-# One that runs already is stopped: nobody was asked.
+# Something of KDE Connect's name that runs, for the installation to stop or to leave alone.
 cp /bin/sleep "$work/kdeconnectd"
-"$work/kdeconnectd" 600 &
-running=$!
+start() { "$work/kdeconnectd" 600 & running=$!; }
+runs() { kill -0 $running 2>/dev/null && ! grep -q '^State:.*zombie' /proc/$running/status; }
+start
 install "$deb"
 guarded 'installed'
-if kill -0 $running 2>/dev/null && ! grep -q '^State:.*zombie' /proc/$running/status; then fail 'a running KDE Connect went on'; fi
+if runs; then fail 'a running KDE Connect went on, though nobody was asked'; fi
 cksum <$aside | cmp - "$work/program" || fail 'the program is another one now'
 desktop-file-validate $entries/org.kde.kdeconnect.app.desktop $entries/org.kde.kdeconnect.sms.desktop >"$work/log" ||
 	{ cat "$work/log" >&2; fail 'a launcher entry is not valid'; }
@@ -58,7 +59,8 @@ guarded 'upgraded'
 # Which program would run? Each says so and ends; Debian's own file is put back afterwards.
 useradd --create-home somebody
 cp -p $aside "$work/kept"
-printf '#!/bin/sh\necho "program $*" >>/tmp/ran\nsleep 2\n' >$aside
+printf '#!/bin/sh\necho "program $*" >>/tmp/ran\nsleep 2\n' >"$work/tells"
+cat "$work/tells" >$aside
 as() { runuser -u somebody -- env HOME=/home/somebody "$@"; }
 ask() { # over D-Bus, as Plasma's system tray does
 	as dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
@@ -100,7 +102,6 @@ rm /tmp/ran
 ask || : # the stand-in never takes the name
 grep -q '^program' /tmp/ran || fail 'allowed, but D-Bus does not start it'
 rm /tmp/ran
-mv "$work/kept" $aside
 
 # Removed, without the check: its entries hide, and nothing complains. Installed again, it still
 # needs permission.
@@ -111,7 +112,15 @@ command -v kdeconnect-app kdeconnect-sms && fail 'the entries would still show'
 rm /home/somebody/.config/vesper/kdeconnect-allowed
 install kdeconnect
 guarded 'kdeconnect installed again'
-if as $program && pgrep -x kdeconnectd; then fail 'installed again, it starts without permission'; fi
+cat "$work/tells" >$aside
+as $program
+none 'installing KDE Connect again'
+mv "$work/kept" $aside
+# An update of this package leaves the one alone that somebody has allowed.
+start
+apt-get install -y -qq --reinstall "$deb" </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'installing it over itself'; }
+runs || fail 'an update stopped a KDE Connect that somebody has allowed'
+kill $running
 
 # A newer KDE Connect: its program goes aside too, the check stays, and nothing is asked.
 (cd "$work" && apt-get download kdeconnect >/dev/null 2>&1) || fail 'cannot download kdeconnect'
@@ -133,9 +142,11 @@ apt-get remove -y -qq vesper-kdeconnect </dev/null >"$work/log" 2>&1 || { cat "$
 [ ! -s /tmp/rules ] || fail "the firewall stayed open: $(cat /tmp/rules)"
 debian_again 'removed'
 [ "$($program)" = newer ] || fail 'removed: an old program came back'
-# Installed again, everyone is asked again; then purged.
+# Installed again, everyone is asked again, also when KDE Connect ran in between; then purged.
+start
 install "$deb"
 guarded 'again'
+if runs; then fail 'installed again: a running KDE Connect went on, though nobody was asked'; fi
 if as /usr/lib/vesper/kdeconnect-daemon --allowed; then fail 'still allowed after removing it'; fi
 apt-get purge -y -qq vesper-kdeconnect </dev/null >/dev/null 2>&1
 debian_again 'purged'
