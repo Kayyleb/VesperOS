@@ -56,14 +56,19 @@ welcome() { HOME=$work XDG_CONFIG_HOME=$work/config XDG_RUNTIME_DIR=$work/run VE
 mkdir -m 700 "$work/run"
 mkdir "$work/config"
 [ "$(command -v vesper-welcome)" = /usr/bin/vesper-welcome ] || fail 'vesper-welcome is not in /usr/bin'
-timeout 20 vesper-welcome --help >/dev/null 2>&1 && fail 'vesper-welcome accepts an unknown option'
+status=0
+welcome --help >/dev/null 2>&1 || status=$?
+[ "$status" -eq 2 ] || fail "vesper-welcome with an unknown option: exit status $status, not 2"
+# First, while nothing says that it was shown before: a window here would need the QML runtime.
+VESPER_QML=/nowhere welcome --autostart || fail 'vesper-welcome --autostart on an installed system'
+[ ! -e "$work/config/vesper-welcomerc" ] || fail 'the login on an installed system recorded that it was shown'
 welcome --shown || fail 'vesper-welcome --shown'
 grep -qx 'Shown=1' "$work/config/vesper-welcomerc" || fail 'vesper-welcome --shown recorded nothing'
-VESPER_QML=/nowhere welcome --autostart || fail 'vesper-welcome --autostart on an installed system'
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
-# Somebody turned the login entry off by hand: an update keeps that, and asks nothing.
+# Somebody turned the login entry off by hand: an update keeps that, and asks nothing as long as
+# the entry it brings is the same (dpkg asks when both have changed).
 echo 'Hidden=true' >>"$entry"
 dpkg-deb -R "$deb" "$work/next"
 sed -i 's/^Version: .*/&+next/' "$work/next/DEBIAN/control"
