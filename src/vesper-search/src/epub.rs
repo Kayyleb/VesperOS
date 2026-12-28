@@ -7,11 +7,14 @@
 //! that list names outside the archive is never opened, and chapters that a shop has locked are
 //! left out.
 //!
+//! No `HashMap` here: it asks the system for random numbers, and the helper is ended for that
+//! (`confine`).
+//!
 //! Author: Kayyleb
 //! Created: 2026-12-28
 //! License: GPL-3.0-or-later
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 
 use quick_xml::events::Event;
@@ -48,7 +51,7 @@ fn book<S: Source + ?Sized>(zip: &Zip<'_, S>) -> Result<(String, bool), Skip> {
     if chapters.is_empty() {
         return Err(Skip::Binary);
     }
-    let locked = part("META-INF/encryption.xml").map_or_else(HashSet::new, locked);
+    let locked = part("META-INF/encryption.xml").map_or_else(BTreeSet::new, locked);
     let folder = list.rfind('/').map_or("", |i| &list[..=i]);
     let mut all = true;
     let mut read = false;
@@ -106,7 +109,7 @@ fn first_book(container: impl BufRead) -> Option<String> {
 /// title and authors go to `out`, a line each.
 fn chapters(list: impl BufRead, out: &mut Out) -> Vec<String> {
     let mut xml = Xml::new(list);
-    let mut pages: HashMap<String, String> = HashMap::new();
+    let mut pages: BTreeMap<String, String> = BTreeMap::new();
     let mut chapters = Vec::new();
     let mut said = false;
     // A list that breaks off counts until there.
@@ -143,9 +146,9 @@ fn chapters(list: impl BufRead, out: &mut Out) -> Vec<String> {
 }
 
 /// The parts that can't be read without a key.
-fn locked(list: impl BufRead) -> HashSet<String> {
+fn locked(list: impl BufRead) -> BTreeSet<String> {
     let mut xml = Xml::new(list);
-    let mut locked = HashSet::new();
+    let mut locked = BTreeSet::new();
     while let Ok(Some(event)) = xml.next() {
         if let Event::Start(e) | Event::Empty(e) = event {
             if e.local_name().as_ref() == b"CipherReference" && locked.len() < MAX_PARTS {
