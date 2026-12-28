@@ -25,6 +25,7 @@ A step that doesn't apply gets its tick and the reason.
    needs several pull requests.
 2. **Branch:** `type/issue-short-name`, from an up-to-date `main`, with one change in it: `fix/12-dock-full-screen`.
 3. **Title:** `type #issue: What changes`, in plain words: `fix #12: The dock hides behind full-screen windows`.
+   A check on GitHub says so when the title or the branch doesn't fit (`tools/build/pr-name.sh`).
 4. **Tests:** code comes with tests that fail without it. `make lint` and `make test` pass.
 5. **Files that explain themselves:** [the header](#what-every-file-starts-with), and comments where the code needs them.
 6. **A virtual machine, for every pull request.** For anything in the image: build it and try the change there
