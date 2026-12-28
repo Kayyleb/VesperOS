@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  name:
+  pr-name:
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:

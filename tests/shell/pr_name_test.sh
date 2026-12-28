@@ -67,7 +67,8 @@ for command in re.findall(r"^\s*(?:- )?run:((?:.*\n)(?:(?: {10,}.*)?\n)*)", text
 assert re.search(r"^\s+run: sh tools/build/pr-name\.sh$", text, re.M), "doesn't run the script"
 assert "PR_TITLE: ${{ github.event.pull_request.title }}" in text, "no title"
 assert "PR_BRANCH: ${{ github.event.pull_request.head.ref }}" in text, "no branch"
-assert re.search(r"^  pull_request:\n    types: \[(?=.*opened)(?=.*edited)(?=.*reopened)", text, re.M), "when it runs"
+assert "\n  pull_request:\n    types: [opened, edited, reopened, synchronize]\n" in text, "when it runs"
+assert "persist-credentials: false\n" in text and "continue-on-error" not in text, "how it runs"
 assert "pull_request_target" not in text and "secrets" not in text, "strangers' code with the project's rights"
 assert re.search(r"^permissions:\n  contents: read\n\n", text, re.M) and "write" not in text, "permissions"
 PY
