@@ -69,8 +69,8 @@ called **Vesper**.
   again. An installed system has only a short tour so far, opened from the launcher.
 - **Screen reader:** Orca with espeak-ng's voices; Meta+Alt+S turns it on and off, in the
   live session too. Its limits: Orca's own key commands may not work in every app (Plasma 6.3
-  lacks the part they need on Wayland), the login screen doesn't speak, and turning it on in
-  the live session doesn't turn it on in the installed system.
+  lacks the part they need on Wayland), and the login screen doesn't speak. Turned on while
+  Vesper is installed, it is on at the first login too.
 - **Privacy:** no telemetry, a firewall that blocks incoming connections, and nothing
   listening on the network by default (both checked in CI's boot). The build fails if a
   package brings something that starts by itself (at boot, at login or on a schedule) and that
