@@ -34,7 +34,7 @@ use crate::daemon::{self, Cmd, Counters, EventFd, Note, Options, Writer, WriterS
 use crate::i18n::tr;
 use crate::live::rules_for;
 use crate::mime::{MIME_DIR, MimeTable};
-use crate::never_read::NeverRead;
+use crate::never_read::{Choice, NeverRead};
 use crate::policy::{self, Edit, Policy, escape_path, unescape_path};
 use crate::query::Query;
 use crate::reading::{self, Reason};
@@ -91,6 +91,7 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="Reindex"/>
     <method name="SetContent"><arg name="content" type="b" direction="in"/></method>
     <method name="SetContentMaxMb"><arg name="mb" type="u" direction="in"/></method>
+    <method name="SetContentTypes"><arg name="types" type="as" direction="in"/></method>
     <method name="ReadContentNow"/>
   </interface>
   <interface name="org.freedesktop.DBus.Introspectable">
@@ -174,7 +175,7 @@ struct Bus<'a> {
     /// The rules searches follow: None while search is off or the policy is bad.
     rules: Option<Arc<Rules>>,
     /// The folders whose text isn't to be read or shown.
-    content_excludes: Arc<Vec<PathBuf>>,
+    choice: Arc<Choice>,
     /// Searches the text of documents, from the first query on for which that is on.
     texts: Option<TextSearch>,
     mountinfo: Vec<u8>,
@@ -288,7 +289,7 @@ pub fn serve(opts: &Options, signals: OwnedFd) -> Result<(), String> {
         opts,
         policy,
         rules: None,
-        content_excludes: Arc::default(),
+        choice: Arc::default(),
         texts: None,
         mountinfo,
         table,
@@ -721,6 +722,10 @@ impl Bus<'_> {
                 Ok(mb) => return self.edit(Edit::ContentMaxMb(mb), msg),
                 Err(_) => invalid(msg),
             },
+            "SetContentTypes" => match msg.read1::<Vec<String>>() {
+                Ok(types) => return self.edit(Edit::ContentTypes(types), msg),
+                Err(_) => invalid(msg),
+            },
             "ForgetOpens" => return self.forget_opens(msg),
             "AddRoot" | "AddExclude" | "AddContentExclude" => match path_arg() {
                 Some(p) => {
@@ -1035,7 +1040,7 @@ impl Bus<'_> {
                 let p = daemon::resolved(p);
                 let rules = rules_for(&p, &self.mountinfo, &self.setup.private);
                 self.rules = Some(Arc::new(rules));
-                self.content_excludes = Arc::new(p.content_excludes);
+                self.choice = Arc::new(p.choice());
             }
         }
     }
@@ -1046,7 +1051,8 @@ impl Bus<'_> {
         let rules = self.rules.as_ref().filter(|_| on)?;
         if self.texts.as_ref().is_none_or(TextSearch::has_ended) {
             self.texts = None;
-            let never = |chosen: &[PathBuf]| Ok(NeverRead::system()?.with(chosen));
+            let table = Arc::clone(&self.table);
+            let never = move |choice: &Choice| Ok(NeverRead::system()?.with(choice, &table));
             match TextSearch::start(Arc::clone(&self.setup.gate), Box::new(never)) {
                 Ok(texts) => self.texts = Some(texts),
                 Err(e) => eprintln!(
@@ -1056,7 +1062,7 @@ impl Bus<'_> {
             }
         }
         let texts = self.texts.as_ref()?;
-        Some(texts.ask(query, runner::MATCHES, rules, &self.content_excludes, came))
+        Some(texts.ask(query, runner::MATCHES, rules, &self.choice, came))
     }
 
     fn take_notes(&mut self) -> Result<(), String> {
@@ -1457,6 +1463,11 @@ fn policy_map(p: &Policy) -> PropMap {
         "content_max_mb".into(),
         Variant(Box::new(p.content_max_mb) as Box<dyn RefArg>),
     );
+    let types = p.content_type_names().into_iter().map(String::from);
+    map.insert(
+        "content_types".into(),
+        Variant(Box::new(types.collect::<Vec<String>>()) as Box<dyn RefArg>),
+    );
     map.insert(
         "roots".into(),
         Variant(Box::new(paths(&p.roots)) as Box<dyn RefArg>),
@@ -1491,7 +1502,7 @@ fn widens(member: &str, msg: &Message) -> bool {
     match member {
         "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" => true,
         // More of the texts are kept, or many are lost.
-        "SetContentMaxMb" | "RemoveContentExclude" => true,
+        "SetContentMaxMb" | "SetContentTypes" | "RemoveContentExclude" => true,
         "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => msg.read1::<bool>().unwrap_or(true),
         _ => false,
     }
@@ -1511,6 +1522,7 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
         (CONTROL_PATH, CONTROL | "", m) => match m {
             "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" => Some("b"),
             "SetContentMaxMb" => Some("u"),
+            "SetContentTypes" => Some("as"),
             "AddRoot"
             | "AddExclude"
             | "RemoveRoot"

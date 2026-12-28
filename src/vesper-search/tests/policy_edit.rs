@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use vesper_search::extract::Group;
 use vesper_search::policy::{Edit, EditError, Policy, escape_path, unescape_path};
 
 fn policy() -> Policy {
@@ -39,6 +40,29 @@ fn toggles_report_whether_they_changed_anything() {
     assert_eq!(p.edit(Edit::RememberOpens(true)), Ok(false));
     assert_eq!(p.edit(Edit::RememberOpens(false)), Ok(true));
     assert!(!p.remember_opens);
+}
+
+#[test]
+fn types_are_chosen_by_name_and_all_of_them_is_no_choice() {
+    let types = |names: &[&str]| Edit::ContentTypes(names.iter().map(|n| n.to_string()).collect());
+    let mut p = policy();
+    assert_eq!(p.content_type_names(), ["text", "office"]);
+    assert_eq!(p.edit(types(&["office", "text"])), Ok(false));
+    assert_eq!(p.edit(types(&["office", "office"])), Ok(true));
+    assert_eq!(p.content_types, Some(vec![Group::Office]));
+    assert_eq!(p.content_type_names(), ["office"]);
+    assert_eq!(p.edit(types(&["office"])), Ok(false));
+    for bad in [&[][..], &[""], &["Office"], &["office", "pdf"], &["text,office"]] {
+        assert_eq!(p.edit(types(bad)), Err(EditError::UnknownType), "{bad:?}");
+    }
+    assert_eq!(p.content_types, Some(vec![Group::Office]));
+    // Types that are added later are read too then.
+    assert_eq!(p.edit(types(&["office", "text"])), Ok(true));
+    assert_eq!(p.content_types, None);
+    // The error says what there is.
+    let text = EditError::UnknownType.to_string();
+    assert!(Group::ALL.iter().all(|g| text.contains(g.name())), "{text}");
+    assert_eq!(EditError::UnknownType.name(), "UnknownType");
 }
 
 #[test]

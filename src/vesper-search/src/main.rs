@@ -14,6 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vesper_search::content::{self, Budget, Identity, Shown};
@@ -21,7 +22,7 @@ use vesper_search::crawl::crawl;
 use vesper_search::documents::read_documents;
 use vesper_search::extract::{Helpers, Worker};
 use vesper_search::mime::MimeTable;
-use vesper_search::never_read::NeverRead;
+use vesper_search::never_read::{Choice, NeverRead};
 use vesper_search::policy::{self, Policy};
 use vesper_search::query::{Query, parse};
 use vesper_search::rules::Rules;
@@ -36,7 +37,8 @@ const USAGE: &str = "usage:
   vesper-search ctl COMMAND (status, policy, pause, resume, reindex, on, off,
                     add PATH, remove PATH, exclude PATH, include PATH,
                     hidden on|off, reset, content on|off|now,
-                    content limit MIB, content exclude PATH, content include PATH)
+                    content limit MIB, content types LIST|all,
+                    content exclude PATH, content include PATH)
 
 index   crawls the ROOT folders into the index (replacing its roots and exclusions)
 query   prints the paths of the best matches, one per line; TEXT may hold the
@@ -48,8 +50,10 @@ ctl     file search's controls: through the daemon when it runs, else on the
         policy file (off also deletes the index). content on reads text documents too
         while the computer is plugged in and nobody uses it, so that they are found by what
         they say; content off deletes their text; content limit is how large that index may
-        get, 64 to 65536, before the oldest documents make room; content exclude is a folder
-        whose files are found by name, but whose text isn't read
+        get, 64 to 65536, before the oldest documents make room; content types is what is read,
+        of text and office (Word, Excel, PowerPoint and LibreOffice), with a comma between
+        them, or all; content exclude is a folder whose files are found by name, but whose
+        text isn't read
 --content  also reads the text documents and keeps their text beside FILE, never those
         that are hidden or look like keys or passwords. Needs --db: the default index has
         ctl content on. Without it, a text index beside FILE is deleted
@@ -492,8 +496,8 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     // Opens count only when the policy file says they are remembered.
     // So do texts: one that is left there although the policy says off isn't shown.
     let (rules, opens, texts) = match from_policy {
-        Some((rules, p)) => (rules, p.remember_opens, p.content.then_some(p.content_excludes)),
-        None => (stored_rules(&store)?, false, (!default).then(Vec::new)),
+        Some((rules, p)) => (rules, p.remember_opens, p.content.then(|| p.choice())),
+        None => (stored_rules(&store)?, false, (!default).then(Choice::default)),
     };
     let rules = with_private(rules, db)?;
     let query = parse(&text);
@@ -501,7 +505,7 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
     // Without a usable text index there still are the names.
     let (shown, problem) = match texts {
         None => (content::merge(names, &[], limit), None),
-        Some(chosen) => match with_documents(&store, db, &query, &names, limit, (&rules, &chosen), !nul) {
+        Some(choice) => match with_documents(&store, db, &query, &names, limit, (&rules, &choice), !nul) {
             Ok(shown) => (shown, None),
             Err(e) => {
                 let problem = if e.needs_rebuild() {
@@ -534,22 +538,24 @@ fn query(db: &Path, words: Vec<OsString>, limit: usize, nul: bool, default: bool
 }
 
 /// The results by name, then those by text, if the index at `db` has a text index, with a
-/// line of the text if asked for `snippets`. Not of files outside the rules, or in the folders
-/// that aren't read.
+/// line of the text if asked for `snippets`. Not of files outside the rules, or that the user
+/// chose not to have read.
 fn with_documents(
     store: &Store,
     db: &Path,
     query: &Query,
     names: &[Hit],
     limit: usize,
-    (rules, chosen): (&Rules, &[PathBuf]),
+    (rules, choice): (&Rules, &Choice),
     snippets: bool,
 ) -> store::Result<Vec<Shown>> {
     let search = || -> store::Result<Vec<Shown>> {
         let mut found = content::Found::default();
         if store.attach_content_read(&content::path_beside(db)?)? {
             // Asked again here: a folder may have been hidden since its files were read.
-            let never = NeverRead::system()?.with(chosen);
+            // Only needed to tell which files are of the types that were chosen.
+            let table = choice.types.as_ref().map(|_| MimeTable::system());
+            let never = NeverRead::system()?.with(choice, &Arc::new(table.unwrap_or_default()));
             let keep = |p: &Path| showable(rules, p) && never.file(p).is_none();
             found = content::search_content(store, query, limit, &keep, Budget::unlimited())?;
         }

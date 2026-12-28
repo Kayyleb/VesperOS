@@ -681,11 +681,12 @@ impl Reading {
         let started = Instant::now();
         let never = (self.look_up)()?;
         self.private_home = never.is_home_private();
-        self.never = Some(Arc::new(never));
-        let table = &self.table;
+        // Files of a type that isn't read would only be passed over, each time again.
+        let wanted = |name: &[u8]| group_of(&self.table, name).filter(|&g| never.reads(g.name()));
         names
             .store
-            .queue_documents(&|name| group_of(table, name).map(|g| (g.name(), g.version())))?;
+            .queue_documents(&|name| wanted(name).map(|g| (g.name(), g.version())))?;
+        self.never = Some(Arc::new(never));
         self.looked = Some(names.changes);
         self.changed = false;
         // At most a hundredth of the time goes into looking.

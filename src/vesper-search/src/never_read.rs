@@ -21,6 +21,11 @@ use std::io::{self, ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use crate::documents::group_of;
+use crate::extract::Group;
+use crate::mime::MimeTable;
 
 /// Why a file isn't read. For counts and tests; it never holds a name or any text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,6 +45,17 @@ pub enum Why {
     Unsure,
     /// Its text holds a private key, a password export or a token.
     SecretText,
+    /// A type of document that the user doesn't want read.
+    NotChosen,
+}
+
+/// What the user chose to have read, of what may be.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    /// The types that are read. None means all.
+    pub types: Option<Vec<Group>>,
+    /// Folders in which nothing is read.
+    pub excludes: Vec<PathBuf>,
 }
 
 /// The folders that `$NAME` moves: the XDG ones, GnuPG's and pass's.
@@ -110,6 +126,8 @@ pub struct NeverRead {
     /// Home's own filesystem.
     dev: u64,
     private: Vec<PathBuf>,
+    /// The types that are read, if the user chose, and what tells a file's type.
+    types: Option<(Vec<Group>, Arc<MimeTable>)>,
 }
 
 impl NeverRead {
@@ -135,7 +153,12 @@ impl NeverRead {
         }
         private.sort();
         private.dedup();
-        Ok(NeverRead { home, dev, private })
+        Ok(NeverRead {
+            home,
+            dev,
+            private,
+            types: None,
+        })
     }
 
     /// For the user running this.
@@ -146,11 +169,12 @@ impl NeverRead {
         NeverRead::new(Path::new(&home), &|name| std::env::var_os(name))
     }
 
-    /// With `places` that the user chose besides (`content_exclude` in the policy), links in them
-    /// followed already ([`crate::policy::with_real`]): this is asked often, and a place may be on a
-    /// network drive that doesn't answer.
-    pub fn with(mut self, places: &[PathBuf]) -> NeverRead {
-        self.private.extend_from_slice(places);
+    /// With what the user chose besides (`content_types` and `content_exclude` in the policy), links
+    /// in the folders followed already ([`crate::policy::with_real`]): this is asked often, and a
+    /// folder may be on a network drive that doesn't answer. `table` tells the files' types.
+    pub fn with(mut self, choice: &Choice, table: &Arc<MimeTable>) -> NeverRead {
+        self.types = choice.types.clone().map(|types| (types, Arc::clone(table)));
+        self.private.extend_from_slice(&choice.excludes);
         self.private.sort();
         self.private.dedup();
         self
@@ -207,7 +231,22 @@ impl NeverRead {
         if self.private.iter().any(|p| p == path) {
             return Some(Why::PrivateFolder);
         }
-        secret_file_name(name).then_some(Why::SecretName)
+        if secret_file_name(name) {
+            return Some(Why::SecretName);
+        }
+        let (types, table) = self.types.as_ref()?;
+        // Nor one that is no document: it may have been one of a type that isn't chosen, and its
+        // text still be there under another name.
+        let chosen = group_of(table, name.as_bytes()).is_some_and(|g| types.contains(&g));
+        (!chosen).then_some(Why::NotChosen)
+    }
+
+    /// Whether documents of the type called `name` ([`Group::name`]) are read.
+    pub fn reads(&self, name: &str) -> bool {
+        let Some((types, _)) = &self.types else {
+            return true;
+        };
+        types.iter().any(|g| g.name() == name)
     }
 
     fn folder_by_name(&self, path: &Path) -> Option<Why> {

@@ -481,6 +481,71 @@ fn a_folder_can_be_left_out_and_taken_in_again() {
     assert!(!run(&env, &["ctl", "policy"]).contains("content_exclude"));
 }
 
+/// By command and over the bus, and an unknown type changes nothing.
+#[test]
+fn the_types_of_documents_are_chosen_while_the_daemon_runs() {
+    let Some(env) = Env::new() else { return };
+    let office = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/office/letter.odt");
+    document(&env, "letter.odt", "");
+    fs::copy(office, env.t.path("home/letter.odt")).unwrap();
+    set_mtime(&env.t.path("home/letter.odt"), 1_600_000_000);
+    document(&env, "a.txt", "a pangolin");
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    let (mut d, c) = start(&env, &compositor, true);
+    wait("power", 20, || number(&c, "on_ac") == 1);
+    c.control("ReadContentNow").unwrap();
+    wait("both texts", 30, || number(&c, "content_docs") == 2);
+    let types = |c: &Client| -> Vec<String> {
+        let policy = c.policy();
+        let names = policy["content_types"].0.as_iter().unwrap();
+        names.map(|name| name.as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(types(&c), ["text", "office"]);
+
+    // At once in the launcher: while somebody else writes to the index, the daemon can't have deleted
+    // the text yet.
+    let db = Connection::open(texts_file(&env)).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    run(&env, &["ctl", "content", "types", "text"]);
+    let found = c.names("okapi");
+    let still_there = with_word(&env, "okapi");
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!((found, still_there), (Vec::new(), 1));
+    // And then in the index too.
+    wait("the text to go", 20, || with_word(&env, "okapi") == 0);
+    assert_eq!(with_word(&env, "pangolin"), 1);
+    assert_eq!(types(&c), ["text"]);
+    assert!(run(&env, &["ctl", "policy"]).contains("\ncontent_types: text\n"));
+    c.wait_match("letter.odt", "letter.odt");
+    // Counted once a second at most.
+    wait("the status to say so", 5, || number(&c, "content_docs") == 1);
+    c.control("ReadContentNow").unwrap();
+    stays(&c, 1);
+    for bad in [vec!["pdf"], vec!["office", "pdf"], vec![]] {
+        assert_eq!(
+            c.refused("SetContentTypes", bad),
+            "org.vesper.Search1.Error.UnknownType"
+        );
+    }
+    assert_eq!(types(&c), ["text"]);
+
+    c.ok("SetContentTypes", vec!["office", "text"]);
+    c.control("ReadContentNow").unwrap();
+    wait("the text to come back", 30, || with_word(&env, "okapi") == 1);
+    let saved = fs::read_to_string(env.policy_file()).unwrap();
+    assert!(!saved.contains("content_types"), "{saved}");
+
+    // The query looks at the policy itself: no daemon has come to deleting the text yet.
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    assert!(run(&env, &["query", "okapi"]).contains("letter.odt"));
+    run(&env, &["ctl", "content", "types", "text"]);
+    assert_eq!(with_word(&env, "okapi"), 1);
+    assert!(!run(&env, &["query", "okapi"]).contains("letter.odt"));
+    assert!(run(&env, &["query", "pangolin"]).contains("a.txt"));
+}
+
 /// The query looks at the policy itself: the daemon may not have come to deleting the text yet.
 #[test]
 fn a_query_shows_no_text_from_a_folder_that_was_just_left_out() {

@@ -15,6 +15,7 @@
 //! remember_opens=false
 //! content=false
 //! content_max_mb=1024
+//! content_types=text
 //! root=/home/u
 //! exclude=/home/u/Private
 //! content_exclude=/home/u/Diary
@@ -23,7 +24,8 @@
 //! A path may hold any byte but NUL, so values are escaped: `\\` for a backslash, and
 //! `\xHH` for a byte that is a control character or not part of valid UTF-8 (a newline
 //! is `\x0a`). Blank lines and lines starting with `#` are ignored, and so are unknown
-//! keys (a newer Vesper may add some). Anything else that doesn't parse is an error:
+//! keys and names in `content_types` (a newer Vesper may add some). Without `content_types` all
+//! types of documents are read. Anything else that doesn't parse is an error:
 //! the daemon then indexes nothing rather than guess.
 //!
 //! Author: Kayyleb
@@ -37,6 +39,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::extract::Group;
+use crate::never_read::Choice;
 use crate::rules::{parse_mountinfo, skips_mount_type};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +57,9 @@ pub struct Policy {
     pub content: bool,
     /// How large that index may get, in MiB. Then the oldest documents make room.
     pub content_max_mb: u32,
+    /// The types of documents that are read. None means all, also those that a later version can
+    /// read.
+    pub content_types: Option<Vec<Group>>,
     /// Folders whose files are found by name, but whose text isn't read.
     pub content_excludes: Vec<PathBuf>,
 }
@@ -112,6 +119,7 @@ impl Policy {
             remember_opens: false,
             content: false,
             content_max_mb: CONTENT_MAX_MB,
+            content_types: None,
             content_excludes: Vec::new(),
         }
     }
@@ -125,6 +133,7 @@ impl Policy {
             remember_opens: false,
             content: false,
             content_max_mb: CONTENT_MAX_MB,
+            content_types: None,
             content_excludes: Vec::new(),
         };
         for (i, line) in text.split(|&b| b == b'\n').enumerate() {
@@ -152,6 +161,14 @@ impl Policy {
                         .filter(|mb| CONTENT_MB.contains(mb))
                         .ok_or_else(bad)?;
                 }
+                // A name that isn't known doesn't stop file search: that type can't be read anyway.
+                b"content_types" => {
+                    p.content_types = Some(groups(|g| {
+                        value
+                            .split(|&b| b == b',')
+                            .any(|name| name == g.name().as_bytes())
+                    }));
+                }
                 b"root" | b"exclude" | b"content_exclude" => {
                     let path = PathBuf::from(OsString::from_vec(unescape(value).ok_or_else(bad)?));
                     // Only absolute paths: a relative one would depend on the daemon's
@@ -178,6 +195,20 @@ impl Policy {
         u64::from(self.content_max_mb) << 20
     }
 
+    /// What the user chose to have read, of what may be.
+    pub fn choice(&self) -> Choice {
+        Choice {
+            types: self.content_types.clone(),
+            excludes: self.content_excludes.clone(),
+        }
+    }
+
+    /// The names of the types that are read.
+    pub fn content_type_names(&self) -> Vec<&'static str> {
+        let types = self.content_types.as_deref().unwrap_or(&Group::ALL);
+        types.iter().map(|g| g.name()).collect()
+    }
+
     pub fn to_text(&self) -> Vec<u8> {
         let mut out = b"# Vesper file search. Changed by Vesper Settings (File Search) and\n\
                         # `vesper-search ctl`; edits by hand are read on the next start.\n"
@@ -189,6 +220,11 @@ impl Policy {
             )
             .as_bytes(),
         );
+        if self.content_types.is_some() {
+            out.extend_from_slice(
+                format!("content_types={}\n", self.content_type_names().join(",")).as_bytes(),
+            );
+        }
         for (key, list) in [
             ("root", &self.roots),
             ("exclude", &self.excludes),
@@ -273,6 +309,8 @@ pub enum Edit {
     RememberOpens(bool),
     Content(bool),
     ContentMaxMb(u32),
+    /// The types to read, by their names ([`Group::name`]).
+    ContentTypes(Vec<String>),
     AddRoot(PathBuf),
     RemoveRoot(PathBuf),
     AddExclude(PathBuf),
@@ -292,6 +330,8 @@ pub enum EditError {
     NotAFolder,
     /// A size that isn't one of [`CONTENT_MB`].
     OutOfRange,
+    /// Not a type of documents that can be read, or none at all.
+    UnknownType,
 }
 
 impl EditError {
@@ -302,6 +342,7 @@ impl EditError {
             EditError::SystemFolder => "SystemFolder",
             EditError::NotAFolder => "NotAFolder",
             EditError::OutOfRange => "OutOfRange",
+            EditError::UnknownType => "UnknownType",
         }
     }
 }
@@ -313,6 +354,7 @@ impl std::fmt::Display for EditError {
             EditError::SystemFolder => "that is a system folder and can't be indexed",
             EditError::NotAFolder => "that is not a folder",
             EditError::OutOfRange => "the size must be 64 to 65536 MiB",
+            EditError::UnknownType => "the types are text and office, and one is needed at least",
         })
     }
 }
@@ -350,6 +392,16 @@ impl Policy {
                 }
                 std::mem::replace(&mut self.content_max_mb, mb) != mb
             }
+            Edit::ContentTypes(names) => {
+                let known = |name: &String| Group::ALL.iter().any(|g| g.name() == name);
+                if names.is_empty() || !names.iter().all(known) {
+                    return Err(EditError::UnknownType);
+                }
+                let types = groups(|g| names.iter().any(|name| name == g.name()));
+                // All of them is what it is without a choice, so types to come are read too.
+                let types = (types != Group::ALL).then_some(types);
+                std::mem::replace(&mut self.content_types, types.clone()) != types
+            }
             Edit::AddRoot(p) => {
                 checked(&p)?;
                 let system = ["/proc", "/sys", "/dev", "/run"];
@@ -376,6 +428,11 @@ impl Policy {
             Edit::RemoveExclude(p) => remove(&mut self.excludes, &p),
         })
     }
+}
+
+/// The types that `wanted` says yes to, in their usual order.
+fn groups(wanted: impl Fn(Group) -> bool) -> Vec<Group> {
+    Group::ALL.into_iter().filter(|&g| wanted(g)).collect()
 }
 
 /// `paths`, and where those that are links or below one lead: either may be what is looked at.
@@ -548,11 +605,34 @@ mod tests {
             remember_opens: true,
             content: true,
             content_max_mb: 200,
+            content_types: Some(vec![Group::Office]),
             content_excludes: vec!["/home/u/x\ny".into()],
         };
         let text = p.to_text();
-        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 11);
+        assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 12);
         assert_eq!(Policy::parse(&text).unwrap(), p);
+    }
+
+    #[test]
+    fn types_that_are_not_known_are_not_read_and_no_error() {
+        let parse = |v: &str| {
+            let text = format!("content_types={v}\n");
+            Policy::parse(text.as_bytes()).unwrap().content_types.unwrap()
+        };
+        assert_eq!(parse("office,text,office"), Group::ALL);
+        assert_eq!(parse("text,pdf"), [Group::Text]);
+        for none in ["", "pdf", "TEXT", "text office", "\u{ff}"] {
+            assert_eq!(parse(none), [], "{none}");
+        }
+        // Kept as it is: a choice doesn't become "all, with those to come" by being saved.
+        for v in ["office", "text,office", ""] {
+            let line = format!("content_types={v}\n");
+            let saved = Policy::parse(line.as_bytes()).unwrap().to_text();
+            assert!(String::from_utf8(saved).unwrap().contains(&line), "{v}");
+        }
+        let p = Policy::parse(b"enabled=true\n").unwrap();
+        assert_eq!(p.content_types, None);
+        assert!(!String::from_utf8(p.to_text()).unwrap().contains("content_types"));
     }
 
     #[test]

@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use vesper_search::content::{DocState, Identity};
 use vesper_search::mime::MimeTable;
-use vesper_search::never_read::NeverRead;
+use vesper_search::never_read::{Choice, NeverRead};
 use vesper_search::rules::Rules;
 use vesper_search::runner::{self, HIGHEST, Item, LOW};
 use vesper_search::store::{Stat, Store};
@@ -37,7 +37,7 @@ struct Index {
     texts: TextSearch,
     /// How long the thread is held up at each query, in ms.
     slow: Arc<AtomicU64>,
-    chosen: Arc<Vec<PathBuf>>,
+    chosen: Arc<Choice>,
     root: i64,
     generation: i64,
 }
@@ -50,9 +50,9 @@ impl Index {
         let slow = Arc::new(AtomicU64::new(0));
         let never = {
             let (home, slow) = (home.clone(), Arc::clone(&slow));
-            move |chosen: &[PathBuf]| -> io::Result<NeverRead> {
+            move |chosen: &Choice| -> io::Result<NeverRead> {
                 std::thread::sleep(Duration::from_millis(slow.load(Ordering::Relaxed)));
-                Ok(NeverRead::new(&home, &|_| None)?.with(chosen))
+                Ok(NeverRead::new(&home, &|_| None)?.with(chosen, &Arc::default()))
             }
         };
         let texts = TextSearch::start(Arc::clone(&gate), Box::new(never)).unwrap();
@@ -213,7 +213,10 @@ fn a_folder_that_was_just_left_out_shows_no_text() {
     let mut i = Index::new();
     i.doc("a.txt", "an okapi");
     i.wait_for("okapi", &["a.txt"]);
-    i.chosen = Arc::new(vec![i.home.clone()]);
+    i.chosen = Arc::new(Choice {
+        excludes: vec![i.home.clone()],
+        types: None,
+    });
     for _ in 0..5 {
         assert_eq!(i.names("okapi"), [""; 0]);
     }

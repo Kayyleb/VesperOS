@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 use vesper_search::ctl::{self, Error, Places, Request};
+use vesper_search::extract::Group;
 use vesper_search::policy::{self, Edit, Policy};
 use vesper_search::store::{self, Store};
 
@@ -122,6 +123,16 @@ fn parse_accepts_every_command() {
         p(&["content", "limit", "512"]),
         Request::Edit(Edit::ContentMaxMb(512))
     );
+    let types = |names: &[&str]| {
+        let names = names.iter().map(|name| name.to_string()).collect();
+        Request::Edit(Edit::ContentTypes(names))
+    };
+    assert_eq!(p(&["content", "types", "office"]), types(&["office"]));
+    assert_eq!(
+        p(&["content", "types", "office,text"]),
+        types(&["office", "text"])
+    );
+    assert_eq!(p(&["content", "types", "all"]), types(&["text", "office"]));
     assert_eq!(
         p(&["content", "exclude", "/h/Diary"]),
         Request::Edit(Edit::AddContentExclude("/h/Diary".into()))
@@ -200,6 +211,8 @@ fn parse_errors_are_usage_errors() {
         &["content", "limit", "big"],
         &["content", "limit", "-64"],
         &["content", "limit", "64", "extra"],
+        &["content", "types"],
+        &["content", "types", "text", "office"],
         &["content", "exclude"],
         &["content", "include"],
         &["content", "exclude", "/a", "/b"],
@@ -241,7 +254,7 @@ fn without_a_policy_file_policy_shows_the_default_and_writes_nothing() {
     assert_eq!(
         out,
         format!(
-            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\nroot: {}\n",
+            "enabled: true\nhidden: false\nremember_opens: false\ncontent: false\ncontent_max_mb: 1024\ncontent_types: text,office\nroot: {}\n",
             p.home.display()
         )
     );
@@ -279,6 +292,23 @@ fn exclude_and_include_edit_the_file_and_say_so_only_when_something_changed() {
     // The default policy was written along with the first edit.
     assert!(saved(&p).enabled);
     assert_eq!(saved(&p).roots, std::slice::from_ref(&p.home));
+}
+
+#[test]
+fn the_types_of_documents_are_chosen_by_name() {
+    let t = TempDir::new();
+    let p = places(&t);
+    assert!(ok(&p, &["content", "types", "office"]).contains(NOTE));
+    assert_eq!(saved(&p).content_types, Some(vec![Group::Office]));
+    assert!(ok(&p, &["policy"]).contains("\ncontent_types: office\n"));
+    assert_eq!(ok(&p, &["content", "types", "office"]), "");
+    // One that isn't there changes nothing.
+    let o = binary(&t, &["content", "types", "text,ofice"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("text and office"), "{}", stderr(&o));
+    assert_eq!(saved(&p).content_types, Some(vec![Group::Office]));
+    assert!(ok(&p, &["content", "types", "all"]).contains(NOTE));
+    assert_eq!(saved(&p).content_types, None);
 }
 
 #[test]

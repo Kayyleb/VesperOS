@@ -15,6 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::extract::Group;
 use crate::policy::{Edit, Policy, escape_path};
 
 pub const USAGE: &str = "vesper-search ctl status | policy | pause | resume | reindex | on | off |
@@ -117,11 +118,20 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
                 let mb = mb.ok_or(Error::Usage("content limit takes a number of MiB".into()))?;
                 Request::Edit(Edit::ContentMaxMb(mb))
             }
+            Some("types") => {
+                let usage = "content types takes types of documents with commas between them, or all";
+                let types: Vec<String> = match word(2) {
+                    Some("all") => Group::ALL.map(|g| g.name().into()).into(),
+                    Some(list) => list.split(',').map(String::from).collect(),
+                    None => return Err(Error::Usage(usage.into())),
+                };
+                Request::Edit(Edit::ContentTypes(types))
+            }
             Some("exclude") => Request::Edit(Edit::AddContentExclude(path_arg(args.get(2), false)?)),
             Some("include") => Request::Edit(Edit::RemoveContentExclude(path_arg(args.get(2), false)?)),
             _ => {
                 return Err(Error::Usage(
-                    "content takes on, off, now, limit, exclude or include".into(),
+                    "content takes on, off, now, limit, types, exclude or include".into(),
                 ));
             }
         },
@@ -133,9 +143,12 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
     };
     let takes = match &request {
         Request::Edit(Edit::Enabled(_)) => 1,
-        Request::Edit(Edit::ContentMaxMb(_) | Edit::AddContentExclude(_) | Edit::RemoveContentExclude(_)) => {
-            3
-        }
+        Request::Edit(
+            Edit::ContentMaxMb(_)
+            | Edit::ContentTypes(_)
+            | Edit::AddContentExclude(_)
+            | Edit::RemoveContentExclude(_),
+        ) => 3,
         Request::Edit(_) | Request::ReadContent => 2,
         _ => 1,
     };
@@ -198,6 +211,7 @@ pub fn print_policy(p: &Policy, out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, "remember_opens: {}", p.remember_opens)?;
     writeln!(out, "content: {}", p.content)?;
     writeln!(out, "content_max_mb: {}", p.content_max_mb)?;
+    writeln!(out, "content_types: {}", p.content_type_names().join(","))?;
     for r in &p.roots {
         writeln!(out, "root: {}", escape_path(r))?;
     }
@@ -347,6 +361,7 @@ mod online {
                 Edit::RememberOpens(on) => ("SetRememberOpens", Some(Arg::Bool(*on))),
                 Edit::Content(on) => ("SetContent", Some(Arg::Bool(*on))),
                 Edit::ContentMaxMb(mb) => ("SetContentMaxMb", Some(Arg::Number(*mb))),
+                Edit::ContentTypes(types) => ("SetContentTypes", Some(Arg::List(types.clone()))),
                 Edit::AddRoot(p) | Edit::AddExclude(p) | Edit::AddContentExclude(p) => {
                     let Some(s) = p.to_str() else {
                         // Without the daemon the file takes any path.
@@ -375,6 +390,7 @@ mod online {
             Some(Arg::Bool(b)) => msg.append1(b),
             Some(Arg::Number(n)) => msg.append1(n),
             Some(Arg::Text(s)) => msg.append1(s),
+            Some(Arg::List(l)) => msg.append1(l),
             None => msg,
         };
         let reply = match conn.channel().send_with_reply_and_block(msg, TIMEOUT) {
@@ -408,6 +424,7 @@ mod online {
         Bool(bool),
         Number(u32),
         Text(String),
+        List(Vec<String>),
     }
 
     /// Whether the daemon is on the bus (true if the bus can't say).
@@ -466,6 +483,10 @@ mod online {
         }
         if let Some(v) = m.get("content_max_mb") {
             writeln!(out, "content_max_mb: {}", text(&*v.0))?;
+        }
+        if let Some(items) = m.get("content_types").and_then(|v| v.0.as_iter()) {
+            let types: Vec<String> = items.map(text).collect();
+            writeln!(out, "content_types: {}", types.join(","))?;
         }
         for (key, label) in [
             ("roots", "root"),

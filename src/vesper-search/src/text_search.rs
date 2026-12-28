@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::content::{self, Budget, Shown};
-use crate::never_read::NeverRead;
+use crate::never_read::{Choice, NeverRead};
 use crate::query::Query;
 use crate::rules::Rules;
 use crate::search::Hit;
@@ -137,15 +137,15 @@ impl Drop for Key {
     }
 }
 
-/// What may never be read, with the places the user chose.
-pub type Never = dyn Fn(&[PathBuf]) -> io::Result<NeverRead> + Send;
+/// What may never be read, with what the user chose.
+pub type Never = dyn Fn(&Choice) -> io::Result<NeverRead> + Send;
 
 /// One query for the thread.
 struct Ask {
     query: Query,
     limit: usize,
     rules: Arc<Rules>,
-    chosen: Arc<Vec<PathBuf>>,
+    choice: Arc<Choice>,
     came: Instant,
     to: Sender<Answer>,
 }
@@ -174,7 +174,7 @@ impl TextSearch {
                 }
                 // Asked again at each query: a folder may have been hidden since its files were
                 // read. Not while the gate is held, as it looks at the disk.
-                let why = match never(&ask.chosen) {
+                let why = match never(&ask.choice) {
                     Err(e) => Some(format!("can't tell what is private: {:?}", e.kind())),
                     Ok(never) => match gate.with(|store| answer(store, &ask, &never)) {
                         Some(Ok(false)) | None => continue,
@@ -198,13 +198,13 @@ impl TextSearch {
     }
 
     /// Starts to look for up to `limit` files with the text of `query`, which arrived at `came`.
-    /// `rules` and the places the user `chosen` to have unread are those of now.
+    /// `rules` and the user's `choice` of what is read are those of now.
     pub fn ask(
         &self,
         query: &Query,
         limit: usize,
         rules: &Arc<Rules>,
-        chosen: &Arc<Vec<PathBuf>>,
+        choice: &Arc<Choice>,
         came: Instant,
     ) -> Asked {
         let (to, from) = channel();
@@ -213,7 +213,7 @@ impl TextSearch {
             query: query.clone(),
             limit,
             rules: Arc::clone(rules),
-            chosen: Arc::clone(chosen),
+            choice: Arc::clone(choice),
             came,
             to,
         });

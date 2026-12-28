@@ -23,6 +23,7 @@ pub const UNKNOWN: &str = "application/octet-stream";
 /// The type of a folder.
 pub const FOLDER: &str = "inode/directory";
 
+#[derive(Debug)]
 struct Glob {
     weight: u32,
     mime: String,
@@ -31,7 +32,7 @@ struct Glob {
 }
 
 /// The name patterns of shared-mime-info, and the icons it names.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct MimeTable {
     globs: Vec<Glob>,
     icons: Vec<(String, String)>,
