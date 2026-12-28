@@ -289,6 +289,7 @@ for answer in "$bus" '' 'tcp:host=elsewhere' none; do
     if [ "$answer" = none ]; then a11y_answer=; fi
     new_launcher_case "accessibility bus ($answer)"
     launch silent
+    grep -qx timeout "$calls/tools" || fail 'asks the bus without a time limit'
     case $answer in unix:*) expected=$bus ;; *) expected= ;; esac
     [ "$(cat "$calls/a11y.seen")" = "$expected" ] || fail "the installer got $(cat "$calls/a11y.seen")"
 done
