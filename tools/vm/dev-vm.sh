@@ -21,7 +21,7 @@ set -eu
 
 top=$(cd "$(dirname "$0")/../.." && pwd)
 dir=${VESPER_VM_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vesper-dev-vm}
-# One folder has one name, whatever is written: process() below looks for it.
+# A relative name and a slash at the end make no difference: process() below looks for the name.
 case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
 while [ "$dir" != "${dir%/}" ]; do dir=${dir%/}; done
 # The one it was started with last, unless told otherwise.
