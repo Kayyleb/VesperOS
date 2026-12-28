@@ -59,12 +59,12 @@ chmod 755 /usr/lib/test-linux-gnu/libexec/DiscoverNotifier
 /usr/lib/systemd/user-generators/systemd-xdg-autostart-generator "$work/units" "$work/units" "$work/units"
 unit=app-org.kde.discover.notifier@autostart.service
 [ -f "$work/units/$unit" ] || fail "systemd makes other units from login entries now: $(ls "$work/units")"
-[ -f "/usr/lib/systemd/user/$unit.d/vesper.conf" ] || fail "nothing of ours beside $unit"
+[ -f "/usr/lib/systemd/user/$unit.d/10-vesper.conf" ] || fail "nothing of ours beside $unit"
 # As systemd reads the two together.
 XDG_RUNTIME_DIR=$work SYSTEMD_UNIT_PATH="$work/units:/usr/lib/systemd/user" \
 	systemd-analyze --user --man=no verify "$work/units/$unit" >"$work/log" 2>&1 ||
 	{ cat "$work/log" >&2; fail "systemd doesn't accept the notifier's unit"; }
-sh -c "$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "/usr/lib/systemd/user/$unit.d/vesper.conf")"
+sh -c "$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "/usr/lib/systemd/user/$unit.d/10-vesper.conf")"
 [ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "Discover's notifier runs with: $(cat "$work/ran")"
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
@@ -86,11 +86,13 @@ both() {
 	[ -z "$(dpkg --audit)" ] || fail "with desktop-base $1: $(dpkg --audit)"
 }
 install desktop-base
-dpkg-deb --fsys-tarfile "$(cd "$work" && apt-get download desktop-base >/dev/null 2>&1 && ls "$work"/desktop-base_*.deb)" |
-	tar -t | grep -qx ./etc/xdg/kcm-about-distrorc || fail 'desktop-base no longer has the file: drop the Replaces'
+(cd "$work" && apt-get download desktop-base >/dev/null 2>&1) || fail 'cannot download desktop-base'
+dpkg-deb --fsys-tarfile "$work"/desktop-base_*.deb | tar -t | grep -qx ./etc/xdg/kcm-about-distrorc || fail 'desktop-base no longer has the file: drop the Replaces'
 both after
 apt-get install -y -qq --reinstall desktop-base </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'an update of desktop-base'; }
 both updated
+apt-get purge -y -qq desktop-base </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'purging desktop-base'; }
+is kcm-about-distrorc General ShowBuild true
 apt-get purge -y -qq vesper-defaults desktop-base </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'purging both'; }
 install desktop-base
 install "$deb"

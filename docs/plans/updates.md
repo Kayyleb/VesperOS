@@ -194,7 +194,8 @@ Rules:
   unit from each entry, so a drop-in beside it (`/usr/lib/systemd/user/app-NAME@autostart.service.d/`)
   changes what runs (done for Discover's notifier; tried on trixie). It also counts for a
   person's own entry of that name in `~/.config/autostart`: hiding it works, another command there
-  needs a drop-in too.
+  needs a drop-in too. The names decide the order, so ours start with a low number (`10-`): then
+  `override.conf`, which `systemctl --user edit` makes, comes after them and wins.
 - **`/etc/skel` stays the image's:** what is there reaches new users only, never by an update, and
   Debian's rules keep packages out of it. It holds one file, for Dolphin to show hidden files.
 - **State stays state:** ufw switched on, AppArmor's service, the masked firmware timer and the

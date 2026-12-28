@@ -96,7 +96,7 @@ Name=Settings
 Exec=kdeconnect-app --settings
 EOF
 	mkdir -p "$r/usr/lib/systemd/user/$dropin" "$r/usr/lib/x86_64-linux-gnu/libexec"
-	cp "$defaults/usr/lib/systemd/user/$dropin/vesper.conf" "$r/usr/lib/systemd/user/$dropin/"
+	cp "$defaults/usr/lib/systemd/user/$dropin/10-vesper.conf" "$r/usr/lib/systemd/user/$dropin/"
 	printf '#!/bin/sh\n' >"$r/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
 	chmod +x "$r/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
 	echo installed >"$work/$1.status"
@@ -118,9 +118,11 @@ notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
 cmp "$notifier" "$work/notifier.orig" || fail "the hook changed Discover's login entry, a config file of Debian's package"
 # What systemd runs in its place, with a stand-in for the notifier.
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"$RAN"\n' >"$root/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
-conf=$root/usr/lib/systemd/user/$dropin/vesper.conf
+conf=$root/usr/lib/systemd/user/$dropin/10-vesper.conf
 [ "$(grep -v '^#' "$conf" | head -n 2)" = '[Service]
 ExecStart=' ] || fail "$conf must take Debian's command away first"
+# systemd goes by the drop-ins' names: `systemctl --user edit` makes override.conf, which must win.
+[ "$(printf '%s\n' "${conf##*/}" override.conf | LC_ALL=C sort | tail -n 1)" = override.conf ] || fail "$conf would undo a person's own"
 line=$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "$conf")
 RAN=$work/ran sh -c "$(printf '%s' "$line" | sed "s# /usr/lib/# $root/usr/lib/#")" || fail "it can't run: $line"
 [ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "the notifier gets: $(cat "$work/ran")"
@@ -202,10 +204,10 @@ rm "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"
 if run_hook no-notifier; then fail 'hook passed without the notifier entry'; fi
 
 root=$(make_root no-dropin)
-rm "$root/usr/lib/systemd/user/$dropin/vesper.conf"
+rm "$root/usr/lib/systemd/user/$dropin/10-vesper.conf"
 if run_hook no-dropin; then fail 'hook passed though the notifier would check at once'; fi
 root=$(make_root other-dropin)
-sed -i.bak 's/delay 300/delay 20/' "$root/usr/lib/systemd/user/$dropin/vesper.conf"
+sed -i.bak 's/delay 300/delay 20/' "$root/usr/lib/systemd/user/$dropin/10-vesper.conf"
 if run_hook other-dropin; then fail 'hook passed with another delay'; fi
 root=$(make_root no-program)
 rm "$root/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"

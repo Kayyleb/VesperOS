@@ -45,7 +45,7 @@ packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n') && printf '%s\n'
 notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
 [ -f "$notifier" ] || fail "missing $notifier"
 # What Vesper runs in its place must be what Debian's entry runs, but for the number.
-dropin="$root/usr/lib/systemd/user/app-org.kde.discover.notifier@autostart.service.d/vesper.conf"
+dropin="$root/usr/lib/systemd/user/app-org.kde.discover.notifier@autostart.service.d/10-vesper.conf"
 [ -f "$dropin" ] || fail "missing $dropin (package vesper-defaults)"
 theirs=$(sed -nE 's#^Exec=/usr/lib/[a-z0-9_-]+/(libexec/DiscoverNotifier --check-delay) [0-9]+$#\1 300#p' "$notifier")
 ours=$(sed -nE "s#^ExecStart=/bin/sh -c 'exec /usr/lib/\*/(.*)'\$#\1#p" "$dropin")
