@@ -499,13 +499,14 @@ works fetch "a pre-release"
 [ -s "$out/vesper-search_0.3.0~rc1.orig.tar.xz" ] || fail "the pre-release's .orig"
 echo 'PASS: build-deb.sh, with stand-ins'
 
-# With GNU tar and xz: the same bytes from files with other dates, modes and order.
+# With GNU tar and xz: the same bytes from files with other dates, permissions and order.
 if tar --version 2>/dev/null | grep -q 'GNU tar' && command -v xz >/dev/null; then
     rm "$work/bin/tar" "$work/bin/xz"
     works fetch "real archives"
     mv "$out" "$work/first"
     find "$crate" -type f -exec touch -t 200001010000 {} +
-    find "$crate" -type f -exec chmod 644 {} +
+    # As with a stricter umask. Whether a file is a program is part of it: git keeps that too.
+    find "$crate" -type f -exec chmod go-rwx {} +
     works files "again"
     LC_ALL=C sort -r "$out/vesper-search.files" >"$work/list"
     cp "$work/list" "$out/vesper-search.files"
