@@ -16,7 +16,7 @@ How Vesper is put together today, and what is still an idea. The details are in 
 | Settings | A window of tiles that open KDE's pages; File Search is Vesper's own page | More pages of our own |
 | Apps | From Debian (apt) and Flathub (Flatpak), both in Discover. Brave comes from its own repository when it is first opened | |
 | Protection | A firewall that blocks incoming connections (ufw), AppArmor on installed systems, an encrypted disk | |
-| Memory | Compressed memory instead of a slow disk (zram), and systemd-oomd, which ends a program before the computer hangs | |
+| Memory | When it runs short, it is compressed first (zram); a small swap file on the disk comes after that. systemd-oomd ends a program before the computer hangs | |
 | AI | None. `vesper-ai-tier` only guesses what a computer could run | A choice, off until somebody turns it on ([plan](plans/M4-ai.md)) |
 | Going back after an update | Debian keeps an older kernel in the boot menu | Undecided: snapshots. Snapper, which makes them, is in the image but can't use the ext4 disk; it may go ([#175](https://github.com/Kayyleb/VesperOS/issues/175)) |
 
@@ -24,7 +24,7 @@ How Vesper is put together today, and what is still an idea. The details are in 
 
 1. **Packages.** `make deb` builds each folder of `src/` in a Debian container without a network
    (`tools/build/build-deb.sh`), and `stage-debs.sh` hands the results to the image build. The color
-   schemes, themes and pictures in them are in the repository already, made from
+   schemes, themes and drawings in them are in the repository already, made from
    `design/tokens.json` with `make gen`.
 2. **Image.** live-build (`auto/config`) installs Debian's packages (`config/package-lists/`) and ours,
    copies `config/includes.chroot/` over them, and runs the scripts in `config/hooks/live/`. Those check as
