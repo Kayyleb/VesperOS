@@ -67,8 +67,11 @@ Item {
             }
 
             function test_only_what_is_installed() {
-                app.argv = ["qml6", "Main.qml", "--", "--installed", "kcm_kded", "kcm_mouse", "kcm_colors", "all"]
+                app.argv = ["qml6", "Main.qml", "--", "--installed", "kcm_kded", "kcm_mouse", "kcm_colors", "filesearch", "all"]
                 compare(tiles(), ["kcm_colors", "kcm_mouse", "filesearch", "all"])
+                // Its page is Vesper's own, but the command it runs is vesper-search's.
+                app.argv = ["qml6", "Main.qml", "--", "--installed", "kcm_kded", "kcm_mouse", "kcm_colors", "all"]
+                compare(tiles(), ["kcm_colors", "kcm_mouse", "all"])
                 search("bluetooth")
                 compare(tiles(), [])
                 search("mouse")

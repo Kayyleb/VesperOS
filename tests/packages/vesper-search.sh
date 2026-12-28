@@ -37,4 +37,15 @@ mkdir "$home/Docs"
 touch "$home/Docs/Smoke Test.txt"
 HOME=$home vesper-search index "$home"
 HOME=$home vesper-search query smoke | grep -Fx "$home/Docs/Smoke Test.txt"
+
+# The switch, with only what the package brings: Baloo until somebody chooses, then Vesper's. No
+# session's systemd runs here, so it can't start the service, and says so (3).
+[ "$(command -v vesper-file-search)" = /usr/bin/vesper-file-search ]
+mkdir -m 700 "$home/run"
+switch() { HOME=$home XDG_CONFIG_HOME=$home/.config XDG_RUNTIME_DIR=$home/run dbus-run-session vesper-file-search "$@"; }
+[ "$(switch)" = baloo ]
+code=0
+switch vesper || code=$?
+[ "$code" -eq 3 ]
+[ "$(switch)" = vesper ]
 rm -r "$home"

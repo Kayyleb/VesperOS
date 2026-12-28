@@ -1,4 +1,5 @@
 debian/target/release/vesper-search usr/bin
+data/vesper-file-search usr/bin
 data/vesper-search.desktop usr/share/krunner/dbusplugins
 data/vesper-search.service usr/lib/systemd/user
 data/vesper-search-extract.socket usr/lib/systemd/user
