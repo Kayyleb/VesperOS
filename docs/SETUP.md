@@ -5,7 +5,8 @@ You write on your own computer; the tests run on Debian 13, the system Vesper is
 
 ## 1. Install the tools
 
-You need Git, QEMU (which runs virtual machines) and about 10 GB of free disk.
+You need Git, QEMU (which runs virtual machines), about 10 GB of free disk, and 8 GB of memory: the virtual
+machine takes 4 while it runs.
 
 **Debian or Ubuntu:**
 
@@ -15,6 +16,7 @@ sudo adduser "$USER" kvm   # then log out and in again: this makes the virtual m
 ```
 
 On a computer with an ARM processor, take `qemu-system-arm qemu-efi-aarch64` instead of `qemu-system-x86`.
+Other kinds of Linux have the same programs under names of their own.
 
 **Mac,** with [Homebrew](https://brew.sh):
 
@@ -62,9 +64,12 @@ Run the ones in the table while you work, and all of them before you ask for a r
 | Colors, `design/tokens.json`, `tools/gen/` | `gen` | `make gen` first, and commit what it makes |
 | Settings | `settings`, `settings_qml`, `appearance` | |
 | The launcher | `launcher`, `launcher_qml` | |
-| Welcome | `welcome_qml` | |
-| Search (`src/vesper-search/`) | `vesper_search_unit` | `make rust-check` in the virtual machine |
-| Anything in `src/` | `packages` | `sh tools/build/new-version.sh PACKAGE "What changed"`, then `make deb PACKAGES=PACKAGE` |
+| Welcome | `welcome`, `welcome_qml` | |
+| The browser's first start | `browser`, `browser_qml` | |
+| The installer | `installer`, `install`, `dualboot` | |
+| The live system | `live_session` | |
+| Search (`src/vesper-search/`) | `vesper_search_unit`, `vesper_search_extract_unit`, `search_package`, `file_search_switch` | `make rust-check` in the virtual machine |
+| Anything in `src/` | `packages` | `sh tools/build/new-version.sh PACKAGE "What changed"` (it says so if a package has another way), then `make deb PACKAGES=PACKAGE` |
 | Something that starts by itself | `network_claims` | |
 | A new file | `file_headers` | |
 | Only text | | All of them, once |
@@ -90,7 +95,9 @@ GitHub builds it for every pull request that changes more than docs or the websi
 
 - **"/dev/kvm cannot be used":** you aren't in the `kvm` group yet (step 1), or virtualization is turned off in
   the computer's firmware settings.
-- **"it doesn't answer":** the machine's own messages are in `~/.cache/vesper-dev-vm/console.log`.
+- **"it doesn't answer":** the machine's own messages are in `~/.cache/vesper-dev-vm/console.log`. `delete` and
+  then `up` makes a new one.
 - **Port 2229 is taken:** put `VESPER_VM_PORT=2230` before each command.
-- **A test says "SKIP":** it lacks a program. In the virtual machine, run `setup` again.
+- **A test says "SKIP":** it lacks a program; run `setup` again. Two always do on Debian 13: one needs a Mac, one an
+  old Python.
 - **Anything else:** open an issue. A step that is missing here is a bug in this guide.

@@ -106,10 +106,12 @@ first builds Vesper's own packages and runs `tools/build/stage-debs.sh dist` and
 make iso      # build vesper-*.iso, replacing the last one (compiles the installer too; slow on Apple Silicon)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
 make sources  # find the exact source of every program in the newest ISO (also in CI)
-make test     # run the tests (also: make lint; in a virtual machine: docs/SETUP.md)
+make test     # run the tests (also: make lint)
 make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitHub
 make deb      # build Vesper's own packages (vesper-search is Rust; also: make rust-check)
 ```
+
+[docs/SETUP.md](docs/SETUP.md) takes you from a fresh computer to passing tests in a virtual machine.
 
 Wi-Fi works out of the box on most laptops. Many Broadcom Wi-Fi cards up to about 2013,
 including 2011 and 2012 MacBook Pros, use the `b43` driver and need firmware Vesper may not
