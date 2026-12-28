@@ -1292,6 +1292,44 @@ fn a_home_folder_for_keys_is_not_read_and_the_status_says_why() {
     assert!(Reason::PrivateHome.text().is_some());
 }
 
+/// PDFs have a helper of their own: when only that one can't be started, they wait alone.
+#[test]
+fn without_the_helper_for_pdfs_all_else_is_read() {
+    let works = Arc::new(AtomicBool::new(false));
+    // The PDFs are the newest, so they come first.
+    let mut home = Home::new(&[("a.txt", "armadillo"), ("b.pdf", "pangolin"), ("c.pdf", "okapi")]);
+    let now = Arc::clone(&works);
+    home.rewire(move |kind| {
+        if kind == Kind::Own || now.load(Ordering::SeqCst) {
+            breakable()
+        } else {
+            Err(io::ErrorKind::NotFound.into())
+        }
+    });
+    let folder = home.path("");
+    home.reading = Reading::new(home.dir.path("content.sqlite"), table(), move || {
+        let never = NeverRead::new(&folder, &|_| None)?.if_pdf_can_be_read(true);
+        Ok(never.with(&Choice::default(), &table()))
+    });
+    home.reading.limits = at_once();
+    let until = Instant::now() + Duration::from_secs(30);
+    while home.reading.state(false).1 != Reason::NoPdfHelper {
+        assert!(Instant::now() < until, "{:?}", home.reading.state(false));
+        assert_ne!(home.state(), State::Error);
+        if home.step(true).is_none_or(|wait| !wait.is_zero()) {
+            let _ = home.woken.recv_timeout(Duration::from_millis(100));
+        }
+    }
+    assert!(home.found("armadillo"), "it didn't wait for them");
+    assert_eq!(home.counts(), (1, 0, 2), "they wait, and nothing is blamed");
+
+    works.store(true, Ordering::SeqCst);
+    home.reading.read_now();
+    home.read();
+    assert!(home.found("pangolin") && home.found("okapi"));
+    assert_eq!(home.reading.state(false), (State::Current, Reason::None));
+}
+
 /// Without Landlock (or `pdftotext`) PDFs aren't even opened, texts read earlier go, and the status
 /// says so to those who would have them read.
 #[test]
@@ -1379,6 +1417,7 @@ fn numbers_become_states_and_reasons() {
         Reason::PrivateHome,
         Reason::NotDeleted,
         Reason::NoPdf,
+        Reason::NoPdfHelper,
     ] {
         assert_eq!(Reason::from_number(reason as u8), reason);
     }

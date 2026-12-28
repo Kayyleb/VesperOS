@@ -1011,12 +1011,14 @@ Every step's PR updates the README for what it ships, and only that.
    - Landlock gives back `/usr/lib`, `/usr/share/poppler`, `/usr/share/zoneinfo` and
      `/etc/ld.so.cache` to read, and `pdftotext` to run: nothing else of `/usr` or `/etc`, as
      nothing else was opened. Seccomp refuses what leads around Landlock: sockets, `io_uring`,
-     shared memory, other processes, namespaces and mounts. `clone3` gives "no such call", since
-     its flags can't be looked at.
+     shared memory, other processes and their limits, namespaces and mounts, and changing who may
+     open a file or its dates. `clone3` gives "no such call", since its flags can't be looked at,
+     and so do calls newer than Linux 6.12.
    - The two units are the same but for the helper's name and `LimitCORE`. That is 1 for PDFs:
      when dumps go to a program, the kernel ignores 0 and takes 1 for "none", and `pdftotext`
      can't be marked as not to be dumped.
-   - Each PDF gets a new helper. The one for other files stays.
+   - Each PDF gets a new helper. The one for other files stays. If only the helper for PDFs can't
+     be started, PDFs wait and all else is read.
    - Without Landlock or `pdftotext`, PDFs aren't opened, texts read before are deleted, and
      `Status` and Settings say why.
    - A scan counts as read, with no text. One that needs a password to open, or is too damaged, is

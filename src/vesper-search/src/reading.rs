@@ -146,6 +146,8 @@ pub enum Reason {
     NotDeleted,
     /// All but PDFs ([`crate::pdf::is_possible`]).
     NoPdf,
+    /// The helper for PDFs can't be started; the other one can.
+    NoPdfHelper,
 }
 
 impl State {
@@ -177,7 +179,7 @@ impl State {
 }
 
 impl Reason {
-    const ALL: [Reason; 7] = [
+    const ALL: [Reason; 8] = [
         Reason::None,
         Reason::NoHelper,
         Reason::NoIndex,
@@ -185,6 +187,7 @@ impl Reason {
         Reason::PrivateHome,
         Reason::NotDeleted,
         Reason::NoPdf,
+        Reason::NoPdfHelper,
     ];
 
     pub fn text(self) -> Option<&'static str> {
@@ -198,6 +201,7 @@ impl Reason {
             ),
             Reason::NotDeleted => Some("the text of documents can't be deleted; turn it off again"),
             Reason::NoPdf => Some("PDFs aren't read: that needs pdftotext, and Landlock in the kernel"),
+            Reason::NoPdfHelper => Some("PDFs aren't read: the helper for them can't be started"),
         }
     }
 
@@ -349,6 +353,8 @@ pub struct Reading {
     next_look: Instant,
     next_file: Instant,
     no_helper: Option<Wait>,
+    /// The same for PDFs, which wait alone.
+    no_pdf_helper: Option<Wait>,
     broken: Option<Wait>,
     /// When it was made again, because it was damaged.
     remade: Option<Instant>,
@@ -412,6 +418,7 @@ impl Reading {
             next_look: now,
             next_file: now,
             no_helper: None,
+            no_pdf_helper: None,
             broken: None,
             remade: None,
             passing: false,
@@ -442,6 +449,7 @@ impl Reading {
         self.looked = None;
         self.next_look = Instant::now();
         self.no_helper = None;
+        self.no_pdf_helper = None;
         self.broken = None;
     }
 
@@ -599,6 +607,15 @@ impl Reading {
             }
             let started = Instant::now();
             if let Some(file) = self.look_at(names, id)? {
+                // Without a helper for it, it must not keep the others waiting.
+                if let (Kind::Pdf, Some(wait)) = (file.group.kind(), &self.no_pdf_helper) {
+                    if !wait.is_over() {
+                        let (until, tries) = (wait.until, self.put_off.get(&id).map_or(0, |w| w.tries));
+                        self.put_off.insert(id, Wait { until, tries });
+                        names.store.queue_document(id)?;
+                        continue;
+                    }
+                }
                 if full {
                     let store = names.store;
                     store.close_floor()?;
@@ -802,18 +819,27 @@ impl Reading {
         }
     }
 
+    /// The wait after no helper for such files could be started.
+    fn none_for(&mut self, group: Group) -> &mut Option<Wait> {
+        match group.kind() {
+            Kind::Own => &mut self.no_helper,
+            Kind::Pdf => &mut self.no_pdf_helper,
+        }
+    }
+
     /// What came of the file that was under way.
     fn answered(&mut self, names: &Names<'_>, file: UnderWay, read: io::Result<Option<Text>>) -> Result<()> {
         self.stale = true;
         let (store, id) = (names.store, file.id);
         let read = match read {
             Ok(read) => read,
-            // No helper: none of the files can be read, and this one has nothing to do with it.
+            // No helper: none of the files for it can be read, and this one has nothing to do with it.
             Err(_) => {
                 store.queue_document(id)?;
                 if !file.stop.load(Ordering::Acquire) {
-                    let tries = self.no_helper.as_ref().map_or(0, |w| w.tries);
-                    self.no_helper = Some(Wait::after(HELPER_FIRST, tries, HELPER_MOST));
+                    let none = self.none_for(file.group);
+                    let tries = none.as_ref().map_or(0, |w| w.tries);
+                    *none = Some(Wait::after(HELPER_FIRST, tries, HELPER_MOST));
                 }
                 return Ok(());
             }
@@ -822,7 +848,7 @@ impl Reading {
             // Given up, because the user is back.
             return store.queue_document(id);
         }
-        self.no_helper = None;
+        *self.none_for(file.group) = None;
         self.next_file = Instant::now() + self.limits.pause;
         if self.never.is_none() {
             // What may be read changed meanwhile, for this one perhaps. It is asked again first.
@@ -864,10 +890,13 @@ impl Reading {
 
     /// What it is doing, `paused` by the user or not.
     pub fn state(&self, paused: bool) -> (State, Reason) {
+        let gone = |wait: &Option<Wait>| wait.as_ref().is_some_and(|w| w.tries >= HELPER_TRIES);
         let less = if self.private_home {
             Reason::PrivateHome
         } else if self.misses_pdf {
             Reason::NoPdf
+        } else if gone(&self.no_pdf_helper) {
+            Reason::NoPdfHelper
         } else {
             Reason::None
         };
@@ -875,7 +904,7 @@ impl Reading {
             (State::Paused, less)
         } else if self.broken.is_some() {
             (State::Error, Reason::IndexError)
-        } else if self.no_helper.as_ref().is_some_and(|w| w.tries >= HELPER_TRIES) {
+        } else if gone(&self.no_helper) {
             (State::Error, Reason::NoHelper)
         } else if self.is_busy() {
             (State::Reading, less)
