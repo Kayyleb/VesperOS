@@ -1,8 +1,8 @@
 #!/bin/sh
 # vesper-defaults.sh FOLDER: install the package with Vesper's default settings in FOLDER, read
 # them with KDE's own command, and see that a person's settings win. Then change some by hand,
-# as an administrator might, and upgrade: nothing is asked and the changes stay. As root in a
-# throwaway trixie container; CI's deb job runs it.
+# as an administrator might, and upgrade: the changes stay. As root in a throwaway trixie
+# container; CI's deb job runs it.
 #
 # Author: Kayyleb
 # Created: 2026-12-28
@@ -60,18 +60,40 @@ chmod 755 /usr/lib/test-linux-gnu/libexec/DiscoverNotifier
 unit=app-org.kde.discover.notifier@autostart.service
 [ -f "$work/units/$unit" ] || fail "systemd makes other units from login entries now: $(ls "$work/units")"
 [ -f "/usr/lib/systemd/user/$unit.d/vesper.conf" ] || fail "nothing of ours beside $unit"
+# As systemd reads the two together.
+SYSTEMD_UNIT_PATH="$work/units:/usr/lib/systemd/user" systemd-analyze --user verify "$work/units/$unit" >"$work/log" 2>&1 ||
+	{ cat "$work/log" >&2; fail "systemd doesn't accept the notifier's unit"; }
 sh -c "$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "/usr/lib/systemd/user/$unit.d/vesper.conf")"
 [ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "Discover's notifier runs with: $(cat "$work/ran")"
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
-# An administrator changed one of the files: an update keeps that, and asks nothing.
+# An administrator changed one of the files: an update keeps that, and asks nothing as long as
+# the file it brings is the same (dpkg asks when both have changed).
 sed -i 's/^GlobalViewProps=.*/GlobalViewProps=true/' /etc/xdg/dolphinrc
 dpkg-deb -R "$deb" "$work/next"
 sed -i 's/^Version: .*/&+next/' "$work/next/DEBIAN/control"
 dpkg-deb -b --root-owner-group "$work/next" "$work/next.deb" >/dev/null
 install "$work/next.deb"
 is dolphinrc General GlobalViewProps true
+
+# Debian's desktop-base has one of the files too. Vesper's stays, whichever is installed first.
+both() {
+	is kcm-about-distrorc General ShowBuild true
+	[ "$(dpkg-query -W -f '${db:Status-Status}' desktop-base) $(dpkg-query -W -f '${db:Status-Status}' vesper-defaults)" = 'installed installed' ] ||
+		fail "with desktop-base $1: not both installed"
+	[ -z "$(dpkg --audit)" ] || fail "with desktop-base $1: $(dpkg --audit)"
+}
+install desktop-base
+dpkg-deb --fsys-tarfile "$(cd "$work" && apt-get download desktop-base >/dev/null 2>&1 && ls "$work"/desktop-base_*.deb)" |
+	tar -t | grep -qx ./etc/xdg/kcm-about-distrorc || fail 'desktop-base no longer has the file: drop the Replaces'
+both after
+apt-get install -y -qq --reinstall desktop-base </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'an update of desktop-base'; }
+both updated
+apt-get purge -y -qq vesper-defaults desktop-base </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'purging both'; }
+install desktop-base
+install "$deb"
+both before
 
 apt-get purge -y -qq vesper-defaults </dev/null >/dev/null 2>&1
 [ ! -e /etc/xdg/plasmarc ] && [ ! -e /etc/xdg/dolphinrc ] || fail 'left behind after purging'

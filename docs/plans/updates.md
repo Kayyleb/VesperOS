@@ -171,7 +171,9 @@ Rules:
 - Files go under `/usr` wherever the program reads them from there. `/etc` only for what
   must be there, declared as conffiles (debhelper does that; so far GRUB's setting, Welcome's login entry and
   the defaults in `/etc/xdg`).
-- **No file another package owns, and no editing other packages' files.**
+- **No file another package owns, and no editing other packages' files.** One exception:
+  `/etc/xdg/kcm-about-distrorc` is also in Debian's `desktop-base`, which GNOME brings along;
+  `vesper-defaults` declares `Replaces`, so dpkg keeps Vesper's in either order.
   - Brave: the image keeps bootstrapping Brave's source and key, as the `0250` hook does
     now, because apt needs both before it can resolve `brave-origin`. On the installed
     disk the key ends up owned by `brave-keyring` once the browser's first use installs it.
@@ -190,7 +192,9 @@ Rules:
 - **Another package's login entry** (`/etc/xdg/autostart`, a conffile) is never edited: with a
   changed one, that package's next change of it stops the update with a question. systemd makes a
   unit from each entry, so a drop-in beside it (`/usr/lib/systemd/user/app-NAME@autostart.service.d/`)
-  changes what runs (done for Discover's notifier; tried on trixie).
+  changes what runs (done for Discover's notifier; tried on trixie). It also counts for a
+  person's own entry of that name in `~/.config/autostart`: hiding it works, another command there
+  needs a drop-in too.
 - **`/etc/skel` stays the image's:** what is there reaches new users only, never by an update, and
   Debian's rules keep packages out of it. It holds one file, for Dolphin to show hidden files.
 - **State stays state:** ufw switched on, AppArmor's service, the masked firmware timer and the

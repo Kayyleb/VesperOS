@@ -16,6 +16,10 @@ Depends:
  fonts-noto-mono,
  vesper-theme,
  ${misc:Depends},
+# Debian's desktop-base, which GNOME and others bring along, has an /etc/xdg/kcm-about-distrorc
+# too (Debian's logo for About This System). With this, dpkg keeps Vesper's, whichever came first.
+Replaces:
+ desktop-base,
 Description: Vesper's default settings
  What a new user of Vesper starts with: the look and the fonts, the default
  browser, file search by name, and when Discover first looks for updates.
