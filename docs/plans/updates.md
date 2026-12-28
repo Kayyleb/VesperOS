@@ -65,6 +65,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, and when Discover first looks for updates. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
+| `vesper-kdeconnect` | KDE Connect stays off until its user allows it: the check in the place of its program, `vesper-kdeconnect`, which asks and opens the firewall, the two launcher entries that run it, and the firewall's name for its ports | `kdeconnect`, `ufw`, `kdialog`, `pkexec`, `procps` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -200,6 +201,10 @@ Rules:
   Debian's rules keep packages out of it. It holds one file, for Dolphin to show hidden files.
 - **State stays state:** ufw switched on, AppArmor's service, the masked firmware timer and the
   Flathub remote are set once in the image and are then the system's own, so no package holds them.
+- **KDE Connect's program** (done): diverted with `--rename` to `/usr/lib/vesper/kdeconnect/`, and
+  its place is taken by the check, so login, D-Bus and everything else pass it, also after an
+  update of `kdeconnect`. Two of its launcher entries are diverted for ours, which ask; hook 0170
+  fails the build when Debian's change. Removing the package closes the firewall again first.
 - os-release (done): diverted by the package: `dpkg-divert --package vesper-branding
   --no-rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`,
   kept on upgrade, removed in `postrm` on remove and on a failed first install
@@ -384,8 +389,8 @@ release could change them on installed machines.
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
    `vesper-branding`, `vesper-launcher`, `vesper-settings`, `vesper-welcome` and
-   `vesper-defaults` first (done), then KDE Connect's permission check (#245), the browser's
-   first-use install (#246) and the startup helpers (#247). Each gets its `Depends` and the ownership checks
+   `vesper-defaults` and `vesper-kdeconnect` first (done), then the browser's first-use install
+   (#246) and the startup helpers (#247). Each gets its `Depends` and the ownership checks
    from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.

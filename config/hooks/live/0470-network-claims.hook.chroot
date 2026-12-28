@@ -44,7 +44,7 @@ known() {
 	cat <<'LIST'
 claim:clock system systemd-timesyncd.service - sets the clock, from Debian's NTP pool
 claim:updates autostart org.kde.discover.notifier.desktop - looks for updates: Debian, Brave, Flathub
-asked autostart org.kde.kdeconnect.daemon.desktop - KDE Connect, through /usr/lib/vesper/kdeconnect-daemon
+asked autostart org.kde.kdeconnect.daemon.desktop - KDE Connect, once its user has allowed it (package vesper-kdeconnect)
 asked user drkonqi-sentry-postman.timer drkonqi-sentry-postman.path - crash reports to KDE, once the user has sent one or turned automatic reports on (off by default, checked below)
 asked user dirmngr.socket - GnuPG's lookups of keys, when a program asks for one
 

@@ -1,0 +1,8 @@
+vesper-kdeconnect (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First package. The check now stands in the place of KDE Connect's own
+    program, so nothing can start it another way, and no settings file of
+    Debian's is changed any more
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 07:32:46 +0000
+

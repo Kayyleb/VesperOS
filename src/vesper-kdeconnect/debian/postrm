@@ -1,0 +1,31 @@
+#!/bin/sh
+# postrm
+#
+# After the package is removed, KDE Connect's own files go back to their places. After a purge,
+# what kdeconnect-allow remembered is gone too.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+back() { # FILE WHERE-IT-WAS-PUT
+	dpkg-divert --package vesper-kdeconnect --rename --divert "$2" --remove "$1"
+	folder=$(dirname "$2")
+	[ ! -d "$folder" ] || rmdir --ignore-fail-on-non-empty "$folder"
+}
+case $1 in
+remove | abort-install)
+	back /usr/bin/kdeconnectd /usr/lib/vesper/kdeconnect/kdeconnectd
+	back /usr/share/applications/org.kde.kdeconnect.app.desktop \
+		/usr/share/vesper/kdeconnect/org.kde.kdeconnect.app.desktop
+	back /usr/share/applications/org.kde.kdeconnect.sms.desktop \
+		/usr/share/vesper/kdeconnect/org.kde.kdeconnect.sms.desktop
+	;;
+purge)
+	rm -rf /var/lib/vesper/kdeconnect
+	[ ! -d /var/lib/vesper ] || rmdir --ignore-fail-on-non-empty /var/lib/vesper
+	;;
+esac
+
+#DEBHELPER#

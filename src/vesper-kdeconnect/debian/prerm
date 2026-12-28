@@ -1,0 +1,17 @@
+#!/bin/sh
+# prerm
+#
+# Before the package is removed, the firewall closes again for everyone it was opened for. Who
+# installs it again is asked again.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+if [ "$1" = remove ]; then
+	/usr/lib/vesper/kdeconnect-allow --remove-all ||
+		echo "vesper-kdeconnect: the firewall still lets KDE Connect in; see: sudo ufw status" >&2
+fi
+
+#DEBHELPER#
