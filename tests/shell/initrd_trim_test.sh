@@ -21,7 +21,12 @@ fail() {
 }
 
 [ -x "$hook" ] || fail "$hook is not executable"
-[ "$(sh "$hook" prereqs)" = "" ] || fail 'prereqs should print nothing'
+# Last of the hooks in its folder, so it names all the others, and not itself.
+mkdir "$work/hooks"
+cp "$hook" "$work/hooks/"
+touch "$work/hooks/live" "$work/hooks/zzz"
+[ "$(sh "$work/hooks/vesper-trim" prereqs)" = 'live zzz ' ] || fail "prereqs: $(sh "$work/hooks/vesper-trim" prereqs)"
+[ "$(mkdir "$work/alone" && cp "$hook" "$work/alone/" && sh "$work/alone/vesper-trim" prereqs)" = '' ] || fail 'prereqs, alone'
 
 v=6.12.0-test
 e=kernel/drivers/net/ethernet
