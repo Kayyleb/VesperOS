@@ -1,0 +1,74 @@
+# vesper-search-extract-pdf@.service
+#
+# One helper that reads a PDF for Vesper's file search: as vesper-search-extract@.service, but
+# this one starts pdftotext, so it may read the system's libraries (confine.rs). Otherwise the
+# two are the same; tests/shell/vesper_search_extract_unit_test.sh compares them.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+[Unit]
+Description=Vesper file search: reading PDFs
+# One that was ended isn't kept in the list of failed units.
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/vesper-search extract-pdf-worker
+# The connection, and nothing else to write to: a document's text must not reach the journal.
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+# One helper reads one file, so there are many: without this, each would leave lines in
+# the journal, a warning that PrivatePIDs brings among them. What went wrong with a file is in
+# the index.
+LogLevelMax=err
+
+# Its files, processes and connections.
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/media -/mnt -/srv
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+# Of its own users: that also closes /proc/PID/root, the way to all files through another process.
+PrivateUsers=yes
+# It runs as the user, and could end any of their programs: it sees none.
+PrivatePIDs=yes
+RestrictAddressFamilies=none
+InaccessiblePaths=-/run/dbus -/run/user
+RestrictNamespaces=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+# Landlock's and seccomp's own calls are in @sandbox. io_uring, in @aio, could open files and
+# sockets past the other filters.
+SystemCallFilter=@system-service @sandbox
+SystemCallFilter=~@aio
+# Nor does it need signals.
+SystemCallFilter=~kill tkill tgkill pidfd_send_signal rt_sigqueueinfo rt_tgsigqueueinfo
+
+# What it may use. The helper sets the same limits itself, but not the one on the memory of
+# the whole unit.
+MemoryMax=768M
+MemorySwapMax=0
+TasksMax=4
+LimitAS=1G
+LimitCPU=60:61
+LimitNOFILE=32
+LimitFSIZE=0
+# Not 0, which the kernel ignores when dumps go to a program: 1 is its sign for none at all.
+LimitCORE=1
+RuntimeMaxSec=120
+TimeoutStopSec=5
+
+# After the user's programs, but never without any processor or disk time (so not the idle
+# classes): its time is measured by the clock, and a busy computer must not make a file look
+# endless.
+Slice=background.slice
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Nice=19
+OOMScoreAdjust=1000

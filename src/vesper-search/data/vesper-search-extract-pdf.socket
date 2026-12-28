@@ -1,0 +1,20 @@
+# vesper-search-extract-pdf.socket
+#
+# Where Vesper's file search asks for a helper that reads a PDF: one helper for each
+# connection (vesper-search-extract-pdf@.service), two at most. The daemon has it started when it
+# first reads a PDF, so never while search inside documents is off, as it is by default.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+[Unit]
+Description=Vesper file search: reading PDFs
+PartOf=vesper-search.service
+
+[Socket]
+ListenStream=%t/vesper-search/extract-pdf.socket
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+Accept=yes
+MaxConnections=2

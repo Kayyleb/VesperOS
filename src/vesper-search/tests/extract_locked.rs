@@ -28,7 +28,7 @@ use std::time::Duration;
 use common::TempDir;
 use libc::{c_long, syscall};
 use vesper_search::confine;
-use vesper_search::extract::{End, FILE_TIME, Fail, Group, Outcome, Worker};
+use vesper_search::extract::{End, FILE_TIME, Fail, Group, Kind, Outcome, Worker};
 use vesper_search::extract_worker;
 
 const CALLS: &[&str] = &[
@@ -354,7 +354,7 @@ fn status_of(pid: u32, key: &str) -> String {
 fn the_real_helper_is_locked_in_before_its_first_file() {
     // Something left open by a careless parent.
     let (mut left_open, inherited) = pipe_to_inherit();
-    let helper = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search"))).unwrap();
+    let helper = Worker::spawn(Path::new(env!("CARGO_BIN_EXE_vesper-search")), Kind::Own).unwrap();
     drop(inherited);
 
     let pid = helper.pid();

@@ -126,8 +126,10 @@ pub struct NeverRead {
     /// Home's own filesystem.
     dev: u64,
     private: Vec<PathBuf>,
-    /// The types that are read, if the user chose, and what tells a file's type.
+    /// The types that are read, if that isn't all of them, and what tells a file's type.
     types: Option<(Vec<Group>, Arc<MimeTable>)>,
+    /// Whether PDFs can be read here ([`crate::pdf::is_possible`]).
+    pdf: bool,
 }
 
 impl NeverRead {
@@ -158,6 +160,7 @@ impl NeverRead {
             dev,
             private,
             types: None,
+            pdf: crate::pdf::is_possible(),
         })
     }
 
@@ -173,10 +176,22 @@ impl NeverRead {
     /// in the folders followed already ([`crate::policy::with_real`]): this is asked often, and a
     /// folder may be on a network drive that doesn't answer. `table` tells the files' types.
     pub fn with(mut self, choice: &Choice, table: &Arc<MimeTable>) -> NeverRead {
-        self.types = choice.types.clone().map(|types| (types, Arc::clone(table)));
+        let mut types = choice.types.clone();
+        if !self.pdf {
+            let all = types.unwrap_or_else(|| Group::ALL.to_vec());
+            types = Some(all.into_iter().filter(|&g| g != Group::Pdf).collect());
+        }
+        self.types = types.map(|types| (types, Arc::clone(table)));
         self.private.extend_from_slice(&choice.excludes);
         self.private.sort();
         self.private.dedup();
+        self
+    }
+
+    /// As on a computer that can't read PDFs, for the tests.
+    #[doc(hidden)]
+    pub fn without_pdf(mut self) -> NeverRead {
+        self.pdf = false;
         self
     }
 
@@ -462,6 +477,30 @@ pub fn secret_table(text: &str) -> bool {
         let headings: Vec<String> = l.split('\t').map(heading).collect();
         names_password_and_user(&headings.join("\t"))
     })
+}
+
+/// The same for a PDF, whose text has no tabs: of a table's row it may be a word a line, or all in
+/// one. So this looks for headings beside each other, with nothing else between them.
+pub fn secret_headings(text: &str) -> bool {
+    let (mut password, mut user) = (false, false);
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        match word.as_str() {
+            "password" | "passwords" | "passwd" | "pass" | "pwd" => password = true,
+            "user" | "username" | "user-name" | "users" | "login" | "email" | "e-mail" | "account" => {
+                user = true
+            }
+            // What else is in the first row of such a table.
+            "" | "name" | "site" | "website" | "web" | "url" | "service" | "system" | "app" | "title"
+            | "address" | "note" | "notes" | "pin" | "id" | "no" | "nr" | "old" | "new" | "date" | "type"
+            | "link" => {}
+            _ => (password, user) = (false, false),
+        }
+        if password && user {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether this line has the names of two columns, one for the password and one for the user.

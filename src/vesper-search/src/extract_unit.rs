@@ -24,12 +24,22 @@ use std::time::{Duration, Instant};
 
 use libc::{c_int, c_void, socklen_t};
 
-use crate::extract::HELLO;
+use crate::extract::{HELLO, Kind};
 
 /// Where the units' socket is, in the user's runtime folder (`$XDG_RUNTIME_DIR`).
-pub const SOCKET: &str = "vesper-search/extract.socket";
+pub fn socket(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Own => "vesper-search/extract.socket",
+        Kind::Pdf => "vesper-search/extract-pdf.socket",
+    }
+}
 /// The unit of one helper: this, a number of systemd's, and `.service`.
-const UNIT: &str = "vesper-search-extract@";
+fn unit(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Own => "vesper-search-extract@",
+        Kind::Pdf => "vesper-search-extract-pdf@",
+    }
+}
 
 // linux/socket.h and asm-generic/socket.h, since Linux 6.5. The libc crate has neither.
 const SO_PASSPIDFD: c_int = 76;
@@ -42,14 +52,18 @@ pub(crate) struct Process {
 }
 
 /// Connects to the units' socket, and waits until `patience` is over for the helper's hello.
-pub(crate) fn connect(path: &Path, patience: Duration) -> io::Result<(UnixStream, Process, [u8; HELLO])> {
+pub(crate) fn connect(
+    path: &Path,
+    kind: Kind,
+    patience: Duration,
+) -> io::Result<(UnixStream, Process, [u8; HELLO])> {
     let until = Instant::now() + patience;
     let socket = open(path, patience)?;
     let mut hello = [0; HELLO];
     let (mut len, handle) = first_message(&socket, &mut hello, until)?;
     // Before anything else: from here on it can be ended.
     let handle = handle.ok_or_else(|| other("the kernel doesn't say which process the helper is"))?;
-    let process = Process::of(handle)?;
+    let process = Process::of(handle, kind)?;
     // Only the first message's sender matters.
     set(&socket, SO_PASSPIDFD, &0)?;
     while len < HELLO {
@@ -202,7 +216,7 @@ fn first_message(
 
 impl Process {
     /// The process of `handle`, if it is a helper.
-    fn of(handle: OwnedFd) -> io::Result<Process> {
+    fn of(handle: OwnedFd, kind: Kind) -> io::Result<Process> {
         let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", handle.as_raw_fd()))?;
         let pid = info
             .lines()
@@ -216,7 +230,7 @@ impl Process {
         if process.has_ended(Duration::ZERO) {
             return Err(other("the reading helper ended"));
         }
-        if !groups?.lines().any(is_helper) {
+        if !groups?.lines().any(|line| is_helper(line, kind)) {
             return Err(other(
                 "what answers on the reading helper's socket isn't the helper",
             ));
@@ -265,23 +279,29 @@ impl Process {
 
 /// Whether a line of `/proc/PID/cgroup` is that of a helper's unit: the unit's own group, the
 /// last part of the path.
-fn is_helper(line: &str) -> bool {
+fn is_helper(line: &str, kind: Kind) -> bool {
     line.strip_prefix("0::")
         .and_then(|path| path.rsplit('/').next())
-        .is_some_and(|unit| unit.starts_with(UNIT) && unit.ends_with(".service"))
+        .is_some_and(|name| name.starts_with(unit(kind)) && name.ends_with(".service"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_helper;
+    use super::{Kind, is_helper};
 
     #[test]
     fn only_a_unit_of_the_helpers_is_one() {
         let user = "0::/user.slice/user-1000.slice/user@1000.service";
         let slice = "app.slice/app-vesper\\x2dsearch\\x2dextract.slice";
-        assert!(is_helper(&format!(
-            "{user}/{slice}/vesper-search-extract@3-812-1000.service"
-        )));
+        assert!(is_helper(
+            &format!("{user}/{slice}/vesper-search-extract@3-812-1000.service"),
+            Kind::Own
+        ));
+        let pdf = format!("{user}/{slice}/vesper-search-extract-pdf@3-812-1000.service");
+        assert!(is_helper(&pdf, Kind::Pdf));
+        // One isn't taken for the other.
+        assert!(!is_helper(&pdf, Kind::Own));
+        assert!(!is_helper(&pdf.replace("-pdf", ""), Kind::Pdf));
         for other in [
             // The user's service manager, which SO_PEERCRED would name.
             format!("{user}/init.scope"),
@@ -294,7 +314,9 @@ mod tests {
             "1:name=systemd:/vesper-search-extract@3.service".to_string(),
             String::new(),
         ] {
-            assert!(!is_helper(&other), "{other}");
+            for kind in [Kind::Own, Kind::Pdf] {
+                assert!(!is_helper(&other, kind), "{other}");
+            }
         }
     }
 }

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use vesper_search::content::{self, Budget, Identity, Shown};
 use vesper_search::crawl::crawl;
 use vesper_search::documents::read_documents;
-use vesper_search::extract::{Helpers, Worker};
+use vesper_search::extract::{Helpers, Kind, Worker};
 use vesper_search::mime::MimeTable;
 use vesper_search::never_read::{Choice, NeverRead};
 use vesper_search::policy::{self, Policy};
@@ -53,8 +53,8 @@ ctl     file search's controls: through the daemon when it runs, else on the
         while the computer is plugged in and nobody uses it, so that they are found by what
         they say; content off deletes their text; content limit is how large that index may
         get, 64 to 65536, before the oldest documents make room; content types is what is read,
-        of text, office (Word, Excel, PowerPoint and LibreOffice), ebook (EPUB) and html (web
-        pages), with a comma between them, or all; content snippets off shows files found by
+        of text, office (Word, Excel, PowerPoint and LibreOffice), ebook (EPUB), html (web
+        pages) and pdf, with a comma between them, or all; content snippets off shows files found by
         their text without a line of it; content exclude is a folder whose files are found by
         name, but whose text isn't read
 --content  also reads the text documents and keeps their text beside FILE, never those
@@ -85,8 +85,10 @@ impl<E: std::fmt::Display> From<E> for Fail {
 fn main() -> ExitCode {
     // Started by the index for itself, so not in the usage. Before anything else: it locks
     // itself in, and what ran before stays in reach of a crafted file.
-    if std::env::args_os().nth(1).is_some_and(|a| a == "extract-worker") {
-        vesper_search::extract_worker::main()
+    for kind in [Kind::Own, Kind::Pdf] {
+        if std::env::args_os().nth(1).is_some_and(|a| a == kind.command()) {
+            vesper_search::extract_worker::main(kind)
+        }
     }
     vesper_search::name_no_text_in_panics();
     match run(std::env::args_os().skip(1).collect()) {
@@ -360,7 +362,7 @@ fn crawl_names(store: &Store, rules: &Rules) -> store::Result<()> {
 fn read_texts(store: &Store, rules: &Rules, never: &NeverRead) -> store::Result<()> {
     let started = Instant::now();
     let program = std::env::current_exe()?;
-    let mut helpers = Helpers::new(|| Worker::spawn(&program));
+    let mut helpers = Helpers::new(|kind| Worker::spawn(&program, kind));
     store.rekey_content()?;
     // Those that aren't read again, as a helper fails, are checked too.
     store.settle_noted()?;

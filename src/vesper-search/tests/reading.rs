@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use common::{Allow, FakeNotify, TempDir, changed, drain, set_mtime};
 use vesper_search::content::{Budget, Due, Shown, search_content};
-use vesper_search::extract::{End, Group, Worker};
+use vesper_search::extract::{End, Group, Kind, Worker};
 use vesper_search::extract_worker;
 use vesper_search::live::{Engine, Event};
 use vesper_search::mime::MimeTable;
@@ -117,10 +117,10 @@ struct Home {
 impl Home {
     /// `files` are names and texts; each changed a second after the one before, long ago.
     fn new(files: &[(&str, &str)]) -> Home {
-        Home::with(files, || Worker::spawn(Path::new(PROGRAM)))
+        Home::with(files, || Worker::spawn(Path::new(PROGRAM), Kind::Own))
     }
 
-    fn with(files: &[(&str, &str)], start: impl FnMut() -> io::Result<Worker> + Send + 'static) -> Home {
+    fn with(files: &[(&str, &str)], mut start: impl FnMut() -> io::Result<Worker> + Send + 'static) -> Home {
         let dir = TempDir::new();
         let home = dir.dir("home");
         for (i, (name, text)) in files.iter().enumerate() {
@@ -136,9 +136,12 @@ impl Home {
         engine.follow_texts(never(&home, &chosen));
         let reading = reading(content, &home, &chosen);
         let (wake, woken) = channel();
-        let readers = Readers::start(start, move || {
-            let _ = wake.send(());
-        })
+        let readers = Readers::start(
+            move |_| start(),
+            move || {
+                let _ = wake.send(());
+            },
+        )
         .unwrap();
         Home {
             dir,
@@ -478,7 +481,7 @@ fn a_file_changed_without_a_word_waits_by_its_own_time() {
     let count = Arc::clone(&started);
     let mut home = Home::with(&[("mapped.txt", "armadillo")], move || {
         count.fetch_add(1, Ordering::Relaxed);
-        Worker::spawn(Path::new(PROGRAM))
+        Worker::spawn(Path::new(PROGRAM), Kind::Own)
     });
     home.reading.limits.settled = Duration::from_secs(10);
     let file = home.path("mapped.txt");
@@ -506,7 +509,7 @@ fn a_file_changed_without_a_word_waits_by_its_own_time() {
 fn a_file_changed_without_a_word_as_it_is_read_waits_too() {
     let mut home = Home::with(&[("mapped.txt", "armadillo")], || {
         std::thread::sleep(Duration::from_millis(700));
-        Worker::spawn(Path::new(PROGRAM))
+        Worker::spawn(Path::new(PROGRAM), Kind::Own)
     });
     // The first task has the file open and waits for its helper; the second opens it after that.
     home.send();
@@ -1177,7 +1180,7 @@ fn read_while(name: &str, meanwhile: impl Fn(&Path) + Send + 'static) -> Home {
         if let Some(home) = theirs.lock().unwrap().take() {
             meanwhile(&home);
         }
-        Worker::spawn(Path::new(PROGRAM))
+        Worker::spawn(Path::new(PROGRAM), Kind::Own)
     });
     *place.lock().unwrap() = Some(home.path(""));
     home.read();

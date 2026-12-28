@@ -368,7 +368,7 @@ impl std::fmt::Display for EditError {
             EditError::NotAFolder => "that is not a folder",
             EditError::OutOfRange => "the size must be 64 to 65536 MiB",
             EditError::UnknownType => {
-                "the types are text, office, ebook and html, and one is needed at least"
+                "the types are text, office, ebook, html and pdf, and one is needed at least"
             }
         })
     }

@@ -23,7 +23,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::TempDir;
-use vesper_search::extract::{End, FILE_TIME, Fail, Group, Helpers, Outcome, Worker};
+use vesper_search::extract::{End, FILE_TIME, Fail, Group, Helpers, Kind, Outcome, Worker};
 use vesper_search::extract_unit::SOCKET;
 use vesper_search::extract_worker;
 
@@ -63,7 +63,7 @@ extern "C" fn other_roles() {
         })
     }
     if let Some(file) = std::env::var_os("VESPER_TEST_AS_DAEMON") {
-        let mut worker = Worker::connect(&socket(), PATIENCE).unwrap();
+        let mut worker = Worker::connect(&socket(), Kind::Own, PATIENCE).unwrap();
         let outcome = worker.read(&File::open(file).unwrap(), Group::Text, FILE_TIME);
         let pid = worker.pid();
         worker.end();
@@ -308,7 +308,7 @@ impl Drop for Units {
 }
 
 fn connect() -> io::Result<Worker> {
-    Worker::connect(&socket(), PATIENCE)
+    Worker::connect(&socket(), Kind::Own, PATIENCE)
 }
 
 /// A file whose first letter tells this program, as a helper, what to do.
@@ -476,7 +476,7 @@ fn a_helper_taken_over(canary: &Path) {
     // How one ended isn't known here, so a file gets a second helper before it is blamed.
     for what in ["crash", "memory"] {
         let mut started = 0;
-        let outcome = Helpers::new(|| {
+        let outcome = Helpers::new(|_| {
             started += 1;
             connect()
         })
@@ -499,17 +499,19 @@ fn a_helper_taken_over(canary: &Path) {
 fn no_socket_and_a_wrong_answer_are_errors() {
     let dir = TempDir::new();
     let path = dir.path("socket");
-    let error = Worker::connect(&path, PATIENCE).err().unwrap();
+    let error = Worker::connect(&path, Kind::Own, PATIENCE).err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     let long = dir.path(&"x".repeat(200));
     assert_eq!(
-        Worker::connect(&long, PATIENCE).err().unwrap().kind(),
+        Worker::connect(&long, Kind::Own, PATIENCE).err().unwrap().kind(),
         io::ErrorKind::InvalidInput
     );
 
     // Nobody answers.
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-    let error = Worker::connect(&path, Duration::from_millis(200)).err().unwrap();
+    let error = Worker::connect(&path, Kind::Own, Duration::from_millis(200))
+        .err()
+        .unwrap();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 
     // Something answers that is no helper, with a hello that would do: this program must not
@@ -520,7 +522,10 @@ fn no_socket_and_a_wrong_answer_are_errors() {
         io::Write::write_all(&mut stream, &[b'V', b'S', b'X', 1, 1, 6, 0, 0]).unwrap();
         listener
     });
-    let error = Worker::connect(&path, PATIENCE).err().unwrap().to_string();
+    let error = Worker::connect(&path, Kind::Own, PATIENCE)
+        .err()
+        .unwrap()
+        .to_string();
     assert!(error.contains("isn't the helper"), "{error}");
     drop(answer.join().unwrap());
 }

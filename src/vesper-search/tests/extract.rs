@@ -24,14 +24,14 @@ use std::time::{Duration, Instant};
 
 use common::{TempDir, output_with_timeout};
 use vesper_search::extract::{
-    End, FILE_TIME, FILES, Fail, Group, Helpers, MAX_FILE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker,
+    End, FILE_TIME, FILES, Fail, Group, Helpers, Kind, MAX_FILE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker,
 };
 use vesper_search::extract_worker;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_vesper-search");
 
 fn real() -> Worker {
-    Worker::spawn(Path::new(PROGRAM)).unwrap()
+    Worker::spawn(Path::new(PROGRAM), Kind::Own).unwrap()
 }
 
 fn read(file: &File) -> Outcome {
@@ -247,7 +247,7 @@ fn started_by_hand_it_says_so_and_ends() {
 
 #[test]
 fn a_program_that_is_not_there_is_an_error() {
-    assert!(Worker::spawn(Path::new("/nonexistent/vesper-search")).is_err());
+    assert!(Worker::spawn(Path::new("/nonexistent/vesper-search"), Kind::Own).is_err());
 }
 
 // Helpers that break or lie: this test program itself, started again as one
@@ -555,7 +555,7 @@ fn the_helper_gets_nothing_of_the_environment() {
     // Now and then the file is still open for writing in a child another test starts.
     let until = Instant::now() + Duration::from_secs(5);
     while !told.exists() && Instant::now() < until {
-        assert!(Worker::spawn(&program).is_err());
+        assert!(Worker::spawn(&program, Kind::Own).is_err());
     }
     let told = fs::read_to_string(told).unwrap();
     assert!(std::env::var_os("HOME").is_some() && std::env::var_os("PATH").is_some());
@@ -623,9 +623,9 @@ fn helpers_are_started_when_needed_and_used_up() {
     let dir = TempDir::new();
     let mut started = 0;
     {
-        let mut helpers = Helpers::new(|| {
+        let mut helpers = Helpers::new(|_| {
             started += 1;
-            Worker::spawn(Path::new(PROGRAM))
+            Worker::spawn(Path::new(PROGRAM), Kind::Own)
         });
         for i in 0..=FILES {
             let text = i.to_string();
@@ -635,9 +635,9 @@ fn helpers_are_started_when_needed_and_used_up() {
     }
     assert_eq!(started, 2);
     let mut never = 0;
-    drop(Helpers::new(|| {
+    drop(Helpers::new(|_| {
         never += 1;
-        Worker::spawn(Path::new(PROGRAM))
+        Worker::spawn(Path::new(PROGRAM), Kind::Own)
     }));
     assert_eq!(never, 0);
 }
@@ -646,10 +646,10 @@ fn helpers_are_started_when_needed_and_used_up() {
 fn a_file_whose_helper_was_killed_is_read_once_more_from_its_start() {
     let dir = TempDir::new();
     let mut started = 0;
-    let mut helpers = Helpers::new(|| {
+    let mut helpers = Helpers::new(|_| {
         started += 1;
         if started > 1 {
-            return Worker::spawn(Path::new(PROGRAM));
+            return Worker::spawn(Path::new(PROGRAM), Kind::Own);
         }
         // Reads the first letter, and hangs.
         let helper = start("spin on three")?;
@@ -662,7 +662,7 @@ fn a_file_whose_helper_was_killed_is_read_once_more_from_its_start() {
     assert_eq!(started, 2);
 
     let mut started = 0;
-    let mut helpers = Helpers::new(|| {
+    let mut helpers = Helpers::new(|_| {
         started += 1;
         let helper = start("spin")?;
         soon(&helper, libc::SIGKILL);
@@ -678,7 +678,7 @@ fn a_file_whose_helper_was_killed_is_read_once_more_from_its_start() {
 fn a_crash_is_not_tried_again_and_the_next_file_gets_a_new_helper() {
     let dir = TempDir::new();
     let mut started = 0;
-    let mut helpers = Helpers::new(|| {
+    let mut helpers = Helpers::new(|_| {
         started += 1;
         start("crash on three")
     });
@@ -693,7 +693,7 @@ fn a_crash_is_not_tried_again_and_the_next_file_gets_a_new_helper() {
 fn when_every_helper_is_told_to_stop_reading_stops_and_no_file_is_blamed() {
     let dir = TempDir::new();
     let mut started = 0;
-    let mut helpers = Helpers::new(|| {
+    let mut helpers = Helpers::new(|_| {
         started += 1;
         let helper = start("spin")?;
         soon(&helper, libc::SIGTERM);
@@ -702,7 +702,7 @@ fn when_every_helper_is_told_to_stop_reading_stops_and_no_file_is_blamed() {
     assert!(helpers.read(&some_file(&dir, "a"), Group::Text).is_err());
     drop(helpers);
     assert_eq!(started, 4);
-    let mut helpers = Helpers::new(|| Worker::spawn(Path::new("/nonexistent/vesper-search")));
+    let mut helpers = Helpers::new(|_| Worker::spawn(Path::new("/nonexistent/vesper-search"), Kind::Own));
     assert!(helpers.read(&some_file(&dir, "a"), Group::Text).is_err());
 }
 
@@ -714,7 +714,7 @@ fn a_file_whose_helper_hardly_got_to_work_is_tried_once_more() {
     let file = some_file(&dir, "x");
     let tries = |mode| {
         let mut started = 0;
-        let outcome = Helpers::new(|| {
+        let outcome = Helpers::new(|_| {
             started += 1;
             start(mode)
         })
@@ -736,9 +736,9 @@ fn a_helper_that_is_old_gets_no_more_files() {
     fs::write(&path, "text").unwrap();
     for (age, want) in [(Duration::ZERO, 3), (Duration::from_secs(60), 1)] {
         let mut started = 0;
-        let mut helpers = Helpers::new(|| {
+        let mut helpers = Helpers::new(|_| {
             started += 1;
-            Worker::spawn(Path::new(PROGRAM))
+            Worker::spawn(Path::new(PROGRAM), Kind::Own)
         })
         .with_age(age);
         for _ in 0..3 {

@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::confine::Confined;
-use crate::never_read::{secret_table, secret_text};
+use crate::never_read::{secret_headings, secret_table, secret_text};
 
 /// Text files and web pages over this many bytes aren't read: logs and data dumps.
 pub const MAX_FILE: u64 = 16 << 20;
@@ -78,10 +78,32 @@ pub enum Group {
     Ebook,
     /// Web pages ([`crate::html`]).
     Html,
+    /// PDFs ([`crate::pdf`]).
+    Pdf,
+}
+
+/// The two kinds of helper. What one may do is settled before it reads any request, so it can't
+/// depend on the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// For our own readers: it can do nothing but read what it is given.
+    Own,
+    /// For PDFs: it may start one program, and that may read the system's libraries.
+    Pdf,
+}
+
+impl Kind {
+    /// The command of this program that is such a helper.
+    pub fn command(self) -> &'static str {
+        match self {
+            Kind::Own => "extract-worker",
+            Kind::Pdf => "extract-pdf-worker",
+        }
+    }
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Text, Group::Office, Group::Ebook, Group::Html];
+    pub const ALL: [Group; 5] = [Group::Text, Group::Office, Group::Ebook, Group::Html, Group::Pdf];
 
     fn number(self) -> u8 {
         match self {
@@ -89,6 +111,7 @@ impl Group {
             Group::Office => 2,
             Group::Ebook => 3,
             Group::Html => 4,
+            Group::Pdf => 5,
         }
     }
 
@@ -99,6 +122,7 @@ impl Group {
             Group::Office => "office",
             Group::Ebook => "ebook",
             Group::Html => "html",
+            Group::Pdf => "pdf",
         }
     }
 
@@ -106,20 +130,30 @@ impl Group {
     pub fn max_file(self) -> u64 {
         match self {
             Group::Text | Group::Html => MAX_FILE,
-            Group::Office | Group::Ebook => MAX_OFFICE,
+            Group::Office | Group::Ebook | Group::Pdf => MAX_OFFICE,
         }
+    }
+
+    /// Which kind of helper reads such files.
+    pub fn kind(self) -> Kind {
+        if self == Group::Pdf { Kind::Pdf } else { Kind::Own }
     }
 
     /// Whether a helper that has read such a file reads no other: these are the files that could
     /// take it over, and then it could say what it likes about the next. They need others' code
     /// to be unpacked; a web page is only letters, as text is.
     pub fn is_last(self) -> bool {
-        matches!(self, Group::Office | Group::Ebook)
+        matches!(self, Group::Office | Group::Ebook | Group::Pdf)
     }
 
     /// Whether `text`, all that was read of a file, holds a key, a password export or a token.
     pub fn holds_secret(self, text: &str) -> bool {
-        secret_text(text) || (self != Group::Text && secret_table(text))
+        secret_text(text)
+            || match self {
+                Group::Text => false,
+                Group::Pdf => secret_headings(text),
+                Group::Office | Group::Ebook | Group::Html => secret_table(text),
+            }
     }
 
     /// Its reader's version. One that would read a file otherwise, or take another text for a
@@ -127,7 +161,7 @@ impl Group {
     /// again.
     pub fn version(self) -> i64 {
         match self {
-            Group::Text | Group::Office | Group::Ebook | Group::Html => 1,
+            Group::Text | Group::Office | Group::Ebook | Group::Html | Group::Pdf => 1,
         }
     }
 }
@@ -288,10 +322,10 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Starts `program extract-worker`, with nothing from this process's environment.
-    pub fn spawn(program: &Path) -> io::Result<Worker> {
+    /// Starts `program` as such a helper, with nothing from this process's environment.
+    pub fn spawn(program: &Path, kind: Kind) -> io::Result<Worker> {
         let mut command = Command::new(program);
-        command.arg("extract-worker").env_clear().current_dir("/");
+        command.arg(kind.command()).env_clear().current_dir("/");
         Worker::start(command, HELLO_TIME)
     }
 
@@ -318,8 +352,8 @@ impl Worker {
     /// Has systemd start a helper, by connecting to the socket of its units, and waits for its
     /// hello. Two run at a time at most; a third is refused.
     #[cfg(target_os = "linux")]
-    pub fn connect(socket: &Path, patience: Duration) -> io::Result<Worker> {
-        let (socket, process, hello) = crate::extract_unit::connect(socket, patience)?;
+    pub fn connect(socket: &Path, kind: Kind, patience: Duration) -> io::Result<Worker> {
+        let (socket, process, hello) = crate::extract_unit::connect(socket, kind, patience)?;
         Worker::new(socket, Process::Unit(process)).greeted(hello)
     }
 
@@ -609,7 +643,8 @@ impl Drop for Worker {
 /// Reads any number of files, with one helper after the other: a new one when the last is used
 /// up or broken.
 pub struct Helpers<'a> {
-    start: Box<dyn FnMut() -> io::Result<Worker> + 'a>,
+    start: Box<dyn FnMut(Kind) -> io::Result<Worker> + 'a>,
+    /// Of [`Kind::Own`]. One for a PDF reads no other file.
     worker: Option<Worker>,
     time: Duration,
     age: Duration,
@@ -618,7 +653,7 @@ pub struct Helpers<'a> {
 
 impl<'a> Helpers<'a> {
     /// Helpers that `start` starts, the first when it is needed.
-    pub fn new(start: impl FnMut() -> io::Result<Worker> + 'a) -> Helpers<'a> {
+    pub fn new(start: impl FnMut(Kind) -> io::Result<Worker> + 'a) -> Helpers<'a> {
         Helpers {
             start: Box::new(start),
             worker: None,
@@ -668,16 +703,24 @@ impl<'a> Helpers<'a> {
             {
                 return Ok(Outcome::NotTried);
             }
-            let mut worker = match self.worker.take() {
+            let kind = group.kind();
+            let kept = if kind == Kind::Own {
+                self.worker.take()
+            } else {
+                None
+            };
+            let mut worker = match kept {
                 Some(worker) if !worker.is_done() && worker.since.elapsed() < self.age => worker,
-                _ => (self.start)()?,
+                _ => (self.start)(kind)?,
             };
             worker.stop.clone_from(&self.stop);
             // Where the file is read from is shared with the helper that had it before.
             file.rewind()?;
             let outcome = worker.read(file, group, self.time);
             let starved = worker.starved;
-            self.worker = Some(worker);
+            if kind == Kind::Own {
+                self.worker = Some(worker);
+            }
             match outcome {
                 Outcome::Failed(Fail::Killed) if !again => again = true,
                 Outcome::Failed(Fail::Timeout) if starved && !again => again = true,

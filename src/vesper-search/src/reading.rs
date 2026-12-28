@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use crate::content::{Counts, Due, Identity};
 use crate::documents::{Done, Text, group_of, keep, look, read_file};
-use crate::extract::{Group, Helpers, Outcome, Worker};
+use crate::extract::{Group, Helpers, Kind, Outcome, Worker};
 use crate::mime::MimeTable;
 use crate::never_read::NeverRead;
 use crate::rules::Rules;
@@ -233,7 +233,7 @@ impl Readers {
     /// Not from a thread of the lowest priority, which it would get too: it measures how long a
     /// helper takes, and on a busy computer it would come late and blame the file.
     pub fn start(
-        start: impl FnMut() -> io::Result<Worker> + Send + 'static,
+        start: impl FnMut(Kind) -> io::Result<Worker> + Send + 'static,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Readers> {
         let (tasks, todo) = channel::<Task>();
