@@ -10,10 +10,11 @@ Rules-Requires-Root: no
 
 Package: vesper-startup
 Architecture: all
-# What reads the two hooks. Not GRUB nor shim: efi-fallback does nothing without them, and
+# What reads the two hooks. With dracut in its place they lie unused, but efi-fallback still has to
+# work, so the package stays. Not GRUB nor shim: efi-fallback does nothing without them, and
 # computers without UEFI have others.
 Depends:
- initramfs-tools,
+ initramfs-tools | linux-initramfs-tool,
  ${misc:Depends},
 Description: Vesper's helpers for starting the computer
  Two hooks for the files Linux starts from (the initramfs): one leaves out the
@@ -23,3 +24,4 @@ Description: Vesper's helpers for starting the computer
  .
  Also keeps a copy of the boot loader where a computer looks that has lost its
  boot entries, up to date and only while no other system uses that place.
+ Without this package that copy stays as it is and is not updated any more.

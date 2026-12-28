@@ -253,8 +253,12 @@ assert "fetch-depth: 0 " in check and 'run: sh tools/build/deb-version.sh "$BASE
 assert "BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}\n" in check
 # make lint reads the packages' scripts too.
 lint = subprocess.run(["make", "-n", "lint"], text=True, capture_output=True, check=True).stdout
-for script in [*Path("src").glob("*/*.sh"), *Path("src").glob("*/debian/post*")]:
-    assert f" {script} " in lint, f"make lint leaves out {script}"
+shipped = [file for top in ("usr", "etc", "data") for file in Path("src").glob(f"*/{top}/**/*")
+           if file.is_file() and file.read_bytes()[:10] == b"#!/bin/sh\n"]
+assert shipped, "no scripts in the packages"
+for script in [*Path("src").glob("*/*.sh"), *Path("src").glob("*/debian/post*"), *shipped]:
+    # The shell expands the patterns: "*" there never goes into a folder.
+    assert any(len(script.parts) == word.count("/") + 1 and script.match(word) for word in lint.split()), f"make lint leaves out {script}"
 
 # The image checks that each is installed, unchanged.
 hook = Path("config/hooks/live/0970-vesper-packages.hook.chroot").read_text()
