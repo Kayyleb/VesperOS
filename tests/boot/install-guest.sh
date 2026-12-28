@@ -61,15 +61,22 @@ progress() {
 	echo
 }
 
+# How SDDM's log says that it logged in by itself.
+login='pam_unix(sddm-autologin:session): session opened'
+
 # What the login screen and the desktop said. SDDM's own lines come first: a user service of
 # KDE's (drkonqi) that can't run there repeats itself until nothing else is left of the rest.
+# After a second login, what matters is how the first one ended: the lines up to the second.
 live_log() {
 	journalctl -b --no-pager -u sddm | tail -n 60 | tell
-	journalctl -b --no-pager | grep -v drkonqi-coredump-launcher | tail -n 300 | tell
+	journalctl -b --no-pager | grep -v drkonqi-coredump-launcher |
+		awk -v login="$login" 'index($0, login) && logins++ { exit } { print }' | tail -n 300 | tell
+	# What the desktop's start says itself; each login begins the file again.
+	tail -n 60 "$root"/home/*/.local/share/sddm/*.log 2>/dev/null | tell
 }
 
 live_logins() {
-	journalctl -b --no-pager | grep -c 'pam_unix(sddm-autologin:session): session opened'
+	journalctl -b --no-pager | grep -cF "$login"
 }
 
 live() {
@@ -176,6 +183,7 @@ check_installer_gone() (
 	left=
 	for file in usr/local/bin/vesper-install usr/lib/calamares/modules/vesper-espcheck \
 		usr/lib/vesper/disk-unlock usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
+		etc/sddm.conf.d/vesper-live.conf \
 		usr/share/applications/calamares-install-debian.desktop; do
 		[ ! -e "$root/$file" ] || left="$left /$file"
 	done

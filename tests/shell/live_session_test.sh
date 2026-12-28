@@ -213,6 +213,9 @@ for case_dir in sorted(work.glob("*/root")):
     login = case_dir / "etc/sddm.conf.d/vesper-live.conf"
     require(kde_ini(login) == {(): {}, ("Autologin",): {"Relogin": "true"}},
             f"{login}: expected only Relogin=true, got {login.read_text()!r}")
+    # KDE's own name for "Switch User", which would log in a second time.
+    check_values(xdg / "kdeglobals", kde_ini(xdg / "kdeglobals"), ("KDE Action Restrictions",),
+                 **{"action/start_new_session": "false"})
 
     if case_dir.parent.name.endswith("-seeded"):
         for path in (locker, power):

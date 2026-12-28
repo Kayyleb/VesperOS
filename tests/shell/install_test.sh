@@ -927,12 +927,12 @@ case "$tool $*" in
     if fault plain-swap; then echo /dev/vda3; elif ! fault no-swap; then echo /swapfile; fi ;;
 'journalctl '*) if fault login1 || fault login2; then
         # As in the live system: SDDM's lines, then one service that fills the log.
+        case $* in *'-u sddm'*) echo 'sddm[8]: only in its own part'; exit ;; esac
         for login in 1 2; do
             [ $login = 1 ] || fault login2 || break
             echo "sddm-helper[$login]: pam_unix(sddm-autologin:session): session opened for user user(uid=1000)"
             echo "the session said $login"
         done
-        case $* in *'-u sddm'*) exit ;; esac
         i=0; while [ $i -lt 400 ]; do echo 'systemd[9]: drkonqi-coredump-launcher.socket: again'; i=$((i + 1)); done
     elif fault asked-again; then echo 'Please unlock disk vda3_crypt'; elif fault journal-secret; then echo 'got word5ecret'; else echo 'nothing'; fi
     ! fault no-journal ;;
@@ -1072,6 +1072,7 @@ broken packages 'still a package source' "echo 'deb [trusted=yes] file:/run/live
 broken no_secrets 'there is no /var/log' 'mv var/log var/logs'
 broken encryption 'no initrd' 'mv boot/initrd.img-6.12 boot/other'
 broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
+broken installer_gone '/etc/sddm.conf.d/vesper-live.conf' 'touch etc/sddm.conf.d/vesper-live.conf'
 broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'
 broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
@@ -1086,15 +1087,18 @@ live_says() {
 	cat "$guest/dev/ttyS1"
 }
 new_guest
+mkdir -p "$guest/home/tester/.local/share/sddm"
+echo 'startplasma said this' >"$guest/home/tester/.local/share/sddm/wayland-session.log"
 said=$(live_says login1)
-case $said in *'lost: welcome'*'the session said 1'*) ;; *) fail "no Welcome: $said" ;; esac
+case $said in *'lost: welcome'*'only in its own part'*'the session said 1'*'startplasma said'*) ;; *) fail "no Welcome: $said" ;; esac
 case $said in *drkonqi* | *'on: welcome'*) fail "no Welcome: $said" ;; esac
 mkdir "$guest/home/tester/.config"
 echo Shown=1 >"$guest/home/tester/.config/vesper-welcomerc"
 said=$(live_says login1 | tr '\n' ' ')
 [ "$said" = 'on: live on: welcome ' ] || fail "one login: $said"
 said=$(live_says login2)
-case $said in *'again: live'*'the session said 1'*'the session said 2'*'on: welcome') ;; *) fail "two logins: $said" ;; esac
+case $said in *'again: live'*'the session said 1'*'on: welcome') ;; *) fail "two logins: $said" ;; esac
+case $said in *'the session said 2'*) fail "two logins, and not only the first: $said" ;; esac
 echo 'PASS: install-guest.sh says when the live session was lost or began twice, and why'
 
 }

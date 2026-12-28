@@ -77,6 +77,14 @@ cat > "$root/etc/sddm.conf.d/vesper-live.conf" <<'CONF'
 Relogin=true
 CONF
 
+# "Switch User" asks SDDM for a second login screen. It would log the same user in there too, on
+# a screen that stays empty. With this KDE doesn't offer it.
+cat >> "$root/etc/xdg/kdeglobals" <<'CONF'
+
+[KDE Action Restrictions]
+action/start_new_session=false
+CONF
+
 # CI's boot test knows the desktop by the colors of the generated wallpaper. When a picture
 # from default-wallpapers/ is the default, show the generated one in that test only: QEMU
 # passes the same two signs that ask for the boot report (/usr/lib/vesper/boot-profile).
