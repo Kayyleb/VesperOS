@@ -106,7 +106,7 @@ first builds Vesper's own packages and runs `tools/build/stage-debs.sh dist` and
 make iso      # build vesper-*.iso, replacing the last one (compiles the installer too; slow on Apple Silicon)
 make run      # boot the newest ISO in QEMU (UEFI; slow on Apple Silicon)
 make sources  # find the exact source of every program in the newest ISO (also in CI)
-make test     # run the tests (also: make lint)
+make test     # run the tests (also: make lint; in a virtual machine: docs/SETUP.md)
 make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitHub
 make deb      # build Vesper's own packages (vesper-search is Rust; also: make rust-check)
 ```
@@ -163,7 +163,7 @@ computer's boot menu next to the other system.
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
-| `tools/` | `build/` makes the packages and the ISO, `gen/` the colors and pictures, `vm/` starts an ISO, `bench/` measures |
+| `tools/` | `build/` makes the packages and the ISO, `gen/` the colors and pictures, `vm/` starts an ISO or a Debian virtual machine for the tests, `bench/` measures |
 | `tests/` | `shell/` runs with `make test`, `qml/` has the window tests, `packages/` and `boot/` run in CI, `fixtures/` is test data |
 | `docs/` | Design, roadmap, plans and measurements |
 | `site/` | The project website, https://kayyleb.github.io/VesperOS/: one static page with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
