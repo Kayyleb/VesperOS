@@ -158,10 +158,9 @@ class Settings(unittest.TestCase):
                 self.assertEqual(first, expected)
 
     def test_kcm_packages(self):
-        packages = Path('config/package-lists/desktop.list.chroot').read_text()
-        names = [name for line in packages.splitlines() for name in line.partition('#')[0].split()]
+        names = subprocess.check_output(['sh', 'tools/build/image-packages.sh'], text=True).split()
         for package in ('bluedevil', 'kscreen', 'powerdevil', 'kinfocenter'):
-            self.assertEqual(names.count(package), 1, package)
+            self.assertIn(package, names)
 
     def test_entry_points(self):
         entry = configparser.ConfigParser(interpolation=None)

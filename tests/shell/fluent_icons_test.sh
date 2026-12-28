@@ -264,8 +264,6 @@ check_theme() {
 look_and_feel=$repo/src/vesper-theme/usr/share/plasma/look-and-feel
 check_theme "$look_and_feel/org.vesper.desktop.light/contents/defaults" Fluent-light
 check_theme "$look_and_feel/org.vesper.desktop/contents/defaults" Fluent-dark
-awk '
-    $1 == "papirus-icon-theme" { found = 1 }
-    END { exit found }
-' "$repo"/config/package-lists/*.list.chroot || fail 'Papirus must be absent from the chroot package lists'
+sh "$repo/tools/build/image-packages.sh" >"$work/image-packages" || fail 'image-packages.sh'
+if grep -qx papirus-icon-theme "$work/image-packages"; then fail 'Papirus must not be in the image'; fi
 echo 'PASS: desktop defaults and package lists'

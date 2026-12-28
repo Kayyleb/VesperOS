@@ -28,7 +28,7 @@ while IFS= read -r file; do
 	config/includes.chroot/etc/calamares/* | config/includes.chroot/usr/lib/vesper/keep-screen-reader | config/includes.chroot/usr/lib/calamares/* | \
 		config/includes.chroot/usr/local/bin/vesper-install | config/hooks/live/04[01]0-* | \
 		src/calamares/* | tools/build/fetch-calamares.sh | \
-		config/package-lists/* | config/apt/* | config/includes.binary/* | auto/* | \
+		config/package-lists/* | src/vesper-desktop/debian/control | config/apt/* | config/includes.binary/* | auto/* | \
 		tools/gen/installer.py) ;;
 	# Starting from the disk: boot loader, kernel, initramfs, encryption.
 	src/vesper-startup/* | config/includes.chroot/etc/default/grub* | \

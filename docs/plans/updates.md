@@ -70,17 +70,20 @@ pattern for the rest ("How a package is made", below):
 | `vesper-browser` | Brave Origin's place until it is installed: `vesper-browser`, which installs it the first time it is opened, its window, and Brave's software source and key | `plasma-workspace`, `polkitd`, the QML modules it imports; recommends `vesper-icons-fluent` (the icon) and `vesper-welcome` (`raise-window`). Never Brave itself |
 | `vesper-startup` | What helps an installed system start: the initrd hooks `vesper-trim` and `vesper-keyboard`, and `efi-fallback` with apt's setting that runs it | `initramfs-tools` or what takes its place (dracut). dpkg's trigger makes the newest kernel's initrd again when the package comes, changes or goes. What only the installer needs (`disk-unlock`) and what measures the start (`boot-profile`) stay the image's |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
-| `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
+| `vesper-desktop` | Nothing itself. Depends on what Vesper isn't Vesper without (look, launcher, Settings, defaults, Plasma); recommends the rest (Welcome, search, KDE Connect, the apps), so that a person can remove a part without losing the updates. Not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
 
 Every package declares the packages it really needs (`Depends`), so a new requirement
-reaches installed machines with the update. `config/package-lists` shrinks to what only
-the live session and the installer need, so `make check-packages` grows to resolve the
-built `vesper-desktop` against trixie plus the staged Vesper packages (today it reads only
-the lists). The image installs `vesper-desktop` as the one manually installed package,
-the rest marked automatic, checked on the installed disk with `apt-mark` and a simulated
-`autoremove`. Removing `vesper-desktop` then makes `apt autoremove` offer to remove the
-desktop it pulled in, as with Debian's task packages; documented.
+reaches installed machines with the update. `config/package-lists` holds only what the image
+itself decides: the kernel, firmware, the live session, the installer and a few tools.
+`tools/build/image-packages.sh` names all of it together, for `make check-packages` and the
+tests. Of Vesper's packages `vesper-desktop` is the only one marked as wanted for its own sake
+(hook 0975), checked on the installed disk with `apt-mark` and a simulated `autoremove`.
+
+`vesper-desktop` is in Debian's section `metapackages`, and that matters: apt keeps what such a
+package brought in when the package itself goes. In any other section, removing one part (the
+sound applet, say) would remove `vesper-desktop`, and the clearing up that app stores do after it
+would take the whole desktop. `tests/packages/vesper-desktop.sh` plans both removals.
 
 Versions: each package has its own version, raised whenever its bytes change (Fluent
 keeps its pin's version across Vesper releases; `vesper-search` gets a packaging revision
@@ -440,7 +443,7 @@ closes it. GitHub stops such weekly runs after 60 days without a commit, without
    `vesper-branding`, `vesper-launcher`, `vesper-settings`, `vesper-welcome`,
    `vesper-defaults`, `vesper-kdeconnect`, `vesper-browser`, `vesper-startup` and
    `vesper-updates` first (done). Each gets its `Depends` and the ownership checks from the first.
-4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
+4. `vesper-desktop` (done), `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.
 5. The upgrade and failure tests (5). **No update goes to testers until they pass.** Then
    the first supported ISO; testers reinstall once from it, and update after that.

@@ -1,16 +1,10 @@
 # privacy.list.chroot
 #
-# The packages that protect the user.
+# What the installer needs to encrypt the disk. The firewall and AppArmor come with the package
+# vesper-desktop.
 #
 # Author: Kayyleb
 # Created: 2026-12-05
 # License: GPL-3.0-or-later
 
-# Privacy and security defaults
-ufw
-apparmor
-apparmor-utils
 cryptsetup
-# The admin prompt vesper-kdeconnect uses to open KDE Connect's ports. Listed because it
-# otherwise comes only with the installer's settings, which installed systems remove.
-pkexec

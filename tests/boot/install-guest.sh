@@ -428,6 +428,11 @@ check_packages() (
 	half=$(printf '%s\n' "$packages" | awk '!/^(ii|rc|hi) /')
 	[ -z "$half" ] || wrong "half installed: $half"
 	out=$(apt-get check 2>&1) || wrong "apt-get check: $(printf '%s\n' "$out" | tail -n 3)"
+	# Updates bring new parts through vesper-desktop, and nothing is left that apt would clear away.
+	wanted=$(apt-mark showmanual 'vesper-*') || wrong 'cannot ask what is wanted for its own sake'
+	[ "$wanted" = vesper-desktop ] || wrong "of Vesper's packages these are wanted for their own sake: $wanted"
+	plan=$(apt-get -s autoremove) || wrong 'cannot ask what autoremove would do'
+	nothing 'apt autoremove would take' "$plan" '^Remv '
 	# The medium was a package source during the install.
 	sources=$(read_all "$root/etc/apt/sources.list" "$root"/etc/apt/sources.list.d/*) || wrong 'cannot read the package sources'
 	nothing 'still a package source' "$sources" '^[^#]*(file:|cdrom:|/run/live)'

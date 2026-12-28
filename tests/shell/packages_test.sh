@@ -159,6 +159,7 @@ for package in packages:
              "vesper-browser": {"ca-certificates", "libkf6kcmutils-bin", "plasma-workspace", "polkitd"},
              "vesper-defaults": {"dconf-cli", "fonts-noto-mono", "libkf6config-bin", "vesper-theme"},
              "vesper-updates": {"gir1.2-glib-2.0", "libnotify-bin", "pkexec", "powermgmt-base", "python3-gi", "unattended-upgrades"},
+             "vesper-desktop": {"dbus-user-session", "kde-plasma-desktop", "sddm", "vesper-defaults"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
