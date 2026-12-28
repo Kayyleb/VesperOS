@@ -72,6 +72,8 @@ def check_good(world):
     manifest = world.manifest
     if manifest['log'] != sha(world.log.encode()):
         fail('the manifest does not say which build log it was')
+    if not re.fullmatch('[0-9a-f]{64}', manifest['checkout']):
+        fail("the manifest has no checksum of the commit's files")
     got = {(one['name'], one['version']) for one in manifest['sources']}
     want = {('hello', '1.0-1'), ('foo', '1:2.3-4'), ('foo', '1:2.2-1'), ('rusty', '0.1-1'), ('glue', '3-1'),
             ('rust-a', '1.0-2'), ('rust-b', '2.0-1'), ('dpkg', '1.22'), ('base-files', '13.8'), ('linux', '6.1-1'),

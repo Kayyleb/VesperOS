@@ -24,14 +24,16 @@ and SHA-256, and writes that to MANIFEST.json. It takes nothing on the image's w
 
 It prints everything it finds, not only the first problem. No source is downloaded.
 
-"pack" does that, for a release: about 6 GB. From a manifest without problems it writes
-vesper-VERSION-amd64-source.tar, with Debian's source packages, Vesper's own from the same build, the
-files of the commit and the build log, and next to it a list of the checksums in it (.contents).
-Every file is compared with the manifest's checksum when it arrives, and again in the finished
-tar. Debian's servers come first; what was replaced there since is on snapshot.debian.org. What is
-missing, changed or too much stops it, and then there is no tar. The same manifest, commit and log
-always make the same tar. A run that was cut short goes on with the files it had; the folder
-cache/sources can be deleted afterwards. Needs nothing but Python and, without --checkout, git.
+"pack" does that, for a release: about 6 GB to download, and 12 GB on the disk. From a manifest
+without problems it writes vesper-VERSION-amd64-source.tar, with Debian's source packages, Vesper's
+own from the same build, the files of the commit and the build log, and next to it a list of the
+checksums in it (.contents). Debian's files and Vesper's packages are compared with the manifest's
+checksums when they arrive, and everything again in the finished tar. Debian's servers come first;
+what was replaced there since is on snapshot.debian.org. What is missing, changed or too much stops
+it, and then there is no tar, not even an earlier one of this version (unless the manifest itself
+can't be used). The same manifest, commit and log always make the same tar. A run that was cut
+short goes on with the files it had; the folder cache/sources can be deleted afterwards. Needs
+nothing but Python and, without --checkout, git.
 
 Files that are there for a good reason are listed in tools/build/source-bundle.known. Beside the
 manifest goes unowned.txt: every file no package owns, and why that is fine if we know it.
@@ -67,7 +69,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / 'tools/build'))
 from sourcebundle.boot import Boot, boot_packages, check_iso, check_kernel  # noqa: E402
-from sourcebundle.common import NOT_CHECKED, Failure, Report, json_text, sha256, shown, text_of  # noqa: E402
+from sourcebundle.common import NOT_CHECKED, Failure, Report, digest, json_text, sha256, shown, text_of  # noqa: E402
 from sourcebundle.debian import Debian, Debs, Lists, Package, installed, lists_in_image, read_deb  # noqa: E402
 from sourcebundle.initrd import check_initrd  # noqa: E402
 from sourcebundle.image import read_system, unpack_iso  # noqa: E402
@@ -87,10 +89,13 @@ PACK_SECONDS, PACK_ANSWER_SECONDS, PACK_JOBS = 3 * 3600, 60, 6
 
 def archive(source):
     """"git archive COMMIT" (a file, "-" for standard input, or None to run it): its bytes, the commit,
-    which git writes into it, and the commit's time, which all its files have."""
+    which git writes into it, the commit's time, which all its files have, and one checksum for all
+    names and contents in it."""
     if source is None:
         try:
-            done = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD'],
+            # Without somebody's own settings, which can change its bytes.
+            done = subprocess.run(['git', '-C', str(ROOT), '-c', 'tar.umask=0002', '-c', 'core.autocrlf=false',
+                                   'archive', 'HEAD'],
                                   capture_output=True, check=False)
         except FileNotFoundError:
             done = None
@@ -101,23 +106,25 @@ def archive(source):
         data = sys.stdin.buffer.read() if source == '-' else Path(source).read_bytes()
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            commit, first = tar.pax_headers.get('comment', ''), tar.next()
+            commit, members = tar.pax_headers.get('comment', ''), tar.getmembers()
+            lines = sorted(json.dumps([one.name, one.linkname, digest(tar.extractfile(one).read()) if one.isreg() else ''])
+                           for one in members if not one.isdir())
     except (tarfile.TarError, EOFError) as error:
         raise Failure(f'--checkout: not a git archive: {error}') from None
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise Failure('--checkout: the archive names no commit (make it with git archive COMMIT)')
-    return data, commit, int(first.mtime) if first else 0
+    return data, commit, int(members[0].mtime) if members else 0, digest('\n'.join(lines).encode())
 
 
 def checkout(source, target):
-    """Unpack the archive of a commit into target. Returns the commit."""
-    data, commit, _ = archive(source)
+    """Unpack the archive of a commit into target. Returns the commit and the checksum of its files."""
+    data, commit, _, contents = archive(source)
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             tar.extractall(target, filter='data')
     except (tarfile.TarError, EOFError) as error:
         raise Failure(f'--checkout: not a git archive: {error}') from None
-    return commit
+    return commit, contents
 
 
 def check_commit(files, commit, report):
@@ -286,7 +293,7 @@ def list_sources(args):
     work = Path(tempfile.mkdtemp(prefix='source-bundle.')).resolve()
     try:
         repo = work / 'checkout'
-        commit = checkout(args.checkout, repo)
+        commit, contents = checkout(args.checkout, repo)
         known = Known(Path(args.known or repo / 'tools/build/source-bundle.known'))
         tree, checksum = unpack_iso(iso, work)
         size = iso.stat().st_size
@@ -339,6 +346,7 @@ def list_sources(args):
         'iso': {'name': iso.name, 'size': size, 'sha256': checksum, 'kernel': kernel},
         'vesper': image,
         'log': sha256(Path(args.log)) if Path(args.log).is_file() else '',
+        'checkout': contents,
         'packages': [{'name': package.name, 'version': package.version, 'architecture': package.arch, 'place': package.place,
                       'source': dict(zip(('name', 'version'), package.source or ('', ''))),
                       'built_using': [dict(zip(('name', 'version'), source)) for source in package.built_using]}
@@ -370,14 +378,19 @@ def list_sources(args):
 
 def pack_sources(args):
     started = time.monotonic()
-    data, commit, when = archive(args.checkout)
-    fetcher = Fetcher(Path(args.cache), args.mirror, args.snapshot, args.network_seconds, args.answer_seconds)
-    target, count = pack(Path(args.manifest), data, commit, when, Path(args.log), Path(args.own), fetcher,
-                         Path(args.output), PACK_JOBS)
+    try:
+        data, commit, when, contents = archive(args.checkout)
+        fetcher = Fetcher(Path(args.cache), args.mirror, args.snapshot, args.network_seconds, args.answer_seconds)
+        target, count, excused = pack(Path(args.manifest), data, commit, when, contents, Path(args.log), Path(args.own),
+                                      fetcher, Path(args.output), PACK_JOBS)
+    except OSError as error:  # No room, no permission, no such file.
+        raise Failure(error) from None
     print(f'source-bundle: {target}, {count:,} files, {target.stat().st_size / 1e9:.2f} GB')
     print(f'  {fetcher.bytes / 1e9:.2f} GB downloaded, all in {time.monotonic() - started:.0f} s')
     if fetcher.old:
         print(f'  no longer on the mirror, from snapshot.debian.org: {", ".join(sorted(fetcher.old))}')
+    for one in excused:
+        print(f'  not in it, on purpose: {one}')
     print(f'  SHA-256 {sha256(target)}')
     return 0
 
