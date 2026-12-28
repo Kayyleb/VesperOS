@@ -77,14 +77,19 @@ QQC2.ApplicationWindow {
     // Nobody picked a time zone, so the first page says so and offers it. Looked at again when
     // the window is back in front, as it is after the settings page it opens.
     property bool zoneSet: false
-    readonly property bool zoneUnset: !zoneSet && words.indexOf("--zone-unset") >= 0
+    readonly property bool zoneAsked: words.indexOf("--zone-unset") >= 0
+    readonly property bool zoneUnset: zoneAsked && !zoneSet
     property string zoneCommand: "readlink /etc/localtime" // Tests change it.
     onActiveChanged: {
         if (active && zoneUnset)
             zoneProbe.connectSource(zoneCommand);
     }
-    // The page changes, and with it what its second button does.
-    onZoneUnsetChanged: Qt.callLater(focusHeading)
+    // The first page says something else now, so it is read again. Its second button stays: one
+    // that closed Welcome in its place would be easy to hit by mistake.
+    onZoneUnsetChanged: {
+        if (currentId === "welcome")
+            Qt.callLater(focusHeading);
+    }
 
     // The window has drawn a frame: only now has anyone seen it. Until this is recorded, the
     // next login tries again.
@@ -195,17 +200,13 @@ QQC2.ApplicationWindow {
                              networkState].filter(line => line !== ""),
                      note: "",
                      buttons: [mode === "live" ? { text: "Start using Vesper", command: "close" } : { text: "Continue", command: "next" }, settings] };
-        if (id === "welcome" && zoneUnset)
-            return { icon: "vesper", title: "Welcome to Vesper",
-                     lines: ["A quick look around before you start.", "The clock shows UTC. Is that your time zone?"],
-                     note: "Screen reader: Meta+Alt+S turns it on and off.",
-                     buttons: [{ text: "Show me around", command: "next" },
-                               { text: "Set the time zone", command: "kcmshell6 kcm_clock" }] };
         if (id === "welcome")
             return { icon: "vesper", title: "Welcome to Vesper",
-                     lines: ["A quick look around before you start.", "To open this again, search the launcher for Welcome."],
+                     lines: ["A quick look around before you start.",
+                             zoneUnset ? "The clock shows UTC. Is that your time zone?" : "To open this again, search the launcher for Welcome."],
                      note: "Screen reader: Meta+Alt+S turns it on and off.",
-                     buttons: [{ text: "Show me around", command: "next" }, { text: "Not now", command: "close" }] };
+                     buttons: [{ text: "Show me around", command: "next" },
+                               zoneAsked ? { text: "Set the time zone", command: "kcmshell6 kcm_clock" } : { text: "Not now", command: "close" }] };
         return { icon: "user-desktop", title: "Finding your way",
                  lines: ["The launcher opens with the Meta key or the dock's first button. It finds apps, files and settings.",
                          "Your apps are in the dock, the tray and clock in the top bar."],

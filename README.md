@@ -171,7 +171,7 @@ computer's boot menu next to the other system.
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings, `vesper-appearance` and `vesper-about` as a package |
-| `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
+| `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session and at the first login, as a package |
 | `src/vesper-kdeconnect/` | What keeps KDE Connect off until its user allows it, as a package |
 | `src/vesper-browser/` | What installs Brave Origin the first time you open it, as a package |
 | `src/vesper-updates/` | Debian's security updates install by themselves: a package with the settings, the command that turns it off and on, and the notice when a restart is needed |
