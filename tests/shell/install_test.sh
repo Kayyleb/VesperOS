@@ -884,6 +884,8 @@ case "$tool $*" in
     ! fault no-dpkg ;;
 'dpkg --audit') if fault audit; then echo 'packages are only half configured'; fi ;;
 'apt-get check') ! fault apt ;;
+"apt-mark showmanual"*) echo vesper-desktop; if fault all-wanted; then echo vesper-theme; fi; ! fault no-marks ;;
+'apt-get -s autoremove') if fault leftover; then echo 'Remv liba [1]'; fi; ! fault no-plan ;;
 'findmnt -nro SOURCE /') if fault no-findmnt; then exit 1; elif fault plain-root; then echo /dev/vda2; else echo /dev/mapper/luks-1; fi ;;
 'findmnt -nro FSTYPE /boot/efi') echo vfat ;;
 'findmnt -nro FSTYPE /boot') if ! fault no-boot; then echo ext4; fi ;;
@@ -945,7 +947,7 @@ esac
 SH
 chmod +x "$GUEST_BIN/stub"
 ln -s stub "$GUEST_BIN/stub-grep"
-for tool in sfdisk mount umount dpkg-query dpkg apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep id; do
+for tool in sfdisk mount umount dpkg-query dpkg apt-get apt-mark findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep id; do
 	ln -s stub "$GUEST_BIN/$tool"
 done
 new_guest() {
@@ -1001,7 +1003,8 @@ for name in $(sed -n "s/^checks='\(.*\)'$/\1/p" tests/boot/install-guest.sh); do
 	[ "$said" = "ok: $name" ] || fail "a good system: $said"
 done
 for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:live-left' 'packages:half installed:half' \
-	'packages:dpkg --audit:audit' 'packages:apt-get check:apt' 'encryption:not encrypted:plain-root' \
+	'packages:dpkg --audit:audit' 'packages:apt-get check:apt' 'packages:wanted for their own sake:all-wanted' \
+	'packages:apt autoremove would take:leftover' 'encryption:not encrypted:plain-root' \
 	'encryption:swap on /dev/vda3, not on:plain-swap' 'encryption:no swap file is on:no-swap' 'encryption:asked for again:asked-again' \
 	'encryption:/swapfile is not on:swap-elsewhere' 'encryption:not LUKS2:luks1' 'encryption:with Argon2id: pbkdf2:weak' \
 	'encryption:with Argon2id: argon2id argon2id:two-keys' 'encryption:which space is free:no-discard' \
@@ -1016,6 +1019,7 @@ for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:
 done
 # A question that gets no answer is not a good answer.
 for case in 'installer_gone:cannot read the packages:no-dpkg' 'packages:cannot read the packages:no-dpkg' \
+	'packages:cannot ask what is wanted:no-marks' 'packages:cannot ask what autoremove:no-plan' \
 	'encryption:cannot list the swap:swapon-fails' 'encryption:cannot tell where / is:no-findmnt' \
 	'encryption:cannot read how /dev/vda3:no-header' 'encryption:cannot read:no-lsinitramfs' 'encryption:cannot ask:no-logind' \
 	'encryption:cannot read the journal:no-journal' 'no_secrets:cannot read the journal:no-journal' \

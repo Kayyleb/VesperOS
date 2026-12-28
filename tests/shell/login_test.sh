@@ -69,9 +69,8 @@ require(theme.get("General", "background", fallback="") == expected,
 print("PASS: theme.conf selects the default wallpaper's dark picture")
 PY
 
-grep -Eq '^[[:space:]]*sddm-theme-breeze[[:space:]]*$'     config/package-lists/desktop.list.chroot ||
-    fail 'desktop.list.chroot must include sddm-theme-breeze'
-echo 'PASS: desktop package list includes sddm-theme-breeze'
+sh tools/build/image-packages.sh | grep -qx sddm-theme-breeze || fail 'sddm-theme-breeze is not in the image'
+echo 'PASS: the image has sddm-theme-breeze'
 
 # System Settings > Login Screen saves to /etc/sddm.conf.d/kde_settings.conf.
 # A vesper.conf in that folder would sort after it and undo the user's choice.

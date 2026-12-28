@@ -26,17 +26,17 @@ fail() {
 # The blocked packages are blocked, and nowhere in the lists.
 for package in firmware-b43-installer firmware-b43legacy-installer firmware-marvell-prestera; do
 	grep '^Package: ' config/apt/preferences | grep -qw -- "$package" || fail "$package is not blocked during the build"
-	! grep -rh '^[a-z]' config/package-lists | grep -qx -- "$package" || fail "$package is in a package list"
+	! sh tools/build/image-packages.sh | grep -qx -- "$package" || fail "the image asks for $package"
 done
 grep -qx 'Pin-Priority: -1' config/apt/preferences || fail 'the block must refuse the packages, not only prefer others'
 grep -qx 'Pin: release \*' config/apt/preferences || fail 'the block must cover every package source'
 
-# The check runs after the last hook that can change the packages (dpkg --verify only looks).
+# The check runs after the last hook that can change the packages (dpkg --verify and apt-get -s only look).
 after=
 for other in config/hooks/live/*.hook.chroot; do
 	if [ "$other" = "$hook" ]; then
 		after=yes
-	elif [ -n "$after" ] && sed 's/dpkg --verify//g' "$other" | grep -Eq '^[^#]*(apt|apt-get|aptitude|dpkg)[[:space:]]'; then
+	elif [ -n "$after" ] && sed 's/dpkg --verify//g; s/apt-get -s //g' "$other" | grep -Eq '^[^#]*(apt|apt-get|aptitude|dpkg)[[:space:]]'; then
 		fail "$other may change the packages after the firmware check"
 	fi
 done

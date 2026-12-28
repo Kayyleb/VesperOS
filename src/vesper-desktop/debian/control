@@ -1,0 +1,86 @@
+Source: vesper-desktop
+Section: metapackages
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+# What the image and every installed Vesper have, in one place: a package added here comes with
+# the next update. In the section "metapackages" apt keeps what this package brought in when the
+# package itself goes. In any other, removing one part would offer to remove the whole desktop.
+Package: vesper-desktop
+Section: metapackages
+Architecture: all
+# Without these it isn't Vesper, or isn't a desktop. Removing one takes this package along (and
+# nothing else), and then nothing new arrives: so only what nobody removes on a whim.
+Depends:
+ dbus-user-session,
+ kde-plasma-desktop,
+ network-manager,
+ pipewire-audio,
+ plasma-nm,
+ plasma-pa,
+ sddm,
+ vesper-branding,
+ vesper-defaults,
+ vesper-icons-fluent,
+ vesper-launcher,
+ vesper-settings,
+ vesper-startup,
+ vesper-theme,
+ xdg-desktop-portal-kde,
+ ${misc:Depends},
+# Everything a person may want to do without. It comes all the same, and what is new comes with
+# an update; what was removed stays removed. The browser isn't here: vesper-browser gets it.
+Recommends:
+# Vesper's own
+ vesper-browser,
+ vesper-kdeconnect,
+ vesper-search,
+ vesper-welcome,
+# The pages of some of Settings' tiles
+ bluedevil,
+ kinfocenter,
+ kscreen,
+ powerdevil,
+# Apps, and where more come from. Video and music: KDE's players
+ ark,
+ dolphin,
+ elisa,
+ flatpak,
+ gwenview,
+ haruna,
+ kate,
+ kde-spectacle,
+ kdeconnect,
+ konsole,
+ marknote,
+ okular,
+ plasma-discover,
+ plasma-discover-backend-flatpak,
+# Protection, and the clock: without the right time apt refuses signatures as "not yet valid"
+ apparmor,
+ apparmor-utils,
+ sudo,
+ systemd-timesyncd,
+ ufw,
+# When memory runs short
+ systemd-oomd,
+ zram-tools,
+# The screen reader (Meta+Alt+S) and a voice for it
+ orca,
+ speech-dispatcher,
+ speech-dispatcher-espeak-ng,
+# Letters of the world's scripts, and emoji
+ fonts-noto,
+ fonts-noto-color-emoji,
+Description: Vesper, the whole desktop
+ Brings in everything that makes a computer a Vesper computer: KDE's Plasma
+ desktop with Vesper's look, launcher, Settings and search, and the apps that
+ come with it. It holds nothing itself.
+ .
+ Keep it installed: new parts of Vesper arrive through it. The apps can be
+ removed one by one without it.

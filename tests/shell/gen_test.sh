@@ -968,9 +968,7 @@ for path in paths:
     assert launchers == expected_launchers, f'{path}: wrong dock launchers: {launchers!r}'
 
 if mode == 'static':
-    packages = {line.partition('#')[0].strip()
-                for path in Path('config/package-lists').glob('*.list.chroot')
-                for line in path.read_text().splitlines()}
+    packages = set(subprocess.check_output(['sh', 'tools/build/image-packages.sh'], text=True).split())
     providers = {
         'org.kde.dolphin.desktop': {'dolphin'},
         'org.kde.konsole.desktop': {'konsole'},

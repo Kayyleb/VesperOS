@@ -414,8 +414,7 @@ for field, value in dict(service='org.kde.plasmashell', path='/PlasmaShell',
     locate(call, field + ': ' + json.dumps(value))
 assert not any(t.strip('"\'') == 'executable' for t in search), 'executable data engine'
 
-packages = {line.partition('#')[0].strip() for line in
-            Path('config/package-lists/desktop.list.chroot').read_text().splitlines()}
+packages = set(subprocess.check_output(['sh', 'tools/build/image-packages.sh'], text=True).split())
 required = {'qml-qt6', 'qml6-module-qtcore', 'qml6-module-org-kde-coreaddons',
             'qml6-module-org-kde-kirigamiaddons-components'}
 assert required <= packages, f'missing desktop packages: {required - packages}'
