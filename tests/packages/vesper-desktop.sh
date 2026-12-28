@@ -15,6 +15,7 @@ deb=$(ls "$dir"/vesper-desktop_*_all.deb)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 work=$(mktemp -d)
+chmod 755 "$work" # apt reads the package source below as its own user.
 apt-get update -qq
 command -v apt-ftparchive >/dev/null || apt-get install -y -qq --no-install-recommends apt-utils >/dev/null 2>&1
 
