@@ -47,6 +47,7 @@ listed = {word for path in Path("config/package-lists").glob("*.list.chroot")
           for line in path.read_text().splitlines() for word in line.partition("#")[0].split()}
 twice = listed & (set(both) | ours)
 need(twice == {"konsole"}, f"in vesper-desktop and in config/package-lists: {twice}")
+need({"sddm-theme-breeze", "sddm"} <= set(depends), "the login screen or its theme is missing")
 need(list(depends).index("sddm-theme-breeze") < list(depends).index("sddm"), "sddm's theme must come before it, or apt adds Debian's")
 
 # It carries Vesper's version.
