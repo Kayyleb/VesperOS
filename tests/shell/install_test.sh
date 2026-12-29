@@ -482,7 +482,7 @@ def key(name, char=None):
     if missed and not state.get("dropped"):
         state["dropped"] = True
         return
-    if str(state["keys"]) in os.environ.get("LOST", "").split():
+    if str(state["keys"]) in os.environ.get("LOST", "").split() or state.get("no-keys"):
         return
     if state["page"] in ("question", "greeter") and char:
         state["typed"] = state.get("typed", "") + char
@@ -510,6 +510,7 @@ def simulate(request):
         elif kind == "click":
             x, y = map(int, rest.split())
             height = {"high-bar": 519, "low-bar": 539}.get(fault, 529)
+            state["no-keys"] = False
             if state["choice"] == "Replace" and state["picked"]:
                 return  # The same partition again is no change.
             if (state["page"] == "partitions" and state["chosen"] and state["alongside"] and state["tablet"]
@@ -518,6 +519,7 @@ def simulate(request):
                 part = 4 if fault == "wrong-part" else 3 if not state["old"] or x < 770 or fault == "short-bar" else 5
                 if state["choice"] == "Replace":
                     log(f'doReplacePartition for device "/dev/vda{part}" ')
+                    state["no-keys"] = fault == "no-keys"  # until the next click
                 else:
                     log(f'itemToResize: "/dev/vda{part}" ', "Partition selected for Alongside. ")
                 if not state["confirmed"]:
@@ -1162,10 +1164,12 @@ replace_pass() {
         screenshots
         kept_secret || fail 'replace leaked a secret'
         grep -qx 'partitions: keys alt-v tab spc down' "$SIM/requests" || fail 'another choice'
+        ! grep -q 'no key arrived' "$work/said" || fail 'it speaks of a lost keyboard'
         for phase in menu forgotten; do
             grep -q 'letter ab12cd' "$work/shots/$phase-serial.txt" || fail "$phase did not run"
         done ;;
     high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
+    no-keys) grep -q 'no key arrived after the partition was picked (try 2)' "$work/said" || fail 'says nothing of the lost keyboard' ;;
     drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 3 ] || fail 'no passphrase retry' ;;
     drop-user-tab) grep -qx 'users: keys alt-b' "$SIM/requests" || fail 'did not go back a page' ;;
     esac
@@ -1400,7 +1404,7 @@ beside_cases() {
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }
 replace_cases() {
-    for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab; do job replace_pass "$fault"; done
+    for fault in normal high-bar low-bar no-keys drop-pass1 drop-pass2 drop-user-tab; do job replace_pass "$fault"; done
     job replace_refused no-replace 'did not take the choice Config::Replace'
     job replace_refused miss-bar 'no click picked the partition to replace'
     for fault in wrong-part short-bar; do job replace_refused "$fault" 'picked another partition than the old Linux'; done

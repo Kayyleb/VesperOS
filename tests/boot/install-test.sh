@@ -348,6 +348,12 @@ partitions() {
 	[ -z "$beside" ] || pick_partition
 	for try in 1 2 3 none; do
 		[ "$try" != none ] || fail '"Encrypt system" is not ticked from the start'
+		if [ "$try" -gt 1 ] && [ -n "$replace" ]; then
+			# The dialog that Calamares 3.3.14 showed after each pick could take the keyboard
+			# away for good (#260). A click where nothing is gives it back.
+			note "live: no key arrived after the partition was picked (try $try)"
+			monitor 'click 1130 250'
+		fi
 		mark calamares
 		keys alt-c alt-c
 		sleep 1
@@ -380,8 +386,9 @@ partitions() {
 	shot encrypted
 }
 
-# With "Install alongside" the log says nothing when the two are the same, so Alt+N has to show it. If they are not, it types an "n" into the field, which is emptied then. But the page
-# may also only be slow, and then a second try types into the next one, where all can read it:
+# With "Install alongside" the log says nothing when the two are the same, so Alt+N has to show
+# it. If they are not, it types an "n" into the field, which is emptied then. But the page may
+# also only be slow, and then a second try types into the next one, where all can read it:
 # no pictures from there until users has put that right. It goes back a page if need be.
 passphrase_beside() {
 	mark calamares
