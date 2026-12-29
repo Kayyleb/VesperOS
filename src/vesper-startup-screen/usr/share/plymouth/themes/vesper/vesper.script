@@ -130,7 +130,6 @@ Plymouth.SetDisplayNormalFunction(back_to_normal);
 # What programs say. Those about the disk come from Debian's cryptsetup.
 fun say(text) {
   if (has(text, "bad password")) text = "That didn't unlock the disk. Try again.";
-  else if (has(text, "maximum number of tries")) text = "That was the last try. Restart the computer to try again.";
   else if (has(text, "set up successfully")) text = "";
   else if (has(text, "Waiting for encrypted source")) text = "Waiting for the disk";
   note_text = text;

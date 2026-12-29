@@ -32,7 +32,7 @@ SH
 chmod +x "$work/bin/stub"
 for tool in findmnt lsblk mountpoint unmkinitramfs; do ln -s stub "$work/bin/$tool"; done
 export VESPER_ROOT="$work/a root" INITRDS="$work/initrds"
-line='luks-1 UUID=9581b981-df2a-45f5-91af-bdb935f43533 none luks,discard'
+line='luks-1 UUID=9581b981-df2a-45f5-91af-bdb935f43533 none luks,discard,tries=0'
 
 # initrd NAME [FOLDER]: one that can open the disk, below FOLDER.
 initrd() {
@@ -123,6 +123,7 @@ for file in cryptroot/crypttab scripts/local-top/cryptroot usr/sbin/cryptsetup u
 	broken "initrd.img-6.13 has no $file" ": >initrds/initrd.img-6.13/main/$file"
 done
 broken 'does not say how to open luks-1' 'sed "s/,discard//" initrds/initrd.img-6.12/cryptroot/crypttab >x; cp x initrds/initrd.img-6.12/cryptroot/crypttab'
+broken 'does not say how to open luks-1' 'sed "s/,tries=0//" initrds/initrd.img-6.12/cryptroot/crypttab >x; cp x initrds/initrd.img-6.12/cryptroot/crypttab'
 broken 'does not say how to open luks-1' 'echo "luks-2 UUID=95 none luks,discard" >initrds/initrd.img-6.13/main/cryptroot/crypttab'
 broken 'has a key to the disk' 'touch initrds/initrd.img-6.13/main/crypto_keyfile.bin'
 broken 'has a key to the disk' 'mkdir initrds/initrd.img-6.12/cryptroot/keyfiles; touch initrds/initrd.img-6.12/cryptroot/keyfiles/luks-1.key'

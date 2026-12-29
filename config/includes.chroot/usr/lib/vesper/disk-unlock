@@ -5,8 +5,9 @@
 # nothing if / is not encrypted. The installer removes this file at the end.
 #
 #   disk-unlock crypttab   after Calamares wrote /etc/crypttab. With an unencrypted /boot it
-#                          gives the line of / no options. Give it "luks,discard": without
-#                          discard an SSD is never told which space is free.
+#                          gives the line of / no options. Give it "luks,discard,tries=0":
+#                          without discard an SSD is never told which space is free, and
+#                          with a limit too many wrong passphrases end in a rescue shell.
 #   disk-unlock check      after the initrd was made: every one must be able to ask for the
 #                          passphrase and open /, and there must be no key file, on the disk
 #                          or in an initrd. The initrds are on the unencrypted /boot.
@@ -22,6 +23,7 @@ set -eu
 
 root=${VESPER_ROOT:-}
 crypttab=$root/etc/crypttab
+options=luks,discard,tries=0
 key=crypto_keyfile.bin # Calamares' name for it
 
 fail() {
@@ -46,13 +48,13 @@ options_of() {
 
 complete_crypttab() {
 	options_of "$1" "$crypttab" >/dev/null || fail "no single line for $1 without a key in $crypttab"
-	awk -v name="$1" '$1 == name { print $1, $2, $3, "luks,discard"; next } { print }' "$crypttab" >"$crypttab.new"
+	awk -v name="$1" -v options="$options" '$1 == name { print $1, $2, $3, options; next } { print }' "$crypttab" >"$crypttab.new"
 	cat "$crypttab.new" >"$crypttab"
 	rm "$crypttab.new"
 }
 
 check() {
-	[ "$(options_of "$1" "$crypttab")" = luks,discard ] || fail "the line for $1 in $crypttab is not complete"
+	[ "$(options_of "$1" "$crypttab")" = "$options" ] || fail "the line for $1 in $crypttab is not complete"
 	[ ! -e "$root/$key" ] || fail "there is a key to the disk in /$key"
 	mountpoint -q "$root/boot" || fail '/boot is not a partition of its own'
 	tmp=$(mktemp -d "$root/var/tmp/vesper-unlock.XXXXXX")
@@ -69,7 +71,7 @@ check() {
 			usr/lib/cryptsetup/askpass usr/bin/setupcon; do
 			[ -s "$at/$file" ] || fail "$image has no $file: it could not ask for the passphrase"
 		done
-		[ "$(options_of "$1" "$at/cryptroot/crypttab")" = luks,discard ] ||
+		[ "$(options_of "$1" "$at/cryptroot/crypttab")" = "$options" ] ||
 			fail "$image does not say how to open $1"
 		left=$(find "$tmp/$images" -name "$key" -o -path '*/cryptroot/keyfiles/*')
 		[ -z "$left" ] || fail "$image has a key to the disk in it"

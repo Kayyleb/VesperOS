@@ -10,7 +10,7 @@ encrypted disk. In the install test (`tests/boot/install-test.sh`, KVM) GRUB the
 keyboard as US English, so a passphrase with other characters may never be accepted.
 
 Goal: the passphrase is asked once, by Linux, in the keyboard layout chosen in the installer,
-with three tries, and the disk opens within about 3 s of a right answer.
+with more than one try, and the disk opens within about 3 s of a right answer.
 
 ## The change
 
@@ -30,8 +30,10 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
      encrypted disk, and without the key file a second question.
    - `showNotEncryptedBootMessage: false`: it warns against exactly this layout.
 2. **`crypttab`:** `fstab.conf` loses `keyscript=/bin/cat`, which only read the key file. A step
-   right after `fstab` gives the line of `/` the options `luks,discard`: Calamares leaves them
-   empty in this layout, and an SSD would no longer be told about freed space.
+   right after `fstab` gives the line of `/` the options `luks,discard,tries=0`: Calamares leaves
+   them empty in this layout, and an SSD would no longer be told about freed space. `tries=0`
+   (added with the startup screen) asks again after every wrong passphrase. With Debian's three
+   tries it asks eight or nine times and then leaves the person at a rescue shell.
 3. **The checks around partitioning** (`vesper-espcheck`), on UEFI and BIOS:
    - before a disk is changed: an encrypted `/` needs an unencrypted `/boot`. `/`, and `/boot`
      if there is one, must be new or formatted: an earlier Vesper left there may still hold
@@ -86,7 +88,8 @@ Plymouth, shows the logo and a field on a dark background until the login screen
   again." The words are English: the startup files hold no translations.
 - **While the computer works** the logo's star grows brighter and darker. No progress bar: it
   would be a guess.
-- **Keyboard layout, three tries:** as before. Debian's scripts ask; Plymouth only shows it.
+- **Keyboard layout:** as before. Debian's scripts ask; Plymouth only shows it.
+- **Any number of tries** (`tries=0` in `crypttab`, step 2 above).
 - **When it can't be shown** (no graphics, or a serial console), Plymouth asks as text.
 - **Escape** shows the messages behind it.
 - **Calamares** adds `splash` to the start options by itself when Plymouth is installed.
