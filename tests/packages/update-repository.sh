@@ -46,7 +46,7 @@ done
 repo start "$work/www" "$work/repo" --first
 repo add "$work/repo" trixie-testing "$work/dist"
 repo release "$work/repo"
-repo sign "$work/repo" "$key!"
+repo sign "$work/repo" "$key!" --new trixie-testing
 repo publish "$work/repo" "$work/www"
 python3 -I -m http.server --bind 127.0.0.1 --directory "$work/www" 8207 >"$work/requests" 2>&1 &
 server=$!
@@ -127,7 +127,7 @@ signed=$work/www/dists/trixie-testing/InRelease
 then=$(date -u -d '22 days ago' +%Y-%m-%dT%H:%M:%S)
 cp -R "$work/repo" "$work/old"
 repo release "$work/old" --now "$then"
-repo sign "$work/old" "$key!" --now "$then"
+repo sign "$work/old" "$key!" --new trixie-testing --now "$then"
 cp "$work/old/dists/trixie-testing/InRelease" "$signed"
 refused 'expired'
 # And the tool: an expired state, one that somebody else signed, a changed one.
@@ -138,7 +138,7 @@ unwilling() { # WORDS COMMAND…
 	grep -q "$words" "$work/said" || { cat "$work/said" >&2; fail "repository.py $*: it refuses for another reason than: $words"; }
 }
 unwilling 'was valid until' start "$work/www" "$work/third"
-unwilling 'no valid signature' sign "$work/repo" "$other!"
+unwilling 'no valid signature' sign "$work/repo" "$other!" --new trixie-testing
 gpg --batch --yes --quiet --local-user "$other!" --output "$signed" --clearsign "$work/www/dists/trixie-testing/Release"
 refused 'not signed\|NO_PUBKEY\|missing key'
 unwilling 'no valid signature' start "$work/www" "$work/third"
@@ -150,4 +150,19 @@ for list in "$work"/www/dists/trixie-testing/main/binary-amd64/by-hash/SHA256/*;
 echo '# more' >>"$work/www/dists/trixie-testing/main/binary-amd64/Packages"
 refused 'hash sum mismatch\|unexpected size'
 unwilling 'is not the one that was signed' start "$work/www" "$work/third"
+
+# ---- a signing key that was taken back, and one whose time is over ----
+cp "$work/after" "$signed"
+cp "$work/good.gpg" "$work/now.gpg"
+main=$(gpg --batch --with-colons --list-keys good | awk -F: '$1 == "fpr" { print $10; exit }')
+sub() { gpg --batch --quiet --passphrase '' --pinentry-mode loopback --command-fd 0 --status-fd 3 --edit-key "$main" 3>/dev/null; }
+printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' | sub >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'cannot take the key back'; }
+gpg --batch --yes --export good >"$work/good.gpg"
+gpgv --quiet --keyring "$work/good.gpg" "$signed" >/dev/null 2>&1 || echo 'update-repository: gpgv itself refuses a key that was taken back'
+rm -rf "$work"/www/dists/trixie-testing/main/binary-amd64/by-hash
+cp -R "$work/second/dists/trixie-testing/main/binary-amd64/by-hash" "$work/www/dists/trixie-testing/main/binary-amd64/"
+unwilling 'REVKEYSIG' start "$work/www" "$work/third"
+refused 'revoked'
+cp "$work/now.gpg" "$work/good.gpg"
+repo start "$work/www" "$work/third"
 echo 'update-repository: ok'
