@@ -12,7 +12,8 @@
 //
 //     find /etc -name '*.dpkg-dist' -o -name '*.ucf-dist'
 //
-// To be asked by dpkg after all (or, with --force-confnew behind these, to get the new files):
+// To be asked by dpkg in the next update after all (or, with --force-confnew behind these, to get
+// the new file for every changed one in it):
 //
 //     apt -o DPkg::Options::=--no-force-confdef -o DPkg::Options::=--no-force-confold upgrade
 //
