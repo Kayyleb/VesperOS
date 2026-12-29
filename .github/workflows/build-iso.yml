@@ -125,6 +125,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # All of Vesper's packages together, with the real desktop: older ones are installed, upgraded
+  # without anyone to answer a question, purged and installed again. The older ones are these
+  # under a lower version number until a release is published (docs/plans/updates.md).
+  upgrade:
+    needs: deb
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: "vesper-*-deb"
+          merge-multiple: true
+          path: dist
+      - name: Upgrade the whole desktop
+        run: docker run --rm -v "$PWD":/work -w /work debian:trixie sh tests/packages/upgrade-all.sh dist
+
   # Licenses and security advisories of vesper-search's crates (deny.toml).
   rust-deny:
     runs-on: ubuntu-latest
