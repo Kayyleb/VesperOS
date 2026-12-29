@@ -26,7 +26,7 @@ until [ -e "$WORK/args.$other" ]; do
 done
 echo "words of $kind"
 if [ -e "$WORK/forever" ]; then
-	trap 'echo "$kind was stopped"; : >"$WORK/stopped.$kind"; exit 1' TERM
+	trap 'echo "$kind was stopped"; : >"$WORK/stopped.$kind"; exit 1' INT TERM
 	: >"$WORK/waits.$kind"
 	n=0
 	while [ "$n" -lt 200 ]; do n=$((n + 1)); sleep 0.1; done
