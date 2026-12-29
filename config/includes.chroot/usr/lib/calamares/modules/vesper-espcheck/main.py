@@ -15,8 +15,10 @@
 #   finds out that there is no room after it has shrunk or deleted what was there.
 # - A computer without UEFI, and GRUB would go on a disk with a GPT partition table that has no
 #   small "bios-grub" partition for it. Calamares only mentions it (Manual mode) or says nothing,
-#   and forces GRUB in all the same: into files whose place on the disk it remembers. An update
-#   of GRUB moves them, and then the computer no longer starts.
+#   and forces GRUB in all the same: into files whose place on the disk it remembers. Once they
+#   move, after a repair or a copy of the file system, say, the computer no longer starts.
+# - The same, and the "bios-grub" flag is on a partition with something in it. GRUB goes by the
+#   flag alone and would write over its beginning.
 #
 # It runs twice (0400-installer.hook.chroot checks the order):
 #
@@ -36,8 +38,8 @@
 # replace, alongside or manual). But the Summary page, which nobody can skip, works out the
 # same list and writes it to the installer's log (FillGlobalStorageJob::createPartitionList;
 # the log always has these lines, whatever the debug level). So the first job reads the last
-# list there: each partition's disk, device (empty for a new one), mount point, whether it will
-# be formatted ("claimed"), and "luksMapperName:" for an encrypted one. Our patch of Calamares
+# list there: each partition's disk, device (empty for a new one), type, file system, mount point,
+# whether it will be formatted ("claimed"), and "luksMapperName:" for an encrypted one. Our patch of Calamares
 # adds each disk's kind of partition table and each partition's bios-grub flag. The build fails if
 # Calamares no longer has those texts (the 0400-installer hook). Without a list, only "Erase
 # disk" goes on, which always makes a new ESP. With one it is checked too: a mount point given to
@@ -100,8 +102,18 @@ MBR_STEPS = PLAN_AGAIN + (
 )
 BIOS_STEPS = PLAN_AGAIN + (
     "Besides the other partitions, create one of 8 MiB on {}, \"unformatted\", without a mount "
-    "point, and give it the \"bios-grub\" flag. Or choose \"Erase disk\", which needs none."
+    "point, and give it the \"bios-grub\" flag. Or choose another disk under \"Install boot loader "
+    "on\". \"Erase disk\" needs no such partition, but deletes everything on that disk."
 )
+FLAG_STEPS = PLAN_AGAIN + (
+    "Take the \"bios-grub\" flag off that partition. Then create one of 8 MiB on {}, \"unformatted\", "
+    "without a mount point, and give that one the flag."
+)
+TABLE_STEPS = PLAN_AGAIN + (
+    "Choose another disk under \"Install boot loader on\", or make a \"New Partition Table\" on {}."
+)
+# The type of a partition on the disk that already is one for GRUB.
+BIOS_BOOT = "21686148-6449-6e6f-744e-656564454649"
 
 
 def pretty_name():
@@ -173,7 +185,7 @@ def log_file():
 
 def planned_partitions(log):
     """The last partition list in the log of the running installer: a list of dicts with disk,
-    device, mountPoint, claimed, encrypted and biosGrub. None if there is none, or it can't be
+    device, type, fs, mountPoint, claimed, encrypted and biosGrub. None if there is none, or it can't be
     understood."""
     log = log.rpartition("=== START CALAMARES")[2]
     _, found, text = log.rpartition("Building partition information map")
@@ -187,11 +199,14 @@ def planned_partitions(log):
         disk = (re.findall(r'\bpartitions on "([^"\n]*)" *$', before, re.MULTILINE) or [disk])[-1]
         device = re.match(r'"([^"\n]*)" "', block)
         mount_point = re.search(r'^ +mountPoint: : +"([^"\n]*)" *$', block, re.MULTILINE)
+        kind = re.search(r'^ +parttype : +"([^"\n]*)" *$', block, re.MULTILINE)
+        fs = re.search(r'^ +fs: : +"([^"\n]*)" *$', block, re.MULTILINE)
         claimed = re.search(r'^ +claimed : +"(true|false)" *$', block, re.MULTILINE)
         bios_grub = re.search(r'^ +biosGrub: : +"true" *$', block, re.MULTILINE)
-        if not (device and mount_point and claimed):
+        if not (device and kind and fs and mount_point and claimed):
             return None
         rows.append({"disk": disk, "device": device[1], "mountPoint": mount_point[1],
+                     "type": kind[1].lower(), "fs": fs[1],
                      "claimed": claimed[1] == "true", "biosGrub": bool(bios_grub),
                      "encrypted": bool(re.search(r"^ +luksMapperName: :", block, re.MULTILINE))})
     return rows or None
@@ -324,12 +339,25 @@ def check_plan_bios(plan, loader, table):
     # Somebody may choose to install no boot loader, or to put it into a partition.
     if loader is not None and not loader.startswith("/dev/"):
         return None
-    if not table:
+    if table is None:
         return refuse("Vesper couldn't check the disk that the computer would start from.", PLAN_AGAIN)
-    if table == "gpt" and not any(p["disk"] == loader and p["biosGrub"] for p in plan):
+    if not table:
+        return refuse("The boot loader would go on {}, which has no partition table.".format(loader),
+                      TABLE_STEPS.format(loader))
+    if table != "gpt":
+        return None
+    flagged = [p for p in plan if p["disk"] == loader and p["biosGrub"]]
+    for p in flagged:
+        # An existing one that already is GRUB's has no file system that Calamares knows.
+        empty = p["fs"] == "unformatted" or p["fs"] == "unknown" and p["type"] == BIOS_BOOT
+        if p["mountPoint"] or not empty:
+            name = p["device"] or p["mountPoint"] or "to be created on " + loader
+            return refuse("The partition {} has the \"bios-grub\" flag, but it is used for something else. The boot "
+                          "loader would write over it.".format(name), FLAG_STEPS.format(loader))
+    if not flagged:
         return refuse("The disk {} has no \"bios-grub\" partition. This computer needs one to start from a disk with "
-                      "this kind of partition table (GPT). It might start at first, and no longer after an "
-                      "update.".format(loader), BIOS_STEPS.format(loader))
+                      "this kind of partition table (GPT). It might start at first, and stop starting "
+                      "later.".format(loader), BIOS_STEPS.format(loader))
     return None
 
 

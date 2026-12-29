@@ -814,8 +814,8 @@ for name, config in (("sda1", "EFI/debian/grub.cfg"), ("sda3", "EFI/Microsoft/x"
 
 def plan(*rows, loader="/dev/sda", gpt=()):
     """A partition list as Calamares logs it: (device, mount point, will be formatted), and
-    "secret" for an encrypted one, "grub" for one with the bios-grub flag. A text starts another
-    disk. loader: where GRUB goes without UEFI; gpt: the disks with that kind of table."""
+    "secret" for an encrypted one, "grub" for one with the bios-grub flag; "fs=..." and
+    "type=..." set those. A text starts another disk. loader: where GRUB goes without UEFI; gpt: the disks with that kind of table."""
     text = "" if loader is None else '2026-12-24 - 00:29:49 [6]:     PCM::setBootLoaderInstallPath "%s" \n' % loader
     text += "2026-12-24 - 00:29:50 [6]:     Building partition information map \n"
     if not isinstance(rows[0], str):
@@ -826,9 +826,11 @@ def plan(*rows, loader="/dev/sda", gpt=()):
             text += '2026-12-24 - 00:29:50 [6]:     .. partition table type "%s" on "%s" \n' % ("gpt" if row in gpt else "msdos", row)
             continue
         device, mount_point, claimed, *more = row
+        given = dict(word.split("=") for word in more if "=" in word)
+        fs = given.get("fs", "unformatted" if "grub" in more else "fat32")
         text += ('2026-12-24 - 00:29:50 [6]:     ..  mapping for "%s" "%s" \n     partlabel :   "" \n'
-                 '     mountPoint: :   "%s" \n     fs: :   "fat32" \n     claimed :   "%s" \n     biosGrub: :   "%s" \n'
-                 % (device, device or "New Partition", mount_point, str(claimed).lower(), str("grub" in more).lower()))
+                 '     parttype :   "%s" \n     mountPoint: :   "%s" \n     fs: :   "%s" \n     claimed :   "%s" \n     biosGrub: :   "%s" \n'
+                 % (device, device or "New Partition", given.get("type", ""), mount_point, fs, str(claimed).lower(), str("grub" in more).lower()))
         if "secret" in more:
             text += '     luksMapperName: :   "" \n'
     return text + "2026-12-24 - 00:29:50 [6]:     Something else \n"
@@ -949,7 +951,20 @@ for choice in ("manual", "replace", "alongside", "erase"):
     refused(choice + ", GPT", start + plan(boot, closed, gpt=[sda]), choice=choice, **bios)
     passes(choice + ", GPT with the flag", start + plan(grub, boot, closed, gpt=[sda]), choice=choice, **bios)
     passes(choice + ", an old table", start + plan(boot, closed), choice=choice, **bios)
-passes("a flag from before", start + plan(("/dev/sda1", "", False, "grub"), boot, root, gpt=[sda]), **bios)
+theirs = "type=21686148-6449-6E6F-744E-656564454649"
+passes("a partition for GRUB from before", start + plan(("/dev/sda1", "", False, "grub", "fs=unknown", theirs), boot, root, gpt=[sda]), **bios)
+# GRUB writes over the beginning of a partition with the flag, whatever is in it.
+for label, wrong in {
+    "/": ("", "/", True, "grub", "fs=ext4"), "/boot": ("/dev/sda2", "/boot", True, "grub", "fs=ext4"),
+    "a place without a file system": ("", "/data", True, "grub"),
+    "another system's disk": ("/dev/sda3", "", False, "grub", "fs=ntfs"),
+    "something Calamares doesn't know": ("/dev/sda3", "", False, "grub", "fs=unknown", "type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B"),
+}.items():
+    others = [p for p in (boot, root) if p[1] != wrong[1]]
+    for more in ([], [grub]):
+        message = refused("the flag on " + label, start + plan(*more, wrong, *others, gpt=[sda]), **bios)
+        assert "used for something else" in message and (wrong[0] or wrong[1]) in message, message
+    passes("the flag on %s, on another disk" % label, start + plan(sda, grub, sdb, wrong, *others, gpt=[sda, sdb]), **bios)
 passes("GRUB on another disk, with an old table", start + plan(sda, idle, sdb, boot, root, gpt=[sdb]), **bios)
 passes("GRUB on another disk, which has the flag", start + plan(sda, grub, sdb, boot, root, gpt=[sda, sdb]), **bios)
 refused("the flag on the wrong disk", start + plan(sda, idle, sdb, grub, boot, root, gpt=[sda, sdb]), **bios)
@@ -958,6 +973,9 @@ refused("GRUB's disk is empty", start + plan(sda, sdb, boot, root, gpt=[sda]), *
 passes("no boot loader", start + plan(boot, root, gpt=[sda], loader=""), **bios)
 passes("in a partition", start + plan(boot, root, gpt=[sda], loader="/boot"), **bios)
 refused("the installer doesn't say where", start + plan(boot, root, loader=None), **bios)
+message = refused("GRUB's disk has no table", start + plan(boot, root, loader=sdb).replace("Something else",
+    '.. partition table type "" on "/dev/sdb"'), **bios)
+assert "/dev/sdb, which has no partition table" in message, message
 refused("a disk that isn't in the list", start + plan(boot, root, loader="/dev/sdx"), **bios)
 refused("only said in an earlier run", start + plan(boot, root) + start + plan(boot, root, loader=None), **bios)
 passes("the last choice counts", start + plan(boot, root, gpt=[sda]) + plan(sda, idle, sdb, boot, root, loader=sdb, gpt=[sda]), **bios)

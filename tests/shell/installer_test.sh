@@ -40,7 +40,7 @@ done
 # The texts vesper-espcheck reads in the installer's log, among other bytes.
 partition_module=usr/lib/x86_64-linux-gnu/calamares/modules/partition/libcalamares_viewmodule_partition.so
 mkdir -p "$baseline/$(dirname "$partition_module")"
-printf '\177ELF\000\377Building partition information map\000partitions on\000mapping for\000mountPoint:\000fs:\000claimed\000luksMapperName:\000PCM::setBootLoaderInstallPath\000partition table type\000biosGrub:\000\001' \
+printf '\177ELF\000\377Building partition information map\000partitions on\000mapping for\000mountPoint:\000fs:\000parttype\000claimed\000luksMapperName:\000PCM::setBootLoaderInstallPath\000partition table type\000biosGrub:\000\001' \
     >"$baseline/$partition_module"
 # The real file's layout: comments, tabs, and more columns on some lines.
 mkdir -p "$baseline/usr/share/zoneinfo"

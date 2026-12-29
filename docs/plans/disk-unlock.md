@@ -39,8 +39,9 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
      has room for four primary partitions and now needs two for Vesper; Calamares would find out
      after it has begun. Manual partitioning can use logical ones. Without UEFI, GRUB on a GPT
      disk needs a small partition with the `bios-grub` flag. Calamares only mentions it and forces
-     GRUB in; the next update of GRUB, which isn't forced, can leave a computer that no longer
-     starts. So such a plan is refused, with the way to make the partition;
+     GRUB in, into files whose place on the disk it remembers: when they move, the computer no
+     longer starts. So such a plan is refused, with the way to make the partition. So is the flag
+     on a partition that is in use: GRUB goes by the flag alone and would write over it;
    - after mounting: `/` and `/boot` are really mounted, from the planned partitions.
      Calamares only logs a failed mount and goes on.
 4. **After the initrd is made**, a last check on an encrypted install: every initrd has the
