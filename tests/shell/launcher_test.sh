@@ -463,7 +463,7 @@ files = {}
 for name, paths in [
     ('org.vesper.launcher', ['metadata.json', 'contents/config/main.xml', 'contents/ui/main.qml',
                              'contents/ui/LauncherWindow.qml', 'contents/ui/Tokens.qml']),
-    ('org.vesper.searchbutton', ['metadata.json', 'contents/ui/main.qml', 'contents/ui/Veil.qml']),
+    ('org.vesper.searchbutton', ['metadata.json', 'contents/ui/main.qml', 'contents/ui/Veil.qml', 'contents/ui/Wallpaper.qml']),
 ]:
     for path in paths:
         relative = applets / name / path

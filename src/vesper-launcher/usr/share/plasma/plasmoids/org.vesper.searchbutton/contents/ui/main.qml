@@ -4,7 +4,7 @@
 // plasmashell to activate its launcher applet (org.vesper.launcher in the dock).
 //
 // It also takes the bar's background away (see the Binding below), and puts a veil behind the icons and
-// the clock instead, so that they can be read on every wallpaper (Veil.qml).
+// the clock instead if the wallpaper isn't one of Vesper's (Veil.qml, Wallpaper.qml).
 //
 // Author: Kayyleb
 // Created: 2026-12-10
@@ -43,8 +43,12 @@ PlasmoidItem {
     // somebody puts before it has no veil.
     Veil {
         parent: root.Window.window ? root.Window.window.contentItem : null
-        visible: root.clear
+        visible: root.clear && !wallpaper.vesper
         beside: root
+    }
+    Wallpaper {
+        id: wallpaper
+        screen: Plasmoid.containment.screen
     }
     // A Binding gives the old value back when its condition ends, but not when it is deleted.
     property bool gone: false

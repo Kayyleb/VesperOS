@@ -30,7 +30,8 @@ for f in "$launcher/metadata.json" "$launcher/contents/config/main.xml" \
 	"$launcher/contents/ui/Tokens.qml" \
 	"$plasmoids/org.vesper.searchbutton/metadata.json" \
 	"$plasmoids/org.vesper.searchbutton/contents/ui/main.qml" \
-	"$plasmoids/org.vesper.searchbutton/contents/ui/Veil.qml"; do
+	"$plasmoids/org.vesper.searchbutton/contents/ui/Veil.qml" \
+	"$plasmoids/org.vesper.searchbutton/contents/ui/Wallpaper.qml"; do
 	[ -f "$f" ] || fail "missing $f"
 done
 # Meta and the search button reach the launcher only if it says it is a launcher.

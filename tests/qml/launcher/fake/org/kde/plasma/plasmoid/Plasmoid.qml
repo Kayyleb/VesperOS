@@ -16,6 +16,7 @@ QtObject {
     property int location
     property QtObject containment: QtObject {
         property int backgroundHints: 1
+        property int screen: 0
     }
     signal activated
 }

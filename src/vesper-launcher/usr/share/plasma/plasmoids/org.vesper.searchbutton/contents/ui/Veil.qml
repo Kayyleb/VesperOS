@@ -1,9 +1,9 @@
 // Veil.qml
 //
 // What is behind the top bar's icons and clock: the desktop's background color, not quite solid, with soft
-// ends to the side and below. On a wallpaper as light or as dark as the mode, like Vesper's own, it can
-// hardly be seen. On any other it keeps the text readable, also dark text on a black picture and light
-// text on a white one (at least 4.5:1, tests/shell/launcher_test.sh).
+// ends to the side and below. It keeps the text readable on any picture, also dark text on a black one and
+// light text on a white one (at least 4.5:1, tests/shell/launcher_test.sh). Vesper's own wallpapers are as
+// light or as dark as the mode, so there it isn't shown: nothing but icons and a clock is at the top.
 //
 // main.qml puts it into the bar's window, from its button to the end of the bar.
 //

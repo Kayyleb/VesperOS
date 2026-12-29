@@ -49,4 +49,17 @@ if [ "$(grep -cxF "$line" "$ui/main.qml")" -ne 1 ]; then
 fi
 grep -vxF "$line" "$ui/main.qml" >"$work/qml/main.qml"
 
+# Plasma's settings, written anew every second as it does it (a new file in the old one's place).
+mkdir -p "$XDG_CONFIG_HOME"
+settings=$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc
+echo 0 >"$settings"
+(
+    n=1
+    while [ -d "$XDG_CONFIG_HOME" ]; do
+        sleep 1
+        n=$((n + 1))
+        head -c $n /dev/zero >"$settings.new" && mv "$settings.new" "$settings"
+    done
+) 2>/dev/null &
+
 "$runner" -input "$work/qml" -import tests/qml/launcher/fake -platform offscreen

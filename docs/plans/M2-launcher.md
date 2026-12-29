@@ -100,7 +100,8 @@ The prototype also has a search icon in the top bar. A tiny second applet
 `/PlasmaShell` at `org.kde.plasmashell` with the workspace D-Bus QML module (no
 subprocess). Plasmashell routes it, like Meta, to the launcher applet on the active output,
 falling back to any output; the dock's launcher is the only provider in our layout. It also takes
-the bar's background away and draws a veil behind the bar's widgets instead (`docs/DESIGN.md`).
+the bar's background away and, on wallpapers other than Vesper's, draws a veil behind the bar's
+widgets instead (`docs/DESIGN.md`).
 
 ## Privacy
 
