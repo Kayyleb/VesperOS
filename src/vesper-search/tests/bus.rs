@@ -174,6 +174,7 @@ fn introspection_describes_the_three_objects() {
         "RemoveExclude",
         "ResetPolicy",
         "UnwatchedFolders",
+        "UnreadDocuments",
         "Pause",
         "Resume",
         "Reindex",

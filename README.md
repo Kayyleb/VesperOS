@@ -56,6 +56,7 @@ called **Vesper**.
   text files, Word, Excel, PowerPoint and LibreOffice documents, PDFs, EPUB books and saved web
   pages by what they say, all on this computer. In Settings, File Search, choose Vesper's search, then
   turn on "Search inside documents". It first says what is read and where the copy is kept.
+  The page also lists the documents that couldn't be read, and why.
 
 <p>
   <img src="docs/screenshots/launcher-documents.png" alt="The launcher finds Trip notes.txt by the word sunscreen in its text" width="49%">

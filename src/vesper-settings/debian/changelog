@@ -1,10 +1,17 @@
-vesper-settings (0.1.9-1+deb13) trixie; urgency=medium
+vesper-settings (0.1.10-1+deb13) trixie; urgency=medium
 
   * An Updates page: a switch for Debian's security updates, which install by
     themselves (package vesper-updates), when that was last done, and the way
     to all other updates in Discover
 
  -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 14:00:00 +0000
+
+vesper-settings (0.1.9-1+deb13) trixie; urgency=medium
+
+  * File Search lists the documents that couldn't be read, each with the
+    reason
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 12:16:24 +0000
 
 vesper-settings (0.1.8-1+deb13) trixie; urgency=medium
 

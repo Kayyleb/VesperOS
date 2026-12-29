@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 
 use crate::extract::{MAX_READ, Skip};
 use crate::office::Out;
+use crate::zip::holds;
 
 /// Where Debian's package `poppler-utils` puts it.
 pub const PROGRAM: &str = "/usr/bin/pdftotext";
@@ -56,8 +57,13 @@ pub fn read(file: &File, program: &Path) -> io::Result<Result<(String, bool), Sk
     }
     match child.wait()?.code() {
         Some(0) => Ok(Ok(tidy(&bytes, false))),
-        // Damaged, locked with a password, or no PDF.
-        Some(_) if bytes.is_empty() => Ok(Err(Skip::Binary)),
+        // Locked with a password, damaged, or no PDF: the program says the same for all. The word
+        // is in the part of a PDF that is never packed.
+        Some(_) if bytes.is_empty() => Ok(Err(match holds(file, b"/Encrypt") {
+            Ok(true) => Skip::Locked,
+            Ok(false) => Skip::Binary,
+            Err(_) => Skip::Unreadable,
+        })),
         Some(_) => Ok(Ok(tidy(&bytes, true))),
         None => Err(io::Error::other("pdftotext was ended")),
     }

@@ -58,6 +58,7 @@ class Search(dbus.service.Object):
     Status = search_method("Status", output="a{sv}")
     Policy = search_method("Policy", output="a{sv}")
     UnwatchedFolders = search_method("UnwatchedFolders", output="as")
+    UnreadDocuments = search_method("UnreadDocuments", output="a{sv}")
     SetEnabled = search_method("SetEnabled", "b")
     SetHidden = search_method("SetHidden", "b")
     SetRememberOpens = search_method("SetRememberOpens", "b")
@@ -84,6 +85,7 @@ class Search(dbus.service.Object):
         self.status = dict(state="current", entries=0, folders=0, unwatched=0, on_ac=False, idle=False,
                            content="off")
         self.unwatched = ["/unwatched"]
+        self.unread = dict(paths=["/home/x/a.pdf", "/home/x/b.odt"], reasons=["locked", "no-text"], more=0, unnamed=0)
         self.errors = {}
         self.hold = ""
         self.pending = []
@@ -106,6 +108,8 @@ class Search(dbus.service.Object):
                 result = [{k: variant(v) for k, v in data.items()}]
             elif member == "UnwatchedFolders":
                 result = [dbus.Array(self.unwatched, signature="s")]
+            elif member == "UnreadDocuments":
+                result = [{k: variant(v) for k, v in self.unread.items()}]
             elif member in ("SetEnabled", "SetHidden", "SetRememberOpens"):
                 key = {"SetEnabled": "enabled", "SetHidden": "hidden", "SetRememberOpens": "remember_opens"}[member]
                 self.policy[key] = args[0]
@@ -175,6 +179,8 @@ class Fixture(dbus.service.Object):
             search.status.pop(key, None)
         if "errors" in cmd:
             search.errors = cmd["errors"]
+        if "unread" in cmd:
+            search.unread = dict(cmd["unread"])
         if "unwatched" in cmd:
             search.unwatched = list(cmd["unwatched"])
         if "hold" in cmd:

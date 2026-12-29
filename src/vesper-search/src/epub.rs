@@ -72,18 +72,20 @@ fn book<S: Source + ?Sized>(zip: &Zip<'_, S>) -> Result<(String, bool), Skip> {
             None => all = false,
         }
     }
+    let mut shut = false;
     if let Some(list) = named("", "META-INF/encryption.xml").and_then(|(number, _)| part(number)) {
         for link in locked(list) {
             if let Some((number, _)) = named("", &link) {
-                open.remove(&number);
+                shut |= open.remove(&number);
             }
         }
     }
-    let mut read = false;
+    let (mut read, mut seen) = (false, false);
     for page in pages {
         let text = open.contains(&page).then(|| part(page)).flatten();
         match text.and_then(chapter_text) {
             Some(text) => {
+                seen = true;
                 let before = out.text.len();
                 html::strip(
                     &text,
@@ -102,9 +104,13 @@ fn book<S: Source + ?Sized>(zip: &Zip<'_, S>) -> Result<(String, bool), Skip> {
         }
         out.gap('\n');
     }
-    // Locked, or nothing but pictures: a title alone would make the book look read.
+    // A title alone would make the book look read.
     if !read {
-        return Err(Skip::Binary);
+        return Err(match (shut, seen) {
+            (true, _) => Skip::Locked,
+            (_, true) => Skip::NoText,
+            _ => Skip::Binary,
+        });
     }
     Ok((out.text, all))
 }
