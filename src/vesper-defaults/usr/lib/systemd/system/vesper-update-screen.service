@@ -1,7 +1,7 @@
 # vesper-update-screen.service
 #
 # Says on the screen that updates are being installed. When updates wait, systemd starts
-# system-update.target instead of the desktop, PackageKit installs them and restarts the computer.
+# system-update.target instead of the desktop, PackageKit installs them and restarts the computer or turns it off.
 # Without this the screen stays black meanwhile, and somebody might switch it off.
 # debian/links puts it into system-update.target.
 #
