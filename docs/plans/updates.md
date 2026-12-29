@@ -261,6 +261,14 @@ misses files that maintainer scripts create).
   package without its source is refused. Pruning keeps every file that either channel, or
   any metadata still within its `Valid-Until`, refers to, and a source for three years
   after its package is gone (`docs/plans/sources.md`).
+  - Done: `tools/repo/repository.py` takes packages in, promotes, writes the lists, signs and
+    publishes to a folder, in that order. CI makes a repository from every build's packages
+    and reads it with the real apt (`tests/packages/update-repository.sh`). Still to come: the
+    real key, the upload to the real place, the workflows that call it, and pruning.
+  - A build of an unchanged package can have other bytes than the published one, for example
+    after an update of Debian's compiler. If the image had those, apt would offer the published
+    one as an update of the same version. So a release runs `repository.py reuse` before it
+    makes the image: same source, then the published file is taken.
 - The AI model manifest (M4) could ship as a `.deb` from this repository instead of a
   separately signed file: apt's check then covers it, and the key has one use. To decide
   in M4.

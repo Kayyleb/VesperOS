@@ -125,6 +125,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The update repository (tools/repo/repository.py) made from these packages and their sources,
+  # signed with a throwaway key and read by the real apt. Nothing is published.
+  update-repository:
+    needs: deb
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: "vesper-*-deb"
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: "vesper-*-source"
+          merge-multiple: true
+          path: dist
+      - name: Make the update repository and read it with apt
+        run: docker run --rm -v "$PWD":/work -w /work debian:trixie sh tests/packages/update-repository.sh dist
+
   # Licenses and security advisories of vesper-search's crates (deny.toml).
   rust-deny:
     runs-on: ubuntu-latest
