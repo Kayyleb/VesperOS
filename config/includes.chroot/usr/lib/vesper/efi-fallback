@@ -31,6 +31,10 @@
 # system's own loaders: two Vespers on one EFI partition share that folder and the record, and
 # the one that updated it last looks after the fallback.
 #
+# fbx64.efi reads the entry's name from EFI/vesper/BOOTX64.CSV, and so does another system's. In
+# Debian's shim that is "debian", and grub-install copies it there on every update. Both
+# commands write Vesper's name instead, whoever EFI/BOOT belongs to.
+#
 # install stops the installation if Vesper's own entry isn't in place. A fallback that can't be
 # written (a full EFI partition) is left out, and the log says so: the entry is enough to
 # start. VESPER_ROOT (default empty) prefixes the paths;
@@ -116,6 +120,18 @@ entry_is_ours() {
 		own=$(lookup "$vesper" GRUBX64.EFI) && cmp -s "$own" "$root$grub"
 }
 
+# name_entry: write Vesper's name for a restored entry, unless it is there: file, name, options
+# and a description, in UTF-16. Returns 1 if that fails; the entry then keeps Debian's name.
+name_entry() {
+	names=$(lookup "$vesper" BOOTX64.CSV) || names=$vesper/BOOTX64.CSV
+	entry_name | cmp -s - "$names" && return 0
+	trap 'rm -f "$vesper"/vesper-new.*' 0
+	entry_name >"$vesper/vesper-new.csv" && sync &&
+		mv -f "$vesper/vesper-new.csv" "$names" || return 1
+	sync
+}
+entry_name() { echo 'shimx64.efi,vesper,,This is the boot entry for vesper' | iconv -f UTF-8 -t UTF-16LE; }
+
 # behind: does a file in EFI/BOOT differ from the package's?
 behind() {
 	for pair in $pairs; do
@@ -175,9 +191,11 @@ fi
 record=$vesper/fallback.sha256
 
 if [ "$mode" = refresh ]; then
-	# Quiet when there is nothing to do: no record, an entry that isn't this system's (or not
-	# yet: grub-install failed), or no change.
-	entry_is_ours && [ -f "$record" ] || exit 0
+	# Quiet when all is well: no change, only the name written, no record, or an entry that isn't
+	# this system's (or not yet: grub-install failed).
+	entry_is_ours || exit 0
+	name_entry || say "the name of a restored boot entry could not be written; it would be \"debian\"" >&2
+	[ -f "$record" ] || exit 0
 	if [ -n "$boot" ] && [ -d "$boot" ]; then behind || exit 0; fi
 	owner=$(whose)
 	if [ "$owner" = vesper ]; then
@@ -194,6 +212,7 @@ fi
 # Vesper's firmware entry starts nothing.
 for file in "$root$shim" "$root$grub"; do [ -s "$file" ] || fail "missing $file"; done
 entry_is_ours || fail "Vesper's own boot loader is not in $root$esp/EFI/vesper"
+name_entry || say "the name of a restored boot entry could not be written; it would be \"debian\""
 echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean false' | debconf-set-selections
 owner=$(whose)
 if [ "$owner" = other ]; then
