@@ -1,0 +1,11 @@
+#!/usr/bin/make -f
+# rules
+#
+# How vesper-defaults's Debian package is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+
+%:
+	dh $@

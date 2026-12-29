@@ -7,8 +7,10 @@
 # 1. KDE's Welcome Center is removed: Vesper has its own Welcome app. plasma-desktop only
 #    recommends plasma-welcome, so nothing else goes with it.
 # 2. Discover's update notifier makes its first check 5 minutes after login, not 20 s:
-#    at login it competed with plasmashell for the CPU (docs/plans/speed.md). The live
-#    session hides the notifier entirely (/usr/lib/live/config/2000-vesper-session).
+#    at login it competed with plasmashell for the CPU (docs/plans/speed.md). vesper-defaults
+#    does that beside Debian's login entry, whose file must stay as it is: with a changed one,
+#    an update would stop with a question. Checked here. The live session hides the notifier
+#    entirely (/usr/lib/live/config/2000-vesper-session).
 # 3. KDE Connect stays off until its user allows it: its autostart entry starts the daemon
 #    through /usr/lib/vesper/kdeconnect-daemon, which checks that (so does D-Bus, through
 #    the service file in /usr/local/share). The launcher's entries for the app and for SMS
@@ -42,11 +44,15 @@ packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n') && printf '%s\n'
 # 2. Discover's first update check.
 notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
 [ -f "$notifier" ] || fail "missing $notifier"
-sed -E 's/^(Exec=.*DiscoverNotifier.*)--check-delay [0-9]+/\1--check-delay 300/' "$notifier" >"$notifier.vesper"
-cat "$notifier.vesper" >"$notifier"
-rm -f "$notifier.vesper"
-grep -Eq '^Exec=.*DiscoverNotifier.* --check-delay 300( |$)' "$notifier" ||
-	fail "$notifier: no --check-delay 300 on its Exec line"
+# What Vesper runs in its place must be what Debian's entry runs, but for the number.
+dropin="$root/usr/lib/systemd/user/app-org.kde.discover.notifier@autostart.service.d/10-vesper.conf"
+[ -f "$dropin" ] || fail "missing $dropin (package vesper-defaults)"
+theirs=$(sed -nE 's#^Exec=/usr/lib/[a-z0-9_-]+/(libexec/DiscoverNotifier --check-delay) [0-9]+$#\1 300#p' "$notifier")
+ours=$(sed -nE "s#^ExecStart=/bin/sh -c 'exec /usr/lib/\*/(.*)'\$#\1#p" "$dropin")
+[ -n "$theirs" ] && [ "$ours" = "$theirs" ] ||
+	fail "Discover's notifier changed: its login entry runs [$(grep '^Exec=' "$notifier")], $dropin runs [$ours]"
+set -- "$root"/usr/lib/*/libexec/DiscoverNotifier
+[ $# -eq 1 ] && [ -x "$1" ] || fail "not one DiscoverNotifier in /usr/lib/*/libexec: $*"
 
 # 3. KDE Connect: the daemon at login...
 auto=$root/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
