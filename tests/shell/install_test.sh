@@ -303,7 +303,10 @@ def type_in(char):
     if name.startswith("pass") and edited:  # Backspace in an empty field is no edit.
         one, two = (state["fields"].get(f, "") for f in ("pass1", "pass2"))
         state["confirmed"] = bool(one) and one == two
-        if state["alongside"]:
+        if state["choice"] == "Replace" and state["picked"] and state["confirmed"]:
+            log('doReplacePartition for device "/dev/vda5" ')
+            state["deaf"] = True
+        elif state["alongside"]:
             if not state["picked"]:
                 log("No partition selected for alongside or replace ")
             elif not state["confirmed"]:
@@ -381,7 +384,7 @@ def press(name):
             plan()
     elif name == "alt-b" and page == "users":
         state["page"] = "partitions"
-        if state["alongside"]:
+        if state["choice"] == "Alongside":  # "Replace" keeps its partition, and says nothing.
             state["picked"] = False
             chosen()
     elif name == "alt-v" and page == "partitions":
@@ -507,6 +510,8 @@ def simulate(request):
         elif kind == "click":
             x, y = map(int, rest.split())
             height = {"high-bar": 519, "low-bar": 539}.get(fault, 529)
+            if state["choice"] == "Replace" and state["picked"]:
+                return  # The same partition again is no change.
             if (state["page"] == "partitions" and state["chosen"] and state["alongside"] and state["tablet"]
                     and fault != "miss-bar" and 375 <= x <= 1135 and abs(y - height) <= 3):
                 state["picked"] = True
@@ -1161,7 +1166,8 @@ replace_pass() {
             grep -q 'letter ab12cd' "$work/shots/$phase-serial.txt" || fail "$phase did not run"
         done ;;
     high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
-    drop-user-tab) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -ge 2 ] || fail 'no reselection after Back' ;;
+    drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 3 ] || fail 'no passphrase retry' ;;
+    drop-user-tab) grep -qx 'users: keys alt-b' "$SIM/requests" || fail 'did not go back a page' ;;
     esac
 }
 replace_refused() {
@@ -1327,7 +1333,8 @@ replace_guest() {
     unmounted good
     for pair in 's/size= 1000, type=DATA/size= 990, type=DATA/|partition 3 was' 's/uuid=400/uuid=401/|partition 4 was' \
         's/uuid=500/uuid=old/|partition 5 is still the old one' 's/start= 1240/start= 1239/|partition 5 is not in the room' \
-        's/size= 800/size= 801/|partition 6 is not in the room' '6d|5 partitions' '4d|partition 4 is gone'; do
+        's/size= 800/size= 801/|partition 6 is not in the room' 's/size= 800/size= 700/|Vesper has only 900 of the 1000' \
+        's/start= 1440/start= 1400/|partition 6 is not in the room' '6d|5 partitions' '4d|partition 4 is gone'; do
         sed "${pair%|*}" "$guest/good" >"$guest/dump"
         bad neighbour "${pair#*|}"
         unmounted "$pair"
@@ -1393,7 +1400,7 @@ beside_cases() {
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }
 replace_cases() {
-    for fault in normal high-bar low-bar drop-user-tab; do job replace_pass "$fault"; done
+    for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab; do job replace_pass "$fault"; done
     job replace_refused no-replace 'did not take the choice Config::Replace'
     job replace_refused miss-bar 'no click picked the partition to replace'
     for fault in wrong-part short-bar; do job replace_refused "$fault" 'picked another partition than the old Linux'; done

@@ -1,6 +1,7 @@
 #!/bin/sh
 # install_pair_test.sh: tests/boot/install-pair.sh with a stand-in for the install test: both
-# installations run, at the same time, each into its own folder, and a failure of either counts.
+# installations run, at the same time, each into its own folder, a failure of either counts, and
+# neither goes on when the script is stopped.
 #
 # Author: Kayyleb
 # Created: 2026-12-28
@@ -24,6 +25,13 @@ until [ -e "$WORK/args.$other" ]; do
 	sleep 0.1
 done
 echo "words of $kind"
+if [ -e "$WORK/forever" ]; then
+	trap 'echo "$kind was stopped"; : >"$WORK/stopped.$kind"; exit 1' TERM
+	: >"$WORK/waits.$kind"
+	n=0
+	while [ "$n" -lt 200 ]; do n=$((n + 1)); sleep 0.1; done
+	: >"$WORK/went-on.$kind"
+fi
 [ ! -e "$WORK/slow.$kind" ] || sleep 1
 : >"$WORK/done.$kind"
 exit "$(cat "$WORK/exit.$kind")"
@@ -64,6 +72,36 @@ run 3 4 4
 rm "$work/slow.replace"
 : >"$work/slow.beside"
 run 0 4 4
+
+# Stopped: by a signal for it alone, and by Ctrl+C, which its whole group gets.
+: >"$work/forever"
+for signal in TERM INT; do
+	rm -f "$work"/args.* "$work"/waits.* "$work"/stopped.*
+	code=0
+	WORK=$work INSTALL_TEST=$work/stand-in.sh TMPDIR=$work/temp python3 -I - "$signal" "$work" <<'END' >"$work/said" 2>&1 || code=$?
+import os, signal, subprocess, sys, time
+from pathlib import Path
+name, work = sys.argv[1], Path(sys.argv[2])
+pair = subprocess.Popen(["sh", "tests/boot/install-pair.sh", "iso", "one", "two"], start_new_session=True)
+end = time.monotonic() + 20
+while not all((work / f"waits.{kind}").exists() for kind in ("beside", "replace")):
+    if time.monotonic() > end:
+        os.killpg(pair.pid, signal.SIGKILL)
+        sys.exit("they did not start")
+    time.sleep(0.05)
+if name == "INT":
+    os.killpg(pair.pid, signal.SIGINT)
+else:
+    pair.send_signal(signal.SIGTERM)
+sys.exit(pair.wait(timeout=30))
+END
+	[ "$code" = 143 ] || fail "$signal gave $code: $(cat "$work/said")"
+	for kind in beside replace; do
+		[ -e "$work/stopped.$kind" ] && [ ! -e "$work/went-on.$kind" ] || fail "$signal: $kind went on"
+		grep -q "^$kind was stopped" "$work/said" || fail "$signal: the last words of $kind are lost"
+	done
+	[ -z "$(ls -A "$work/temp")" ] || fail "$signal: it left its log behind"
+done
 
 code=0
 sh tests/boot/install-pair.sh one two >/dev/null 2>&1 || code=$?
