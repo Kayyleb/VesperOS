@@ -4,6 +4,8 @@ calamares (3.3.14-1+deb13p5) trixie; urgency=medium
     "Back" without a chosen partition, after "Revert All Changes", and when a
     disk was unplugged. It also ends when it is closed while it reads a disk
     (plan-in-the-window.patch).
+  * "Erase disk" no longer does as well what was planned by hand before "Back",
+    such as a new partition table on another disk (the same patch).
 
  -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 07:32:24 +0000
 

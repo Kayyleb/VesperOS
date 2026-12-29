@@ -1,9 +1,10 @@
-Description: Three ways the partition page could close the installer, and one it could hang
+Description: The partition page could close the installer, keep it from ending, or erase a disk too many
  1. "Back" crashed after "Install alongside" was chosen, if no partition was picked and the
  computer has more than one EFI system partition. 2. "Revert All Changes" changed the window's
  widgets and lists from another thread, while the window was drawing them. 3. A disk that had been
  unplugged crashed the installer when the disks were read again. 4. If the installer was closed
- while a disk was read, its process stayed, and no other installer could start.
+ while a disk was read, its process stayed, and no other installer could start. 5. What was planned
+ by hand for another disk stayed after "Back", and was done together with "Erase disk".
  .
  Now the other thread only reads the disks. Everything the window shows changes afterwards, in one
  go, in the window's own thread. A disk that is gone leaves the list, and nothing is chosen for the
@@ -446,15 +447,7 @@ Last-Update: 2026-12-29
  ChoicePage::continueApplyDeviceChoice()
  {
      Device* currd = selectedDevice();
-@@ -440,6 +502,7 @@
-         return;
-     }
- 
-+    m_shownDisk = currd->deviceNode();
-     updateDeviceStatePreview();
- 
-     // Preview setup done. Now we show/hide choices as needed.
-@@ -545,6 +608,10 @@
+@@ -545,6 +607,10 @@
                      } ),
                  [ = ]
                  {
@@ -465,7 +458,7 @@ Last-Update: 2026-12-29
                      PartitionActions::doAutopartition( m_core, selectedDevice(), options );
                      Q_EMIT deviceChosen();
                  },
-@@ -751,6 +818,10 @@
+@@ -751,6 +817,10 @@
                  efiSystemPartitions.first(),
                  Calamares::JobQueue::instance()->globalStorage()->value( "efiSystemPartition" ).toString() );
          }
@@ -476,7 +469,7 @@ Last-Update: 2026-12-29
          else if ( efiSystemPartitions.count() > 1 && m_efiComboBox )
          {
              PartitionInfo::setMountPoint(
-@@ -798,7 +869,14 @@
+@@ -798,7 +868,14 @@
      Q_ASSERT( m_afterPartitionSplitterWidget->splitPartitionSize() >= 0 );
      Q_ASSERT( m_afterPartitionSplitterWidget->newPartitionSize() >= 0 );
  
@@ -492,7 +485,7 @@ Last-Update: 2026-12-29
  
      QString path = m_beforePartitionBarsView->selectionModel()
                         ->currentIndex()
-@@ -1123,8 +1201,10 @@
+@@ -1123,8 +1200,10 @@
  void
  ChoicePage::updateActionChoicePreview( InstallChoice choice )
  {
@@ -505,7 +498,7 @@ Last-Update: 2026-12-29
  
      QMutexLocker locker( &m_previewsMutex );
  
-@@ -1622,6 +1702,12 @@
+@@ -1622,6 +1701,12 @@
  bool
  ChoicePage::calculateNextEnabled() const
  {
@@ -518,7 +511,7 @@ Last-Update: 2026-12-29
      auto sm_p = m_beforePartitionBarsView ? m_beforePartitionBarsView->selectionModel() : nullptr;
  
      switch ( m_config->installChoice() )
-@@ -1636,7 +1722,8 @@
+@@ -1636,7 +1721,8 @@
              cDebug() << "No partition selected for alongside or replace";
              return false;
          }
@@ -528,18 +521,16 @@ Last-Update: 2026-12-29
          {
              cDebug() << "The plan for replace is not ready";
              return false;
-@@ -1768,7 +1855,14 @@
+@@ -1768,7 +1854,12 @@
      m_bootLoaderChoice.forget();
      m_efiChoice.clear();
      m_lastSelectedDeviceIndex = index;
 +    m_drivesCombo->blockSignals( true );
      m_drivesCombo->setCurrentIndex( m_lastSelectedDeviceIndex );
 +    m_drivesCombo->blockSignals( false );
-+    // The plan made by hand stays, unless it was for another disk than this page shows.
-+    if ( const Device* disk = selectedDevice(); disk && disk->deviceNode() != m_shownDisk )
-+    {
-+        applyDeviceChoice();
-+    }
++    // Also for the same disk: what was planned by hand, perhaps for other disks too, has to go.
++    // Otherwise it would be done as well after "Erase disk".
++    applyDeviceChoice();
  }
  
  void
@@ -555,13 +546,12 @@ Last-Update: 2026-12-29
      /// @brief After the list of boot loaders was made anew, or the disk changed
      void showBootLoader();
      void doAlongsideSetupSplitter( const QModelIndex& current, const QModelIndex& previous );
-@@ -171,6 +174,9 @@
+@@ -171,6 +174,8 @@
      QPointer< PartitionSplitterWidget > m_afterPartitionSplitterWidget;
      QPointer< QComboBox > m_bootloaderComboBox;
      BootLoaderChoice m_bootLoaderChoice;
 +    QString m_diskBefore;  // the chosen one, while disks leave the list
 +    QString m_lastDiskBefore;  // and the one that the choices on the page were made for
-+    QString m_shownDisk;
      QString m_efiChoice;  // the EFI system partition that somebody chose, for each new box
      QPointer< QLabel > m_efiLabel;
      QPointer< QComboBox > m_efiComboBox;
