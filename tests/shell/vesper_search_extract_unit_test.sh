@@ -4,7 +4,8 @@
 # The units of the helper that reads documents: what it may not reach and may not use, that they
 # are in the package, and that neither the image nor the package starts them: only the daemon
 # does, once search inside documents is on (src/vesper-search/tests/bus_content.rs). That the
-# options do what they say is tried in a virtual machine: src/vesper-search/tests/extract_unit.rs.
+# options do what they say is tried with systemd: src/vesper-search/tests/extract_unit.rs, which
+# tests/units/extract_unit.sh runs.
 #
 # Author: Kayyleb
 # Created: 2026-12-26

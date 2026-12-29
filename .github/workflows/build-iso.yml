@@ -92,6 +92,7 @@ jobs:
   # container has no systemd. tests/units/extract_unit.sh brings one.
   rust-units:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # it takes about 3
     steps:
       - uses: actions/checkout@v7
       # systemd gives a reader its own users, network and mounts. Ubuntu lets only programs it
