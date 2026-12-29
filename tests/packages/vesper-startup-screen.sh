@@ -38,11 +38,16 @@ settings $defaults | diff "$work/debian" - || fail "other settings than Debian's
 [ -z "$(dpkg-query -W -f '${Conffiles}' vesper-startup-screen)" ] || fail 'conffiles'
 
 # The script knows cryptsetup by its words.
-(cd "$work" && apt-get download -qq cryptsetup-initramfs >/dev/null 2>&1)
-dpkg-deb -x "$work"/cryptsetup-initramfs_*.deb "$work/cryptsetup"
-for words in 'unlock disk' 'bad password' 'set up successfully' 'Waiting for encrypted source'; do
-	grep -Fq "\"$words\"" $theme/vesper.script || fail "the script doesn't look for: $words"
-	grep -Fqr "$words" "$work/cryptsetup/usr" || fail "cryptsetup doesn't say: $words"
+(cd "$work" && apt-get download -qq cryptsetup cryptsetup-initramfs >/dev/null 2>&1)
+for package in "$work"/cryptsetup*.deb; do dpkg-deb -x "$package" "$work/cryptsetup"; done
+# says FILE WORDS
+says() {
+	grep -Fq "\"$2\"" $theme/vesper.script || fail "the script doesn't look for: $2"
+	grep -Fq "$2" "$work/cryptsetup/usr/$1" || fail "cryptsetup's $1 doesn't say: $2"
+}
+says lib/cryptsetup/functions 'unlock disk'
+for words in 'bad password' 'set up successfully' 'Waiting for encrypted source'; do
+	says share/initramfs-tools/scripts/local-top/cryptroot "$words"
 done
 
 # The startup files were made again, and have everything the screen needs.
