@@ -21,30 +21,32 @@ OwnPage {
 
     title: "Dock"
 
-    // Plasma draws an icon below 64 pixels only at 32 or 48, so steps of 16 are those that can be seen.
+    // Plasma draws an icon below 64 pixels only at 48, 32, 22 or 16, so steps of 16 can all be seen.
     readonly property int smallest: 32
     readonly property int largest: 96
     readonly property int step: 16
     // What the dock is thicker than its icons, with Vesper's style.
     readonly property int frame: 8
 
-    // What Plasma says of each dock: { location, height }. More than one, if somebody has one on a second
+    // What Plasma says of each dock: { location, size }. More than one, if somebody has one on a second
     // screen. null while it isn't known.
     property var docks: null
-    // Picked, and not there yet: a location, a height; "" and 0 for none.
+    // Picked, and not there yet; "" and 0 for none.
     property string wantedLocation: ""
-    property int wantedHeight: 0
+    property int wantedSize: 0
     // "" and 0 if there is no dock, or they differ.
     readonly property string location: wantedLocation || common("location", "")
-    readonly property int thickness: wantedHeight || common("height", 0)
+    readonly property int iconSize: wantedSize || common("size", 0)
 
-    // The size of the icons in a dock of this height, as Plasma draws them.
-    readonly property int iconSize: {
-        const room = thickness - frame;
-        return room >= 64 ? room : room >= 48 ? 48 : 32;
+    // The size of the icons in a dock of this height, as Plasma draws them. Heights that make the same size
+    // are the same here: at the bottom Plasma makes no panel thinner than its two rounded edges, 48, so that
+    // is what it has when it is asked for the 40 that would do for the smallest icons.
+    function drawn(height) {
+        const room = height - frame;
+        return room >= 64 ? room : [48, 32, 22, 16].find(size => room >= size) || 16;
     }
 
-    // What went wrong with a change.
+    // What went wrong.
     property string error: ""
 
     function common(key, otherwise) {
@@ -84,20 +86,22 @@ OwnPage {
             try {
                 said = JSON.parse(reply.value);
             } catch (error) {
-                // No Plasma, or none that takes scripts.
+                // No Plasma, or none that takes scripts now.
             }
-            docks = Array.isArray(said) ? said : [];
-            const well = (!wantedLocation || common("location", "") === wantedLocation)
-                         && (!wantedHeight || common("height", 0) === wantedHeight);
-            wantedLocation = "";
-            wantedHeight = 0;
+            const known = Array.isArray(said);
+            if (known)
+                docks = said.map(dock => ({ location: dock.location, size: drawn(dock.height) }));
+            const well = known && (!wantedLocation || common("location", "") === wantedLocation)
+                         && (!wantedSize || common("size", 0) === wantedSize);
             if (!well)
-                error = "The dock could not be changed.";
+                error = wantedLocation || wantedSize ? "The dock could not be changed." : "Plasma doesn't say where the dock is.";
+            wantedLocation = "";
+            wantedSize = 0;
         });
     }
     function refresh() {
         // A change that is on its way says itself what became of it.
-        if (!wantedLocation && !wantedHeight)
+        if (!wantedLocation && !wantedSize)
             run("");
     }
 
@@ -105,14 +109,14 @@ OwnPage {
     function change() {
         error = "";
         run((wantedLocation ? `docks.forEach(dock => dock.location = "${wantedLocation}");` : "")
-            + (wantedHeight ? `docks.forEach(dock => dock.height = ${wantedHeight});` : ""));
+            + (wantedSize ? `docks.forEach(dock => dock.height = ${wantedSize + frame});` : ""));
     }
     function move(location) {
         wantedLocation = location;
         change();
     }
-    function resize(iconSize) {
-        wantedHeight = Math.round(iconSize) + frame;
+    function resize(size) {
+        wantedSize = Math.round(size);
         change();
     }
 
@@ -126,7 +130,7 @@ OwnPage {
             text: page.error ? page.error
                 : page.docks === null ? ""
                 : page.docks.length === 0 ? "There is no dock now."
-                : page.location === "" || page.thickness === 0 ? "Your docks differ now. A choice here goes for all of them." : ""
+                : page.location === "" || page.iconSize === 0 ? "Your docks differ now, or one is on a screen that isn't connected. A choice here goes for all of them." : ""
             Layout.fillWidth: true
         }
 
@@ -162,7 +166,8 @@ OwnPage {
 
             Words {
                 name: "Icon size"
-                about: page.thickness === 0 ? "How large the apps' icons are." : "How large the apps' icons are. Now " + page.iconSize + " pixels."
+                // A dock that is longer than its edge of the screen makes them smaller by itself.
+                about: "How large the apps' icons are, as far as there is room." + (page.iconSize === 0 ? "" : " Now " + page.iconSize + " pixels.")
             }
             QQC2.Slider {
                 id: slider
@@ -171,14 +176,10 @@ OwnPage {
                 to: page.largest
                 stepSize: page.step
                 snapMode: QQC2.Slider.SnapAlways
-                value: page.iconSize
+                value: page.iconSize || 64
                 implicitWidth: Kirigami.Units.gridUnit * 10
                 Accessible.name: "Icon size"
-                // Its value is Plasma's again, once that is known.
-                onMoved: {
-                    page.resize(value);
-                    value = Qt.binding(() => page.iconSize);
-                }
+                onMoved: page.resize(value)
                 onVisualFocusChanged: if (visualFocus)
                     page.show(slider)
             }

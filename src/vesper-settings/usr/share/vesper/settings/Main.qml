@@ -337,6 +337,7 @@ Kirigami.ApplicationWindow {
                     spacing: Kirigami.Units.smallSpacing
                     Kirigami.Icon {
                         source: tileIcon
+                        fallback: "preferences-system" // an icon theme that somebody else chose may lack one
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: Kirigami.Units.iconSizes.large
                         Layout.preferredHeight: Kirigami.Units.iconSizes.large

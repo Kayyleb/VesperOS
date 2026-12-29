@@ -174,11 +174,16 @@ class Plasma(dbus.service.Object):
                 asked.write(f"{key} {value}\n")
             if not (WORK / "docks-stuck").exists():
                 docks = [{**dock, key: json.loads(value)} for dock in docks]
+            # As Plasma with Vesper's style: no panel is thinner than its edges.
+            docks = [{**dock, "height": max(dock["height"], 48 if dock["location"] == "bottom" else 28)} for dock in docks]
         (WORK / "docks").write_text(json.dumps(docks))
         return json.dumps(docks)
 
-    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ssv", out_signature="")
-    def Set(self, interface, name, value):
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ssv", out_signature="",
+                         message_keyword="message")
+    def Set(self, interface, name, value, message):
+        if message.get_signature() != "ssv":
+            raise dbus.DBusException("no such method", name="org.freedesktop.DBus.Error.UnknownMethod")
         with (WORK / "docks-asked").open("a") as asked:
             asked.write(f"{interface} {name} {bool(value)}\n")
 

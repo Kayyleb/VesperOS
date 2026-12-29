@@ -38,7 +38,7 @@ Item {
 
             readonly property var page: app.ownPages.dock
             readonly property string failure: "The dock could not be changed."
-            readonly property string differ: "Your docks differ now. A choice here goes for all of them."
+            readonly property string differ: "Your docks differ now, or one is on a screen that isn't connected. A choice here goes for all of them."
 
             function find(item, wanted) {
                 if (wanted(item))
@@ -73,7 +73,7 @@ Item {
             function openPage(docks) {
                 run("echo '" + JSON.stringify(docks) + "' >docks; rm -f docks-stuck; : >docks-asked")
                 app.open("dock")
-                tryVerify(() => page.current && page.docks !== null && shown("Back").activeFocus, 5000, "the page with Back in focus")
+                tryVerify(() => page.current && shown("Back").activeFocus, 5000, "the page with Back in focus")
                 settle()
                 // It slides in: a click has to meet what it aims at.
                 tryVerify(() => !app.pageStack.columnView.moving && Math.abs(page.mapToItem(app.contentItem, 0, 0).x) < 0.01, 5000, "the page still moves")
@@ -96,14 +96,15 @@ Item {
             function test_1_shows_what_is_data() {
                 return [{ tag: "Vesper's", location: "bottom", height: 72, size: 64 }, { tag: "small", location: "left", height: 40, size: 32 },
                         // Plasma draws an icon only at 32, at 48, or at 64 and more.
-                        { tag: "between", location: "left", height: 60, size: 48 }, { tag: "larger", location: "bottom", height: 84, size: 76 }]
+                        { tag: "between", location: "left", height: 60, size: 48 }, { tag: "larger", location: "bottom", height: 84, size: 76 },
+                        { tag: "thinner than here", location: "left", height: 32, size: 22, slider: 32 }]
             }
             function test_1_shows_what_is(row) {
                 openPage([{ location: row.location, height: row.height }])
                 compare(choice("position-bottom").picked, row.location === "bottom")
                 compare(choice("position-left").picked, row.location === "left")
-                compare(choice("size").value, row.size)
-                verify(shown("How large the apps' icons are. Now " + row.size + " pixels."))
+                compare(choice("size").value, row.slider || row.size)
+                verify(shown("How large the apps' icons are, as far as there is room. Now " + row.size + " pixels."))
                 compare(asked(), "", "looking changes nothing")
             }
 
@@ -121,6 +122,22 @@ Item {
                 compare(size.value, 96)
                 compare(asked(), 'location "left"\nheight 104')
                 compare(run("cat docks").trim(), '[{"location": "left", "height": 104}]')
+                verify(!shown(failure))
+            }
+
+            // At the bottom Plasma makes the dock 48 thick when asked for 40. The icons are as small as asked.
+            function test_2_smallest_data() {
+                return [{ tag: "bottom", docks: [{ location: "bottom", height: 72 }] },
+                        { tag: "both", docks: [{ location: "bottom", height: 72 }, { location: "left", height: 72 }] }]
+            }
+            function test_2_smallest(row) {
+                openPage(row.docks)
+                const size = choice("size")
+                mouseClick(size, 2, size.height / 2)
+                settle()
+                compare(size.value, 32)
+                compare(page.iconSize, 32)
+                compare(JSON.parse(run("cat docks")).map(dock => dock.height), row.docks.map(dock => dock.location === "bottom" ? 48 : 40))
                 verify(!shown(failure))
             }
 
@@ -142,11 +159,29 @@ Item {
                 mouseClick(choice("position-left"))
                 tryVerify(() => shown(failure), 5000, "says nothing")
                 verify(choice("position-bottom").picked && !choice("position-left").picked)
+                const size = choice("size")
+                mouseClick(size, 2, size.height / 2)
+                compare(size.value, 32)
+                settle()
+                compare(size.value, 64, "the slider stays where nothing is")
                 run("rm docks-stuck")
                 mouseClick(choice("position-left"))
                 settle()
                 verify(choice("position-left").picked)
                 verify(!shown(failure))
+            }
+
+            // Plasma starts again, for example. What was known stays, and so does the way to try again.
+            function test_4_no_answer_to_a_change() {
+                openPage([{ location: "bottom", height: 72 }])
+                run("mv docks docks.away")
+                mouseClick(choice("position-left"))
+                tryVerify(() => shown(failure), 5000, "says nothing")
+                verify(choice("position-bottom").picked && choice("position-left").enabled && choice("size").enabled)
+                run("mv docks.away docks")
+                mouseClick(choice("position-left"))
+                settle()
+                verify(choice("position-left").picked && !shown(failure))
             }
 
             // On two screens, say.
@@ -163,11 +198,11 @@ Item {
             }
 
             function test_6_without_a_dock_data() {
-                return [{ tag: "none", docks: [] }, { tag: "nonsense", docks: "broken" }, { tag: "an error" }]
+                return [{ tag: "none", docks: [], says: "There is no dock now." }, { tag: "nonsense", docks: "broken", says: "Plasma doesn't say where the dock is." }, { tag: "an error", says: "Plasma doesn't say where the dock is." }]
             }
             function test_6_without_a_dock(row) {
                 openPage(row.docks)
-                verify(shown("There is no dock now."))
+                verify(shown(row.says))
                 verify(!choice("position-left").enabled && !choice("size").enabled)
                 verify(shown("Edit Mode").enabled)
             }
