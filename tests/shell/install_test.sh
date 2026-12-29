@@ -384,9 +384,11 @@ def press(name):
             plan()
     elif name == "alt-b" and page == "users":
         state["page"] = "partitions"
-        if state["choice"] == "Alongside":  # "Replace" keeps its partition, and says nothing.
-            state["picked"] = False
+        if state["choice"] == "Alongside":  # "Replace" keeps its partition too, and says nothing.
             chosen()
+            state["picked"] = fault != "forgets"  # as Calamares did before our patch
+            if state["picked"]:
+                log('itemToResize: "/dev/vda3" ', "Partition selected for Alongside. ")
     elif name == "alt-v" and page == "partitions":
         state["focus"] = "disks"
     elif name == "alt-c" and page == "partitions" and state.get("chosen"):
@@ -403,7 +405,16 @@ def press(name):
             state["fields"].update(pass1="", pass2="")
         elif state["focus"] == "cancel":
             state["popup"] = True
-    elif name == "down" and state["focus"] == "first-choice" and state["chosen"] and state["alongside"]:
+    elif name == "right" and page == "partitions" and state["focus"] == "bar" and state["choice"] == "Alongside" and state["alongside"]:
+        if fault != "deaf-bar":
+            state["picked"] = True
+            log(f'itemToResize: "/dev/vda{4 if fault == "wrong-part" else 3}" ', "Partition selected for Alongside. ")
+            if not state["confirmed"]:
+                log("No passphrase provided or passphrase mismatch. ")
+    elif name == "up" and state["focus"] == "first-choice" and state["choice"] == "Replace":
+        state["choice"] = "Alongside"
+        chosen()
+    elif name in ("down", "right") and state["focus"] == "first-choice" and state["chosen"] and state["alongside"]:
         if fault != "no-replace":
             state["choice"] = "Replace"
         chosen()
@@ -478,6 +489,8 @@ def console(path, lines):
 def key(name, char=None):
     state["keys"] += 1
     missed = ((char and fault == "drop-" + state["focus"] and state["page"] == "partitions") or
+              (name == "tab" and fault == "drop-bar-tab" and state["focus"] == "first-choice" and state["chosen"]) or
+              (name == "right" and fault == "drop-arrow") or
               (name == "tab" and fault == "drop-user-tab" and state["page"] == "users" and state["focus"] == "login"))
     if missed and not state.get("dropped"):
         state["dropped"] = True
@@ -510,19 +523,17 @@ def simulate(request):
         elif kind == "click":
             x, y = map(int, rest.split())
             height = {"high-bar": 519, "low-bar": 539}.get(fault, 529)
-            if state["choice"] == "Replace":
-                height -= 19
-            if state["choice"] == "Replace" and state["picked"]:
+            if state["choice"] != "Replace":
+                return
+            height -= 19
+            if state["picked"]:
                 return  # The same partition again is no change.
             if (state["page"] == "partitions" and state["chosen"] and state["alongside"] and state["tablet"]
                     and fault != "miss-bar" and 375 <= x <= 1135 and abs(y - height) <= 3):
                 state["picked"] = True
                 part = 4 if fault == "wrong-part" else 3 if not state["old"] or x < 770 or fault == "short-bar" else 5
-                if state["choice"] == "Replace":
-                    log(f'doReplacePartition for device "/dev/vda{part}" ')
-                    state["no-keys"] = fault == "no-keys"
-                else:
-                    log(f'itemToResize: "/dev/vda{part}" ', "Partition selected for Alongside. ")
+                log(f'doReplacePartition for device "/dev/vda{part}" ')
+                state["no-keys"] = fault == "no-keys"
                 if not state["confirmed"]:
                     log("No passphrase provided or passphrase mismatch. ")
         elif kind == "text":
@@ -1146,14 +1157,15 @@ beside_pass() {
         for phase in menu forgotten; do
             grep -q 'letter ab12cd' "$work/shots/$phase-serial.txt" || fail "$phase did not run"
         done
+        ! grep -q ' click ' "$SIM/requests" || fail 'the mouse was used'
+        [ "$(grep -cx 'users: keys alt-b' "$SIM/requests")" = 1 ] || fail 'did not go back and forth'
         ;;
-    high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
+    drop-bar-tab|drop-arrow) [ "$(grep -cx 'partitions: keys tab right' "$SIM/requests")" = 2 ] || fail 'no second try' ;;
     drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 4 ] || fail 'no passphrase retry' ;;
     slow-users)
         grep -q '^users: text 16$' "$SIM/requests" || fail 'typed no passphrase on the Users page' ;;
     drop-user-tab)
-        grep -qx 'users: keys alt-b' "$SIM/requests" &&
-            [ "$(grep -c '^partitions: click ' "$SIM/requests")" -ge 2 ] || fail 'no reselection after Back' ;;
+        [ "$(grep -cx 'users: keys alt-b' "$SIM/requests")" = 2 ] || fail 'did not go back a page' ;;
     esac
 }
 # "Replace a partition": what differs from the above.
@@ -1186,7 +1198,7 @@ beside_refused() {
     beside=yes
     refused "$1" "$2" "${3:-1}"
     case $1 in
-    erase-only|miss-bar|wrong-part|format-*|mount-ntfs|plain|maker)
+    erase-only|deaf-bar|forgets|wrong-part|format-*|mount-ntfs|plain|maker)
         [ ! -e "$SIM/installed" ] || fail "installed despite $1" ;;
     bad-neighbour)
         grep -Fq '| bad: neighbour: changed partition' "$work/said" || fail 'no reason from neighbour' ;;
@@ -1358,9 +1370,10 @@ caught_mutant() {
     grep -Fq "$message" "$work/result" || { cat "$work/result" >&2; fail "$edit failed for another reason"; }
 }
 beside_cases() {
-    for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
+    for fault in normal drop-bar-tab drop-arrow drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
     job beside_refused erase-only 'did not take the choice Config::Alongside'
-    job beside_refused miss-bar 'no click picked the partition to shrink'
+    job beside_refused deaf-bar 'the keyboard did not pick the partition to shrink'
+    job beside_refused forgets 'the partition to shrink is not chosen any more'
     job beside_refused wrong-part 'picked another partition than C:'
     for fault in format-efi format-ntfs mount-ntfs plain; do job beside_refused "$fault" 'the plan on the Summary page'; done
     job beside_refused other-efi 'the plan on the Summary page'
@@ -1382,9 +1395,6 @@ beside_cases() {
     for group in tables boot grid volumes menu BOOT-changed BOOT-missing BOOT-added Microsoft-changed Microsoft-missing Microsoft-added; do
         job neighbour_guest "$group"
     done
-    job beside_mutant 'no click picked' install-test.sh 's/-device virtio-tablet-pci //'
-    job beside_mutant 'no click picked' install-test.sh 's/live.qmp/wrong.qmp/'
-    job beside_mutant 'no click picked' install-test.sh 's/click 600/click 300/'
     job beside_mutant 'did not take the passphrase' install-test.sh '/^passphrase_beside()/,/^}/s/keys tab/keys shift-tab/'
     job beside_mutant 'did not take the choice Config::Alongside' install-test.sh 's/qemu-img convert -O qcow2 disk.img disk.qcow2/: >disk.qcow2/'
     job beside_mutant 'the check "neighbour" did not answer' install-test.sh 's/cat typed guest-neighbour/cat typed/'
@@ -1392,8 +1402,9 @@ beside_cases() {
     job beside_mutant 'the firmware has not forgotten Vesper' install-test.sh '/reset the firmware/d'
     job caught_mutant install-test.sh '/await 5 calamares .*itemToResize/d' 'passes with the fault wrong-part' \
         beside_refused wrong-part 'picked another partition'
-    job caught_mutant install-test.sh '/^users()/,/^}/s/^\([[:space:]]*\)pick_partition$/\1:/' 'did not go back a page' \
-        beside_pass drop-user-tab
+    job caught_mutant install-test.sh 's/ || keys alt-v tab up up up$/ || :/' 'did not pick' beside_pass drop-bar-tab
+    job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/^\([[:space:]]*\)back_to_partitions$/\1:/' 'did not go on after "Back"' \
+        beside_pass normal
     job caught_mutant install-test.sh 's/^check_plan() {$/check_plan() { return 0;/' 'passes with the fault format-efi' beside_refused format-efi 'the plan on the Summary page'
     job caught_mutant install-guest.sh '/if (\$0 != was/s/if (.*) print/if (0) print/' 'partition 1 was' neighbour_guest tables
     job caught_mutant install-guest.sh '/umount "\$at"/d' 'cannot open partition 4' neighbour_guest tables
@@ -1411,6 +1422,9 @@ replace_cases() {
     for fault in format-efi format-ntfs mount-ntfs plain; do job replace_refused "$fault" 'the plan on the Summary page'; done
     job replace_guest
     job replace_mutant 'picked another partition than the old Linux' install-test.sh 's/click 950/click 600/'
+    job replace_mutant 'no click picked' install-test.sh 's/-device virtio-tablet-pci //'
+    job replace_mutant 'no click picked' install-test.sh 's/live.qmp/wrong.qmp/'
+    job replace_mutant 'no click picked' install-test.sh 's/click 950/click 300/'
     job replace_mutant 'did not take the choice Config::Replace' install-test.sh 's/ [$]{replace:+down}//'
     job caught_mutant install-guest.sh '/still the old one/d' 'still the old one' replace_guest
     job caught_mutant install-guest.sh 's/old == "" && [$]1 == 3/$1 == 3/' 'C: is as big as before' replace_guest

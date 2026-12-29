@@ -295,10 +295,10 @@ next_page() {
 	fail "the installer did not go on to its page \"$1\""
 }
 
-# pick_partition: C:, in the bar "Current", which is long and nearly all C:; or the old Linux,
-# in its right half. Its height depends on fonts, so a click that meets nothing is tried a little
-# higher or lower. Below the bar are the partitions' names, which take clicks too: only the right
-# one will do.
+# pick_partition: the old Linux with the mouse, in the right half of the bar "Current", or C: with
+# the keyboard. The bar's height depends on fonts, so a click that meets nothing is tried a little
+# higher or lower. Below it are the partitions' names, which take clicks too: only the right one
+# will do.
 pick_partition() {
 	if [ -n "$replace" ]; then
 		for height in 510 520 500 530 490; do
@@ -312,25 +312,42 @@ pick_partition() {
 		shot not-picked
 		fail 'no click picked the partition to replace'
 	fi
-	for height in 530 540 520 550 510; do
+	# Tab goes from the choices to the bar, and C: is the first there that can be shrunk. If Tab was
+	# lost, the arrow took another choice: the next try begins with the first one again.
+	for try in 1 2 3; do
 		mark calamares
-		monitor "click 600 $height"
+		[ "$try" = 1 ] || keys alt-v tab up up up
+		keys tab right
 		if await 5 calamares 'Partition selected for Alongside'; then
-			await 5 calamares 'itemToResize: +"/dev/vda3"' || fail 'the click picked another partition than C:'
+			await 5 calamares 'itemToResize: +"/dev/vda3"' || fail 'the keyboard picked another partition than C:'
 			return
 		fi
 	done
 	shot not-picked
-	fail 'no click picked the partition to shrink'
+	fail 'the keyboard did not pick the partition to shrink'
+}
+
+# From the Users page back to the partitions: the one to shrink is still chosen (#152).
+back_to_partitions() {
+	for try in 1 2 3; do
+		mark calamares
+		keys alt-b
+		if await 10 calamares 'itemToResize: +"/dev/vda3"'; then
+			sleep 3
+			return
+		fi
+	done
+	shot forgotten-partition
+	fail 'after "Back" the partition to shrink is not chosen any more'
 }
 
 # What to do with the disk, and the passphrase. Alt+V goes to the list of disks, and Tab from
 # there to the first choice: "Erase disk", or "Install alongside" if there is something to
 # shrink. "Replace a partition" is one further down. The log says which it was, and only the
-# right one will do. Tab gets no further than the picture of the disk, so on
-# with Alt+C: "Cancel" and "Encrypt system" share it, and it goes from one to the other
-# without pressing either, Cancel first. "Encrypt system" must be ticked already: only then are
-# there fields for a passphrase behind it.
+# right one will do. How far Tab has to go from there differs, so on with Alt+C: "Cancel" and
+# "Encrypt system" share it, and it goes from one to the other without pressing either, Cancel
+# first. "Encrypt system" must be ticked already: only then are there fields for a passphrase
+# behind it.
 partitions() {
 	mark calamares
 	for try in 1 2 3 none; do
@@ -396,6 +413,11 @@ passphrase_beside() {
 		keys alt-n
 		if await 30 calamares 'No password supplied'; then
 			sleep 2
+			back_to_partitions
+			mark calamares
+			keys alt-n
+			await 30 calamares 'No password supplied' || fail 'the installer did not go on after "Back"'
+			sleep 2
 			shot users
 			return
 		fi
@@ -415,11 +437,6 @@ users() {
 			note "live: the Users page needs try $try"
 			mark calamares
 			keys alt-b
-			if [ -n "$beside" ] && [ -z "$replace" ]; then
-				# Calamares has forgotten which partition to shrink. (One to replace it keeps.)
-				await 10 calamares "InstallChoice $choice" || fail 'the installer did not go back a page'
-				pick_partition
-			fi
 			sleep 3
 			keys alt-n
 			sleep 3
