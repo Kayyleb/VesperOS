@@ -6,6 +6,7 @@
 //!
 //! It puts copies of the units into the runtime folder for a moment, so it only runs when asked:
 //! `VESPER_TEST_UNITS=1 cargo test --test extract_unit`, on Debian 13, as a user who is logged in.
+//! `tests/units/extract_unit.sh` does that in a container, in CI too.
 //!
 //! Author: Kayyleb
 //! Created: 2026-12-26
@@ -223,13 +224,46 @@ fn look_around(canary: &Path) -> String {
             unsafe { libc::kill(libc::getpid(), 0) };
         }),
     );
-    let mut cpu = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `cpu` outlives the call.
-    unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut cpu) };
-    note("processor time", format!("{}:{}", cpu.rlim_cur, cpu.rlim_max));
+    // A call that no reader needs, with an address that is none: without the filter, only an error.
+    note(
+        "other calls",
+        ended_by(|| {
+            // SAFETY: nothing is done with an address that is none.
+            unsafe { libc::syscall(libc::SYS_swapoff, 0) };
+        }),
+    );
+    // Each in a child, as it would stay so.
+    // SAFETY: an anonymous page, which nothing uses.
+    let code = works(|| unsafe {
+        let how = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        libc::mmap(std::ptr::null_mut(), 4096, how, flags, -1, 0) != libc::MAP_FAILED
+    });
+    note("memory to write and run", code);
+    // SAFETY: takes numbers only, here and below.
+    let namespace = works(|| unsafe { libc::unshare(libc::CLONE_NEWUSER) == 0 });
+    note("new namespace", namespace);
+    let personality = works(|| unsafe { libc::personality(libc::ADDR_NO_RANDOMIZE as _) >= 0 });
+    note("personality", personality);
+    for (name, which) in [
+        ("processor time", libc::RLIMIT_CPU),
+        ("address space", libc::RLIMIT_AS),
+        ("open files", libc::RLIMIT_NOFILE),
+        ("file size", libc::RLIMIT_FSIZE),
+    ] {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` outlives the call.
+        unsafe { libc::getrlimit(which, &mut limit) };
+        note(name, format!("{}:{}", limit.rlim_cur, limit.rlim_max));
+    }
+    // SAFETY: takes numbers only.
+    let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    note("priority", nice.to_string());
+    let score = fs::read_to_string("/proc/self/oom_score_adj").unwrap_or_default();
+    note("ended first", score.trim().into());
     report
 }
 
@@ -255,6 +289,29 @@ fn ended_by(what: impl FnOnce()) -> String {
             .signal()
             .unwrap_or(0)
             .to_string()
+    }
+}
+
+/// Whether a child gets this done, or how it ended. "no" is only what isn't allowed, not another error.
+fn works(what: impl FnOnce() -> bool) -> String {
+    // SAFETY: there is one thread, and the child ends without coming back here.
+    unsafe {
+        let child = libc::fork();
+        if child == 0 {
+            let done = what();
+            // The kernel's numbers for errors fit.
+            libc::_exit(if done { 0 } else { *libc::__errno_location() });
+        }
+        let mut status = 0;
+        if child < 0 || libc::waitpid(child, &mut status, 0) != child {
+            return "not tried".into();
+        }
+        match std::process::ExitStatus::from_raw(status).code() {
+            Some(0) => "yes".into(),
+            Some(libc::EPERM | libc::EACCES) => "no".into(),
+            Some(error) => format!("error {error}"),
+            None => "ended".into(),
+        }
     }
 }
 
@@ -556,24 +613,32 @@ fn a_helper_taken_over(canary: &Path) {
         canary.display(),
         std::process::id()
     );
-    let units = Units::start(Kind::Own, &std::env::current_exe().unwrap(), &more);
     let dir = TempDir::new();
     let manager = systemctl(&["show", "-P", "UserspaceTimestampMonotonic"]);
 
-    // Before it locks itself in: what the unit's options do alone.
-    let report = text(
-        connect()
-            .unwrap()
-            .read(&file(&dir, "report"), Group::Text, FILE_TIME),
-    );
+    // Before it locks itself in: what the unit's options do alone. The unit for PDFs too, though
+    // what it starts here is this same program.
+    let report = |kind, group| {
+        let units = Units::start(kind, &std::env::current_exe().unwrap(), &more);
+        let mut worker = Worker::connect(&socket(kind), kind, PATIENCE).unwrap();
+        let report = text(worker.read(&file(&dir, "report"), group, FILE_TIME));
+        drop(worker);
+        units.none_left();
+        report
+    };
     let expected = format!(
         "home: no\nhome through a process: no\nhome through a process: no\n/media: no\n/mnt: no\n/srv: no\n\
          /tmp: no\n/dev: no\nsystem: read-only\nbus: no\nbus: no\n\
          unix socket: no\ninet socket: no\nnetlink socket: no\nnetwork: no\nwriting: no\n\
-         io_uring: {0}\nanother program: no\nsignals: {0}\nprocessor time: 60:61\n",
+         io_uring: {0}\nanother program: no\nsignals: {0}\nother calls: {0}\n\
+         memory to write and run: no\nnew namespace: no\npersonality: no\n\
+         processor time: 60:61\naddress space: 1073741824:1073741824\nopen files: 32:32\nfile size: 0:0\n\
+         priority: 19\nended first: 1000\n",
         libc::SIGSYS
     );
-    assert_eq!(report, expected);
+    assert_eq!(report(Kind::Own, Group::Text), expected);
+    assert_eq!(report(Kind::Pdf, Group::Pdf), expected, "the unit for PDFs");
+    let units = Units::start(Kind::Own, &std::env::current_exe().unwrap(), &more);
 
     // One that never finishes is ended, and is really gone.
     let mut worker = connect().unwrap();

@@ -96,6 +96,20 @@ jobs:
           VESPER_REQUIRE_MIME: 1
         run: make rust-check
 
+  # The document readers inside their real systemd units, which "rust" above can't start: its
+  # container has no systemd. tests/units/extract_unit.sh brings one.
+  rust-units:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # it takes about 3
+    steps:
+      - uses: actions/checkout@v7
+      # systemd gives a reader its own users, network and mounts. Ubuntu lets only programs it
+      # knows make those (AppArmor); Debian, which Vesper is, lets every user.
+      - name: Let users make namespaces, as on Debian
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Try the units
+        run: sh tests/units/extract_unit.sh
+
   # Vesper's own packages (src/*/debian), each built as `make deb` does: what it needs is
   # downloaded first, then dpkg-buildpackage and lintian run in a trixie container with the
   # network off. The source package must give the same .deb again. Installed and tried in a
@@ -205,7 +219,7 @@ jobs:
 
   build:
     if: github.event_name != 'schedule'
-    needs: [check, rust, rust-deny, deb, settings-qml]
+    needs: [check, rust, rust-units, rust-deny, deb, settings-qml]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
