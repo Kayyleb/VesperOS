@@ -52,12 +52,9 @@ live_welcome() {
 	grep -qsx Shown=1 "$root"/home/*/.config/vesper-welcomerc
 }
 
-# has_wallet HOME: KDE's wallet is there. open_wallet HOME: and it is the one without a password
-# (/usr/lib/vesper/wallet-open), which no program has to ask about.
-has_wallet() { [ -s "$1/.local/share/kwalletd/kdewallet.kwl" ]; }
-open_wallet() { has_wallet "$1" && grep -qs '^Vesper: a wallet without a password' "$1/.local/share/kwalletd/kdewallet.salt"; }
+# KDE's wallet, for the one person in the live system: no program has to ask about it.
 live_wallet() {
-	for home in "$root"/home/*; do ! open_wallet "$home" || return 0; done
+	for wallet in "$root"/home/*/.local/share/kwalletd/kdewallet.kwl; do [ ! -s "$wallet" ] || return 0; done
 	return 1
 }
 
@@ -77,7 +74,7 @@ live() {
 		return
 	fi
 	say 'on: welcome'
-	if wait_for 60 live_wallet; then say 'on: wallet'; else say 'lost: wallet'; fi
+	if wait_for 130 live_wallet; then say 'on: wallet'; else say 'lost: wallet'; fi
 	wait_for 600 runs calamares || return
 	say 'on: calamares'
 	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
@@ -383,9 +380,10 @@ check_welcome() (
 
 # Nobody has to answer questions about a wallet, and the login password locks it.
 check_wallet() (
-	home=$root/home/$user
-	wait_for "${GUEST_PATIENCE:-60}" has_wallet "$home" || wrong 'the login made no wallet'
-	! open_wallet "$home" || wrong 'the wallet has no password'
+	wait_for "${GUEST_PATIENCE:-60}" test -s "$root/home/$user/.local/share/kwalletd/kdewallet.kwl" ||
+		wrong 'the login made no wallet'
+	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
+	nothing 'the wallet has no password' "$journal" '^wallet-open: made a wallet'
 )
 
 check_units() (

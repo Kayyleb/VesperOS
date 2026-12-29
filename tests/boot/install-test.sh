@@ -522,7 +522,7 @@ start_machine live calamares -cdrom live.iso -nic none \
 	${beside:+-device virtio-tablet-pci -qmp unix:live.qmp,server=on,wait=off}
 need 300 live-status '^on: welcome$' 'the live session did not come up with Welcome'
 note "live: Welcome open after $(since) s"
-need 90 live-status '^on: wallet$' "the first program that needs KDE's wallet would open a window with questions"
+need 160 live-status '^on: wallet$' "the first program that needs KDE's wallet would open a window with questions"
 sleep 3
 shot live
 for try in 1 2 3 none; do

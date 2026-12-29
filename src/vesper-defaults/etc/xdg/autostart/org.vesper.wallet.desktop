@@ -1,6 +1,6 @@
 # org.vesper.wallet.desktop
 #
-# At login: a KDE wallet without questions when the login had no password (/usr/lib/vesper/wallet-open).
+# After an automatic login: a KDE wallet that asks no questions (/usr/lib/vesper/wallet-open).
 #
 # Author: Kayyleb
 # Created: 2026-12-29

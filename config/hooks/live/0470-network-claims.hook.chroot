@@ -92,7 +92,7 @@ local autostart baloo_file.desktop - KDE's file index
 local autostart kup-daemon.desktop - backups, off until set up
 local autostart org.kde.plasmashell.desktop org.kde.plasma-fallback-session-restore.desktop kglobalacceld.desktop powerdevil.desktop - the desktop
 local autostart gmenudbusmenuproxy.desktop xembedsniproxy.desktop org.kde.xwaylandvideobridge.desktop - helpers for GTK and X11 apps
-local autostart org.vesper.wallet.desktop - a wallet without questions after a login without a password
+local autostart org.vesper.wallet.desktop - a wallet without questions after an automatic login
 local autostart pam_kwallet_init.desktop polkit-kde-authentication-agent-1.desktop - passwords
 local autostart xdg-user-dirs.desktop - folder names
 
