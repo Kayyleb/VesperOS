@@ -88,8 +88,9 @@
     <ul>
       <li><strong>Windows:</strong> <a href="https://rufus.ie">Rufus</a>. Choose the stick, choose the file, press Start.
         When it asks how to write the image, choose <strong>DD Image</strong>.</li>
-      <li><strong>Mac or Linux:</strong> <a href="https://github.com/FedoraQt/MediaWriter/releases/latest">Fedora Media Writer</a>;
-        for a Mac, a file whose name ends in <code>.dmg</code> (with <code>arm64</code> if the Mac has Apple&rsquo;s own processor).
+      <li><strong>Mac or Linux:</strong> Fedora Media Writer. On Linux get it from your app store or from
+        <a href="https://flathub.org/apps/org.fedoraproject.MediaWriter">Flathub</a>, for a Mac from
+        <a href="https://github.com/FedoraQt/MediaWriter/releases/latest">its own page</a>: a file whose name ends in <code>.dmg</code> (with <code>arm64</code> if the Mac has Apple&rsquo;s own processor).
         Choose &ldquo;Select .iso file&rdquo;, then the file and the
         stick.</li>
     </ul>
@@ -101,18 +102,19 @@
   <section aria-labelledby="start">
     <h2 id="start">3. Start from the stick</h2>
     <p><strong>If Windows is on the computer, always come from its Restart, never from &ldquo;Shut down&rdquo;.</strong> After
-      &ldquo;Shut down&rdquo; Windows is only asleep. If its disk is changed then, it can destroy its files when it wakes up.</p>
+      &ldquo;Shut down&rdquo; Windows is usually only asleep. If its disk is changed then, it can destroy its files when it wakes up.</p>
     <ul>
       <li><strong>From Windows:</strong> plug the stick in. Hold <kbd>Shift</kbd> while you click Restart in the Start menu,
         then choose &ldquo;Use a device&rdquo; and the stick.</li>
-      <li><strong>If &ldquo;Use a device&rdquo; isn&rsquo;t there:</strong> click Restart, and press the key for the boot menu as below
-        while the computer starts again.</li>
-      <li><strong>Otherwise:</strong> switch the computer on and press the key for its boot menu again and again, often
+      <li><strong>If &ldquo;Use a device&rdquo; isn&rsquo;t there:</strong> choose Continue. Once Windows is back, click Restart, and press
+        the key for the boot menu as below while the computer starts again.</li>
+      <li><strong>No Windows on the computer:</strong> switch it on and press the key for its boot menu again and again, often
         <kbd>F12</kbd>, <kbd>F11</kbd>, <kbd>F9</kbd> or <kbd>Esc</kbd>. If the stick is there twice, choose the entry with
         &ldquo;UEFI&rdquo;.</li>
     </ul>
     <p>Secure Boot can usually stay on. If the computer refuses the stick because of it, look in the computer&rsquo;s own settings (the
-      BIOS) for &ldquo;Allow Microsoft 3rd Party UEFI CA&rdquo; and turn that on.</p>
+      BIOS) for &ldquo;Allow Microsoft 3rd Party UEFI CA&rdquo; and turn that on. Have the BitLocker key at hand before you
+      change it.</p>
   </section>
 
   <section aria-labelledby="try">
@@ -133,6 +135,7 @@
       disk, choose the right one there. You can tell them apart by their size.</p>
 
     <h3>Only Vesper on this computer</h3>
+    <p>Unplug your backup disk and any other outside disk first; leave only the stick in.</p>
     <p>Choose <strong>Erase disk</strong>. This deletes everything on that disk, Windows and your files too.</p>
 
     <h3>Beside Windows</h3>
@@ -149,13 +152,14 @@
     <ol>
       <li>Cancel the installer and start Windows. Right-click the Start button and open Disk Management.</li>
       <li>Right-click drive C: and choose Shrink Volume. Enter how much Vesper gets: 50000 is about 50&nbsp;GB, and less than 40000
-        is too tight. If Windows offers less, delete or move files first.</li>
+        is too tight. If Windows offers less, delete or move files first. If it still offers too little, stop here:
+        Vesper doesn&rsquo;t fit beside this Windows.</li>
       <li>Leave the new room empty. Don&rsquo;t make a drive of it.</li>
       <li>Click Restart and start from the stick again as in <a href="#start">step 3</a>.</li>
       <li>In the installer choose <strong>Replace a partition</strong> and click the part called <strong>Free Space</strong>.
         Whatever you click there is deleted, so click nothing else.</li>
     </ol>
-    <p>Either way, the page before the last, <strong>Summary</strong>, says what will happen. Windows&rsquo; partition may become smaller there, but
+    <p>Either way, the page <strong>Summary</strong>, the last one before anything is changed, says what will happen. Windows&rsquo; partition may become smaller there, but
       it must not be deleted or formatted. The first time afterwards, Windows may check its disk: let it finish.</p>
 
     <h3>Beside another Linux</h3>
@@ -176,7 +180,8 @@
 
   <section aria-labelledby="first">
     <h2 id="first">6. The first start</h2>
-    <p>Restart. When the screen asks you to, take the stick out and press <kbd>Enter</kbd>. The computer asks for the passphrase, then for your password.</p>
+    <p>Restart. When the screen asks you to, take the stick out and press <kbd>Enter</kbd>. If it
+      doesn&rsquo;t ask and nothing happens, do the same. The computer asks for the passphrase, then for your password.</p>
     <ul>
       <li><strong>It starts Windows instead?</strong> Open the boot menu as in step 3 and choose
         &ldquo;vesper&rdquo;. The same menu gets you back to Windows.</li>
