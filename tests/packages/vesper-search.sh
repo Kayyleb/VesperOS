@@ -61,7 +61,7 @@ chosen() {
 }
 # Without both packages nothing of either is left.
 nothing_left() {
-	left=$(find $runners -name 'vesper-search*' 2>/dev/null; dpkg-divert --list '*vesper-search*')
+	left=$(ls -d $runners/vesper-search* 2>/dev/null || :; dpkg-divert --list '*vesper-search*')
 	[ -z "$left" ] || { echo "FAIL: $1: left behind: $left" >&2; exit 1; }
 }
 ours="$runners/vesper-search.desktop org.vesper.Search"
