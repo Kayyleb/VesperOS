@@ -60,7 +60,7 @@ OwnPage {
 
     function refresh() {
         asked++;
-        source.connectSource(command + " # " + asked);
+        source.connectSource("timeout 10 " + command + " # " + asked);
         readPicture();
     }
 
@@ -90,7 +90,7 @@ OwnPage {
                 page.wallpapers = said.wallpapers;
             page.known = true;
             // While one is being set, that one counts.
-            if (!page.look.busy)
+            if (page.look.wantedAccent === "" && page.look.settingAccent === "")
                 page.look.accent = said.accent;
         }
     }
@@ -132,8 +132,14 @@ OwnPage {
     // A path, from what Plasma has: a path or a file's address, a folder's with or without "/" at the end.
     function pathOf(image) {
         let path = String(image);
-        if (path.startsWith("file://"))
-            path = decodeURIComponent(path.slice(7));
+        if (path.startsWith("file://")) {
+            path = path.slice(7);
+            try {
+                path = decodeURIComponent(path);
+            } catch (error) {
+                // KDE's plasma-apply-wallpaperimage writes "file://" and the bare path: a "%" is one.
+            }
+        }
         return path === "" ? standard : path.replace(/\/+$/, "");
     }
 
@@ -147,8 +153,8 @@ OwnPage {
         let open = screens().length;
         for (const screen of screens()) {
             call("wallpaper", [screen], "(u)", reply => {
-                // No such screen for Plasma, for example one that mirrors another.
-                if (!reply.isError)
+                // Nothing for a screen that Plasma doesn't have, for example one that mirrors another.
+                if (!reply.isError && reply.value && reply.value.wallpaperPlugin)
                     shown.push(reply.value);
                 if (--open === 0)
                     page.pictureRead(shown);
@@ -213,7 +219,16 @@ OwnPage {
         title: "Choose a Picture"
         currentFolder: StandardPaths.writableLocation(StandardPaths.PicturesLocation)
         nameFilters: ["Pictures (*.png *.jpg *.jpeg *.webp *.avif *.jxl *.svg *.svgz)"]
-        onAccepted: page.setPicture(page.pathOf(selectedFile))
+        onAccepted: page.take(selectedFile)
+    }
+    // Plasma's dialog also offers what is on a phone or in the network. The desktop can't show that.
+    function take(file) {
+        if (String(file).startsWith("file:///")) {
+            setPicture(pathOf(file));
+            return;
+        }
+        note = "Only a picture on this computer can be the wallpaper. Copy it here first.";
+        noteIsError = true;
     }
 
     // --- The page ---------------------------------------------------------------------
@@ -450,7 +465,7 @@ OwnPage {
                     objectName: "wallpaper-" + modelData.name
                     text: modelData.name
                     picked: page.shownPicture === modelData.image
-                    first: index === 0 && page.shownPicture === ""
+                    first: index === 0 && !page.pictures.some(one => one.image === page.shownPicture)
                     radius: 10
                     width: grid.cell
                     padding: 0

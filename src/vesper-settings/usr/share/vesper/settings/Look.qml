@@ -33,17 +33,22 @@ Item {
     property string settingMode: ""
     property string settingAccent: ""
     readonly property bool busy: settingMode !== "" || settingAccent !== ""
+    // The mode is only set along with an accent (see change()): nobody asked for it.
+    property bool carried: false
 
     // A change didn't take: "mode" or "accent".
     signal failed(string kind)
+    // All that was asked for has been tried.
+    signal ended()
 
     function choose(kind, value) {
         // It becomes part of a command.
         if (!/^[a-z]+$/.test(value))
             return;
-        if (kind === "mode")
+        if (kind === "mode") {
             wantedMode = value;
-        else
+            carried = false;
+        } else
             wantedAccent = value;
         if (!busy)
             change();
@@ -54,8 +59,10 @@ Item {
     function change() {
         settled.stop();
         // The command takes a color scheme that isn't Vesper's for a light one.
-        if (wantedAccent !== "" && wantedMode === "" && accent === "")
+        if (wantedAccent !== "" && wantedMode === "" && accent === "") {
             wantedMode = shownMode;
+            carried = true;
+        }
         settingMode = wantedMode;
         settingAccent = wantedAccent;
         asked++;
@@ -81,9 +88,12 @@ Item {
         settingAccent = "";
         if (well && color !== "")
             accent = color;
-        // A wish that came meanwhile is next, whatever became of this one.
-        if (wantedAccent === color)
+        if (wantedAccent === color) {
             wantedAccent = "";
+            if (!well && color !== "")
+                failed("accent");
+        }
+        // A wish that came meanwhile is next, whatever became of this one.
         if (wantedAccent !== "" || wantedMode !== mode) {
             change();
             return;
@@ -93,8 +103,9 @@ Item {
             settled.restart();
         else
             wantedMode = "";
-        if (!well)
-            failed(mode !== "" ? "mode" : "accent");
+        if (!well && mode !== "" && !carried)
+            failed("mode");
+        ended();
     }
 
     Timer {

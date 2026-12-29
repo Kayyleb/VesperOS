@@ -18,7 +18,7 @@ import json
 import os
 import re
 import subprocess
-from configparser import ConfigParser
+from configparser import ConfigParser, Error
 from pathlib import Path
 
 SHARE = Path(os.environ.get("VESPER_ROOT", "/")) / "usr/share"
@@ -29,10 +29,18 @@ PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".jxl", ".svg", ".svgz"}
 WIDE = 640
 
 
+def text_of(path):
+    """Of a real file only: reading a pipe would never end. Neither of ours is longer than this."""
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    with path.open(encoding="utf-8") as file:
+        return file.read(1_000_000)
+
+
 def color(scheme):
     """The accent of a color scheme: what it draws a selection with."""
     parser = ConfigParser(interpolation=None, strict=False)
-    parser.read_string(scheme.read_text(encoding="utf-8"))
+    parser.read_string(text_of(scheme))
     red, green, blue = [int(part) for part in parser["Colors:Selection"]["BackgroundNormal"].split(",")[:3]]
     return f"#{red:02x}{green:02x}{blue:02x}"
 
@@ -46,7 +54,7 @@ def accents():
         try:
             found.append({"id": name.lower(), "light": color(light),
                           "dark": color(light.with_name(f"VesperDark{name}.colors"))})
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, Error):
             pass
     return sorted(found, key=lambda a: ORDER.index(a["id"]) if a["id"] in ORDER else len(ORDER))
 
@@ -75,10 +83,10 @@ def small(folder):
 
 def name_of(folder):
     try:
-        name = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))["KPlugin"]["Name"]
+        name = json.loads(text_of(folder / "metadata.json"))["KPlugin"]["Name"]
         if isinstance(name, str) and name.strip():
             return name.strip()
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         pass
     return folder.name
 

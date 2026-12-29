@@ -33,6 +33,12 @@ Item {
             }
         }
 
+        SignalSpy {
+            id: failures
+            target: app.look
+            signalName: "failed"
+        }
+
         TestCase {
             id: test
             name: "Appearance"
@@ -75,7 +81,8 @@ Item {
             function given(accent, screens) {
                 const looks = {
                     accent: accent,
-                    accents: [{ id: "neutral", light: "#3f3f46", dark: "#e4e4e7" }, { id: "sage", light: "#2f7a47", dark: "#8fc79a" }],
+                    accents: [{ id: "neutral", light: "#3f3f46", dark: "#e4e4e7" }, { id: "sage", light: "#2f7a47", dark: "#8fc79a" },
+                              { id: "rose", light: "#b8325b", dark: "#f2789f" }],
                     wallpapers: [{ image: vesper, name: "Vesper", light: "/nowhere/l.png", dark: "/nowhere/d.png" },
                                  { image: lake, name: "Lake", light: "/nowhere/l.png", dark: "/nowhere/l.png" }]
                 }
@@ -135,13 +142,14 @@ Item {
 
             function test_02_reads_what_plasma_says_data() {
                 return [{ tag: "a path", image: lake }, { tag: "an address", image: "file://" + lake },
-                        { tag: "a folder's", image: "file://" + lake + "/" }]
+                        { tag: "a folder's", image: "file://" + lake + "/" },
+                        { tag: "a bare path after file://", image: "file:///home/100% lake.png", is: "/home/100% lake.png", name: "100% lake" }]
             }
             function test_02_reads_what_plasma_says(row) {
                 given("neutral", ["org.kde.image " + row.image])
                 openPage()
-                compare(page.picture, lake)
-                verify(choice("wallpaper-Lake").picked)
+                compare(page.picture, row.is || lake)
+                verify(choice("wallpaper-" + (row.name || "Lake")).picked)
             }
 
             function test_03_accent() {
@@ -151,15 +159,16 @@ Item {
                 verify(choice("accent-sage").picked && !choice("accent-neutral").picked, "seen at once")
                 // Of two more meanwhile the last counts, and the mode comes with it.
                 mouseClick(choice("accent-neutral"))
-                mouseClick(choice("accent-sage"))
+                mouseClick(choice("accent-rose"))
                 mouseClick(choice("mode-dark"))
                 verify(choice("mode-dark").picked)
+                run("sed -i 's/\"accent\":\"neutral\"/\"accent\":\"rose\"/' looks") // what is there when all is done
                 tryCompare(app.look, "settingMode", "dark", 5000)
                 app.look.dark = true
                 tryVerify(() => !app.look.busy, 5000)
-                compare(asked("look-asked"), "--accent sage\n--mode dark")
-                verify(choice("accent-sage").picked)
-                compare(app.look.accent, "sage")
+                compare(asked("look-asked"), "--accent sage\n--mode dark --accent rose")
+                verify(choice("accent-rose").picked)
+                compare(app.look.accent, "rose")
             }
 
             // The command takes a scheme that isn't Vesper's for a light one, so the page tells it the mode.
@@ -182,6 +191,38 @@ Item {
                 mouseClick(choice("accent-sage"))
                 tryVerify(() => says("The accent color could not be changed."), 5000, "says nothing")
                 verify(choice("accent-neutral").picked && !choice("accent-sage").picked)
+                // Also if a mode was asked for meanwhile, which then works.
+                run("echo 1 >look-code")
+                failures.clear()
+                mouseClick(choice("accent-sage"))
+                mouseClick(choice("mode-dark"))
+                tryVerify(() => failures.count > 0, 5000, "says nothing")
+                run("echo 0 >look-code")
+                app.look.dark = true
+                tryVerify(() => !app.look.busy, 5000)
+                compare(failures.signalArguments.map(one => one[0])[0], "accent")
+            }
+
+            // With another scheme the mode is set along with the accent; what was asked for is what failed.
+            function test_05_accent_that_fails_after_another_scheme() {
+                given("", ["org.kde.image "])
+                run("echo 1 >look-code")
+                openPage()
+                failures.clear()
+                mouseClick(choice("accent-sage"))
+                tryVerify(() => failures.count > 0 && !app.look.busy, 5000, "says nothing")
+                compare(failures.signalArguments.map(one => one[0]), ["accent"])
+            }
+
+            // The command sets one of Vesper's schemes, with an accent, when only the mode is asked for.
+            function test_05_mode_brings_an_accent() {
+                given("", ["org.kde.image "])
+                openPage()
+                compare(app.look.accent, "")
+                run("sed -i 's/\"accent\":\"\"/\"accent\":\"neutral\"/' looks")
+                mouseClick(choice("mode-dark"))
+                app.look.dark = true
+                tryVerify(() => choice("accent-neutral").picked, 5000, "the page doesn't look again")
             }
 
             function test_06_wallpaper_on_every_screen() {
@@ -247,12 +288,41 @@ Item {
                 compare(page.note, "")
             }
 
+            // Tab finds the wallpapers also when the desktop shows one that isn't in the list.
+            function test_09_not_in_the_list_data() {
+                return [{ tag: "a folder", image: "/opt/wallpapers/Gone" }, { tag: "no ending", image: "/home/picture" }]
+            }
+            function test_09_not_in_the_list(row) {
+                given("neutral", ["org.kde.image " + row.image])
+                openPage()
+                compare(page.picture, row.image)
+                compare(page.pictures.length, 2)
+                verify(choice("wallpaper-Vesper").activeFocusOnTab && !choice("wallpaper-Lake").activeFocusOnTab)
+            }
+
+            // From a phone or the network: the desktop would stay empty.
+            function test_09_picture_from_elsewhere() {
+                given("neutral", ["org.kde.image "])
+                openPage()
+                page.take("smb://nas/pictures/a.png")
+                verify(page.noteIsError && shown(page.note))
+                compare(page.wantedPicture, "")
+                compare(asked("plasma-asked"), "")
+                page.take("file:///home/a%20b.png")
+                tryCompare(page, "picture", "/home/a b.png", 5000)
+                compare(page.note, "")
+            }
+
             // A screen that Plasma doesn't know (it mirrors another) doesn't count; without Plasma nothing is picked.
             function test_10_screens_plasma_does_not_know() {
                 given("neutral", ["org.kde.image " + lake])
                 page.screenCount = 2
                 openPage()
                 compare(page.picture, lake)
+                compare(page.note, "")
+                mouseClick(choice("wallpaper-Vesper"))
+                tryCompare(page, "wantedPicture", "", 5000)
+                compare(page.picture, vesper)
                 compare(page.note, "")
                 run(": >plasma")
                 page.refresh()
@@ -288,6 +358,7 @@ Item {
                 verify(choice("accent-neutral").activeFocus)
                 keyClick(Qt.Key_Right)
                 verify(choice("accent-sage").activeFocus && choice("accent-sage").picked)
+                keyClick(Qt.Key_Right)
                 keyClick(Qt.Key_Right) // round to the first
                 verify(choice("accent-neutral").activeFocus && choice("accent-neutral").picked)
                 keyClick(Qt.Key_Tab)
@@ -329,6 +400,7 @@ Item {
                 app.look.choose("mode", "dark")
                 openPage()
                 verify(choice("mode-dark").picked)
+                verify(choice("accent-neutral").picked, "the accent isn't known although nobody changes it")
                 app.look.dark = true
             }
         }

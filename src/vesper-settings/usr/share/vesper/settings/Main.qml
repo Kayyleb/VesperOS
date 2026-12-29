@@ -193,12 +193,11 @@ Kirigami.ApplicationWindow {
     Look {
         id: looks
         dark: Kirigami.ColorUtils.brightnessForColor(root.Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
-        onFailed: kind => {
-            root.showPassiveNotification(kind === "mode" ? "The mode could not be changed."
-                                                         : "The accent color could not be changed.", "long");
-            if (appearance.current)
-                appearance.refresh();
-        }
+        onFailed: kind => root.showPassiveNotification(kind === "mode" ? "The mode could not be changed."
+                                                                       : "The accent color could not be changed.", "long")
+        // What is set now: a change of the mode can bring an accent with it.
+        onEnded: if (appearance.current)
+            appearance.refresh()
     }
     readonly property Look look: looks
 

@@ -138,7 +138,7 @@ class Search(dbus.service.Object):
 
 class Plasma(dbus.service.Object):
     """Plasma's desktop, as far as the Appearance page asks it (tst_Appearance.qml). $SETTINGS_TEST_DIR/plasma
-    has a line for each screen: the kind of wallpaper, a space, the picture. While there is a file
+    has a line for each screen Plasma knows: the kind of wallpaper, a space, the picture. While there is a file
     plasma-stuck, it takes a picture and doesn't show it. Each change is a line in plasma-asked."""
 
     def screens(self):
@@ -146,6 +146,8 @@ class Plasma(dbus.service.Object):
 
     @dbus.service.method("org.kde.PlasmaShell", in_signature="u", out_signature="a{sv}")
     def wallpaper(self, screen):
+        if screen >= len(self.screens()):
+            return dbus.Dictionary({}, signature="sv")  # as Plasma 6.3 does
         kind, picture = self.screens()[screen]
         return {"wallpaperPlugin": kind, "Image": picture, "FillMode": 2}
 
@@ -154,6 +156,8 @@ class Plasma(dbus.service.Object):
         with (WORK / "plasma-asked").open("a") as asked:
             asked.write(f"{screen} {kind} {values['Image']}\n")
         now = self.screens()
+        if screen >= len(now):
+            return
         now[screen] = [kind, values["Image"]]
         if not (WORK / "plasma-stuck").exists():
             (WORK / "plasma").write_text("".join(f"{a} {b}\n" for a, b in now))

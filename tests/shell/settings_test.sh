@@ -122,7 +122,7 @@ class Settings(unittest.TestCase):
     # The page's own commands: a fixed one. A picture's path goes over D-Bus.
     def test_appearance_commands(self):
         text = re.sub(r'(?<!:)//[^\n]*', '', (package / look_pages[0]).read_text())
-        self.assertEqual(re.findall(r'\bconnectSource\((.*)\);', text), ['command + " # " + asked'])
+        self.assertEqual(re.findall(r'\bconnectSource\((.*)\);', text), ['"timeout 10 " + command + " # " + asked'])
         self.assertIn('readonly property string program: "/' + str(looks) + '"', text)
         self.assertEqual(re.findall(r'\bcommand\b(?:: | = )(.*?) *$', text, re.M), ['program'])
 
@@ -357,7 +357,7 @@ class Settings(unittest.TestCase):
             env = dict(os.environ, VESPER_ROOT=str(root), HOME=str(home), SCHEME=scheme,
                        PATH=str(fake.parent) + os.pathsep + os.environ['PATH'])
             env.pop('XDG_DATA_HOME', None)
-            done = subprocess.run([sys.executable, '-I', str(package / looks)], env=env, capture_output=True, text=True, check=True)
+            done = subprocess.run([sys.executable, '-I', str(package / looks)], env=env, capture_output=True, text=True, check=True, timeout=20)
             self.assertEqual(done.stderr, '')
             return json.loads(done.stdout)
 
@@ -378,7 +378,9 @@ class Settings(unittest.TestCase):
         shutil.copy2(schemes / 'VesperDarkSage.colors', schemes / 'VesperDarkAcid.colors')
         for mode in ('Light', 'Dark'):  # a name for a shell to trip over
             shutil.copy2(schemes / 'VesperLightSage.colors', schemes / f'Vesper{mode}$(date).colors')
-        self.assertEqual(ask()['accents'][-1]['id'], 'acid')
+        (schemes / 'VesperLightTorn.colors').write_text('no section\n')
+        shutil.copy2(schemes / 'VesperDarkSage.colors', schemes / 'VesperDarkTorn.colors')
+        self.assertEqual([a['id'] for a in ask()['accents']], ['neutral', 'sage', 'amber', 'rose', 'blue', 'acid'])
         for scheme, accent in [('VesperDarkSage', 'sage'), ('BreezeDark', ''), ('Vesper', ''), ('', '')]:
             self.assertEqual(ask(scheme)['accent'], accent, scheme)
 
@@ -394,11 +396,18 @@ class Settings(unittest.TestCase):
         (shared / 'lake/metadata.json').write_text('{"KPlugin": {"Name": "A \\"Lake\\" \u00e9"}}')
         picture(shared / 'broken/contents/images/1920x1080.webp')
         (shared / 'broken/metadata.json').write_text('{')
+        picture(shared / 'deep/contents/images/1920x1080.webp')
+        (shared / 'deep/metadata.json').write_text('[' * 200000)
+        picture(shared / 'pipe/contents/images/1920x1080.webp')
+        os.mkfifo(shared / 'pipe/metadata.json')
         (shared / 'empty/contents/images').mkdir(parents=True)
         (shared / 'readme.txt').touch()
         single = picture(own / 'My #1.JPG')
         found = {w['name']: w for w in ask()['wallpapers']}
-        self.assertEqual(list(found), ['Vesper', 'A "Lake" \u00e9', 'broken', 'My #1'])
+        self.assertEqual(list(found), ['Vesper', 'A "Lake" \u00e9', 'broken', 'deep', 'My #1', 'pipe'])
+        env_home = work / 'data home'
+        self.assertEqual(json.loads(subprocess.run([sys.executable, '-I', str(package / looks)], capture_output=True, text=True, check=True, env=dict(
+            os.environ, VESPER_ROOT=str(env_home), HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'))).stdout)['wallpapers'][0]['name'], 'My #1')
         # Not named after its size: as good as wide enough, and the smallest that is.
         self.assertEqual(found['Vesper'], {'image': str(shared / 'Vesper'), 'name': 'Vesper',
                                            'light': str(shared / 'Vesper/contents/images/preview.png'),
