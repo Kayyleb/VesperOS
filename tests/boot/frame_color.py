@@ -15,7 +15,7 @@ on a 1280x800 screen Welcome doesn't reach it, and the installer's step list fil
 prints what Vesper's startup screen shows (src/vesper-startup-screen, vesper.script) on a
 screen of at most 1600x900: "none" if it isn't there or asks nothing, else "asks N", N being
 the dots in the field, one for each letter typed (22 at most), and "asks N note" if there is
-a line below the field: Caps Lock is on, or the passphrase was wrong.
+a line below the field: the passphrase was wrong.
 """
 # Author: Kayyleb
 # Created: 2026-12-06

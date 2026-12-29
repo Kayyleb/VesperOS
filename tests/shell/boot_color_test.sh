@@ -294,7 +294,7 @@ from pathlib import Path
 BACK, FIELD, WHITE = b"\x17\x18\x1b", b"\x27\x28\x2b", b"\xf2\xf3\xf5"
 
 
-def frame(name, dots=None, note=False, size=(1280, 800), back=BACK, wide=320):
+def frame(name, dots=None, note=False, size=(1280, 800), back=BACK, field=FIELD, wide=320, up=0):
     width, height = size
     middle, top = width // 2, int(height * 0.4 + 118)
     rows = [bytearray(b"\0" + back * width) for _ in range(height)]
@@ -304,11 +304,11 @@ def frame(name, dots=None, note=False, size=(1280, 800), back=BACK, wide=320):
             row[1 + x * 3:1 + (x + w) * 3] = color * w
     box(middle - 60, top - 160, 100, 100, b"\xcb\xbe\xf7")
     if dots is not None:
-        box(middle - wide // 2, top, wide, 44, FIELD)
+        box(middle - wide // 2, top, wide, 44, field)
         for dot in range(dots):
             box(middle + 13 * dot - 13 * dots // 2 + 3, top + 19, 7, 7, WHITE)
     if note:
-        box(middle - 80, top + 66, 160, 10, WHITE)
+        box(middle - 80, top + 66 - up, 160, 10, WHITE)
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -322,11 +322,15 @@ frame("q-empty", 0)
 frame("q-five", 5)
 frame("q-full", 22)
 frame("q-refused", 0, note=True)
-frame("q-caps", 3, note=True)
+frame("q-both", 3, note=True)
 frame("q-message", note=True)
 frame("q-small", 4, size=(800, 600))
 frame("q-window", 0, wide=600)
 frame("q-light", 0, back=b"\xee\xee\xee")
+frame("q-gray", 0, back=b"\x60\x60\x60", field=b"\x70\x70\x70")
+# Bigger pictures, which the reader doesn't know; and a line that is too near to be the note.
+frame("q-big", 0, size=(2560, 1440))
+frame("q-near", 0, note=True, up=16)
 frame("q-tiny", size=(320, 200))
 PY
 while read -r name expected; do
@@ -338,11 +342,14 @@ empty asks 0
 five asks 5
 full asks 22
 refused asks 0 note
-caps asks 3 note
+both asks 3 note
 message none
 small asks 4
 window none
 light none
+gray none
+big none
+near asks 0
 tiny none
 END
 echo 'PASS: --question reads the startup screen: the field, its dots and the line below'

@@ -83,14 +83,18 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 The question was a line of text in the kernel's font. Now `vesper-startup-screen`, a theme for
 Plymouth, shows the logo and a field on a dark background until the login screen comes.
 
-- **What it says:** "Enter the passphrase to unlock the disk" in place of the disk's long number, a dot
-  for each letter, "Caps Lock is on", and after a wrong one "That didn't unlock the disk. Try
-  again." The words are English: the startup files hold no translations.
+- **What it says:** "Enter the passphrase to unlock the disk" in place of the disk's long
+  number, a dot for each letter, and after a wrong one "That didn't unlock the disk. Check Caps
+  Lock and try again." It can't say that Caps Lock is on: Debian's keyboard maps for the console
+  hide it from Plymouth. The words are English: the startup files hold no translations.
+- **Several screens** all show it, each in its middle, also one that is found later.
 - **While the computer works** the logo's star grows brighter and darker. No progress bar: it
   would be a guess.
 - **Keyboard layout:** as before. Debian's scripts ask; Plymouth only shows it.
 - **Any number of tries** (`tries=0` in `crypttab`, step 2 above).
-- **When it can't be shown** (no graphics, or a serial console), Plymouth asks as text.
+- **When it can't be shown** (no graphics, or a serial console), Plymouth asks as text, with a
+  star for each letter. So a recording of a serial console holds the passphrase's length; until
+  now it held nothing.
 - **Escape** shows the messages behind it.
 - **Calamares** adds `splash` to the start options by itself when Plymouth is installed.
 - **A theme of its own kind ("script"),** because Debian's hook for the startup files puts Debian's logo

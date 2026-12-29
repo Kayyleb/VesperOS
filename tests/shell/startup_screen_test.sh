@@ -81,10 +81,36 @@ assert 'width="320" height="44"' in (theme / "field.svg").read_text()
 # Above this the script takes bigger pictures, which the reader doesn't know.
 assert one(r"room >= ([\d.]+)\) size = 1\.5;", script) == "1.3"
 assert one(r"height / 900 >= ([\d.]+)", reader) == "1.3"
-# A name set only inside a function is forgotten when it ends.
-functions = re.sub(r"\A.*?\n(?=fun )", "", script, flags=re.S)
-kept = {"note_text", "asking", "dots", "ticks"}
-for name in kept:
-    assert re.search(rf"^{name} = ", script, re.M), f"{name} is not set outside the functions"
+# Plymouth says nothing about a script with a mistake: it shows an empty screen. So look for the
+# usual ones. A name must be known where it is used, and one that is set only inside a function
+# is forgotten when that ends.
+code = re.sub(r'"[^"\n]*"', '""', re.sub(r"^\s*#.*$", "", script, flags=re.M))
+for pair in ("{}", "()", "[]"):
+    assert code.count(pair[0]) == code.count(pair[1]), f"{pair} don't match"
+functions = {name: (params, body) for name, params, body in
+             re.findall(r"^fun (\w+)\((.*?)\) \{\n(.*?)^\}$", code, re.M | re.S)}
+assert len(functions) == code.count("fun "), "a function that this test can't read"
+top = re.sub(r"^fun .*?^\}$", "", code, flags=re.M | re.S)
+
+
+def names_set(text):
+    return set(re.findall(r"(?<![.\w])(\w+)(?:\[[^]]*\])* = ", text)) | set(re.findall(r"(\w+)\+\+", text))
+
+
+def names_used(text):
+    return set(re.findall(r"(?<![.\w])[A-Za-z]\w*", text))
+
+
+language = {"if", "else", "for", "return", "fun", "Window", "Image", "Sprite", "Math", "Plymouth", "String"}
+known = language | names_set(top) | set(functions)
+assert not names_used(top) - known, names_used(top) - known
+for name, (params, body) in functions.items():
+    unknown = names_used(body) - known - names_set(body) - set(re.findall(r"\w+", params))
+    assert not unknown, f"{name} uses {unknown}, which nobody set"
+    for own in names_set(body) - known:
+        assert len(re.findall(rf"\b{own}\b", body)) > 1, f"{name} sets {own} and doesn't use it"
+calls = dict(re.findall(r"^Plymouth\.Set(\w+)Function\((\w+)\);$", top, re.M))
+assert calls == {"Refresh": "refresh", "DisplayPassword": "ask", "DisplayNormal": "back_to_normal",
+                 "DisplayMessage": "say", "HideMessage": "take_back", "DisplayHotplug": "lay_out"}, calls
 PY
-echo 'PASS: the install test looks where the script puts the field'
+echo 'PASS: the script has no unknown names, and the install test looks where it puts the field'
