@@ -65,7 +65,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance`, `vesper-about` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out. `vesper-updates` too, without which Updates is Discover. Also `kinfocenter` and `pciutils`, for a button and a line of the About page |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, when Discover first looks for updates, and that updates keep edited settings files without asking. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
-| `vesper-updates` | Debian's security updates install by themselves (#172): what, when, and `vesper-security-updates`, which turns it off and on | `unattended-upgrades`; `powermgmt-base` and `python3-gi`, with which it sees a battery and a metered connection |
+| `vesper-updates` | Debian's security updates install by themselves (#172): what, when, and `vesper-security-updates`, which turns it off and on. Finishes an update that was cut off, and keeps the boot menu from starting a kernel without its startup file (#171) | `unattended-upgrades`; `powermgmt-base` and `python3-gi`, with which it sees a battery and a metered connection |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -362,6 +362,40 @@ misses files that maintainer scripts create).
     `needrestart` would find these, but in the terminal, and it restarts services on its own. Left as
     it is: apps close at the latest when somebody logs out.
 
+- An update that was cut off (#171), whatever installed it. Tried by taking the power from small
+  Debian 13 machines in QEMU at some 80 moments of an update with 95 packages (kernel, systemd, libc and GRUB
+  among them), 1 to 36 seconds after it began:
+  - nearly all of them started again, with the old kernel or the new one: the new one is only in the
+    boot menu once its startup file is there. One didn't: between the packages `systemd` and
+    `libsystemd-shared` there is a fraction of a second in which `init` finds a library of the other
+    version, and the kernel stops;
+  - packages stay half done, nearly always. Then Discover and `apt` install nothing until somebody types
+    `dpkg --configure -a`, and programs can be half old and half new. unattended-upgrades helps
+    itself, but only while dpkg's notes (`/var/lib/dpkg/updates`) are left, and once a day;
+  - once, dpkg's list of triggers was full of zeros. After that dpkg does nothing at all, that
+    command included.
+
+  So `vesper-finish-updates.service` finishes it at the next start, before the login screen, without a
+  network: `dpkg --configure -a`, `apt-get -f install` with what was downloaded, never removing a
+  package. What it can't finish is in the journal, and is tried again only once something has
+  changed. The startup screen says why it takes longer.
+
+  If `init` itself can't run, the same happens a step earlier, in the startup files
+  (`init-bottom/vesper-finish-updates`); otherwise that costs one call of `systemd --version`. It needs
+  the C library and dpkg in one piece: a cut in the moment when the C library is exchanged is
+  not covered.
+- A `/boot` that is too full for the startup file of a new kernel (#171). Debian leaves the kernel half
+  installed, and as soon as anything makes the boot menu again, puts it first there all the same: the
+  computer stops with a kernel panic. `/etc/grub.d/11_vesper_startable` lets the menu start the newest kernel
+  that has its startup file. A check before the kernel is installed was tried and dropped: `apt`
+  then stops in the middle and leaves everything else half done. Vesper's own `/boot` has 2 GB, so this is
+  for disks somebody divided.
+- A kernel that doesn't start: the one before stays installed, under "Advanced options" in the boot
+  menu.
+- Not covered: a power cut while GRUB itself is being written, on a computer without UEFI. There
+  GRUB reads its parts from `/boot`, without the file system's journal, and may find them half
+  written. A USB stick with Vesper is the way back.
+
 ### 5. Testing the update path
 
 Every release, in CI:
@@ -380,10 +414,9 @@ Every release, in CI:
    the network off, check the result and versions). Both boot, log in, run the boot test
    with screenshots, and check the user's changes survived. The live-ISO boot test stays
    a separate gate.
-3. **Failure tests (before v1):** cut an upgrade off mid-unpack and after a failed
-   `postinst`, then recover with `dpkg --configure -a` and `apt -f install`; a full
-   `/boot`; booting the previous kernel (apt keeps it) and repairing from the USB stick.
-   The steps go in the docs. Releases can be stopped before promotion, and a broken
+3. **Failure tests (before v1):** done by hand (above, #171): an upgrade cut off at many moments, a
+   full `/boot`, booting the previous kernel (apt keeps it). Still open: repairing from the USB
+   stick. The steps go in the help pages. Releases can be stopped before promotion, and a broken
    release is fixed by publishing a higher version, never by deleting one.
 4. **Evidence kept:** a manifest of every `amd64` and `all` package handed from build to
    publish (not one `vesper-search` file), `lintian`, two clean builds compared before

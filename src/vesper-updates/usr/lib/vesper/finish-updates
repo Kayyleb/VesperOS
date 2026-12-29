@@ -1,0 +1,77 @@
+#!/bin/sh
+# finish-updates [check]
+#
+# After the power went out in the middle of an update: finishes it before anybody logs in.
+# Otherwise programs may be half old and half new, and neither Discover nor apt installs anything
+# until somebody has typed the right commands. vesper-finish-updates.service runs this at the start.
+#
+#   check   exit 0 if there is something to finish, 1 if not: nearly always, and within moments
+#
+# What is needed was downloaded before the update began, so it works without a network. It never
+# removes a package. What can't be finished is tried again only once something has changed, or
+# every start would take minutes. The journal has the details.
+#
+# VESPER_ROOT (default empty) prefixes /var; tests use it, with fake commands.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+dpkg=${VESPER_ROOT:-}/var/lib/dpkg
+gave_up=${VESPER_ROOT:-}/var/lib/vesper/finish-updates.failed
+
+# The packages that are neither installed nor removed, as dpkg wrote them down. While dpkg works
+# it also keeps notes in files with numbers for names, and merges them when it ends.
+half_done() {
+	awk '/^Package:/ { name = $2 }
+		/^Status:/ && $4 !~ /^(installed|config-files|not-installed)$/ { print name, $4 }' "$dpkg/status"
+}
+notes() {
+	for note in "$dpkg/updates"/[0-9]*; do [ ! -e "$note" ] || return 0; done
+	return 1
+}
+unfinished() { notes || [ -n "$(half_done)" ]; }
+
+if [ "${1:-}" = check ]; then
+	unfinished || exit 1
+	notes || [ ! -e "$gave_up" ] || [ "$(half_done)" != "$(cat "$gave_up")" ]
+	exit
+fi
+
+# The startup screen, if there is one, says why it takes longer.
+say() { plymouth display-message --text="$1" 2>/dev/null || :; }
+say 'Finishing an update that was cut off. This can take a few minutes.'
+echo 'an update was cut off:'
+half_done
+# dpkg's list of things to do at the end ("make the menu again") isn't written as safely as the rest.
+# After a power cut it can hold zeros, and then dpkg does nothing at all any more. Nobody knows what
+# was in it, so everything that anyone can ask for is done.
+todo=$dpkg/triggers/Unincorp
+everything=
+if [ -e "$todo" ] && [ "$(tr -dc '\0' <"$todo" | wc -c)" -gt 0 ]; then
+	echo "$todo is damaged"
+	: >"$todo"
+	everything=1
+fi
+# Settings files that somebody edited stay as they are, as in every update.
+dpkg --force-confdef --force-confold --configure -a || :
+apt-get -y -f --no-remove --no-download -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install || :
+if [ -n "$everything" ]; then
+	{
+		for file in "$dpkg/triggers"/*; do
+			case ${file##*/} in File | Unincorp | Lock | '*') ;; *) echo "${file##*/}" ;; esac
+		done
+		cut -d ' ' -f 1 "$dpkg/triggers/File"
+	} | sort -u | while read -r trigger; do dpkg-trigger --by-package=vesper-updates --no-await "$trigger" || :; done
+	dpkg --force-confdef --force-confold --configure -a || :
+fi
+say ''
+if unfinished; then
+	mkdir -p "${gave_up%/*}"
+	half_done >"$gave_up"
+	echo 'not everything could be finished' >&2
+	exit 1
+fi
+rm -f "$gave_up"
+echo 'finished'

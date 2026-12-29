@@ -1,0 +1,41 @@
+#!/bin/sh
+# vesper-finish-updates
+#
+# Part of the startup files. When the power goes out between two packages of systemd, the first
+# program of the system can't run: it finds a library of the other version. Then nothing that is
+# installed can help, so an update that was cut off there is finished here, before the system
+# starts. Everything else is left to vesper-finish-updates.service.
+#
+# If this fails too, the computer stops where it would have stopped without it.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+# udev has moved /dev to the system by then.
+PREREQ="udev"
+case ${1:-} in prereqs)
+	echo "$PREREQ"
+	exit 0
+	;;
+esac
+
+# The startup files' own init sets it: where the system's disk is.
+: "${rootmnt:?}"
+finish=/usr/lib/vesper/finish-updates
+[ "${init:-/sbin/init}" = /sbin/init ] || exit 0
+# The same program by its own name: called init, it doesn't know --version.
+if chroot "$rootmnt" /usr/lib/systemd/systemd --version >/dev/null 2>&1; then exit 0; fi
+if ! chroot "$rootmnt" "$finish" check 2>/dev/null; then exit 0; fi
+
+echo 'vesper-finish-updates: init cannot run, because an update was cut off. Finishing it.'
+for folder in proc sys run; do mount -o bind "/$folder" "$rootmnt/$folder"; done
+chroot "$rootmnt" mount -o remount,rw /
+# A new kernel or boot loader needs these; not every computer has them.
+for folder in /boot /boot/efi; do chroot "$rootmnt" mount "$folder" 2>/dev/null; done
+chroot "$rootmnt" "$finish"
+sync
+for folder in /boot/efi /boot; do chroot "$rootmnt" umount "$folder" 2>/dev/null; done
+chroot "$rootmnt" mount -o remount,ro /
+for folder in run sys proc; do umount "$rootmnt/$folder"; done
+exit 0

@@ -166,7 +166,7 @@ computer's boot menu next to the other system.
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings, `vesper-appearance` and `vesper-about` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
-| `src/vesper-updates/` | Debian's security updates install by themselves: a package with the settings, the command that turns it off and on, and the notice when a restart is needed |
+| `src/vesper-updates/` | Debian's security updates install by themselves: a package with the settings, the command that turns it off and on, what finishes an update that was cut off, and the notice when a restart is needed |
 | `src/vesper-defaults/` | Vesper's default settings as a package: the look, the fonts, the default browser, file search by name, and updates that keep a changed settings file without asking |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |

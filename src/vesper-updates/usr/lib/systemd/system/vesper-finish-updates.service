@@ -1,0 +1,27 @@
+# vesper-finish-updates.service
+#
+# Finishes an update that was cut off, before the login screen appears.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+[Unit]
+Description=Finish an update that was cut off
+# Not in the live session, which is new at every start. And only while the computer starts: later,
+# something is half done whenever an update runs.
+ConditionPathExists=!/run/live
+ConditionPathExists=!/run/vesper-finish-updates
+After=local-fs.target dbus.service
+Before=display-manager.service
+# The display manager only waits for it: if it fails, people can still log in.
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/touch /run/vesper-finish-updates
+ExecCondition=/usr/lib/vesper/finish-updates check
+ExecStart=/usr/lib/vesper/finish-updates
+StandardInput=null
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

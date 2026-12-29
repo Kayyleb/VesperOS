@@ -9,3 +9,7 @@
 
 %:
 	dh $@
+
+# Only the next start starts it: while packages are being installed, something is always half done.
+override_dh_installsystemd:
+	dh_installsystemd --no-start --no-stop-on-upgrade

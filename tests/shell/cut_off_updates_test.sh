@@ -1,0 +1,191 @@
+#!/bin/sh
+# cut_off_updates_test.sh
+#
+# finish-updates, which finishes an update that was cut off, its helper in the startup files, for a
+# system whose first program can't run, and 11_vesper_startable, which keeps the boot menu from
+# starting a kernel without its startup file: in a folder that stands in for the system and with fake commands. Real power cuts are described in docs/plans/updates.md.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+cd "$(dirname "$0")/../.."
+package=$PWD/src/vesper-updates
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+export VESPER_ROOT="$work/a root"
+dpkg=$VESPER_ROOT/var/lib/dpkg
+mkdir "$work/bin"
+
+# Each command writes down how it was called. What dpkg and apt-get do then is in $work/does-NAME.
+for name in dpkg apt-get dpkg-trigger plymouth; do
+	cat >"$work/bin/$name" <<'END'
+#!/bin/sh
+work=${0%/bin/*}
+echo "${0##*/} $*" >>"$work/calls"
+[ "$DEBIAN_FRONTEND" = noninteractive ] || echo 'dpkg may ask' >>"$work/calls"
+[ ! -e "$work/does-${0##*/}" ] || . "$work/does-${0##*/}"
+END
+	chmod +x "$work/bin/$name"
+done
+# status NAME STATE...: dpkg's list of packages
+status() {
+	while [ $# -gt 0 ]; do
+		printf 'Package: %s\nStatus: %s\nVersion: 1\nDescription: Status: install ok unpacked\n Package: x\n\n' "$1" "$2"
+		shift 2
+	done >"$dpkg/status"
+}
+new() {
+	rm -rf "$VESPER_ROOT" "$work"/does-* "$work/calls"
+	mkdir -p "$dpkg/updates" "$dpkg/triggers"
+	: >"$work/calls"
+	echo '/usr/share/mime shared-mime-info' >"$dpkg/triggers/File"
+	: >"$dpkg/triggers/Unincorp"
+	echo libc-bin >"$dpkg/triggers/ldconfig"
+	status whole 'install ok installed' gone 'deinstall ok config-files' never 'unknown ok not-installed'
+}
+finish() { PATH="$work/bin:$PATH" sh "$package/usr/lib/vesper/finish-updates" "$@" >"$work/said" 2>&1; }
+called() { grep -c "^$1" "$work/calls" || :; }
+
+new
+if finish check; then fail 'something to finish after a whole update'; fi
+[ ! -s "$work/calls" ] || fail "the check ran something: $(cat "$work/calls")"
+for state in half-installed unpacked half-configured triggers-awaited triggers-pending; do
+	for ok in ok reinstreq; do
+		status whole 'install ok installed' half "install $ok $state"
+		finish check || fail "nothing to finish with $ok $state"
+	done
+done
+new
+touch "$dpkg/updates/tmp.i"
+if finish check; then fail "dpkg's empty working file counts"; fi
+touch "$dpkg/updates/0003"
+finish check || fail "dpkg's notes don't count"
+
+# dpkg can do it alone; apt-get is asked anyway, for packages that wait for others.
+new
+status half 'install ok unpacked' whole 'install ok installed'
+echo 'sed "s/unpacked/installed/" "$VESPER_ROOT/var/lib/dpkg/status" >"$work/s"; cat "$work/s" >"$VESPER_ROOT/var/lib/dpkg/status"' >"$work/does-dpkg"
+finish || fail "not finished: $(cat "$work/said")"
+grep -qx 'half unpacked' "$work/said" || fail "it doesn't say what was open: $(cat "$work/said")"
+[ "$(grep -v ^plymouth "$work/calls")" = 'dpkg --force-confdef --force-confold --configure -a
+apt-get -y -f --no-remove --no-download -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install' ] ||
+	fail "it ran: $(cat "$work/calls")"
+[ "$(sed -n '1p;$p' "$work/calls")" = 'plymouth display-message --text=Finishing an update that was cut off. This can take a few minutes.
+plymouth display-message --text=' ] || fail "the screen says: $(cat "$work/calls")"
+if finish check; then fail 'something is left'; fi
+
+# Neither can: it fails, and is not tried again before something has changed.
+new
+status half 'install ok half-configured'
+echo 'exit 1' | tee "$work/does-dpkg" >"$work/does-apt-get"
+if finish; then fail 'finished, it says, and nothing was done'; fi
+[ "$(called dpkg)-$(called apt-get)" = 1-1 ] || fail "gave up early: $(cat "$work/calls")"
+if finish check; then fail 'it would be tried again at every start'; fi
+touch "$dpkg/updates/0001"
+finish check || fail 'cut off once more, and not looked at'
+rm "$dpkg/updates/0001"
+status half 'install ok half-configured' other 'install ok unpacked'
+finish check || fail 'something else is open, and not looked at'
+echo 'printf "Package: half\nStatus: install ok installed\n" >"$VESPER_ROOT/var/lib/dpkg/status"' >"$work/does-apt-get"
+finish || fail 'apt-get finished it, and it says no'
+status half 'install ok half-configured'
+finish check || fail 'the same package later on is not looked at'
+
+# dpkg's list of triggers, full of zeros: emptied, and everything is asked for.
+new
+status half 'install ok triggers-pending'
+printf '\0\0\0\0' >"$dpkg/triggers/Unincorp"
+cat >"$work/does-dpkg" <<'END'
+[ ! -s "$VESPER_ROOT/var/lib/dpkg/triggers/Unincorp" ] || exit 2
+printf 'Package: half\nStatus: install ok installed\n' >"$VESPER_ROOT/var/lib/dpkg/status"
+END
+finish || fail "a damaged list: $(cat "$work/said")"
+[ "$(sed -n 's/^dpkg-trigger //p' "$work/calls")" = '--by-package=vesper-updates --no-await /usr/share/mime
+--by-package=vesper-updates --no-await ldconfig' ] || fail "asked for: $(cat "$work/calls")"
+[ "$(called 'dpkg ')" = 2 ] || fail "what was asked for isn't done: $(cat "$work/calls")"
+new
+status half 'install ok triggers-pending'
+echo 'ldconfig libc6' >"$dpkg/triggers/Unincorp"
+finish || :
+[ -s "$dpkg/triggers/Unincorp" ] && [ "$(called dpkg-trigger)" = 0 ] || fail 'a good list was emptied'
+echo 'PASS: a cut-off update is finished, once'
+
+# In the startup files. early INIT CHECK [init=...]: init runs or not, something is unfinished or not.
+cat >"$work/bin/chroot" <<'END'
+#!/bin/sh
+[ "$1" = /root ] || exit 9
+shift
+echo "$*" >>"$CALLS"
+case $* in
+'/usr/lib/systemd/systemd --version') [ "$INIT" = runs ] ;;
+*' check') [ "$CHECK" = unfinished ] ;;
+'mount /boot/efi') exit 32 ;;
+esac
+END
+for name in mount umount sync; do
+	printf '#!/bin/sh\necho "early %s $*" >>"$CALLS"\n' $name >"$work/bin/$name"
+done
+chmod +x "$work/bin"/*
+early() {
+	: >"$work/calls"
+	env PATH="$work/bin:$PATH" CALLS="$work/calls" INIT="$1" CHECK="$2" rootmnt=/root ${3:+"$3"} \
+		sh "$package/usr/share/initramfs-tools/scripts/init-bottom/vesper-finish-updates" >"$work/said" 2>&1 || fail "the startup stops: $*"
+}
+early runs unfinished
+[ "$(cat "$work/calls")" = '/usr/lib/systemd/systemd --version' ] || fail "init runs, and still: $(cat "$work/calls")"
+early broken whole
+[ "$(wc -l <"$work/calls" | tr -d ' ')" = 2 ] || fail "nothing to finish, and still: $(cat "$work/calls")"
+early broken unfinished init=/bin/sh
+[ ! -s "$work/calls" ] || fail "another init was asked for, and still: $(cat "$work/calls")"
+early broken unfinished
+[ "$(cat "$work/calls")" = '/usr/lib/systemd/systemd --version
+/usr/lib/vesper/finish-updates check
+early mount -o bind /proc /root/proc
+early mount -o bind /sys /root/sys
+early mount -o bind /run /root/run
+mount -o remount,rw /
+mount /boot
+mount /boot/efi
+/usr/lib/vesper/finish-updates
+early sync 
+umount /boot/efi
+umount /boot
+mount -o remount,ro /
+early umount /root/run
+early umount /root/sys
+early umount /root/proc' ] || fail "in the startup files it ran: $(cat "$work/calls")"
+[ "$(sh $package/usr/share/initramfs-tools/scripts/init-bottom/vesper-finish-updates prereqs)" = udev ] || fail 'it has to run after udev'
+rm "$work/bin/mount" "$work/bin/umount" "$work/bin/sync"
+echo 'PASS: an update that keeps the system from starting is finished before'
+
+# menu [NAME=VALUE...]: what 11_vesper_startable adds to the boot menu.
+boot=$VESPER_ROOT/boot
+mkdir -p "$boot" "$work/lib"
+echo 'grub_get_device_id() { echo "id-of-$1"; }' >"$work/lib/grub-mkconfig_lib"
+menu() { env pkgdatadir="$work/lib" GRUB_DEVICE=/dev/x "$@" sh "$package/etc/grub.d/11_vesper_startable" 2>"$work/said" || echo "code $?"; }
+adds() {
+	want=$1
+	shift
+	got=$(menu "$@")
+	[ "$got" = "$want" ] || fail "the menu gets: $got, not $want ($(cat "$work/said"))"
+}
+chosen='if [ -z "${boot_once}" ]; then
+  set default='
+adds ''
+echo x | tee "$boot/vmlinuz-6.9" "$boot/vmlinuz-6.12.9" "$boot/initrd.img-6.9" "$boot/config-6.99" >"$boot/initrd.img-6.12.9"
+adds ''
+[ ! -s "$work/said" ] || fail "it says: $(cat "$work/said")"
+# 6.12.10 is newer than 6.12.9 and 6.9.
+echo x >"$boot/vmlinuz-6.12.10"
+adds "$chosen'gnulinux-advanced-id-of-/dev/x>gnulinux-6.12.9-advanced-id-of-/dev/x'
+fi"
+grep -qx 'vmlinuz-6.12.10 has no startup file: the menu starts 6.12.9' "$work/said" || fail "it says: $(cat "$work/said")"
+: >"$boot/initrd.img-6.12.10" # cut off while it was written
+adds "$chosen'gnulinux-6.12.9-advanced-id-of-/dev/x'
+fi" GRUB_DISABLE_SUBMENU=y GRUB_DEFAULT=0
+adds '' GRUB_DEFAULT=saved
+rm "$boot/initrd.img-6.12.9" "$boot/initrd.img-6.9"
+adds ''
+echo 'PASS: the boot menu starts a kernel that has its startup file'

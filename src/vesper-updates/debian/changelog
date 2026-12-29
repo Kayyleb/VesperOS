@@ -1,3 +1,14 @@
+vesper-updates (0.1.2-1+deb13) trixie; urgency=medium
+
+  * An update that was cut off, by a power failure for example, is finished
+    at the next start, before the login screen; also when the system can't
+    start because of it
+  * When /boot had no room for the startup file of a new kernel, the boot
+    menu starts the one before; until now the computer could stop there
+    (#171)
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 22:00:00 +0000
+
 vesper-updates (0.1.1-1+deb13) trixie; urgency=medium
 
   * A notification says once when an update counts only from the next start

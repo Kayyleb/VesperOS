@@ -58,6 +58,7 @@
 /etc/systemd/system/multi-user.target.wants/wpa_supplicant.service
 /etc/systemd/system/multi-user.target.wants/zramswap.service
 /etc/systemd/system/multi-user.target.wants/unattended-upgrades.service
+/etc/systemd/system/multi-user.target.wants/vesper-finish-updates.service
 /etc/systemd/system/network-online.target.wants/NetworkManager-wait-online.service
 /etc/systemd/system/sockets.target.wants/systemd-oomd.socket
 /etc/systemd/system/sockets.target.wants/uuidd.socket

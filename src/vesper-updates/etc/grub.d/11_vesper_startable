@@ -1,0 +1,38 @@
+#!/bin/sh
+# 11_vesper_startable
+#
+# The boot menu starts the newest kernel that has its startup file. When /boot is too full for the
+# startup file of a new kernel, Debian's script (10_linux) puts that kernel first all the same, and
+# then the computer doesn't start. update-grub runs this right after it. Nearly always
+# everything is there, and nothing is added.
+#
+# VESPER_ROOT (default empty) prefixes /boot; tests use it, with a grub-mkconfig_lib of their own.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -e
+
+# Somebody chose an entry: that stays.
+[ "${GRUB_DEFAULT:-0}" = 0 ] || exit 0
+
+newest=
+startable=
+for kernel in $(cd "${VESPER_ROOT:-}/boot" && ls | sed -n 's/^vmlinuz-//p' | sort -V); do
+	newest=$kernel
+	[ ! -s "${VESPER_ROOT:-}/boot/initrd.img-$kernel" ] || startable=$kernel
+done
+if [ "$newest" = "$startable" ] || [ -z "$startable" ]; then exit 0; fi
+
+# grub-mkconfig sets both: the folder of its library, and the disk of the system.
+. "${pkgdatadir:?}/grub-mkconfig_lib"
+disk=$(grub_get_device_id "${GRUB_DEVICE:?}")
+entry=gnulinux-$startable-advanced-$disk
+case ${GRUB_DISABLE_SUBMENU:-} in y | yes | true) ;; *) entry="gnulinux-advanced-$disk>$entry" ;; esac
+echo "vmlinuz-$newest has no startup file: the menu starts $startable" >&2
+# boot_once: somebody asked for another entry, for the next start only.
+cat <<END
+if [ -z "\${boot_once}" ]; then
+  set default='$entry'
+fi
+END

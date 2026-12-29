@@ -83,6 +83,29 @@ for unit in apt-daily.service apt-daily-upgrade.service apt-daily-upgrade.timer;
 	! grep -i vesper "$work/log" || fail "$unit"
 done
 
+# An update that was cut off: one package half done, and dpkg's list of triggers full of zeros, with
+# which dpkg itself refuses everything.
+[ -L /etc/systemd/system/multi-user.target.wants/vesper-finish-updates.service ] || fail "nothing finishes an update that was cut off"
+[ ! -e /run/vesper-finish-updates ] || fail 'the installation started vesper-finish-updates.service'
+systemd-analyze --man=no verify /usr/lib/systemd/system/vesper-finish-updates.service >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'vesper-finish-updates.service'; }
+finish=/usr/lib/vesper/finish-updates
+! $finish check || fail "something to finish in a whole system: $(dpkg --audit)"
+make cut-off 1 "$work/cut"
+dpkg --unpack "$work"/cut/*.deb >/dev/null
+printf '\0\0\0\0\0\0\0\0' >/var/lib/dpkg/triggers/Unincorp
+if dpkg --configure -a >"$work/log" 2>&1; then fail 'dpkg can do that by itself now'; fi
+$finish check || fail 'nothing to finish'
+$finish >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'not finished'; }
+[ -z "$(dpkg --audit)" ] && [ "$(dpkg-query -W -f '${db:Status-Status}' cut-off)" = installed ] || fail "still open: $(dpkg --audit)"
+! $finish check || fail 'it would be done again'
+grep -q 'libc-bin' "$work/log" || fail "the lost triggers weren't run: $(cat "$work/log")"
+dpkg -P cut-off >/dev/null
+# How the startup files find out whether the system can start (it runs that in the system's folder).
+/usr/lib/systemd/systemd --version >/dev/null || fail 'systemd --version fails'
+grep -q ' /usr/lib/systemd/systemd --version ' /usr/share/initramfs-tools/scripts/init-bottom/vesper-finish-updates || fail 'it asks something else'
+# The startup files are made again, with the part for a system that can't start.
+grep -qx 'activate-noawait update-initramfs' /var/lib/dpkg/info/vesper-updates.triggers || fail "the startup files aren't made again"
+
 # The notice that a restart is needed: on for everybody, and systemd takes it, together with the
 # session it belongs to (units that wait for each other only show then).
 [ -L /etc/systemd/user/graphical-session.target.wants/vesper-restart-notice.path ] || fail "the restart notice isn't on"
