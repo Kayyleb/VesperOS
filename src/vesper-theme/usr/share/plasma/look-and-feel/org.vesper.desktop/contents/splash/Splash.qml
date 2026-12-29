@@ -30,6 +30,7 @@ Item {
 
             anchors.fill: parent
             asynchronous: true
+            retainWhileLoading: true  // when the size of the screen changes
             fillMode: Image.PreserveAspectCrop
             sourceSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
             // The picture in the shape that Plasma chooses for this screen, too.

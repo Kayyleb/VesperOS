@@ -102,15 +102,18 @@ def splash(tokens, info):
     Scene {{
         id: light
 
+        // Changes once, so that the way to light isn't gone again with every later step.
+        readonly property bool canStart: root.stage > 1 && !isLoading
+
         picture: "light"
         sky: "{mode['sky']}"
         ink: "{mode['text']}"
         opacity: 0
 
         OpacityAnimator on opacity {{
-            running: root.stage > 1 && !light.isLoading
+            running: light.canStart
             to: 1
-            duration: Kirigami.Units.longDuration > 1 ? 900 : 1  // 1: animations are off
+            duration: Kirigami.Units.longDuration > 1 ? 500 : 1  // 1: animations are off
             easing.type: Easing.InOutQuad
         }}
     }}
@@ -147,6 +150,7 @@ Item {{
 
             anchors.fill: parent
             asynchronous: true
+            retainWhileLoading: true  // when the size of the screen changes
             fillMode: Image.PreserveAspectCrop
             sourceSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
             // The picture in the shape that Plasma chooses for this screen, too.

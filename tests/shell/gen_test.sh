@@ -1019,6 +1019,8 @@ for token_file, out in (sys.argv[1:3], sys.argv[3:5]):
         assert set(re.findall(r'#[0-9a-fA-F]{6}', code)) == {c for _, *colors in used for c in colors}, \
             f'{path}: colors that are not from the tokens'
         assert code.count('OpacityAnimator') == len(scenes) - 1, f'{path}: way from dark to light'
+        # Bound to the stage itself, it would start again with every step.
+        assert ('running: light.canStart' in code) == (len(scenes) > 1), f'{path}: when the light comes'
         assert not re.search(r'\b(Text|Label|BusyIndicator)\b|kde\.svg|plasma\.svg', code), f'{path}: text or logo'
         assert re.search(r'property int stage\b', code), f'{path}: ksplashqml sets "stage"'
         assert '"file:/usr/share/vesper/start-screen/"' in code, f'{path}: folder of the pictures'

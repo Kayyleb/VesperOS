@@ -77,11 +77,14 @@ grep -qx background=mine.png $vesper/theme.conf.user || fail "an update removed 
 rm $vesper/theme.conf.user
 
 # The start screen, between the login screen and the desktop: both themes' own, which loads
-# without a complaint and finds its pictures, on a wide and on a higher screen.
-install qml-qt6 qml6-module-qtquick-window qml6-module-org-kde-kirigami
+# without a complaint, finds the pictures for a wide and for a higher screen, and ends in the
+# theme's own mode. What it imports itself must have come with the package.
+install qml-qt6 qml6-module-qtquick-window
 for theme in org.vesper.desktop.light org.vesper.desktop; do
 	grep -qx "Theme=$theme" $share/plasma/look-and-feel/$theme/contents/defaults || fail "$theme asks for another start screen"
-	for size in 1920,1080 1920,1200; do
+	case $theme in *.light) mode=light ;; *) mode=dark ;; esac
+	for screen in 1920,1080,16x9 1920,1200,16x10; do
+		size=${screen%,*}
 		cat >"$work/Start.qml" <<QML
 import QtQuick
 Window {
@@ -90,17 +93,25 @@ Window {
         id: loader
         anchors.fill: parent
         source: "file://$share/plasma/look-and-feel/$theme/contents/splash/Splash.qml"
-        onLoaded: item.stage = 6
     }
+    // The steps as ksplashqml counts them, then what is on top.
     Timer {
-        interval: 3000; running: true
-        onTriggered: { console.log("START", loader.status === Loader.Ready ? "ok" : "bad"); Qt.quit() }
+        property int step: 0
+        interval: 300; running: true; repeat: true
+        onTriggered: {
+            step++
+            if (step <= 6) loader.item.stage = step
+            if (step < 10) return
+            const top = loader.item.children[loader.item.children.length - 1]
+            console.log("START", top.opacity, String(top.children[0].source).split("/").pop())
+            Qt.quit()
+        }
     }
 }
 QML
 		HOME=$work/run XDG_RUNTIME_DIR=$work/run QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 \
 			timeout 60 qml6 "$work/Start.qml" >"$work/log" 2>&1 || :
-		grep -q 'START ok' "$work/log" && ! grep -q 'Splash.qml\|Error' "$work/log" ||
+		grep -q "START 1 $mode-${screen##*,}\$" "$work/log" && ! grep -q 'Splash.qml\|Error' "$work/log" ||
 			{ cat "$work/log" >&2; fail "the start screen of $theme at $size"; }
 	done
 done
