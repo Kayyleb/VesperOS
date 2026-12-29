@@ -10,6 +10,7 @@
 import QtQuick
 import QtTest
 
+import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 import org.kde.plasma.workspace.dbus as DBus
@@ -109,20 +110,30 @@ Item {
             verify(behind, "no veil");
             verify(behind.visible && behind.z < 0);
             tryCompare(bar.contentItem, "width", 400);
-            behind.place();
             compare(behind.x, 300 - behind.softSide);
             compare(behind.x + behind.width, 400);
             compare(behind.height, 32);
             // Another icon in the tray, a larger screen.
             cell.x = 280;
-            tryCompare(behind, "x", 280 - behind.softSide);
+            compare(behind.x, 280 - behind.softSide);
             compare(behind.x + behind.width, 400);
             bar.width = 500;
             tryVerify(() => behind.x + behind.width === 500);
-            // From right to left the widgets are at the left.
+            // A narrow bar, where the widgets take more than half: still to the end.
             cell.x = 100;
-            tryCompare(behind, "x", 0);
+            compare(behind.x, 100 - behind.softSide);
+            compare(behind.x + behind.width, 500);
+            // From right to left the widgets are at the left.
+            behind.mirrored = true;
+            compare(behind.x, 0);
             compare(behind.width, 120 + behind.softSide);
+            behind.mirrored = false;
+            // Removed in Plasma's menu, and Undo.
+            button.parent = null;
+            tryVerify(() => !behind.visible);
+            button.parent = cell;
+            tryVerify(() => behind.visible && behind.parent === bar.contentItem);
+            compare(behind.x, 100 - behind.softSide);
             // Where the bar has its background there is none.
             bar.opacityMode = 1;
             verify(!behind.visible);
@@ -146,14 +157,28 @@ Item {
             const cell = place(button, 300);
             const behind = veil();
             tryCompare(bar.contentItem, "width", 400);
-            behind.place();
             // On black, what is seen is the veil's color times its strength.
             bar.color = "#000000";
             const share = (x, y) => grabImage(behind).red(x, y) / 255 / behind.veilColor.r;
-            tryVerify(() => Math.abs(share(200 - behind.x + 150, 10) - behind.strength) < 0.02, 5000, "as strong as it says");
-            verify(Math.abs(share(300 - behind.x, 23) - behind.strength) < 0.02, "down to the letters' feet");
+            const middle = 100;
+            tryVerify(() => Math.abs(share(middle, 10) - behind.strength) < 0.02, 5000, "as strong as it says");
+            // The bar's widgets are from 4 to 28.
+            verify(Math.abs(share(behind.softSide, 27) - behind.strength) < 0.02, "down to the letters' feet");
             verify(share(0, 10) < 0.05);
-            verify(share(300 - behind.x, 31) < 0.15);
+            verify(share(middle, 31) < 0.15);
+            // Another color scheme.
+            behind.Kirigami.Theme.backgroundColor = "#400000";
+            tryVerify(() => Math.abs(grabImage(behind).red(middle, 10) - 64 * behind.strength) < 3, 5000, "the old color");
+            // Wider while the bar is opaque: soft where the new end is, once it is seen again.
+            bar.opacityMode = 1;
+            cell.x = 200;
+            wait(50);
+            bar.opacityMode = 0;
+            behind.Kirigami.Theme.backgroundColor = "#ff0000";
+            tryVerify(() => Math.abs(share(behind.softSide, 10) - behind.strength) < 0.02 && share(0, 10) < 0.05);
+            // And from right to left.
+            behind.mirrored = true;
+            tryVerify(() => Math.abs(share(1, 10) - behind.strength) < 0.02 && share(behind.width - 1, 10) < 0.05);
             button.destroy();
             cell.destroy();
             bar.width = 100;

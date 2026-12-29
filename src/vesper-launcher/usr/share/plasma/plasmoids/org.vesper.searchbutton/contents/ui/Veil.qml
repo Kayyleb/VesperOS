@@ -20,40 +20,34 @@ Canvas {
     // The item it begins at.
     required property Item beside
 
-    // The strongest it gets, and how long its ends are.
+    // From right to left the widgets are at the left end.
+    property bool mirrored: Qt.application.layoutDirection === Qt.RightToLeft
+    onMirroredChanged: requestPaint()
+
+    // The strongest it gets, and how long its ends are. Below it is the bar's margin, where no text is.
     readonly property real strength: 0.7
     readonly property int softSide: 72
-    readonly property int softBelow: 8
+    readonly property int softBelow: 4
 
     Kirigami.Theme.inherit: false
     Kirigami.Theme.colorSet: Kirigami.Theme.Window
-    readonly property color veilColor: Kirigami.Theme.alternateBackgroundColor
+    readonly property color veilColor: Kirigami.Theme.backgroundColor
     onVeilColorChanged: requestPaint()
+    // Canvas doesn't paint again by itself if its size changed while it was hidden.
+    onVisibleChanged: if (visible) requestPaint()
 
-    // To the end that beside is nearer to: the left one where the script goes from right to left.
-    property bool toLeft: false
-    onToLeftChanged: requestPaint()
-    // Where beside is: its parents move, and don't tell it.
-    function place() {
-        if (!parent || !beside)
-            return;
-        const from = beside.mapToItem(parent, 0, 0).x;
-        toLeft = from + beside.width / 2 < parent.width / 2;
-        x = toLeft ? 0 : from - softSide;
-        width = toLeft ? from + beside.width + softSide : Math.max(1, parent.width - x);
-    }
-    Component.onCompleted: place()
-    onParentChanged: place()
-    Connections {
-        target: veil.beside.parent
-        function onXChanged() { Qt.callLater(veil.place) }
-    }
-    Connections {
-        target: veil.parent
-        function onWidthChanged() { Qt.callLater(veil.place) }
+    // Where beside is in the window: the sum of all x above it, so that this changes with each of them.
+    // (mapToItem() wouldn't, and would count Plasma's animations of a moved widget too.)
+    readonly property real from: {
+        let sum = 0;
+        for (let item = beside; item && item !== parent; item = item.parent)
+            sum += item.x;
+        return sum;
     }
 
     z: -1
+    x: mirrored ? 0 : from - softSide
+    width: mirrored ? from + beside.width + softSide : Math.max(1, (parent ? parent.width : 0) - x)
     height: parent ? parent.height : 1
 
     onPaint: {
@@ -68,7 +62,7 @@ Canvas {
         ctx.fillRect(0, 0, width, height);
         // Its end to the empty side comes gradually.
         ctx.globalCompositeOperation = "destination-in";
-        const across = toLeft ? ctx.createLinearGradient(width, 0, width - softSide, 0) : ctx.createLinearGradient(0, 0, softSide, 0);
+        const across = mirrored ? ctx.createLinearGradient(width, 0, width - softSide, 0) : ctx.createLinearGradient(0, 0, softSide, 0);
         across.addColorStop(0, "rgba(0, 0, 0, 0)");
         across.addColorStop(1, "rgba(0, 0, 0, 1)");
         ctx.fillStyle = across;

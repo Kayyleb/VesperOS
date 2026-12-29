@@ -442,9 +442,9 @@ def light(color):
 
 veil = Path('src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.searchbutton/contents/ui/Veil.qml').read_text()
 strength = float(re.search(r'readonly property real strength: ([0-9.]+)', veil)[1])
-assert 'veilColor: Kirigami.Theme.alternateBackgroundColor' in veil
+assert 'veilColor: Kirigami.Theme.backgroundColor' in veil
 for mode, tokens in json.loads(Path('design/tokens.json').read_text())['modes'].items():
-    text, over = ([int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)] for color in (tokens['text'], tokens['surface']['window_alt']))
+    text, over = ([int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)] for color in (tokens['text'], tokens['surface']['window']))
     for name, picture in (('black', 0), ('gray', 0.5), ('white', 1)):
         pair = sorted((light(text), light([strength * c + (1 - strength) * picture for c in over])))
         contrast = (pair[1] + 0.05) / (pair[0] + 0.05)

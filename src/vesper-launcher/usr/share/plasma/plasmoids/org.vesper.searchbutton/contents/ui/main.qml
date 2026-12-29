@@ -39,7 +39,8 @@ PlasmoidItem {
         value: PlasmaCore.Types.NoBackground
         when: root.clear
     }
-    // The button is the first of the bar's widgets, after the empty space.
+    // As Vesper sets the bar up, the button is the first of its widgets, after the empty space. One that
+    // somebody puts before it has no veil.
     Veil {
         parent: root.Window.window ? root.Window.window.contentItem : null
         visible: root.clear
