@@ -1,17 +1,18 @@
 #!/bin/sh
-# finish-updates [check]
+# finish-updates [check|early]
 #
 # After the power went out in the middle of an update: finishes it before anybody logs in.
 # Otherwise programs may be half old and half new, and neither Discover nor apt installs anything
 # until somebody has typed the right commands. vesper-finish-updates.service runs this at the start.
 #
 #   check   exit 0 if there is something to finish, 1 if not: nearly always, and within moments
+#   early   from the startup files, where less works: what fails there is tried again by the service
 #
 # What is needed was downloaded before the update began, so it works without a network. It never
-# removes a package. What can't be finished is tried again only once something has changed, or
-# every start would take minutes. The journal has the details.
+# removes a package. What can't be finished, or takes too long, is tried again only once other
+# packages are half done, or every start would take minutes. The journal has the details.
 #
-# VESPER_ROOT (default empty) prefixes /var; tests use it, with fake commands.
+# VESPER_ROOT (default empty) prefixes /var and /dev; tests use it, with fake commands.
 #
 # Author: Kayyleb
 # Created: 2026-12-29
@@ -32,15 +33,37 @@ notes() {
 	return 1
 }
 unfinished() { notes || [ -n "$(half_done)" ]; }
+# All of that, to see whether it is still the same.
+state() {
+	half_done
+	(cd "$dpkg/updates" && ls)
+}
 
 if [ "${1:-}" = check ]; then
 	unfinished || exit 1
-	notes || [ ! -e "$gave_up" ] || [ "$(half_done)" != "$(cat "$gave_up")" ]
+	[ ! -e "$gave_up" ] || [ "$(state)" != "$(cat "$gave_up")" ]
 	exit
 fi
 
-# The startup screen, if there is one, says why it takes longer.
-say() { plymouth display-message --text="$1" 2>/dev/null || :; }
+give_up() {
+	if [ "${1:-}" != early ]; then
+		mkdir -p "${gave_up%/*}"
+		state >"$gave_up"
+	fi
+	echo 'not everything could be finished' >&2
+	exit 1
+}
+# The time limit of the service, or of the startup files.
+trap 'give_up "$@"' TERM
+
+# The startup screen says why it takes longer, or the console, if there is none.
+say() {
+	if plymouth --ping 2>/dev/null; then
+		plymouth display-message --text="$1" || :
+	elif [ -n "$1" ]; then
+		{ echo "$1" >"${VESPER_ROOT:-}/dev/console"; } 2>/dev/null || :
+	fi
+}
 say 'Finishing an update that was cut off. This can take a few minutes.'
 echo 'an update was cut off:'
 half_done
@@ -67,11 +90,6 @@ if [ -n "$everything" ]; then
 	dpkg --force-confdef --force-confold --configure -a || :
 fi
 say ''
-if unfinished; then
-	mkdir -p "${gave_up%/*}"
-	half_done >"$gave_up"
-	echo 'not everything could be finished' >&2
-	exit 1
-fi
+if unfinished; then give_up "$@"; fi
 rm -f "$gave_up"
 echo 'finished'

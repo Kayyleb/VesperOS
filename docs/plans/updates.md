@@ -363,27 +363,32 @@ misses files that maintainer scripts create).
     it is: apps close at the latest when somebody logs out.
 
 - An update that was cut off (#171), whatever installed it. Tried by taking the power from small
-  Debian 13 machines in QEMU at some 80 moments of an update with 95 packages (kernel, systemd, libc and GRUB
+  Debian 13 machines in QEMU, some 80 times, at different moments of an update with 95 packages (kernel, systemd, libc and GRUB
   among them), 1 to 36 seconds after it began:
   - nearly all of them started again, with the old kernel or the new one: the new one is only in the
     boot menu once its startup file is there. One didn't: between the packages `systemd` and
     `libsystemd-shared` there is a fraction of a second in which `init` finds a library of the other
     version, and the kernel stops;
-  - packages stay half done, nearly always. Then Discover and `apt` install nothing until somebody types
-    `dpkg --configure -a`, and programs can be half old and half new. unattended-upgrades helps
+  - packages stay half done, nearly always. Then `apt` and Discover often install nothing until somebody
+    types `dpkg --configure -a`, and programs can be half old and half new. unattended-upgrades helps
     itself, but only while dpkg's notes (`/var/lib/dpkg/updates`) are left, and once a day;
   - once, dpkg's list of triggers was full of zeros. After that dpkg does nothing at all, that
     command included.
 
   So `vesper-finish-updates.service` finishes it at the next start, before the login screen, without a
   network: `dpkg --configure -a`, `apt-get -f install` with what was downloaded, never removing a
-  package. What it can't finish is in the journal, and is tried again only once something has
-  changed. The startup screen says why it takes longer.
+  package. What it can't finish within 15 minutes is in the journal, and is tried again only once
+  other packages are half done. The startup screen says why it takes longer, or the console where there is
+  none. With it, 40 more machines whose power was cut 1.6 to 26 seconds after the update began all
+  finished it by themselves at the next start.
+
+  It is wanted by `graphical.target`, not by `multi-user.target`: a package whose service starts after
+  `multi-user.target` and is restarted here would otherwise wait for the repair, and the repair for it.
 
   If `init` itself can't run, the same happens a step earlier, in the startup files
   (`init-bottom/vesper-finish-updates`); otherwise that costs one call of `systemd --version`. It needs
   the C library and dpkg in one piece: a cut in the moment when the C library is exchanged is
-  not covered.
+  not covered, and neither is a system with `/var` on a partition of its own.
 - A `/boot` that is too full for the startup file of a new kernel (#171). Debian leaves the kernel half
   installed, and as soon as anything makes the boot menu again, puts it first there all the same: the
   computer stops with a kernel panic. `/etc/grub.d/11_vesper_startable` lets the menu start the newest kernel

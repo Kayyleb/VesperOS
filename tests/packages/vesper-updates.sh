@@ -15,7 +15,7 @@ export DEBIAN_FRONTEND=noninteractive
 work=$(mktemp -d)
 apt-get update -qq
 install() { apt-get install -y -qq --no-install-recommends "$@" </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }; }
-install "$deb" apt-utils systemd
+install "$deb" apt-utils systemd grub-common
 [ -z "$(dpkg --verify vesper-updates)" ] || fail "files differ from the package's"
 
 command=/usr/bin/vesper-security-updates
@@ -85,7 +85,7 @@ done
 
 # An update that was cut off: one package half done, and dpkg's list of triggers full of zeros, with
 # which dpkg itself refuses everything.
-[ -L /etc/systemd/system/multi-user.target.wants/vesper-finish-updates.service ] || fail "nothing finishes an update that was cut off"
+[ -L /etc/systemd/system/graphical.target.wants/vesper-finish-updates.service ] || fail "nothing finishes an update that was cut off"
 [ ! -e /run/vesper-finish-updates ] || fail 'the installation started vesper-finish-updates.service'
 systemd-analyze --man=no verify /usr/lib/systemd/system/vesper-finish-updates.service >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'vesper-finish-updates.service'; }
 finish=/usr/lib/vesper/finish-updates
@@ -103,6 +103,20 @@ dpkg -P cut-off >/dev/null
 # How the startup files find out whether the system can start (it runs that in the system's folder).
 /usr/lib/systemd/systemd --version >/dev/null || fail 'systemd --version fails'
 grep -q ' /usr/lib/systemd/systemd --version ' /usr/share/initramfs-tools/scripts/init-bottom/vesper-finish-updates || fail 'it asks something else'
+# The boot menu, as Debian's own scripts make it, for a new kernel without its startup file: the entry
+# that is chosen instead has to exist. Not with grub-mkconfig, which wants to know the container's disk.
+mkdir -p /boot
+for file in vmlinuz-6.1-new vmlinuz-6.0-old initrd.img-6.0-old; do echo x >"/boot/$file"; done
+printf '#!/bin/sh\necho disk-id\n' >"$work/probe"
+chmod +x "$work/probe"
+for part in 10_linux 11_vesper_startable; do
+	env pkgdatadir=/usr/share/grub grub_probe="$work/probe" GRUB_DEVICE=/dev/x GRUB_DEVICE_BOOT=/dev/x GRUB_DISTRIBUTOR=Vesper "/etc/grub.d/$part" >>"$work/menu" 2>>"$work/log" ||
+		{ cat "$work/log" >&2; fail "$part"; }
+done
+entry=$(sed -n "s/^  set default='\(.*\)'$/\1/p" "$work/menu")
+[ "$entry" = 'gnulinux-advanced-disk-id>gnulinux-6.0-old-advanced-disk-id' ] || { cat "$work/menu" "$work/log" >&2; fail "the menu starts '$entry'"; }
+for id in "${entry%>*}" "${entry#*>}"; do grep -q "menuentry_id_option '$id' {" "$work/menu" || fail "the menu has no $id"; done
+rm /boot/*6.[01]-*
 # The startup files are made again, with the part for a system that can't start.
 grep -qx 'activate-noawait update-initramfs' /var/lib/dpkg/info/vesper-updates.triggers || fail "the startup files aren't made again"
 

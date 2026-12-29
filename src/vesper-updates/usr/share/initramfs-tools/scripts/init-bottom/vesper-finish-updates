@@ -29,13 +29,28 @@ if chroot "$rootmnt" /usr/lib/systemd/systemd --version >/dev/null 2>&1; then ex
 if ! chroot "$rootmnt" "$finish" check 2>/dev/null; then exit 0; fi
 
 echo 'vesper-finish-updates: init cannot run, because an update was cut off. Finishing it.'
+# Not with this script's own surroundings: update-initramfs would write some of them down.
+inside() { chroot "$rootmnt" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$@" </dev/null; }
 for folder in proc sys run; do mount -o bind "/$folder" "$rootmnt/$folder"; done
-chroot "$rootmnt" mount -o remount,rw /
-# A new kernel or boot loader needs these; not every computer has them.
-for folder in /boot /boot/efi; do chroot "$rootmnt" mount "$folder" 2>/dev/null; done
-chroot "$rootmnt" "$finish"
+inside mount -o remount,rw /
+# A new kernel or boot loader is written to these; not every computer has them. The EFI partition's
+# file system isn't in the startup files.
+inside modprobe -a vfat nls_cp437 nls_ascii
+missing=
+for folder in /boot /boot/efi; do
+	if inside findmnt --fstab "$folder" >/dev/null && ! inside mount "$folder"; then missing="$missing $folder"; fi
+done
+# Without /boot, new startup files would end up in the empty folder below it.
+case "$missing " in
+*' /boot '*) echo "vesper-finish-updates: /boot can't be opened, so nothing is done" ;;
+*)
+	[ -z "$missing" ] || echo "vesper-finish-updates: can't open$missing"
+	inside timeout 900 "$finish" early
+	;;
+esac
 sync
-for folder in /boot/efi /boot; do chroot "$rootmnt" umount "$folder" 2>/dev/null; done
-chroot "$rootmnt" mount -o remount,ro /
+for folder in /boot/efi /boot; do inside umount "$folder" 2>/dev/null; done
+# As the startup files had it, unless "rw" is on the kernel's command line.
+[ "${readonly:-y}" != y ] || inside mount -o remount,ro /
 for folder in run sys proc; do umount "$rootmnt/$folder"; done
 exit 0

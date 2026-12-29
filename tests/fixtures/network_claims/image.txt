@@ -41,6 +41,7 @@
 /etc/systemd/system/graphical.target.wants/power-profiles-daemon.service
 /etc/systemd/system/graphical.target.wants/switcheroo-control.service
 /etc/systemd/system/graphical.target.wants/udisks2.service
+/etc/systemd/system/graphical.target.wants/vesper-finish-updates.service
 /etc/systemd/system/hibernate.target.wants/grub-common.service
 /etc/systemd/system/hybrid-sleep.target.wants/grub-common.service
 /etc/systemd/system/multi-user.target.wants/ModemManager.service
@@ -58,7 +59,6 @@
 /etc/systemd/system/multi-user.target.wants/wpa_supplicant.service
 /etc/systemd/system/multi-user.target.wants/zramswap.service
 /etc/systemd/system/multi-user.target.wants/unattended-upgrades.service
-/etc/systemd/system/multi-user.target.wants/vesper-finish-updates.service
 /etc/systemd/system/network-online.target.wants/NetworkManager-wait-online.service
 /etc/systemd/system/sockets.target.wants/systemd-oomd.socket
 /etc/systemd/system/sockets.target.wants/uuidd.socket
