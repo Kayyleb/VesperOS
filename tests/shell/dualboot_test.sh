@@ -981,7 +981,6 @@ for choice in ("manual", "replace", "alongside"):
     sleeping("asleep, " + choice, *beside, states={"sda5": 14, "sda6": 0}, jobs=(clear, make), wrong=sleep, choice=choice)
     sleeping("asleep, BIOS, " + choice, *beside, states={"sda5": 14, "sda6": 0}, jobs=(clear, make), wrong=sleep,
              choice=choice, firmwareType="bios")
-    sleeping("in another language", *beside, states={"sda5": 14, "sda6": 0}, jobs=("„/dev/sda“ aushängen",), wrong=sleep)
     sleeping("the second one, " + choice, *beside, states={"sda5": 0, "sda6": 14}, jobs=(clear, make), wrong="/dev/sda6",
              choice=choice)
     sleeping("formatted, " + choice, windows, ("/dev/sda5", "", True, "ntfs"), boot, closed, states={"sda5": 14},
@@ -995,7 +994,13 @@ sleeping("a disk with a longer name", *away, states={"sda5": 14}, jobs=(*other, 
 # Its disk changes too: only something deleted there, or only Windows made smaller.
 sleeping("deleted beside it", *away, states={"sda5": 14}, jobs=(*other, clear, "Delete partition /dev/sda7"), wrong=sleep)
 sleeping("made smaller", *away, states={"sda5": 14}, jobs=(*other, clear, shrink), wrong=sleep)
+for name in ("„/dev/sda“ aushängen", "파티셔닝 작업을 위해 /dev/sda의 마운트를 모두 해제합니다"):
+    sleeping("in another language", *beside, states={"sda5": 14, "sda6": 0}, jobs=(name,), wrong=sleep)
 sleeping("no list of jobs", *away, states={"sda5": 14}, jobs=None, wrong=sleep)
+assert module.planned_jobs(start + todo(clear)) == ["vesper-espcheck", "Managing auto-mount settings…",
+                                                    "Clearing all temporary mounts…", clear]
+for text in ("", start, start + todo(clear).replace("+wt", "weight"), start + todo(clear).split("Job 1")[0]):
+    assert not module.planned_jobs(text) and module.planned_jobs(text) != [], text
 # Only what changes itself must be without faults.
 for state, wrong in ((13, "faults"), (15, "faults"), (12, message), (16, message), (19, message)):
     sleeping("state %d, beside it" % state, *beside, states={"sda5": state, "sda6": 0}, jobs=(clear, make))

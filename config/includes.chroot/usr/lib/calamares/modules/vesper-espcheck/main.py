@@ -212,16 +212,17 @@ def planned_partitions(log):
 def planned_jobs(log):
     """What the installer is about to do, from its log: it lists the names of all jobs before it
     starts the first one, which is this check. They are translated, but every one that changes a
-    disk or a partition names it. None if there is no such list."""
+    disk or a partition names it. None if there is no such list, or it can't be understood."""
     log = log.rpartition("=== START CALAMARES")[2]
-    _, found, text = log.rpartition(" jobs, total weight ")
-    return re.findall(r'^[^\n]* Job \d+ "(.*)" \+wt ', text, re.MULTILINE) if found else None
+    text = log.rpartition(" jobs, total weight ")[2]
+    return re.findall(r'^[^\n]* Job \d+ "(.*)" \+wt ', text, re.MULTILINE) or None
 
 
 def named(jobs, path):
     """Whether a job names this disk or partition. Every disk that changes is named itself: its
     mounts are cleared first."""
-    return jobs is None or any(re.search(re.escape(path) + r"(?!\w)", job) for job in jobs)
+    # Not \w: Korean puts a letter of its own right behind the name.
+    return jobs is None or any(re.search(re.escape(path) + "(?![0-9A-Za-z_])", job) for job in jobs)
 
 
 class StillMounted(Exception):
