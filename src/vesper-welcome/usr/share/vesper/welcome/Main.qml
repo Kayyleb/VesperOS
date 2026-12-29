@@ -6,7 +6,7 @@
 // alternative; below them Back and the page dots. No two controls on a page do the same
 // thing. The modes come from KDE's Welcome Center; written anew, no KDE file is used.
 //
-// Run by Qt's qml runtime through /usr/local/bin/vesper-welcome, which passes the mode:
+// Run by Qt's qml runtime through /usr/bin/vesper-welcome, which passes the mode:
 //   --live | (nothing: first login), --reopened (started by hand: every page is shown),
 //   --installer (the installer's launcher exists on this system), --report-shown (started at
 //   login: record that it was seen once it is on screen).

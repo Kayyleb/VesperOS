@@ -45,7 +45,7 @@ translations change, and Debian's one patch adds a build dependency.
 
 - **Build a Vesper app, from KDE's design, not a fork or KDE's distro hooks.** One QML
   window on `qml6` and Kirigami, like Vesper Settings, at `/usr/share/vesper/welcome/`,
-  started by `/usr/local/bin/vesper-welcome`. No compiled code. Taken from KDE's Welcome
+  started by `/usr/bin/vesper-welcome`. No compiled code. Taken from KDE's Welcome
   Center as design, written anew: its modes (live, first login), its page dots, its
   use of plasma-nm's QML module (`org.kde.plasma.networkmanagement`, `NetworkStatus`,
   behind a Loader with a fallback) and the live installer button. No KDE file is copied

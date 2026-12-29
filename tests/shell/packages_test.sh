@@ -42,6 +42,7 @@ PATCHED = {"calamares": "Jonathan Carter <jcc@debian.org>"}
 # They are spread over a dozen packages, so one that isn't here must be looked up.
 PLASMA = {
     "org.kde.plasma.core": "plasma-desktoptheme",
+    "org.kde.plasma.networkmanagement": "plasma-nm",
     "org.kde.plasma.plasma5support": "qml6-module-org-kde-plasma-plasma5support",
     "org.kde.plasma.plasmoid": "plasma-workspace",  # built into plasmashell
     "org.kde.plasma.private.kicker": "plasma-workspace",
@@ -81,14 +82,16 @@ for package in packages:
     dates = [parsedate_to_datetime(date) for date in re.findall(r"^ -- .*>  (.*)$", read("changelog"), re.M)]
     check(len(dates) == len(entries) and dates == sorted(set(dates), reverse=True), "changelog dates must go up")
 
-    # Not /usr/local, and nothing in /etc that dpkg would ask about, but for GRUB, which reads
-    # its settings nowhere else.
+    # Not /usr/local, and nothing in /etc that dpkg would ask about, but for what is read nowhere
+    # else: GRUB's settings, and the programs that start at login.
+    in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
+              "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
-            check(not re.search(r"(^|\s)/?(etc|usr/local)\b", read(name), re.M) or package == "vesper-branding",
+            check(not re.search(r"(^|\s)/?(etc|usr/local)\b", read(name), re.M) or in_etc,
                   f"debian/{name}: only /usr")
     etc = [str(p.relative_to(debian.parent)) for p in debian.parent.glob("etc/**/*") if p.is_file()]
-    check(etc == (["etc/default/grub.d/vesper.cfg"] if package == "vesper-branding" else []), f"files in /etc: {etc}")
+    check(etc == in_etc, f"files in /etc: {etc}")
     for script in ("preinst", "postinst", "prerm", "postrm"):
         if (debian / script).exists():
             check(re.search(r"^set -e$", read(script), re.M) and read(script).endswith("\n#DEBHELPER#\n"),
@@ -145,7 +148,9 @@ for package in packages:
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
-             "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
+             "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"},
+             "vesper-welcome": {"dbus-bin", "kde-cli-tools", "libkf6config-bin", "libkf6kcmutils-bin", "plasma-workspace",
+                                "qt6-svg-plugins", "vesper-settings"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
     if package == "vesper-settings":
@@ -164,7 +169,7 @@ for package in packages:
 
     check(Path(f"tests/packages/{package}.sh").is_file(), "no installation test in tests/packages")
 
-assert (made["vesper-theme"], made["vesper-branding"], made["vesper-launcher"]) == (5, 1, 1), made
+assert [made[f"vesper-{name}"] for name in ("theme", "branding", "launcher", "welcome")] == [5, 1, 1, 2], made
 
 # The Makefile: the file list is made on this computer; only fetching has the network.
 def make(*args):

@@ -107,7 +107,8 @@ count=$(grep '^/' "$image" | sed 's|^/etc/cron\.|cron cron.|; s|.*/systemd/\([a-
 [ "$count" -gt 100 ] || fail "image.txt gave only $count names"
 grep -q ": $count things start by themselves, all known" "$work/out" || fail "expected $count: $(cat "$work/out")"
 [ "$before" = "$(snapshot)" ] || fail 'the hook changed the image'
-for f in config/includes.chroot/etc/xdg/autostart/*.desktop; do
+for f in config/includes.chroot/etc/xdg/autostart/*.desktop src/*/etc/xdg/autostart/*.desktop; do
+	[ -e "$f" ] || continue
 	grep -qx "/etc/xdg/autostart/${f##*/}" "$image" || fail "${f##*/} is not in image.txt"
 done
 echo "PASS: all $count things that start by themselves in our image are known"

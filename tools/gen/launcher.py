@@ -26,7 +26,7 @@ import tokens as T  # noqa: E402
 OUT = os.path.join(T.ROOT, "src", "vesper-launcher", "usr", "share", "plasma", "plasmoids",
                    "org.vesper.launcher", "contents", "ui", "Tokens.qml")
 
-WELCOME_OUT = os.path.join(T.ROOT, "config", "includes.chroot", "usr", "share", "vesper",
+WELCOME_OUT = os.path.join(T.ROOT, "src", "vesper-welcome", "usr", "share", "vesper",
                            "welcome", "Tokens.qml")
 
 # Prototype section 3 sizes, in logical pixels.

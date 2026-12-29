@@ -1,3 +1,10 @@
+vesper-launcher (0.1.5-1+deb13) trixie; urgency=medium
+
+  * The script that writes the launcher's colors knows where Welcome's
+    package keeps its own. Nothing in this package changes
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 07:27:08 +0000
+
 vesper-launcher (0.1.4-1+deb13) trixie; urgency=medium
 
   * Enter and a click open a result as soon as it is shown, without waiting

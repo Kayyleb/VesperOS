@@ -29,7 +29,7 @@ for f in "$qml" "$pages/Tokens.qml" "$pages/NetworkProbe.qml" "$pages/mark-light
 	"$entry" "$autostart"; do
 	[ -f "$f" ] || fail "missing $f"
 done
-for prog in usr/local/bin/vesper-welcome usr/lib/vesper/raise-window; do
+for prog in usr/bin/vesper-welcome usr/lib/vesper/raise-window; do
 	[ -x "$root/$prog" ] || fail "missing $root/$prog"
 done
 grep -qx 'Exec=vesper-welcome --autostart' "$autostart" || fail "$autostart does not run vesper-welcome --autostart"

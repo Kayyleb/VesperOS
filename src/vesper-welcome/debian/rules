@@ -1,0 +1,25 @@
+#!/usr/bin/make -f
+# rules
+#
+# How vesper-welcome's Debian package is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+
+export PYTHONDONTWRITEBYTECODE := 1
+
+%:
+	dh $@
+
+# Its colors, icon and copies of the logo come from design/tokens.json: the ones here must be
+# what that gives. The generators also write the launcher's and the logo's own files, which
+# belong to other packages.
+override_dh_auto_build:
+	python3 tools/gen/launcher.py --out debian/generated/launcher.qml \
+		--welcome-out debian/generated/Tokens.qml
+	cmp debian/generated/Tokens.qml usr/share/vesper/welcome/Tokens.qml
+	python3 tools/gen/logo.py --out debian/generated/logo --icons debian/generated/icons \
+		--welcome debian/generated/welcome
+	set -e; cd debian/generated/welcome; find . -type f | while read -r file; do \
+		cmp "$$file" "$(CURDIR)/usr/share/$$file"; done

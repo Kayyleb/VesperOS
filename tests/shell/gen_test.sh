@@ -32,6 +32,7 @@ committed_lookandfeel="$theme/plasma/look-and-feel"
 committed_plasmatheme="$theme/plasma/desktoptheme/Vesper"
 committed_branding=config/includes.chroot/etc/calamares/branding/vesper
 committed_icons="$share/icons/hicolor/scalable/apps"
+committed_welcome=src/vesper-welcome/usr/share
 committed_logo_icon=src/vesper-branding/usr/share/icons/hicolor/scalable/apps
 committed_bootloaders=config/bootloaders
 finish=src/vesper-theme/wallpapers.sh
@@ -165,8 +166,8 @@ PY
 logo_committed() {
     compare_outputs "$1" "$committed_logo"
     compare_outputs "$2" "$committed_logo_icon" 'vesper.svg'
-    compare_outputs "$3/icons/hicolor/scalable/apps" "$committed_icons" 'vesper-welcome.svg'
-    compare_outputs "$3/vesper/welcome" "$share/vesper/welcome" 'mark-*.svg'
+    compare_outputs "$3/icons/hicolor/scalable/apps" "$committed_welcome/icons/hicolor/scalable/apps" 'vesper-welcome.svg'
+    compare_outputs "$3/vesper/welcome" "$committed_welcome/vesper/welcome" 'mark-*.svg'
 }
 
 check_logo_svg() {
@@ -1715,7 +1716,7 @@ welcome_tokens() {
     # The Welcome app's Tokens.qml comes out of the same generator as the launcher's.
     output="$work/welcome-Tokens.qml"
     python3 -B tools/gen/launcher.py --tokens "$tokens" --out "$work/launcher-Tokens.qml" --welcome-out "$output" >/dev/null
-    cmp "$output" "$share/vesper/welcome/Tokens.qml"
+    cmp "$output" "$committed_welcome/vesper/welcome/Tokens.qml"
     python3 - "$tokens" "$output" <<'PY'
 import json
 import re
@@ -1795,7 +1796,7 @@ make_gen_outputs() {
         cat "$work/make-gen.log" "$work/make-gen.stderr"
         return 1
     }
-    logo_committed "$staging/$committed_logo" "$staging/$committed_logo_icon" "$staging/$share"
+    logo_committed "$staging/$committed_logo" "$staging/$committed_logo_icon" "$staging/$committed_welcome"
     installer_committed "$staging/$committed_branding" "$staging/$committed_icons"
     # All the theme package's generated files, where the package takes them from.
     for part in color-schemes plasma wallpapers; do
