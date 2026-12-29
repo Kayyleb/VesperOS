@@ -66,7 +66,8 @@ edit "$brand/branding.desc" "s/@VERSION@/$version/g"
 ! grep -q '@VERSION@' "$brand/branding.desc" || fail "@VERSION@ left in branding.desc"
 
 # settings.conf: use the Vesper branding, define Vesper's own steps (instances:), and run
-# four of them on the installed system. Two are for an encrypted disk
+# five of them. One keeps the screen reader on for the new account (after displaymanager, which
+# follows users). The other four work on the installed system. Two are for an encrypted disk
 # (usr/lib/vesper/disk-unlock): one completes what the fstab step wrote, before anything
 # reads it, and one checks what the initramfs step made. The other two run before Calamares
 # unmounts it (after the bootloader step): the UEFI fallback boot path
@@ -80,7 +81,7 @@ if ! grep -qx '  - shellprocess@vesper_cleanup' "$settings"; then
 	cat "$settings.tmp" > "$settings"
 	rm "$settings.tmp"
 fi
-for step in fstab:crypttab initramfs:unlock_check; do
+for step in fstab:crypttab displaymanager:screen_reader initramfs:unlock_check; do
 	after=${step%:*}
 	step=shellprocess@vesper_${step#*:}
 	[ "$(grep -c "^  - $after\$" "$settings")" -eq 1 ] || fail "no single '  - $after' step in $settings"
@@ -99,6 +100,9 @@ instances:
 - id: vesper_crypttab
   module: shellprocess
   config: shellprocess_vesper_crypttab.conf
+- id: vesper_screen_reader
+  module: shellprocess
+  config: shellprocess_vesper_screen_reader.conf
 - id: vesper_unlock_check
   module: shellprocess
   config: shellprocess_vesper_unlock_check.conf
@@ -114,7 +118,7 @@ instances:
 EOF
 fi
 grep -qx 'branding: vesper' "$settings" || fail "branding not set in $settings"
-for step in crypttab unlock_check efi_fallback cleanup; do
+for step in crypttab screen_reader unlock_check efi_fallback cleanup; do
 	[ "$(grep -c "^  - shellprocess@vesper_$step\$" "$settings")" -eq 1 ] ||
 		fail "$step step not added exactly once in $settings"
 	# An instances: block that was already there (not ours) would skip ours above.
@@ -133,6 +137,13 @@ order=$(awk '/^  - / { sub(/^  - /, ""); if (last == "fstab" || last == "initram
 order=$(awk '/^  - (fstab|bootloader-config|initramfs|bootloader|shellprocess@vesper_cleanup)$/ { sub(/^  - /, ""); printf "%s ", $0 }' "$settings")
 [ "$order" = "fstab bootloader-config bootloader initramfs shellprocess@vesper_cleanup " ] ||
 	fail "the installer's steps have another order in $settings: $order"
+order=$(awk '/^- exec:$/ { on = 1; next } /^- / { on = 0 }
+	on && /^  - (users|displaymanager|shellprocess@vesper_screen_reader)$/ { sub(/^  - /, ""); printf "%s ", $0 }' "$settings")
+[ "$order" = "users displaymanager shellprocess@vesper_screen_reader " ] ||
+	fail "the step for the screen reader does not come after the new account in $settings (order: $order)"
+[ -x "$root/usr/lib/vesper/keep-screen-reader" ] || fail "missing $root/usr/lib/vesper/keep-screen-reader"
+grep -q '"rm -f /usr/lib/vesper/keep-screen-reader"' "$cal/modules/shellprocess_vesper_cleanup.conf" ||
+	fail 'the cleanup step does not remove /usr/lib/vesper/keep-screen-reader'
 [ -x "$root/usr/lib/vesper/disk-unlock" ] || fail "missing $root/usr/lib/vesper/disk-unlock"
 grep -q '"rm -f /usr/lib/vesper/disk-unlock"' "$cal/modules/shellprocess_vesper_cleanup.conf" ||
 	fail 'the cleanup step does not remove /usr/lib/vesper/disk-unlock'

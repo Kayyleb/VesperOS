@@ -1,0 +1,29 @@
+#!/bin/sh
+# keep-screen-reader ROOT USER
+#
+# An installation made with the screen reader on: turn it on for the new account too, or the
+# first login would be silent. The installer runs this in the live session
+# (shellprocess_vesper_screen_reader.conf), with the folder the new system is in and the name of
+# the account it made. With the screen reader off it does nothing.
+#
+# It asks whether Orca runs. KDE's own setting for it (kaccessrc) says nothing here: the shortcut
+# Meta+Alt+S starts Orca without saving that (#257).
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -eu
+
+fail() {
+	echo "keep-screen-reader: $*" >&2
+	exit 1
+}
+
+[ $# = 2 ] && [ -d "$1/etc" ] && [ -n "$2" ] || fail 'usage: keep-screen-reader ROOT USER'
+pgrep -x orca >/dev/null || exit 0
+home=$(awk -F: -v user="$2" '$1 == user { print $6 }' "$1/etc/passwd")
+[ -n "$home" ] || fail "there is no account $2"
+# As the account itself, so that the file and its folder belong to it.
+chroot "$1" runuser -u "$2" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+	kwriteconfig6 --file kaccessrc --group ScreenReader --key Enabled true || fail 'cannot save the setting'
+echo "keep-screen-reader: on for $2"
