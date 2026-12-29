@@ -257,9 +257,9 @@ assert keys[:len(tokens('if (inputMethodComposing) { return; }'))] == tokens('if
 switch = body(keys, 'switch (event.key)')
 locate(switch, 'case Qt.Key_Return: case Qt.Key_Enter: win.runSelected(); event.accepted = true; break;')
 locate(switch, 'case Qt.Key_Escape: win.dismiss(); event.accepted = true; break;')
-locate(switch, 'default: event.accepted = win.moveSelection(event.key)')
+locate(switch, 'default: event.accepted = win.moveSelection(event.key, event.isAutoRepeat)')
 assert not {'Key_Left', 'Key_Right', 'Key_Up', 'Key_Down'}.intersection(switch), 'arrows must reach moveSelection'
-move = body(window, 'function moveSelection(key)')
+move = body(window, 'function moveSelection(key, repeated)')
 listing = body(move, 'if (searching)')
 locate(listing, 'const n = resultCount')
 locate(listing, '''if (key === Qt.Key_Down) { selected = (selected + 1) % n; }
@@ -582,6 +582,9 @@ for scheme in schemes:
 files = qml.split('id: filesButton\n')[1].split('id: powerButton\n')[0]
 code = re.sub(r'//.*', '', files)
 assert 0 < code.index('win.dismiss()') < code.index('Qt.openUrlExternally(')
+
+# A held Enter presses a button once.
+assert 'if (!event.isAutoRepeat) {\n                                (onFiles ? filesButton : powerButton).click();' in qml
 
 # The names in the last column stay clear of the scroll bar.
 assert 'QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: gridBar }' in qml
