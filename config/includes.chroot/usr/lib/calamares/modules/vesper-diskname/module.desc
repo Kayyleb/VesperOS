@@ -1,0 +1,13 @@
+# module.desc
+#
+# Vesper: gives the opened encrypted disk a name that a person knows, between "partition" and
+# "mount". 0400-installer.hook.chroot puts it in settings.conf.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+---
+type:       "job"
+name:       "vesper-diskname"
+interface:  "python"
+script:     "main.py"

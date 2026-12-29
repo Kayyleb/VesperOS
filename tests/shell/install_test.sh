@@ -884,7 +884,7 @@ case "$tool $*" in
     ! fault no-dpkg ;;
 'dpkg --audit') if fault audit; then echo 'packages are only half configured'; fi ;;
 'apt-get check') ! fault apt ;;
-'findmnt -nro SOURCE /') if fault no-findmnt; then exit 1; elif fault plain-root; then echo /dev/vda2; else echo /dev/mapper/luks-1; fi ;;
+'findmnt -nro SOURCE /') if fault no-findmnt; then exit 1; elif fault plain-root; then echo /dev/vda2; elif fault long-name; then echo /dev/mapper/luks-1; else echo /dev/mapper/Vesper; fi ;;
 'findmnt -nro FSTYPE /boot/efi') echo vfat ;;
 'findmnt -nro FSTYPE /boot') if ! fault no-boot; then echo ext4; fi ;;
 'lsblk -ndpo PKNAME /dev/vda5') echo /dev/vda ;;
@@ -899,7 +899,7 @@ case "$tool $*" in
     rm "$1/"* "$GUEST_ROOT/mounted" ;;
 'findmnt -nro SOURCE /boot') if [ -n "${neighbour_table:-}" ]; then echo /dev/vda5; elif fault closed-boot; then echo /dev/mapper/luks-2; else echo /dev/vda2; fi ;;
 'findmnt -nro TARGET -T /swapfile') if fault swap-elsewhere; then echo /data; else echo /; fi ;;
-'cryptsetup status /dev/mapper/luks-1') printf '%s\n' '/dev/mapper/luks-1 is active and is in use.' '  type:    LUKS2' '  device:  /dev/vda3' ;;
+'cryptsetup status /dev/mapper/Vesper') printf '%s\n' '/dev/mapper/Vesper is active and is in use.' '  type:    LUKS2' '  device:  /dev/vda3' ;;
 'cryptsetup luksDump /dev/vda3')
     ! fault no-header || exit 1
     if fault luks1; then echo 'Version:        1'; else printf 'LUKS header information\nVersion:       \t2\n'; fi
@@ -907,7 +907,7 @@ case "$tool $*" in
     printf 'Keyslots:\n  0: luks2\n\tPBKDF:      %s\n' "$kind"
     if fault two-keys; then printf '  1: luks2\n\tPBKDF:      argon2id\n'; fi
     printf 'Digests:\n  0: pbkdf2\n' ;;
-'dmsetup table /dev/mapper/luks-1') echo "0 1 crypt aes-xts-plain64 :64:logon:x 0 254:3 32768$(fault no-discard || echo ' 1 allow_discards')" ;;
+'dmsetup table /dev/mapper/Vesper') echo "0 1 crypt aes-xts-plain64 :64:logon:x 0 254:3 32768$(fault no-discard || echo ' 1 allow_discards')" ;;
 'lsinitramfs '*) echo cryptroot/crypttab; if fault key-in-initrd; then echo crypto_keyfile.bin; fi; ! fault no-lsinitramfs ;;
 'busctl call '*' CanHibernate') if fault hibernates; then echo 's "yes"'; else echo 's "na"'; fi; ! fault no-logind ;;
 'du -ckL '*) printf '12000\t/boot/vmlinuz-6.12\n110000\t/boot/initrd.img-6.12\n122000\ttotal\n' ;;
@@ -1001,7 +1001,7 @@ for name in $(sed -n "s/^checks='\(.*\)'$/\1/p" tests/boot/install-guest.sh); do
 	[ "$said" = "ok: $name" ] || fail "a good system: $said"
 done
 for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:live-left' 'packages:half installed:half' \
-	'packages:dpkg --audit:audit' 'packages:apt-get check:apt' 'encryption:not encrypted:plain-root' \
+	'packages:dpkg --audit:audit' 'packages:apt-get check:apt' 'encryption:not encrypted:plain-root' 'encryption:is called luks-1, not Vesper:long-name' \
 	'encryption:swap on /dev/vda3, not on:plain-swap' 'encryption:no swap file is on:no-swap' 'encryption:asked for again:asked-again' \
 	'encryption:/swapfile is not on:swap-elsewhere' 'encryption:not LUKS2:luks1' 'encryption:with Argon2id: pbkdf2:weak' \
 	'encryption:with Argon2id: argon2id argon2id:two-keys' 'encryption:which space is free:no-discard' \

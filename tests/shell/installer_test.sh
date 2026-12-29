@@ -31,9 +31,11 @@ cp "$includes/$icon" "$baseline/$icon"
 printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
 
 espcheck=usr/lib/calamares/modules/vesper-espcheck
+diskname=usr/lib/calamares/modules/vesper-diskname
 fallback=usr/lib/vesper/efi-fallback
 unlock=usr/lib/vesper/disk-unlock
-for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock"; do
+for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$diskname/module.desc" "$diskname/main.py" \
+    "$fallback" "$unlock"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
@@ -383,6 +385,9 @@ check_success() {
         -e '/^- exec:$/a\
   - vesper-espcheck@plan
 ' \
+        -e '/^  - mount$/i\
+  - vesper-diskname
+' \
         -e '/^  - mount$/a\
   - vesper-espcheck
 ' \
@@ -554,13 +559,16 @@ installed_sources() {
 
 reject_hook() {
     target=$work/$1
-    if [ "$1" = missing-helper ]; then target=$target-${3##*/}; fi
+    if [ "$1" = missing-helper ]; then target=$target-$(printf %s "$3" | tr / -); fi
     cp -R "$baseline" "$target"
     settings=$target/etc/calamares/settings.conf
     case $1 in
         missing-settings) rm "$settings" ;;
-        no-mount|duplicate-mount|late-mount-with-espcheck|unpack-first|misplaced-espcheck|late-plan)
+        no-mount|duplicate-mount|late-mount-with-espcheck|unpack-first|misplaced-espcheck|late-plan|late-diskname)
             case $1 in
+                late-diskname) edit='/^  - mount$/a\
+  - vesper-diskname
+' ;;
                 no-mount) edit='/^  - mount$/d' ;;
                 duplicate-mount) edit='/^  - mount$/p' ;;
                 late-mount-with-espcheck) edit='/^  - mount$/a\
@@ -803,7 +811,7 @@ PY
     while IFS= read -r file; do
         [ ! -e "$file" ] && [ ! -L "$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done <"$work/live-files"
-    for file in "$component" usr/local/bin/vesper-install "$espcheck" "$unlock"; do
+    for file in "$component" usr/local/bin/vesper-install "$espcheck" "$diskname" "$unlock"; do
         [ ! -e "$target/$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done
     grep -Fxq keep "$target/usr/lib/vesper/unrelated"
@@ -872,7 +880,9 @@ run_case 'installer: rejects a later duplicate mount step with vesper-espcheck a
 run_case 'installer: rejects unpackfs before mount' reject_hook unpack-first "install steps don't start"
 run_case 'installer: rejects a misplaced existing vesper-espcheck' reject_hook misplaced-espcheck "install steps don't start"
 run_case 'installer: rejects a plan check after the partition step' reject_hook late-plan "install steps don't start"
-for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" \
+run_case 'installer: rejects a disk that gets its name after it was mounted' reject_hook late-diskname "install steps don't start"
+for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" \
+    "$diskname/module.desc" "$diskname/main.py" "$fallback" "$unlock" \
     etc/calamares/modules/vesper-espcheck-plan.conf etc/calamares/modules/partition.conf \
     etc/calamares/modules/shellprocess_vesper_crypttab.conf etc/calamares/modules/shellprocess_vesper_unlock_check.conf; do
     run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"

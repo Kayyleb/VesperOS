@@ -204,17 +204,23 @@ if ! grep -qx '  - vesper-espcheck' "$settings"; then
 	cat "$settings.tmp" >"$settings"
 	rm "$settings.tmp"
 fi
-for step in vesper-espcheck vesper-espcheck@plan; do
+# Between "partition" and "mount", vesper-diskname gives the encrypted disk the name that the
+# computer asks for at every start. Later the name would be in use already.
+if ! grep -qx '  - vesper-diskname' "$settings"; then
+	awk '$0 == "  - mount" { print "  - vesper-diskname" } { print }' "$settings" >"$settings.tmp"
+	cat "$settings.tmp" >"$settings"
+	rm "$settings.tmp"
+fi
+for step in vesper-espcheck vesper-espcheck@plan vesper-diskname; do
 	[ "$(grep -c "^  - $step\$" "$settings")" -eq 1 ] ||
 		fail "$step step not added exactly once in $settings"
 done
 order=$(awk '/^- exec:$/ { on = 1; next } /^- / { on = 0 }
-	on && /^  - / { sub(/^  - /, ""); printf "%s ", $0; if (++n == 5) exit }' "$settings")
-[ "$order" = "vesper-espcheck@plan partition mount vesper-espcheck unpackfs " ] ||
-	fail "install steps don't start vesper-espcheck@plan, partition, mount, vesper-espcheck, unpackfs in $settings (order: $order)"
-for f in module.desc main.py; do
-	[ -f "$root/usr/lib/calamares/modules/vesper-espcheck/$f" ] ||
-		fail "missing $root/usr/lib/calamares/modules/vesper-espcheck/$f"
+	on && /^  - / { sub(/^  - /, ""); printf "%s ", $0; if (++n == 6) exit }' "$settings")
+[ "$order" = "vesper-espcheck@plan partition vesper-diskname mount vesper-espcheck unpackfs " ] ||
+	fail "install steps don't start vesper-espcheck@plan, partition, vesper-diskname, mount, vesper-espcheck, unpackfs in $settings (order: $order)"
+for f in vesper-espcheck/module.desc vesper-espcheck/main.py vesper-diskname/module.desc vesper-diskname/main.py; do
+	[ -f "$root/usr/lib/calamares/modules/$f" ] || fail "missing $root/usr/lib/calamares/modules/$f"
 done
 grep -qx 'when: plan' "$cal/modules/vesper-espcheck-plan.conf" 2>/dev/null ||
 	fail "no 'when: plan' in $cal/modules/vesper-espcheck-plan.conf"
