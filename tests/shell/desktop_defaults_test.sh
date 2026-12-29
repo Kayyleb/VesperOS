@@ -17,9 +17,10 @@ inc=$repo/config/includes.chroot
 defaults=$repo/src/vesper-defaults
 dropin='app-org.kde.discover.notifier@autostart.service.d'
 hook=$repo/config/hooks/live/0170-desktop-defaults.hook.chroot
-wrapper=$inc/usr/local/bin/vesper-kdeconnect
-allow=$inc/usr/lib/vesper/kdeconnect-allow
-gate=$inc/usr/lib/vesper/kdeconnect-daemon
+kdeconnect=$repo/src/vesper-kdeconnect
+wrapper=$kdeconnect/usr/bin/vesper-kdeconnect
+allow=$kdeconnect/usr/lib/vesper/kdeconnect-allow
+gate=$kdeconnect/usr/lib/vesper/kdeconnect-daemon
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -58,21 +59,48 @@ ln -sf /dev/null "$VESPER_ROOT/etc/systemd/system/fwupd-refresh.timer"
 SH
 chmod +x "$bin"/*
 
-# make_root NAME: a root with Discover's notifier and KDE Connect's files as trixie ships
-# them (the app's entry with a translation and, unlike trixie's, a desktop action).
+# make_root NAME: a root with Discover's notifier and KDE Connect's files as trixie ships them,
+# and the package vesper-kdeconnect installed.
 make_root() {
 	r=$work/$1
 	mkdir -p "$r/etc/xdg/autostart" "$r/usr/share/applications" "$r/usr/bin"
-	mkdir -p "$r/usr/share/dbus-1/services" "$r/usr/local/share/dbus-1/services" "$r/usr/lib/vesper"
+	mkdir -p "$r/usr/share/dbus-1/services" "$r/usr/share/vesper/kdeconnect" "$r/usr/lib/vesper/kdeconnect"
 	printf '[D-BUS Service]\nName=org.kde.kdeconnect\nExec=/usr/bin/kdeconnectd\n' \
 		>"$r/usr/share/dbus-1/services/org.kde.kdeconnect.service"
-	cp "$inc/usr/local/share/dbus-1/services/org.kde.kdeconnect.service" "$r/usr/local/share/dbus-1/services/"
-	cp "$gate" "$r/usr/lib/vesper/"
 	printf '[Desktop Entry]\nType=Application\nExec=/usr/bin/kdeconnectd\nX-KDE-autostart-phase=1\nName[fr]=KDEConnect\n' \
 		>"$r/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop"
-	printf '[Desktop Entry]\nName=KDE Connect SMS\nExec=kdeconnect-sms\nType=Application\n' \
-		>"$r/usr/share/applications/org.kde.kdeconnect.sms.desktop"
-	for prog in kdialog pkexec pkill kdeconnectd; do printf '#!/bin/sh\n' >"$r/usr/bin/$prog"; chmod +x "$r/usr/bin/$prog"; done
+	printf '#!/bin/sh\n' >"$r/usr/lib/vesper/kdeconnect/kdeconnectd"
+	chmod +x "$r/usr/lib/vesper/kdeconnect/kdeconnectd"
+	cp "$gate" "$r/usr/lib/vesper/"
+	ln -s ../lib/vesper/kdeconnect-daemon "$r/usr/bin/kdeconnectd"
+	cp "$kdeconnect"/usr/share/applications/*.desktop "$r/usr/share/applications/"
+	cat >"$r/usr/share/vesper/kdeconnect/org.kde.kdeconnect.app.desktop" <<'EOF'
+[Desktop Entry]
+Name=KDE Connect
+Name[fr]=A translation that changed
+GenericName=Device Synchronization
+Comment=Make all your devices one
+Exec=kdeconnect-app
+Icon=kdeconnect
+Type=Application
+Terminal=false
+Categories=Qt;KDE;Network
+EOF
+	cat >"$r/usr/share/vesper/kdeconnect/org.kde.kdeconnect.sms.desktop" <<'EOF'
+[Desktop Entry]
+Name=KDE Connect SMS
+GenericName=Text Messaging
+Comment=Read and send SMS messages on connected devices
+Exec=kdeconnect-sms
+Icon=kdeconnect
+Type=Application
+Terminal=false
+Categories=Qt;KDE;Network;InstantMessaging
+SingleMainWindow=true
+
+X-DBUS-StartupType=Unique
+X-DBUS-ServiceName=org.kde.kdeconnect.sms
+EOF
 	cat >"$r/etc/xdg/autostart/org.kde.discover.notifier.desktop" <<'EOF'
 [Desktop Entry]
 Name=Discover
@@ -80,20 +108,6 @@ Name[de]=Discover
 Exec=/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier --check-delay 20
 Type=Application
 X-KDE-autostart-phase=1
-EOF
-	cat >"$r/usr/share/applications/org.kde.kdeconnect.app.desktop" <<'EOF'
-[Desktop Entry]
-Name=KDE Connect
-Name[fr]=KDE Connect
-Exec=kdeconnect-app
-TryExec=kdeconnect-app
-Icon=kdeconnect
-Type=Application
-Actions=Settings;
-
-[Desktop Action Settings]
-Name=Settings
-Exec=kdeconnect-app --settings
 EOF
 	mkdir -p "$r/usr/lib/systemd/user/$dropin" "$r/usr/lib/x86_64-linux-gnu/libexec"
 	cp "$defaults/usr/lib/systemd/user/$dropin/10-vesper.conf" "$r/usr/lib/systemd/user/$dropin/"
@@ -110,9 +124,11 @@ run_hook() {
 }
 
 root=$(make_root good)
-cp "$root/usr/share/applications/org.kde.kdeconnect.app.desktop" "$work/entry.orig"
 cp "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop" "$work/notifier.orig"
+files() { find "$root" -type f -exec cksum {} + | sort; }
+files >"$work/before"
 run_hook good || { cat "$work/good.err" >&2; fail 'hook failed'; }
+files | cmp - "$work/before" || fail 'the hook changed a file: packages have them now'
 grep -qx 'purge -y plasma-welcome' "$work/good.log" || fail 'plasma-welcome was not purged'
 notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
 cmp "$notifier" "$work/notifier.orig" || fail "the hook changed Discover's login entry, a config file of Debian's package"
@@ -126,48 +142,8 @@ ExecStart=' ] || fail "$conf must take Debian's command away first"
 line=$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "$conf")
 RAN=$work/ran sh -c "$(printf '%s' "$line" | sed "s# /usr/lib/# $root/usr/lib/#")" || fail "it can't run: $line"
 [ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "the notifier gets: $(cat "$work/ran")"
-copy=$root/usr/local/share/applications/org.kde.kdeconnect.app.desktop
-[ -f "$copy" ] || fail 'no KDE Connect entry in /usr/local/share/applications'
-[ "$(grep -m1 '^Exec=' "$copy")" = 'Exec=vesper-kdeconnect' ] || fail "main Exec is: $(grep -m1 '^Exec=' "$copy")"
-grep -qx 'Exec=vesper-kdeconnect --settings' "$copy" || fail 'the Settings action should go through vesper-kdeconnect too'
-grep -qx 'Name\[fr\]=KDE Connect' "$copy" || fail 'the copy lost its translations'
-grep -qx 'TryExec=vesper-kdeconnect' "$copy" || fail "the copy's TryExec still names kdeconnect-app"
-cmp -s "$root/usr/share/applications/org.kde.kdeconnect.app.desktop" "$work/entry.orig" ||
-	fail "the hook changed Debian's own KDE Connect entry"
-grep -qx 'Actions=Settings;VesperOff;' "$copy" || fail "the copy's actions are: $(grep '^Actions=' "$copy")"
-[ "$(tail -n 3 "$copy")" = '[Desktop Action VesperOff]
-Name=Turn Off KDE Connect
-Exec=vesper-kdeconnect --off' ] || fail 'the copy has no Turn Off action'
-grep -qx 'Exec=vesper-kdeconnect --sms' "$root/usr/local/share/applications/org.kde.kdeconnect.sms.desktop" ||
-	fail 'the SMS entry does not go through vesper-kdeconnect'
-# The daemon starts through the gate only.
-auto=$root/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
-[ "$(grep '^Exec=' "$auto")" = 'Exec=/usr/lib/vesper/kdeconnect-daemon --autostart' ] ||
-	fail "KDE Connect's autostart Exec is: $(grep '^Exec=' "$auto")"
-grep -qx 'Name\[fr\]=KDEConnect' "$auto" || fail 'the autostart entry lost a line'
-# Twice: the same result.
-cp "$notifier" "$work/notifier.1"
-cp "$copy" "$work/copy.1"
-cp "$auto" "$work/auto.1"
 run_hook good || fail 'second run failed'
-cmp -s "$notifier" "$work/notifier.1" || fail 'second run changed the notifier entry'
-cmp -s "$copy" "$work/copy.1" || fail 'second run changed the KDE Connect entry'
-cmp -s "$auto" "$work/auto.1" || fail "second run changed KDE Connect's autostart entry"
-# An entry without actions of its own, as trixie's is.
-root=$(make_root no-actions)
-printf '[Desktop Entry]\nName=KDE Connect\nExec=kdeconnect-app\nType=Application\n' \
-	>"$root/usr/share/applications/org.kde.kdeconnect.app.desktop"
-run_hook no-actions || { cat "$work/no-actions.err" >&2; fail 'no-actions: hook failed'; }
-[ "$(cat "$root/usr/local/share/applications/org.kde.kdeconnect.app.desktop")" = '[Desktop Entry]
-Name=KDE Connect
-Exec=vesper-kdeconnect
-Type=Application
-Actions=VesperOff;
-
-[Desktop Action VesperOff]
-Name=Turn Off KDE Connect
-Exec=vesper-kdeconnect --off' ] || fail 'no-actions: the entry is not as expected'
-echo 'PASS: hook 0170 removes Welcome Center, delays Discover, routes KDE Connect, twice alike'
+echo 'PASS: hook 0170 removes Welcome Center, finds Discover delayed and KDE Connect guarded'
 
 # Failures fail the build.
 root=$(make_root still-installed)
@@ -213,14 +189,7 @@ root=$(make_root no-program)
 rm "$root/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
 if run_hook no-program; then fail "hook passed though Discover's notifier is somewhere else"; fi
 
-for prog in kdialog pkexec pkill kdeconnectd; do
-	root=$(make_root "no-$prog")
-	rm "$root/usr/bin/$prog"
-	if run_hook "no-$prog"; then fail "hook passed without /usr/bin/$prog"; fi
-	grep -q "missing /usr/bin/$prog" "$work/no-$prog.err" || fail "no message for a missing $prog"
-done
-
-# A way for the daemon to start that the gate doesn't cover, or a gate that covers nothing.
+# KDE Connect's program could start past the check, or its entries are other ones now.
 # breaks NAME MESSAGE COMMAND...: run COMMAND in the root, then the hook must fail.
 breaks() {
 	name=$1 message=$2
@@ -230,47 +199,22 @@ breaks() {
 	if run_hook "$name"; then fail "hook passed: $name"; fi
 	grep -q "$message" "$work/$name.err" || fail "$name: no message [$message]: $(cat "$work/$name.err")"
 }
-breaks renamed-service 'is not for org.kde.kdeconnect' \
-	sed -i.bak 's/^Name=.*/Name=org.kde.kdeconnect6/' usr/share/dbus-1/services/org.kde.kdeconnect.service
-breaks no-gate-service 'missing .*/usr/local/share/dbus-1' rm usr/local/share/dbus-1/services/org.kde.kdeconnect.service
-breaks no-gate 'missing /usr/lib/vesper/kdeconnect-daemon' rm usr/lib/vesper/kdeconnect-daemon
+breaks own-program 'not the check' sh -c 'rm usr/bin/kdeconnectd && cp usr/lib/vesper/kdeconnect/kdeconnectd usr/bin/'
+breaks no-gate 'not the check' rm usr/lib/vesper/kdeconnect-daemon
+breaks no-daemon 'not the check' rm usr/lib/vesper/kdeconnect/kdeconnectd
 breaks no-autostart 'missing .*kdeconnect.daemon.desktop' rm etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
-breaks another-start 'something else starts kdeconnectd' \
-	cp usr/share/dbus-1/services/org.kde.kdeconnect.service usr/share/dbus-1/services/org.example.other.service
-# A systemd user unit, however it runs it and wherever it is; systemd's lines aren't Exec=.
-n=0
-while IFS='|' read -r file line; do
-	n=$((n + 1))
-	# shellcheck disable=SC2016 # for the shell inside
-	breaks "unit$n" 'something else starts kdeconnectd' \
-		sh -c 'mkdir -p "$(dirname "$1")" && printf "[Service]\n%s\n%s\n" "$2" "$3" >"$1"' sh "$file" "${line%%~*}" "${line#*~}"
-done <<'EOF'
-usr/lib/systemd/user/phone.service|ExecStart=/usr/bin/kdeconnectd~
-usr/lib/systemd/user/phone.service|ExecStart = -/usr/bin/kdeconnectd --replace~
-usr/lib/systemd/user/phone.service|ExecStart=/usr/bin/env ~/usr/bin/kdeconnectd
-etc/systemd/user/plasma-core.target.d/phone.conf|ExecStartPost=/bin/sh -c "kdeconnectd &"~
-usr/local/lib/systemd/user/phone.service|ExecStartPre=/usr/bin/kdeconnectd~
-EOF
-root=$(make_root comment)
-mkdir -p "$root/usr/lib/systemd/user"
-printf '[Service]\n# not /usr/bin/kdeconnectd\nExecStart=/usr/lib/vesper/kdeconnect-daemon\n' >"$root/usr/lib/systemd/user/phone.service"
-run_hook comment || { cat "$work/comment.err" >&2; fail 'hook failed on a unit that only mentions kdeconnectd'; }
+breaks no-service 'missing .*kdeconnect.service' rm usr/share/dbus-1/services/org.kde.kdeconnect.service
+breaks login-elsewhere 'does not run /usr/bin/kdeconnectd' \
+	sed -i.bak 's#/usr/bin/#/usr/libexec/#' etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
+breaks dbus-elsewhere 'does not run /usr/bin/kdeconnectd' \
+	sed -i.bak 's#/usr/bin/#/usr/libexec/#' usr/share/dbus-1/services/org.kde.kdeconnect.service
 breaks no-sms 'missing .*sms.desktop' rm usr/share/applications/org.kde.kdeconnect.sms.desktop
-
-root=$(make_root dbus)
-printf 'DBusActivatable=true\n' >>"$root/usr/share/applications/org.kde.kdeconnect.app.desktop"
-if run_hook dbus; then fail 'hook passed with a D-Bus activatable KDE Connect entry'; fi
-grep -q 'D-Bus activatable' "$work/dbus.err" || fail 'no message for DBusActivatable'
-
-root=$(make_root other-exec)
-sed -i.bak 's/^Exec=kdeconnect-app$/Exec=flatpak run org.kde.kdeconnect/' "$root/usr/share/applications/org.kde.kdeconnect.app.desktop"
-if run_hook other-exec; then fail "hook passed though the entry's own Exec could not be routed (an action's was)"; fi
-grep -q 'not vesper-kdeconnect' "$work/other-exec.err" || fail 'no message for the entry Exec'
-root=$(make_root full-path)
-sed -i.bak 's/^Exec=kdeconnect-app$/Exec=\/usr\/bin\/kdeconnect-app %U/' "$root/usr/share/applications/org.kde.kdeconnect.app.desktop"
-run_hook full-path || { cat "$work/full-path.err" >&2; fail 'hook failed on /usr/bin/kdeconnect-app'; }
-grep -qx 'Exec=vesper-kdeconnect %U' "$root/usr/local/share/applications/org.kde.kdeconnect.app.desktop" ||
-	fail 'a /usr/bin/kdeconnect-app Exec was not routed with its arguments'
+breaks unasked 'does not run vesper-kdeconnect' \
+	sed -i.bak 's/^Exec=vesper-kdeconnect$/Exec=kdeconnect-app/' usr/share/applications/org.kde.kdeconnect.app.desktop
+breaks new-command "KDE Connect's own .*app.desktop changed" \
+	sed -i.bak 's/^Exec=.*/Exec=kdeconnect-app %U/' usr/share/vesper/kdeconnect/org.kde.kdeconnect.app.desktop
+breaks new-line "KDE Connect's own .*sms.desktop changed" \
+	sh -c 'echo DBusActivatable=true >>usr/share/vesper/kdeconnect/org.kde.kdeconnect.sms.desktop'
 echo 'PASS: hook 0170 fails the build when a step does not take'
 
 # --- KDE Connect: the real wrapper, gate and helper together, for two users and one
@@ -334,7 +278,7 @@ cat >"$wbin/flock" <<'SH'
 #!/bin/sh
 exec python3 -I -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)' "$1"
 SH
-printf '#!/bin/sh\necho started >>"%s/started"\n' "$work" >"$work/fake-daemon"
+printf '#!/bin/sh\necho "started$*" >>"%s/started"\n' "$work" >"$work/fake-daemon"
 chmod +x "$wbin"/* "$work/fake-daemon"
 : >"$work/rules"
 
@@ -347,7 +291,7 @@ as() {
 	env -u XDG_CONFIG_HOME -u PKEXEC_UID -u SUDO_UID HOME="$h" PATH="$wbin:$PATH" FAKE_USER="$user" FAKE_USERS="$work/users" \
 		FAKE_LOG="$h/log" FAKE_ANSWER="${answer:-0}" FAKE_PKEXEC="${prompt:-0}" FAKE_RULES="$work/rules" FAKE_SLOW="${slow:-0}" \
 		FAKE_REFUSES="${refuses:-}" FAKE_KEEPS="${keeps:-}" FAKE_ON_ASK="${on_ask:-}" FAKE_AFTER_PKEXEC="${after_pkexec:-}" \
-		VESPER_ROOT="$machine" VESPER_LIB="$inc/usr/lib/vesper" VESPER_KDECONNECTD="$work/fake-daemon" "$@"
+		VESPER_ROOT="$machine" VESPER_LIB="$kdeconnect/usr/lib/vesper" VESPER_KDECONNECTD="$work/fake-daemon" "$@"
 }
 # wrap USER ANSWER PROMPT [ARGUMENTS]: vesper-kdeconnect as USER (answer 0 = the yes button, 1 =
 # the no button); its status in $st, what it ran (without dialogs) in $ran.
@@ -361,18 +305,17 @@ wrap() {
 	ran=$(grep -v '^kdialog ' "$work/home-$who/log" || :)
 }
 said() { grep -q "kdialog .*$2" "$work/home-$1/log" || fail "$3: did not say \"$2\": $(cat "$work/home-$1/log")"; }
-# daemon USER [--autostart]: does the daemon start? Prints its status and "started" if it did.
+# daemon USER [dbus]: does the daemon start, at login or over D-Bus? Prints its status and
+# "started" if it did, with its arguments.
 daemon() {
 	rm -f "$work/started"
 	st=0
-	who=$1
-	shift
-	as "$who" sh "$gate" "$@" || st=$?
+	as "$1" env ${2:+DBUS_STARTER_ADDRESS=unix:path=/run/user/1/bus} sh "$gate" || st=$?
 	echo "$st$(cat "$work/started" 2>/dev/null)"
 }
 # on USER, off USER: allowed or not, both ways the daemon starts.
-on() { [ "$(daemon "$1") $(daemon "$1" --autostart)" = '0started 0started' ] || fail "$2: the daemon does not start for $1"; }
-off() { [ "$(daemon "$1") $(daemon "$1" --autostart)" = '1 0' ] || fail "$2: the daemon starts for $1 (or a wrong status)"; }
+on() { [ "$(daemon "$1" dbus) $(daemon "$1")" = '0started 0started' ] || fail "$2: the daemon does not start for $1"; }
+off() { [ "$(daemon "$1" dbus) $(daemon "$1")" = '1 0' ] || fail "$2: the daemon starts for $1 (or a wrong status)"; }
 all_rules=$(for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fe80::/10 fd00::/8; do
 	echo "ufw allow from $net to any app 'KDE Connect'"
 done)
@@ -387,8 +330,12 @@ wrap one 0 0 --device x
 [ "$ran" = 'pkexec kdeconnect-allow
 kdeconnect-app --device x' ] || fail "allow: ran: $ran"
 on one allow
+as one sh "$gate" --replace && grep -qx 'started--replace' "$work/started" || fail 'allow: the daemon lost its arguments'
 opened allow
 off two 'allowed for one'
+mv "$work/fake-daemon" "$work/removed"
+off one 'allowed, but KDE Connect is removed'
+mv "$work/removed" "$work/fake-daemon"
 [ "$(ls "$work/home-one/.config/vesper")" = kdeconnect-allowed ] || fail 'allow: left something else in ~/.config/vesper'
 # Not asked again.
 wrap one 1 1
@@ -566,12 +513,32 @@ for n in 1 2 3; do
 	helper --remove one
 	closed "at the same moment, then off ($n)"
 done
+# For everybody at once, when the package is removed; an administrator's own rule stays.
+printf "ufw allow from 10.0.0.0/8 to any app 'KDE Connect'\n" >"$work/rules"
+helper one && helper two || fail 'remove-all: could not allow two users'
+[ "$(wc -l <"$work/rules")" -eq 6 ] || fail 'remove-all: not every rule was there'
+keeps=fe80::/10
+if helper --remove-all; then fail 'remove-all: passed though a rule stayed'; fi
+keeps=
+[ -e "$grants/1001" ] && [ -e "$grants/rules" ] || fail 'remove-all: forgot what it still has to undo'
+helper --remove-all && helper --remove-all || fail 'remove-all, twice'
+[ "$(cat "$work/rules")" = "ufw allow from 10.0.0.0/8 to any app 'KDE Connect'" ] || fail "remove-all: the rules are: $(cat "$work/rules")"
+[ "$(ls "$grants")" = lock ] || fail "remove-all: still remembered: $(ls "$grants")"
+if helper --remove-all one; then fail 'remove-all: accepted a user'; fi
+: >"$work/rules"
 echo 'PASS: kdeconnect-allow is root only, local networks only, all or nothing, and removes only its own rules'
-service=$inc/usr/local/share/dbus-1/services/org.kde.kdeconnect.service
-grep -qx 'Exec=/usr/lib/vesper/kdeconnect-daemon' "$service" || fail 'the D-Bus service does not run the gate'
 
 # --- The files behind the rest. ---
-profile=$inc/etc/ufw/applications.d/vesper-kdeconnect
+# The way to turn it off that the question names: a right-click in the launcher.
+app=$kdeconnect/usr/share/applications/org.kde.kdeconnect.app.desktop
+[ "$(grep '^Actions=' "$app")" = 'Actions=VesperOff;' ] && [ "$(tail -n 3 "$app")" = '[Desktop Action VesperOff]
+Name=Turn Off KDE Connect
+Exec=vesper-kdeconnect --off' ] || fail "$app has no Turn Off action"
+for name in app sms; do
+	grep -qx "TryExec=kdeconnect-$name" "$kdeconnect/usr/share/applications/org.kde.kdeconnect.$name.desktop" ||
+		fail "the $name entry would stay in the launcher without KDE Connect"
+done
+profile=$kdeconnect/etc/ufw/applications.d/vesper-kdeconnect
 [ "$(grep -m 1 -v -e '^#' -e '^$' "$profile")" = '[KDE Connect]' ] || fail "$profile: the profile is not named KDE Connect"
 grep -qx 'ports=1714:1764/tcp|1714:1764/udp' "$profile" || fail "$profile: wrong ports"
 dolphin_view=$inc/etc/skel/.local/share/dolphin/view_properties/global/.directory

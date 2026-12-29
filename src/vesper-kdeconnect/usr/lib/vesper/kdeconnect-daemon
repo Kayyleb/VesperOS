@@ -3,9 +3,10 @@
 #
 # Starts KDE Connect's daemon, but only for a user who has allowed it. The daemon announces
 # the computer's name and listens on every network it joins, so nothing may start it before
-# that. Both ways it is started come through here: D-Bus
-# (/usr/local/share/dbus-1/services/org.kde.kdeconnect.service) and login (hook 0170 points
-# the autostart entry here, with --autostart).
+# that. This stands in the place of its program (/usr/bin/kdeconnectd is a link to it), so
+# whatever starts it comes through here: login, D-Bus (Plasma's system tray asks for it at
+# every login, and so do Dolphin's menus and the settings page), or somebody in a terminal.
+# The program itself is in /usr/lib/vesper/kdeconnect (dpkg-divert, debian/preinst).
 #
 # Allowed means both: the user said yes (the file vesper-kdeconnect writes), and the
 # firewall was opened for this user (the one kdeconnect-allow writes, holding the user's
@@ -14,9 +15,10 @@
 #   kdeconnect-daemon --allowed         only says whether it is allowed
 #   kdeconnect-daemon --firewall-open   only says whether the firewall was opened for this user
 #
-# Not allowed: exit 1, which D-Bus reports to the caller at once (after exit 0 it would
-# wait 25 s for the name); at login exit 0, so no unit counts as failed.
-# VESPER_ROOT and VESPER_KDECONNECTD (default /usr/bin/kdeconnectd) are for tests.
+# Not allowed: exit 1 when D-Bus started it (it says so in DBUS_STARTER_ADDRESS), which it
+# reports to the caller at once (after exit 0 it would wait 25 s for the name); else exit 0, so
+# that no unit counts as failed at login.
+# VESPER_ROOT and VESPER_KDECONNECTD (default: the program's new place) are for tests.
 #
 # Author: Kayyleb
 # Created: 2026-12-23
@@ -36,8 +38,9 @@ case ${1:-} in
 	exit
 	;;
 esac
-if allowed; then
-	exec "${VESPER_KDECONNECTD:-/usr/bin/kdeconnectd}"
+program=${VESPER_KDECONNECTD:-/usr/lib/vesper/kdeconnect/kdeconnectd}
+# Not there while KDE Connect is removed: its login entry can stay behind, and this does too.
+if allowed && [ -x "$program" ]; then
+	exec "$program" "$@"
 fi
-[ "${1:-}" = --autostart ] && exit 0
-exit 1
+[ -z "${DBUS_STARTER_ADDRESS:-}" ]

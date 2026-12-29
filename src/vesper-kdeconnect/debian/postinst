@@ -1,0 +1,18 @@
+#!/bin/sh
+# postinst
+#
+# If KDE Connect was there before the package and is running, it stops: from now on only the
+# check starts it. When somebody has allowed it (kdeconnect-allow keeps a file for each), this is
+# an update, and what runs was started by the check.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+if [ "$1" = configure ]; then
+	set -- /var/lib/vesper/kdeconnect/[0-9]*
+	[ -e "$1" ] || pkill -x kdeconnectd || :
+fi
+
+#DEBHELPER#

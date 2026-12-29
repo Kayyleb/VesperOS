@@ -18,6 +18,8 @@ pipewire-audio
 xdg-desktop-portal-kde
 plasma-discover
 plasma-discover-backend-flatpak
+# Off until its user allows it (vesper-kdeconnect, which doesn't need it to be there).
+kdeconnect
 dolphin
 konsole
 kate

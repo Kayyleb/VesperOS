@@ -7,6 +7,7 @@
 #
 #   kdeconnect-allow [USER]            for this user
 #   kdeconnect-allow --remove [USER]   no longer; the last one to go takes the rules along
+#   kdeconnect-allow --remove-all      for nobody any more (when the package is removed)
 #
 # Run as root; vesper-kdeconnect runs it through pkexec, and then USER is who ran that.
 #
@@ -30,7 +31,7 @@ fail() {
 	exit 1
 }
 usage() {
-	echo 'usage: kdeconnect-allow [--remove] [USER]' >&2
+	echo 'usage: kdeconnect-allow [--remove] [USER] | --remove-all' >&2
 	exit 2
 }
 
@@ -41,12 +42,19 @@ case ${1:-} in
 	action=remove
 	shift
 	;;
+--remove-all)
+	action=remove-all
+	shift
+	[ $# -eq 0 ] || usage
+	;;
 -*) usage ;;
 esac
 [ $# -le 1 ] || usage
-who=${1:-${PKEXEC_UID:-${SUDO_UID:-}}}
-[ -n "$who" ] || usage
-uid=$(id -u "$who") && name=$(id -un "$who") || fail "no such user: $who"
+if [ "$action" != remove-all ]; then
+	who=${1:-${PKEXEC_UID:-${SUDO_UID:-}}}
+	[ -n "$who" ] || usage
+	uid=$(id -u "$who") && name=$(id -un "$who") || fail "no such user: $who"
+fi
 
 dir=${VESPER_ROOT:-}/var/lib/vesper/kdeconnect
 rules=$dir/rules
@@ -86,6 +94,11 @@ leave() {
 	rm -f "$dir/$uid"
 }
 
+if [ "$action" = remove-all ]; then
+	close || fail 'ufw did not remove every rule'
+	rm -f "$dir"/[0-9]*
+	exit 0
+fi
 if [ "$action" = remove ]; then
 	leave || fail 'ufw did not remove every rule'
 	exit 0
