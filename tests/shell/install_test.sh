@@ -185,6 +185,18 @@ def start():
         return
     vesper = '"vesper" from HD(1,GPT,0F2C,0x1000,0x96000)/\\EFI\\vesper\\shimx64.efi'
     other = '"UEFI Misc Device" from PciRoot(0x0)/Pci(0x4,0x0)'
+    if state["starts"] >= 3 and not state["beside"]:
+        # Without an entry it starts EFI/BOOT, and that makes a new one.
+        if state["starts"] == 3:
+            write("serial", "BdsDxe: starting Boot0001 " + (vesper if entry else other))
+            if fault != "not-restored":
+                Path(state["nvram"]).write_text("vesper")
+            if fault == "forgotten-hang":
+                state["lines"] = 0
+        else:
+            name = "debian" if fault == "debian-entry" else "vesper"
+            write("serial", "BdsDxe: starting Boot0002 " + (vesper.replace('"vesper"', f'"{name}"') if entry else other))
+        return
     if state["starts"] >= 3:
         phase = {3: "menu", 4: "forgotten"}[state["starts"]]
         if fault == phase + "-entry":
@@ -965,6 +977,7 @@ new_guest() {
 	touch "$guest/boot/initrd.img-6.12" "$guest/boot/vmlinuz-6.12"
 	for file in shim grub mm fb; do echo "$file" >"$guest/boot/efi/EFI/vesper/${file}x64.efi"; done
 	cp "$guest/boot/efi/EFI/vesper/"* "$guest/boot/efi/EFI/BOOT/"
+	printf 'shimx64.efi,vesper,,This is the boot entry for vesper\n' | iconv -f UTF-8 -t UTF-16LE >"$guest/boot/efi/EFI/vesper/BOOTX64.CSV"
 	mv "$guest/boot/efi/EFI/BOOT/shimx64.efi" "$guest/boot/efi/EFI/BOOT/BOOTX64.EFI"
 	echo shim >"$guest/usr/lib/shim/shimx64.efi.signed"
 	# As efi-fallback writes it: checksum, and the name in capitals.
@@ -1044,6 +1057,7 @@ broken no_secrets 'installer.log' 'echo x phrase5ecret >var/log/installer.log'
 broken no_secrets '.bash_history' 'echo word5ecret >home/tester/.bash_history'
 broken boot_files 'in EFI: BOOT debian vesper' 'mkdir boot/efi/EFI/debian'
 broken boot_files 'EFI/BOOT/BOOTX64.EFI is not' 'echo old >boot/efi/EFI/BOOT/BOOTX64.EFI'
+broken boot_files 'would not be called vesper' 'printf "shimx64.efi,debian,,This is the boot entry for debian\n" | iconv -f UTF-8 -t UTF-16LE >boot/efi/EFI/vesper/BOOTX64.CSV'
 broken boot_files 'in EFI: boot' 'rm -r boot/efi/EFI/vesper; mv boot/efi/EFI/BOOT boot/efi/EFI/b; mv boot/efi/EFI/b boot/efi/EFI/boot'
 broken boot_files 'in EFI/BOOT' 'touch boot/efi/EFI/BOOT/extra.efi'
 broken boot_files 'another shim' 'echo new >usr/lib/shim/shimx64.efi.signed'
@@ -1361,6 +1375,9 @@ job refused check-missing 'the check "encryption" did not answer exactly once' 1
 job refused check-twice 'the check "sudo" did not answer exactly once' 1
 job refused check-extra 'a check answered that is not on the list' 1
 job refused stays-on 'did not turn off' 3
+job refused forgotten-hang 'did not start after the firmware forgot its settings' 1
+job refused not-restored 'not called vesper, or was not made' 1
+job refused debian-entry 'not called vesper, or was not made' 1
 job passes 'a live system that waits for Enter' FAULT=wants-enter
 job logged_in
 job slow_desktop
@@ -1371,6 +1388,7 @@ job mutant '"Encrypt system" is not ticked from the start' install-test.sh 's/ke
 job mutant 'the plan on the Summary page' install-test.sh 's/^	shot encrypted$/	keys alt-c alt-c spc/'
 job mutant "did not start Vesper's own entry" install-test.sh 's/^\(	*\)start_machine installed /\1: >disk.qcow2; start_machine installed /'
 job mutant "did not start Vesper's own entry" install-test.sh 's/^\(	*\)start_machine installed /\1cp "$vars" vars.fd; start_machine installed /'
+job mutant 'the firmware has not forgotten Vesper' install-test.sh '/reset the firmware/d'
 job mutant 'did not come up with Welcome' install-test.sh '/-fw_cfg name=opt\/org\.vesper\.install-test/d'
 job mutant 'did not come up with Welcome' install-test.sh '/systemd\.extra-unit\./d'
 job mutant 'did not come up with Welcome' install-test.sh '/systemd\.unit-dropin\./d'

@@ -979,6 +979,15 @@ own_entry() { # In the folder that is there, as on FAT: this disk may tell efi f
     mkdir -p "$own"
     cp "$packages/shim/shimx64.efi.signed" "$own/shimx64.efi"
     cp "$packages/grub/x86_64-efi-signed/grubx64.efi.signed" "$own/grubx64.efi"
+    entry_list debian >"$own/BOOTX64.CSV"
+}
+# What shim's fallback program reads to make a lost entry again, as in Debian's shim-unsigned.
+entry_list() {
+    python3 -c 'import sys; sys.stdout.buffer.write(f"shimx64.efi,{sys.argv[1]},,This is the boot entry for {sys.argv[1]}\n".encode("utf-16-le"))' "$1"
+}
+named_vesper() {
+    entry_list vesper | cmp - "$own/BOOTX64.CSV" || fail 'a restored entry would not be called vesper'
+    [ "$(find "$own" -iname '*.csv' | wc -l | tr -d ' ')" = 1 ] || fail 'more than one list of entries'
 }
 update() { new_loaders "$1"; own_entry; } # New packages, and their grub-install.
 new_esp() {
@@ -994,6 +1003,7 @@ is_vespers() { # The whole set, and nothing else.
         cmp "$packages/shim/mmx64.efi.signed" "$esp/EFI/BOOT/mmx64.efi" &&
         cmp "$packages/shim/fbx64.efi.signed" "$esp/EFI/BOOT/fbx64.efi" || fail 'EFI/BOOT is not up to date'
     [ -f "$record" ] || fail 'no record of what Vesper wrote'
+    named_vesper
     [ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left temporary files on the EFI partition'
 }
 installed() { # The install step worked and kept GRUB's packages away from EFI/BOOT.
@@ -1043,11 +1053,41 @@ done
 
 new_case 'nothing new to refresh'
 before=$(boot_set; cat "$record")
+touch -t 202001010000 "$own/BOOTX64.CSV"
+touch -t 202001020000 later
 run_fallback refresh
 expect_status 0
 no_calls
+[ ! "$own/BOOTX64.CSV" -nt later ] || fail "wrote the entry's name again without need"
 [ ! -s "$work/fallback.log" ] || fail 'not quiet when there is nothing to do'
 [ "$(boot_set; cat "$record")" = "$before" ] || fail 'changed files without need'
+
+new_case "a restored entry's name: the list is missing, in small letters, or cannot be written"
+rm "$own/BOOTX64.CSV"
+run_fallback refresh
+expect_status 0
+is_vespers
+rm "$own/BOOTX64.CSV"
+entry_list debian >"$own/bootx64.csv"
+run_fallback refresh
+[ ! -s "$work/fallback.log" ] || fail "not quiet: $(cat "$work/fallback.log")"
+[ "$(find "$own" -iname '*.csv' | wc -l | tr -d ' ')" = 1 ] || fail 'a second list of entries'
+entry_list vesper | cmp - "$own/"[Bb][Oo][Oo][Tt][Xx]64.[Cc][Ss][Vv] || fail 'a list in small letters is not changed'
+rm "$own/"[Bb][Oo][Oo][Tt][Xx]64.[Cc][Ss][Vv]
+mkdir -p cut
+printf '%s\n' '#!/bin/sh' 'exit 1' >cut/iconv
+chmod +x cut/iconv
+entry_list debian >"$own/BOOTX64.CSV"
+before=$(boot_set)
+run_fallback refresh
+expect_status 0
+grep -q 'name of a restored boot entry could not be written' "$work/fallback.log" || fail "the log doesn't say so"
+entry_list debian | cmp - "$own/BOOTX64.CSV" || fail 'spoiled the list'
+[ "$(boot_set)" = "$before" ] && [ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left something behind'
+run_fallback install efi /boot/efi
+expect_status 0
+rm cut/iconv
+: >"$calls/tools"
 
 new_case "refresh Vesper's own set after a GRUB and shim update"
 update 2
@@ -1107,12 +1147,12 @@ new_case 'power cut between two files of a refresh'
 cp "$esp/EFI/BOOT/BOOTX64.EFI" old-shim
 cp "$esp/EFI/BOOT/grubx64.efi" old-grub
 update 4
-mkdir cut
+mkdir -p cut
 cat >cut/mv <<'SH'
 #!/bin/sh
-# The record and two files move, and then the script dies.
+# The name, the record and two files move, and then the script dies.
 echo x >>"$calls/moves"
-[ "$(wc -l <"$calls/moves" | tr -d ' ')" -lt 4 ] || { kill -9 "$PPID"; exit 1; }
+[ "$(wc -l <"$calls/moves" | tr -d ' ')" -lt 5 ] || { kill -9 "$PPID"; exit 1; }
 exec /bin/mv "$@"
 SH
 chmod +x cut/mv
@@ -1176,6 +1216,7 @@ left_alone() {
     installed
     grep -q 'left as it is' "$work/fallback.log" || fail "the log doesn't say so"
     [ "$(boot_set)" = "$before" ] || fail 'the install changed EFI/BOOT'
+    named_vesper
     update 6
     run_fallback refresh
     expect_status 0

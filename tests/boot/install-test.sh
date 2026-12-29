@@ -20,10 +20,14 @@
 #    boot-profile writes the report that check-privacy.sh and check-build-id.sh read
 #    (OUTDIR/installed-profile.txt).
 #
+# 4. The firmware forgets its settings, as after a reset. It must start Vesper by itself, up to
+#    the question for the passphrase, and make the entry again under the name "vesper": the
+#    machine starts once more, and the firmware says which entry that is.
+#
 # With --beside there is another system on the disk, laid out as Windows does it
 # (install-neighbour.sh), and "Install alongside" is chosen: C: is picked with the mouse, the
 # only way to do that, and gives up half its room. install-guest.sh also checks that nothing
-# of the other system has changed. Then the machine starts twice more: the other system from
+# of the other system has changed. Then, instead of 4, the machine starts twice more: the other system from
 # Vesper's boot menu, and once more after the firmware has forgotten its settings, as after a
 # reset, when it must find the other system by itself. Each time that system shows a letter
 # from C: and the checksum of a file there.
@@ -564,7 +568,8 @@ cat typed guest-neighbour >>guest-values
 start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
 	-nic user,model=virtio-net-pci,restrict=on \
 	-smbios type=11,value=io.systemd.credential:vesper.boot-profile=1
-need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
+own_entry='BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi'
+need 90 installed-serial "$own_entry" \
 	"the firmware did not start Vesper's own entry (installed-serial.txt)"
 settled 120 || fail 'the installed system did not ask for the passphrase'
 note "installed: asks for the passphrase after $(since) s"
@@ -652,5 +657,16 @@ if [ -n "$beside" ]; then
 	cp "$vars" vars.fd || fail 'cannot reset the firmware'
 	neighbour_starts forgotten
 	! plain <forgotten-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail 'the firmware has not forgotten Vesper'
+else
+	from=0
+	cp "$vars" vars.fd || fail 'cannot reset the firmware'
+	start_machine forgotten forgotten-third -nic none
+	settled 120 || fail 'Vesper did not start after the firmware forgot its settings'
+	! has forgotten-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail 'the firmware has not forgotten Vesper'
+	stop_machine
+	start_machine restored restored-third -nic none
+	need 90 restored-serial "$own_entry" 'the boot entry that was made again is not called vesper, or was not made (restored-serial.txt)'
+	stop_machine
+	note 'restored: a lost boot entry is made again as "vesper"'
 fi
 reason='pass, installed and started from the disk'
