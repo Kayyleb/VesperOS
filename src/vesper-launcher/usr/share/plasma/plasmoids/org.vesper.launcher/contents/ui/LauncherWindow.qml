@@ -69,7 +69,10 @@ Kicker.DashboardWindow {
     property int finishedMs: -1
 
     backgroundColor: tokens.scrim
-    keyEventProxy: search
+    // Kicker's window types into this item whatever another one has the keyboard for, the space
+    // bar too. A button at the bottom needs that itself, and passes letters on (footer).
+    keyEventProxy: onButton ? null : search
+    readonly property bool onButton: filesButton.activeFocus || powerButton.activeFocus
 
     readonly property color accent: scrim.Kirigami.Theme.highlightColor
     // Not "onAccent": beside a property named accent, QML takes that for the handler of its
@@ -130,7 +133,10 @@ Kicker.DashboardWindow {
         selected = 0;
     }
 
-    onChipChanged: applyChip()
+    onChipChanged: {
+        applyChip();
+        search.forceActiveFocus();
+    }
 
 
     function attachResults() {
@@ -259,6 +265,7 @@ Kicker.DashboardWindow {
         }
         const index = itemIndexAt(position);
         if (index >= 0) {
+            search.forceActiveFocus(); // One thing is selected at a time.
             selected = index;
             chosen = true;
         }
@@ -326,6 +333,11 @@ Kicker.DashboardWindow {
             return true;
         }
         const n = gridCount;
+        // Below the last row are the buttons.
+        if (key === Qt.Key_Down && Math.floor(selected / tokens.columns) >= Math.floor((n - 1) / tokens.columns)) {
+            filesButton.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
         if (n === 0) {
             return false;
         }
@@ -545,9 +557,17 @@ Kicker.DashboardWindow {
                                 break;
                             case Qt.Key_Tab:
                             case Qt.Key_Backtab:
-                                if (!win.searching && chips.count > 0) {
-                                    const step = event.key === Qt.Key_Tab ? 1 : -1;
-                                    win.chip = (win.chip + step + chips.count) % chips.count;
+                                // Through the categories, then the buttons at the bottom, and
+                                // round again.
+                                if (!win.searching) {
+                                    const next = win.chip + (event.key === Qt.Key_Tab ? 1 : -1);
+                                    if (next < 0) {
+                                        powerButton.forceActiveFocus(Qt.BacktabFocusReason);
+                                    } else if (next >= chips.count) {
+                                        filesButton.forceActiveFocus(Qt.TabFocusReason);
+                                    } else {
+                                        win.chip = next;
+                                    }
                                 }
                                 event.accepted = true;
                                 break;
@@ -665,7 +685,7 @@ Kicker.DashboardWindow {
                             anchors.fill: parent
                             anchors.margins: 2
                             radius: tokens.tileRadius
-                            color: tile.index === win.selected ? win.selectionColor : "transparent"
+                            color: tile.index === win.selected && !win.onButton ? win.selectionColor : "transparent"
                         }
                         contentItem: ColumnLayout {
                             spacing: 8
@@ -834,6 +854,53 @@ Kicker.DashboardWindow {
                     Layout.bottomMargin: 10
                     spacing: 10
 
+                    // The keys of the two buttons. They come here from the one that is selected,
+                    // but for the space bar, which presses it.
+                    Keys.onPressed: event => {
+                        const onFiles = filesButton.activeFocus;
+                        event.accepted = true;
+                        switch (event.key) {
+                        case Qt.Key_Return:
+                        case Qt.Key_Enter:
+                            if (!event.isAutoRepeat) {
+                                (onFiles ? filesButton : powerButton).click();
+                            }
+                            break;
+                        case Qt.Key_Left:
+                            filesButton.forceActiveFocus(Qt.TabFocusReason);
+                            break;
+                        case Qt.Key_Right:
+                            powerButton.forceActiveFocus(Qt.TabFocusReason);
+                            break;
+                        case Qt.Key_Up:
+                            search.forceActiveFocus(); // back to the app that was selected
+                            break;
+                        case Qt.Key_Tab:
+                            if (onFiles) {
+                                powerButton.forceActiveFocus(Qt.TabFocusReason);
+                            } else {
+                                search.forceActiveFocus();
+                                win.chip = 0;
+                            }
+                            break;
+                        case Qt.Key_Backtab:
+                            if (onFiles) {
+                                search.forceActiveFocus();
+                            } else {
+                                filesButton.forceActiveFocus(Qt.BacktabFocusReason);
+                            }
+                            break;
+                        default:
+                            // Typing searches from here, too.
+                            event.accepted = event.text >= " " && event.text !== "\u007f"
+                                && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
+                            if (event.accepted) {
+                                search.forceActiveFocus();
+                                search.insert(search.length, event.text);
+                            }
+                        }
+                    }
+
                     // Grid mode: who is signed in, Files and Power
                     KirigamiComponents.Avatar {
                         visible: !win.searching
@@ -852,26 +919,44 @@ Kicker.DashboardWindow {
                         Layout.fillWidth: true
                     }
                     QQC2.ToolButton {
+                        id: filesButton
                         visible: !win.searching
                         icon.name: "system-file-manager"
                         display: QQC2.AbstractButton.IconOnly
                         text: i18n("Files")
                         focusPolicy: Qt.NoFocus
+                        // Behind the button: KDE's style draws the icon as part of the background.
+                        Rectangle {
+                            anchors.fill: parent
+                            z: -1
+                            radius: tokens.keycapRadius
+                            color: filesButton.visualFocus ? win.selectionColor : "transparent"
+                        }
                         QQC2.ToolTip.text: text
-                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.visible: hovered || visualFocus
                         onClicked: {
-                            Qt.openUrlExternally(StandardPaths.writableLocation(StandardPaths.HomeLocation));
+                            // Closed first: Qt would ask Wayland for leave to raise the new window
+                            // in this one's name, and never open the folder once it is gone.
                             win.dismiss();
+                            Qt.openUrlExternally(StandardPaths.writableLocation(StandardPaths.HomeLocation));
                         }
                     }
                     QQC2.ToolButton {
+                        id: powerButton
                         visible: !win.searching
                         icon.name: "system-shutdown"
                         display: QQC2.AbstractButton.IconOnly
                         text: i18n("Power")
                         focusPolicy: Qt.NoFocus
+                        // Behind the button: KDE's style draws the icon as part of the background.
+                        Rectangle {
+                            anchors.fill: parent
+                            z: -1
+                            radius: tokens.keycapRadius
+                            color: powerButton.visualFocus ? win.selectionColor : "transparent"
+                        }
                         QQC2.ToolTip.text: text
-                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.visible: hovered || visualFocus
                         onClicked: {
                             win.dismiss();
                             session.requestLogoutPrompt();

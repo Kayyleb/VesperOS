@@ -12,4 +12,9 @@ QtObject {
     property bool canShutdown: true
     property bool canLogout: true
     property bool canLock: true
+    property int logoutPrompts: 0
+
+    function requestLogoutPrompt() {
+        ++logoutPrompts;
+    }
 }
