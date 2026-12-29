@@ -1,0 +1,112 @@
+Description: The plan with a new passphrase waits until nobody types
+ With the letter that made both fields the same, "Encrypt system" made a new plan at once. Its note
+ took the focus from the field in the middle of typing: letters typed on got lost, and a screen
+ reader, which says dots in a password field, said that last letter as it is.
+ .
+ The plan is made 0.8 seconds after the last letter now. "Next" waits for it.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-29
+
+--- a/src/modules/partition/gui/ChoicePage.cpp
++++ b/src/modules/partition/gui/ChoicePage.cpp
+@@ -55,6 +55,7 @@
+ #include <QLabel>
+ #include <QListView>
+ #include <QTextDocumentFragment>
++#include <QTimer>
+ #include <QtConcurrent/QtConcurrent>
+ 
+ #include <mutex>
+@@ -88,6 +89,7 @@
+     , m_beforePartitionLabelsView( nullptr )
+     , m_bootloaderComboBox( nullptr )
+     , m_enableEncryptionWidget( true )
++    , m_passphraseTimer( new QTimer( this ) )
+ {
+     setupUi( this );
+ 
+@@ -218,6 +220,10 @@
+                  }
+              } );
+     connect( m_encryptWidget, &EncryptWidget::stateChanged, this, &ChoicePage::onEncryptWidgetStateChanged );
++    // Long enough for a screen reader to be done with the last letter, too short to be noticed.
++    m_passphraseTimer->setSingleShot( true );
++    m_passphraseTimer->setInterval( 800 );
++    connect( m_passphraseTimer, &QTimer::timeout, this, &ChoicePage::applyEncryption );
+     connect(
+         m_reuseHomeCheckBox, Calamares::checkBoxStateChangedSignal, this, &ChoicePage::onHomeCheckBoxStateChanged );
+ 
+@@ -754,6 +760,23 @@
+ 
+ void
+ ChoicePage::onEncryptWidgetStateChanged()
++{
++    // The new plan opens a note, which takes the focus from the field. In the middle of typing, letters
++    // would be lost, and a screen reader would say the one just typed: no password field has the focus.
++    if ( m_encryptWidget->state() == EncryptWidget::Encryption::Confirmed )
++    {
++        m_passphraseTimer->start();
++        updateNextEnabled();
++    }
++    else
++    {
++        m_passphraseTimer->stop();
++        applyEncryption();
++    }
++}
++
++void
++ChoicePage::applyEncryption()
+ {
+     EncryptWidget::Encryption state = m_encryptWidget->state();
+     if ( m_config->installChoice() == InstallChoice::Erase )
+@@ -787,6 +810,7 @@
+ void
+ ChoicePage::onLeave()
+ {
++    m_passphraseTimer->stop();
+     Calamares::GlobalStorage* gs = Calamares::JobQueue::instance()->globalStorage();
+     const bool useLuksPassphrase = ( m_encryptWidget->state() == EncryptWidget::Encryption::Confirmed );
+     const QString storedLuksPassphrase
+@@ -1703,6 +1727,12 @@
+ bool
+ ChoicePage::calculateNextEnabled() const
+ {
++    if ( m_passphraseTimer->isActive() )
++    {
++        cDebug() << "The plan for the new passphrase is not ready";
++        return false;
++    }
++
+     if ( m_drivesCombo->currentIndex() < 0 )
+     {
+         cDebug() << "There is no disk";
+--- a/src/modules/partition/gui/ChoicePage.h
++++ b/src/modules/partition/gui/ChoicePage.h
+@@ -29,6 +29,7 @@
+ class QComboBox;
+ class QLabel;
+ class QListView;
++class QTimer;
+ 
+ namespace Calamares
+ {
+@@ -106,6 +107,8 @@
+     void showBootLoader();
+     void doAlongsideSetupSplitter( const QModelIndex& current, const QModelIndex& previous );
+     void onEncryptWidgetStateChanged();
++    /// Makes the plan anew with, or without, encryption
++    void applyEncryption();
+     void onHomeCheckBoxStateChanged();
+ 
+     /// @brief Calls applyActionChoice() as needed.
+@@ -185,6 +188,8 @@
+     QString m_osproberOneEntryName;
+ 
+     bool m_enableEncryptionWidget = false;
++    /// Runs from the last letter of a passphrase until the plan is made with it
++    QTimer* m_passphraseTimer;
+     bool m_preCheckActivated = false;
+ 
+     QMutex m_coreMutex;
