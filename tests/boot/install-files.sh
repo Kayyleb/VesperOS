@@ -38,6 +38,10 @@ while IFS= read -r file; do
 		config/includes.chroot/etc/crypttab* | config/includes.chroot/etc/cryptsetup* | \
 		config/includes.chroot/etc/kernel/* | config/includes.chroot/etc/apt/apt.conf.d/* | \
 		config/bootloaders/*) ;;
+	# What finishes an update that was cut off, before the system starts or before the login screen.
+	src/vesper-updates/etc/grub.d/* | src/vesper-updates/usr/share/initramfs-tools/* | \
+		src/vesper-updates/usr/lib/vesper/finish-updates | \
+		src/vesper-updates/usr/lib/systemd/system/vesper-finish-updates.service) ;;
 	# Who may log in and how, and what tells the live system from an installed one.
 	config/hooks/live/0160-* | config/hooks/live/0200-* | config/includes.chroot/etc/live/* | \
 		config/includes.chroot/usr/lib/live/* | config/includes.chroot/etc/sddm* | \
