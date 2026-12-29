@@ -846,7 +846,7 @@ class Screen:
     def open_app(self, app, word):
         self.app = word
         self.show(app, "An app")
-        if failure not in ("grid-other",):
+        if (failure, word) != ("grid-other", "grid"):  # The step never names the wrong app.
             heard(word)
 
     def close(self, now, what):
