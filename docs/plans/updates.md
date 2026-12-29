@@ -305,6 +305,13 @@ misses files that maintainer scripts create).
     after an update of Debian's compiler. If the image had those, apt would offer the published
     one as an update of the same version. So a release runs `repository.py reuse` before it
     makes the image: same source, then the published file is taken.
+  - The storage isn't trusted, and the signing job doesn't trust the build either. Each run
+    begins with `repository.py start`, which takes only what the published `InRelease` names
+    and our key has signed. `sign` checks the same again, reads each new package itself, and
+    refuses what claims to be or to replace other packages. So both jobs need the public key.
+  - What it can't notice: the storage puts back a state that we signed and that hasn't expired
+    yet. `start` prints the date of the state it begins with. The workflow must compare it with
+    the last one it published.
 - The AI model manifest (M4) could ship as a `.deb` from this repository instead of a
   separately signed file: apt's check then covers it, and the key has one use. To decide
   in M4.
