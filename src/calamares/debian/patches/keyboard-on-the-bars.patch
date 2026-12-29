@@ -492,7 +492,7 @@ Last-Update: 2026-12-29
 +        QWidget::keyPressEvent( event );
 +        return;
 +    }
-+    cDebug() << "The keyboard chose the size" << m_itemToResize.size;
++    cDebug() << "The keyboard chose" << m_itemToResize.size << "bytes";
  }
  
  void

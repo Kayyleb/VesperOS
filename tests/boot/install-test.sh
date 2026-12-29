@@ -296,9 +296,9 @@ next_page() {
 }
 
 # pick_partition: the old Linux with the mouse, in the right half of the bar "Current", or C: and
-# its new size with the keyboard. The bar's height depends on fonts, so a click that meets nothing is tried a little
-# higher or lower. Below it are the partitions' names, which take clicks too: only the right one
-# will do.
+# its new size with the keyboard. The bar's height depends on fonts, so a click that meets nothing
+# is tried a little higher or lower. Below it are the partitions' names, which take clicks too:
+# only the right one will do.
 pick_partition() {
 	if [ -n "$replace" ]; then
 		for height in 510 520 500 530 490; do
@@ -325,14 +325,15 @@ pick_partition() {
 		! await 5 calamares 'Partition selected for Alongside' || break
 	done
 	await 5 calamares 'itemToResize: +"/dev/vda3"' || fail 'the keyboard picked another partition than C:'
-	# The bar with the size comes next. 10 GiB less than half is a size that nobody suggested.
+	# The bar with the size comes next. 10 GiB less than half is a size that nobody suggested. A
+	# second Page Down would take 10 more, so it only comes when the first one is surely lost.
 	for try in 1 2 3; do
 		mark calamares
 		[ "$try" = 1 ] || keys alt-v tab tab
 		keys tab pgdn
-		if await 5 calamares 'The keyboard chose the size [0-9]+'; then
+		if await 30 calamares 'The keyboard chose [0-9]+ bytes'; then
 			size=$(tail -c "+$((from + 1))" "$tmp/calamares.raw" | plain |
-				LC_ALL=C sed -n 's/.*The keyboard chose the size \([0-9][0-9]*\).*/\1/p' | tail -n 1)
+				LC_ALL=C sed -n 's/.*The keyboard chose \([0-9][0-9]*\) bytes.*/\1/p' | tail -n 1)
 			return
 		fi
 	done

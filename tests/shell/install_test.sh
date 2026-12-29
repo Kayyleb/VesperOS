@@ -418,7 +418,7 @@ def press(name):
     elif name == "pgdn" and page == "partitions" and state["focus"] == "size" and state["picked"]:
         if fault != "deaf-size":
             state["size"] -= 10 << 30
-            log(f'The keyboard chose the size {state["size"]} ')
+            log(f'The keyboard chose {state["size"]} bytes ')
     elif name == "down" and state["focus"] == "first-choice" and state["chosen"] and state["alongside"]:
         if fault != "no-replace":
             state["choice"] = "Replace"
