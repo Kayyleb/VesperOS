@@ -219,9 +219,11 @@ done
 grep -qx 'when: plan' "$cal/modules/vesper-espcheck-plan.conf" 2>/dev/null ||
 	fail "no 'when: plan' in $cal/modules/vesper-espcheck-plan.conf"
 # The first check reads the plan from these texts in the installer's log. Without them it
-# would refuse every install that keeps a disk's contents.
+# would refuse every install that keeps a disk's contents. Two are from our own patch
+# (src/calamares/debian/patches/log-for-bios.patch).
 for module in "$root"/usr/lib/*/calamares/modules/partition/libcalamares_viewmodule_partition.so; do
-	for text in 'Building partition information map' 'partitions on' 'mapping for' 'mountPoint:' 'fs:' claimed 'luksMapperName:'; do
+	for text in 'Building partition information map' 'partitions on' 'mapping for' 'mountPoint:' 'fs:' 'fs:' parttype claimed 'luksMapperName:' \
+		'PCM::setBootLoaderInstallPath' 'partition table type' 'biosGrub:'; do
 		LC_ALL=C grep -qF "$text" "$module" 2>/dev/null ||
 			fail "Calamares' partition module no longer logs '$text' (vesper-espcheck reads it): $module"
 	done

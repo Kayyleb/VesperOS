@@ -796,6 +796,39 @@ cat >"$work/real.log" <<'LOG'
 2026-12-24 - 00:29:55 [6]:     .. Job 5 "Create new 55806MiB partition on /dev/nbd0 (nbd0)" +wt 0.166667 tot.wt 1.66667 
 2026-12-24 - 00:29:55 [6]:     Starting job "vesper-espcheck" ( 1 / 8 ) 
 LOG
+# And one of Vesper's own package on a computer without UEFI: two disks, and by hand on the second
+# one a partition for / and a new one with the bios-grub flag.
+cat >"$work/bios.log" <<'LOG'
+=== START CALAMARES 3.3.14
+2026-12-28 - 23:05:15 [6]:     PCM::setBootLoaderInstallPath "/dev/nullb1" 
+2026-12-28 - 23:05:42 [6]:     Building partition information map 
+2026-12-28 - 23:05:42 [6]:     .. partitions on "/dev/nullb0" 
+2026-12-28 - 23:05:42 [6]:     .. partition table type "gpt" on "/dev/nullb0" 
+2026-12-28 - 23:05:42 [6]:     .. partitions on "/dev/nullb1" 
+2026-12-28 - 23:05:42 [6]:     .. partition table type "gpt" on "/dev/nullb1" 
+2026-12-28 - 23:05:42 [6]:     ..  mapping for "/dev/nullb1p4" "/dev/nullb1p4" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$c911ba10" 
+     parttype :   "0FC63DAF-8483-4772-8E79-3D69D8477DE4" 
+     partattrs :   "0" 
+     mountPoint: :   "/" 
+     fs: :   "ext4" 
+     fsName :   "ext4" 
+     filesystem-uuid (uuid) :   "FSUUID$d2b2e70e" 
+     claimed :   "true" 
+     biosGrub: :   "false" 
+2026-12-28 - 23:05:42 [6]:     ..  mapping for "" "New Partition" 
+     partlabel :   "" 
+     partition-uuid (partuuid) :   "PartUUID$fa980069" 
+     parttype :   "" 
+     partattrs :   "0" 
+     mountPoint: :   "" 
+     fs: :   "unformatted" 
+     fsName :   "unformatted" 
+     filesystem-uuid (uuid) :   "FSUUID$d2b2e70e" 
+     claimed :   "true" 
+     biosGrub: :   "true" 
+LOG
 python3 -IB - "$job" "$work" <<'PY'
 import importlib.util
 import os
@@ -818,25 +851,30 @@ for name, config in (("sda1", "EFI/debian/grub.cfg"), ("sda3", "EFI/Microsoft/x"
     path = disks / name / config
     path.parent.mkdir(parents=True)
     path.touch()
+# What ntfs-3g.probe says of Windows' partition, unless a case has something else in mind: fine.
+(disks / "sda3.state").write_text("0")
 
 
-def plan(*rows):
+def plan(*rows, loader="/dev/sda", gpt=()):
     """A partition list as Calamares logs it: (device, mount point, will be formatted), and
-    "secret" for an encrypted one or "ntfs" for one of Windows. A text starts another disk."""
-    text = "2026-12-24 - 00:29:50 [6]:     Building partition information map \n"
+    "secret" for an encrypted one, "grub" for one with the bios-grub flag; "fs=..." and
+    "type=..." set those. A text starts another disk. loader: where GRUB goes without UEFI; gpt: the disks with that kind of table."""
+    text = "" if loader is None else '2026-12-24 - 00:29:49 [6]:     PCM::setBootLoaderInstallPath "%s" \n' % loader
+    text += "2026-12-24 - 00:29:50 [6]:     Building partition information map \n"
     if not isinstance(rows[0], str):
         rows = ("/dev/sda", *rows)
     for row in rows:
         if isinstance(row, str):
             text += '2026-12-24 - 00:29:50 [6]:     .. partitions on "%s" \n' % row
+            text += '2026-12-24 - 00:29:50 [6]:     .. partition table type "%s" on "%s" \n' % ("gpt" if row in gpt else "msdos", row)
             continue
-        device, mount_point, claimed, *secret = row
-        fs = "ntfs" if secret == ["ntfs"] else "fat32"
-        secret = secret == ["secret"]
+        device, mount_point, claimed, *more = row
+        given = dict(word.split("=") for word in more if "=" in word)
+        fs = given.get("fs", "unformatted" if "grub" in more else "fat32")
         text += ('2026-12-24 - 00:29:50 [6]:     ..  mapping for "%s" "%s" \n     partlabel :   "" \n'
-                 '     mountPoint: :   "%s" \n     fs: :   "%s" \n     claimed :   "%s" \n'
-                 % (device, device or "New Partition", mount_point, fs, str(claimed).lower()))
-        if secret:
+                 '     parttype :   "%s" \n     mountPoint: :   "%s" \n     fs: :   "%s" \n     claimed :   "%s" \n     biosGrub: :   "%s" \n'
+                 % (device, device or "New Partition", given.get("type", ""), mount_point, fs, str(claimed).lower(), str("grub" in more).lower()))
+        if "secret" in more:
             text += '     luksMapperName: :   "" \n'
     return text + "2026-12-24 - 00:29:50 [6]:     Something else \n"
 
@@ -944,6 +982,49 @@ for firmware in ("efi", "bios"):
             assert (calls / "asked").read_text() == "/dev/sda", "asked about another disk"
         for choice in ("erase", "manual"):
             passes("an old table, " + choice, start + plan(efi, boot, closed), choice=choice, table=table, firmwareType=firmware)
+
+# Without UEFI, GRUB on a GPT disk needs a partition with the bios-grub flag, on that disk.
+bios = {"firmwareType": "bios", "efiSystemPartition": None}
+grub, sda, sdb = ("", "", True, "grub"), "/dev/sda", "/dev/sdb"
+real_bios = (work / "bios.log").read_text()
+passes("a real log, with the flag", real_bios, **bios)
+message = refused("a real log, without the flag", real_bios.replace('biosGrub: :   "true"', 'biosGrub: :   "false"'), **bios)
+assert message.count("/dev/nullb1") == 2 and "bios-grub" in message and "8 MiB" in message, message
+for choice in ("manual", "replace", "alongside", "erase"):
+    refused(choice + ", GPT", start + plan(boot, closed, gpt=[sda]), choice=choice, **bios)
+    passes(choice + ", GPT with the flag", start + plan(grub, boot, closed, gpt=[sda]), choice=choice, **bios)
+    passes(choice + ", an old table", start + plan(boot, closed), choice=choice, **bios)
+theirs = "type=21686148-6449-6E6F-744E-656564454649"
+passes("a partition for GRUB from before", start + plan(("/dev/sda1", "", False, "grub", "fs=unknown", theirs), boot, root, gpt=[sda]), **bios)
+# GRUB writes over the beginning of a partition with the flag, whatever is in it.
+for label, wrong in {
+    "/": ("", "/", True, "grub", "fs=ext4"), "/boot": ("/dev/sda2", "/boot", True, "grub", "fs=ext4"),
+    "a place without a file system": ("", "/data", True, "grub"),
+    "another system's disk": ("/dev/sda3", "", False, "grub", "fs=ntfs"),
+    "something Calamares doesn't know": ("/dev/sda3", "", False, "grub", "fs=unknown", "type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B"),
+}.items():
+    others = [p for p in (boot, root) if p[1] != wrong[1]]
+    for more in ([], [grub]):
+        message = refused("the flag on " + label, start + plan(*more, wrong, *others, gpt=[sda]), **bios)
+        assert "may hold something else" in message and (wrong[0] or wrong[1]) in message, message
+    passes("the flag on %s, on another disk" % label, start + plan(sda, grub, sdb, wrong, *others, gpt=[sda, sdb]), **bios)
+passes("GRUB on another disk, with an old table", start + plan(sda, idle, sdb, boot, root, gpt=[sdb]), **bios)
+passes("GRUB on another disk, which has the flag", start + plan(sda, grub, sdb, boot, root, gpt=[sda, sdb]), **bios)
+refused("the flag on the wrong disk", start + plan(sda, idle, sdb, grub, boot, root, gpt=[sda, sdb]), **bios)
+refused("GRUB's disk is empty", start + plan(sda, sdb, boot, root, gpt=[sda]), **bios)
+# Somebody may start it in another way.
+passes("no boot loader", start + plan(boot, root, gpt=[sda], loader=""), **bios)
+passes("in a partition", start + plan(boot, root, gpt=[sda], loader="/boot"), **bios)
+refused("the installer doesn't say where", start + plan(boot, root, loader=None), **bios)
+for kind in ("", "none"):
+    message = refused("GRUB's disk has no table: '%s'" % kind, start + plan(boot, root, loader=sdb).replace("Something else",
+        '.. partition table type "%s" on "/dev/sdb"' % kind), **bios)
+    assert "/dev/sdb, which has no partition table" in message, message
+refused("a disk that isn't in the list", start + plan(boot, root, loader="/dev/sdx"), **bios)
+refused("only said in an earlier run", start + plan(boot, root) + start + plan(boot, root, loader=None), **bios)
+passes("the last choice counts", start + plan(boot, root, gpt=[sda]) + plan(sda, idle, sdb, boot, root, loader=sdb, gpt=[sda]), **bios)
+refused("the last table counts", start + plan(boot, root) + plan(boot, root, gpt=[sda]), **bios)
+passes("with UEFI it doesn't matter", start + plan(efi, boot, root, gpt=[sda]))
 refused("unknown firmware", start + plan(windows, root), firmwareType="other")
 
 # Windows' partitions, and what ntfs-3g.probe says of them: 14, it is only asleep.
@@ -970,7 +1051,7 @@ def sleeping(label, *rows, states, jobs, wrong=None, **kwargs):
     assert ("Unmount" if "couldn't check" in wrong else "start Windows") in result[1], (label, result)
 
 
-c, rest, free = ("/dev/sda5", "", False, "ntfs"), ("/dev/sda6", "", False, "ntfs"), ("", "", False)
+c, rest, free = ("/dev/sda5", "", False, "fs=ntfs"), ("/dev/sda6", "", False, "fs=ntfs"), ("", "", False)
 beside = (windows, c, boot, closed, rest)
 clear, shrink = "Clear mounts for partitioning operations on /dev/sda", "Resize partition /dev/sda5"
 make = "Create new 2048MiB partition on /dev/sda (sda) with entries boot"
@@ -983,7 +1064,7 @@ for choice in ("manual", "replace", "alongside"):
              choice=choice, firmwareType="bios")
     sleeping("the second one, " + choice, *beside, states={"sda5": 0, "sda6": 14}, jobs=(clear, make), wrong="/dev/sda6",
              choice=choice)
-    sleeping("formatted, " + choice, windows, ("/dev/sda5", "", True, "ntfs"), boot, closed, states={"sda5": 14},
+    sleeping("formatted, " + choice, windows, ("/dev/sda5", "", True, "fs=ntfs"), boot, closed, states={"sda5": 14},
              jobs=(clear, make), choice=choice)
 # Windows on a disk where nothing changes, with free space there. Not even sdaa is sda.
 away = ("/dev/sda", c, free, "/dev/sdb", windows, boot, closed)

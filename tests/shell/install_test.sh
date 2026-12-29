@@ -82,9 +82,11 @@ SH
 cat >"$work/neighbour" <<'SH'
 set -eu
 [ "${FAULT:-}" != maker ]
+old=
+if [ "$1" = --old ]; then old=', "old": true'; shift; fi
 letter='letter ab12cd'
 sum=d93c82b5e13a16dc5149d4ce8dd2fa3be48270a0a2831a881fbc1570f002f40e
-printf '{"neighbour": ["%s", "%s"]}\n' "$letter" "$sum" >"$1"
+printf '{"neighbour": ["%s", "%s"]%s}\n' "$letter" "$sum" "$old" >"$1"
 echo "neighbour_table='stand-in'" >"$2"
 printf '%s\n' "$letter" "$sum" >"$3"
 SH
@@ -164,6 +166,8 @@ def start():
     entry = bool(state["nvram"]) and "vesper" in Path(state["nvram"]).read_text()
     state["beside"] = installed and installed.get("neighbour")
     state["alongside"] = state["beside"] and fault != "erase-only"
+    state["old"] = bool(installed and installed.get("old"))  # and an old Linux, vda5
+    state["choice"] = "Alongside" if state["alongside"] else "Erase"
     state["picked"] = False
     state["tablet"] = ("virtio-tablet-pci" in options(args, "-device")
                        and "unix:live.qmp,server=on,wait=off" in options(args, "-qmp"))
@@ -271,9 +275,7 @@ def plan():
     if fault == "swap-partition":
         rows.append(("", "linuxswap", "luks2", "true"))
     devices = [""] * len(rows)
-    choice = "Erase"
     if state["alongside"]:
-        choice = "Alongside"
         devices = ["/dev/vda1", "/dev/vda2", "/dev/vda3", "", "", "/dev/vda4"]
         rows = [("/boot/efi", "fat32", "fat32", "true" if fault == "format-efi" else "false"),
                 ("", "unknown", "unknown", "false"),
@@ -281,7 +283,7 @@ def plan():
                 *rows[2:], ("", "ntfs", "ntfs", "true" if fault == "format-ntfs" else "false")]
         if fault == "other-efi":
             devices[0] = "/dev/vda4"
-    log(f"Summary for Partition 1 Config::{choice} ", "Building partition information map ",
+    log(f"Summary for Partition 1 Config::{state['choice']} ", "Building partition information map ",
         '.. partitions on "%s" ' % ("/dev/vda" if state["disk"] and fault != "other-disk" else "/dev/sda"))
     for device, (mount, fs, name, claimed) in zip(devices, rows):
         log(f'..  mapping for "{device}" "Partition" ')
@@ -302,7 +304,10 @@ def type_in(char):
     if name.startswith("pass") and edited:  # Backspace in an empty field is no edit.
         one, two = (state["fields"].get(f, "") for f in ("pass1", "pass2"))
         state["confirmed"] = bool(one) and one == two
-        if state["alongside"]:
+        if state["choice"] == "Replace" and state["picked"] and state["confirmed"]:
+            log('doReplacePartition for device "/dev/vda5" ')
+            state["deaf"] = True
+        elif state["alongside"]:
             if not state["picked"]:
                 log("No partition selected for alongside or replace ")
             elif not state["confirmed"]:
@@ -314,7 +319,11 @@ def type_in(char):
             log("No passphrase provided or passphrase mismatch. ")
 
 
-ORDER = {"partitions": ["disks", "first-choice", "bar"], "encrypt": ["encrypt", "pass1", "pass2"],
+def chosen():
+    log(f'InstallChoice Config::{state["choice"]} "{state["choice"].lower()}" ')
+
+
+ORDER = {"partitions": ["disks", "first-choice", "bar", "size", "after"], "encrypt": ["encrypt", "pass1", "pass2"],
          "users": ["name", "login", "host", "word1", "word2"]}
 
 
@@ -367,6 +376,8 @@ def press(name):
                 pending("users", 45)
             else:
                 log("WARNING: libpwquality error -20 No password supplied ")
+            if state["choice"] == "Alongside":
+                log(f'Install alongside leaves {state["size"]} bytes for "/dev/vda3" ')
         elif page == "partitions" and state["alongside"]:
             type_in("n")
         elif page == "users" and state["fields"].get("word1") and state["fields"]["word1"] == state["fields"].get("word2"):
@@ -376,9 +387,13 @@ def press(name):
             plan()
     elif name == "alt-b" and page == "users":
         state["page"] = "partitions"
-        if state["alongside"]:
-            state["picked"] = False
-            log('InstallChoice Config::Alongside "alongside" ')
+        if state["choice"] == "Alongside":  # "Replace" keeps its partition too, and says nothing.
+            chosen()
+            state["picked"] = fault != "forgets"  # as Calamares did before our patch
+            if fault == "forgets-size":
+                state["size"] = 33000000000
+            if state["picked"]:
+                log('itemToResize: "/dev/vda3" ', "Partition selected for Alongside. ")
     elif name == "alt-v" and page == "partitions":
         state["focus"] = "disks"
     elif name == "alt-c" and page == "partitions" and state.get("chosen"):
@@ -389,12 +404,26 @@ def press(name):
         elif state["focus"] == "first-choice":
             state["encrypt"] = state["encrypt"] or (not state["chosen"] and fault != "not-ticked")
             state["chosen"] = True
-            log('InstallChoice Config::Alongside "alongside" ' if state["alongside"] else 'InstallChoice Config::Erase "erase" ')
+            chosen()
         elif state["focus"] == "encrypt":
             state.update(encrypt=not state["encrypt"], confirmed=False)
             state["fields"].update(pass1="", pass2="")
         elif state["focus"] == "cancel":
             state["popup"] = True
+    elif name == "right" and page == "partitions" and state["focus"] == "bar" and state["choice"] == "Alongside" and state["alongside"]:
+        if fault != "deaf-bar":
+            state.update(picked=True, size=33000000000)
+            log(f'itemToResize: "/dev/vda{4 if fault == "wrong-part" else 3}" ', "Partition selected for Alongside. ")
+            if not state["confirmed"]:
+                log("No passphrase provided or passphrase mismatch. ")
+    elif name == "pgdn" and page == "partitions" and state["focus"] == "size" and state["picked"]:
+        if fault != "deaf-size":
+            state["size"] -= 10 << 30
+            log(f'The keyboard chose {state["size"]} bytes ')
+    elif name == "down" and state["focus"] == "first-choice" and state["chosen"] and state["alongside"]:
+        if fault != "no-replace":
+            state["choice"] = "Replace"
+        chosen()
     elif name == "alt-i" and page == "summary":
         state["page"] = "finished"
         log('Starting job "vesper-espcheck" ( 1 / 30 ) ')
@@ -466,11 +495,14 @@ def console(path, lines):
 def key(name, char=None):
     state["keys"] += 1
     missed = ((char and fault == "drop-" + state["focus"] and state["page"] == "partitions") or
+              (name == "tab" and fault == "drop-bar-tab" and state["focus"] == "first-choice" and state["chosen"]) or
+              (name == "tab" and fault == "drop-size-tab" and state["focus"] == "bar") or
+              (name in ("right", "pgdn") and fault == "drop-" + name) or
               (name == "tab" and fault == "drop-user-tab" and state["page"] == "users" and state["focus"] == "login"))
     if missed and not state.get("dropped"):
         state["dropped"] = True
         return
-    if str(state["keys"]) in os.environ.get("LOST", "").split():
+    if str(state["keys"]) in os.environ.get("LOST", "").split() or state.get("no-keys"):
         return
     if state["page"] in ("question", "greeter") and char:
         state["typed"] = state.get("typed", "") + char
@@ -498,11 +530,17 @@ def simulate(request):
         elif kind == "click":
             x, y = map(int, rest.split())
             height = {"high-bar": 519, "low-bar": 539}.get(fault, 529)
+            if state["choice"] != "Replace":
+                return
+            height -= 19
+            if state["picked"]:
+                return  # The same partition again is no change.
             if (state["page"] == "partitions" and state["chosen"] and state["alongside"] and state["tablet"]
                     and fault != "miss-bar" and 375 <= x <= 1135 and abs(y - height) <= 3):
                 state["picked"] = True
-                part = 4 if fault == "wrong-part" else 3
-                log(f'itemToResize: "/dev/vda{part}" ', "Partition selected for Alongside. ")
+                part = 4 if fault == "wrong-part" else 3 if not state["old"] or x < 770 or fault == "short-bar" else 5
+                log(f'doReplacePartition for device "/dev/vda{part}" ')
+                state["no-keys"] = fault == "no-keys"
                 if not state["confirmed"]:
                     log("No passphrase provided or passphrase mismatch. ")
         elif kind == "text":
@@ -557,7 +595,7 @@ run() {
     simulator=$!
     status=0
 	env PATH="$work/bin:$PATH" OVMF_DIR="$work/ovmf" INSTALL_TEST_HMP="$SIM/machine.py" FAULT= LOST= "$@" \
-		INSTALL_TEST_NEIGHBOUR="$work/neighbour" INSTALL_TEST_KVM="$work/kvm" sh "${harness:-$repo/tests/boot}/install-test.sh" ${beside:+--beside} "$work/a vesper.iso" "$work/shots" >"$work/said" 2>&1 || status=$?
+		INSTALL_TEST_NEIGHBOUR="$work/neighbour" INSTALL_TEST_KVM="$work/kvm" sh "${harness:-$repo/tests/boot}/install-test.sh" ${beside:+--beside} ${replace:+--replace} "$work/a vesper.iso" "$work/shots" >"$work/said" 2>&1 || status=$?
 	kill "$simulator"
 	wait "$simulator" 2>/dev/null || :
 	simulator=
@@ -1147,7 +1185,7 @@ if : | sh tests/boot/install-files.sh; then fail 'install-files.sh: no files'; f
 sh tests/boot/install-files.sh <"$work/matter" >"$work/covered"
 diff "$work/matter" "$work/covered" || fail 'install-files.sh leaves out the files above'
 flow=.github/workflows/build-iso.yml
-[ "$(grep -c "needs.check.outputs.install == 'yes'" "$flow")" = 5 ] && grep -q 'sh tests/boot/install-files.sh' "$flow" ||
+[ "$(grep -c "needs.check.outputs.install == 'yes'" "$flow")" = 6 ] && grep -q 'sh tests/boot/install-files.sh' "$flow" ||
 	fail 'build-iso.yml must ask install-files.sh'
 echo 'PASS: install-files.sh covers the installer, the boot loader and the login'
 }
@@ -1163,21 +1201,49 @@ beside_pass() {
         for phase in menu forgotten; do
             grep -q 'letter ab12cd' "$work/shots/$phase-serial.txt" || fail "$phase did not run"
         done
+        ! grep -q ' click ' "$SIM/requests" || fail 'the mouse was used'
+        [ "$(grep -cx 'users: keys alt-b' "$SIM/requests")" = 1 ] || fail 'did not go back and forth'
         ;;
-    high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
+    drop-bar-tab|drop-right) [ "$(grep -cx 'partitions: keys tab right' "$SIM/requests")" = 2 ] || fail 'no second try' ;;
+    drop-size-tab|drop-pgdn) [ "$(grep -cx 'partitions: keys tab pgdn' "$SIM/requests")" = 2 ] || fail 'no second try' ;;
     drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 4 ] || fail 'no passphrase retry' ;;
     slow-users)
         grep -q '^users: text 16$' "$SIM/requests" || fail 'typed no passphrase on the Users page' ;;
     drop-user-tab)
-        grep -qx 'users: keys alt-b' "$SIM/requests" &&
-            [ "$(grep -c '^partitions: click ' "$SIM/requests")" -ge 2 ] || fail 'no reselection after Back' ;;
+        [ "$(grep -cx 'users: keys alt-b' "$SIM/requests")" = 2 ] || fail 'did not go back a page' ;;
     esac
+}
+# "Replace a partition": what differs from the above.
+replace_pass() {
+    replace=yes
+    passes "$1" FAULT="$1"
+    case $1 in
+    normal)
+        screenshots
+        kept_secret || fail 'replace leaked a secret'
+        grep -qx 'partitions: keys alt-v tab spc down' "$SIM/requests" || fail 'another choice'
+        for phase in menu forgotten; do
+            grep -q 'letter ab12cd' "$work/shots/$phase-serial.txt" || fail "$phase did not run"
+        done ;;
+    high-bar|low-bar) [ "$(grep -c '^partitions: click ' "$SIM/requests")" -gt 1 ] || fail 'no second click' ;;
+    drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 3 ] || fail 'no passphrase retry' ;;
+    drop-user-tab) grep -qx 'users: keys alt-b' "$SIM/requests" || fail 'did not go back a page' ;;
+    esac
+}
+replace_refused() {
+    replace=yes
+    refused "$1" "$2"
+    [ ! -e "$SIM/installed" ] || fail "installed despite $1"
+}
+replace_mutant() {
+    replace=yes
+    mutant "$@"
 }
 beside_refused() {
     beside=yes
     refused "$1" "$2" "${3:-1}"
     case $1 in
-    erase-only|miss-bar|wrong-part|format-*|mount-ntfs|plain|maker)
+    erase-only|deaf-bar|deaf-size|forgets|forgets-size|wrong-part|format-*|mount-ntfs|plain|maker)
         [ ! -e "$SIM/installed" ] || fail "installed despite $1" ;;
     bad-neighbour)
         grep -Fq '| bad: neighbour: changed partition' "$work/said" || fail 'no reason from neighbour' ;;
@@ -1314,6 +1380,27 @@ TABLE
     esac
 }
 
+# The same with an old Linux at [1240, 2240) of which Vesper takes the place: C: ends at 1240 before
+# and after.
+replace_guest() {
+    neighbour_guest none
+    sed 's/size= 2000/size= 1000/' "$guest/original" >"$guest/before"
+    echo '/dev/vda5 : start= 1240, size= 1000, type=Linux, uuid=old' >>"$guest/before"
+    neighbour_table=$(sed 's@^/dev/vda\([0-9]\) : @\1,@;s/ //g' "$guest/before")
+    neighbour_old=5
+    export neighbour_table neighbour_old
+    good_answer neighbour
+    unmounted good
+    for pair in 's/size= 1000, type=DATA/size= 990, type=DATA/|partition 3 was' 's/uuid=400/uuid=401/|partition 4 was' \
+        's/uuid=500/uuid=old/|partition 5 is still the old one' 's/start= 1240/start= 1239/|partition 5 is not in the room' \
+        's/size= 800/size= 801/|partition 6 is not in the room' 's/size= 800/size= 700/|Vesper has only 900 of the 1000' \
+        's/start= 1440/start= 1400/|partition 6 is not in the room' '6d|5 partitions' '4d|partition 4 is gone'; do
+        sed "${pair%|*}" "$guest/good" >"$guest/dump"
+        bad neighbour "${pair#*|}"
+        unmounted "$pair"
+    done
+}
+
 # Exercise the named assertion against a deliberately broken copy. Use a separate shell:
 # putting a test function inside an "if" would suppress errexit throughout the function.
 caught_mutant() {
@@ -1328,9 +1415,12 @@ caught_mutant() {
     grep -Fq "$message" "$work/result" || { cat "$work/result" >&2; fail "$edit failed for another reason"; }
 }
 beside_cases() {
-    for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
+    for fault in normal drop-bar-tab drop-right drop-size-tab drop-pgdn drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
     job beside_refused erase-only 'did not take the choice Config::Alongside'
-    job beside_refused miss-bar 'no click picked the partition to shrink'
+    job beside_refused deaf-bar 'the keyboard did not pick the partition to shrink'
+    job beside_refused deaf-size 'the keyboard did not choose the size'
+    job beside_refused forgets 'the partition to shrink is not chosen any more'
+    job beside_refused forgets-size 'does not get the size that was chosen, 22262581760 bytes (after "Back")'
     job beside_refused wrong-part 'picked another partition than C:'
     for fault in format-efi format-ntfs mount-ntfs plain; do job beside_refused "$fault" 'the plan on the Summary page'; done
     job beside_refused other-efi 'the plan on the Summary page'
@@ -1352,9 +1442,6 @@ beside_cases() {
     for group in tables boot grid volumes menu BOOT-changed BOOT-missing BOOT-added Microsoft-changed Microsoft-missing Microsoft-added; do
         job neighbour_guest "$group"
     done
-    job beside_mutant 'no click picked' install-test.sh 's/-device virtio-tablet-pci //'
-    job beside_mutant 'no click picked' install-test.sh 's/live.qmp/wrong.qmp/'
-    job beside_mutant 'no click picked' install-test.sh 's/click 600/click 300/'
     job beside_mutant 'did not take the passphrase' install-test.sh '/^passphrase_beside()/,/^}/s/keys tab/keys shift-tab/'
     job beside_mutant 'did not take the choice Config::Alongside' install-test.sh 's/qemu-img convert -O qcow2 disk.img disk.qcow2/: >disk.qcow2/'
     job beside_mutant 'the check "neighbour" did not answer' install-test.sh 's/cat typed guest-neighbour/cat typed/'
@@ -1362,8 +1449,12 @@ beside_cases() {
     job beside_mutant 'the firmware has not forgotten Vesper' install-test.sh '/reset the firmware/d'
     job caught_mutant install-test.sh '/await 5 calamares .*itemToResize/d' 'passes with the fault wrong-part' \
         beside_refused wrong-part 'picked another partition'
-    job caught_mutant install-test.sh '/^users()/,/^}/s/^\([[:space:]]*\)pick_partition$/\1:/' 'did not go back a page' \
-        beside_pass drop-user-tab
+    job caught_mutant install-test.sh 's/ || keys alt-v tab$/ || :/' 'did not pick' beside_pass drop-right
+    job caught_mutant install-test.sh 's/ || keys alt-v tab tab$/ || :/' 'did not choose the size' beside_pass drop-pgdn
+    job caught_mutant install-test.sh '/planned_size .after/d' 'passes with the fault forgets-size' \
+        beside_refused forgets-size 'does not get the size'
+    job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/^\([[:space:]]*\)back_to_partitions$/\1:/' 'did not go on after "Back"' \
+        beside_pass normal
     job caught_mutant install-test.sh 's/^check_plan() {$/check_plan() { return 0;/' 'passes with the fault format-efi' beside_refused format-efi 'the plan on the Summary page'
     job caught_mutant install-guest.sh '/if (\$0 != was/s/if (.*) print/if (0) print/' 'partition 1 was' neighbour_guest tables
     job caught_mutant install-guest.sh '/umount "\$at"/d' 'cannot open partition 4' neighbour_guest tables
@@ -1371,6 +1462,22 @@ beside_cases() {
         beside_pass slow-users
     job caught_mutant install-guest.sh 's/sector % 2048/sector % 1/' 'sector 66510850' neighbour_guest grid
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
+}
+replace_cases() {
+    for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab; do job replace_pass "$fault"; done
+    job replace_refused no-replace 'did not take the choice Config::Replace'
+    job replace_refused miss-bar 'no click picked the partition to replace'
+    job replace_refused no-keys 'or the installer gets no keys'
+    for fault in wrong-part short-bar; do job replace_refused "$fault" 'picked another partition than the old Linux'; done
+    for fault in format-efi format-ntfs mount-ntfs plain; do job replace_refused "$fault" 'the plan on the Summary page'; done
+    job replace_guest
+    job replace_mutant 'picked another partition than the old Linux' install-test.sh 's/click 950/click 600/'
+    job replace_mutant 'no click picked' install-test.sh 's/-device virtio-tablet-pci //'
+    job replace_mutant 'no click picked' install-test.sh 's/live.qmp/wrong.qmp/'
+    job replace_mutant 'no click picked' install-test.sh 's/click 950/click 300/'
+    job replace_mutant 'did not take the choice Config::Replace' install-test.sh 's/ [$]{replace:+down}//'
+    job caught_mutant install-guest.sh '/still the old one/d' 'still the old one' replace_guest
+    job caught_mutant install-guest.sh 's/old == "" && [$]1 == 3/$1 == 3/' 'C: is as big as before' replace_guest
 }
 # Each manifest entry starts a fresh shell with its own temporary directory and clock.
 # Keep collecting failures so a defect in one case does not hide the others.
@@ -1420,6 +1527,7 @@ job monitor_test qmp
 job guest_test
 job files_test
 beside_cases
+replace_cases
 }
 
 job() { printf '%s\n' "$@" ''; }

@@ -2,7 +2,7 @@
 # fetch-calamares.sh FILE: downloads the source of Calamares, the installer (GPL-3.0-or-later), as
 # Debian has it, to FILE, unless it is there already. It is the .orig archive of Vesper's
 # calamares package (src/calamares, tools/build/build-deb.sh, make deb): Debian's own package
-# with one patch. A newer one means changing TAG and SHA256 here (the latter from Debian's
+# with a few patches. A newer one means changing TAG and SHA256 here (the latter from Debian's
 # .dsc), looking at what changed in Debian's debian/ folder, and a new version in
 # src/calamares/debian/changelog. Exits non-zero on any mismatch.
 #

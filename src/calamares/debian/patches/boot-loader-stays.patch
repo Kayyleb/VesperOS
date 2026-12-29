@@ -1,0 +1,448 @@
+Description: Without UEFI, the boot loader goes where it was chosen
+ Each change of the plan makes the list of boot loaders anew. The box that shows it then goes
+ to its first row, and that was taken for somebody's choice: installing on the second disk put
+ the boot loader on the first one, possibly over another system's, and "Do not install a boot
+ loader" became the first disk too.
+ Now only a choice by a person counts. It is kept, by its path, until another disk is chosen;
+ without one it is the disk to install on. In manual partitioning that is the disk with /boot or
+ / on it, and before there is one, the disk chosen on the page before.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-28
+
+--- a/src/modules/partition/core/BootLoaderModel.cpp
++++ b/src/modules/partition/core/BootLoaderModel.cpp
+@@ -196,35 +196,20 @@
+ }
+ 
+ 
+-namespace Calamares
+-{
+ void
+-restoreSelectedBootLoader( QComboBox& combo, const QString& path )
++BootLoaderChoice::choose( const QComboBox& combo )
+ {
+-    const auto* model = combo.model();
+-    if ( model->rowCount() < 1 )
+-    {
+-        cDebug() << "No items in BootLoaderModel";
+-        return;
+-    }
+-
+-    if ( path.isEmpty() )
+-    {
+-        cDebug() << "No path to restore, choosing default";
+-        combo.setCurrentIndex( 0 );
+-        return;
+-    }
++    m_path = combo.currentData( BootLoaderModel::BootLoaderPathRole ).toString();
++}
+ 
+-    const BootLoaderModel* bmodel = qobject_cast< const BootLoaderModel* >( model );
+-    int r = bmodel ? bmodel->findBootLoader( path ).first : -1;
+-    if ( r >= 0 )
+-    {
+-        combo.setCurrentIndex( r );
+-    }
+-    else
++QString
++BootLoaderChoice::show( QComboBox& combo, const QStringList& disks )
++{
++    int row = m_path ? combo.findData( *m_path, BootLoaderModel::BootLoaderPathRole ) : -1;
++    for ( int i = 0; row < 0 && i < disks.count(); ++i )
+     {
+-        combo.setCurrentIndex( 0 );
++        row = combo.findData( disks[ i ], BootLoaderModel::BootLoaderPathRole );
+     }
++    combo.setCurrentIndex( qMax( row, 0 ) );
++    return combo.currentData( BootLoaderModel::BootLoaderPathRole ).toString();
+ }
+-
+-}  // namespace Calamares
+--- a/src/modules/partition/core/BootLoaderModel.h
++++ b/src/modules/partition/core/BootLoaderModel.h
+@@ -15,6 +15,8 @@
+ #include <QMutex>
+ #include <QStandardItemModel>
+ 
++#include <optional>
++
+ class Device;
+ class QComboBox;
+ 
+@@ -63,13 +65,27 @@
+     void updateInternal();
+ };
+ 
+-namespace Calamares
+-{
+-/** @brief Tries to set @p path as selected item in @p combo
++/** @brief What was chosen in a box that shows a BootLoaderModel
+  *
+- * Matches a boot-loader install path (e.g. /dev/sda) with a model
+- * row and sets that as the current row.
++ * Each change of the plan makes the model anew, and the box then shows its first row. That is
++ * nobody's choice: it could be another system's disk. So this remembers the choice, by its path,
++ * because the rows change too.
+  */
+-void restoreSelectedBootLoader( QComboBox& combo, const QString& path );
+-}  // namespace Calamares
++class BootLoaderChoice
++{
++public:
++    /// @brief Somebody has just chosen the current row of @p combo
++    void choose( const QComboBox& combo );
++    void forget() { m_path.reset(); }
++    /** @brief Shows the choice in @p combo and returns its path, empty for "no boot loader"
++     *
++     * If nothing was chosen, or a partition that isn't in the plan at the moment, it is the first
++     * of @p disks (e.g. /dev/sda) that is in the list. RAID and LVM never are: then it is the
++     * first row, as in Calamares before.
++     */
++    QString show( QComboBox& combo, const QStringList& disks );
++
++private:
++    std::optional< QString > m_path;
++};
+ #endif /* BOOTLOADERMODEL_H */
+--- a/src/modules/partition/gui/ChoicePage.cpp
++++ b/src/modules/partition/gui/ChoicePage.cpp
+@@ -448,6 +448,8 @@
+     if ( m_lastSelectedDeviceIndex != m_drivesCombo->currentIndex() )
+     {
+         m_lastSelectedDeviceIndex = m_drivesCombo->currentIndex();
++        m_bootLoaderChoice.forget();
++        showBootLoader();
+         m_config->setInstallChoice( m_config->initialInstallChoice() );
+         checkInstallChoiceRadioButton( m_config->installChoice() );
+     }
+@@ -702,6 +704,12 @@
+         if ( m_afterPartitionSplitterWidget->splitPartitionSize() >= 0
+              && m_afterPartitionSplitterWidget->newPartitionSize() >= 0 )
+         {
++            // This plan is made after the last look at the page. What the box shows counts, not
++            // an earlier choice of a partition that comes back with the plan.
++            if ( !m_bootloaderComboBox.isNull() && m_bootloaderComboBox->count() > 0 )
++            {
++                m_bootLoaderChoice.choose( *m_bootloaderComboBox );
++            }
+             doAlongsideApply();
+         }
+     }
+@@ -995,10 +1003,7 @@
+             setupEfiSystemPartitionSelector();
+         }
+ 
+-        if ( !m_bootloaderComboBox.isNull() && m_bootloaderComboBox->currentIndex() < 0 )
+-        {
+-            m_bootloaderComboBox->setCurrentIndex( m_lastSelectedDeviceIndex );
+-        }
++        showBootLoader();
+     }
+     setAttribute( Qt::WA_TransparentForMouseEvents, false );
+     m_replaceRuns = false;
+@@ -1716,10 +1721,21 @@
+ void
+ ChoicePage::setLastSelectedDeviceIndex( int index )
+ {
++    m_bootLoaderChoice.forget();
+     m_lastSelectedDeviceIndex = index;
+     m_drivesCombo->setCurrentIndex( m_lastSelectedDeviceIndex );
+ }
+ 
++void
++ChoicePage::showBootLoader()
++{
++    const Device* disk = selectedDevice();
++    if ( disk && !m_bootloaderComboBox.isNull() && m_bootloaderComboBox->count() > 0 )
++    {
++        m_core->setBootLoaderInstallPath( m_bootLoaderChoice.show( *m_bootloaderComboBox, { disk->deviceNode() } ) );
++    }
++}
++
+ QWidget*
+ ChoicePage::createBootloaderPanel()
+ {
+@@ -1735,51 +1751,28 @@
+     QComboBox* comboForBootloader = new QComboBox( panelWidget );
+     comboForBootloader->setModel( m_core->bootLoaderModel() );
+ 
+-    // When the chosen bootloader device changes, we update the choice in the PCM
+-    connect( comboForBootloader,
+-             QOverload< int >::of( &QComboBox::currentIndexChanged ),
+-             this,
+-             [ this ]( int newIndex )
+-             {
+-                 QComboBox* bootloaderCombo = qobject_cast< QComboBox* >( sender() );
+-                 if ( bootloaderCombo )
+-                 {
+-                     QVariant var = bootloaderCombo->itemData( newIndex, BootLoaderModel::BootLoaderPathRole );
+-                     if ( !var.isValid() )
+-                     {
+-                         return;
+-                     }
+-                     m_core->setBootLoaderInstallPath( var.toString() );
+-                 }
+-             } );
+     m_bootloaderComboBox = comboForBootloader;
++    showBootLoader();
+ 
+-    connect( m_core->bootLoaderModel(),
+-             &QAbstractItemModel::modelReset,
+-             this,  // so that it runs in this thread, whichever read the disk again
+-             [ this ]()
++    // Only this signal means a person: the box also changes by itself.
++    connect( comboForBootloader,
++             QOverload< int >::of( &QComboBox::activated ),
++             this,
++             [ this ]
+              {
+                  if ( !m_bootloaderComboBox.isNull() )
+                  {
+-                     Calamares::restoreSelectedBootLoader( *m_bootloaderComboBox, m_core->bootLoaderInstallPath() );
++                     m_bootLoaderChoice.choose( *m_bootloaderComboBox );
++                     showBootLoader();
+                  }
+              } );
++    // The box has heard of the new list first: it was connected before.
++    connect( m_core->bootLoaderModel(), &QAbstractItemModel::modelReset, comboForBootloader, [ this ] { showBootLoader(); } );
+     connect(
+         m_core,
+         &PartitionCoreModule::deviceReverted,
+-        this,
+-        [ this ]( Device* )
+-        {
+-            if ( !m_bootloaderComboBox.isNull() )
+-            {
+-                if ( m_bootloaderComboBox->model() != m_core->bootLoaderModel() )
+-                {
+-                    m_bootloaderComboBox->setModel( m_core->bootLoaderModel() );
+-                }
+-
+-                m_bootloaderComboBox->setCurrentIndex( m_lastSelectedDeviceIndex );
+-            }
+-        },
++        comboForBootloader,
++        [ this ] { showBootLoader(); },
+         Qt::QueuedConnection );
+     // ^ Must be Queued so it's sure to run when the widget is already visible.
+ 
+--- a/src/modules/partition/gui/ChoicePage.h
++++ b/src/modules/partition/gui/ChoicePage.h
+@@ -17,6 +17,7 @@
+ 
+ 
+ #include "Config.h"
++#include "core/BootLoaderModel.h"
+ #include "core/OsproberEntry.h"
+ 
+ #include <QMutex>
+@@ -98,6 +99,8 @@
+     void doReplaceSelectedPartition( const QModelIndex& current );
+     void planReplace( bool isFresh );
+     bool needsRevert() const;
++    /// @brief After the list of boot loaders was made anew, or the disk changed
++    void showBootLoader();
+     void doAlongsideSetupSplitter( const QModelIndex& current, const QModelIndex& previous );
+     void onEncryptWidgetStateChanged();
+     void onHomeCheckBoxStateChanged();
+@@ -167,6 +170,7 @@
+     QPointer< PartitionLabelsView > m_afterPartitionLabelsView;
+     QPointer< PartitionSplitterWidget > m_afterPartitionSplitterWidget;
+     QPointer< QComboBox > m_bootloaderComboBox;
++    BootLoaderChoice m_bootLoaderChoice;
+     QPointer< QLabel > m_efiLabel;
+     QPointer< QComboBox > m_efiComboBox;
+ 
+--- a/src/modules/partition/gui/PartitionPage.cpp
++++ b/src/modules/partition/gui/PartitionPage.cpp
+@@ -58,7 +58,6 @@
+     : QWidget( parent )
+     , m_ui( new Ui_PartitionPage )
+     , m_core( core )
+-    , m_lastSelectedBootLoaderIndex( -1 )
+     , m_isEfi( PartUtils::isEfiSystem() )
+ {
+     if ( config.installChoice() != Config::InstallChoice::Manual )
+@@ -71,8 +70,7 @@
+         Calamares::JobQueue::instance()->globalStorage()->value( "alwaysShowPartitionLabels" ).toBool() );
+     m_ui->deviceComboBox->setModel( m_core->deviceModel() );
+     m_ui->bootLoaderComboBox->setModel( m_core->bootLoaderModel() );
+-    connect(
+-        m_core->bootLoaderModel(), &QAbstractItemModel::modelReset, this, &PartitionPage::restoreSelectedBootLoader );
++    connect( m_core->bootLoaderModel(), &QAbstractItemModel::modelReset, this, &PartitionPage::showBootLoader );
+     PartitionBarsView::NestedPartitionsMode mode
+         = Calamares::JobQueue::instance()->globalStorage()->value( "drawNestedPartitions" ).toBool()
+         ? PartitionBarsView::DrawNestedPartitions
+@@ -81,7 +79,6 @@
+     m_ui->lvmButtonPanel->setVisible( config.isLVMEnabled() );
+ 
+     updateButtons();
+-    updateBootLoaderInstallPath();
+ 
+     updateFromCurrentDevice();
+ 
+@@ -89,9 +86,7 @@
+     connect( m_ui->bootLoaderComboBox,
+              QOverload< int >::of( &QComboBox::activated ),
+              this,
+-             &PartitionPage::updateSelectedBootLoaderIndex );
+-    connect(
+-        m_ui->bootLoaderComboBox, &QComboBox::currentTextChanged, this, &PartitionPage::updateBootLoaderInstallPath );
++             &PartitionPage::onBootLoaderActivated );
+ 
+     connect( m_core, &PartitionCoreModule::isDirtyChanged, m_ui->revertButton, &QWidget::setEnabled );
+ 
+@@ -247,7 +242,7 @@
+     delete dlg;
+     // PartionModelReset isn't emitted after createPartitionTable, so we have to manually update
+     // the bootLoader index after the reset.
+-    updateBootLoaderIndex();
++    showBootLoader();
+ }
+ 
+ bool
+@@ -470,11 +465,8 @@
+             } ),
+         [ this ]
+         {
+-            m_lastSelectedBootLoaderIndex = -1;
+-            if ( m_ui->bootLoaderComboBox->currentIndex() < 0 )
+-            {
+-                m_ui->bootLoaderComboBox->setCurrentIndex( 0 );
+-            }
++            m_bootLoaderChoice.forget();
++            showBootLoader();
+         },
+         this );
+ }
+@@ -539,37 +531,33 @@
+     }
+     delete dlg;
+ 
+-    updateBootLoaderInstallPath();
+-}
+-
+-void
+-PartitionPage::updateBootLoaderInstallPath()
+-{
+-    if ( m_isEfi || !m_ui->bootLoaderComboBox->isVisible() )
+-    {
+-        return;
+-    }
+-
+-    QVariant var = m_ui->bootLoaderComboBox->currentData( BootLoaderModel::BootLoaderPathRole );
+-    if ( !var.isValid() )
+-    {
+-        return;
+-    }
+-    cDebug() << "PartitionPage::updateBootLoaderInstallPath" << var.toString();
+-    m_core->setBootLoaderInstallPath( var.toString() );
++    showBootLoader();
+ }
+ 
+ void
+-PartitionPage::updateSelectedBootLoaderIndex()
++PartitionPage::onBootLoaderActivated()
+ {
+-    m_lastSelectedBootLoaderIndex = m_ui->bootLoaderComboBox->currentIndex();
+-    cDebug() << "Selected bootloader index" << m_lastSelectedBootLoaderIndex;
++    m_bootLoaderChoice.choose( *m_ui->bootLoaderComboBox );
++    showBootLoader();
+ }
+ 
+ void
+-PartitionPage::restoreSelectedBootLoader()
++PartitionPage::showBootLoader()
+ {
+-    Calamares::restoreSelectedBootLoader( *( m_ui->bootLoaderComboBox ), m_core->bootLoaderInstallPath() );
++    if ( !m_isEfi && m_ui->bootLoaderComboBox->count() > 0 )
++    {
++        // The disk with /boot or / on it. Only looking at a disk doesn't count.
++        QStringList disks;
++        for ( const auto& mountPoint : { QStringLiteral( "/boot" ), QStringLiteral( "/" ) } )
++        {
++            if ( const Partition* partition = m_core->findPartitionByMountPoint( mountPoint ) )
++            {
++                disks << partition->devicePath();
++            }
++        }
++        disks << m_firstDisk;
++        m_core->setBootLoaderInstallPath( m_bootLoaderChoice.show( *m_ui->bootLoaderComboBox, disks ) );
++    }
+ }
+ 
+ void
+@@ -648,17 +636,6 @@
+ {
+     m_ui->partitionTreeView->expandAll();
+     updateButtons();
+-    updateBootLoaderIndex();
+-}
+-
+-void
+-PartitionPage::updateBootLoaderIndex()
+-{
+-    // set bootloader back to user selected index
+-    if ( m_lastSelectedBootLoaderIndex >= 0 && m_ui->bootLoaderComboBox->count() )
+-    {
+-        m_ui->bootLoaderComboBox->setCurrentIndex( m_lastSelectedBootLoaderIndex );
+-    }
+ }
+ 
+ QStringList
+@@ -695,4 +672,9 @@
+ PartitionPage::selectDeviceByIndex( int index )
+ {
+     m_ui->deviceComboBox->setCurrentIndex( index );
++    if ( const Device* disk = m_core->deviceModel()->deviceForIndex( m_core->deviceModel()->index( index ) ) )
++    {
++        m_firstDisk = disk->deviceNode();
++    }
++    showBootLoader();
+ }
+--- a/src/modules/partition/gui/PartitionPage.h
++++ b/src/modules/partition/gui/PartitionPage.h
+@@ -12,6 +12,8 @@
+ #ifndef PARTITIONPAGE_H
+ #define PARTITIONPAGE_H
+ 
++#include "core/BootLoaderModel.h"
++
+ #include <QMutex>
+ #include <QScopedPointer>
+ #include <QWidget>
+@@ -44,12 +46,10 @@
+ private Q_SLOTS:
+     /// @brief Update everything when the base device changes
+     void updateFromCurrentDevice();
+-    /// @brief Update when the selected device for boot loader changes
+-    void updateBootLoaderInstallPath();
+     /// @brief Explicitly selected boot loader path
+-    void updateSelectedBootLoaderIndex();
+-    /// @brief After boot loader model changes, try to preserve previously set value
+-    void restoreSelectedBootLoader();
++    void onBootLoaderActivated();
++    /// @brief After the list of boot loaders was made anew, or something was chosen
++    void showBootLoader();
+     /// @brief Make the selections in each widget match
+     void reconcileSelections();
+ 
+@@ -70,7 +70,6 @@
+ 
+     void updatePartitionToCreate( Device*, Partition* );
+     void editExistingPartition( Device*, Partition* );
+-    void updateBootLoaderIndex();
+ 
+     /**
+      * @brief Check if a new partition can be created (as primary) on the device.
+@@ -83,7 +82,8 @@
+     QStringList getCurrentUsedMountpoints();
+ 
+     QMutex m_revertMutex;
+-    int m_lastSelectedBootLoaderIndex;
++    BootLoaderChoice m_bootLoaderChoice;
++    QString m_firstDisk;  ///< The one that was chosen on the page before
+     bool m_isEfi;
+ };
+ 
