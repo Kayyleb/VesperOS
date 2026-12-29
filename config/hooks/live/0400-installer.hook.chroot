@@ -279,9 +279,10 @@ done
 
 # calamares-bootloader-config (the bootloader-config step) installs the programs that ask for
 # the passphrase if the name of the disk that / is on begins with "luks". vesper-diskname gives
-# it another name, so ask whether that disk is an encrypted one instead.
+# it another name, so ask whether that disk is an encrypted one instead. (-v: without the
+# "[/@]" that btrfs adds.)
 by_name='if [ "$(mount | grep $CHROOT" " | cut -c -16)" = "/dev/mapper/luks" ]; then'
-by_type='if [ "$(lsblk -ndro TYPE "$(findmnt -nro SOURCE "$CHROOT")")" = crypt ]; then'
+by_type='if [ "$(lsblk -ndro TYPE "$(findmnt -nvro SOURCE "$CHROOT")")" = crypt ]; then'
 awk -v from="$by_name" -v to="$by_type" '$0 == from { print to; next } { print }' "$loader" >"$loader.tmp"
 cat "$loader.tmp" >"$loader"
 rm "$loader.tmp"

@@ -601,7 +601,8 @@ passphrase_programs() {
     export made_up
     mkdir -p "$bin" "$made_up/etc/initramfs-tools/conf.d"
     printf '#!/bin/sh\necho "$disk on $made_up type ext4 (rw)"; echo "proc on $made_up/proc type proc (rw)"\n' >"$bin/mount"
-    printf '#!/bin/sh\n[ "$*" = "-nro SOURCE $made_up" ] && echo "$disk"\n' >"$bin/findmnt"
+    # The real one adds a btrfs subvolume to the disk, unless it gets -v.
+    printf '#!/bin/sh\ncase $* in "-nvro SOURCE $made_up") echo "$disk" ;; *) echo "$disk[/@]" ;; esac\n' >"$bin/findmnt"
     printf '#!/bin/sh\n[ "$*" = "-ndro TYPE $disk" ] && echo "$type"\n' >"$bin/lsblk"
     printf '#!/bin/sh\necho "$*" >>"$made_up/ran"\n' >"$bin/chroot"
     chmod +x "$bin"/*
@@ -612,8 +613,8 @@ passphrase_programs() {
         rm -f "$made_up/ran" "$made_up/etc/initramfs-tools/conf.d/initramfs-permissions"
         PATH="$bin:$PATH" bash "$work/loader-start"
         if [ "$type" = crypt ]; then
-            [ "$(cat "$made_up/ran")" = "$made_up apt-get -y install cryptsetup-initramfs cryptsetup keyutils" ]
-            [ "$(cat "$made_up/etc/initramfs-tools/conf.d/initramfs-permissions")" = UMASK=0077 ]
+            [ "$(cat "$made_up/ran")" = "$made_up apt-get -y install cryptsetup-initramfs cryptsetup keyutils" ] &&
+                [ "$(cat "$made_up/etc/initramfs-tools/conf.d/initramfs-permissions")" = UMASK=0077 ]
         else
             [ ! -e "$made_up/ran" ] && [ ! -e "$made_up/etc/initramfs-tools/conf.d/initramfs-permissions" ]
         fi || { echo "wrong for $case" >&2; return 1; }
