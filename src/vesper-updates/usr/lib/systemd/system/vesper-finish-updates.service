@@ -22,6 +22,7 @@ Type=oneshot
 ExecCondition=/bin/touch /run/vesper-finish-updates
 ExecCondition=/usr/lib/vesper/finish-updates check
 ExecStart=/usr/lib/vesper/finish-updates
+ExecStopPost=/usr/lib/vesper/finish-updates stopped
 StandardInput=null
 TimeoutStartSec=15min
 

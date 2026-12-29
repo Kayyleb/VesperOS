@@ -115,7 +115,8 @@ END
 finish || fail "a damaged list: $(cat "$work/said")"
 [ "$(sed -n 's/^dpkg-trigger //p' "$work/calls")" = '--by-package=vesper-updates --no-await /usr/share/mime
 --by-package=vesper-updates --no-await ldconfig' ] || fail "asked for: $(cat "$work/calls")"
-[ "$(called 'dpkg ')" = 2 ] || fail "what was asked for isn't done: $(cat "$work/calls")"
+[ "$(grep -n '^dpkg --force' "$work/calls" | cut -d : -f 1)" -gt "$(grep -n ^dpkg-trigger "$work/calls" | tail -n 1 | cut -d : -f 1)" ] ||
+	fail "it asks too late: $(cat "$work/calls")"
 new
 status half 'install ok triggers-pending'
 echo 'ldconfig libc6' >"$dpkg/triggers/Unincorp"
@@ -126,16 +127,28 @@ new
 status half 'install ok unpacked'
 if finish early; then fail 'finished, it says, in the startup files'; fi
 finish check || fail 'the startup files gave up, and the service does nothing'
-# The time limit: the program it waits for is ended too, as systemd does it.
+# Ended from outside, with the program it waits for, as systemd does it. After the time limit it is not
+# tried again; when somebody switched the computer off, it is.
 echo 'kill $PPID; exit 1' >"$work/does-dpkg"
 if finish; then fail 'finished, it says, after the time limit'; fi
 [ "$(called apt-get)" = 1 ] || fail "it went on after the time limit: $(cat "$work/calls")"
+SERVICE_RESULT=signal finish stopped || fail 'stopped, by somebody'
+finish check || fail 'switched off meanwhile, and not tried again'
+SERVICE_RESULT='timeout' finish stopped || fail 'stopped, by the time limit'
 if finish check; then fail 'after the time limit, it would be tried again at every start'; fi
+# Finished by hand; then cut off in the same place.
+status half 'install ok installed'
+if finish check; then fail 'something to finish after a repair by hand'; fi
+status half 'install ok unpacked'
+finish check || fail 'after a repair by hand, the next cut is not looked at'
+status half 'install ok installed'
+SERVICE_RESULT='timeout' finish stopped || fail 'stopped with nothing open'
+[ ! -e "$VESPER_ROOT/var/lib/vesper/finish-updates.failed" ] || fail 'nothing is open, and it is remembered'
 
 # When the service runs: with these lines missing, it could run beside an update, or wait for itself.
 for line in 'ConditionPathExists=!/run/live' 'ConditionPathExists=!/run/vesper-finish-updates' 'After=local-fs.target dbus.service' \
 	'Before=display-manager.service' 'ExecCondition=/bin/touch /run/vesper-finish-updates' \
-	'ExecCondition=/usr/lib/vesper/finish-updates check' 'TimeoutStartSec=15min' 'WantedBy=graphical.target'; do
+	'ExecCondition=/usr/lib/vesper/finish-updates check' 'TimeoutStartSec=15min' 'ExecStopPost=/usr/lib/vesper/finish-updates stopped' 'WantedBy=graphical.target'; do
 	grep -qxF "$line" "$package/usr/lib/systemd/system/vesper-finish-updates.service" || fail "the service lacks $line"
 done
 echo 'PASS: a cut-off update is finished, once'

@@ -363,13 +363,13 @@ misses files that maintainer scripts create).
     it is: apps close at the latest when somebody logs out.
 
 - An update that was cut off (#171), whatever installed it. Tried by taking the power from small
-  Debian 13 machines in QEMU, some 80 times, at different moments of an update with 95 packages (kernel, systemd, libc and GRUB
-  among them), 1 to 36 seconds after it began:
-  - nearly all of them started again, with the old kernel or the new one: the new one is only in the
-    boot menu once its startup file is there. One didn't: between the packages `systemd` and
+  Debian 13 machines in QEMU, 117 times, at different moments of an update with 95 packages (kernel, systemd, libc and GRUB
+  among them), 1 to 40 seconds after it began (30 of them with the first version of what follows):
+  - all but one started again, with the old kernel or the new one: the new one is only in the
+    boot menu once its startup file is there. The one didn't, because between the packages `systemd` and
     `libsystemd-shared` there is a fraction of a second in which `init` finds a library of the other
     version, and the kernel stops;
-  - packages stay half done, nearly always. Then `apt` and Discover often install nothing until somebody
+  - packages stay half done, in 80 of the 87 without it. Then `apt` and Discover often install nothing until somebody
     types `dpkg --configure -a`, and programs can be half old and half new. unattended-upgrades helps
     itself, but only while dpkg's notes (`/var/lib/dpkg/updates`) are left, and once a day;
   - once, dpkg's list of triggers was full of zeros. After that dpkg does nothing at all, that
