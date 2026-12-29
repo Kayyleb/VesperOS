@@ -49,10 +49,10 @@ package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` pa
   bar frames (with an opaque variant for when a window covers them), task highlights and
   popup frames. Their colors follow the active color scheme. The top bar as Vesper sets it up shows
   none of its frame, only its icons and the clock: its search button (`org.vesper.searchbutton`)
-  asks Plasma for a panel without a background. On a wallpaper that isn't one of Vesper's own
-  (`/usr/share/wallpapers/Vesper*`), it draws a soft veil in the window color behind the icons and
+  asks Plasma for a panel without a background. On a wallpaper that isn't Vesper's own
+  (`Vesper` or `VesperMoon`), it draws a soft veil in the window color behind the icons and
   the clock (`Veil.qml`), from the button to the end of the bar and nowhere else, so that they keep
-  4.5:1 on any picture. Vesper's own have to give that without it, at the top right, in both modes. Set to Opaque in Plasma's panel settings, the bar has a background again: for somebody who
+  4.5:1 on any picture. Those two have to give that without it, at the top right, in both modes. Set to Opaque in Plasma's panel settings, the bar has a background again: for somebody who
   puts widgets elsewhere in it.
 - `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, logo, "Vesper", version) and
   the GRUB and isolinux menu colors.

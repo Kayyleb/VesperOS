@@ -8,6 +8,7 @@
 // Created: 2026-12-27
 // License: GPL-3.0-or-later
 
+import QtCore
 import QtQuick
 import QtTest
 
@@ -177,7 +178,7 @@ Item {
         function test_veil_only_on_other_wallpapers_data() {
             const own = [["", "org.kde.image"], ["file:///usr/share/wallpapers/Vesper/", "org.kde.image"], ["/usr/share/wallpapers/VesperMoon", "org.kde.image"],
                          ["file:///usr/share/wallpapers/Vesper/contents/images/1920x1080.png", "org.kde.image"]];
-            const others = [["file:///usr/share/wallpapers/Next/", "org.kde.image"], ["file:///home/a/usr/share/wallpapers/Vesper/", "org.kde.image"],
+            const others = [["file:///usr/share/wallpapers/Next/", "org.kde.image"], ["file:///usr/share/wallpapers/Vesper-misty-lake/", "org.kde.image"], ["file:///home/a/usr/share/wallpapers/Vesper/", "org.kde.image"],
                             ["file:///home/a/Vesper.png", "org.kde.image"], ["", "org.kde.color"], ["file:///usr/share/wallpapers/Vesper/", "org.kde.slideshow"]];
             return own.map(([image, plugin]) => ({ tag: plugin + " " + image, image: image, plugin: plugin, veil: false }))
                 .concat(others.map(([image, plugin]) => ({ tag: plugin + " " + image, image: image, plugin: plugin, veil: true })));
@@ -206,12 +207,39 @@ Item {
             Plasmoid.containment.screen = 0;
             asked()[2].answer(undefined, true);
             compare(veil().visible, data.veil);
+            // Nor does an empty one: Plasma has no desktop there yet.
+            Plasmoid.containment.screen = 2;
+            asked().pop().answer({});
+            compare(veil().visible, data.veil);
+            DBus.SessionBus.replies.pop();
             Plasmoid.containment.screen = 1;
             Plasmoid.containment.screen = 0;
             asked()[3].answer({ wallpaperPlugin: "org.kde.image", Image: data.veil ? "" : "file:///other.png" });
             compare(veil().visible, data.veil);
             wallpaper(data.veil ? "" : "file:///other.png");
             compare(veil().visible, !data.veil);
+            button.destroy();
+            tryVerify(() => !veil());
+        }
+
+        // Without a picture of its own the desktop has the look's.
+        Settings {
+            id: kdeglobals
+            location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/kdeglobals"
+            category: "KDE"
+        }
+        function test_veil_on_another_look() {
+            Plasmoid.location = PlasmaCore.Types.TopEdge;
+            bar.opacityMode = 0;
+            const button = make(bar.contentItem, "");
+            verify(!veil().visible, "nothing set");
+            for (const [name, there] of [["org.kde.breeze.desktop", true], ["org.vesper.desktop.light", false], ["org.kde.breezedark.desktop", true], ["org.vesper.desktop", false]]) {
+                kdeglobals.setValue("LookAndFeelPackage", name);
+                kdeglobals.sync();
+                Plasmoid.containment.screen++;
+                wallpaper("");
+                compare(veil().visible, there, name);
+            }
             button.destroy();
             tryVerify(() => !veil());
         }

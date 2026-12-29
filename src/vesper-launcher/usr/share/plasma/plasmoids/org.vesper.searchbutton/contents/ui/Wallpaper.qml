@@ -1,10 +1,13 @@
 // Wallpaper.qml
 //
-// Knows whether the desktop's picture is one of Vesper's own. main.qml asks it, for the veil.
+// Knows whether the desktop's picture is Vesper's own, on which the top bar's text can be read in both
+// modes. main.qml asks it, for the veil.
 //
 // Plasma says which picture a screen has when it is asked (org.kde.PlasmaShell.wallpaper). It has a
-// signal for a new one too, but not for one from the desktop's own dialog, and QML can't listen to it.
-// Each new picture is written to Plasma's settings file though, so this asks again when that changes.
+// signal for a new one too, but in Plasma 6.3 QML can't listen to signals. Each new picture is written to
+// Plasma's settings though, so this asks again when a file in the settings' folder is written: Qt notices
+// any of them there, not only the one that is named below. That is needed, too: going to another activity
+// writes another one, and so does another look.
 //
 // Author: Kayyleb
 // Created: 2026-12-29
@@ -26,9 +29,19 @@ Item {
     // Vesper's own, until Plasma says something else: a new desktop has it.
     property bool vesper: true
 
-    // Plasma's answer. Without a picture it is the look's, which is Vesper's.
+    // Plasma's answer. Without a picture it is the look's. Not every Vesper* there: a picture that somebody
+    // adds to default-wallpapers/ can be a dark or a light one for both modes.
     function read(plugin, image) {
-        vesper = plugin === "org.kde.image" && (image === "" || /^(file:\/\/)?\/usr\/share\/wallpapers\/Vesper[^\/]*(\/|$)/.test(image));
+        look.sync();
+        vesper = plugin === "org.kde.image" && (image === ""
+            ? String(look.value("LookAndFeelPackage", "org.vesper.desktop")).startsWith("org.vesper.desktop")
+            : /^(file:\/\/)?\/usr\/share\/wallpapers\/Vesper(Moon)?(\/|$)/.test(image));
+    }
+    // Only read. Vesper's look is in /etc/xdg, which this doesn't see, so nothing here means Vesper's.
+    Settings {
+        id: look
+        location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/kdeglobals"
+        category: "KDE"
     }
 
     // The answer on its way, kept so that it isn't collected before it is there. Only the last one counts.
@@ -49,8 +62,9 @@ Item {
             if (reply !== mine)
                 return;
             reply = null;
-            if (!mine.isError)
-                read(String(mine.value.wallpaperPlugin ?? ""), String(mine.value.Image ?? ""));
+            // Nothing in it: Plasma has no desktop for this screen at this moment.
+            if (!mine.isError && mine.value?.wallpaperPlugin)
+                read(String(mine.value.wallpaperPlugin), String(mine.value.Image ?? ""));
         };
         mine.finished.connect(done);
         if (mine.isFinished)

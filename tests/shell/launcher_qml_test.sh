@@ -28,7 +28,9 @@ if [ ! -x "$runner" ]; then
 fi
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' 0
+writer=
+# What still writes there has to end first.
+trap '[ -z "$writer" ] || { kill "$writer"; wait "$writer"; } 2>/dev/null || :; rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
 export HOME="$work/home" TMPDIR="$work/tmp" XDG_RUNTIME_DIR="$work/run" XDG_DATA_HOME="$work/data"
 export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state"
@@ -60,6 +62,7 @@ echo 0 >"$settings"
         n=$((n + 1))
         head -c $n /dev/zero >"$settings.new" && mv "$settings.new" "$settings"
     done
-) 2>/dev/null &
+) >/dev/null 2>&1 &
+writer=$!
 
 "$runner" -input "$work/qml" -import tests/qml/launcher/fake -platform offscreen
