@@ -21,9 +21,9 @@
 #    (OUTDIR/installed-profile.txt).
 #
 # With --beside there is another system on the disk, laid out as Windows does it
-# (install-neighbour.sh), and "Install alongside" is chosen: C: is picked with the mouse, the
-# only way to do that, and gives up half its room. install-guest.sh also checks that nothing
-# of the other system has changed. Then the machine starts twice more: the other system from
+# (install-neighbour.sh), and "Install alongside" is chosen: C: and its new size are chosen
+# with the keyboard, and both must still be there after "Back". install-guest.sh also checks that
+# nothing of the other system has changed. Then the machine starts twice more: the other system from
 # Vesper's boot menu, and once more after the firmware has forgotten its settings, as after a
 # reset, when it must find the other system by itself. Each time that system shows a letter
 # from C: and the checksum of a file there.
@@ -295,8 +295,8 @@ next_page() {
 	fail "the installer did not go on to its page \"$1\""
 }
 
-# pick_partition: the old Linux with the mouse, in the right half of the bar "Current", or C: with
-# the keyboard. The bar's height depends on fonts, so a click that meets nothing is tried a little
+# pick_partition: the old Linux with the mouse, in the right half of the bar "Current", or C: and
+# its new size with the keyboard. The bar's height depends on fonts, so a click that meets nothing is tried a little
 # higher or lower. Below it are the partitions' names, which take clicks too: only the right one
 # will do.
 pick_partition() {
@@ -312,27 +312,47 @@ pick_partition() {
 		shot not-picked
 		fail 'no click picked the partition to replace'
 	fi
-	# Tab goes from the choices to the bar, and C: is the first there that can be shrunk. If Tab was
-	# lost, the arrow took another choice: the next try begins with the first one again.
+	# Tab goes from the choices to the bar, and C: is the first there that can be shrunk. The arrow
+	# does nothing on the choices, if Tab was lost.
+	for try in 1 2 3 none; do
+		if [ "$try" = none ]; then
+			shot not-picked
+			fail 'the keyboard did not pick the partition to shrink'
+		fi
+		mark calamares
+		[ "$try" = 1 ] || keys alt-v tab
+		keys tab right
+		! await 5 calamares 'Partition selected for Alongside' || break
+	done
+	await 5 calamares 'itemToResize: +"/dev/vda3"' || fail 'the keyboard picked another partition than C:'
+	# The bar with the size comes next. 10 GiB less than half is a size that nobody suggested.
 	for try in 1 2 3; do
 		mark calamares
-		[ "$try" = 1 ] || keys alt-v tab up up up
-		keys tab right
-		if await 5 calamares 'Partition selected for Alongside'; then
-			await 5 calamares 'itemToResize: +"/dev/vda3"' || fail 'the keyboard picked another partition than C:'
+		[ "$try" = 1 ] || keys alt-v tab tab
+		keys tab pgdn
+		if await 5 calamares 'The keyboard chose the size [0-9]+'; then
+			size=$(tail -c "+$((from + 1))" "$tmp/calamares.raw" | plain |
+				LC_ALL=C sed -n 's/.*The keyboard chose the size \([0-9][0-9]*\).*/\1/p' | tail -n 1)
 			return
 		fi
 	done
-	shot not-picked
-	fail 'the keyboard did not pick the partition to shrink'
+	shot no-size
+	fail 'the keyboard did not choose the size'
 }
 
-# From the Users page back to the partitions: the one to shrink is still chosen (#152).
+# The plan is made when the page is left.
+planned_size() {
+	await 5 calamares "Install alongside leaves $size bytes for +\"/dev/vda3\"" ||
+		fail "C: does not get the size that was chosen, $size bytes ($1)"
+}
+
+# From the Users page back to the partitions: the one to shrink is still chosen (#152). Reading the
+# disk again takes a while, and a second Alt+B after that would go back one page more.
 back_to_partitions() {
 	for try in 1 2 3; do
 		mark calamares
 		keys alt-b
-		if await 10 calamares 'itemToResize: +"/dev/vda3"'; then
+		if await 30 calamares 'itemToResize: +"/dev/vda3"'; then
 			sleep 3
 			return
 		fi
@@ -412,11 +432,16 @@ passphrase_beside() {
 		shot encrypted
 		keys alt-n
 		if await 30 calamares 'No password supplied'; then
+			planned_size 'first time'
 			sleep 2
 			back_to_partitions
-			mark calamares
-			keys alt-n
-			await 30 calamares 'No password supplied' || fail 'the installer did not go on after "Back"'
+			for again in 1 2 none; do
+				[ "$again" != none ] || fail 'the installer did not go on after "Back"'
+				mark calamares
+				keys alt-n
+				! await 30 calamares 'No password supplied' || break
+			done
+			planned_size 'after "Back"'
 			sleep 2
 			shot users
 			return
@@ -437,6 +462,7 @@ users() {
 			note "live: the Users page needs try $try"
 			mark calamares
 			keys alt-b
+			[ -z "$beside" ] || [ -n "$replace" ] || await 30 calamares 'itemToResize: +"/dev/vda3"' || :
 			sleep 3
 			keys alt-n
 			sleep 3

@@ -322,7 +322,7 @@ def chosen():
     log(f'InstallChoice Config::{state["choice"]} "{state["choice"].lower()}" ')
 
 
-ORDER = {"partitions": ["disks", "first-choice", "bar"], "encrypt": ["encrypt", "pass1", "pass2"],
+ORDER = {"partitions": ["disks", "first-choice", "bar", "size", "after"], "encrypt": ["encrypt", "pass1", "pass2"],
          "users": ["name", "login", "host", "word1", "word2"]}
 
 
@@ -375,6 +375,8 @@ def press(name):
                 pending("users", 45)
             else:
                 log("WARNING: libpwquality error -20 No password supplied ")
+            if state["choice"] == "Alongside":
+                log(f'Install alongside leaves {state["size"]} bytes for "/dev/vda3" ')
         elif page == "partitions" and state["alongside"]:
             type_in("n")
         elif page == "users" and state["fields"].get("word1") and state["fields"]["word1"] == state["fields"].get("word2"):
@@ -387,6 +389,8 @@ def press(name):
         if state["choice"] == "Alongside":  # "Replace" keeps its partition too, and says nothing.
             chosen()
             state["picked"] = fault != "forgets"  # as Calamares did before our patch
+            if fault == "forgets-size":
+                state["size"] = 33000000000
             if state["picked"]:
                 log('itemToResize: "/dev/vda3" ', "Partition selected for Alongside. ")
     elif name == "alt-v" and page == "partitions":
@@ -407,14 +411,15 @@ def press(name):
             state["popup"] = True
     elif name == "right" and page == "partitions" and state["focus"] == "bar" and state["choice"] == "Alongside" and state["alongside"]:
         if fault != "deaf-bar":
-            state["picked"] = True
+            state.update(picked=True, size=33000000000)
             log(f'itemToResize: "/dev/vda{4 if fault == "wrong-part" else 3}" ', "Partition selected for Alongside. ")
             if not state["confirmed"]:
                 log("No passphrase provided or passphrase mismatch. ")
-    elif name == "up" and state["focus"] == "first-choice" and state["choice"] == "Replace":
-        state["choice"] = "Alongside"
-        chosen()
-    elif name in ("down", "right") and state["focus"] == "first-choice" and state["chosen"] and state["alongside"]:
+    elif name == "pgdn" and page == "partitions" and state["focus"] == "size" and state["picked"]:
+        if fault != "deaf-size":
+            state["size"] -= 10 << 30
+            log(f'The keyboard chose the size {state["size"]} ')
+    elif name == "down" and state["focus"] == "first-choice" and state["chosen"] and state["alongside"]:
         if fault != "no-replace":
             state["choice"] = "Replace"
         chosen()
@@ -490,7 +495,8 @@ def key(name, char=None):
     state["keys"] += 1
     missed = ((char and fault == "drop-" + state["focus"] and state["page"] == "partitions") or
               (name == "tab" and fault == "drop-bar-tab" and state["focus"] == "first-choice" and state["chosen"]) or
-              (name == "right" and fault == "drop-arrow") or
+              (name == "tab" and fault == "drop-size-tab" and state["focus"] == "bar") or
+              (name in ("right", "pgdn") and fault == "drop-" + name) or
               (name == "tab" and fault == "drop-user-tab" and state["page"] == "users" and state["focus"] == "login"))
     if missed and not state.get("dropped"):
         state["dropped"] = True
@@ -1160,7 +1166,8 @@ beside_pass() {
         ! grep -q ' click ' "$SIM/requests" || fail 'the mouse was used'
         [ "$(grep -cx 'users: keys alt-b' "$SIM/requests")" = 1 ] || fail 'did not go back and forth'
         ;;
-    drop-bar-tab|drop-arrow) [ "$(grep -cx 'partitions: keys tab right' "$SIM/requests")" = 2 ] || fail 'no second try' ;;
+    drop-bar-tab|drop-right) [ "$(grep -cx 'partitions: keys tab right' "$SIM/requests")" = 2 ] || fail 'no second try' ;;
+    drop-size-tab|drop-pgdn) [ "$(grep -cx 'partitions: keys tab pgdn' "$SIM/requests")" = 2 ] || fail 'no second try' ;;
     drop-pass1|drop-pass2) [ "$(typed_at partitions)" -ge 4 ] || fail 'no passphrase retry' ;;
     slow-users)
         grep -q '^users: text 16$' "$SIM/requests" || fail 'typed no passphrase on the Users page' ;;
@@ -1198,7 +1205,7 @@ beside_refused() {
     beside=yes
     refused "$1" "$2" "${3:-1}"
     case $1 in
-    erase-only|deaf-bar|forgets|wrong-part|format-*|mount-ntfs|plain|maker)
+    erase-only|deaf-bar|deaf-size|forgets|forgets-size|wrong-part|format-*|mount-ntfs|plain|maker)
         [ ! -e "$SIM/installed" ] || fail "installed despite $1" ;;
     bad-neighbour)
         grep -Fq '| bad: neighbour: changed partition' "$work/said" || fail 'no reason from neighbour' ;;
@@ -1370,10 +1377,12 @@ caught_mutant() {
     grep -Fq "$message" "$work/result" || { cat "$work/result" >&2; fail "$edit failed for another reason"; }
 }
 beside_cases() {
-    for fault in normal drop-bar-tab drop-arrow drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
+    for fault in normal drop-bar-tab drop-right drop-size-tab drop-pgdn drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
     job beside_refused erase-only 'did not take the choice Config::Alongside'
     job beside_refused deaf-bar 'the keyboard did not pick the partition to shrink'
+    job beside_refused deaf-size 'the keyboard did not choose the size'
     job beside_refused forgets 'the partition to shrink is not chosen any more'
+    job beside_refused forgets-size 'does not get the size that was chosen, 22262581760 bytes (after "Back")'
     job beside_refused wrong-part 'picked another partition than C:'
     for fault in format-efi format-ntfs mount-ntfs plain; do job beside_refused "$fault" 'the plan on the Summary page'; done
     job beside_refused other-efi 'the plan on the Summary page'
@@ -1402,7 +1411,10 @@ beside_cases() {
     job beside_mutant 'the firmware has not forgotten Vesper' install-test.sh '/reset the firmware/d'
     job caught_mutant install-test.sh '/await 5 calamares .*itemToResize/d' 'passes with the fault wrong-part' \
         beside_refused wrong-part 'picked another partition'
-    job caught_mutant install-test.sh 's/ || keys alt-v tab up up up$/ || :/' 'did not pick' beside_pass drop-bar-tab
+    job caught_mutant install-test.sh 's/ || keys alt-v tab$/ || :/' 'did not pick' beside_pass drop-right
+    job caught_mutant install-test.sh 's/ || keys alt-v tab tab$/ || :/' 'did not choose the size' beside_pass drop-pgdn
+    job caught_mutant install-test.sh '/planned_size .after/d' 'passes with the fault forgets-size' \
+        beside_refused forgets-size 'does not get the size'
     job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/^\([[:space:]]*\)back_to_partitions$/\1:/' 'did not go on after "Back"' \
         beside_pass normal
     job caught_mutant install-test.sh 's/^check_plan() {$/check_plan() { return 0;/' 'passes with the fault format-efi' beside_refused format-efi 'the plan on the Summary page'

@@ -1,9 +1,11 @@
 Description: The partition to install beside can be chosen with the keyboard
  On the page of "Install alongside" and "Replace a partition" the bar took the keyboard, showed
- nothing of it, and did nothing. Now the arrows choose a partition there, and the size in the bar
- below (Page Up and Page Down in larger steps, Home and End for all there is), both show that they
- have the keyboard, and tell a screen reader what is chosen. Pictures are passed over by Tab.
- "Install alongside" keeps the partition and the size when the page is left and opened again.
+ nothing of it, and a typed "/" chose any partition, also those that a click can't. Now the arrows
+ choose a partition there, and the size in the bar below (Page Up and Page Down in larger steps,
+ Home and End for all there is), both show that they have the keyboard, and tell a screen reader
+ what is chosen. Pictures are passed over by Tab.
+ "Install alongside" keeps the partition and the size when the page is left and opened again,
+ both keep the chosen EFI system partition, and no size is less than what the partition holds.
 Author: Vesper <vesper@example.invalid>
 Forwarded: no
 Last-Update: 2026-12-29
@@ -18,7 +20,15 @@ Last-Update: 2026-12-29
  #include <QtConcurrent/QtConcurrent>
  
  using Calamares::Partition::findPartitionByPath;
-@@ -498,8 +499,25 @@
+@@ -449,6 +450,7 @@
+     {
+         m_lastSelectedDeviceIndex = m_drivesCombo->currentIndex();
+         m_bootLoaderChoice.forget();
++        m_efiChoice.clear();
+         showBootLoader();
+         m_config->setInstallChoice( m_config->initialInstallChoice() );
+         checkInstallChoiceRadioButton( m_config->installChoice() );
+@@ -498,8 +500,25 @@
      cDebug() << "InstallChoice" << choice << Config::installChoiceNames().find( choice );
      m_beforePartitionBarsView->selectionModel()->disconnect( SIGNAL( currentRowChanged( QModelIndex, QModelIndex ) ) );
      auto priorSelection = m_beforePartitionBarsView->selectionModel()->currentIndex();
@@ -44,7 +54,7 @@ Last-Update: 2026-12-29
  
      switch ( choice )
      {
-@@ -574,11 +592,12 @@
+@@ -574,11 +593,12 @@
                          QMutexLocker locker( &m_coreMutex );
                          m_core->revertDevice( selectedDevice() );
                      } ),
@@ -58,7 +68,7 @@ Last-Update: 2026-12-29
                      updateNextEnabled();
                  },
                  this );
-@@ -609,6 +628,10 @@
+@@ -609,6 +629,10 @@
      }
      updateNextEnabled();
      updateActionChoicePreview( choice );
@@ -69,7 +79,33 @@ Last-Update: 2026-12-29
  }
  
  void
-@@ -1071,6 +1094,7 @@
+@@ -643,10 +667,12 @@
+ 
+     qint64 requiredStorageB = Calamares::GiBtoBytes( requiredStorageGB + 0.1 + 2.0 );
+ 
+-    m_afterPartitionSplitterWidget->setSplitPartition( part->partitionPath(),
+-                                                       qRound64( part->used() * 1.1 ),
+-                                                       part->capacity() - requiredStorageB,
+-                                                       part->capacity() / 2 );
++    // Never less than what is used, also not at first. canBeResized() asks for so much free space
++    // that maxSize is more than that, but the tenth on top may not fit any more.
++    const qint64 maxSize = part->capacity() - requiredStorageB;
++    const qint64 minSize = qMin( qRound64( part->used() * 1.1 ), maxSize );
++    m_afterPartitionSplitterWidget->setSplitPartition(
++        part->partitionPath(), minSize, maxSize, qMax( minSize, part->capacity() / 2 ) );
+ 
+     if ( m_isEfi )
+     {
+@@ -786,6 +812,8 @@
+         Partition* candidate = findPartitionByPath( { dev }, path );
+         if ( candidate )
+         {
++            cDebug() << "Install alongside leaves" << m_afterPartitionSplitterWidget->splitPartitionSize()
++                     << "bytes for" << path;
+             qint64 firstSector = candidate->firstSector();
+             qint64 oldLastSector = candidate->lastSector();
+             qint64 newLastSector
+@@ -1071,6 +1099,7 @@
      case InstallChoice::Replace:
      case InstallChoice::Alongside:
          m_beforePartitionBarsView->setSelectionMode( QAbstractItemView::SingleSelection );
@@ -77,7 +113,7 @@ Last-Update: 2026-12-29
          m_beforePartitionLabelsView->setSelectionMode( QAbstractItemView::SingleSelection );
          break;
      case InstallChoice::NoChoice:
-@@ -1166,6 +1190,7 @@
+@@ -1166,6 +1195,7 @@
                               .arg( Calamares::BytesToMiB( size ) )
                               .arg( Calamares::BytesToMiB( sizeNext ) )
                               .arg( Calamares::Branding::instance()->shortProductName() ) );
@@ -85,7 +121,16 @@ Last-Update: 2026-12-29
                   } );
  
          m_previewAfterFrame->show();
-@@ -1283,6 +1308,11 @@
+@@ -1265,6 +1295,8 @@
+         efiLayout->addWidget( m_efiComboBox );
+         m_efiLabel->setBuddy( m_efiComboBox );
+         m_efiComboBox->hide();
++        // Only this signal means a person: the box also changes by itself.
++        connect( m_efiComboBox, &QComboBox::textActivated, this, [ this ]( const QString& path ) { m_efiChoice = path; } );
+         efiLayout->addStretch();
+     }
+ 
+@@ -1283,6 +1315,11 @@
      }
  
      m_beforePartitionBarsView->setSelectionMode( previewSelectionMode );
@@ -97,6 +142,58 @@ Last-Update: 2026-12-29
      m_beforePartitionLabelsView->setSelectionMode( previewSelectionMode );
  
      updateNextEnabled();
+@@ -1317,7 +1354,6 @@
+     {
+         m_efiComboBox->show();
+         m_efiLabel->setText( tr( "EFI system partition:", "@label" ) );
+-        const QString chosen = m_efiComboBox->currentText();
+         m_efiComboBox->clear();
+         for ( int i = 0; i < efiSystemPartitions.count(); ++i )
+         {
+@@ -1330,8 +1366,8 @@
+                 m_efiComboBox->setCurrentIndex( i );
+             }
+         }
+-        // Each plan comes by here. What was chosen before it stays.
+-        if ( const int i = m_efiComboBox->findText( chosen ); i >= 0 )
++        // Each plan comes by here, and each return to the page. What was chosen before stays.
++        if ( const int i = m_efiComboBox->findText( m_efiChoice ); i >= 0 && !m_efiChoice.isEmpty() )
+         {
+             m_efiComboBox->setCurrentIndex( i );
+         }
+@@ -1605,6 +1641,14 @@
+             cDebug() << "The plan for replace is not ready";
+             return false;
+         }
++        // Without both sizes, onLeave() would make no plan.
++        if ( m_config->installChoice() == InstallChoice::Alongside
++             && ( !m_afterPartitionSplitterWidget || m_afterPartitionSplitterWidget->splitPartitionSize() < 0
++                  || m_afterPartitionSplitterWidget->newPartitionSize() < 0 ) )
++        {
++            cDebug() << "No size for alongside";
++            return false;
++        }
+         break;
+     case InstallChoice::Erase:
+     case InstallChoice::Manual:
+@@ -1722,6 +1766,7 @@
+ ChoicePage::setLastSelectedDeviceIndex( int index )
+ {
+     m_bootLoaderChoice.forget();
++    m_efiChoice.clear();
+     m_lastSelectedDeviceIndex = index;
+     m_drivesCombo->setCurrentIndex( m_lastSelectedDeviceIndex );
+ }
+--- a/src/modules/partition/gui/ChoicePage.h
++++ b/src/modules/partition/gui/ChoicePage.h
+@@ -171,6 +171,7 @@
+     QPointer< PartitionSplitterWidget > m_afterPartitionSplitterWidget;
+     QPointer< QComboBox > m_bootloaderComboBox;
+     BootLoaderChoice m_bootLoaderChoice;
++    QString m_efiChoice;  // the EFI system partition that somebody chose, for each new box
+     QPointer< QLabel > m_efiLabel;
+     QPointer< QComboBox > m_efiComboBox;
+ 
 --- a/src/modules/partition/gui/PartitionBarsView.cpp
 +++ b/src/modules/partition/gui/PartitionBarsView.cpp
 @@ -49,6 +49,7 @@
@@ -124,17 +221,14 @@ Last-Update: 2026-12-29
  }
  
  void
-@@ -389,12 +400,83 @@
+@@ -389,10 +400,81 @@
      this->canBeSelected = canBeSelected;
  }
  
--QModelIndex
--PartitionBarsView::moveCursor( CursorAction, Qt::KeyboardModifiers )
 +/// Those that a click would select, from left to right
 +QModelIndexList
 +PartitionBarsView::selectableIndexes( const QModelIndex& parent ) const
- {
--    return QModelIndex();
++{
 +    QModelIndexList indexes;
 +    if ( !model() )
 +    {
@@ -155,9 +249,11 @@ Last-Update: 2026-12-29
 +    return indexes;
 +}
 +
-+QModelIndex
+ QModelIndex
+-PartitionBarsView::moveCursor( CursorAction, Qt::KeyboardModifiers )
 +PartitionBarsView::moveCursor( CursorAction action, Qt::KeyboardModifiers )
-+{
+ {
+-    return QModelIndex();
 +    const QModelIndexList indexes = selectableIndexes( QModelIndex() );
 +    if ( indexes.isEmpty() || selectionMode() == QAbstractItemView::NoSelection )
 +    {
@@ -180,8 +276,8 @@ Last-Update: 2026-12-29
 +        // MoveNext too: Qt asks for it when the keyboard only arrives here, and that chooses nothing.
 +        return QModelIndex();
 +    }
- }
- 
++}
++
 +void
 +PartitionBarsView::setPurpose( const QString& purpose )
 +{
@@ -206,11 +302,9 @@ Last-Update: 2026-12-29
 +    }
 +    words.removeAll( QString() );
 +    setAccessibleName( words.join( QStringLiteral( ", " ) ) );
-+}
-+
+ }
+ 
  bool
- PartitionBarsView::isIndexHidden( const QModelIndex& ) const
- {
 --- a/src/modules/partition/gui/PartitionBarsView.h
 +++ b/src/modules/partition/gui/PartitionBarsView.h
 @@ -53,6 +53,9 @@
@@ -223,15 +317,17 @@ Last-Update: 2026-12-29
  protected:
      // QAbstractItemView API
      QRegion visualRegionForSelection( const QItemSelection& selection ) const override;
-@@ -60,6 +63,7 @@
+@@ -60,6 +63,9 @@
      int verticalOffset() const override;
      bool isIndexHidden( const QModelIndex& index ) const override;
      QModelIndex moveCursor( CursorAction cursorAction, Qt::KeyboardModifiers modifiers ) override;
 +    void currentChanged( const QModelIndex& current, const QModelIndex& previous ) override;
++    /// A typed letter chooses nothing: Qt would also take partitions that can't be selected
++    void keyboardSearch( const QString& ) override {}
      void setSelection( const QRect& rect, QItemSelectionModel::SelectionFlags flags ) override;
  
      void mouseMoveEvent( QMouseEvent* event ) override;
-@@ -85,6 +89,9 @@
+@@ -85,6 +91,9 @@
          QModelIndex index;
      };
      inline QPair< QVector< Item >, qreal > computeItemsVector( const QModelIndex& parent ) const;
@@ -323,11 +419,10 @@ Last-Update: 2026-12-29
      }
      else
      {
-@@ -439,6 +425,74 @@
-                 setCursor( Qt::ArrowCursor );
+@@ -440,6 +426,76 @@
              }
          }
-+    }
+     }
 +}
 +
 +void
@@ -395,9 +490,12 @@ Last-Update: 2026-12-29
 +        break;
 +    default:
 +        QWidget::keyPressEvent( event );
-     }
++        return;
++    }
++    cDebug() << "The keyboard chose the size" << m_itemToResize.size;
  }
  
+ void
 --- a/src/modules/partition/gui/PartitionSplitterWidget.h
 +++ b/src/modules/partition/gui/PartitionSplitterWidget.h
 @@ -50,6 +50,9 @@

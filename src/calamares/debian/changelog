@@ -1,8 +1,9 @@
 calamares (3.3.14-1+deb13p4) trixie; urgency=medium
 
   * "Install alongside" and "Replace a partition" can be used with the keyboard
-    and a screen reader, and the first keeps the partition and the size when
-    the page is opened again (keyboard-on-the-bars.patch).
+    and a screen reader. The page keeps the partition, the size and the EFI
+    system partition when it is opened again, and never suggests a size that
+    is less than what the partition holds (keyboard-on-the-bars.patch).
 
  -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 06:58:16 +0000
 
