@@ -1,0 +1,7 @@
+vesper-defaults (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First package. Until now its files were copied into the image, and the
+    build edited the login entry of Discover's notifier
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 07:20:10 +0000
+

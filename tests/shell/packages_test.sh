@@ -84,14 +84,17 @@ for package in packages:
 
     # Not /usr/local, and nothing in /etc that dpkg would ask about, but for what is read nowhere
     # else: GRUB's settings, and the programs that start at login.
+    # And what KDE starts with, which an administrator may change there.
     in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
+              "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
+                                                                 "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
             check(not re.search(r"(^|\s)/?(etc|usr/local)\b", read(name), re.M) or in_etc,
                   f"debian/{name}: only /usr")
     etc = [str(p.relative_to(debian.parent)) for p in debian.parent.glob("etc/**/*") if p.is_file()]
-    check(etc == in_etc, f"files in /etc: {etc}")
+    check(sorted(etc) == in_etc, f"files in /etc: {etc}")
     for script in ("preinst", "postinst", "prerm", "postrm"):
         if (debian / script).exists():
             check(re.search(r"^set -e$", read(script), re.M) and read(script).endswith("\n#DEBHELPER#\n"),
@@ -144,6 +147,7 @@ for package in packages:
 
     # What it can't work without and no tool would notice.
     needs = {"calamares": {"os-prober"},
+             "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",

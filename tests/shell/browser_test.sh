@@ -617,9 +617,9 @@ grep -q '^raise org.vesper.browser.qml$' "$FAKE/ran" || fail 'many at once: the 
 entry=$inc/usr/local/share/applications/brave-origin.desktop
 grep -qx 'Exec=vesper-browser %U' "$entry" || fail 'the launcher entry must run vesper-browser with its links'
 for file in etc/xdg/kdeglobals etc/xdg/mimeapps.list; do
-	grep -q '=brave-origin\.desktop' "$inc/$file" || fail "$file must name brave-origin.desktop"
+	grep -q '=brave-origin\.desktop' "$repo/src/vesper-defaults/$file" || fail "$file must name brave-origin.desktop"
 done
-for type in $(sed -n 's/=brave-origin\.desktop.*//p' "$inc/etc/xdg/mimeapps.list"); do
+for type in $(sed -n 's/=brave-origin\.desktop.*//p' "$repo/src/vesper-defaults/etc/xdg/mimeapps.list"); do
 	grep '^MimeType=' "$entry" | grep -qF "$type;" || fail "the launcher entry must accept $type"
 done
 domain=$(sed -n 's/.*Qt\.application\.domain = "\(.*\)";/\1/p' "$inc/usr/share/vesper/browser/Main.qml")

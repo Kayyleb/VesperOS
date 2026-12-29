@@ -468,12 +468,12 @@ plugins[vesper_runner] = vesper_runner.name
 for relative in plugins:
     (image / relative).parent.mkdir(parents=True, exist_ok=True)
     (image / relative).touch()
-# Copy both privacy defaults from the image sources.
+# Copy both privacy defaults from their package.
 baloo_rc = Path('etc/xdg/baloofilerc')
 logging = Path('etc/xdg/QtProject/qtlogging.ini')
 for relative in (baloo_rc, logging):
     (image / relative).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(Path('config/includes.chroot') / relative, image / relative)
+    shutil.copyfile(Path('src/vesper-defaults') / relative, image / relative)
 
 # With VESPER_ROOT the offscreen compile is skipped, so check its failure guard here.
 code = ' '.join(line.strip() for line in hook.read_text().splitlines() if not line.lstrip().startswith('#'))

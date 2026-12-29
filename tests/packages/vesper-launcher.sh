@@ -41,8 +41,8 @@ bad=$(dpkg-query -L vesper-launcher | grep -v -e '^/usr' -e '^/\.$' || :)
 # The image's check. What it finds there that isn't this package's: Vesper's defaults, and the
 # file search of vesper-search, which is only recommended.
 mkdir -p /etc/xdg/QtProject /usr/share/krunner/dbusplugins
-cp "$repo/config/includes.chroot/etc/xdg/baloofilerc" /etc/xdg/
-cp "$repo/config/includes.chroot/etc/xdg/QtProject/qtlogging.ini" /etc/xdg/QtProject/
+cp "$repo/src/vesper-defaults/etc/xdg/baloofilerc" /etc/xdg/
+cp "$repo/src/vesper-defaults/etc/xdg/QtProject/qtlogging.ini" /etc/xdg/QtProject/
 cp "$repo/src/vesper-search/data/vesper-search.desktop" /usr/share/krunner/dbusplugins/
 hook=$repo/config/hooks/live/0430-vesper-launcher.hook.chroot
 # First without loading the window, which needs qml6: that brings QML modules of its own, and

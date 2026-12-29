@@ -818,7 +818,7 @@ for package, scheme, icons in (
     assert scheme_file.is_file(), f'missing committed color scheme: {scheme_file}'
     assert wallpaper.is_dir(), f'missing committed wallpaper package: {wallpaper}'
 
-etc = Path('config/includes.chroot/etc')
+etc = Path('src/vesper-defaults/etc')
 path = etc / 'xdg/plasmarc'
 assert read_settings(path).get(('[Theme]', 'name')) == 'Vesper', f'{path}: expected [Theme] name=Vesper'
 

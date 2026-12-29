@@ -14,6 +14,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 repo=$PWD
 inc=$repo/config/includes.chroot
+defaults=$repo/src/vesper-defaults
+dropin='app-org.kde.discover.notifier@autostart.service.d'
 hook=$repo/config/hooks/live/0170-desktop-defaults.hook.chroot
 wrapper=$inc/usr/local/bin/vesper-kdeconnect
 allow=$inc/usr/lib/vesper/kdeconnect-allow
@@ -93,6 +95,10 @@ Actions=Settings;
 Name=Settings
 Exec=kdeconnect-app --settings
 EOF
+	mkdir -p "$r/usr/lib/systemd/user/$dropin" "$r/usr/lib/x86_64-linux-gnu/libexec"
+	cp "$defaults/usr/lib/systemd/user/$dropin/10-vesper.conf" "$r/usr/lib/systemd/user/$dropin/"
+	printf '#!/bin/sh\n' >"$r/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
+	chmod +x "$r/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
 	echo installed >"$work/$1.status"
 	echo "$r"
 }
@@ -105,12 +111,21 @@ run_hook() {
 
 root=$(make_root good)
 cp "$root/usr/share/applications/org.kde.kdeconnect.app.desktop" "$work/entry.orig"
+cp "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop" "$work/notifier.orig"
 run_hook good || { cat "$work/good.err" >&2; fail 'hook failed'; }
 grep -qx 'purge -y plasma-welcome' "$work/good.log" || fail 'plasma-welcome was not purged'
 notifier=$root/etc/xdg/autostart/org.kde.discover.notifier.desktop
-grep -qx 'Exec=/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier --check-delay 300' "$notifier" ||
-	fail "notifier Exec is: $(grep '^Exec=' "$notifier")"
-grep -qx 'Name\[de\]=Discover' "$notifier" || fail 'the notifier entry lost a line'
+cmp "$notifier" "$work/notifier.orig" || fail "the hook changed Discover's login entry, a config file of Debian's package"
+# What systemd runs in its place, with a stand-in for the notifier.
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"$RAN"\n' >"$root/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
+conf=$root/usr/lib/systemd/user/$dropin/10-vesper.conf
+[ "$(grep -v '^#' "$conf" | head -n 2)" = '[Service]
+ExecStart=' ] || fail "$conf must take Debian's command away first"
+# systemd goes by the drop-ins' names: `systemctl --user edit` makes override.conf, which must win.
+[ "$(printf '%s\n' "${conf##*/}" override.conf | LC_ALL=C sort | tail -n 1)" = override.conf ] || fail "$conf would undo a person's own"
+line=$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "$conf")
+RAN=$work/ran sh -c "$(printf '%s' "$line" | sed "s# /usr/lib/# $root/usr/lib/#")" || fail "it can't run: $line"
+[ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "the notifier gets: $(cat "$work/ran")"
 copy=$root/usr/local/share/applications/org.kde.kdeconnect.app.desktop
 [ -f "$copy" ] || fail 'no KDE Connect entry in /usr/local/share/applications'
 [ "$(grep -m1 '^Exec=' "$copy")" = 'Exec=vesper-kdeconnect' ] || fail "main Exec is: $(grep -m1 '^Exec=' "$copy")"
@@ -181,12 +196,22 @@ grep -q 'fwupd-refresh.timer is not masked' "$work/no-mask.err" || fail 'no mess
 
 root=$(make_root no-delay)
 sed -i.bak 's/ --check-delay 20//' "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"
-if run_hook no-delay; then fail 'hook passed though the notifier has no --check-delay to change'; fi
-grep -q 'no --check-delay 300' "$work/no-delay.err" || fail 'no message for the notifier'
+if run_hook no-delay; then fail 'hook passed though the notifier runs something else now'; fi
+grep -q "Discover's notifier changed" "$work/no-delay.err" || fail 'no message for the notifier'
 
 root=$(make_root no-notifier)
 rm "$root/etc/xdg/autostart/org.kde.discover.notifier.desktop"
 if run_hook no-notifier; then fail 'hook passed without the notifier entry'; fi
+
+root=$(make_root no-dropin)
+rm "$root/usr/lib/systemd/user/$dropin/10-vesper.conf"
+if run_hook no-dropin; then fail 'hook passed though the notifier would check at once'; fi
+root=$(make_root other-dropin)
+sed -i.bak 's/delay 300/delay 20/' "$root/usr/lib/systemd/user/$dropin/10-vesper.conf"
+if run_hook other-dropin; then fail 'hook passed with another delay'; fi
+root=$(make_root no-program)
+rm "$root/usr/lib/x86_64-linux-gnu/libexec/DiscoverNotifier"
+if run_hook no-program; then fail "hook passed though Discover's notifier is somewhere else"; fi
 
 for prog in kdialog pkexec pkill kdeconnectd; do
 	root=$(make_root "no-$prog")
@@ -554,9 +579,9 @@ dolphin_view=$inc/etc/skel/.local/share/dolphin/view_properties/global/.director
 HiddenFilesShown=true
 Version=4' ] || fail "$dolphin_view: hidden files not shown by default"
 awk '/^\[General\]$/ { g = 1; next } /^\[/ { g = 0 } g && $0 == "GlobalViewProps=false" { found = 1 } END { exit !found }' \
-	"$inc/etc/xdg/dolphinrc" || fail '/etc/xdg/dolphinrc: GlobalViewProps=false missing from [General]'
+	"$defaults/etc/xdg/dolphinrc" || fail '/etc/xdg/dolphinrc: GlobalViewProps=false missing from [General]'
 for pkg in haruna elisa; do
 	grep -qx "$pkg" "$repo/config/package-lists/desktop.list.chroot" || fail "$pkg is not in the desktop package list"
 done
-[ ! -e "$inc/etc/xdg/plasma-welcomerc" ] || fail 'plasma-welcomerc is still shipped though Welcome Center is removed'
+[ ! -e "$inc/etc/xdg/plasma-welcomerc" ] && [ ! -e "$defaults/etc/xdg/plasma-welcomerc" ] || fail 'plasma-welcomerc is still shipped though Welcome Center is removed'
 echo 'PASS: KDE Connect profile, Dolphin hidden files, Haruna and Elisa'

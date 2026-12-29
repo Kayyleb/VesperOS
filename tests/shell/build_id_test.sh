@@ -193,7 +193,7 @@ sed -n '/^iso:/,/^$/p' Makefile | grep -q 'lb clean && lb config && lb build' ||
 # About This System shows BUILD_ID (KInfoCenter 6.3.6, kcms/about-distro/src/main.cpp).
 python3 -I -c 'import configparser, sys
 rc = configparser.ConfigParser(); rc.optionxform = str; rc.read(sys.argv[1])
-sys.exit(dict(rc["General"]) != {"ShowBuild": "true"})' config/includes.chroot/etc/xdg/kcm-about-distrorc ||
+sys.exit(dict(rc["General"]) != {"ShowBuild": "true"})' src/vesper-defaults/etc/xdg/kcm-about-distrorc ||
 	fail 'About This System must show the build, and change nothing else'
 
 # ---- the check on the booted image ----
