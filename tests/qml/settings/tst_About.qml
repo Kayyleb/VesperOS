@@ -108,6 +108,42 @@ Item {
                 tryVerify(() => find(app.contentItem.parent, item => item.visible && item.text === says) !== null, 8000)
             }
 
+            // Little room, as with large letters: whatever has the keyboard can be seen.
+            function test_3b_small_window() {
+                app.width = app.minimumWidth
+                app.minimumHeight = app.minimumHeight * 0.6
+                app.height = app.minimumHeight
+                openAbout()
+                // As many lines as a real computer has.
+                page.text = ["Version", "Build", "Based on", "Kernel", "Processor", "Graphics", "Memory"]
+                    .map(name => name + ": some words").join("\n")
+                const view = page.flickable
+                tryVerify(() => view.contentHeight > view.height, 5000, "all of it fits, nothing to test")
+                function inView(item) {
+                    const y = item.mapToItem(view, 0, 0).y
+                    return y >= 0 && y + item.height <= view.height
+                }
+                verify(inView(shown("Version")) && !inView(shown("Copy for a Bug Report")), "not at the beginning")
+                keyClick(Qt.Key_Down)
+                verify(!inView(shown("Copy for a Bug Report")), "one line is one line")
+                keyClick(Qt.Key_PageDown)
+                keyClick(Qt.Key_PageDown)
+                verify(inView(shown("Copy for a Bug Report")) && view.atYEnd, "Page Down")
+                keyClick(Qt.Key_PageUp)
+                keyClick(Qt.Key_PageUp)
+                verify(view.atYBeginning, "Page Up")
+                for (const button of ["Copy for a Bug Report", more]) {
+                    keyClick(Qt.Key_Tab)
+                    verify(shown(button).activeFocus)
+                    verify(inView(shown(button)), button + " has the keyboard, out of sight")
+                }
+                keyClick(Qt.Key_Backtab)
+                keyClick(Qt.Key_Backtab)
+                verify(shown("Back").activeFocus && view.atYBeginning, "Back shows the beginning")
+                app.width = 960
+                app.height = 720
+            }
+
             function test_4_nothing_known() {
                 // The page asks each time, and without the file the stand-in fails.
                 openAbout()

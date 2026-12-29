@@ -37,7 +37,7 @@ body:
     id: build
     attributes:
       label: Which build and which computer
-      description: In Settings open About, press "Copy for a Bug Report" and paste it here (or run `vesper-about` in Konsole). An older build without that? Run `grep BUILD_ID /etc/os-release`.
+      description: In Settings open About, press "Copy for a Bug Report" and paste it here (or run `vesper-about` in Konsole). An older build without that? Run `grep BUILD_ID /etc/os-release`. No line there? Write the day you built it.
     validations:
       required: true
   - type: dropdown

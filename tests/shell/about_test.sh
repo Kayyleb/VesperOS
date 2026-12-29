@@ -49,6 +49,7 @@ says() {
 
 cat >"$root/etc/os-release" <<'END'
 PRETTY_NAME="Vesper 0.1 (Debian 13 base)"
+NAME="Debian GNU/Linux"
 NAME="Vesper"
 VERSION_ID="0.1"
 ID=vesper
@@ -80,12 +81,12 @@ END
 printf 'processor\t: 0\nCPU part\t: 0xd08\n' >"$root/proc/cpuinfo"
 touch "$work/no-lspci"
 sed -i.bak '/BUILD_ID/d' "$root/etc/os-release"
-echo 'Model name:                              Cortex-A72' >"$work/lscpu"
+printf 'Model name:                              %s\n' Cortex-A55 Cortex-A76 >"$work/lscpu"
 says 'an ARM board, and no build' <<'END'
 Version: Vesper 0.1
 Based on: Debian 13.8
 Kernel: Linux 6.12.94+deb13-amd64
-Processor: Cortex-A72, 1 thread
+Processor: Cortex-A55, Cortex-A76, 1 thread
 Memory: 15.4 GiB usable
 END
 echo 'Model name:                              -' >"$work/lscpu"

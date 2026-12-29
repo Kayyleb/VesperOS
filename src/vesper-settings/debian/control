@@ -30,13 +30,15 @@ Depends:
  systemsettings,
  vesper-theme,
  ${misc:Depends},
-# One tile each: Bluetooth, Display, Updates, Wi-Fi & Network, Sound and Power; and
-# with kinfocenter one button of the About page. Whoever removes one loses that, not Settings. The File Search page runs vesper-search's
+# One tile each: Bluetooth, Display, Updates, Wi-Fi & Network, Sound and Power; with
+# kinfocenter one button of the About page, and with pciutils its Graphics line. Whoever
+# removes one loses that, not Settings. The File Search page runs vesper-search's
 # vesper-file-search, so it goes with that package.
 Recommends:
  bluedevil,
  kinfocenter,
  kscreen,
+ pciutils,
  plasma-discover,
  plasma-nm,
  plasma-pa,
