@@ -30,7 +30,7 @@ export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACH
 export QML_XHR_ALLOW_FILE_READ=1
 mkdir -p "$HOME" "$TMPDIR" "$work/bin" "$work/app"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-cp config/includes.chroot/usr/share/vesper/browser/Main.qml tests/qml/browser/tst_Browser.qml "$work/app/"
+cp src/vesper-browser/usr/share/vesper/browser/Main.qml tests/qml/browser/tst_Browser.qml "$work/app/"
 
 export BROWSER_TEST_DIR="$work"
 cat >"$work/bin/systemctl" <<'FAKE'
@@ -97,8 +97,8 @@ real() { # RESULT: what the service says; the wrapper's exit status goes to $sta
 	rm -f "$work/opened"
 	status=0
 	BROWSER_RESULT=$1 VESPER_ROOT="$root" VESPER_BRAVE="$root/usr/bin/brave-origin-stable" VESPER_STATUS="$work/status" \
-		VESPER_QML="$work/app/Window.qml" VESPER_LIB="$repo/config/includes.chroot/usr/lib/vesper" \
-		timeout "${2:-20}" sh "$repo/config/includes.chroot/usr/local/bin/vesper-browser" 'https://a.example/?q=1&b=2' || status=$?
+		VESPER_QML="$work/app/Window.qml" VESPER_LIB="$repo/src/vesper-browser/usr/lib/vesper" \
+		timeout "${2:-20}" sh "$repo/src/vesper-browser/usr/bin/vesper-browser" 'https://a.example/?q=1&b=2' || status=$?
 }
 real 'done'
 if [ "$status" != 0 ] || [ "$(cat "$work/opened" 2>/dev/null)" != 'https://a.example/?q=1&b=2' ]; then

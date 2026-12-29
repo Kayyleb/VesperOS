@@ -11,10 +11,10 @@
 set -eu
 cd "$(dirname "$0")/../.."
 repo=$PWD
-inc=$repo/config/includes.chroot
+inc=$repo/src/vesper-browser
 hook=config/hooks/live/0250-brave.hook.chroot
 installer=$inc/usr/lib/vesper/browser-install
-cmd=$inc/usr/local/bin/vesper-browser
+cmd=$inc/usr/bin/vesper-browser
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -177,7 +177,7 @@ setup() {
 	root=$FAKE/root
 	shift
 	mkdir -p "$FAKE/run" "$root/usr/share/keyrings" "$root/usr/share/vesper/browser" "$root/var/cache/apt/archives" \
-		"$root/usr/lib/vesper" "$root/usr/local/share/applications" "$root/etc/alternatives" "$root/var/lib/vesper" \
+		"$root/usr/lib/vesper" "$root/usr/share/applications" "$root/etc/alternatives" "$root/var/lib/vesper" \
 		"$root/var/lib/dpkg/updates" "$root/etc/apt/sources.list.d" "$root/usr/bin"
 	cp "$inc/usr/lib/vesper/browser-entry" "$inc/usr/lib/vesper/browser-state" "$root/usr/lib/vesper/"
 	cp "$inc/etc/apt/sources.list.d/brave-browser-release.sources" "$root/etc/apt/sources.list.d/"
@@ -614,7 +614,7 @@ grep -q '^raise org.vesper.browser.qml$' "$FAKE/ran" || fail 'many at once: the 
 [ ! -e "$FAKE/run/vesper-browser.links" ] || fail 'many at once: the links stay behind'
 
 # ---- names that must agree ----
-entry=$inc/usr/local/share/applications/brave-origin.desktop
+entry=$inc/usr/share/vesper/browser/brave-origin.desktop
 grep -qx 'Exec=vesper-browser %U' "$entry" || fail 'the launcher entry must run vesper-browser with its links'
 for file in etc/xdg/kdeglobals etc/xdg/mimeapps.list; do
 	grep -q '=brave-origin\.desktop' "$repo/src/vesper-defaults/$file" || fail "$file must name brave-origin.desktop"
@@ -626,7 +626,7 @@ domain=$(sed -n 's/.*Qt\.application\.domain = "\(.*\)";/\1/p' "$inc/usr/share/v
 same "$domain" browser.vesper.org 'the window: domain'
 [ -f "$inc/usr/share/applications/org.vesper.browser.qml.desktop" ] || fail 'the window has no desktop file'
 unit="vesper-browser-install.service"
-for file in usr/share/vesper/browser/Main.qml usr/local/bin/vesper-browser usr/share/polkit-1/rules.d/50-vesper-browser.rules; do
+for file in usr/share/vesper/browser/Main.qml usr/bin/vesper-browser usr/share/polkit-1/rules.d/50-vesper-browser.rules; do
 	grep -q "$unit" "$inc/$file" || fail "$file must name $unit"
 done
 grep -qx 'ExecStart=/usr/lib/vesper/browser-install' "$inc/usr/lib/systemd/system/$unit" || fail "$unit must run the installer with no arguments"
@@ -641,43 +641,64 @@ for file in "/usr/lib/systemd/system/$unit" /usr/share/polkit-1/rules.d/50-vespe
 	has "$file" "must check that $file is in the image"
 done
 
-# The launcher entry: gone once Brave is there; back when no browser is left.
+# The launcher entry: Brave's own once Brave is there; the stand-in when no browser is left.
 grep -qF 'DPkg::Post-Invoke { "[ ! -x /usr/lib/vesper/browser-entry ] || /usr/lib/vesper/browser-entry || true"; };' \
 	"$inc/etc/apt/apt.conf.d/90vesper-browser" || fail 'apt must run browser-entry after every change'
-entry_case() { # NAME BRAVE(dpkg's word, or no) ENTRY(yes/no) X-WWW-BROWSER WANT(yes/no) [NOTE]
+# BEFORE and WANT: ours (the stand-in), braves (Brave's own), old (of an earlier Brave) or none.
+stand_in=$inc/usr/share/vesper/browser/brave-origin.desktop
+entry_case() { # NAME BRAVE(dpkg's word, or no) BEFORE X-WWW-BROWSER WANT [NOTE]
 	setup "entry-$1"
-	ours=$root/usr/local/share/applications/brave-origin.desktop
-	echo stand-in >"$root/usr/share/vesper/browser/brave-origin.desktop"
-	[ "$2" = no ] || has_brave "$2"
+	shown=$root/usr/share/applications/brave-origin.desktop
+	cp "$stand_in" "$root/usr/share/vesper/browser/"
+	# Without Brave its package's key is gone too.
+	if [ "$2" = no ]; then rm "$root/usr/share/keyrings/brave-browser-archive-keyring.gpg"; else
+		has_brave "$2"
+		mkdir "$root/usr/share/vesper/browser/own"
+		echo 'Exec=/usr/bin/brave-origin-stable %U' >"$root/usr/share/vesper/browser/own/brave-origin.desktop"
+	fi
 	[ -z "${6:-}" ] || : >"$root/$note"
 	[ "${6:-}" != unfinished ] || echo triggers-pending >"$FAKE/menus.state"
-	if [ "$3" = yes ]; then echo stand-in >"$ours"; fi
+	case $3 in
+	ours) cp "$stand_in" "$shown" ;;
+	braves) echo 'Exec=/usr/bin/brave-origin-stable %U' >"$shown" ;;
+	old) echo 'Exec=/usr/bin/brave-origin-stable' >"$shown" ;;
+	esac
 	[ -z "$4" ] || ln -s "$4" "$root/etc/alternatives/x-www-browser"
 	PATH="$bin:$PATH" VESPER_ROOT="$root" sh "$inc/usr/lib/vesper/browser-entry" 2>/dev/null || fail "browser-entry fails ($1)"
-	if [ -e "$ours" ]; then got=yes; else got=no; fi
+	if [ ! -e "$shown" ]; then got=none; elif cmp -s "$shown" "$stand_in"; then got=ours
+	elif grep -qx 'Exec=/usr/bin/brave-origin-stable %U' "$shown"; then got=braves; else got=other; fi
 	same "$got" "$5" "launcher entry ($1)"
+	cmp -s "$root/usr/share/keyrings/brave-browser-archive-keyring.gpg" "$root/usr/share/vesper/browser/brave-browser-archive-keyring.gpg" ||
+		fail "Brave's signing key is missing ($1)"
+	same "$(find "$root/usr/share/applications" -type f ! -name brave-origin.desktop)" '' "left in the launcher's folder ($1)"
 }
-vesper=/usr/local/bin/vesper-browser
-entry_case fresh no yes $vesper yes
-entry_case installed installed yes /usr/bin/brave-origin-stable no
-entry_case still-installed installed no /usr/bin/brave-origin-stable no
-entry_case unpacked unpacked yes $vesper yes
-entry_case half-configured half-configured yes /usr/bin/brave-origin-stable yes
-entry_case cut-short installed yes /usr/bin/brave-origin-stable yes unfinished
+vesper=/usr/bin/vesper-browser
+brave=/usr/bin/brave-origin-stable
+entry_case first no none $vesper ours
+entry_case fresh no ours $vesper ours
+entry_case installed installed ours $brave braves
+entry_case still-installed installed braves $brave braves
+entry_case updated installed old $brave braves
+entry_case unpacked unpacked ours $vesper ours
+entry_case half-configured half-configured ours $brave ours
+entry_case update-cut-short half-configured braves $brave ours
+entry_case cut-short installed ours $brave ours unfinished
 same "$(noted)" noted 'an install cut short: still noted'
-entry_case finished installed yes /usr/bin/brave-origin-stable no finished
+entry_case finished installed ours $brave braves finished
 same "$(noted)" no 'an install finished: no longer noted'
-entry_case removed no no $vesper yes
-entry_case other-browser no no /usr/bin/firefox-esr no
-entry_case during-the-build no no '' no
+entry_case removed no braves $vesper ours
+entry_case removed-other-browser no braves /usr/bin/firefox-esr none
+entry_case other-browser no none /usr/bin/firefox-esr none
+entry_case other-browser-too no ours /usr/bin/firefox-esr ours
+entry_case nobody no none '' none
 
-# A failed install took the entry away; the next run, still without Brave, brings it back.
+# A failed install, and no entry; the next run, still without Brave, brings it back.
 setup repaired offline
-echo stand-in >"$root/usr/share/vesper/browser/brave-origin.desktop"
+cp "$stand_in" "$root/usr/share/vesper/browser/"
 ln -s $vesper "$root/etc/alternatives/x-www-browser"
 echo half-installed >"$FAKE/brave-origin.state"
 run_installer
-[ -e "$root/usr/local/share/applications/brave-origin.desktop" ] || fail 'the launcher entry must come back after a failed install'
+cmp "$root/usr/share/applications/brave-origin.desktop" "$stand_in" || fail 'the launcher entry must come back after a failed install'
 
 # ---- the permission: that unit, starting it, someone at the computer; nothing else ----
 if command -v node >/dev/null 2>&1; then

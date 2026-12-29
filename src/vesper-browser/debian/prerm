@@ -1,0 +1,13 @@
+#!/bin/sh
+# prerm
+#
+# Before the package is removed: links go to another browser, if there is one.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+[ "$1" != remove ] || update-alternatives --remove x-www-browser /usr/bin/vesper-browser
+
+#DEBHELPER#

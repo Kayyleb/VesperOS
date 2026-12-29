@@ -83,9 +83,10 @@ for package in packages:
     check(len(dates) == len(entries) and dates == sorted(set(dates), reverse=True), "changelog dates must go up")
 
     # Not /usr/local, and nothing in /etc that dpkg would ask about, but for what is read nowhere
-    # else: GRUB's settings, the firewall's names for apps, and the programs that start at login.
+    # else: GRUB's settings, the firewall's names for apps, apt's settings, and the programs that start at login.
     # And what KDE starts with, which an administrator may change there.
     in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
+              "vesper-browser": ["etc/apt/apt.conf.d/90vesper-browser", "etc/apt/sources.list.d/brave-browser-release.sources"],
               "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
               "vesper-kdeconnect": ["etc/ufw/applications.d/vesper-kdeconnect"],
@@ -148,6 +149,7 @@ for package in packages:
 
     # What it can't work without and no tool would notice.
     needs = {"calamares": {"os-prober"},
+             "vesper-browser": {"ca-certificates", "libkf6kcmutils-bin", "plasma-workspace", "polkitd"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
