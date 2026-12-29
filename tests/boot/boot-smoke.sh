@@ -710,7 +710,7 @@ if [ -n "$expect_color" ]; then
     reason="$reason, launcher opened after ${open_at}s and closed after ${launcher_elapsed}s"
 
     start_step apps
-    step_says panels 20 || step_failed "the top bar or the dock is not Vesper's"
+    step_says panels 20 || step_failed "the session is not as Vesper sets it up"
     ui_sleep 2  # KRunner closes.
     # Twice, as a key can be lost while the name is typed.
     for attempt in 1 2; do

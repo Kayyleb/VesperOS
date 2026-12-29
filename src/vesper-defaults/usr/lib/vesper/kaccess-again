@@ -1,0 +1,58 @@
+#!/bin/sh
+# kaccess-again
+#
+# Stands in the place of KDE's helper for accessibility, /usr/bin/kaccess (dpkg-divert,
+# debian/preinst). The helper itself is in /usr/lib/vesper/kaccess, where Plasma starts it from at
+# login (10-vesper.conf for plasma-kaccess.service). Whoever starts /usr/bin/kaccess after that is
+# System Settings, on "Apply" on its Accessibility page: a second helper tells the running one to
+# read its settings again, and ends.
+#
+# Each time it does that, the helper of Plasma 6.3 connects the screen reader's shortcut
+# (Meta+Alt+S) once more, and one press turns the reader on and off again at once
+# (https://bugs.kde.org/505568). So this passes the message on, and then starts the helper anew: a
+# new one has the shortcut once, and takes everything else from the same settings.
+#
+# Plasma 6.5 has the fix (plasma-desktop 147269344de3). With that version all this can go; the
+# image's build stops then, as a reminder (hook 0480).
+#
+# VESPER_KACCESS is for tests.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+helper=${VESPER_KACCESS:-/usr/lib/vesper/kaccess/kaccess}
+service=plasma-kaccess.service
+[ -x "$helper" ] || exit 1 # Plasma was removed.
+
+# One at a time: somebody may press "Apply" twice.
+lock=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/vesper-kaccess.lock
+if (: >"$lock") 2>/dev/null; then
+	exec 9>"$lock"
+	flock -w 30 9
+fi
+if [ "$(systemctl --user is-active $service 2>/dev/null)" != active ]; then
+	exec 9>&-
+	exec "$helper" "$@"
+fi
+# Before the running one reads the settings again it saves what the shortcut did. If it didn't hear of
+# this, a new one would forget that, and turn off a reader that somebody needs: then all stays as it is.
+# (If the running one ended just now, this one takes its place, and would stay: hence the limit.)
+timeout 10 "$helper" "$@" 9>&- || exit
+
+# try COMMAND...: until it succeeds, 5 seconds at most.
+try() {
+	left=25
+	until "$@" >/dev/null 2>&1; do
+		left=$((left - 1))
+		[ $left -gt 0 ] || return
+		sleep 0.2
+	done
+}
+# Turned off just now, the reader puts the keys back that it had changed. Let it finish.
+silent() { ! pgrep -x -u "$(id -u)" orca; }
+if [ "$(kreadconfig6 --file kaccessrc --group ScreenReader --key Enabled --default false)" != true ]; then try silent; fi
+# systemd refuses the sixth start within 10 seconds. "reset-failed" makes it count anew.
+systemctl --user reset-failed $service 2>/dev/null
+systemctl --user restart $service
+# The next one can only pass its message on when the new helper is there.
+try busctl --user status org.kde.kaccess

@@ -192,7 +192,11 @@ development_app() {
     grep -Eqs '^Categories=(.*;)?Development(;|$)' "${VESPER_APPS:-/usr/share/applications}/$app.desktop"
 }
 
-# The panels hold what Vesper puts in them. Then watch the apps that the harness opens by
+kaccess_pid() {
+    systemctl --user show -P MainPID plasma-kaccess.service
+}
+
+# The panels hold what Vesper puts in them, and KDE's accessibility helper works. Then watch the apps that the harness opens by
 # keyboard, each in its own way: Konsole from the launcher's search, the file manager from the
 # dock (Meta+1, its first app) and whatever comes first under Development in the launcher's
 # grid. One step for all, so that no KRunner comes between them.
@@ -203,6 +207,15 @@ step_apps() {
         org.vesper.launcher org.kde.plasma.icontasks; do
         case $widgets in *" $widget "*) ;; *) die "the panels have no $widget: $widgets" ;; esac
     done
+    # As System Settings after "Apply" on its Accessibility page: KDE's helper starts anew
+    # (kaccess-again, vesper-defaults).
+    helper=$(kaccess_pid)
+    [ "${helper:-0}" != 0 ] || die 'the accessibility helper does not run'
+    timeout 15 kaccess || die "kaccess ended with $?"
+    case $(kaccess_pid) in
+        '' | 0) die 'the accessibility helper is gone after its settings changed' ;;
+        "$helper") die 'the accessibility helper did not start anew after its settings changed' ;;
+    esac
     say panels
     watch_app konsole org.kde.konsole
     watch_app dock org.kde.dolphin

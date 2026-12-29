@@ -1,0 +1,17 @@
+#!/bin/sh
+# preinst
+#
+# Moves KDE's accessibility helper aside, for /usr/lib/vesper/kaccess-again to take its place. dpkg
+# puts new versions of it there too.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -e
+case $1 in
+install | upgrade)
+	mkdir -p /usr/lib/vesper/kaccess
+	dpkg-divert --package vesper-defaults --rename --divert /usr/lib/vesper/kaccess/kaccess --add /usr/bin/kaccess
+	;;
+esac
+#DEBHELPER#

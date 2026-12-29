@@ -1,3 +1,10 @@
+vesper-defaults (0.1.2-1+deb13) trixie; urgency=medium
+
+  * The screen reader's shortcut (Meta+Alt+S) works after a change in KDE's
+    accessibility settings, not only until then
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 17:50:00 +0000
+
 vesper-defaults (0.1.1-1+deb13) trixie; urgency=medium
 
   * The screen reader is at login as the shortcut (Meta+Alt+S) left it
