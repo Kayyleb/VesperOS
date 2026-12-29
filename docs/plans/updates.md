@@ -402,7 +402,8 @@ Every release, in CI:
    packages of two releases in two folders. Until there are two, every build runs it without
    OLD: the same packages under a lower version number stand in, which tries their scripts and
    how they go together, but not what changed. A package that a release leaves out on purpose
-   goes in the script's list of expected removals. Still to come: Vesper's signed indexes.
+   goes in the script's list of expected removals. A question that one of Debian's own packages
+   asks isn't noticed yet. Still to come: Vesper's signed indexes.
 2. **Installed-system gate:** the previous release's ISO installed through Calamares onto
    a disk in QEMU (bootloader, final sources and user account included), booted, the user
    changes the accent and removes a dock app; that disk is saved as a fixture. One copy

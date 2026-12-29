@@ -132,8 +132,10 @@ quiet apt-get check
 quiet apt-get install -y vesper-desktop
 are new 'removed and installed again'
 echo 'upgrade-all: removed and installed again'
-# (A package that was left out on purpose is still installed until someone clears it away.)
-dropped=$(for name in $expected; do [ -z "$(version "$name")" ] || echo "$name"; done)
+# (A package that was left out on purpose is still installed, or its settings are, until someone clears it away.)
+dropped=$(for name in $expected; do
+	case $(dpkg-query -W -f '${db:Status-Status}' "$name" 2>/dev/null) in ('' | not-installed) ;; (*) echo "$name" ;; esac
+done)
 quiet apt-get purge -y $packages $dropped
 for name in $packages; do
 	[ -z "$(dpkg-query -W -f '${db:Status-Status}' "$name" 2>/dev/null | grep -v '^not-installed$')" ] || fail "purging left $name"
