@@ -183,7 +183,7 @@ units=src/vesper-updates/usr/lib/systemd/user
 grep -qx 'PathExists=/run/reboot-required' "$units/vesper-restart-notice.path" || fail 'the notice waits for something else'
 # Else it comes again and again.
 grep -qx 'RemainAfterExit=yes' "$units/vesper-restart-notice.service" || fail 'the notice would come again and again'
-# The path unit is up before any session: only the notice itself can wait for the desktop.
+# The desktop waits for all path units, so only the notice itself can wait for the desktop.
 grep -qx 'After=graphical-session.target' "$units/vesper-restart-notice.service" || fail 'the notice comes before the desktop'
 ! grep -q '^After=' "$units/vesper-restart-notice.path" || fail 'the path unit waits for what waits for it'
 echo 'PASS: one notice that a restart is needed'
