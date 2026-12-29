@@ -3,11 +3,26 @@ Description: The plan with a new passphrase waits until nobody types
  took the focus from the field in the middle of typing: letters typed on got lost, and a screen
  reader, which says dots in a password field, said that last letter as it is.
  .
- The plan is made 0.8 seconds after the last letter now. "Next" waits for it.
+ The plan is made 0.8 seconds after the last letter now. "Next" waits for it, also after "Back"
+ within that time. Another disk or choice makes its own plan at once, and ends the waiting.
 Author: Vesper <vesper@example.invalid>
 Forwarded: no
 Last-Update: 2026-12-29
 
+--- a/src/modules/partition/PartitionViewStep.cpp
++++ b/src/modules/partition/PartitionViewStep.cpp
+@@ -476,6 +476,11 @@
+ {
+     m_config->fillGSSecondaryConfiguration();
+ 
++    if ( m_widget->currentWidget() == m_choicePage )
++    {
++        m_choicePage->onActivate();
++    }
++
+     // if we're coming back to PVS from the next VS
+     if ( m_widget->currentWidget() == m_choicePage && m_config->installChoice() == Config::InstallChoice::Alongside )
+     {
 --- a/src/modules/partition/gui/ChoicePage.cpp
 +++ b/src/modules/partition/gui/ChoicePage.cpp
 @@ -55,6 +55,7 @@
@@ -37,11 +52,36 @@ Last-Update: 2026-12-29
      connect(
          m_reuseHomeCheckBox, Calamares::checkBoxStateChangedSignal, this, &ChoicePage::onHomeCheckBoxStateChanged );
  
-@@ -754,6 +760,23 @@
+@@ -430,6 +436,7 @@
+ void
+ ChoicePage::applyDeviceChoice()
+ {
++    endPassphraseWait();
+     if ( !selectedDevice() )
+     {
+         hideButtons();
+@@ -561,6 +568,7 @@
+ void
+ ChoicePage::applyActionChoice( InstallChoice choice )
+ {
++    endPassphraseWait();
+     cDebug() << "InstallChoice" << choice << Config::installChoiceNames().find( choice );
+     m_beforePartitionBarsView->selectionModel()->disconnect( SIGNAL( currentRowChanged( QModelIndex, QModelIndex ) ) );
+     auto priorSelection = m_beforePartitionBarsView->selectionModel()->currentIndex();
+@@ -753,7 +761,31 @@
+ }
  
  void
++ChoicePage::endPassphraseWait()
++{
++    m_passphraseTimer->stop();
++    m_passphraseWaits = false;
++}
++
++void
  ChoicePage::onEncryptWidgetStateChanged()
 +{
++    endPassphraseWait();
 +    // The new plan opens a note, which takes the focus from the field. In the middle of typing, letters
 +    // would be lost, and a screen reader would say the one just typed: no password field has the focus.
 +    if ( m_encryptWidget->state() == EncryptWidget::Encryption::Confirmed )
@@ -51,7 +91,6 @@ Last-Update: 2026-12-29
 +    }
 +    else
 +    {
-+        m_passphraseTimer->stop();
 +        applyEncryption();
 +    }
 +}
@@ -61,19 +100,40 @@ Last-Update: 2026-12-29
  {
      EncryptWidget::Encryption state = m_encryptWidget->state();
      if ( m_config->installChoice() == InstallChoice::Erase )
-@@ -787,6 +810,7 @@
+@@ -781,12 +813,28 @@
+          && m_beforePartitionBarsView->selectionModel()->currentIndex().isValid() )
+     {
+         doReplaceSelectedPartition( m_beforePartitionBarsView->selectionModel()->currentIndex() );
++    }
++}
++
++void
++ChoicePage::onActivate()
++{
++    if ( m_passphraseWaits )
++    {
++        endPassphraseWait();
++        m_passphraseTimer->start();
+     }
+ }
+ 
  void
  ChoicePage::onLeave()
  {
-+    m_passphraseTimer->stop();
++    // "Back" right after the last letter: the plan with it is made when the page is opened again.
++    if ( m_passphraseTimer->isActive() )
++    {
++        m_passphraseTimer->stop();
++        m_passphraseWaits = true;
++    }
      Calamares::GlobalStorage* gs = Calamares::JobQueue::instance()->globalStorage();
      const bool useLuksPassphrase = ( m_encryptWidget->state() == EncryptWidget::Encryption::Confirmed );
      const QString storedLuksPassphrase
-@@ -1703,6 +1727,12 @@
+@@ -1703,6 +1751,12 @@
  bool
  ChoicePage::calculateNextEnabled() const
  {
-+    if ( m_passphraseTimer->isActive() )
++    if ( m_passphraseTimer->isActive() || m_passphraseWaits )
 +    {
 +        cDebug() << "The plan for the new passphrase is not ready";
 +        return false;
@@ -92,21 +152,37 @@ Last-Update: 2026-12-29
  
  namespace Calamares
  {
-@@ -106,6 +107,8 @@
+@@ -76,6 +77,11 @@
+     bool isNextEnabled() const;
+ 
+     /**
++     * @brief onActivate runs when the page is opened, also again.
++     */
++    void onActivate();
++
++    /**
+      * @brief onLeave runs when control passes from this page to another one.
+      */
+     void onLeave();
+@@ -106,6 +112,10 @@
      void showBootLoader();
      void doAlongsideSetupSplitter( const QModelIndex& current, const QModelIndex& previous );
      void onEncryptWidgetStateChanged();
 +    /// Makes the plan anew with, or without, encryption
 +    void applyEncryption();
++    /// A plan is made now, or isn't needed any more
++    void endPassphraseWait();
      void onHomeCheckBoxStateChanged();
  
      /// @brief Calls applyActionChoice() as needed.
-@@ -185,6 +188,8 @@
+@@ -185,6 +195,10 @@
      QString m_osproberOneEntryName;
  
      bool m_enableEncryptionWidget = false;
 +    /// Runs from the last letter of a passphrase until the plan is made with it
 +    QTimer* m_passphraseTimer;
++    /// The page was left before that
++    bool m_passphraseWaits = false;
      bool m_preCheckActivated = false;
  
      QMutex m_coreMutex;
