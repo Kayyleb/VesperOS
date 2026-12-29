@@ -13,10 +13,15 @@
 # License: GPL-3.0-or-later
 set -e
 
-if [ "$1" = configure ]; then
-	set -- /var/lib/vesper/kdeconnect/[0-9]*
-	[ -e "$1" ] || pkill -x kdeconnectd || :
-fi
+case $1 in
+configure)
+	allowed=
+	for grant in /var/lib/vesper/kdeconnect/[0-9]*; do
+		[ ! -e "$grant" ] || allowed=yes
+	done
+	[ -n "$allowed" ] || pkill -x kdeconnectd || :
+	;;
+esac
 
 case $1 in
 configure | triggered)

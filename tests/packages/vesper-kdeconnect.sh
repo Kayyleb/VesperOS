@@ -182,6 +182,24 @@ apt-get purge -y -qq vesper-kdeconnect </dev/null >/dev/null 2>&1
 debian_again 'purged'
 [ ! -e /etc/ufw/applications.d/vesper-kdeconnect ] && [ ! -e /var/lib/vesper/kdeconnect ] || fail 'left behind after purging'
 
+# It goes together with the firewall, which keeps its rules, and comes back after it: they go then.
+install "$deb"
+/usr/lib/vesper/kdeconnect-allow somebody
+[ "$(rules)" -ge 4 ] || fail 'allowed again, but the firewall is not open'
+apt-get remove -y -qq ufw vesper-kdeconnect </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing both'; }
+if [ "$(rules)" -ge 4 ]; then
+	grep -q 'its saved rules let KDE Connect in' "$work/log" || { cat "$work/log" >&2; fail 'both removed: not a word about the rules'; }
+else
+	printf '%s\n' 'ufw went last, so the rules are out already: this check needs another way' >&2
+	exit 1
+fi
+install "$work/fw.deb"
+[ "$(rules)" -ge 4 ] || fail 'the stand-in forgot its rules'
+install "$deb"
+[ "$(rules)" = 0 ] || fail "both are back, nobody is allowed, and still: $(cat /tmp/rules)"
+apt-get purge -y -qq vesper-kdeconnect </dev/null >/dev/null 2>&1
+debian_again 'purged again'
+
 # An installation that fails half way changes nothing.
 dpkg-deb -R "$deb" "$work/clash"
 echo x >"$work/clash/usr/bin/dpkg"

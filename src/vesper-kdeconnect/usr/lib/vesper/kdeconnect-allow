@@ -8,7 +8,8 @@
 #   kdeconnect-allow [USER]            for this user
 #   kdeconnect-allow --remove [USER]   no longer; the last one to go takes the rules along
 #   kdeconnect-allow --remove-all      for nobody any more (when the package is removed)
-#   kdeconnect-allow --check           the rules fit who is allowed now (when ufw was installed)
+#   kdeconnect-allow --check           after ufw or this package was installed or updated: takes out
+#                                      rules that nobody needs, and adds them to a new ufw
 #
 # Run as root; vesper-kdeconnect runs it through pkexec, and then USER is who ran that.
 #
@@ -21,7 +22,9 @@
 #
 # Somebody may have removed the firewall. Then there is nothing to open, and only the user is
 # remembered. ufw keeps its rules when it is removed (not when it is purged), so "rules" stays as
-# long as they do. When ufw comes back, --check adds what is missing or takes them out.
+# long as they do. When ufw comes back, --check takes them out if nobody is allowed any more.
+# It adds rules only where none were added before: what an administrator closed since stays closed,
+# until somebody turns KDE Connect off and on again.
 # VESPER_ROOT (default empty) prefixes ufw's files and that folder; for tests.
 #
 # Author: Kayyleb
@@ -113,7 +116,7 @@ leave() {
 if [ "$action" = remove-all ]; then
 	close || fail 'ufw did not remove every rule'
 	rm -f "$dir"/[0-9]*
-	[ ! -f "$rules" ] || echo "kdeconnect-allow: ufw is not installed, but its saved rules let KDE Connect in from local networks. If you install it again, delete them: sudo ufw status numbered" >&2
+	[ ! -f "$rules" ] || echo "kdeconnect-allow: ufw is not installed, but its saved rules let KDE Connect in from local networks. If you install it again, 'sudo ufw show added' lists them, and 'sudo ufw delete' followed by the rest of such a line (allow from ...) takes one out." >&2
 	exit 0
 fi
 if [ "$action" = remove ]; then
@@ -125,6 +128,7 @@ if [ "$action" = check ] && { ! firewall || ! others; }; then
 	close || fail 'ufw did not remove every rule'
 	exit 0
 fi
+if [ "$action" = check ] && [ -f "$rules" ]; then exit 0; fi
 
 nets='10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16'
 # ufw refuses IPv6 rules when its IPv6 support is off (it then blocks all IPv6).

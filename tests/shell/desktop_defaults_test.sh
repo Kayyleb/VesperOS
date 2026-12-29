@@ -594,8 +594,24 @@ helper --check && helper --check || fail 'a new firewall, --check'
 opened 'a new firewall'
 [ "$(cat "$grants/rules" | wc -l)" -eq 6 ] || fail "a new firewall: remembered: $(cat "$grants/rules")"
 on one 'a new firewall'
-refuses=fe80::/10
+# What an administrator closed since stays closed: one rule, then all.
+grep -v 'from 10\.0\.0\.0/8 ' "$work/rules" >"$work/fewer"
+[ "$(wc -l <"$work/fewer")" -eq $(($(wc -l <"$work/rules") - 1)) ] || fail 'the test did not take one rule out'
+cp "$work/fewer" "$work/rules"
+helper --check || fail '--check, one rule closed by hand'
+cmp "$work/fewer" "$work/rules" || fail '--check opened again what an administrator closed'
 : >"$work/rules"
+helper --check || fail '--check, all rules closed by hand'
+[ ! -s "$work/rules" ] || fail "--check opened again what an administrator closed: $(cat "$work/rules")"
+# Turned off and on again, everything is there.
+helper --remove one && helper one || fail 'off and on after the rules were closed by hand'
+opened 'off and on after the rules were closed by hand'
+helper --remove one || fail 'off after that'
+closed 'off after that'
+path=$bare
+helper one || fail 'no firewall, allowed again'
+path=
+refuses=fe80::/10
 if helper --check; then fail '--check passed though a rule was refused'; fi
 refuses=
 on one 'a rule was refused'

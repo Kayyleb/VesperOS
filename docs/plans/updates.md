@@ -208,8 +208,8 @@ Rules:
   recommends `kdeconnect`: if it needed it, removing KDE Connect would take the check along, and
   installing it again would bring back only the program. The same goes for the firewall: without
   `ufw` the check stays, asks as before and says that there is no firewall. ufw keeps its rules when
-  it is removed, so each time it comes or goes a trigger of the package makes them fit who is
-  allowed. Who had allowed it still has: the
+  it is removed, so each time it comes or goes a trigger of the package takes out what nobody
+  needs any more, and opens a new ufw for who is allowed. Who had allowed it still has: the
   permission and the firewall's rules stay until "Turn Off" or until this package is removed.
 - os-release (done): diverted by the package: `dpkg-divert --package vesper-branding
   --no-rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`,
