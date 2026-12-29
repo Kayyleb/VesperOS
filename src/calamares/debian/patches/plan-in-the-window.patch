@@ -64,14 +64,14 @@ Last-Update: 2026-12-29
  }
  
  //- PartitionCoreModule ------------------------------------
-+/// Reading a disk, and what follows, needs the window's thread to handle events. If the installer
-+/// quits meanwhile, the process would stay for good, and no other installer could start.
-+static void
-+finishReading()
++void
++PartitionCoreModule::finishReading()
 +{
-+    while ( !QThreadPool::globalInstance()->waitForDone( 20 ) )
++    // While a change is under way, it is further up in this very thread, and the other thread waits
++    // for it. It ends by itself then: quitting stops the programs' event loops.
++    while ( !m_isChanging && !QThreadPool::globalInstance()->waitForDone( 20 ) )
 +    {
-+        QCoreApplication::processEvents();
++        QCoreApplication::processEvents( QEventLoop::ExcludeUserInputEvents );
 +    }
 +}
 +
@@ -82,11 +82,11 @@ Last-Update: 2026-12-29
      {
          qFatal( "Failed to initialize KPMcore backend" );
      }
-+    connect( qApp, &QCoreApplication::aboutToQuit, this, &finishReading );
++    connect( qApp, &QCoreApplication::aboutToQuit, this, &PartitionCoreModule::finishReading );
  }
  
  
-@@ -1068,80 +1083,146 @@
+@@ -1068,80 +1083,159 @@
  
  
  void
@@ -100,17 +100,28 @@ Last-Update: 2026-12-29
 -        if ( dynamic_cast< LvmDevice* >( ( *it )->device.data() ) )
 -        {
 -            ( *it )->isAvailable = true;
+-
+-            if ( !( *it )->jobs().empty() )
 +        change();
 +    }
 +    else
 +    {
-+        QMetaObject::invokeMethod( this, change, Qt::BlockingQueuedConnection );
++        QMetaObject::invokeMethod(
++            this,
++            [ this, &change ]
+             {
+-                CreateVolumeGroupJob* vgJob = dynamic_cast< CreateVolumeGroupJob* >( ( *it )->jobs().first().data() );
++                m_isChanging = true;
++                change();
++                m_isChanging = false;
++            },
++            Qt::BlockingQueuedConnection );
 +    }
 +}
  
--            if ( !( *it )->jobs().empty() )
--            {
--                CreateVolumeGroupJob* vgJob = dynamic_cast< CreateVolumeGroupJob* >( ( *it )->jobs().first().data() );
+-                if ( vgJob )
+-                {
+-                    vgJob->undoPreview();
 +/// In new VGs device info, there will be always a CreateVolumeGroupJob as the first job in jobs list
 +static CreateVolumeGroupJob*
 +newGroupJob( const Device* device, const Calamares::JobList& jobs )
@@ -120,10 +131,6 @@ Last-Update: 2026-12-29
 +        : nullptr;
 +}
  
--                if ( vgJob )
--                {
--                    vgJob->undoPreview();
--
 -                    ( *it )->forgetChanges();
 -
 -                    m_deviceModel->removeDevice( ( *it )->device.data() );
@@ -196,8 +203,13 @@ Last-Update: 2026-12-29
 +    inWindowThread(
 +        [ & ]
 +        {
-+            const bool someAreGone = found.contains( nullptr );
-+            if ( someAreGone )
++            const bool someLeave = found.contains( nullptr )
++                || ( withNewGroups
++                     && std::any_of( m_deviceInfos.cbegin(),
++                                     m_deviceInfos.cend(),
++                                     []( const DeviceInfo* info )
++                                     { return newGroupJob( info->device.data(), info->jobs() ); } ) );
++            if ( someLeave )
 +            {
 +                Q_EMIT devicesLeaving();
 +            }
@@ -274,7 +286,7 @@ Last-Update: 2026-12-29
 +                    Q_EMIT deviceReverted( newDev );
 +                }
 +            }
-+            if ( someAreGone )
++            if ( someLeave )
 +            {
 +                Q_EMIT devicesLeft();
 +            }
@@ -287,11 +299,11 @@ Last-Update: 2026-12-29
  
 --- a/src/modules/partition/core/PartitionCoreModule.h
 +++ b/src/modules/partition/core/PartitionCoreModule.h
-@@ -250,8 +250,26 @@
+@@ -250,8 +250,33 @@
      void isDirtyChanged( bool value );
      void reverted();
      void deviceReverted( Device* device );
-+    /// Some disks are gone and will leave the DeviceModel now
++    /// Some disks or planned volume groups will leave the DeviceModel now
 +    void devicesLeaving();
 +    /// They have left it, and all others are up to date
 +    void devicesLeft();
@@ -304,6 +316,13 @@ Last-Update: 2026-12-29
 +     */
 +    void inWindowThread( const std::function< void() >& change );
 +
++    /** @brief Lets a scan in another thread end before the installer does
++     *
++     * It needs the window's thread to handle events. Otherwise the process would stay for good,
++     * and no other installer could start.
++     */
++    void finishReading();
++
 +    /** @brief Reads disks again and drops the plans for them
 +     *
 +     * Reading takes long, so this may run in another thread. Everything else is done at the end,
@@ -314,6 +333,14 @@ Last-Update: 2026-12-29
      void refreshAfterModelChange();
  
      void doInit();
+@@ -279,6 +304,7 @@
+     OsproberEntryList m_osproberLines;
+ 
+     QMutex m_revertMutex;
++    bool m_isChanging = false;  // only for the window's thread: another one waits for a change
+ };
+ 
+ #endif /* PARTITIONCOREMODULE_H */
 --- a/src/modules/partition/core/PartitionModel.cpp
 +++ b/src/modules/partition/core/PartitionModel.cpp
 @@ -58,11 +58,10 @@
@@ -341,7 +368,7 @@ Last-Update: 2026-12-29
  using Calamares::Partition::findPartitionByPath;
  using Calamares::Partition::isPartitionFreeSpace;
  using Calamares::Partition::PartitionIterator;
-@@ -186,6 +188,19 @@
+@@ -186,9 +188,33 @@
                   setModelToComboBox( m_drivesCombo, core->deviceModel() );
                   m_drivesCombo->setCurrentIndex( m_lastSelectedDeviceIndex );
               } );
@@ -360,8 +387,23 @@ Last-Update: 2026-12-29
 +    connect( core, &PartitionCoreModule::devicesLeft, this, &ChoicePage::onDevicesLeft );
      setModelToComboBox( m_drivesCombo, core->deviceModel() );
  
-     connect( m_drivesCombo, qOverload< int >( &QComboBox::currentIndexChanged ), this, &ChoicePage::applyDeviceChoice );
-@@ -427,6 +442,41 @@
+-    connect( m_drivesCombo, qOverload< int >( &QComboBox::currentIndexChanged ), this, &ChoicePage::applyDeviceChoice );
++    connect( m_drivesCombo,
++             qOverload< int >( &QComboBox::currentIndexChanged ),
++             this,
++             [ this ]
++             {
++                 // Behind the page for manual partitioning, a new volume group makes the box jump to
++                 // the first disk. Going back sets it right, see setLastSelectedDeviceIndex().
++                 if ( m_config->installChoice() != InstallChoice::Manual || isVisible() )
++                 {
++                     applyDeviceChoice();
++                 }
++             } );
+     connect( m_encryptWidget, &EncryptWidget::stateChanged, this, &ChoicePage::onEncryptWidgetStateChanged );
+     connect(
+         m_reuseHomeCheckBox, Calamares::checkBoxStateChangedSignal, this, &ChoicePage::onHomeCheckBoxStateChanged );
+@@ -427,6 +453,42 @@
  }
  
  void
@@ -390,7 +432,8 @@ Last-Update: 2026-12-29
 +    if ( !selectedDevice() )
 +    {
 +        for ( QWidget* widget : std::initializer_list< QWidget* > {
-+                  m_previewBeforeLabel, m_previewBeforeFrame, m_previewAfterLabel, m_previewAfterFrame, m_selectLabel, m_encryptWidget } )
++                  m_previewBeforeLabel, m_previewBeforeFrame, m_previewAfterLabel, m_previewAfterFrame, m_selectLabel, m_encryptWidget,
++                  m_messageLabel, m_deviceInfoWidget } )
 +        {
 +            widget->hide();
 +        }
@@ -403,7 +446,15 @@ Last-Update: 2026-12-29
  ChoicePage::continueApplyDeviceChoice()
  {
      Device* currd = selectedDevice();
-@@ -545,6 +595,10 @@
+@@ -440,6 +502,7 @@
+         return;
+     }
+ 
++    m_shownDisk = currd->deviceNode();
+     updateDeviceStatePreview();
+ 
+     // Preview setup done. Now we show/hide choices as needed.
+@@ -545,6 +608,10 @@
                      } ),
                  [ = ]
                  {
@@ -414,7 +465,7 @@ Last-Update: 2026-12-29
                      PartitionActions::doAutopartition( m_core, selectedDevice(), options );
                      Q_EMIT deviceChosen();
                  },
-@@ -751,6 +805,10 @@
+@@ -751,6 +818,10 @@
                  efiSystemPartitions.first(),
                  Calamares::JobQueue::instance()->globalStorage()->value( "efiSystemPartition" ).toString() );
          }
@@ -425,7 +476,7 @@ Last-Update: 2026-12-29
          else if ( efiSystemPartitions.count() > 1 && m_efiComboBox )
          {
              PartitionInfo::setMountPoint(
-@@ -798,7 +856,14 @@
+@@ -798,7 +869,14 @@
      Q_ASSERT( m_afterPartitionSplitterWidget->splitPartitionSize() >= 0 );
      Q_ASSERT( m_afterPartitionSplitterWidget->newPartitionSize() >= 0 );
  
@@ -441,7 +492,7 @@ Last-Update: 2026-12-29
  
      QString path = m_beforePartitionBarsView->selectionModel()
                         ->currentIndex()
-@@ -1123,8 +1188,10 @@
+@@ -1123,8 +1201,10 @@
  void
  ChoicePage::updateActionChoicePreview( InstallChoice choice )
  {
@@ -454,7 +505,7 @@ Last-Update: 2026-12-29
  
      QMutexLocker locker( &m_previewsMutex );
  
-@@ -1622,6 +1689,12 @@
+@@ -1622,6 +1702,12 @@
  bool
  ChoicePage::calculateNextEnabled() const
  {
@@ -467,7 +518,7 @@ Last-Update: 2026-12-29
      auto sm_p = m_beforePartitionBarsView ? m_beforePartitionBarsView->selectionModel() : nullptr;
  
      switch ( m_config->installChoice() )
-@@ -1636,7 +1709,8 @@
+@@ -1636,7 +1722,8 @@
              cDebug() << "No partition selected for alongside or replace";
              return false;
          }
@@ -477,6 +528,21 @@ Last-Update: 2026-12-29
          {
              cDebug() << "The plan for replace is not ready";
              return false;
+@@ -1768,7 +1855,14 @@
+     m_bootLoaderChoice.forget();
+     m_efiChoice.clear();
+     m_lastSelectedDeviceIndex = index;
++    m_drivesCombo->blockSignals( true );
+     m_drivesCombo->setCurrentIndex( m_lastSelectedDeviceIndex );
++    m_drivesCombo->blockSignals( false );
++    // The plan made by hand stays, unless it was for another disk than this page shows.
++    if ( const Device* disk = selectedDevice(); disk && disk->deviceNode() != m_shownDisk )
++    {
++        applyDeviceChoice();
++    }
+ }
+ 
+ void
 --- a/src/modules/partition/gui/ChoicePage.h
 +++ b/src/modules/partition/gui/ChoicePage.h
 @@ -99,6 +99,9 @@
@@ -489,12 +555,13 @@ Last-Update: 2026-12-29
      /// @brief After the list of boot loaders was made anew, or the disk changed
      void showBootLoader();
      void doAlongsideSetupSplitter( const QModelIndex& current, const QModelIndex& previous );
-@@ -171,6 +174,8 @@
+@@ -171,6 +174,9 @@
      QPointer< PartitionSplitterWidget > m_afterPartitionSplitterWidget;
      QPointer< QComboBox > m_bootloaderComboBox;
      BootLoaderChoice m_bootLoaderChoice;
 +    QString m_diskBefore;  // the chosen one, while disks leave the list
 +    QString m_lastDiskBefore;  // and the one that the choices on the page were made for
++    QString m_shownDisk;
      QString m_efiChoice;  // the EFI system partition that somebody chose, for each new box
      QPointer< QLabel > m_efiLabel;
      QPointer< QComboBox > m_efiComboBox;
