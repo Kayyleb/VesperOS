@@ -540,11 +540,14 @@ fn a_file_is_not_blamed_when_somebody_ends_the_helper() {
             while same.stream_position().unwrap() == 0 && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
+            let has_read = same.stream_position().unwrap() > 0;
             // SAFETY: the child is this test's, and not waited for until it is gone.
-            unsafe { libc::kill(pid, signal) }
+            (has_read, unsafe { libc::kill(pid, signal) })
         });
         let got = helper.read(&file, Group::Text, FILE_TIME);
-        assert_eq!(sender.join().unwrap(), 0);
+        let (has_read, sent) = sender.join().unwrap();
+        assert!(has_read, "the helper never read the file");
+        assert_eq!(sent, 0);
         assert_eq!(got, want, "signal {signal}");
     }
 }
