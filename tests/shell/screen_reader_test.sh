@@ -40,7 +40,7 @@ EOF
 chmod +x "$work/bin/timeout" "$work/bin/dpkg-query"
 echo 4:6.3.6-1 >"$work/bin/plasma"
 root=$work/image
-progs='usr/bin/orca usr/bin/kaccess usr/bin/speech-dispatcher usr/lib/speech-dispatcher-modules/sd_espeak-ng'
+progs='usr/bin/orca usr/bin/kaccess usr/lib/vesper/kaccess/kaccess usr/bin/speech-dispatcher usr/lib/speech-dispatcher-modules/sd_espeak-ng'
 files='etc/speech-dispatcher/modules/espeak-ng.conf etc/xdg/autostart/kaccess.desktop etc/xdg/autostart/at-spi-dbus-bus.desktop'
 for f in $progs $files; do
 	mkdir -p "$root/$(dirname "$f")"

@@ -31,7 +31,7 @@ stub() {
 # shellcheck disable=SC2016  # For the stand-ins to expand.
 {
 	stub helper 'if (true >&9) 2>/dev/null; then echo "helper holds the lock" >>"$w/did"; fi; exit "$(cat "$w/helper")"'
-	stub systemctl 'case $2 in is-active) cat "$w/state"; [ "$(cat "$w/state")" = active ] ;; reset-failed) exit 1 ;; esac'
+	stub systemctl 'case $2 in is-active) cat "$w/state"; [ "$(cat "$w/state")" = active ] ;; reset-failed) exit 1 ;; show) cat "$w/$4" ;; esac'
 	stub flock ''
 	stub timeout 'shift; exec "$@"'
 	stub kreadconfig6 'cat "$w/reader"'
@@ -46,6 +46,8 @@ fresh() {
 	echo active >"$work/state"
 	echo false >"$work/reader"
 	echo 0 >"$work/helper"
+	echo 4242 >"$work/MainPID"
+	echo no >"$work/NeedDaemonReload"
 	echo 0 >"$work/orca"
 	echo 0 >"$work/bus"
 	runtime=$work/run
@@ -59,7 +61,7 @@ run() {
 # did LINE...: exactly that, leaving out the questions that change nothing.
 did() {
 	printf '%s\n' "$@" >"$work/want"
-	grep -v '^sleep \|is-active\|^kreadconfig6\|^timeout' "$work/did" >"$work/got" || :
+	grep -v '^sleep \|is-active\|--user show\|^kreadconfig6\|^timeout' "$work/did" >"$work/got" || :
 	diff "$work/want" "$work/got" >&2 || fail "$name: did something else"
 }
 is_reader="pgrep -x -u $(id -u) orca"
@@ -96,6 +98,19 @@ run
 did 'flock -w 30 9' 'helper '
 [ $code = 7 ] || fail "$name: ended with $code"
 
+name='the running helper ended just before, and this one stayed'
+fresh
+echo 124 >"$work/helper"
+run
+did 'flock -w 30 9' 'helper ' 'systemctl --user start plasma-kaccess.service'
+[ $code = 124 ] || fail "$name: ended with $code"
+
+name='the session began before this was installed'
+fresh
+echo yes >"$work/NeedDaemonReload"
+run
+did 'flock -w 30 9' 'helper ' "$is_reader" 'systemctl --user daemon-reload' "$reset" "$restart" "$bus"
+
 name='the new helper takes a moment'
 fresh
 echo 2 >"$work/bus"
@@ -127,6 +142,17 @@ for state in inactive activating failed ''; do
 	did 'flock -w 30 9' 'helper --one two words'
 	[ $code = 3 ] || fail "$name: ended with $code, not as the helper"
 done
+# Or the service starts this file itself, before systemd has read 10-vesper.conf.
+name='this is the service'
+fresh
+echo 5 >"$work/helper"
+rm -f "$work/did"
+code=0
+PATH="$work/bin:$PATH" XDG_RUNTIME_DIR="$runtime" VESPER_KACCESS="$work/bin/helper" \
+	sh -c 'echo $$ >"$1/MainPID"; exec sh "$2" --one' sh "$work" "$again" || code=$?
+did 'helper --one'
+[ $code = 5 ] || fail "$name: ended with $code, not as the helper"
+
 name='no helper'
 fresh
 rm "$work/bin/helper"

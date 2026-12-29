@@ -22,7 +22,7 @@ fail() {
 	exit 1
 }
 
-for prog in /usr/bin/orca /usr/bin/kaccess /usr/bin/speech-dispatcher "$module"; do
+for prog in /usr/bin/orca /usr/bin/kaccess /usr/lib/vesper/kaccess/kaccess /usr/bin/speech-dispatcher "$module"; do
 	[ -x "$root$prog" ] || fail "missing $prog"
 done
 for f in "$conf" /etc/xdg/autostart/kaccess.desktop /etc/xdg/autostart/at-spi-dbus-bus.desktop; do
@@ -32,7 +32,7 @@ done
 plasma=$(dpkg-query ${root:+--root="$root"} -W -f='${Version}' plasma-desktop) || fail 'no plasma-desktop'
 case $plasma in
 4:6.[0-4].*) ;;
-*) fail "Plasma $plasma has the fix for the screen reader's shortcut (KDE bug 505568, from 6.5): take kaccess-again out of vesper-defaults, with what belongs to it, and this check" ;;
+*) fail "Plasma $plasma has the fix for the screen reader's shortcut (KDE bug 505568, from 6.5): take kaccess-again out of vesper-defaults, with what belongs to it, and this check. Its postinst must undo the diversion then (see that file)" ;;
 esac
 
 # speak LANGUAGE TEXT: speech-dispatcher's side of the conversation with a voice module.

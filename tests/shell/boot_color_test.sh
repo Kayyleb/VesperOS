@@ -587,7 +587,10 @@ for program, body in {
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
 guest_env = dict(os.environ, HOME=str(home), PATH=f"{guest_bin}:/usr/bin:/bin", GUEST=str(guest),
-                 XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(home / ".local/state"), VESPER_APPS=str(applications), FAILURE=failure)
+                 XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(home / ".local/state"), VESPER_APPS=str(applications), VESPER_PROC=str(guest / "proc"), FAILURE=failure)
+for pid in ("100", "101"):
+    (guest / "proc" / pid).mkdir(parents=True, exist_ok=True)
+    (guest / "proc" / pid / "exe").symlink_to("/usr/bin/dash" if failure == "other-helper" else "/usr/lib/vesper/kaccess/kaccess")
 
 
 def said():
@@ -1177,7 +1180,7 @@ check_steps() {
 # step that watches the apps is started, in 2 + 2 + 2 s.
 check_launch() {
     recovered_at=$(($(cat "$work/desktop-at") + 19))
-    case ${launcher_failure:-} in no-clock | same-helper | helper-gone) return ;; esac
+    case ${launcher_failure:-} in no-clock | same-helper | other-helper | helper-gone) return ;; esac
     printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
     if [ "${launcher_failure:-}" = reopen ]; then
         cmp "$work/half-$suffix.png" "$output/launcher-reopened.png"
@@ -1336,8 +1339,10 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
     "^the session is not as Vesper sets it up.* The guest says: the panels have no org.kde.plasma.digitalclock: ")
 (launcher_failure=same-helper boot_case "the accessibility helper goes on after Apply" desktop desktop 1 \
     "^the session is not as Vesper sets it up.* The guest says: the accessibility helper did not start anew")
+(launcher_failure=other-helper boot_case "something else runs as the accessibility helper" desktop desktop 1 \
+    "^the session is not as Vesper sets it up.* The guest says: At login, the accessibility helper is /usr/bin/dash")
 (launcher_failure=helper-gone boot_case "the accessibility helper is gone after Apply" desktop desktop 1 \
-    "^the session is not as Vesper sets it up.* The guest says: the accessibility helper is gone")
+    "^the session is not as Vesper sets it up.* The guest says: After a change of its settings, the accessibility helper does not run")
 (launcher_failure=other-terminal boot_case "another terminal with Konsole's colors" desktop desktop 1 \
     '^searching for Konsole opened another app \(launcher-launched\.png\)'
  cmp "$work/konsole.png" "$output/launcher-launched.png"

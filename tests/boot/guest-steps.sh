@@ -192,8 +192,12 @@ development_app() {
     grep -Eqs '^Categories=(.*;)?Development(;|$)' "${VESPER_APPS:-/usr/share/applications}/$app.desktop"
 }
 
-kaccess_pid() {
-    systemctl --user show -P MainPID plasma-kaccess.service
+# KDE's accessibility helper, as its service runs it: sets $helper to its process.
+kaccess_runs() {
+    helper=$(systemctl --user show -P MainPID plasma-kaccess.service)
+    [ "${helper:-0}" != 0 ] || die "$1, the accessibility helper does not run"
+    program=$(readlink "${VESPER_PROC:-/proc}/$helper/exe")
+    [ "$program" = /usr/lib/vesper/kaccess/kaccess ] || die "$1, the accessibility helper is $program"
 }
 
 # The panels hold what Vesper puts in them, and KDE's accessibility helper works. Then watch the apps that the harness opens by
@@ -209,13 +213,11 @@ step_apps() {
     done
     # As System Settings after "Apply" on its Accessibility page: KDE's helper starts anew
     # (kaccess-again, vesper-defaults).
-    helper=$(kaccess_pid)
-    [ "${helper:-0}" != 0 ] || die 'the accessibility helper does not run'
+    kaccess_runs 'At login'
+    before=$helper
     timeout 15 kaccess || die "kaccess ended with $?"
-    case $(kaccess_pid) in
-        '' | 0) die 'the accessibility helper is gone after its settings changed' ;;
-        "$helper") die 'the accessibility helper did not start anew after its settings changed' ;;
-    esac
+    kaccess_runs 'After a change of its settings'
+    [ "$helper" != "$before" ] || die 'the accessibility helper did not start anew after a change of its settings'
     say panels
     watch_app konsole org.kde.konsole
     watch_app dock org.kde.dolphin

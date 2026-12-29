@@ -12,8 +12,9 @@
 # (https://bugs.kde.org/505568). So this passes the message on, and then starts the helper anew: a
 # new one has the shortcut once, and takes everything else from the same settings.
 #
-# Plasma 6.5 has the fix (plasma-desktop 147269344de3). With that version all this can go; the
-# image's build stops then, as a reminder (hook 0480).
+# Plasma 6.5 has the fix (plasma-desktop 147269344de3). The image's build stops then, as a reminder to
+# take this out (hook 0480). The version without it must undo the diversion in its postinst, with what
+# debian/postrm does here for "remove": dpkg wouldn't, and Plasma would have no helper after the update.
 #
 # VESPER_KACCESS is for tests.
 #
@@ -23,6 +24,11 @@
 helper=${VESPER_KACCESS:-/usr/lib/vesper/kaccess/kaccess}
 service=plasma-kaccess.service
 [ -x "$helper" ] || exit 1 # Plasma was removed.
+
+# show PROPERTY: what systemd knows of the service.
+show() { systemctl --user show -P "$1" $service 2>/dev/null; }
+# In a session that began before this was installed, the service starts this file itself.
+[ "$(show MainPID)" != $$ ] || exec "$helper" "$@"
 
 # One at a time: somebody may press "Apply" twice.
 lock=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/vesper-kaccess.lock
@@ -36,8 +42,14 @@ if [ "$(systemctl --user is-active $service 2>/dev/null)" != active ]; then
 fi
 # Before the running one reads the settings again it saves what the shortcut did. If it didn't hear of
 # this, a new one would forget that, and turn off a reader that somebody needs: then all stays as it is.
-# (If the running one ended just now, this one takes its place, and would stay: hence the limit.)
-timeout 10 "$helper" "$@" 9>&- || exit
+# (If the running one ended just now, this one takes its place, and would stay: hence the limit. The
+# service gets its own again then.)
+timeout 10 "$helper" "$@" 9>&-
+code=$?
+if [ $code -ne 0 ]; then
+	[ $code -ne 124 ] || systemctl --user start $service
+	exit $code
+fi
 
 # try COMMAND...: until it succeeds, 5 seconds at most.
 try() {
@@ -51,6 +63,8 @@ try() {
 # Turned off just now, the reader puts the keys back that it had changed. Let it finish.
 silent() { ! pgrep -x -u "$(id -u)" orca; }
 if [ "$(kreadconfig6 --file kaccessrc --group ScreenReader --key Enabled --default false)" != true ]; then try silent; fi
+# The session began before this was installed: systemd doesn't know 10-vesper.conf yet.
+[ "$(show NeedDaemonReload)" != yes ] || systemctl --user daemon-reload
 # systemd refuses the sixth start within 10 seconds. "reset-failed" makes it count anew.
 systemctl --user reset-failed $service 2>/dev/null
 systemctl --user restart $service
