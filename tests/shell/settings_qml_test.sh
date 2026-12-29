@@ -44,7 +44,7 @@ mkdir -p "$HOME/chosen folder" "$TMPDIR" "$work/bin" "$work/qml" "$XDG_DATA_HOME
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cp src/vesper-settings/usr/share/vesper/settings/*.qml tests/qml/settings/tst_FileSearch.qml \
     tests/qml/settings/tst_VesperSwitch.qml tests/qml/settings/tst_Settings.qml \
-    tests/qml/settings/tst_About.qml tests/qml/settings/tst_Updates.qml "$work/qml/"
+    tests/qml/settings/tst_About.qml tests/qml/settings/tst_Updates.qml tests/qml/settings/tst_Appearance.qml "$work/qml/"
 cp tests/qml/settings/vesper-file-search "$work/bin/"
 chmod +x "$work/bin/vesper-file-search"
 # The programs that tiles open (tst_Settings.qml).
@@ -54,6 +54,12 @@ case $1 in kcm_mouse) exec sleep 10 ;; kcm_users) exit 0 ;; *) exit 1 ;; esac
 FAKE
 cat >"$work/bin/vesper-appearance" <<'FAKE'
 #!/bin/sh
+# tst_Appearance.qml says how it ends.
+if [ -f "$SETTINGS_TEST_DIR/look-code" ]; then
+    echo "$*" >>"$SETTINGS_TEST_DIR/look-asked"
+    sleep 1
+    exit "$(cat "$SETTINGS_TEST_DIR/look-code")"
+fi
 echo "$*" >>"$SETTINGS_TEST_DIR/modes"
 sleep 1
 [ "$(wc -l <"$SETTINGS_TEST_DIR/modes")" -ne 4 ]

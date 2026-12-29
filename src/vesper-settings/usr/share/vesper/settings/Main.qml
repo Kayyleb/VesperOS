@@ -2,9 +2,9 @@
 //
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
-// System Settings, unchanged; File Search, Updates and About open Vesper's own pages
-// (FileSearch.qml, Updates.qml, About.qml) in this window. A switch beside the search changes
-// between light and dark mode (vesper-appearance). Nothing in KDE is hidden or patched.
+// System Settings, unchanged; Appearance, File Search, Updates and About open Vesper's own pages
+// (Appearance.qml, FileSearch.qml, Updates.qml, About.qml) in this window. A switch beside the search
+// changes between light and dark mode (Look.qml). Nothing in KDE is hidden or patched.
 //
 // Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
@@ -45,15 +45,14 @@ Kirigami.ApplicationWindow {
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
 
     // id: a KDE settings page (kcm_*) opened with kcmshell6, a special command, or
-    // "filesearch", "updates" and "about" (Vesper's pages, in this window).
+    // "appearance", "filesearch", "updates" and "about" (Vesper's pages, in this window).
     // keywords: other words people search for. One tile per line (the build hook reads it).
     readonly property var tiles: [
         { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network", keywords: "wifi wireless internet ethernet vpn hotspot" },
         { id: "kcm_bluetooth", name: "Bluetooth", icon: "preferences-system-bluetooth", keywords: "devices headphones pairing" },
         { id: "kcm_kscreen", name: "Display", icon: "preferences-desktop-display", keywords: "screen monitor resolution scale orientation" },
         { id: "kcm_pulseaudio", name: "Sound", icon: "preferences-desktop-sound", keywords: "audio volume speakers microphone headphones" },
-        { id: "kcm_colors", name: "Colors & Accent", icon: "preferences-desktop-color", keywords: "accent theme dark mode light mode appearance" },
-        { id: "kcm_wallpaper", name: "Wallpaper", icon: "preferences-desktop-wallpaper", keywords: "background desktop picture" },
+        { id: "appearance", name: "Appearance", icon: "preferences-desktop-color", keywords: "colors accent theme dark mode light mode wallpaper background desktop picture" },
         { id: "kcm_keyboard", name: "Keyboard", icon: "preferences-desktop-keyboard", keywords: "layout typing input" },
         { id: "kcm_mouse", name: "Mouse", icon: "preferences-desktop-mouse", keywords: "pointer cursor scrolling" },
         { id: "kcm_touchpad", name: "Touchpad", icon: "input-touchpad", keywords: "trackpad tap gestures scrolling" },
@@ -105,7 +104,7 @@ Kirigami.ApplicationWindow {
     property int opened: 0
 
     // Vesper's own pages, by their tile's id.
-    readonly property var ownPages: ({ filesearch: fileSearch, updates: updates, about: about })
+    readonly property var ownPages: ({ appearance: appearance, filesearch: fileSearch, updates: updates, about: about })
 
     function showOwn(own) {
         if (pageStack.currentItem === own)
@@ -140,6 +139,16 @@ Kirigami.ApplicationWindow {
         current: root.pageStack.currentItem === fileSearch
         onCurrentChanged: root.ownMoved("filesearch", current)
         onBack: root.closeOwn(fileSearch)
+        onOpenSettingsPage: id => root.open(id)
+    }
+
+    Appearance {
+        id: appearance
+        visible: false
+        look: looks
+        current: root.pageStack.currentItem === appearance
+        onCurrentChanged: root.ownMoved("appearance", current)
+        onBack: root.closeOwn(appearance)
         onOpenSettingsPage: id => root.open(id)
     }
 
@@ -180,60 +189,18 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Light or dark mode. The window's own colors say which it is, so the switch is right
-    // however the mode was changed, and with any color scheme.
-    property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor)
-                        === Kirigami.ColorUtils.Dark
-    // One change at a time: the mode being set now, and the last one asked for. Until that is
-    // there, or failed, the switch shows the wish: colors of the change before may still arrive.
-    property string settingMode: ""
-    property string wantedMode: ""
-    readonly property bool darkShown: wantedMode === "" ? dark : wantedMode === "dark"
-
-    function setDark(on) {
-        wantedMode = on ? "dark" : "light";
-        if (settingMode === "")
-            changeMode();
-    }
-
-    function changeMode() {
-        settled.stop();
-        settingMode = wantedMode;
-        opened++;
-        // In the background, so that closing this window doesn't stop it halfway.
-        modeChanger.connectSource("timeout 30 vesper-appearance --mode " + settingMode + " >/dev/null 2>&1 & wait $! # " + opened);
-    }
-
-    P5Support.DataSource {
-        id: modeChanger
-        engine: "executable"
-        onNewData: (source, data) => {
-            disconnectSource(source);
-            const failed = data["exit code"] !== 0;
-            const again = root.wantedMode !== root.settingMode;
-            root.settingMode = "";
-            if (failed)
-                root.modeSettled(false);
-            else if (again)
-                root.changeMode();
-            else
-                settled.restart();
+    // Light or dark mode and the accent color, for the switch below and for the Appearance page.
+    Look {
+        id: looks
+        dark: Kirigami.ColorUtils.brightnessForColor(root.Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+        onFailed: kind => {
+            root.showPassiveNotification(kind === "mode" ? "The mode could not be changed."
+                                                         : "The accent color could not be changed.", "long");
+            if (appearance.current)
+                appearance.refresh();
         }
     }
-
-    // The new colors arrive a moment after the command has ended.
-    Timer {
-        id: settled
-        interval: 2000
-        onTriggered: root.modeSettled(root.dark === (root.wantedMode === "dark"))
-    }
-
-    // From now on the switch shows what is, whatever was asked for.
-    function modeSettled(changed) {
-        wantedMode = "";
-        if (!changed)
-            showPassiveNotification("The mode could not be changed.", "long");
-    }
+    readonly property Look look: looks
 
     P5Support.DataSource {
         id: launcher
@@ -243,7 +210,8 @@ Kirigami.ApplicationWindow {
             if (data["exit code"] === 0)
                 return;
             const id = source.slice(source.lastIndexOf(" ") + 1);
-            const tile = id === "discover" ? { name: "Discover" } : root.tiles.find(t => t.id === id);
+            const others = { discover: "Discover", kcm_colors: "Color Schemes", kcm_wallpaper: "Wallpaper Options" };
+            const tile = id in others ? { name: others[id] } : root.tiles.find(t => t.id === id);
             root.showPassiveNotification((tile ? tile.name : "The settings page")
                                          + " could not be opened. It may have been removed, or be broken.", "long");
         }
@@ -271,8 +239,8 @@ Kirigami.ApplicationWindow {
                 }
                 VesperSwitch {
                     text: "Dark mode"
-                    checked: root.darkShown
-                    onToggled: root.setDark(checked)
+                    checked: looks.shownMode === "dark"
+                    onToggled: looks.choose("mode", checked ? "dark" : "light")
                 }
             }
         }

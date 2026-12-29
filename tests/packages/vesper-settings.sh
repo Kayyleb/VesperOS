@@ -92,6 +92,12 @@ is_set() { # GROUP KEY VALUE
 is_set General ColorScheme VesperDarkSage
 is_set Icons Theme Fluent-dark
 is_set KDE LookAndFeelPackage org.vesper.desktop
+# What the Appearance page is told, by KDE's real tools.
+looks=$(HOME=$work XDG_CONFIG_HOME=$work/config /usr/lib/vesper/settings-looks)
+printf '%s' "$looks" | python3 -I -c 'import json, sys
+said = json.load(sys.stdin)
+sys.exit(said["accent"] != "sage" or [one["id"] for one in said["accents"]] != ["neutral", "sage", "amber", "rose", "blue"])' ||
+	fail "settings-looks says $looks"
 appearance --follow # sees dark mode for the first time
 is_set Icons Theme Fluent-dark
 # A light scheme chosen on KDE's own page changes only the scheme; --follow brings the icons.

@@ -136,6 +136,29 @@ class Search(dbus.service.Object):
             self.pending.pop(0)()
 
 
+class Plasma(dbus.service.Object):
+    """Plasma's desktop, as far as the Appearance page asks it (tst_Appearance.qml). $SETTINGS_TEST_DIR/plasma
+    has a line for each screen: the kind of wallpaper, a space, the picture. While there is a file
+    plasma-stuck, it takes a picture and doesn't show it. Each change is a line in plasma-asked."""
+
+    def screens(self):
+        return [line.split(" ", 1) for line in (WORK / "plasma").read_text().splitlines()]
+
+    @dbus.service.method("org.kde.PlasmaShell", in_signature="u", out_signature="a{sv}")
+    def wallpaper(self, screen):
+        kind, picture = self.screens()[screen]
+        return {"wallpaperPlugin": kind, "Image": picture, "FillMode": 2}
+
+    @dbus.service.method("org.kde.PlasmaShell", in_signature="sa{sv}u", out_signature="")
+    def setWallpaper(self, kind, values, screen):
+        with (WORK / "plasma-asked").open("a") as asked:
+            asked.write(f"{screen} {kind} {values['Image']}\n")
+        now = self.screens()
+        now[screen] = [kind, values["Image"]]
+        if not (WORK / "plasma-stuck").exists():
+            (WORK / "plasma").write_text("".join(f"{a} {b}\n" for a, b in now))
+
+
 class Fixture(dbus.service.Object):
     # Use a separate connection so dropping the daemon really invalidates its
     # unique address. The out-of-band test controls stay available throughout.
@@ -218,6 +241,9 @@ search = Search()
 search.reset()
 fixture = Fixture(bus, "/fixture")
 bus.request_name(CONTROL)
+(WORK / "plasma").write_text("org.kde.image \n")
+plasma = Plasma(bus, "/PlasmaShell")
+bus.request_name("org.kde.plasmashell")
 fixture.Request('{"reset": true}')
 (WORK / "ready").touch()
 GLib.MainLoop().run()

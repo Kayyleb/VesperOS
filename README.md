@@ -33,14 +33,14 @@ called **Vesper**.
   desktop and the installer are themed to match;
   a login theme picked in System Settings takes precedence.
 - **Settings:** a Vesper Settings window in the dock, with search and tiles for everyday
-  settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
+  settings (Wi-Fi, display, sound, appearance, power, users, updates and more).
   Most tiles open KDE's page for it; "All settings" opens KDE System Settings. Updates has the
   switch for automatic security updates and leads to Discover. About shows the
   version, the build and the hardware, and copies them for a bug report. File Search
   shows which search the launcher uses and lets you try Vesper's own.
-- **Switching appearance:** light or dark mode with a switch in Settings (colors, icons and
-  Vesper's wallpaper together), and the accent in Settings, Colors & Accent. Both also from a
-  terminal or KRunner:
+- **Switching appearance:** light or dark mode (colors, icons and Vesper's wallpaper together),
+  the accent color and the wallpaper on one page, Settings, Appearance. The mode also with the
+  switch at the top of Settings, and mode and accent from a terminal or KRunner:
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
 
 <p>

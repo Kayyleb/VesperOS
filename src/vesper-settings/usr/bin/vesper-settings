@@ -4,7 +4,7 @@
 #
 # Some pages come from packages that can be removed (Bluetooth, Discover...). This tells the
 # window which are there, and it leaves out the tiles of the others: "--installed", then the
-# names of the KDE pages, "about" (always), "discover", "securityupdates" (the command of
+# names of the KDE pages, "appearance" and "about" (always), "discover", "securityupdates" (the command of
 # vesper-updates), "updates" (either of these), "filesearch" (vesper-search's switch) and "all"
 # (System Settings). It only looks at file names, which costs under a millisecond.
 #
@@ -26,8 +26,8 @@ for page in "$root"/usr/lib/*/qt6/plugins/plasma/kcms/kcm_*.so \
 	found="$found ${page%.so}"
 done
 # None at all: the pages are somewhere else now. Better every tile than none.
-[ -n "$found" ] || exec qml6 "$qml" "$@"
-found="$found about"
+[ -n "$found" ] || exec qml6 --apptype widget "$qml" "$@"
+found="$found appearance about"
 updates=
 [ ! -x "$root/usr/bin/plasma-discover" ] || updates="$updates discover"
 [ ! -x "$root/usr/bin/vesper-security-updates" ] || updates="$updates securityupdates"
@@ -36,4 +36,4 @@ updates=
 [ ! -x "$root/usr/bin/systemsettings" ] || found="$found all"
 set -f
 # shellcheck disable=SC2086 # one word per page
-exec qml6 "$qml" "$@" -- --installed $found
+exec qml6 --apptype widget "$qml" "$@" -- --installed $found

@@ -356,7 +356,7 @@ ColumnLayout {
         Layout.preferredWidth: 1
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: look.failed ? "That didn't work. Colors & Accent in Settings can do it too."
+        text: look.failed ? "That didn't work. Appearance in Settings can do it too."
                           : look.shownAccent.charAt(0).toUpperCase() + look.shownAccent.slice(1) || " "
         color: look.colors.sub
         Accessible.role: look.failed ? Accessible.AlertMessage : Accessible.StaticText

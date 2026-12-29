@@ -13,12 +13,14 @@ Architecture: all
 # Most of the KDE settings pages its tiles open (plasma-desktop, plasma-workspace), what opens
 # them (libkf6kcmutils-bin, systemsettings), Qt's qml runtime with the modules the window
 # imports, and for vesper-appearance the color schemes (vesper-theme) and KDE's commands that
-# set them (libkf6config-bin, plasma-workspace).
+# set them (libkf6config-bin, plasma-workspace). python3: settings-looks, which lists the accents and
+# wallpapers of the Appearance page.
 Depends:
  libkf6config-bin,
  libkf6kcmutils-bin,
  plasma-desktop,
  plasma-workspace,
+ python3,
  qml-qt6,
  qml6-module-org-kde-kirigami,
  qml6-module-org-kde-plasma-plasma5support,
@@ -48,8 +50,8 @@ Recommends:
  vesper-updates,
 Description: Vesper Settings, everyday settings in one window
  A short, searchable list of the settings people need most: network, sound,
- displays, colors, power, updates. Each opens KDE's own page for it, and all of
- KDE's System Settings is one click away.
+ displays, appearance, power, updates. Most open KDE's own page for it, and all
+ of KDE's System Settings is one click away.
  .
  Also vesper-appearance, a command that switches between light and dark mode
  and sets the accent color, and vesper-about, which says which Vesper this is

@@ -164,7 +164,7 @@ for package in packages:
              "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
-                                 "systemsettings", "vesper-theme"},
+                                 "python3", "systemsettings", "vesper-theme"},
              "vesper-startup": {"initramfs-tools"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"},
              "vesper-welcome": {"dbus-bin", "kde-cli-tools", "libkf6config-bin", "libkf6kcmutils-bin", "plasma-workspace",

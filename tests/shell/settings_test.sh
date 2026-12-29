@@ -38,6 +38,8 @@ file_search = qml.with_name('FileSearch.qml')
 about = qml.with_name('About.qml')
 updates = qml.with_name('Updates.qml')
 own_page = qml.with_name('OwnPage.qml')
+look_pages = [qml.with_name(name) for name in ('Appearance.qml', 'Look.qml', 'Choice.qml')]
+looks = Path('usr/lib/vesper/settings-looks')
 vesper_switch = qml.with_name('VesperSwitch.qml')
 desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
 qt = Path('usr/lib/x86_64-linux-gnu/qt6')
@@ -82,12 +84,12 @@ class Settings(unittest.TestCase):
             for key in ('id', 'name', 'icon', 'keywords'):
                 self.assertIsInstance(tile.get(key), str, tile)
                 self.assertTrue(tile[key].strip(), tile)
-            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates|filesearch|about)$')
+            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates|appearance|filesearch|about)$')
         for key in ('id', 'name'):
             values = [tile[key] for tile in tiles]
             self.assertCountEqual(values, set(values), f'duplicate tile {key}')
         ids = {tile['id'] for tile in tiles}
-        self.assertFalse({'all', 'updates', 'filesearch', 'about'} - ids, 'missing required tile')
+        self.assertFalse({'all', 'updates', 'appearance', 'filesearch', 'about'} - ids, 'missing required tile')
 
         def function(name):
             match = re.search(r'\bfunction\s+' + name + r'\s*\(\s*id\s*\)\s*\{([^{}]*)\}', source)
@@ -106,17 +108,23 @@ class Settings(unittest.TestCase):
                          r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 & '
                          r'sleep 3; kill -0 \$! 2>/dev/null \|\| wait \$! # " \+ opened \+ " " \+ id\);$')
 
-    # Two words of ours reach the shell, nothing else; closing the window doesn't stop it halfway.
-    def test_mode_command(self):
-        def function(name):
-            return self.qml_block(r'function ' + name + r'\([^)]*\)').strip()
-        self.assertRegex(function('setDark'), r'^wantedMode = on \? "dark" : "light";')
-        self.assertRegex(function('changeMode'),
-                         r'settingMode = wantedMode;\s*opened\+\+;\s*'
-                         r'modeChanger\.connectSource\("timeout 30 vesper-appearance --mode " \+ settingMode \+ '
-                         r'" >/dev/null 2>&1 & wait \$! # " \+ opened\);$')
-        self.assertEqual(source.count('modeChanger.connectSource'), 1)
-        self.assertEqual(len(re.findall(r'\b(?:wantedMode|settingMode) = ', source)), 4)
+    # Two words of letters reach the shell, nothing else; closing the window doesn't stop it halfway.
+    def test_look_command(self):
+        look = re.sub(r'//[^\n]*', '', (package / look_pages[1]).read_text())
+        self.assertRegex(look, r'function choose\(kind, value\) \{\s*if \(!/\^\[a-z\]\+\$/\.test\(value\)\)\s*return;')
+        self.assertRegex(look, r'changer\.connectSource\("timeout 30 vesper-appearance" \+ \(settingMode \? " --mode " \+ settingMode : ""\)\s*'
+                               r'\+ \(settingAccent \? " --accent " \+ settingAccent : ""\) \+ " >/dev/null 2>&1 & wait \$! # " \+ asked\);')
+        self.assertEqual(len(re.findall(r'\bconnectSource\(', look)), 1)
+        # What is asked for comes from choose() alone, and what is being set from that.
+        self.assertCountEqual(re.findall(r'\b(?:wantedMode|wantedAccent|settingMode|settingAccent) = ([^;]*);', look),
+                              ['value', 'value', 'shownMode', 'wantedMode', 'wantedAccent', '""', '""', '""', '""', '""'])
+
+    # The page's own commands: a fixed one. A picture's path goes over D-Bus.
+    def test_appearance_commands(self):
+        text = re.sub(r'(?<!:)//[^\n]*', '', (package / look_pages[0]).read_text())
+        self.assertEqual(re.findall(r'\bconnectSource\((.*)\);', text), ['command + " # " + asked'])
+        self.assertIn('readonly property string program: "/' + str(looks) + '"', text)
+        self.assertEqual(re.findall(r'\bcommand\b(?:: | = )(.*?) *$', text, re.M), ['program'])
 
     def test_keyboard(self):
         field = self.qml_block(r'Kirigami\.SearchField')
@@ -147,7 +155,7 @@ class Settings(unittest.TestCase):
         self.assertRegex(refill, r'\bq\s*=\s*squash\(search\.text\)')
         self.assertRegex(refill, r'squash\(t\.name\)\.includes\(q\)\s*\|\|\s*squash\(t\.keywords\)\.includes\(q\)')
         for query, expected in [('wifi', 'kcm_networkmanagement'), ('Wi-Fi', 'kcm_networkmanagement'),
-                                ('volume', 'kcm_pulseaudio'), ('dark mode', 'kcm_colors'),
+                                ('volume', 'kcm_pulseaudio'), ('dark mode', 'appearance'), ('Wallpaper', 'appearance'),
                                 ('date time', 'kcm_clock'), ('battery', 'kcm_powerdevilprofilesconfig'),
                                 ('browser', 'kcm_componentchooser'), ('file search', 'filesearch'),
                                 ('indexing', 'filesearch'), ('version', 'about'), ('memory', 'about'),
@@ -190,14 +198,14 @@ class Settings(unittest.TestCase):
 
         window = '/' + str(qml)
         # No page anywhere: the window isn't told, and shows every tile.
-        self.assertEqual(run('--option'), [window, '--option'])
+        self.assertEqual(run('--option'), ['--apptype', 'widget', window, '--option'])
         add(kcms / 'kcm_about-distro.so')
         add(kcms / 'systemsettings/kcm_colors.so')
         add(kcms / 'systemsettings_qwidgets/kcm_clock.so')
         add(kcms / 'elsewhere/kcm_mouse.so')
         add(kcms / 'systemsettings/other.so')
-        self.assertEqual(run('--option'), [window, '--option', '--', '--installed',
-                                           'kcm_about-distro', 'kcm_colors', 'kcm_clock', 'about'])
+        self.assertEqual(run('--option'), ['--apptype', 'widget', window, '--option', '--', '--installed',
+                                           'kcm_about-distro', 'kcm_colors', 'kcm_clock', 'appearance', 'about'])
         add('usr/bin/vesper-file-search')
         self.assertNotIn('filesearch', run())
         add('usr/bin/vesper-file-search', 0o755)
@@ -242,7 +250,7 @@ class Settings(unittest.TestCase):
 
     def test_build_hook(self):
         root = work / 'image root'
-        for path in (qml, file_search, updates, about, own_page, vesper_switch, launcher, appearance, desktop):
+        for path in (qml, *look_pages, looks, file_search, updates, about, own_page, vesper_switch, launcher, appearance, desktop):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
             shutil.copy2(package / path, root / path)
 
@@ -260,6 +268,9 @@ class Settings(unittest.TestCase):
         distro = kcms / 'kcm_about-distro.so'
         touch(baloo)
         touch(distro)
+        behind_buttons = [kcms / 'systemsettings' / (name + '.so') for name in ('kcm_colors', 'kcm_wallpaper')]
+        for path in behind_buttons:
+            touch(path)
         binaries = [Path('usr/bin') / name for name in programs]
         for path in binaries:
             touch(path)
@@ -305,7 +316,7 @@ class Settings(unittest.TestCase):
         (root / qml).write_text(source)
 
         for path in [plugins[0], *binaries, *imports, engine, qml, file_search, updates, about, own_page,
-                     vesper_switch, launcher, appearance, baloo, distro, desktop]:
+                     vesper_switch, launcher, appearance, baloo, distro, desktop, *behind_buttons, *look_pages, looks]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')
                 try:
@@ -324,12 +335,82 @@ class Settings(unittest.TestCase):
                 (root / qml).write_text(changed)
                 run_hook(bad_id)
 
-        for special in ('updates', 'all', 'filesearch', 'about'):
+        for special in ('updates', 'all', 'appearance', 'filesearch', 'about'):
             with self.subTest(missing_tile=special):
                 changed, count = re.subn(r'^\s*\{ id: "' + special + r'".*?\},?\s*$', '', source, flags=re.M)
                 self.assertEqual(count, 1)
                 (root / qml).write_text(changed)
                 run_hook(special)
+
+    def test_looks(self):
+        # What the Appearance page can offer, from Vesper's real color schemes and made-up wallpapers.
+        root = work / 'looks root'
+        schemes = root / 'usr/share/color-schemes'
+        shutil.copytree('src/vesper-theme/usr/share/color-schemes', schemes)
+        home = work / 'looks home'
+        fake = work / 'looks bin/kreadconfig6'
+        fake.parent.mkdir()
+        fake.write_text('#!/bin/sh\n[ "$*" = "--file kdeglobals --group General --key ColorScheme" ] && echo "$SCHEME"\n')
+        fake.chmod(0o755)
+
+        def ask(scheme='VesperLightNeutral'):
+            env = dict(os.environ, VESPER_ROOT=str(root), HOME=str(home), SCHEME=scheme,
+                       PATH=str(fake.parent) + os.pathsep + os.environ['PATH'])
+            env.pop('XDG_DATA_HOME', None)
+            done = subprocess.run([sys.executable, '-I', str(package / looks)], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(done.stderr, '')
+            return json.loads(done.stdout)
+
+        def picture(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            return str(path)
+
+        # The colors are the design's, in its order. An accent with only one of its two schemes isn't offered.
+        tokens = json.loads(Path('design/tokens.json').read_text())
+        (schemes / 'VesperLightHalf.colors').write_text((schemes / 'VesperLightSage.colors').read_text())
+        said = ask()
+        self.assertEqual([a['id'] for a in said['accents']], ['neutral', 'sage', 'amber', 'rose', 'blue'])
+        for one in said['accents']:
+            for mode in ('light', 'dark'):
+                self.assertEqual(one[mode], tokens['modes'][mode]['accent'][one['id']].lower())
+        shutil.copy2(schemes / 'VesperLightSage.colors', schemes / 'VesperLightAcid.colors')
+        shutil.copy2(schemes / 'VesperDarkSage.colors', schemes / 'VesperDarkAcid.colors')
+        for mode in ('Light', 'Dark'):  # a name for a shell to trip over
+            shutil.copy2(schemes / 'VesperLightSage.colors', schemes / f'Vesper{mode}$(date).colors')
+        self.assertEqual(ask()['accents'][-1]['id'], 'acid')
+        for scheme, accent in [('VesperDarkSage', 'sage'), ('BreezeDark', ''), ('Vesper', ''), ('', '')]:
+            self.assertEqual(ask(scheme)['accent'], accent, scheme)
+
+        # Wallpapers: none, then folders with pictures in sizes, single files, and what isn't one.
+        self.assertEqual(said['wallpapers'], [])
+        shared, own = root / 'usr/share/wallpapers', home / '.local/share/wallpapers'
+        for size in ('320x200', '3840x2160', '1440x900', 'preview'):
+            picture(shared / f'Vesper/contents/images/{size}.png')
+            picture(shared / f'Vesper/contents/images_dark/{size}.png')
+        (shared / 'Vesper/metadata.json').write_text('{"KPlugin": {"Authors": [{"Name": "Somebody"}], "Name": "Vesper"}}')
+        (shared / 'Vesper/contents/images/1000x625.txt').touch()
+        picture(shared / 'lake/contents/images/400x300.jpg')
+        (shared / 'lake/metadata.json').write_text('{"KPlugin": {"Name": "A \\"Lake\\" \u00e9"}}')
+        picture(shared / 'broken/contents/images/1920x1080.webp')
+        (shared / 'broken/metadata.json').write_text('{')
+        (shared / 'empty/contents/images').mkdir(parents=True)
+        (shared / 'readme.txt').touch()
+        single = picture(own / 'My #1.JPG')
+        found = {w['name']: w for w in ask()['wallpapers']}
+        self.assertEqual(list(found), ['Vesper', 'A "Lake" \u00e9', 'broken', 'My #1'])
+        # Not named after its size: as good as wide enough, and the smallest that is.
+        self.assertEqual(found['Vesper'], {'image': str(shared / 'Vesper'), 'name': 'Vesper',
+                                           'light': str(shared / 'Vesper/contents/images/preview.png'),
+                                           'dark': str(shared / 'Vesper/contents/images_dark/preview.png')})
+        for folder in ('images', 'images_dark'):
+            (shared / f'Vesper/contents/{folder}/preview.png').unlink()
+        vesper = ask()['wallpapers'][0]
+        self.assertEqual(vesper['light'], str(shared / 'Vesper/contents/images/1440x900.png'))
+        self.assertEqual(vesper['dark'], str(shared / 'Vesper/contents/images_dark/1440x900.png'))
+        lake = found['A "Lake" \u00e9']  # only a small one, and none for dark mode
+        self.assertEqual((lake['light'], lake['dark']), (str(shared / 'lake/contents/images/400x300.jpg'),) * 2)
+        self.assertEqual(found['My #1'], {'image': single, 'name': 'My #1', 'light': single, 'dark': single})
 
     def test_offscreen_load(self):
         runtime = shutil.which('qml6') or shutil.which('qml')

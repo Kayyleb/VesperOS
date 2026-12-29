@@ -75,7 +75,7 @@ Item {
                 return found
             }
 
-            // Before the tests below, which write app.dark themselves.
+            // Before the tests below, which write look.dark themselves.
             function test_dark_mode_goes_by_the_colors() {
                 const control = darkSwitch()
                 app.Kirigami.Theme.inherit = false
@@ -89,50 +89,50 @@ Item {
             function test_dark_mode_shows_what_is() {
                 const control = darkSwitch()
                 for (const dark of [true, false, true, false]) {
-                    app.dark = dark
+                    app.look.dark = dark
                     compare(control.checked, dark)
                 }
             }
 
             function test_dark_mode_switches() {
                 const control = darkSwitch()
-                app.dark = false
+                app.look.dark = false
                 compare(control.checked, false)
                 mouseClick(control)
                 compare(control.checked, true)
-                compare(app.settingMode, "dark")
+                compare(app.look.settingMode, "dark")
                 // Three more clicks meanwhile: only the last wish is carried out, after the first. The
                 // first one's colors arrive in between, and the switch still shows the last wish.
                 mouseClick(control)
-                app.dark = true
+                app.look.dark = true
                 compare(control.checked, false)
                 mouseClick(control)
                 compare(control.checked, true)
                 mouseClick(control)
                 compare(control.checked, false)
-                compare(app.settingMode, "dark")
-                tryCompare(app, "settingMode", "light", 5000)
+                compare(app.look.settingMode, "dark")
+                tryCompare(app.look, "settingMode", "light", 5000)
                 compare(control.checked, false)
-                app.dark = false
-                tryCompare(app, "settingMode", "", 5000)
+                app.look.dark = false
+                tryCompare(app.look, "settingMode", "", 5000)
                 verify(!says("The mode could not be changed."))
                 // With the keyboard; the colors follow, and the switch with them from then on.
                 control.forceActiveFocus()
                 tryCompare(control, "activeFocus", true)
                 keyClick(Qt.Key_Space)
                 compare(control.checked, true)
-                app.dark = true
-                tryCompare(app, "settingMode", "", 5000)
+                app.look.dark = true
+                tryCompare(app.look, "settingMode", "", 5000)
                 wait(2300)
                 compare(control.checked, true)
                 verify(!says("The mode could not be changed."))
-                app.dark = false
+                app.look.dark = false
                 compare(control.checked, false)
             }
 
             function test_dark_mode_that_fails() {
                 const control = darkSwitch()
-                app.dark = true
+                app.look.dark = true
                 compare(control.checked, true)
                 // The stand-in's fourth call, after the three above: it fails.
                 mouseClick(control)
@@ -145,7 +145,7 @@ Item {
             function test_dark_mode_without_new_colors() {
                 tryVerify(() => !says("The mode could not be changed."), 20000, "the last test's message stays")
                 const control = darkSwitch()
-                app.dark = true
+                app.look.dark = true
                 mouseClick(control)
                 compare(control.checked, false)
                 tryVerify(() => says("The mode could not be changed."), 8000, "says nothing")
@@ -157,11 +157,11 @@ Item {
             }
 
             function test_only_what_is_installed() {
-                app.argv = ["qml6", "Main.qml", "--", "--installed", "kcm_kded", "kcm_mouse", "kcm_colors", "filesearch", "all"]
-                compare(tiles(), ["kcm_colors", "kcm_mouse", "filesearch", "all"])
+                app.argv = ["qml6", "Main.qml", "--", "--installed", "kcm_kded", "kcm_mouse", "kcm_clock", "filesearch", "all"]
+                compare(tiles(), ["kcm_mouse", "kcm_clock", "filesearch", "all"])
                 // Its page is Vesper's own, but the command it runs is vesper-search's.
-                app.argv = ["qml6", "Main.qml", "--", "--installed", "kcm_kded", "kcm_mouse", "kcm_colors", "all"]
-                compare(tiles(), ["kcm_colors", "kcm_mouse", "all"])
+                app.argv = ["qml6", "Main.qml", "--", "--installed", "kcm_kded", "kcm_mouse", "kcm_clock", "all"]
+                compare(tiles(), ["kcm_mouse", "kcm_clock", "all"])
                 search("bluetooth")
                 compare(tiles(), [])
                 search("mouse")
@@ -180,7 +180,8 @@ Item {
             }
 
             function test_page_that_fails_data() {
-                return [{ tag: "ends with an error", id: "kcm_colors", name: "Colors & Accent" },
+                return [{ tag: "ends with an error", id: "kcm_clock", name: "Date & Time" },
+                        { tag: "a button's page", id: "kcm_colors", name: "Color Schemes" },
                         { tag: "no program", id: "discover", name: "Discover" }]
             }
             function test_page_that_fails(row) {
