@@ -275,6 +275,10 @@ misses files that maintainer scripts create).
     the project site, checking its fingerprint against the website and the README; or by
     reinstalling. Both tested, from the oldest supported ISO and from a machine that
     skipped the keyring update.
+  - After a revoked or expired key, `repository.py start` refuses the last published state,
+    because that key signed it. Revoked: for one run, give `--keyring` a file with the key from
+    before the revocation and the new one, after comparing the state's date with the last
+    publish. Expired: extend the subkey with the primary key first.
   - `Valid-Until` (about 21 days), so a mirror or attacker can't serve old metadata
     forever. It lives inside the signed `Release` contents, so the weekly job regenerates
     `Release` (new `Date` and `Valid-Until`) for every suite, signs it, publishes it,
