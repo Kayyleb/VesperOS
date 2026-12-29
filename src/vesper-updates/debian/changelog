@@ -1,3 +1,10 @@
+vesper-updates (0.1.1-1+deb13) trixie; urgency=medium
+
+  * A notification says once when an update counts only from the next start
+    on (#276)
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 15:00:00 +0000
+
 vesper-updates (0.1.0-1+deb13) trixie; urgency=medium
 
   * First package: Debian's security updates install by themselves, with

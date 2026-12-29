@@ -150,7 +150,7 @@ for package in packages:
     # What it can't work without and no tool would notice.
     needs = {"calamares": {"os-prober"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
-             "vesper-updates": {"gir1.2-glib-2.0", "pkexec", "powermgmt-base", "python3-gi", "unattended-upgrades"},
+             "vesper-updates": {"gir1.2-glib-2.0", "libnotify-bin", "pkexec", "powermgmt-base", "python3-gi", "unattended-upgrades"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",

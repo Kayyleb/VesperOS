@@ -151,3 +151,32 @@ grep -qx 'ExecCondition=/usr/lib/vesper/updates-can-run --wait' "$units/apt-dail
 grep -qx 'ExecCondition=/usr/lib/vesper/updates-can-run' "$units/apt-daily-upgrade.service.d/10-vesper.conf" ||
 	fail "installing doesn't ask whether it can run, or waits"
 echo 'PASS: online, not metered, and not right after the start'
+
+# The notice that a restart is needed: fakes stand for the notification and for Plasma.
+cat >"$work/bin/notify-send" <<'END'
+#!/bin/sh
+for word; do printf '%s\n' "$word"; done >"$SAID"
+printf %s "${ANSWER:+$ANSWER
+}"
+END
+printf '#!/bin/sh\necho "$*" >>"$ASKED"\n' >"$work/bin/busctl"
+chmod +x "$work/bin/notify-send" "$work/bin/busctl"
+for answer in '' restart other; do
+	rm -f "$work/asked"
+	PATH="$work/bin:$PATH" SAID="$work/said" ASKED="$work/asked" ANSWER=$answer sh src/vesper-updates/usr/lib/vesper/restart-notice ||
+		fail "restart-notice, answer '$answer': $?"
+	grep -qx -- '--expire-time=0' "$work/said" && grep -qx -- '--action=restart=Restart…' "$work/said" ||
+		fail "the notice: $(cat "$work/said")"
+	# Only a question, never a restart by itself.
+	if [ "$answer" = restart ]; then
+		[ "$(cat "$work/asked")" = '--user --quiet call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptReboot' ] ||
+			fail "the button: $(cat "$work/asked")"
+	else
+		[ ! -e "$work/asked" ] || fail "asked to restart after '$answer'"
+	fi
+done
+units=src/vesper-updates/usr/lib/systemd/user
+grep -qx 'PathExists=/run/reboot-required' "$units/vesper-restart-notice.path" || fail 'the notice waits for something else'
+# Else it comes again and again.
+grep -qx 'RemainAfterExit=yes' "$units/vesper-restart-notice.service" || fail 'the notice would come again and again'
+echo 'PASS: one notice that a restart is needed'

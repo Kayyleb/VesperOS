@@ -83,6 +83,13 @@ for unit in apt-daily.service apt-daily-upgrade.service apt-daily-upgrade.timer;
 	! grep -i vesper "$work/log" || fail "$unit"
 done
 
+# The notice that a restart is needed: on for everybody, and systemd takes it.
+[ -L /etc/systemd/user/graphical-session.target.wants/vesper-restart-notice.path ] || fail "the restart notice isn't on"
+XDG_RUNTIME_DIR=$work systemd-analyze --man=no --user verify /usr/lib/systemd/user/vesper-restart-notice.path \
+	/usr/lib/systemd/user/vesper-restart-notice.service >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'the restart notice'; }
+! grep -i vesper "$work/log" || fail 'the restart notice'
+for program in notify-send busctl; do command -v "$program" >/dev/null || fail "no $program"; done
+
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 apt-get purge -y -qq vesper-updates </dev/null >/dev/null 2>&1
 [ ! -e /etc/apt/apt.conf.d/51vesper-security-updates ] || fail 'left behind after purging'
