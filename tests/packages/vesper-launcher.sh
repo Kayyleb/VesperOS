@@ -51,6 +51,12 @@ VESPER_ROOT=/. sh "$hook" || fail 'the package does not bring what the launcher 
 install qml-qt6
 sh "$hook" || fail 'the launcher does not load'
 
+# The stand-in for a removed vesper-search asks KDE's search exactly as KDE's own entry does.
+runners=/usr/share/krunner/dbusplugins
+asks() { grep '^X-Plasma-' "$1" | sort; }
+[ "$(asks $runners/vesper-search-missing.desktop)" = "$(asks $runners/plasma-runner-baloosearch.desktop)" ] ||
+	fail "KDE's entry for its file search changed: change vesper-search-missing.desktop like it"
+
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
 apt-get purge -y -qq vesper-launcher </dev/null >/dev/null 2>&1
