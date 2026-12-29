@@ -64,7 +64,8 @@ for line in 'APT::Periodic::Enable "0";' 'APT::Periodic::Update-Package-Lists "0
 	echo "$line" >"$conf/99local"
 	case $line in *Lists*) is on "$line: what Discover finds still installs" ;; *) is off "$line in a later file" ;; esac
 	if run on 2>"$work/err"; then fail "on in spite of $line"; fi
-	grep -q 'another file in .* says otherwise' "$work/err" || fail "it says: $(cat "$work/err")"
+	case $line in *Lists*) says='turns off looking for updates' ;; *) says='says otherwise' ;; esac
+	grep -q "another file in .* $says" "$work/err" || fail "it says: $(cat "$work/err")"
 done
 rm "$conf/99local"
 : >"$root/broken"
@@ -94,30 +95,51 @@ assert {d.tag: d.text for d in defaults} == {"allow_any": "auth_admin", "allow_i
 END
 echo 'PASS: only with an administrator'"'"'s password'
 
-# When: a fake NetworkManager, up or not, online or not, metered or not.
+# When: a network after so many looks (never: 99), one that NetworkManager calls metered or not.
 mkdir -p "$root/proc"
-printf '#!/bin/sh\n[ "$*" = "is-active --quiet NetworkManager.service" ] && [ "$NM" = yes ]\n' >"$work/bin/systemctl"
-printf '#!/bin/sh\n[ "$ONLINE" = yes ]\n' >"$work/bin/nm-online"
+cat >"$work/bin/ip" <<'END'
+#!/bin/sh
+case $* in
+"route show default")
+	echo look >>"$LOOKS"
+	[ "$(grep -c . "$LOOKS")" -gt "$UP" ] && [ "$ROUTE" = 4 ] && echo 'default via 10.0.2.2 dev wlan0'
+	;;
+"-6 route show default")
+	[ "$(grep -c . "$LOOKS")" -gt "$UP" ] && [ "$ROUTE" = 6 ] && echo 'default via fe80::2 dev wlan0'
+	;;
+*) exit 9 ;;
+esac
+exit 0
+END
+printf '#!/bin/sh\n[ "$1" = 1 ]\n' >"$work/bin/sleep"
 printf '#!/bin/sh\n[ -n "$METERED" ] && echo "u $METERED"\n' >"$work/bin/busctl"
-chmod +x "$work/bin/systemctl" "$work/bin/nm-online" "$work/bin/busctl"
-when() { # EXPECTED UPTIME NM ONLINE METERED
-	echo "$2 1000.00" >"$root/proc/uptime"
+chmod +x "$work/bin/ip" "$work/bin/sleep" "$work/bin/busctl"
+when() { # EXPECTED LOOKS UPTIME UP ROUTE METERED [--wait]
+	expected=$1 looks=$2 up=$3
+	echo "$up 1000.00" >"$root/proc/uptime"
+	: >"$work/looks"
 	code=0
-	PATH="$work/bin:$PATH" VESPER_ROOT="$root" NM=$3 ONLINE=$4 METERED=$5 \
-		sh src/vesper-updates/usr/lib/vesper/updates-can-run >"$work/out" 2>&1 || code=$?
-	[ "$code" = "$1" ] || fail "updates-can-run, $2 s after the start, NetworkManager $3, online $4, metered $5: $code, $(cat "$work/out")"
+	PATH="$work/bin:$PATH" VESPER_ROOT="$root" LOOKS="$work/looks" UP=$4 ROUTE=$5 METERED=$6 \
+		sh src/vesper-updates/usr/lib/vesper/updates-can-run ${7:+"$7"} >"$work/out" 2>&1 || code=$?
+	[ "$code" = "$expected" ] && [ "$(grep -c . "$work/looks")" = "$looks" ] ||
+		fail "updates-can-run $*: $code after $(grep -c . "$work/looks") looks, $(cat "$work/out")"
 }
-when 1 299.99 yes yes 4
-when 0 300.00 yes yes 4
-when 0 9000.10 yes yes 2
-when 0 9000.10 yes yes 0
-when 1 9000.10 yes yes 1
-when 1 9000.10 yes yes 3
-when 1 9000.10 yes no 4
-when 0 9000.10 yes yes ''
-when 0 9000.10 no no 1
-for unit in apt-daily apt-daily-upgrade; do
-	grep -qx 'ExecCondition=/usr/lib/vesper/updates-can-run' "src/vesper-updates/usr/lib/systemd/system/$unit.service.d/10-vesper.conf" ||
-		fail "$unit doesn't ask whether it can run"
-done
+when 1 0 299.99 0 4 4
+when 0 1 300.00 0 4 4
+when 0 1 9000.10 0 6 2
+when 0 1 9000.10 0 4 0
+when 1 1 9000.10 0 4 1
+when 1 1 9000.10 0 4 3
+when 0 1 9000.10 0 4 '' # no NetworkManager
+when 1 1 9000.10 99 4 4
+when 1 1 9000.10 5 4 4
+when 0 6 9000.10 5 4 4 --wait
+when 0 31 9000.10 30 6 4 --wait
+when 1 31 9000.10 99 4 4 --wait
+# The search waits for the network, installing doesn't.
+units=src/vesper-updates/usr/lib/systemd/system
+grep -qx 'ExecCondition=/usr/lib/vesper/updates-can-run --wait' "$units/apt-daily.service.d/10-vesper.conf" ||
+	fail "the search doesn't ask whether it can run, or doesn't wait"
+grep -qx 'ExecCondition=/usr/lib/vesper/updates-can-run' "$units/apt-daily-upgrade.service.d/10-vesper.conf" ||
+	fail "installing doesn't ask whether it can run, or waits"
 echo 'PASS: online, not metered, and not right after the start'

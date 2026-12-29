@@ -73,8 +73,9 @@ set_to() {
 	mv "$new" "$file"
 	trap - EXIT
 	look
-	[ "$now" = "$1" ] && { [ "$1" = off ] || [ "${lists:-0}" != 0 ]; } ||
-		fail "still not $1: another file in $root/etc/apt/apt.conf.d says otherwise"
+	[ "$now" = "$1" ] || fail "still not $1: another file in $root/etc/apt/apt.conf.d says otherwise"
+	[ "$1" = off ] || [ "${lists:-0}" != 0 ] ||
+		fail "it is on, but another file in $root/etc/apt/apt.conf.d turns off looking for updates"
 }
 
 case $#:${1:-status} in

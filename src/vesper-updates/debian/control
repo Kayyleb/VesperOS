@@ -10,10 +10,11 @@ Rules-Requires-Root: no
 
 Package: vesper-updates
 Architecture: all
-# powermgmt-base and python3-gi (with GLib's part): how unattended-upgrades finds out that the
+# iproute2: updates-can-run. powermgmt-base and python3-gi (with GLib's part): how unattended-upgrades finds out that the
 # computer runs on battery or on a metered connection. Without them it doesn't look.
 Depends:
  gir1.2-glib-2.0,
+ iproute2,
  pkexec,
  powermgmt-base,
  python3-gi,

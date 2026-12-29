@@ -1,11 +1,15 @@
 #!/bin/sh
-# updates-can-run
+# updates-can-run [--wait]
 #
 # Whether apt may look for updates and install them by itself now (exit 0), or later (1): not
 # before the computer is online, on a metered connection, or while it is still starting. systemd
 # asks before apt-daily.service and apt-daily-upgrade.service; the timer tries again after four
 # hours. Without this, apt would look on a metered connection too, and count a day without a
 # network as done: for it, a server it can't find is no error.
+#
+# --wait gives the network up to 30 seconds: after sleep it takes a moment. Only the search does
+# that. If installing waited as well, a network that comes up just then would let it run without a
+# search before it, and count as this day's.
 #
 # VESPER_ROOT (default empty) prefixes /proc; tests use it, with fake commands.
 #
@@ -25,10 +29,16 @@ later() {
 read -r seconds _ <"${VESPER_ROOT:-}/proc/uptime"
 [ "${seconds%%.*}" -ge 300 ] || later 'the computer has just started'
 
-# Without NetworkManager nothing here knows better than apt, which waits for the network itself.
-systemctl is-active --quiet NetworkManager.service || exit 0
-# After sleep it takes a moment.
-nm-online --quiet --timeout=30 || later 'no network'
+# A way out, whoever made it: NetworkManager also calls itself connected with nothing but the
+# bridge of a virtual machine, and knows nothing of a network that something else looks after.
+online() { { ip route show default && ip -6 route show default; } 2>/dev/null | grep -q '^default '; }
+left=0
+[ "${1:-}" != --wait ] || left=30
+until online; do
+	[ "$left" -gt 0 ] || later 'no network'
+	left=$((left - 1))
+	sleep 1
+done
 # 1 and 3: yes, and a guess that it is, for a phone's hotspot for example.
 metered=$(busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
 	org.freedesktop.NetworkManager Metered) || metered=
