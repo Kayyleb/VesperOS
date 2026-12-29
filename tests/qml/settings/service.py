@@ -6,6 +6,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import time
 
 import dbus
@@ -137,7 +138,7 @@ class Search(dbus.service.Object):
 
 
 class Plasma(dbus.service.Object):
-    """Plasma's desktop, as far as the Appearance page asks it (tst_Appearance.qml). $SETTINGS_TEST_DIR/plasma
+    """Plasma's desktop, as far as Settings asks it (tst_Appearance.qml, tst_Dock.qml). $SETTINGS_TEST_DIR/plasma
     has a line for each screen Plasma knows: the kind of wallpaper, a space, the picture. While there is a file
     plasma-stuck, it takes a picture and doesn't show it. Each change is a line in plasma-asked."""
 
@@ -161,6 +162,25 @@ class Plasma(dbus.service.Object):
         now[screen] = [kind, values["Image"]]
         if not (WORK / "plasma-stuck").exists():
             (WORK / "plasma").write_text("".join(f"{a} {b}\n" for a, b in now))
+
+
+    @dbus.service.method("org.kde.PlasmaShell", in_signature="s", out_signature="s")
+    def evaluateScript(self, script):
+        """The Dock page's script (tst_Dock.qml runs it for real): $SETTINGS_TEST_DIR/docks is what it prints.
+        While there is a file docks-stuck, nothing changes. Each change is a line in docks-asked."""
+        docks = json.loads((WORK / "docks").read_text())
+        for key, value in re.findall(r"docks\.forEach\(dock => dock\.(location|height) = (.*?)\);", script):
+            with (WORK / "docks-asked").open("a") as asked:
+                asked.write(f"{key} {value}\n")
+            if not (WORK / "docks-stuck").exists():
+                docks = [{**dock, key: json.loads(value)} for dock in docks]
+        (WORK / "docks").write_text(json.dumps(docks))
+        return json.dumps(docks)
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ssv", out_signature="")
+    def Set(self, interface, name, value):
+        with (WORK / "docks-asked").open("a") as asked:
+            asked.write(f"{interface} {name} {bool(value)}\n")
 
 
 class Fixture(dbus.service.Object):

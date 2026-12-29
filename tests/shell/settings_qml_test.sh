@@ -44,7 +44,7 @@ mkdir -p "$HOME/chosen folder" "$TMPDIR" "$work/bin" "$work/qml" "$XDG_DATA_HOME
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cp src/vesper-settings/usr/share/vesper/settings/*.qml tests/qml/settings/tst_FileSearch.qml \
     tests/qml/settings/tst_VesperSwitch.qml tests/qml/settings/tst_Settings.qml \
-    tests/qml/settings/tst_About.qml tests/qml/settings/tst_Updates.qml tests/qml/settings/tst_Appearance.qml "$work/qml/"
+    tests/qml/settings/tst_About.qml tests/qml/settings/tst_Updates.qml tests/qml/settings/tst_Appearance.qml tests/qml/settings/tst_Dock.qml "$work/qml/"
 cp tests/qml/settings/vesper-file-search "$work/bin/"
 chmod +x "$work/bin/vesper-file-search"
 # The programs that tiles open (tst_Settings.qml).

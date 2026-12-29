@@ -53,6 +53,16 @@ Kirigami.ScrollablePage {
         page.scroll(by);
         event.accepted = true;
     }
+    // Scrolls until item can be seen whole, or its beginning.
+    function show(item) {
+        const view = page.flickable;
+        const top = item.mapToItem(view.contentItem, 0, 0).y - Kirigami.Units.gridUnit;
+        const bottom = top + item.height + Kirigami.Units.gridUnit * 2;
+        if (top < view.contentY)
+            page.scroll(top - view.contentY);
+        else if (bottom > view.contentY + view.height)
+            page.scroll(Math.min(top - view.contentY, bottom - view.contentY - view.height));
+    }
     // Kirigami's own Back (Alt+Left, a mouse's back button) goes the same way as ours.
     onBackRequested: event => {
         event.accepted = true;

@@ -4,7 +4,7 @@
 // goes to the group, the arrow keys choose in it, and a screen reader hears a radio button. All of a
 // group have the same parent.
 //
-// Appearance.qml uses it. Welcome has the same in its Look.qml.
+// Appearance.qml and Segments.qml use it. Welcome has the same in its Look.qml.
 //
 // Author: Kayyleb
 // Created: 2026-12-29

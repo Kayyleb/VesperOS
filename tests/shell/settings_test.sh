@@ -38,7 +38,8 @@ file_search = qml.with_name('FileSearch.qml')
 about = qml.with_name('About.qml')
 updates = qml.with_name('Updates.qml')
 own_page = qml.with_name('OwnPage.qml')
-look_pages = [qml.with_name(name) for name in ('Appearance.qml', 'Look.qml', 'Choice.qml')]
+look_pages = [qml.with_name(name) for name in ('Appearance.qml', 'Look.qml', 'Dock.qml', 'PlasmaShell.qml',
+                                                    'Choice.qml', 'Segments.qml', 'Words.qml')]
 looks = Path('usr/lib/vesper/settings-looks')
 vesper_switch = qml.with_name('VesperSwitch.qml')
 desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
@@ -84,12 +85,12 @@ class Settings(unittest.TestCase):
             for key in ('id', 'name', 'icon', 'keywords'):
                 self.assertIsInstance(tile.get(key), str, tile)
                 self.assertTrue(tile[key].strip(), tile)
-            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates|appearance|filesearch|about)$')
+            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates|appearance|dock|filesearch|about)$')
         for key in ('id', 'name'):
             values = [tile[key] for tile in tiles]
             self.assertCountEqual(values, set(values), f'duplicate tile {key}')
         ids = {tile['id'] for tile in tiles}
-        self.assertFalse({'all', 'updates', 'appearance', 'filesearch', 'about'} - ids, 'missing required tile')
+        self.assertFalse({'all', 'updates', 'appearance', 'dock', 'filesearch', 'about'} - ids, 'missing required tile')
 
         def function(name):
             match = re.search(r'\bfunction\s+' + name + r'\s*\(\s*id\s*\)\s*\{([^{}]*)\}', source)
@@ -155,7 +156,7 @@ class Settings(unittest.TestCase):
         self.assertRegex(refill, r'\bq\s*=\s*squash\(search\.text\)')
         self.assertRegex(refill, r'squash\(t\.name\)\.includes\(q\)\s*\|\|\s*squash\(t\.keywords\)\.includes\(q\)')
         for query, expected in [('wifi', 'kcm_networkmanagement'), ('Wi-Fi', 'kcm_networkmanagement'),
-                                ('volume', 'kcm_pulseaudio'), ('dark mode', 'appearance'), ('Wallpaper', 'appearance'),
+                                ('volume', 'kcm_pulseaudio'), ('dark mode', 'appearance'), ('Wallpaper', 'appearance'), ('icon size', 'dock'), ('taskbar', 'dock'),
                                 ('date time', 'kcm_clock'), ('battery', 'kcm_powerdevilprofilesconfig'),
                                 ('browser', 'kcm_componentchooser'), ('file search', 'filesearch'),
                                 ('indexing', 'filesearch'), ('version', 'about'), ('memory', 'about'),
@@ -205,7 +206,7 @@ class Settings(unittest.TestCase):
         add(kcms / 'elsewhere/kcm_mouse.so')
         add(kcms / 'systemsettings/other.so')
         self.assertEqual(run('--option'), ['--apptype', 'widget', window, '--option', '--', '--installed',
-                                           'kcm_about-distro', 'kcm_colors', 'kcm_clock', 'appearance', 'about'])
+                                           'kcm_about-distro', 'kcm_colors', 'kcm_clock', 'appearance', 'dock', 'about'])
         add('usr/bin/vesper-file-search')
         self.assertNotIn('filesearch', run())
         add('usr/bin/vesper-file-search', 0o755)
@@ -335,7 +336,7 @@ class Settings(unittest.TestCase):
                 (root / qml).write_text(changed)
                 run_hook(bad_id)
 
-        for special in ('updates', 'all', 'appearance', 'filesearch', 'about'):
+        for special in ('updates', 'all', 'appearance', 'dock', 'filesearch', 'about'):
             with self.subTest(missing_tile=special):
                 changed, count = re.subn(r'^\s*\{ id: "' + special + r'".*?\},?\s*$', '', source, flags=re.M)
                 self.assertEqual(count, 1)
@@ -407,7 +408,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(list(found), ['Vesper', 'A "Lake" \u00e9', 'broken', 'deep', 'My #1', 'pipe'])
         env_home = work / 'data home'
         self.assertEqual(json.loads(subprocess.run([sys.executable, '-I', str(package / looks)], capture_output=True, text=True, check=True, env=dict(
-            os.environ, VESPER_ROOT=str(env_home), HOME=str(home), XDG_DATA_HOME=str(home / '.local/share'))).stdout)['wallpapers'][0]['name'], 'My #1')
+            os.environ, VESPER_ROOT=str(env_home), HOME=str(env_home), XDG_DATA_HOME=str(home / '.local/share'))).stdout)['wallpapers'][0]['name'], 'My #1')
         # Not named after its size: as good as wide enough, and the smallest that is.
         self.assertEqual(found['Vesper'], {'image': str(shared / 'Vesper'), 'name': 'Vesper',
                                            'light': str(shared / 'Vesper/contents/images/preview.png'),

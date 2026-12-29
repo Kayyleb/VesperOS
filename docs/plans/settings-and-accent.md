@@ -47,7 +47,8 @@ stays reachable and searchable.
   package). No C++.
 - It is the seed of the roadmap's Vesper Settings app. Later pages can be our own. Appearance
   is one since #140: mode and accent buttons that call `vesper-appearance`, and the wallpaper.
-  KDE's two pages for these are a button away there, and in All settings as before.
+  KDE's two pages for these are a button away there, and in All settings as before. Dock (#141)
+  sends plasmashell a small script that changes the panel's edge and height.
 - Tests (Codex):
   - every tile's plugin id exists in the image's KCM list. Check this in the ISO build so a
     renamed page fails it;

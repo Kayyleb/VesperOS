@@ -33,7 +33,7 @@ Item {
     property string settingMode: ""
     property string settingAccent: ""
     readonly property bool busy: settingMode !== "" || settingAccent !== ""
-    // The mode is only set along with an accent (see change()): nobody asked for it.
+    // The mode is only set along with an accent (see change()): nobody asked for it, or it is there already.
     property bool carried: false
 
     // A change didn't take: "mode" or "accent".
@@ -88,6 +88,8 @@ Item {
         settingAccent = "";
         if (well && color !== "")
             accent = color;
+        if (well && mode !== "" && wantedMode === mode)
+            carried = true;
         if (wantedAccent === color) {
             wantedAccent = "";
             if (!well && color !== "")

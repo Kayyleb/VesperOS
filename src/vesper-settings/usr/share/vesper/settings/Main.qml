@@ -2,9 +2,9 @@
 //
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
-// System Settings, unchanged; Appearance, File Search, Updates and About open Vesper's own pages
-// (Appearance.qml, FileSearch.qml, Updates.qml, About.qml) in this window. A switch beside the search
-// changes between light and dark mode (Look.qml). Nothing in KDE is hidden or patched.
+// System Settings, unchanged; Appearance, Dock, File Search, Updates and About open Vesper's own
+// pages (Appearance.qml, Dock.qml, FileSearch.qml, Updates.qml, About.qml) in this window. A switch
+// beside the search changes between light and dark mode (Look.qml). Nothing in KDE is hidden or patched.
 //
 // Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
@@ -45,7 +45,7 @@ Kirigami.ApplicationWindow {
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
 
     // id: a KDE settings page (kcm_*) opened with kcmshell6, a special command, or
-    // "appearance", "filesearch", "updates" and "about" (Vesper's pages, in this window).
+    // "appearance", "dock", "filesearch", "updates" and "about" (Vesper's pages, in this window).
     // keywords: other words people search for. One tile per line (the build hook reads it).
     readonly property var tiles: [
         { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network", keywords: "wifi wireless internet ethernet vpn hotspot" },
@@ -53,6 +53,7 @@ Kirigami.ApplicationWindow {
         { id: "kcm_kscreen", name: "Display", icon: "preferences-desktop-display", keywords: "screen monitor resolution scale orientation" },
         { id: "kcm_pulseaudio", name: "Sound", icon: "preferences-desktop-sound", keywords: "audio volume speakers microphone headphones" },
         { id: "appearance", name: "Appearance", icon: "preferences-desktop-color", keywords: "colors accent theme dark mode light mode wallpaper background desktop picture" },
+        { id: "dock", name: "Dock", icon: "cs-panel", keywords: "panel taskbar position left bottom icon size" },
         { id: "kcm_keyboard", name: "Keyboard", icon: "preferences-desktop-keyboard", keywords: "layout typing input" },
         { id: "kcm_mouse", name: "Mouse", icon: "preferences-desktop-mouse", keywords: "pointer cursor scrolling" },
         { id: "kcm_touchpad", name: "Touchpad", icon: "input-touchpad", keywords: "trackpad tap gestures scrolling" },
@@ -104,7 +105,7 @@ Kirigami.ApplicationWindow {
     property int opened: 0
 
     // Vesper's own pages, by their tile's id.
-    readonly property var ownPages: ({ appearance: appearance, filesearch: fileSearch, updates: updates, about: about })
+    readonly property var ownPages: ({ appearance: appearance, dock: dock, filesearch: fileSearch, updates: updates, about: about })
 
     function showOwn(own) {
         if (pageStack.currentItem === own)
@@ -150,6 +151,14 @@ Kirigami.ApplicationWindow {
         onCurrentChanged: root.ownMoved("appearance", current)
         onBack: root.closeOwn(appearance)
         onOpenSettingsPage: id => root.open(id)
+    }
+
+    Dock {
+        id: dock
+        visible: false
+        current: root.pageStack.currentItem === dock
+        onCurrentChanged: root.ownMoved("dock", current)
+        onBack: root.closeOwn(dock)
     }
 
     Updates {

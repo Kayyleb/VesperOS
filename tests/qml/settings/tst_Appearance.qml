@@ -214,6 +214,20 @@ Item {
                 compare(failures.signalArguments.map(one => one[0]), ["accent"])
             }
 
+            // A mode that is there already isn't what failed, though it goes along with the accent again.
+            function test_05_accent_that_fails_after_the_mode() {
+                given("neutral", ["org.kde.image "])
+                openPage()
+                failures.clear()
+                mouseClick(choice("mode-dark"))
+                mouseClick(choice("accent-sage"))
+                tryCompare(app.look, "settingAccent", "sage", 5000)
+                run("echo 1 >look-code")
+                app.look.dark = true
+                tryVerify(() => failures.count > 0 && !app.look.busy, 5000, "says nothing")
+                compare(failures.signalArguments.map(one => one[0]), ["accent"])
+            }
+
             // The command sets one of Vesper's schemes, with an accent, when only the mode is asked for.
             function test_05_mode_brings_an_accent() {
                 given("", ["org.kde.image "])

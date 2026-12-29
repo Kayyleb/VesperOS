@@ -19,7 +19,6 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.plasma5support as P5Support
-import org.kde.plasma.workspace.dbus as DBus
 
 OwnPage {
     id: page
@@ -97,36 +96,14 @@ OwnPage {
 
     // --- The wallpaper ----------------------------------------------------------------
 
-    // Replies still on their way, kept so they aren't collected before they finish.
-    property var inFlight: []
-    // Only the last question's answers count.
-    property int round: 0
+    PlasmaShell {
+        id: plasma
+    }
+    readonly property alias inFlight: plasma.inFlight // for the tests
 
     property int screenCount: Qt.application.screens.length
     function screens() {
         return Array.from({ length: Math.max(1, screenCount) }, (_, i) => i);
-    }
-
-    // Plasma's desktop: member(args), then done(reply) unless something newer was asked for.
-    function call(member, args, signature, done) {
-        const now = round;
-        const reply = DBus.SessionBus.asyncCall({
-            service: "org.kde.plasmashell", path: "/PlasmaShell", iface: "org.kde.PlasmaShell",
-            member: member, arguments: args, signature: signature
-        });
-        inFlight.push(reply);
-        let handled = false;
-        const finish = () => {
-            if (handled)
-                return;
-            handled = true;
-            inFlight.splice(inFlight.indexOf(reply), 1);
-            if (now === round)
-                done(reply);
-        };
-        reply.finished.connect(finish);
-        if (reply.isFinished)
-            finish();
     }
 
     // A path, from what Plasma has: a path or a file's address, a folder's with or without "/" at the end.
@@ -148,11 +125,11 @@ OwnPage {
     }
 
     function readPicture() {
-        round++;
+        plasma.next();
         const shown = [];
         let open = screens().length;
         for (const screen of screens()) {
-            call("wallpaper", [screen], "(u)", reply => {
+            plasma.call("wallpaper", [screen], "(u)", reply => {
                 // Nothing for a screen that Plasma doesn't have, for example one that mirrors another.
                 if (!reply.isError && reply.value && reply.value.wallpaperPlugin)
                     shown.push(reply.value);
@@ -181,14 +158,14 @@ OwnPage {
     }
 
     function setPicture(path) {
-        round++;
+        plasma.next();
         noteIsError = false;
         note = "";
         wantedPicture = path;
         let open = screens().length;
         for (const screen of screens()) {
             // Whether it is there, Plasma says when it is asked.
-            call("setWallpaper", ["org.kde.image", { Image: addressOf(path) }, screen], "(sa{sv}u)", () => {
+            plasma.call("setWallpaper", ["org.kde.image", { Image: addressOf(path) }, screen], "(sa{sv}u)", () => {
                 if (--open === 0)
                     page.readPicture();
             });
@@ -233,17 +210,6 @@ OwnPage {
 
     // --- The page ---------------------------------------------------------------------
 
-    // Scrolls until item can be seen whole, or its beginning.
-    function show(item) {
-        const view = page.flickable;
-        const top = item.mapToItem(view.contentItem, 0, 0).y - Kirigami.Units.gridUnit;
-        const bottom = top + item.height + Kirigami.Units.gridUnit * 2;
-        if (top < view.contentY)
-            page.scroll(top - view.contentY);
-        else if (bottom > view.contentY + view.height)
-            page.scroll(Math.min(top - view.contentY, bottom - view.contentY - view.height));
-    }
-
     // A check mark on a round field: what is picked isn't shown by color alone.
     component Mark: Rectangle {
         id: mark
@@ -276,26 +242,6 @@ OwnPage {
         }
     }
 
-    // What a row is about, at its left.
-    component Words: ColumnLayout {
-        property alias name: name.text
-        property alias about: about.text
-        spacing: 0
-        Layout.fillWidth: true
-        QQC2.Label {
-            id: name
-            font.weight: Font.Medium
-            wrapMode: Text.Wrap
-            Layout.fillWidth: true
-        }
-        QQC2.Label {
-            id: about
-            color: Kirigami.Theme.disabledTextColor
-            wrapMode: Text.Wrap
-            Layout.fillWidth: true
-        }
-    }
-
     ColumnLayout {
         spacing: Kirigami.Units.gridUnit
 
@@ -308,48 +254,13 @@ OwnPage {
                 name: "Mode"
                 about: "Light or dark, for the whole desktop."
             }
-            Rectangle {
-                implicitWidth: modes.implicitWidth + 6
-                implicitHeight: modes.implicitHeight + 6
-                radius: 11
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.06)
-                border.width: 1
-                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.13)
-                Row {
-                    id: modes
-                    anchors.centerIn: parent
-                    spacing: 2
-                    Accessible.role: Accessible.Grouping
-                    Accessible.name: "Mode"
-                    Repeater {
-                        model: ["light", "dark"]
-                        Choice {
-                            id: half
-                            required property string modelData
-                            objectName: "mode-" + modelData
-                            text: modelData === "light" ? "Light" : "Dark"
-                            picked: page.look.shownMode === modelData
-                            radius: 8
-                            leftPadding: Kirigami.Units.gridUnit
-                            rightPadding: leftPadding
-                            topPadding: Kirigami.Units.smallSpacing + 2
-                            bottomPadding: topPadding
-                            onReached: page.show(half)
-                            onClicked: page.look.choose("mode", modelData)
-                            background: Rectangle {
-                                radius: half.radius
-                                color: half.picked ? Kirigami.Theme.highlightColor
-                                                   : Qt.alpha(Kirigami.Theme.textColor, half.hovered ? 0.08 : 0)
-                            }
-                            contentItem: QQC2.Label {
-                                text: half.text
-                                color: half.picked ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
-                                horizontalAlignment: Text.AlignHCenter
-                                Accessible.ignored: true
-                            }
-                        }
-                    }
-                }
+            Segments {
+                name: "Mode"
+                prefix: "mode-"
+                options: [{ id: "light", name: "Light" }, { id: "dark", name: "Dark" }]
+                picked: page.look.shownMode
+                onReached: item => page.show(item)
+                onChosen: id => page.look.choose("mode", id)
             }
         }
 
