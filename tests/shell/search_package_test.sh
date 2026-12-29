@@ -71,11 +71,28 @@ for path in debian.rglob("*"):
 assert read("source/format") == "3.0 (quilt)\n"
 assert os.access(debian / "rules", os.X_OK), "debian/rules is not executable"
 
-# No conffiles, no maintainer scripts, and nothing that would turn the service on.
-known = {"changelog", "clean", "control", "copyright", "install", "rules", "source"}
+# No conffiles, and nothing that would turn the service on. The two scripts put the launcher's
+# stand-in for this search aside and back, and do nothing else.
+known = {"changelog", "clean", "control", "copyright", "install", "postrm", "preinst", "rules", "source"}
 assert {p.name for p in debian.iterdir() if not p.name.startswith(".")} == known, "files in debian/"
 installs = [line.split() for line in read("install").splitlines()]
 assert all(target.startswith("usr/") for _, target in installs), installs
+standin = "/usr/share/krunner/dbusplugins/vesper-search-missing.desktop"
+for script in ("preinst", "postrm"):
+    assert f"\nstandin={standin}\n" in read(script), script
+    assert "systemctl" not in read(script) and "krunnerrc" not in read(script), script
+
+
+def entry(path):
+    return dict(line.split("=", 1) for line in Path(path).read_text().split("[Desktop Entry]\n")[1].splitlines())
+
+
+# KRunner knows a search by this name, and people's settings hold it. Off until it is chosen.
+ours, theirs = entry(crate / "data/vesper-search.desktop"), entry("src/vesper-launcher" + standin)
+for key in ("X-KDE-PluginInfo-Name", "X-KDE-PluginInfo-EnabledByDefault"):
+    assert ours[key] == theirs[key], key
+assert (ours["X-KDE-PluginInfo-Name"], ours["X-KDE-PluginInfo-EnabledByDefault"]) == ("vesper-search", "false")
+assert theirs["X-Plasma-DBusRunner-Service"] == "org.kde.runners.baloo", theirs
 rules = read("rules")
 # An empty override: dh leaves the step out.
 assert re.search(r"^override_dh_installsystemduser:\n(?!\t)", rules + "\n", re.M), "user service scripts"

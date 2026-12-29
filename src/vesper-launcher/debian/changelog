@@ -1,3 +1,10 @@
+vesper-launcher (0.1.6-1+deb13) trixie; urgency=medium
+
+  * A stand-in for Vesper's file search that asks KDE's: whoever chose
+    Vesper's and removes the package vesper-search still finds files
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 05:53:10 +0000
+
 vesper-launcher (0.1.5-1+deb13) trixie; urgency=medium
 
   * The script that writes the launcher's colors knows where Welcome's
