@@ -11,10 +11,11 @@ height counts: where a window opens, without the panels and their clock. With --
 only a strip left of the middle counts (11% to 24% of the width, 12% to 86% of the height):
 on a 1280x800 screen Welcome doesn't reach it, and the installer's step list fills it.
 
-       frame_color.py --lines FRAME.png
-prints how many lines of text a text console shows, and 0 for any other picture: one that is
-not nearly all black, or has something taller than a few lines, such as GRUB's menu in its
-box. The cursor, two pixels high, doesn't count, whether it blinks or not.
+       frame_color.py --question FRAME.png
+prints what Vesper's startup screen shows (src/vesper-startup-screen, vesper.script) on a
+screen of at most 1600x900: "none" if it isn't there or asks nothing, else "asks N", N being
+the dots in the field, one for each letter typed (22 at most), and "asks N note" if there is
+a line below the field: Caps Lock is on, or the passphrase was wrong.
 """
 # Author: Kayyleb
 # Created: 2026-12-06
@@ -134,21 +135,32 @@ def diff_fraction(first, second, area=None):
     return changed / ((right - left) * (bottom - top))
 
 
-def text_lines(path):
+def question(path):
     rows = pixel_rows(path)
     width, height = next(rows)
-    lines = lit = tall = 0
-    for row in [*rows, []]:  # the empty one ends a line at the very bottom
-        bright = sum(max(pixel) > 100 for pixel in row)
-        lit += bright
-        if bright:
-            tall += 1
-            continue
-        if tall > 60:
-            return 0
-        lines += tall > 2
-        tall = 0
-    return lines if lit < width * height // 20 else 0
+    if width < 400 or height < 480 or width / 1600 >= 1.3 and height / 900 >= 1.3:
+        return "none"
+    rows = list(rows)
+    # Where vesper.script puts them: the field, 320 by 44, and the note 62 below its top.
+    middle, top = width // 2, int(height * 0.4 + 118)
+
+    def near(pixel, color):
+        return max(abs(a - b) for a, b in zip(pixel, color)) <= 3
+    back = rows[2][2]
+    field = rows[top + 8][middle - 140]
+    line = rows[top + 8]
+    # A lighter field on a plain dark background, and nothing beside it.
+    if not (max(back) < 60 and 8 <= field[0] - back[0] <= 30
+            and all(near(line[x], field) for x in range(middle - 150, middle + 150))
+            and all(near(line[x], back) for x in [*range(2, middle - 165), *range(middle + 165, width - 2)])):
+        return "none"
+    dots = 0
+    bright = False
+    for pixel in rows[top + 22][middle - 150:middle + 150]:
+        dots += min(pixel) > 150 and not bright
+        bright = min(pixel) > 150
+    note = any(min(pixel) > 150 for row in rows[top + 60:top + 84] for pixel in row)
+    return f"asks {dots}" + " note" * note
 
 
 def color_fraction(path, color, rows=None):
@@ -189,9 +201,9 @@ if __name__ == "__main__":
         except (OSError, ValueError, zlib.error) as error:
             sys.exit(f"{sys.argv[2]} vs {sys.argv[3]}: {error}")
         sys.exit(0)
-    if sys.argv[1:2] == ["--lines"] and len(sys.argv) == 3:
+    if sys.argv[1:2] == ["--question"] and len(sys.argv) == 3:
         try:
-            print(text_lines(Path(sys.argv[2])))
+            print(question(Path(sys.argv[2])))
         except (OSError, ValueError, zlib.error) as error:
             sys.exit(f"{sys.argv[2]}: {error}")
         sys.exit(0)

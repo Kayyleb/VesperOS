@@ -1,0 +1,18 @@
+#!/bin/sh
+# postrm
+#
+# After the package is removed, Debian's plymouthd.defaults goes back to its place.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -e
+
+defaults=/usr/share/plymouth/plymouthd.defaults
+case $1 in
+remove | abort-install)
+	dpkg-divert --package vesper-startup-screen --rename --divert "$defaults.debian" --remove "$defaults"
+	;;
+esac
+
+#DEBHELPER#

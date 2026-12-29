@@ -1792,6 +1792,10 @@ make_gen_outputs() {
     cp Makefile "$staging/"
     cp tools/gen/*.py "$staging/tools/gen/"
     cp "$tokens" "$staging/design/"
+    # Its colors are generated, the rest is written by hand: startupscreen.py wants it there.
+    startup=src/vesper-startup-screen/usr/share/plymouth/themes/vesper
+    mkdir -p "$staging/$startup"
+    cp $startup/vesper.script "$staging/$startup/"
     (cd "$staging" && make --no-print-directory gen) >"$work/make-gen.log" 2>"$work/make-gen.stderr" || {
         cat "$work/make-gen.log" "$work/make-gen.stderr"
         return 1
@@ -1803,6 +1807,8 @@ make_gen_outputs() {
         compare_outputs "$staging/$theme/$part" "$theme/$part"
     done
     bootsplash_committed "$staging/$committed_bootloaders"
+    cp $startup/vesper.plymouth "$staging/$startup/"
+    compare_outputs "$staging/$startup" $startup
 }
 
 python39_generators() {
@@ -1813,6 +1819,7 @@ python39_generators() {
     /usr/bin/python3 tools/gen/installer.py --out "$work/py39-branding" --icons "$work/py39-icons"
     /usr/bin/python3 tools/gen/plasmatheme.py --out "$work/py39-plasma-theme"
     /usr/bin/python3 -I -B tools/gen/bootsplash.py --out "$work/py39-bootsplash"
+    /usr/bin/python3 -I -B tools/gen/startupscreen.py --out "$work/py39-startup"
     compare_outputs "$work/py39-colors" "$theme/color-schemes" 'Vesper*.colors'
     compare_outputs "$work/py39-wallpapers" "$theme/wallpapers/Vesper"
     compare_outputs "$work/py39-look-and-feel" "$committed_lookandfeel"

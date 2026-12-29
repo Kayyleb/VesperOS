@@ -1,0 +1,19 @@
+#!/bin/sh
+# preinst
+#
+# Vesper's plymouthd.defaults takes the place of Debian's, which belongs to plymouth and is kept
+# beside it, up to date.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -e
+
+defaults=/usr/share/plymouth/plymouthd.defaults
+case $1 in
+install | upgrade)
+	dpkg-divert --package vesper-startup-screen --rename --divert "$defaults.debian" --add "$defaults"
+	;;
+esac
+
+#DEBHELPER#

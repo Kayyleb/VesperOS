@@ -76,7 +76,25 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 - **No hibernation.** Debian's kernel refuses it under Secure Boot anyway.
 - 2 GiB of disk, for unencrypted installs too, and less swap on the disk than the up to 8 GiB before.
 
+## The startup screen (2026-12-29, #153)
+
+The question was a line of text in the kernel's font. Now `vesper-startup-screen`, a theme for
+Plymouth, shows the logo and a field on a dark background until the login screen comes.
+
+- **What it says:** "Enter the passphrase to unlock the disk" in place of the disk's long number, a dot
+  for each letter, "Caps Lock is on", and after a wrong one "That didn't unlock the disk. Try
+  again." The words are English: the startup files hold no translations.
+- **While the computer works** the logo's star grows brighter and darker. No progress bar: it
+  would be a guess.
+- **Keyboard layout, three tries:** as before. Debian's scripts ask; Plymouth only shows it.
+- **When it can't be shown** (no graphics, or a serial console), Plymouth asks as text.
+- **Escape** shows the messages behind it.
+- **Calamares** adds `splash` to the start options by itself when Plymouth is installed.
+- **A theme of its own kind ("script"),** because Debian's hook for the startup files puts Debian's logo
+  into the ready-made kind.
+- **The install test** reads the screen (`frame_color.py --question`). It counts the dots, so a lost key is
+  noticed before Enter.
+
 ## Not in this change
 
-A graphical passphrase
-screen, a nicer name than `luks-<uuid>` in the question, opening with the TPM.
+A nicer name than `luks-<uuid>` in the question, opening with the TPM.

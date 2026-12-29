@@ -1,0 +1,6 @@
+vesper-startup-screen (0.1.0-1+deb13) trixie; urgency=medium
+
+  * The logo while the computer starts, and a field for the disk's passphrase
+    instead of a line of text
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 20:55:00 +0000

@@ -1,0 +1,12 @@
+# plymouthd.defaults
+#
+# Which startup screen Plymouth shows. Takes the place of Debian's file, which is kept as
+# plymouthd.defaults.debian. Your own choice goes into /etc/plymouth/plymouthd.conf and wins.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+[Daemon]
+Theme=vesper
+ShowDelay=0
+DeviceTimeout=8

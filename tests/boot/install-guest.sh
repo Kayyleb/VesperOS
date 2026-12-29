@@ -425,6 +425,9 @@ give_up() {
 
 installed() {
 	say 'on: installed'
+	# How long ago the encrypted disk was opened: the kernel then mounts what is in it.
+	opened=$(dmesg | sed -n 's/^\[ *\([0-9]*\)\..*EXT4-fs (dm-[0-9]*): mounted.*/\1/p' | head -n 1)
+	[ -z "$opened" ] || say "opened: $(($(cut -d . -f 1 "$root/proc/uptime") - opened)) s ago"
 	wait_for 120 login_screen || give_up greeter
 	sleep 3
 	login_screen || give_up greeter

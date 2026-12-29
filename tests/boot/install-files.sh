@@ -44,8 +44,8 @@ while IFS= read -r file; do
 		config/includes.chroot/usr/lib/sddm/* | config/includes.chroot/etc/pam.d/* | \
 		config/includes.chroot/etc/sudoers* | src/vesper-theme/usr/lib/sddm/* | \
 		src/vesper-theme/usr/share/sddm/*) ;;
-	# The package with the boot files.
-	src/vesper-branding/*) ;;
+	# The packages with the boot files and the startup screen.
+	src/vesper-branding/* | src/vesper-startup-screen/* | tools/gen/startupscreen.py) ;;
 	# Welcome, whose first button starts the installer, and how it opens at login.
 	src/vesper-welcome/* | config/hooks/live/0450-* | config/includes.chroot/etc/xdg/autostart/*) ;;
 	# What this test is made of.
