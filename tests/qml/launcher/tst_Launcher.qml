@@ -391,7 +391,6 @@ Item {
             compare(loaded, names.slice(0, s.win.visibleRows));
         }
 
-        // Too long a line: a folder keeps its start and end, a document's text what was found.
         // The launcher, open: "All apps" with 14, and two categories with 3 and 2 of them.
         function openGrid() {
             const launcher = Qt.createComponent("main.qml").createObject(root);
@@ -448,6 +447,9 @@ Item {
             compare(s.win.gridCount, 14); // two rows of six, and two more
             compare(press(s, Qt.Key_Down, Qt.Key_Right), "0:7");
             compare(press(s, Qt.Key_Down), "0:13");
+            // A key that is held down stays there.
+            verify(s.win.moveSelection(Qt.Key_Down, true));
+            compare(where(s), "0:13");
             compare(press(s, Qt.Key_Down), "Files");
             compare(press(s, Qt.Key_Left), "Files");
             compare(press(s, Qt.Key_Down), "Files");
@@ -483,6 +485,37 @@ Item {
             s.launcher.toggle();
             ready(s);
             compare(where(s), "0:0");
+            s.launcher.destroy();
+        }
+
+        function test_enter_on_files_is_not_power() {
+            const s = openGrid();
+            const session = Array.from(s.win.mainItem.data).find(i => i.logoutPrompts !== undefined);
+            let pressed = "";
+            s.files.clicked.connect(() => pressed += "F");
+            s.power.clicked.connect(() => pressed += "P");
+            compare(press(s, Qt.Key_Backtab, Qt.Key_Backtab), "Files");
+            keyClick(Qt.Key_Return);
+            compare(pressed, "F");
+            compare(session.logoutPrompts, 0);
+            verify(!s.win.visible, "the launcher closes");
+            s.launcher.destroy();
+        }
+
+        function test_an_app_installed_meanwhile_leaves_the_button_selected() {
+            const s = openGrid();
+            const model = Array.from(s.launcher.data).find(o => o.apps !== undefined);
+            // A category without apps isn't shown; then it gets one.
+            model.modelForRow(1).clear();
+            model.refresh();
+            compare(press(s, Qt.Key_Tab), "1:0");
+            compare(s.win.gridCount, 2);
+            compare(press(s, Qt.Key_Backtab, Qt.Key_Backtab), "Power");
+            s.win.chip = 1;
+            model.modelForRow(1).append({ display: "new", decoration: "" });
+            model.refresh();
+            compare(s.win.chip, 2, "the same category, one further");
+            compare(where(s), "Power");
             s.launcher.destroy();
         }
 
@@ -532,13 +565,20 @@ Item {
             s.win.pointerAt(Qt.point(at.x, at.y));
             compare(where(s), "0:2");
             verify(tiles() > 0);
-            // And so does a click on a category.
-            press(s, Qt.Key_Backtab);
-            s.win.chip = 1;
-            compare(where(s), "1:0");
+            // And so does a click on a category, also on the one that is shown.
+            const chip = label => find(s.win.mainItem, i => i.label === label && i.click !== undefined);
+            for (const shown of ["0:0", "1:0", "1:0"]) {
+                press(s, Qt.Key_Backtab);
+                while (where(s) !== "Power" && where(s) !== "Files")
+                    press(s, Qt.Key_Backtab);
+                s.win.selected = 0;
+                chip(shown === "0:0" ? "All apps" : "category 1").click();
+                compare(where(s), shown);
+            }
             s.launcher.destroy();
         }
 
+        // Too long a line: a folder keeps its start and end, a document's text what was found.
         function test_where_a_long_line_is_cut_off() {
             const launcher = Qt.createComponent("main.qml").createObject(root);
             const runner = Array.from(launcher.data).find(o => o.runners !== undefined);

@@ -133,11 +133,8 @@ Kicker.DashboardWindow {
         selected = 0;
     }
 
-    onChipChanged: {
-        applyChip();
-        search.forceActiveFocus();
-    }
-
+    // (Also when an app is installed meanwhile, so it leaves the keyboard where it is.)
+    onChipChanged: applyChip()
 
     function attachResults() {
         const model = runnerModel.count > 0 ? runnerModel.modelForRow(0) : null;
@@ -315,7 +312,8 @@ Kicker.DashboardWindow {
         }
     }
 
-    function moveSelection(key) {
+    /// repeated: the key is being held down
+    function moveSelection(key, repeated) {
         if (searching) {
             followSelected();
             const n = resultCount;
@@ -333,8 +331,8 @@ Kicker.DashboardWindow {
             return true;
         }
         const n = gridCount;
-        // Below the last row are the buttons.
-        if (key === Qt.Key_Down && Math.floor(selected / tokens.columns) >= Math.floor((n - 1) / tokens.columns)) {
+        // Below the last row are the buttons. A key held down stops at the last app.
+        if (key === Qt.Key_Down && !repeated && Math.floor(selected / tokens.columns) >= Math.floor((n - 1) / tokens.columns)) {
             filesButton.forceActiveFocus(Qt.TabFocusReason);
             return true;
         }
@@ -572,7 +570,7 @@ Kicker.DashboardWindow {
                                 event.accepted = true;
                                 break;
                             default:
-                                event.accepted = win.moveSelection(event.key);
+                                event.accepted = win.moveSelection(event.key, event.isAutoRepeat);
                             }
                         }
                     }
@@ -627,7 +625,10 @@ Kicker.DashboardWindow {
                         rightPadding: 14
                         focusPolicy: Qt.NoFocus
                         Accessible.name: label
-                        onClicked: win.chip = index
+                        onClicked: {
+                            win.chip = index;
+                            search.forceActiveFocus();
+                        }
                         contentItem: QQC2.Label {
                             text: chipButton.label
                             font.pixelSize: 13
