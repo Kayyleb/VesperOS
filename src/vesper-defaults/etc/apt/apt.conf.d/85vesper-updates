@@ -1,0 +1,18 @@
+// 85vesper-updates
+//
+// An update never stops to ask about a settings file in /etc that somebody changed on this
+// computer: without a terminal nobody can answer, and automatic updates would leave such a
+// package out, a security fix too. The changed file stays, and the update's own is put beside it,
+// with .dpkg-dist after its name. To find those:
+//
+//     find /etc -name '*.dpkg-dist'
+//
+// Files that nobody changed are updated as always.
+//
+// Author: Kayyleb
+// Created: 2026-12-29
+// License: GPL-3.0-or-later
+DPkg::Options {
+	"--force-confdef";
+	"--force-confold";
+};

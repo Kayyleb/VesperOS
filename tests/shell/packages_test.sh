@@ -84,9 +84,10 @@ for package in packages:
 
     # Not /usr/local, and nothing in /etc that dpkg would ask about, but for what is read nowhere
     # else: GRUB's settings, and the programs that start at login.
-    # And what KDE starts with, which an administrator may change there.
+    # And what KDE starts with, which an administrator may change there, and apt's settings.
     in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
-              "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
+              "vesper-defaults": ["etc/apt/apt.conf.d/85vesper-updates"] +
+                                 [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):

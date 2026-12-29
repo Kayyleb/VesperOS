@@ -64,7 +64,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
-| `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, and when Discover first looks for updates. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
+| `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, when Discover first looks for updates, and that updates keep edited settings files without asking. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -294,6 +294,13 @@ misses files that maintainer scripts create).
 - Conffiles: dpkg asks before replacing an edited one, which a desktop user must never
   see. So Vesper's conffiles are ones nobody needs to edit, or drop-ins (`*.d/`) where
   the user adds their own file beside Vesper's. The upgrade test fails on any prompt.
+  For all others, Debian's too, `vesper-defaults` sets apt to keep the edited file and put the new
+  one beside it as `.dpkg-dist` (#250; `find /etc -name '*.dpkg-dist'` finds them). Tried on Debian
+  13 with a file changed on both sides, before and with it: `apt` in a terminal asked, and without
+  an answer stopped with the package half installed; `unattended-upgrade` left the package out and
+  said so only in its log; PackageKit, and so Discover, kept the edited file by itself. With it, all
+  three go through. `dpkg -i` by hand still asks. A program whose new version can't read the old
+  file isn't helped by this.
 - Some defaults are copied into the user's config when applied (a color scheme's colors
   into `~/.config/kdeglobals`, a global theme's settings), and the dock and top bar are
   made once per user at first login. Fixes that must reach existing users come as

@@ -1,3 +1,10 @@
+vesper-defaults (0.1.1-1+deb13) trixie; urgency=medium
+
+  * An update never stops to ask about a settings file in /etc that was
+    changed on this computer: that file stays, and the new one is beside it
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 12:50:00 +0000
+
 vesper-defaults (0.1.0-1+deb13) trixie; urgency=medium
 
   * First package. Until now its files were copied into the image, and the
