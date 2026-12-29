@@ -37,7 +37,7 @@ mkdir -p "$HOME" "$TMPDIR" "$work/qml/searchbutton"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 ui=src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.launcher/contents/ui
 cp "$ui"/*.qml tests/qml/launcher/tst_*.qml "$work/qml/"
-cp src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.searchbutton/contents/ui/main.qml \
+cp src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.searchbutton/contents/ui/*.qml \
     "$work/qml/searchbutton/"
 
 # The one line a stand-in can't take: Plasmoid is an attached object, and QML alone can't

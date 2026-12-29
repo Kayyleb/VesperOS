@@ -426,12 +426,30 @@ PY
 python3 - "$work" <<'PY'
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 work = Path(sys.argv[1]).resolve()
+# Behind the bar's text is the veil and, through it, any picture: at worst one as far from the veil as
+# can be. The text needs 4.5:1 on that (WCAG AA), in both modes.
+def light(color):
+    parts = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in color]
+    return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+
+veil = Path('src/vesper-launcher/usr/share/plasma/plasmoids/org.vesper.searchbutton/contents/ui/Veil.qml').read_text()
+strength = float(re.search(r'readonly property real strength: ([0-9.]+)', veil)[1])
+assert 'veilColor: Kirigami.Theme.alternateBackgroundColor' in veil
+for mode, tokens in json.loads(Path('design/tokens.json').read_text())['modes'].items():
+    text, over = ([int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)] for color in (tokens['text'], tokens['surface']['window_alt']))
+    for name, picture in (('black', 0), ('gray', 0.5), ('white', 1)):
+        pair = sorted((light(text), light([strength * c + (1 - strength) * picture for c in over])))
+        contrast = (pair[1] + 0.05) / (pair[0] + 0.05)
+        assert contrast >= 4.5, f'{mode}: the top bar has {contrast:.2f}:1 on a {name} picture'
+
 image = work / 'image'
 hook = Path('config/hooks/live/0430-vesper-launcher.hook.chroot').resolve()
 env = dict(os.environ, VESPER_ROOT=str(image), PATH=str(work) + os.pathsep + os.environ['PATH'])
@@ -445,7 +463,7 @@ files = {}
 for name, paths in [
     ('org.vesper.launcher', ['metadata.json', 'contents/config/main.xml', 'contents/ui/main.qml',
                              'contents/ui/LauncherWindow.qml', 'contents/ui/Tokens.qml']),
-    ('org.vesper.searchbutton', ['metadata.json', 'contents/ui/main.qml']),
+    ('org.vesper.searchbutton', ['metadata.json', 'contents/ui/main.qml', 'contents/ui/Veil.qml']),
 ]:
     for path in paths:
         relative = applets / name / path

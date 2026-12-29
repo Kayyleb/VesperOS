@@ -3,7 +3,8 @@
 // Top bar search button: opens the Vesper launcher the way the Meta key does, by asking
 // plasmashell to activate its launcher applet (org.vesper.launcher in the dock).
 //
-// It also takes the bar's background away (see the Binding below).
+// It also takes the bar's background away (see the Binding below), and puts a veil behind the icons and
+// the clock instead, so that they can be read on every wallpaper (Veil.qml).
 //
 // Author: Kayyleb
 // Created: 2026-12-10
@@ -30,12 +31,19 @@ PlasmoidItem {
     // and so has one that was set to Opaque in its settings: 1 is that in Plasma's PanelView, the
     // bar's window, whose names are in a module that only plasmashell has. A button that was
     // removed is kept for a while, for Undo, but has no window.
+    readonly property bool clear: !gone && Plasmoid.location === PlasmaCore.Types.TopEdge
+        && Window.window !== null && Window.window.opacityMode !== 1
     Binding {
         target: Plasmoid.containment
         property: "backgroundHints"
         value: PlasmaCore.Types.NoBackground
-        when: !root.gone && Plasmoid.location === PlasmaCore.Types.TopEdge
-            && root.Window.window !== null && root.Window.window.opacityMode !== 1
+        when: root.clear
+    }
+    // The button is the first of the bar's widgets, after the empty space.
+    Veil {
+        parent: root.Window.window ? root.Window.window.contentItem : null
+        visible: root.clear
+        beside: root
     }
     // A Binding gives the old value back when its condition ends, but not when it is deleted.
     property bool gone: false
