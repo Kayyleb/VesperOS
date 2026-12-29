@@ -87,10 +87,12 @@ assert said is None, said
 PY
 	cmp "$work/before" "$grub/grub" || fail 'the installer changed /etc/default/grub'
 }
-# What GRUB gets, read as grub-mkconfig does.
+# What GRUB gets, read as grub-mkconfig does: it has this one value before it reads the files.
 gets() {
-	sh -ec '. "$0/grub"; for x in "$0"/grub.d/*.cfg; do . "$x"; done
-		echo "$GRUB_CMDLINE_LINUX_DEFAULT|$GRUB_DISTRIBUTOR|$GRUB_DISABLE_OS_PROBER|$GRUB_TIMEOUT"' "$grub"
+	rm -rf /etc/default/grub /etc/default/grub.d
+	cp -R "$grub/grub" "$grub/grub.d" /etc/default/
+	sh -ec 'GRUB_DISABLE_OS_PROBER=true; . "$0/grub"; for x in "$0"/grub.d/*.cfg; do . "$x"; done
+		echo "$GRUB_CMDLINE_LINUX_DEFAULT|$GRUB_DISTRIBUTOR|$GRUB_DISABLE_OS_PROBER|$GRUB_TIMEOUT"' /etc/default
 }
 is() { said=$(gets); [ "$said" = "$1" ] || fail "GRUB gets: $said, not $1"; }
 settings yes

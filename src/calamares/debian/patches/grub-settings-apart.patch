@@ -2,7 +2,7 @@ Description: The boot menu's settings go into a file of their own
  With "prefer_grub_d" Calamares writes /etc/default/grub.d/00calamares, but grub-mkconfig reads
  only names that end in .cfg there. Newer versions of Calamares have the right name too.
  The file is read after /etc/default/grub. It adds the kernel's parameters to those there, and
- sets a default only where there is none, so that changing /etc/default/grub still works.
+ sets a default only where that file has none, so that changing /etc/default/grub still works.
 Author: Vesper <vesper@example.invalid>
 Forwarded: no
 Last-Update: 2026-12-29
@@ -19,17 +19,16 @@ Last-Update: 2026-12-29
  
      if not os.path.exists(default_dir):
          try:
-@@ -122,6 +123,28 @@
-                     print(f"{dict_key}={dict_val}", file=grub_file)
- 
+@@ -124,6 +125,29 @@
      os.remove(default_grub_orig)
-+
-+
+ 
+ 
 +def write_grub_d(config_file, grub_config_items, defaults):
 +    """
 +    Writes a file of its own in /etc/default/grub.d, which is read after /etc/default/grub.
 +    What somebody writes there later must still count: the kernel's parameters are added to
-+    those, and a default is only for what is not set.
++    those, and a default is only for what that file doesn't set. (Whether a variable is set
++    doesn't tell: grub-mkconfig has values of its own before it reads the files.)
 +
 +    :param config_file: The absolute path to the file
 +    :param grub_config_items: A dict holding the key value pairs, quoted for the shell
@@ -42,13 +41,15 @@ Last-Update: 2026-12-29
 +                if value != "''":
 +                    grub_file.write(f'{key}="${key} "{value}\n')
 +            elif key in defaults:
-+                grub_file.write(f'[ -n "${{{key}+set}}" ] || {key}={value}\n')
++                grub_file.write(f"grep -qs '^[[:space:]]*{key}=' /etc/default/grub || {key}={value}\n")
 +            else:
 +                grub_file.write(f"{key}={value}\n")
- 
- 
++
++
  def modify_grub_default(partitions, root_mount_point, distributor):
-@@ -288,7 +311,10 @@
+     """
+     Configures '/etc/default/grub' for hibernation and plymouth.
+@@ -288,7 +312,10 @@
      if cryptdevice_params and not unencrypted_separate_boot:
          grub_config_items["GRUB_ENABLE_CRYPTODISK"] = "y"
  
