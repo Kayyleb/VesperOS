@@ -5,7 +5,8 @@
 # the place of a third system. Fails if either fails; both are always waited for, and stopped if
 # this is stopped. After 40 minutes each is told to end, while there is still time for its pictures.
 #
-# INSTALL_TEST (default install-test.sh beside this script) is what runs; tests use it.
+# INSTALL_TEST (default install-test.sh beside this script) is what runs, and INSTALL_LIMIT
+# (default 2400) its seconds; the tests use both.
 #
 # Author: Kayyleb
 # Created: 2026-12-28

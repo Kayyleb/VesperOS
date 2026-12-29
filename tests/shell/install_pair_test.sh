@@ -95,7 +95,19 @@ if name == "INT":
     os.killpg(pair.pid, signal.SIGINT)
 elif name == "TERM":
     pair.send_signal(signal.SIGTERM)
-sys.exit(pair.wait(timeout=30))
+code = pair.wait(timeout=30)
+# Its clock ends a moment later. Nothing else is in this group.
+end = time.monotonic() + 10
+while time.monotonic() < end:
+    try:
+        os.killpg(pair.pid, 0)
+    except ProcessLookupError:
+        sys.exit(code)
+    except PermissionError: # macOS: they have ended, and nobody has collected them yet
+        pass
+    time.sleep(0.05)
+os.killpg(pair.pid, signal.SIGKILL)
+sys.exit("its clock goes on")
 END
 	[ "$code" = 143 ] || fail "$signal gave $code: $(cat "$work/said")"
 	for kind in beside replace; do
@@ -105,9 +117,13 @@ END
 	[ -z "$(ls -A "$work/temp")" ] || fail "$signal: it left its log behind"
 done
 
-# What watched the time is gone too.
-ps -A -o args= >"$work/programs"
-! grep -Ex 'sleep (2417|3|60)' "$work/programs" || fail 'its clock goes on'
+# After the ordinary runs the clock is gone too; it may take a moment. Nobody else sleeps 2417 s.
+n=0
+while ps -A -o args= >"$work/programs" && grep -qx 'sleep 2417' "$work/programs"; do
+	n=$((n + 1))
+	[ "$n" -le 50 ] || fail 'a clock goes on after an ordinary run'
+	sleep 0.1
+done
 
 code=0
 sh tests/boot/install-pair.sh one two >/dev/null 2>&1 || code=$?
