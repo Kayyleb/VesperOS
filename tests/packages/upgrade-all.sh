@@ -69,11 +69,13 @@ if [ -n "$old" ]; then
 	done
 	[ -n "$differ" ] || fail "$old has the same packages as $new"
 else
-	# (If a package ever needs a version of another one of ours, this has to drop that.)
+	# What one of them asks of another's version is lowered with it: "needs at least" and "breaks
+	# earlier than" 0~older fit the others here.
 	for deb in "$work"/new/*.deb; do
 		rm -rf "$work/open"
 		dpkg-deb -R "$deb" "$work/open"
-		sed -i 's/^Version: .*/Version: 0~older/' "$work/open/DEBIAN/control"
+		sed -i -e 's/^Version: .*/Version: 0~older/' \
+			-e 's/\(vesper-[a-z-]*\) (\([<>=]*\) [^)]*)/\1 (\2 0~older)/g' "$work/open/DEBIAN/control"
 		dpkg-deb -b --root-owner-group "$work/open" "$work/old" >/dev/null
 	done
 fi
