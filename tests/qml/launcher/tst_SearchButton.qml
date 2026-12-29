@@ -128,6 +128,14 @@ Item {
             compare(behind.x, 0);
             compare(behind.width, 120 + behind.softSide);
             behind.mirrored = false;
+            // Something around it moves, which its own cell doesn't tell.
+            const around = Qt.createQmlObject("import QtQuick; Item { x: 30 }", bar.contentItem);
+            cell.parent = around;
+            compare(behind.x, 130 - behind.softSide);
+            around.x = 40;
+            compare(behind.x, 140 - behind.softSide);
+            cell.parent = bar.contentItem;
+            around.destroy();
             // Removed in Plasma's menu, and Undo.
             button.parent = null;
             tryVerify(() => !behind.visible);
@@ -170,11 +178,12 @@ Item {
             behind.Kirigami.Theme.backgroundColor = "#400000";
             tryVerify(() => Math.abs(grabImage(behind).red(middle, 10) - 64 * behind.strength) < 3, 5000, "the old color");
             // Wider while the bar is opaque: soft where the new end is, once it is seen again.
+            behind.Kirigami.Theme.backgroundColor = "#ff0000";
+            tryVerify(() => Math.abs(share(middle, 10) - behind.strength) < 0.02);
             bar.opacityMode = 1;
             cell.x = 200;
             wait(50);
             bar.opacityMode = 0;
-            behind.Kirigami.Theme.backgroundColor = "#ff0000";
             tryVerify(() => Math.abs(share(behind.softSide, 10) - behind.strength) < 0.02 && share(0, 10) < 0.05);
             // And from right to left.
             behind.mirrored = true;
