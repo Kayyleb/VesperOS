@@ -17,8 +17,12 @@ chmod 755 "$work"
 server=
 trap 'rm -rf "$work"; rm -f /etc/apt/sources.list.d/test-repository.sources; [ -z "$server" ] || kill "$server"' EXIT
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends python3 gpg gpg-agent dpkg-dev >"$work/log" 2>&1 || { cat "$work/log"; fail 'the tools'; }
-repo() { python3 -IB tools/repo/repository.py "$@" >"$work/said" 2>&1 || { cat "$work/said" >&2; fail "repository.py $*"; }; }
+apt-get install -y -qq --no-install-recommends python3 gpg gpg-agent gpgv dpkg-dev >"$work/log" 2>&1 || { cat "$work/log"; fail 'the tools'; }
+# repo COMMAND…, with the public key for the commands that ask for it
+repo() {
+	case $1 in start | check | sign | publish | reuse) set -- "$@" --keyring "$work/good.gpg" ;; esac
+	python3 -IB tools/repo/repository.py "$@" >"$work/said" 2>&1 || { cat "$work/said" >&2; fail "repository.py $*"; }
+}
 
 # ---- keys: a main key that only makes the signing key, as the real one ----
 export GNUPGHOME="$work/keys"
@@ -39,6 +43,7 @@ mkdir "$work/dist"
 for file in "$dir"/vesper-*; do
 	case $file in *_all.deb | *_amd64.deb | *.dsc | *.tar.*) cp "$file" "$work/dist/" ;; esac
 done
+repo start "$work/www" "$work/repo" --first
 repo add "$work/repo" trixie-testing "$work/dist"
 repo release "$work/repo"
 repo sign "$work/repo" "$key!"
@@ -97,8 +102,7 @@ echo code >"$work/next/vesper-theme_99.tar"
 size=$(wc -c <"$work/next/vesper-theme_99.tar") sum=$(sha256sum "$work/next/vesper-theme_99.tar" | cut -d' ' -f1)
 printf 'Format: 1.0\nSource: vesper-theme\nBinary: vesper-theme\nArchitecture: all\nVersion: 99-1\nMaintainer: T <t@example.invalid>\nChecksums-Sha256:\n %s %s vesper-theme_99.tar\nFiles:\n 0 0 x\n' \
 	"$sum" "$size" >"$work/next/vesper-theme_99-1.dsc"
-mkdir "$work/second"
-cp -R "$work/www/dists" "$work/second/"
+repo start "$work/www" "$work/second"
 repo add "$work/second" trixie-testing "$work/next"
 repo release "$work/second"
 repo sign "$work/second" "$key!"
@@ -114,21 +118,36 @@ update || { cat "$work/log" >&2; fail 'the next release'; }
 echo 'update-repository: a cut-off upload changes nothing, and the rest of it brings the new version'
 
 # ---- what apt must refuse ----
-# refused WORDS DAYS-AGO KEY
+# refused WORDS: apt refuses what is published now, for this reason
 refused() {
-	rm -rf "$work/bad"
-	mkdir "$work/bad"
-	cp -R "$work/www/dists" "$work/bad/"
-	repo release "$work/bad" --now "$(date -u -d "$2 days ago" +%Y-%m-%dT%H:%M:%S)"
-	repo sign "$work/bad" "$3!"
-	cp "$work/bad/dists/trixie-testing/InRelease" "$work/www/dists/trixie-testing/InRelease"
 	if update; then fail "apt accepts it: $1"; fi
 	grep -qi "$1" "$work/log" || { cat "$work/log" >&2; fail "apt refuses it for another reason than: $1"; }
 }
-refused 'expired' 22 "$key"
-refused 'not signed\|NO_PUBKEY\|missing key\|Missing key' 0 "$other"
-cp "$work/after" "$work/www/dists/trixie-testing/InRelease"
-echo '# more' >>"$work/www/dists/trixie-testing/main/binary-amd64/Packages"
+signed=$work/www/dists/trixie-testing/InRelease
+then=$(date -u -d '22 days ago' +%Y-%m-%dT%H:%M:%S)
+cp -R "$work/repo" "$work/old"
+repo release "$work/old" --now "$then"
+repo sign "$work/old" "$key!" --now "$then"
+cp "$work/old/dists/trixie-testing/InRelease" "$signed"
+refused 'expired'
+# And the tool: an expired state, one that somebody else signed, a changed one.
+unwilling() { # WORDS COMMAND…
+	words=$1
+	shift
+	if python3 -IB tools/repo/repository.py "$@" --keyring "$work/good.gpg" >"$work/said" 2>&1; then fail "repository.py $*: it does it"; fi
+	grep -q "$words" "$work/said" || { cat "$work/said" >&2; fail "repository.py $*: it refuses for another reason than: $words"; }
+}
+unwilling 'was valid until' start "$work/www" "$work/third"
+unwilling 'no valid signature' sign "$work/repo" "$other!"
+gpg --batch --yes --quiet --local-user "$other!" --output "$signed" --clearsign "$work/www/dists/trixie-testing/Release"
+refused 'not signed\|NO_PUBKEY\|missing key'
+unwilling 'no valid signature' start "$work/www" "$work/third"
+sed 's/^Origin: .*/Origin: Other/' "$work/after" >"$signed"
+refused 'manipulated\|BADSIG'
+unwilling 'no valid signature' start "$work/www" "$work/third"
+cp "$work/after" "$signed"
 for list in "$work"/www/dists/trixie-testing/main/binary-amd64/by-hash/SHA256/*; do echo '# more' >>"$list"; done
-if update; then fail 'apt accepts a changed list'; fi
+echo '# more' >>"$work/www/dists/trixie-testing/main/binary-amd64/Packages"
+refused 'hash sum mismatch\|unexpected size'
+unwilling 'is not the one that was signed' start "$work/www" "$work/third"
 echo 'update-repository: ok'
