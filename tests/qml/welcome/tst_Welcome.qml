@@ -874,15 +874,20 @@ Item {
                 verify(button("mode-light").mapToItem(flick, 0, 0).y >= 0, "and back to the cards")
             }
 
-            function test_look_says_when_a_change_fails() {
+            function test_look_says_when_a_change_fails_data() {
+                return [{ tag: "with an error", how: "exit 1", is: "Neutral" },
+                        { tag: "without saying so", how: "exit 0", is: "Neutral" },
+                        { tag: "after it was half done", how: "echo $mode $accent >$state; exit 1", is: "Sage" }]
+            }
+            function test_look_says_when_a_change_fails(data) {
                 openLook("light", "neutral")
-                app.run("touch \"$WELCOME_TEST_DIR/look.broken\"")
+                app.run("{ echo '" + data.how + "' >\"$WELCOME_TEST_DIR/look.broken\"; }")
                 wait(500)
                 mouseClick(button("accent-sage"))
                 compare(picked("accents"), ["Sage"])
                 tryVerify(() => settled(), 5000)
                 verify(look.failed)
-                compare(picked("accents"), ["Neutral"], "it shows what is set")
+                compare(picked("accents"), [data.is], "it shows what is set")
                 verify(button("accentName").text.indexOf("didn't work") >= 0)
                 compare(asked.count, 1, "and doesn't try for ever")
                 app.run("rm \"$WELCOME_TEST_DIR/look.broken\"")

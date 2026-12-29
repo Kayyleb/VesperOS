@@ -75,7 +75,7 @@ for prog in kcmshell6 kioclient vesper-settings vesper-welcome; do
     chmod +x "$work/bin/$prog"
 done
 # One that keeps the mode and the accent in a file, takes a moment for a change as the real one
-# does, and fails while there is look.broken.
+# does, and fails while there is look.broken, in the way that file says (shell).
 cat >"$work/bin/vesper-appearance" <<'FAKE'
 #!/bin/sh
 state=$WELCOME_TEST_DIR/look.state
@@ -90,7 +90,7 @@ while [ $# -gt 0 ]; do
     shift 2
 done
 sleep 0.3
-[ ! -e "$WELCOME_TEST_DIR/look.broken" ] || exit 1
+[ ! -e "$WELCOME_TEST_DIR/look.broken" ] || . "$WELCOME_TEST_DIR/look.broken"
 echo "$mode $accent" >"$state"
 FAKE
 chmod +x "$work/bin/vesper-appearance"
