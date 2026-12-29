@@ -98,12 +98,12 @@ called **Vesper**.
   partition), and warns before it starts if Vesper can't share an EFI partition with a system
   already there.
 
-Planned next: optional on-device AI. To help choose its hardware tiers,
-`python3 tools/bench/ai-bench.py` measures local models on a Linux machine and writes a report
-that stays on the machine unless you share it. Vesper's own parts don't update on an
-installed system yet (Debian's, Brave's and Flathub's do): reinstall from a new ISO for
-now. The plan to fix that is in [`docs/plans/updates.md`](docs/plans/updates.md).
-See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+Planned next: a first test release, with updates for Vesper's own parts. They don't update on an
+installed system yet (Debian's, Brave's and Flathub's do), so reinstall from a new ISO for now;
+the plan is in [`docs/plans/updates.md`](docs/plans/updates.md). Optional on-device AI comes after
+that. To help choose its hardware tiers, `python3 tools/bench/ai-bench.py` measures local models
+on a Linux machine and writes a report that stays on the machine unless you share it.
+The whole way to version 1: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Try it
 
