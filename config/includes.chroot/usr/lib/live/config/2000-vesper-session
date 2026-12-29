@@ -3,7 +3,7 @@
 #
 # Vesper live session: no automatic screen lock, dimming, display off or sleep, so
 # someone trying the system or running the installer is not locked out or put to sleep,
-# and no update notifier.
+# no update notifier, and back to the desktop by itself when the session ends.
 #
 # live-config runs every file in /usr/lib/live/config at boot, only when the kernel
 # command line has boot=live, before the display manager starts. The settings go into
@@ -68,6 +68,22 @@ then
 		"$notifier" >"$notifier.vesper"  # on its own line: "&&" would hide a failure from set -e
 	mv "$notifier.vesper" "$notifier"
 fi
+
+# SDDM logs in by itself once (live-config's 0085-sddm says who), and after that shows the
+# login screen, whose password nobody trying the system knows. So every time.
+mkdir -p "$root/etc/sddm.conf.d"
+cat > "$root/etc/sddm.conf.d/vesper-live.conf" <<'CONF'
+[Autologin]
+Relogin=true
+CONF
+
+# "Switch User" asks SDDM for a second login screen. It would log the same user in there too, on
+# a screen that probably stays empty. With this KDE doesn't offer it.
+cat >> "$root/etc/xdg/kdeglobals" <<'CONF'
+
+[KDE Action Restrictions]
+action/start_new_session=false
+CONF
 
 # CI's boot test knows the desktop by the colors of the generated wallpaper. When a picture
 # from default-wallpapers/ is the default, show the generated one in that test only: QEMU

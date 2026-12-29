@@ -70,6 +70,11 @@ KeepSuspend=battery
 KeepDisplay=other
 INI
 
+cat >"$work/kdeglobals" <<'INI'
+[General]
+ColorScheme=VesperLightNeutral
+INI
+
 cat >"$work/org.kde.discover.notifier.desktop" <<'INI'
 [Desktop Entry]
 Type=Application
@@ -92,7 +97,7 @@ run_session() {
     mkdir -p "$root"
     if [ "$fixture" = seeded ]; then
         mkdir -p "$xdg/autostart"
-        cp "$work/kscreenlockerrc" "$work/powerdevilrc" "$xdg"
+        cp "$work/kscreenlockerrc" "$work/powerdevilrc" "$work/kdeglobals" "$xdg"
         cp "$work/org.kde.discover.notifier.desktop" "$xdg/autostart"
     fi
 
@@ -210,8 +215,15 @@ for case_dir in sorted(work.glob("*/root")):
     require(all(group[:1] != ("LowBattery",) for group in power_groups),
             f"{power} contains a LowBattery group")
 
+    login = case_dir / "etc/sddm.conf.d/vesper-live.conf"
+    require(kde_ini(login) == {(): {}, ("Autologin",): {"Relogin": "true"}},
+            f"{login}: expected only Relogin=true, got {login.read_text()!r}")
+    # KDE's own name for "Switch User", which would log in a second time.
+    check_values(xdg / "kdeglobals", kde_ini(xdg / "kdeglobals"), ("KDE Action Restrictions",),
+                 **{"action/start_new_session": "false"})
+
     if case_dir.parent.name.endswith("-seeded"):
-        for path in (locker, power):
+        for path in (locker, power, xdg / "kdeglobals"):
             original = (work / path.name).read_bytes()
             require(path.read_bytes().startswith(original), f"{path} lost its original byte prefix")
         check_values(locker, locker_groups, ("General",), KeepGeneral="locker")
