@@ -310,7 +310,7 @@ Kirigami.ScrollablePage {
                 docs: count(m.content_docs),
                 pending: count(m.content_pending),
                 failed: count(m.content_failed),
-                // All that couldn't be read, for any reason. An older daemon gives only `failed`.
+                // Those that couldn't be read and have a reason. An older daemon gives only `failed`.
                 unread: count(m.content_unread),
                 bytes: count(m.content_bytes),
                 maxBytes: count(m.content_max_bytes)
@@ -986,11 +986,17 @@ Kirigami.ScrollablePage {
                     note = { type: Kirigami.MessageType.Information, text: "The list isn't ready yet. Try again in a moment." };
                 unread = null;
             } else {
-                // A new list starts at its top: back to where the last one was.
+                // A new list starts at its top: back to the file somebody was at, and to where that
+                // was in view. (Files may have come in before it.)
+                const old = unread !== null ? unread.files : [];
+                const was = Math.max(0, unreadList.currentIndex);
                 const at = unread !== null ? unreadList.contentY : 0;
                 unread = list;
                 unreadList.forceLayout();
-                unreadList.contentY = Math.max(0, Math.min(at, unreadList.contentHeight - unreadList.height));
+                const now = was < old.length ? list.files.findIndex(f => f.path === old[was].path) : -1;
+                unreadList.currentIndex = now >= 0 ? now : Math.min(was, list.files.length - 1);
+                unreadList.contentY = Math.max(0, Math.min(at + (now >= 0 ? now - was : 0) * unreadList.rowHeight,
+                                                           unreadList.contentHeight - unreadList.height));
             }
         });
     }

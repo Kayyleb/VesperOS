@@ -780,8 +780,8 @@ What removes a text:
     `content_bytes`, `content_max_bytes`, and `content_reason` (for example "PDF needs
     Landlock").
   - `UnreadDocuments()` gives the files that can't be found by their text (#235): `paths` and
-    `reasons` (`as`, one for each path), `more` and `unnamed` (`t`). `Status()` has their number as
-    `content_unread`.
+    `reasons` (`as`, one for each path), `more` and `unnamed` (`t`). `Status()` has the number of
+    those with a reason as `content_unread`.
   - `SetContent(b)`, `SetContentTypes(as)`, `AddContentExclude(s)`,
     `RemoveContentExclude(s)`, `SetContentMaxMb(u)`, `SetContentSnippets(b)`, `ReadContentNow()`. They follow the
     M3 path rules and error names, with no path or text in error messages, and refuse
@@ -1027,7 +1027,10 @@ Every step's PR updates the README for what it ships, and only that.
    - files that wait to be read, an error of the disk too, are under "waits to be read";
    - a sandboxed app is refused, as for the lists of folders;
    - the readers of PDFs, office documents and books have a new version (`Group::version`), so those
-     files are read once more: until now, those with a password were `skipped`;
+     files are read once more: until now, those with a password were `skipped`. As with every such
+     change, an index that is nearly full may lose its oldest texts then, as the words of the old
+     ones take up room until they are cleaned out; and a file older than what a full index has isn't
+     read again before there is room;
    - the page doesn't change the list while the keyboard is in it, only after that.
 6. **PDF** (#120): `pdf.rs`, `tests/pdf.rs`. `poppler-utils` and `poppler-data` in the package list (the 0440 hook checks
    `pdftotext`); the `pdf` group through its own worker with its Landlock grant; refused when
