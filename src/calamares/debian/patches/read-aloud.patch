@@ -1,9 +1,10 @@
 Description: A screen reader can say what the installer shows
  1. Every typed letter came back from the configuration as a new text of the field, so the whole
- password was spoken after each one; and Qt hands the letters of passwords to screen readers. 2. Fields without a name were read as their hint, with its HTML
- tags; choices were read with tags too. 3. The language box, the keyboard's boxes and lists had no
- name, and two buttons sounded the same. 4. What is wrong with a password wasn't said. 5. Nothing at
- all was said on the summary page, where the next key starts the installation, and on the last page.
+ password was spoken after each one; and Qt hands the letters of passwords to screen readers.
+ 2. Fields without a name were read as their hint, with its HTML tags; choices were read with tags
+ too. 3. The language box, the keyboard's boxes and lists had no name, and two buttons sounded the
+ same. 4. What is wrong with a password wasn't said. 5. Nothing at all was said on the summary page,
+ where the next key starts the installation, and on the last page.
  .
  A screen reader gets dots for a password now. Names come from texts that Calamares has already;
  where a language has no translation of one, it is English. The blocks of the summary can be reached
@@ -323,6 +324,58 @@ Last-Update: 2026-12-29
      m_drivesLabel->setText( tr( "Select storage de&vice:", "@label" ) );
      m_previewBeforeLabel->setText( tr( "Current:", "@label" ) );
      m_previewAfterLabel->setText( tr( "After:", "@label" ) );
+--- a/src/modules/partition/gui/EncryptWidget.cpp
++++ b/src/modules/partition/gui/EncryptWidget.cpp
+@@ -17,6 +17,8 @@
+ #include "utils/Gui.h"
+ #include "utils/Retranslator.h"
+ 
++#include <QAccessible>
++
+ constexpr int ZFS_MIN_LENGTH = 8;
+ 
+ /** @brief Does this system support whole-disk encryption?
+@@ -36,6 +38,20 @@
+     return true;
+ }
+ 
++/** @brief Empties the fields without telling a screen reader what was in them
++ *
++ * Qt sends the removed text itself. The handler in CalamaresApplication.cpp only makes dots of
++ * it while the field has the focus, and here the check box or a list has it.
++ */
++static void
++clearQuietly( QLineEdit* passphrase, QLineEdit* confirm )
++{
++    const auto handler = QAccessible::installUpdateHandler( []( QAccessibleEvent* ) {} );
++    passphrase->clear();
++    confirm->clear();
++    QAccessible::installUpdateHandler( handler );
++}
++
+ EncryptWidget::EncryptWidget( QWidget* parent )
+     : QWidget( parent )
+     , m_ui( new Ui::EncryptWidget )
+@@ -86,8 +102,7 @@
+ void
+ EncryptWidget::reset( bool checkVisible )
+ {
+-    m_ui->m_passphraseLineEdit->clear();
+-    m_ui->m_confirmLineEdit->clear();
++    clearQuietly( m_ui->m_passphraseLineEdit, m_ui->m_confirmLineEdit );
+ 
+     m_ui->m_encryptCheckBox->setChecked( false );
+ 
+@@ -210,8 +225,7 @@
+     m_ui->m_passphraseLineEdit->setVisible( visible );
+     m_ui->m_confirmLineEdit->setVisible( visible );
+     m_ui->m_iconLabel->setVisible( visible );
+-    m_ui->m_passphraseLineEdit->clear();
+-    m_ui->m_confirmLineEdit->clear();
++    clearQuietly( m_ui->m_passphraseLineEdit, m_ui->m_confirmLineEdit );
+     m_ui->m_iconLabel->clear();
+ 
+     updateState();
 --- a/src/modules/summary/SummaryPage.cpp
 +++ b/src/modules/summary/SummaryPage.cpp
 @@ -26,6 +26,7 @@
@@ -412,7 +465,7 @@ Last-Update: 2026-12-29
  /** @brief Add an error message and pixmap to a label. */
  static inline void
  labelError( QLabel* pix, QLabel* label, Calamares::ImageType icon, const QString& message )
-@@ -77,6 +82,40 @@
+@@ -77,6 +82,41 @@
      }
  }
  
@@ -436,7 +489,8 @@ Last-Update: 2026-12-29
 +/** @brief Tells a screen reader what @p edit is, and what is wrong with it or else its hint
 + *
 + * Without a name it would read the hint instead, with the tags in it. What is wrong changes while
-+ * somebody types. It would be said between the letters, so it waits until they leave the field or press Enter (@p isDone).
++ * somebody types. It would be said between the letters, so it waits until they leave the field or
++ * press Enter (@p isDone).
 + */
 +static inline void
 +describe( QLineEdit* edit, const QString& name, const QLabel* error, bool isDone = false )
@@ -453,7 +507,7 @@ Last-Update: 2026-12-29
  UsersPage::UsersPage( Config* config, QWidget* parent )
      : QWidget( parent )
      , ui( new Ui::Page_UserSetup )
-@@ -87,18 +126,24 @@
+@@ -87,18 +127,24 @@
      // Connect signals and slots
      ui->textBoxUserPassword->setText( config->userPassword() );
      connect( ui->textBoxUserPassword, &QLineEdit::textChanged, config, &Config::setUserPassword );
@@ -482,7 +536,7 @@ Last-Update: 2026-12-29
      connect( config, &Config::rootPasswordStatusChanged, this, &UsersPage::reportRootPasswordStatus );
  
      ui->textBoxFullName->setText( config->fullName() );
-@@ -133,7 +178,7 @@
+@@ -133,7 +179,7 @@
  
      ui->textBoxLoginName->setText( config->loginName() );
      connect( ui->textBoxLoginName, &QLineEdit::textEdited, config, &Config::setLoginName );
@@ -491,7 +545,7 @@ Last-Update: 2026-12-29
      connect( config, &Config::loginNameStatusChanged, this, &UsersPage::reportLoginNameStatus );
  
      ui->checkBoxDoAutoLogin->setChecked( m_config->doAutoLogin() );
-@@ -174,6 +219,32 @@
+@@ -174,6 +220,32 @@
      connect( ui->domainPasswordField, &QLineEdit::textChanged, config, &Config::setActiveDirectoryAdminPassword );
      connect( ui->ipAddressField, &QLineEdit::textChanged, config, &Config::setActiveDirectoryIP );
  
@@ -524,7 +578,7 @@ Last-Update: 2026-12-29
      CALAMARES_RETRANSLATE_SLOT( &UsersPage::retranslate );
  
      onReuseUserPasswordChanged( m_config->reuseUserPasswordForRoot() );
-@@ -209,6 +280,9 @@
+@@ -209,6 +281,9 @@
                                                "accounts after installation.</small>" ) );
      }
  
@@ -534,7 +588,7 @@ Last-Update: 2026-12-29
      const auto up = m_config->userPasswordStatus();
      reportUserPasswordStatus( up.first, up.second );
      const auto rp = m_config->rootPasswordStatus();
-@@ -235,12 +309,14 @@
+@@ -235,12 +310,14 @@
  UsersPage::reportLoginNameStatus( const QString& status )
  {
      labelStatus( ui->labelUsername, ui->labelUsernameError, m_config->loginName(), status );
@@ -549,7 +603,7 @@ Last-Update: 2026-12-29
  }
  
  static inline void
-@@ -265,12 +341,20 @@
+@@ -265,12 +342,20 @@
  UsersPage::reportRootPasswordStatus( int validity, const QString& message )
  {
      passwordStatus( ui->labelRootPassword, ui->labelRootPasswordError, validity, message );

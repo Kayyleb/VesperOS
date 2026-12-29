@@ -2,7 +2,7 @@ calamares (3.3.14-1+deb13p6) trixie; urgency=medium
 
   * With a screen reader, the installer's fields and choices are read by their
     names, without HTML tags; the summary and the last page can be heard; what
-    is wrong with a password is said, and the password itself no longer is
+    is wrong with a password is said, and the password itself is read as dots
     (read-aloud.patch).
 
  -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 10:17:17 +0000
