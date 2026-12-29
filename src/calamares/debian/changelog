@@ -1,3 +1,12 @@
+calamares (3.3.14-1+deb13p6) trixie; urgency=medium
+
+  * With a screen reader, the installer's fields and choices are read by their
+    names, without HTML tags; the summary and the last page can be heard; what
+    is wrong with a password is said, and the password itself no longer is, as
+    a whole, after every letter (read-aloud.patch).
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 10:17:17 +0000
+
 calamares (3.3.14-1+deb13p5) trixie; urgency=medium
 
   * The installer no longer closes by itself on the partition page: after

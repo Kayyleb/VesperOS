@@ -1,0 +1,484 @@
+Description: A screen reader can say what the installer shows
+ 1. Every typed letter came back from the configuration as a new text of the field, so the whole
+ password was spoken after each one. 2. Fields without a name were read as their hint, with its HTML
+ tags; choices were read with tags too. 3. The language box, the keyboard's boxes and lists had no
+ name, and two buttons sounded the same. 4. What is wrong with a password wasn't said. 5. Nothing at
+ all was said on the summary page, where the next key starts the installation, and on the last page.
+ .
+ Names come from texts that are translated already. The blocks of the summary can be reached with
+ Tab. "About" is a button and no longer a check box.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-29
+
+--- a/src/calamares/CalamaresWindow.cpp
++++ b/src/calamares/CalamaresWindow.cpp
+@@ -159,7 +159,6 @@
+                 QCoreApplication::translate( "calamares-sidebar", "Show information about Calamares", "@tooltip" ) ); );
+         extraButtons->addWidget( aboutDialog );
+         aboutDialog->setFlat( true );
+-        aboutDialog->setCheckable( true );
+         QObject::connect( aboutDialog, &QPushButton::clicked, debug, &Calamares::DebugWindowManager::about );
+     }
+     if ( debug && debug->enabled() )
+--- a/src/libcalamaresui/ViewManager.cpp
++++ b/src/libcalamaresui/ViewManager.cpp
+@@ -361,6 +361,7 @@
+ 
+         m_currentStep++;
+ 
++        nameThePage();
+         m_stack->setCurrentIndex( m_currentStep );  // Does nothing if out of range
+         step->onLeave();
+ 
+@@ -395,6 +396,12 @@
+ }
+ 
+ void
++ViewManager::nameThePage()
++{
++    m_stack->setAccessibleName( currentStepValid() ? m_steps.at( m_currentStep )->prettyName() : QString() );
++}
++
++void
+ ViewManager::updateButtonLabels()
+ {
+     const auto* const settings = Calamares::Settings::instance();
+@@ -463,6 +470,7 @@
+     if ( step->isAtBeginning() && m_currentStep > 0 )
+     {
+         m_currentStep--;
++        nameThePage();
+         m_stack->setCurrentIndex( m_currentStep );
+         step->onLeave();
+         m_steps.at( m_currentStep )->onActivate();
+--- a/src/libcalamaresui/ViewManager.h
++++ b/src/libcalamaresui/ViewManager.h
+@@ -245,6 +245,8 @@
+ 
+     void insertViewStep( int before, ViewStep* step );
+     void updateButtonLabels();
++    /// A screen reader says this name when the page changes
++    void nameThePage();
+     void updateCancelEnabled( bool enabled );
+     void updateBackAndNextVisibility( bool visible );
+ 
+--- a/src/libcalamaresui/widgets/PrettyRadioButton.cpp
++++ b/src/libcalamaresui/widgets/PrettyRadioButton.cpp
+@@ -17,6 +17,7 @@
+ #include <QGridLayout>
+ #include <QHBoxLayout>
+ #include <QLabel>
++#include <QTextDocumentFragment>
+ 
+ namespace Calamares
+ {
+@@ -50,6 +51,14 @@
+ PrettyRadioButton::setText( const QString& text )
+ {
+     m_label->setText( text );
++
++    // A screen reader would read the tags of the label aloud. The first line says what it is.
++    const QString plain = Qt::mightBeRichText( text ) ? QTextDocumentFragment::fromHtml( text ).toPlainText() : text;
++    for ( QWidget* widget : { static_cast< QWidget* >( m_label ), static_cast< QWidget* >( m_radio ) } )
++    {
++        widget->setAccessibleName( plain.section( '\n', 0, 0 ) );
++        widget->setAccessibleDescription( plain.section( '\n', 1 ) );
++    }
+ }
+ 
+ 
+--- a/src/modules/finished/FinishedPage.cpp
++++ b/src/modules/finished/FinishedPage.cpp
+@@ -20,6 +20,7 @@
+ #include "utils/Retranslator.h"
+ 
+ #include <QFocusEvent>
++#include <QTextDocumentFragment>
+ 
+ 
+ FinishedPage::FinishedPage( Config* config, QWidget* parent )
+@@ -31,6 +32,10 @@
+     ui->mainText->setAlignment( Qt::AlignCenter );
+     ui->mainText->setWordWrap( true );
+     ui->mainText->setOpenExternalLinks( true );
++    // So that a screen reader says it, see FinishedViewStep::onActivate()
++    ui->mainText->setTextInteractionFlags( ui->mainText->textInteractionFlags() | Qt::TextSelectableByKeyboard );
++    ui->mainText->setFocusPolicy( Qt::TabFocus );
++    setFocusProxy( ui->mainText );
+ 
+     connect( config,
+              &Config::restartModeChanged,
+@@ -48,6 +53,9 @@
+              { config->setRestartNowWanted( state != Calamares::checkBoxUncheckedValue ); } );
+ 
+     CALAMARES_RETRANSLATE_SLOT( &FinishedPage::retranslate );
++    // Without the tags, after the hint got its text
++    CALAMARES_RETRANSLATE( ui->restartCheckBox->setAccessibleDescription(
++        QTextDocumentFragment::fromHtml( ui->restartCheckBox->toolTip() ).toPlainText() ); );
+ }
+ 
+ void
+--- a/src/modules/finished/FinishedViewStep.cpp
++++ b/src/modules/finished/FinishedViewStep.cpp
+@@ -86,6 +86,7 @@
+ FinishedViewStep::onActivate()
+ {
+     m_config->doNotify();
++    m_widget->setFocus();
+     connect( qApp, &QApplication::aboutToQuit, m_config, qOverload<>( &Config::doRestart ) );
+ }
+ 
+--- a/src/modules/keyboard/KeyboardPage.cpp
++++ b/src/modules/keyboard/KeyboardPage.cpp
+@@ -47,6 +47,9 @@
+     , m_config( config )
+ {
+     ui->setupUi( this );
++    // A screen reader takes the name of a box from its label.
++    ui->label->setBuddy( ui->physicalModelSelector );
++    ui->label_2->setBuddy( ui->groupSelector );
+ 
+     // Keyboard Preview
+     ui->KBPreviewLayout->addWidget( m_keyboardPreview );
+@@ -135,5 +138,8 @@
+ KeyboardPage::retranslate()
+ {
+     ui->retranslateUi( this );
++    // For screen readers. The words are translated for the QML page.
++    ui->layoutSelector->setAccessibleName( QCoreApplication::translate( "keyboardq", "Layout", "@label" ) );
++    ui->variantSelector->setAccessibleName( QCoreApplication::translate( "keyboardq", "Variant", "@label" ) );
+     m_config->retranslate();
+ }
+--- a/src/modules/locale/LocalePage.cpp
++++ b/src/modules/locale/LocalePage.cpp
+@@ -102,8 +102,8 @@
+         locationChanged( location );  // doesn't inform TZ widget
+     }
+ 
+-    connect( config, &Config::currentLCStatusChanged, m_formatsLabel, &QLabel::setText );
+-    connect( config, &Config::currentLanguageStatusChanged, m_localeLabel, &QLabel::setText );
++    connect( config, &Config::currentLCStatusChanged, this, &LocalePage::updateLocaleLabels );
++    connect( config, &Config::currentLanguageStatusChanged, this, &LocalePage::updateLocaleLabels );
+     connect( config, &Config::currentLocationChanged, m_tzWidget, &TimeZoneWidget::setCurrentLocation );
+     connect( config, &Config::currentLocationChanged, this, &LocalePage::locationChanged );
+     connect( m_tzWidget,
+@@ -133,6 +133,9 @@
+     m_formatsChangeButton->setText( tr( "&Change…", "@button" ) );
+     m_localeLabel->setText( m_config->currentLanguageStatus() );
+     m_formatsLabel->setText( m_config->currentLCStatus() );
++    // Both buttons have the same name. For screen readers, this says what each one changes.
++    m_localeChangeButton->setAccessibleDescription( m_localeLabel->text() );
++    m_formatsChangeButton->setAccessibleDescription( m_formatsLabel->text() );
+ }
+ 
+ 
+--- a/src/modules/partition/PartitionViewStep.cpp
++++ b/src/modules/partition/PartitionViewStep.cpp
+@@ -266,6 +266,13 @@
+ 
+     Config::InstallChoice choice = m_config->installChoice();
+ 
++    // With Tab, a screen reader says it. SummaryPage does the same with what it makes.
++    auto canBeRead = []( QLabel* label )
++    {
++        label->setTextInteractionFlags( Qt::TextSelectableByKeyboard );
++        label->setFocusPolicy( Qt::TabFocus );
++    };
++
+     QFormLayout* formLayout = new QFormLayout( widget );
+     const int MARGIN = Calamares::defaultFontHeight() / 2;
+     formLayout->setContentsMargins( MARGIN, 0, MARGIN, MARGIN );
+@@ -297,11 +304,13 @@
+         QLabel* modeLabel = new QLabel;
+         formLayout->addRow( modeLabel );
+         modeLabel->setText( modeDescription( choice ) );
++        canBeRead( modeLabel );
+     }
+     for ( const auto& info : list )
+     {
+         QLabel* diskInfoLabel = new QLabel;
+         diskInfoLabel->setText( diskDescription( list.length(), info, choice ) );
++        canBeRead( diskInfoLabel );
+         formLayout->addRow( diskInfoLabel );
+ 
+         PartitionBarsView* preview;
+@@ -352,6 +361,7 @@
+         QLabel* jobsLabel = new QLabel( widget );
+         mainLayout->addWidget( jobsLabel );
+         jobsLabel->setText( jobsLines.join( "<br/>" ) );
++        canBeRead( jobsLabel );
+         jobsLabel->setMargin( Calamares::defaultFontHeight() / 2 );
+         QPalette pal;
+         pal.setColor( WindowBackground, pal.window().color().lighter( 108 ) );
+--- a/src/modules/partition/gui/ChoicePage.cpp
++++ b/src/modules/partition/gui/ChoicePage.cpp
+@@ -139,6 +139,8 @@
+ ChoicePage::retranslate()
+ {
+     retranslateUi( this );
++    // For screen readers, which would read the title from the .ui file before each choice
++    setAccessibleName( QCoreApplication::translate( "PartitionViewStep", "Partitions", "@label" ) );
+     m_drivesLabel->setText( tr( "Select storage de&vice:", "@label" ) );
+     m_previewBeforeLabel->setText( tr( "Current:", "@label" ) );
+     m_previewAfterLabel->setText( tr( "After:", "@label" ) );
+--- a/src/modules/summary/SummaryPage.cpp
++++ b/src/modules/summary/SummaryPage.cpp
+@@ -26,6 +26,7 @@
+ #include <QBoxLayout>
+ #include <QLabel>
+ #include <QScrollArea>
++#include <QTextDocumentFragment>
+ 
+ SummaryPage::SummaryPage( Config* config, QWidget* parent )
+     : QWidget()
+@@ -42,6 +43,10 @@
+     QLabel* headerLabel = new QLabel( this );
+     headerLabel->setObjectName( "summaryTitle" );
+     headerLabel->setText( config->message() );
++    // With a screen reader, somebody hears what this page is, and with Tab one block after another.
++    headerLabel->setTextInteractionFlags( Qt::TextSelectableByKeyboard );
++    headerLabel->setFocusPolicy( Qt::TabFocus );
++    setFocusProxy( headerLabel );
+     connect( config, &Config::messageChanged, headerLabel, &QLabel::setText );
+     layout->addWidget( headerLabel );
+     layout->addWidget( m_scrollArea );
+@@ -67,7 +72,7 @@
+ }
+ 
+ static QLabel*
+-createBodyLabel( const QString& text, const QPalette& bodyPalette )
++createBodyLabel( const QString& title, const QString& text, const QPalette& bodyPalette )
+ {
+     QLabel* label = new QLabel;
+     label->setObjectName( "summaryItemBody" );
+@@ -75,11 +80,14 @@
+     label->setAutoFillBackground( true );
+     label->setPalette( bodyPalette );
+     label->setText( text );
++    label->setTextInteractionFlags( Qt::TextSelectableByKeyboard );
++    label->setFocusPolicy( Qt::TabFocus );
++    label->setAccessibleName( title + QStringLiteral( ": " ) + QTextDocumentFragment::fromHtml( text ).toPlainText() );
+     return label;
+ }
+ 
+ static QWidget*
+-createStepWidget( const QString& description, QWidget* innerWidget, const QPalette& palette )
++createStepWidget( const QString& title, const QString& description, QWidget* innerWidget, const QPalette& palette )
+ {
+     QWidget* w = new QWidget();
+     QHBoxLayout* itemBodyLayout = new QHBoxLayout;
+@@ -98,7 +106,7 @@
+     }
+     else
+     {
+-        itemBodyCoreLayout->addWidget( createBodyLabel( description, palette ) );
++        itemBodyCoreLayout->addWidget( createBodyLabel( title, description, palette ) );
+     }
+ 
+     return w;
+@@ -160,12 +168,13 @@
+         }
+ 
+         m_layout->addWidget( createTitleLabel( title, titleFont ) );
+-        m_layout->addWidget( createStepWidget( text, widget, bodyPalette ) );
++        m_layout->addWidget( createStepWidget( title, text, widget, bodyPalette ) );
+     }
+     m_layout->addStretch();
+ 
+     m_scrollArea->setWidget( m_contentWidget );
+     ensureSize( this, m_scrollArea, viewstep );
++    setFocus();
+ }
+ 
+ void
+--- a/src/modules/users/UsersPage.cpp
++++ b/src/modules/users/UsersPage.cpp
+@@ -28,10 +28,12 @@
+ #include "utils/Retranslator.h"
+ #include "utils/String.h"
+ 
++#include <QAccessible>
+ #include <QBoxLayout>
+ #include <QFile>
+ #include <QLabel>
+ #include <QLineEdit>
++#include <QTextDocumentFragment>
+ 
+ /** @brief Add an error message and pixmap to a label. */
+ static inline void
+@@ -77,6 +79,40 @@
+     }
+ }
+ 
++/** @brief Shows what the configuration says in @p edit
++ *
++ * Typing comes back from there as well. Setting the same text again would make a screen reader
++ * speak all of it after every letter, also a password.
++ */
++static inline auto
++showIn( QLineEdit* edit )
++{
++    return [ edit ]( const QString& text )
++    {
++        if ( edit->text() != text )
++        {
++            edit->setText( text );
++        }
++    };
++}
++
++/** @brief Tells a screen reader what @p edit is, and what is wrong with it or else its hint
++ *
++ * Without a name it would read the hint instead, with the tags in it. What is wrong changes while
++ * somebody types. It would be said between the letters, so it waits until they leave the field.
++ */
++static inline void
++describe( QLineEdit* edit, const QString& name, const QLabel* error )
++{
++    edit->setAccessibleName( name );
++    if ( !edit->hasFocus() )
++    {
++        edit->setAccessibleDescription( error->text().isEmpty()
++                                            ? QTextDocumentFragment::fromHtml( edit->toolTip() ).toPlainText()
++                                            : error->text() );
++    }
++}
++
+ UsersPage::UsersPage( Config* config, QWidget* parent )
+     : QWidget( parent )
+     , ui( new Ui::Page_UserSetup )
+@@ -87,18 +123,24 @@
+     // Connect signals and slots
+     ui->textBoxUserPassword->setText( config->userPassword() );
+     connect( ui->textBoxUserPassword, &QLineEdit::textChanged, config, &Config::setUserPassword );
+-    connect( config, &Config::userPasswordChanged, ui->textBoxUserPassword, &QLineEdit::setText );
++    connect( config, &Config::userPasswordChanged, ui->textBoxUserPassword, showIn( ui->textBoxUserPassword ) );
+     ui->textBoxUserVerifiedPassword->setText( config->userPasswordSecondary() );
+     connect( ui->textBoxUserVerifiedPassword, &QLineEdit::textChanged, config, &Config::setUserPasswordSecondary );
+-    connect( config, &Config::userPasswordSecondaryChanged, ui->textBoxUserVerifiedPassword, &QLineEdit::setText );
++    connect( config,
++             &Config::userPasswordSecondaryChanged,
++             ui->textBoxUserVerifiedPassword,
++             showIn( ui->textBoxUserVerifiedPassword ) );
+     connect( config, &Config::userPasswordStatusChanged, this, &UsersPage::reportUserPasswordStatus );
+ 
+     ui->textBoxRootPassword->setText( config->rootPassword() );
+     connect( ui->textBoxRootPassword, &QLineEdit::textChanged, config, &Config::setRootPassword );
+-    connect( config, &Config::rootPasswordChanged, ui->textBoxRootPassword, &QLineEdit::setText );
++    connect( config, &Config::rootPasswordChanged, ui->textBoxRootPassword, showIn( ui->textBoxRootPassword ) );
+     ui->textBoxVerifiedRootPassword->setText( config->rootPasswordSecondary() );
+     connect( ui->textBoxVerifiedRootPassword, &QLineEdit::textChanged, config, &Config::setRootPasswordSecondary );
+-    connect( config, &Config::rootPasswordSecondaryChanged, ui->textBoxVerifiedRootPassword, &QLineEdit::setText );
++    connect( config,
++             &Config::rootPasswordSecondaryChanged,
++             ui->textBoxVerifiedRootPassword,
++             showIn( ui->textBoxVerifiedRootPassword ) );
+     connect( config, &Config::rootPasswordStatusChanged, this, &UsersPage::reportRootPasswordStatus );
+ 
+     ui->textBoxFullName->setText( config->fullName() );
+@@ -133,7 +175,7 @@
+ 
+     ui->textBoxLoginName->setText( config->loginName() );
+     connect( ui->textBoxLoginName, &QLineEdit::textEdited, config, &Config::setLoginName );
+-    connect( config, &Config::loginNameChanged, ui->textBoxLoginName, &QLineEdit::setText );
++    connect( config, &Config::loginNameChanged, ui->textBoxLoginName, showIn( ui->textBoxLoginName ) );
+     connect( config, &Config::loginNameStatusChanged, this, &UsersPage::reportLoginNameStatus );
+ 
+     ui->checkBoxDoAutoLogin->setChecked( m_config->doAutoLogin() );
+@@ -174,6 +216,30 @@
+     connect( ui->domainPasswordField, &QLineEdit::textChanged, config, &Config::setActiveDirectoryAdminPassword );
+     connect( ui->ipAddressField, &QLineEdit::textChanged, config, &Config::setActiveDirectoryIP );
+ 
++    // What is wrong stands beside the field. A screen reader says it when somebody leaves the field;
++    // for a password only after the second one, because before that they never match.
++    for ( const auto& [ edit, error, says ] : std::initializer_list< std::tuple< QLineEdit*, QLabel*, bool > > {
++              { ui->textBoxLoginName, ui->labelUsernameError, true },
++              { ui->textBoxHostname, ui->labelHostnameError, true },
++              { ui->textBoxUserPassword, ui->labelUserPasswordError, false },
++              { ui->textBoxUserVerifiedPassword, ui->labelUserPasswordError, true },
++              { ui->textBoxRootPassword, ui->labelRootPasswordError, false },
++              { ui->textBoxVerifiedRootPassword, ui->labelRootPasswordError, true } } )
++    {
++        connect( edit,
++                 &QLineEdit::editingFinished,
++                 error,
++                 [ edit = edit, error = error, says = says ]
++                 {
++                     describe( edit, edit->accessibleName(), error );
++                     if ( says && !error->text().isEmpty() )
++                     {
++                         QAccessibleAnnouncementEvent event( error, error->text() );
++                         QAccessible::updateAccessibility( &event );
++                     }
++                 } );
++    }
++
+     CALAMARES_RETRANSLATE_SLOT( &UsersPage::retranslate );
+ 
+     onReuseUserPasswordChanged( m_config->reuseUserPasswordForRoot() );
+@@ -209,6 +275,9 @@
+                                               "accounts after installation.</small>" ) );
+     }
+ 
++    ui->textBoxFullName->setAccessibleName( ui->labelWhatIsYourName->text() );
++    reportLoginNameStatus( m_config->loginNameStatus() );
++    reportHostNameStatus( m_config->hostnameStatus() );
+     const auto up = m_config->userPasswordStatus();
+     reportUserPasswordStatus( up.first, up.second );
+     const auto rp = m_config->rootPasswordStatus();
+@@ -235,12 +304,14 @@
+ UsersPage::reportLoginNameStatus( const QString& status )
+ {
+     labelStatus( ui->labelUsername, ui->labelUsernameError, m_config->loginName(), status );
++    describe( ui->textBoxLoginName, ui->username_label_2->text(), ui->labelUsernameError );
+ }
+ 
+ void
+ UsersPage::reportHostNameStatus( const QString& status )
+ {
+     labelStatus( ui->labelHostname, ui->labelHostnameError, m_config->hostname(), status );
++    describe( ui->textBoxHostname, ui->hostnameLabel->text(), ui->labelHostnameError );
+ }
+ 
+ static inline void
+@@ -265,12 +336,20 @@
+ UsersPage::reportRootPasswordStatus( int validity, const QString& message )
+ {
+     passwordStatus( ui->labelRootPassword, ui->labelRootPasswordError, validity, message );
++    for ( QLineEdit* edit : { ui->textBoxRootPassword, ui->textBoxVerifiedRootPassword } )
++    {
++        describe( edit, edit->placeholderText(), ui->labelRootPasswordError );
++    }
+ }
+ 
+ void
+ UsersPage::reportUserPasswordStatus( int validity, const QString& message )
+ {
+     passwordStatus( ui->labelUserPassword, ui->labelUserPasswordError, validity, message );
++    for ( QLineEdit* edit : { ui->textBoxUserPassword, ui->textBoxUserVerifiedPassword } )
++    {
++        describe( edit, edit->placeholderText(), ui->labelUserPasswordError );
++    }
+ }
+ 
+ void
+--- a/src/modules/welcome/WelcomePage.cpp
++++ b/src/modules/welcome/WelcomePage.cpp
+@@ -47,6 +47,8 @@
+ 
+     const int defaultFontHeight = Calamares::defaultFontHeight();
+     ui->setupUi( this );
++    // A screen reader takes the name of a box from its label, see retranslate().
++    ui->languageIcon->setBuddy( ui->languageWidget );
+ 
+     // insert system-check widget below welcome text
+     const int welcome_text_idx = ui->verticalLayout->indexOf( ui->mainText );
+@@ -209,6 +211,7 @@
+ 
+     ui->mainText->setText( message.arg( Calamares::Branding::instance()->versionedName() ) );
+     ui->retranslateUi( this );
++    ui->languageIcon->setAccessibleName( ui->languageWidget->toolTip() );
+     ui->supportButton->setText(
+         tr( "%1 Support", "@action" ).arg( Calamares::Branding::instance()->shortProductName() ) );
+ }
