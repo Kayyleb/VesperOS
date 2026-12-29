@@ -413,7 +413,7 @@ Item {
         // Where the keyboard is: a category and an app, or a button.
         function where(s) {
             compare([s.field, s.files, s.power].filter(i => i.activeFocus).length, 1);
-            compare(s.win.onButton, !s.field.activeFocus);
+            compare(s.win.buttonSelected, !s.field.activeFocus);
             compare(s.win.keyEventProxy, s.field.activeFocus ? s.field : null);
             return s.files.activeFocus ? "Files" : s.power.activeFocus ? "Power" : s.win.chip + ":" + s.win.selected;
         }
@@ -522,9 +522,10 @@ Item {
             // The pointer lies over the third app, and stays there.
             const grid = find(s.win.mainItem, i => i.cellWidth !== undefined);
             const at = grid.mapToItem(null, grid.cellWidth * 2.5, grid.cellHeight / 2);
-            s.win.pointerAt(Qt.point(at.x - 1, at.y));
             press(s, Qt.Key_Backtab);
             compare(tiles(), 0, "on a button, no app is");
+            // (Set here, because Qt may report the real pointer's place at any moment before.)
+            s.win.lastPointer = Qt.point(at.x - 1, at.y);
             s.win.pointerAt(Qt.point(at.x - 1, at.y));
             compare(where(s), "Power", "a pointer that hasn't moved changes nothing");
             // Moved, it takes the selection there.

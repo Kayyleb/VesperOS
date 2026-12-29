@@ -71,8 +71,8 @@ Kicker.DashboardWindow {
     backgroundColor: tokens.scrim
     // Kicker's window types into this item whatever another one has the keyboard for, the space
     // bar too. A button at the bottom needs that itself, and passes letters on (footer).
-    keyEventProxy: onButton ? null : search
-    readonly property bool onButton: filesButton.activeFocus || powerButton.activeFocus
+    keyEventProxy: buttonSelected ? null : search
+    readonly property bool buttonSelected: filesButton.activeFocus || powerButton.activeFocus
 
     readonly property color accent: scrim.Kirigami.Theme.highlightColor
     // Not "onAccent": beside a property named accent, QML takes that for the handler of its
@@ -685,7 +685,7 @@ Kicker.DashboardWindow {
                             anchors.fill: parent
                             anchors.margins: 2
                             radius: tokens.tileRadius
-                            color: tile.index === win.selected && !win.onButton ? win.selectionColor : "transparent"
+                            color: tile.index === win.selected && !win.buttonSelected ? win.selectionColor : "transparent"
                         }
                         contentItem: ColumnLayout {
                             spacing: 8
