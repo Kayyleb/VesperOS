@@ -38,6 +38,7 @@ Item {
             : /^(file:\/\/)?\/usr\/share\/wallpapers\/Vesper(Moon)?(\/|$)/.test(image));
     }
     // Only read. Vesper's look is in /etc/xdg, which this doesn't see, so nothing here means Vesper's.
+    // Declare no property in it: Qt would write that to the file, and all of the file in its own way.
     Settings {
         id: look
         location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/kdeglobals"
