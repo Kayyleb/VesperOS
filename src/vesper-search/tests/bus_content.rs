@@ -948,8 +948,10 @@ fn ctl_asks_again_when_the_daemon_has_just_started() {
         .unwrap()
         .unwrap();
     std::thread::scope(|s| {
+        let mut monitor = env.monitor();
         let done = s.spawn(|| run(&env, &["ctl", "content", "off"]));
-        std::thread::sleep(Duration::from_millis(700));
+        // It asks a daemon that isn't there, which the bus says at once.
+        wait("ctl to ask", 20, || monitor.calls("SetContent") > 0);
         let daemon = Stub::start(&env.bus.address, busenv::SERVICE, Answer::Nothing);
         assert_eq!(done.join().unwrap(), "");
         assert_eq!(daemon.wait_calls(1).len(), 1);

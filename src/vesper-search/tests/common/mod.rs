@@ -179,11 +179,33 @@ pub fn changed(dir: i64, name: &[u8]) -> Event {
 }
 
 pub fn wait_for(description: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(6);
+    // Far longer than it takes: a reading helper alone may need 10 s to start on a busy computer.
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
         assert!(Instant::now() < deadline, "timed out waiting for {description}");
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// Waits until a reading helper has read from the file at `path`. It gets the same open file as
+/// this program, so its reading moves the position here too.
+pub fn wait_until_read(path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let file = fs::metadata(path).unwrap();
+    // Linux and macOS have different types for these two.
+    #[allow(clippy::unnecessary_cast)]
+    let is_it = |fd: i32| {
+        // SAFETY: any number may be asked for, and `s` outlives the call.
+        unsafe {
+            let mut s: libc::stat = std::mem::zeroed();
+            libc::fstat(fd, &mut s) == 0 && (s.st_dev as u64, s.st_ino as u64) == (file.dev(), file.ino())
+        }
+    };
+    wait_for("a helper to read the file", || {
+        // Another thread has it open: which number it has isn't known here.
+        // SAFETY: only asks for the position.
+        (0..1024).any(|fd| is_it(fd) && unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) } > 0 && is_it(fd))
+    });
 }
 
 /// A fixed table for filter tests, independent of the host's shared MIME database.

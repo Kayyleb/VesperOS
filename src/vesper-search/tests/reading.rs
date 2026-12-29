@@ -420,7 +420,7 @@ fn nothing_is_read_unless_it_may() {
 fn a_file_under_way_is_given_up_when_the_user_is_back_and_isn_t_blamed() {
     let mut home = Home::with(&[("other.txt", "a word"), ("slow.txt", "spin")], breakable);
     home.send();
-    std::thread::sleep(Duration::from_millis(500));
+    common::wait_until_read(&home.path("slow.txt"));
     assert_eq!(home.state(), State::Reading);
     let back = Instant::now();
     home.step(false);
@@ -1607,7 +1607,7 @@ fn time_for_files_that_are_never_read_counts_as_looking() {
 fn dropping_it_gives_up_the_file_under_way() {
     let mut home = Home::with(&[("slow.txt", "spin")], breakable);
     home.send();
-    std::thread::sleep(Duration::from_millis(300));
+    common::wait_until_read(&home.path("slow.txt"));
     let content = home.dir.path("content.sqlite");
     let place = home.path("");
     home.reading = reading(content, &place, &home.chosen);
