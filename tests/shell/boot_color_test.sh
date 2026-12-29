@@ -3,8 +3,8 @@
 #
 # How the boot test looks at screenshots: tests/boot/frame_color.py and what boot-smoke.sh
 # makes of it. The cases with a whole startup mostly wait, so groups of them run at the same
-# time, each in a folder of its own. BOOT_TEST_JOBS says how many; BOOT_TEST_GROUPS="NAME..."
-# runs only those groups.
+# time, each in a folder of its own: as many as there are processors, 12 at most, or
+# BOOT_TEST_JOBS. BOOT_TEST_GROUPS="NAME..." runs only those groups.
 #
 # Author: Kayyleb
 # Created: 2026-12-06
@@ -15,7 +15,20 @@ set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 workers=
-trap '[ -z "$workers" ] || kill $workers 2>/dev/null; rm -rf "$work"' 0
+# Stopped half way: ends the workers, and each startup with all it began (hmp.py wrote its
+# process group down), which would go on writing here.
+stop() {
+    if [ -n "$workers" ]; then
+        kill -KILL $workers 2>/dev/null || :
+        for group in "$work"/group-*/pgid; do
+            [ ! -s "$group" ] || kill -KILL "-$(cat "$group")" 2>/dev/null || :
+        done
+        wait 2>/dev/null || :
+        sleep 1
+    fi
+    rm -rf "$work"
+}
+trap stop 0
 trap 'exit 1' HUP INT TERM
 export TMPDIR="$work"
 
@@ -357,25 +370,38 @@ SH
 
 # Use an anonymous socket pair so the HMP exchange works in sandboxes that
 # prohibit binding Unix sockets. Only the monitor's Python invocation uses it: once for each
-# key, some 300 in a startup, so it loads no more than it needs.
+# request, 200 and more in a startup, so it loads no more than it needs.
 cat >"$work/hmp.py" <<'PY'
 import os
 import socket
 import sys
 
 if sys.argv[1] == "launch":
+    import signal
     import subprocess
     client, server = socket.socketpair()
     with client, server:
         env = dict(os.environ, BOOT_TEST_HMP_CLIENT=str(client.fileno()),
                    BOOT_TEST_HMP_SERVER=str(server.fileno()))
-        sys.exit(subprocess.call(sys.argv[2:], env=env,
-                                 pass_fds=(client.fileno(), server.fileno())))
+        # A process group of its own, so that all of it can be stopped.
+        os.setpgid(0, 0)
+        group = os.path.join(os.environ["BOOT_TEST_WORK"], "pgid")
+        with open(group, "w") as file:
+            file.write(str(os.getpid()))
+        status = subprocess.call(sys.argv[2:], env=env, pass_fds=(client.fileno(), server.fileno()))
+        os.unlink(group)
+        # A step in the guest may still be running, though its machine is gone.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        os.killpg(0, signal.SIGTERM)
+        sys.exit(status)
 
 class MonitorSocket(socket.socket):
     def connect(self, address):
         assert address == "monitor.sock", address
         self.sendall(b"\n")  # Tell the server to send a new connection's greeting.
+
+    def settimeout(self, seconds):  # Several startups share the computer; see wait_real.
+        super().settimeout(seconds * 6)
 
 def monitor_socket(family):
     assert family == socket.AF_UNIX, family
@@ -516,7 +542,8 @@ for program, body in {
                 echo "s \\"top org.vesper.searchbutton org.kde.plasma.systemtray $clock bottom org.vesper.launcher org.kde.plasma.icontasks \\"" ;;
             '--user monitor '*"interface='org.kde.krunner1',member='Run'")
                 rm -f "$GUEST/opened-from"
-                until [ -e "$GUEST/opened-from" ]; do sleep 1; done
+                # Not after the test: its folder is gone then.
+                until [ -e "$GUEST/opened-from" ]; do [ -e "$GUEST/probe.log" ] || exit 0; sleep 1; done
                 printf '{"type":"method_call","destination":"%s","member":"Run"}\\n' "$(cat "$GUEST/opened-from")"
                 exec /bin/sleep 5 ;;
             *) exit 2 ;;
@@ -591,7 +618,8 @@ def said():
 
 def wait_real(done):
     """The harness's waits run on the fake clock and are over in moments."""
-    deadline = time.monotonic() + 9  # The harness waits 10 s for a key's answer.
+    # The harness waits 10 s for a key's answer, and here (MonitorSocket) six times as long.
+    deadline = time.monotonic() + 50
     while not done() and time.monotonic() < deadline:
         time.sleep(0.05)
 
@@ -1480,9 +1508,10 @@ done
 }
 
 all_groups='clean welcome_lost welcome_fails welcome_ends lines_lost lines_late lines_never desktop launcher konsole windows settings search texts dark deadline'
-groups=${BOOT_TEST_GROUPS:-$all_groups}
+groups=$(echo ${BOOT_TEST_GROUPS:-$all_groups})
+[ -n "$groups" ] || { echo 'FAIL: no group of startups was chosen' >&2; exit 1; }
 # One that is written but not in the list would never run.
-[ "$(sed -n 's/^group_\([a-z_]*\)() {$/\1/p' tests/shell/boot_color_test.sh)" = "$(printf '%s\n' $all_groups)" ] ||
+[ "$(sed -n 's/^group_\(.*\)() {.*/\1/p' tests/shell/boot_color_test.sh)" = "$(printf '%s\n' $all_groups)" ] ||
     { echo 'FAIL: all_groups is not the list of the groups' >&2; exit 1; }
 
 # worker: runs groups nobody has begun, one after another. A failure doesn't stop the others.
@@ -1517,11 +1546,12 @@ wait
 workers=
 failed=
 for group in $groups; do
-    cat "$shared/$group.said"
+    cat "$shared/$group.said" || :
     if [ "$(cat "$shared/$group.status" 2>/dev/null)" != 0 ]; then
         echo "FAIL: group $group (alone: BOOT_TEST_GROUPS=$group sh tests/shell/boot_color_test.sh)" >&2
         failed="$failed $group"
     fi
 done
 [ -z "$failed" ] || exit 1
-echo 'PASS: every group of startups'
+if [ "$groups" = "$all_groups" ]; then groups='every group'; fi
+echo "PASS: startups: $groups"
