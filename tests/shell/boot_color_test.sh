@@ -2,7 +2,9 @@
 # boot_color_test.sh
 #
 # How the boot test looks at screenshots: tests/boot/frame_color.py and what boot-smoke.sh
-# makes of it.
+# makes of it. The cases with a whole startup mostly wait, so groups of them run at the same
+# time, each in a folder of its own. BOOT_TEST_JOBS says how many; BOOT_TEST_GROUPS="NAME..."
+# runs only those groups.
 #
 # Author: Kayyleb
 # Created: 2026-12-06
@@ -12,7 +14,8 @@ set -eu
 
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
-trap 'rm -rf "$work"' 0
+workers=
+trap '[ -z "$workers" ] || kill $workers 2>/dev/null; rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
 export TMPDIR="$work"
 
@@ -291,7 +294,6 @@ import sys
 import zlib
 from pathlib import Path
 
-
 def frame(name, height, *lit):
     """200 wide and black, with gray from column 0: (first row, rows, pixels)."""
     rows = [bytes(601)] * height
@@ -303,7 +305,6 @@ def frame(name, height, *lit):
     (Path(sys.argv[1]) / (name + ".png")).write_bytes(
         b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 200, height, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
-
 
 text = [(2, 10, 20), (18, 10, 30), (34, 10, 20)]
 frame("lines-none", 400)
@@ -329,7 +330,7 @@ mkdir "$work/bin" "$ovmf" "$incomplete_ovmf"
 : >"$incomplete_ovmf/OVMF_CODE_4M.fd"
 BOOT_TEST_MKTEMP=$(command -v mktemp)
 BOOT_TEST_PYTHON=$(command -v python3)
-BOOT_TEST_WORK=$work
+BOOT_TEST_WORK=$work # A group of cases sets its own.
 export BOOT_TEST_MKTEMP BOOT_TEST_PYTHON BOOT_TEST_WORK
 
 # Keep boot-smoke's hard-coded /tmp workspace under this test's temp directory.
@@ -345,7 +346,8 @@ SH
 cat >"$work/bin/date" <<'SH'
 #!/bin/sh
 [ "$1" = '+%s' ] || exit 1
-cat "$BOOT_TEST_WORK/clock"
+read -r now <"$BOOT_TEST_WORK/clock"
+echo "$now"
 SH
 cat >"$work/bin/sleep" <<'SH'
 #!/bin/sh
@@ -354,14 +356,15 @@ echo "$((now + $1))" >"$BOOT_TEST_WORK/clock"
 SH
 
 # Use an anonymous socket pair so the HMP exchange works in sandboxes that
-# prohibit binding Unix sockets. Only the monitor's Python invocation uses it.
+# prohibit binding Unix sockets. Only the monitor's Python invocation uses it: once for each
+# key, some 300 in a startup, so it loads no more than it needs.
 cat >"$work/hmp.py" <<'PY'
 import os
 import socket
-import subprocess
 import sys
 
 if sys.argv[1] == "launch":
+    import subprocess
     client, server = socket.socketpair()
     with client, server:
         env = dict(os.environ, BOOT_TEST_HMP_CLIENT=str(client.fileno()),
@@ -369,17 +372,14 @@ if sys.argv[1] == "launch":
         sys.exit(subprocess.call(sys.argv[2:], env=env,
                                  pass_fds=(client.fileno(), server.fileno())))
 
-
 class MonitorSocket(socket.socket):
     def connect(self, address):
         assert address == "monitor.sock", address
         self.sendall(b"\n")  # Tell the server to send a new connection's greeting.
 
-
 def monitor_socket(family):
     assert family == socket.AF_UNIX, family
     return MonitorSocket(fileno=os.dup(int(os.environ["BOOT_TEST_HMP_CLIENT"])))
-
 
 import time
 time.sleep = lambda _: None
@@ -390,7 +390,7 @@ PY
 cat >"$work/bin/python3" <<'SH'
 #!/bin/sh
 if [ "${1-}" = - ]; then
-    exec "$BOOT_TEST_PYTHON" -I "$BOOT_TEST_WORK/hmp.py" "$@"
+    exec "$BOOT_TEST_PYTHON" -I -S "$BOOT_TEST_WORK/hmp.py" "$@"
 fi
 exec "$BOOT_TEST_PYTHON" "$@"
 SH
@@ -586,10 +586,8 @@ for program, body in {
 guest_env = dict(os.environ, HOME=str(home), PATH=f"{guest_bin}:/usr/bin:/bin", GUEST=str(guest),
                  XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(home / ".local/state"), VESPER_APPS=str(applications), FAILURE=failure)
 
-
 def said():
     return (guest / "probe.log").read_text().splitlines()
-
 
 def wait_real(done):
     """The harness's waits run on the fake clock and are over in moments."""
@@ -597,18 +595,14 @@ def wait_real(done):
     while not done() and time.monotonic() < deadline:
         time.sleep(0.05)
 
-
 def heard(word):
     """Wait until the running step has seen what the screen shows now."""
     wait_real(lambda: krunner.done() or any(line.split()[0] == word for line in said()))
 
-
 def choose(search):
     config.write_text(f"vesper-searchEnabled={'true' if search == 'vesper' else 'false'}\n")
 
-
 choose("baloo")
-
 
 class KRunner:
     """What is typed after Alt+F2, and the commands it starts in the guest."""
@@ -698,7 +692,6 @@ class KRunner:
     def done(self):
         return self.process.poll() is not None
 
-
 class Welcome:
     """The window as the QML tests describe it: its pages, Tab order and buttons."""
 
@@ -760,7 +753,6 @@ class Welcome:
             return "welcome-next"
         return "welcome-focus" if self.seen else "welcome-live"
 
-
 class Settings:
     """Vesper Settings: its search field, and the File Search page with Back focused."""
 
@@ -803,13 +795,11 @@ class Settings:
             assert char, key
             self.text += char
 
-
 def in_one_step(path, text):
     """The guest's programs wait for the file or read it meanwhile, and must not find it empty."""
     new = path.with_name(path.name + ".new")
     new.write_text(text)
     new.replace(path)
-
 
 class Screen:
     """The desktop with the dock, the launcher and the apps they open."""
@@ -981,14 +971,12 @@ class Screen:
             (fixtures / "desktop-at").write_text(str(now))
         return final
 
-
 krunner, welcome, settings, screen = KRunner(), Welcome(), Settings(), Screen()
 controls = ("meta_l-1", "alt-f2", "alt-f4", "alt-left", "alt-right", "ctrl-a", "ctrl-s", "esc", "meta_l", "ret", "tab")
 symbols = {"spc": " ", "minus": "-", "apostrophe": "'", "dot": ".",
            "slash": "/", "shift-grave_accent": "~", "shift-dot": ">",
            "shift-7": "&", "shift-backslash": "|", "semicolon": ";", "equal": "=",
            "shift-8": "*", "shift-9": "(", "shift-0": ")", "shift-apostrophe": '"', "shift-minus": "_"}
-
 
 def press(key, now):
     char = ""
@@ -1002,7 +990,6 @@ def press(key, now):
     elif not browser_open.exists():
         window = welcome if welcome.open() else settings if settings.open() else screen
         window.key(key, char, now)
-
 
 prompt = b"\r\n(qemu) "
 with socket.socket(fileno=int(os.environ["BOOT_TEST_HMP_SERVER"])) as conn, conn.makefile("rb") as stream:
@@ -1221,14 +1208,6 @@ check_keys() {
 }
 
 light_pass='^pass, desktop reached at 30s and still showing at the end, Welcome opened at login and started the installer, launcher opened after 2s and closed after 3s, Konsole launched after 4s, dock and app grid opened apps \(org\.kde\.kate\), indexed file opened and saved, file found by its text, in the launcher too, switched in Settings and back'
-boot_case 'desktop stays visible' desktop desktop 0 \
-    "${light_pass}$"
-if grep '^::warning' "$work/out"; then echo 'FAIL: a clean run warns' >&2; exit 1; fi
-[ ! -e "$output/guest-report.log" ]
-# The keys Welcome got, without those KRunner had: the order the QML tests fix.
-printf '%s\n' alt-right alt-left tab ret tab ret tab ret | diff -u - "$work/welcome-keys"
-# Only the first line, which copies the steps from fw_cfg, is longer than 25 characters.
-sed 1d "$work/guest-lines" | awk 'length > 25 { print; bad = 1 } END { exit bad }'
 
 # Welcome: each lost key is made up for, with a warning where a step was repeated.
 welcome_case() {
@@ -1237,26 +1216,6 @@ welcome_case() {
     (more_steps=yes launcher_failure=$failure boot_case "$failure" desktop desktop "$@")
 }
 warned() { grep -q "^::warning::$1 needed a second try" "$work/out" || { echo "FAIL: no warning: $1" >&2; exit 1; }; }
-welcome_case welcome-lost-key 0 "${light_pass}$"
-welcome_case install-lost 0 "${light_pass}$"
-warned 'Install Vesper'
-welcome_case try-lost 0 "${light_pass}$"
-warned 'closing Welcome'
-welcome_case finish-lost 0 "${light_pass}$"
-warned 'closing Welcome'
-welcome_case welcome-not-shown 1 '^Welcome did not open at login within 90s'
-welcome_case welcome-mode 1 '^Welcome did not open with the live pages and the installer'
-welcome_case welcome-no-focus 1 '^Welcome does not have the keyboard at login'
-welcome_case second-window 1 '^starting Welcome again did not leave exactly one window\. The guest says: starting Welcome again left 2 Welcome windows, not one'
-welcome_case no-installer 1 '^Install Vesper in Welcome did not start the installer'
-welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.079 of the middle: it is behind Welcome$'
-welcome_case installer-faded 1 '^the installer did not show over Welcome within 40s: .* in 0\.038 of the middle: it is behind Welcome$'
-welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.1974[0-9]* beside Welcome, less than '
-welcome_case installer-no-window 1 '^the window over Welcome is not the installer .* The guest says: calamares opened no window\. Open: org.vesper.welcome.qml \(active: Welcome to Vesper\) '
-welcome_case try-closes 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome.s window did not stay open for its Network page'
-welcome_case try-broken 1 '^Welcome did not close with Try it first and Start using Vesper'
-welcome_case installer-stays 1 '^the installer did not end.* The guest says: vesper-install still holds its lock 10s after'
-welcome_case welcome-stays 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome is still open'
 
 # A line cut short must not run another step.
 steps=$(sed -n "s/^all_steps='\(.*\)'$/\1/p" tests/boot/guest-steps.sh)
@@ -1272,6 +1231,54 @@ done
 # runs once. typed NAME COUNT: how often its line was typed.
 typed_again() { grep -q "^::warning::the guest did not start \"$1\" within 15s: typing its line again ($2)" "$work/out"; }
 typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
+
+# What the guest knows goes with a failure: a step's own output, and the services and the journal.
+report_has() { grep -Fxq -- "$1" "$output/guest-report.log" || { echo "FAIL: $name: guest-report.log has no: $1" >&2; exit 1; }; }
+
+dark_pass="${light_pass}, dark mode after [0-9]+s$"
+
+# The groups. Each runs by itself, in any order; "work" is its folder.
+group_clean() {
+boot_case 'desktop stays visible' desktop desktop 0 \
+    "${light_pass}$"
+if grep '^::warning' "$work/out"; then echo 'FAIL: a clean run warns' >&2; exit 1; fi
+[ ! -e "$output/guest-report.log" ]
+# The keys Welcome got, without those KRunner had: the order the QML tests fix.
+printf '%s\n' alt-right alt-left tab ret tab ret tab ret | diff -u - "$work/welcome-keys"
+# Only the first line, which copies the steps from fw_cfg, is longer than 25 characters.
+sed 1d "$work/guest-lines" | awk 'length > 25 { print; bad = 1 } END { exit bad }'
+}
+
+group_welcome_lost() {
+welcome_case welcome-lost-key 0 "${light_pass}$"
+welcome_case install-lost 0 "${light_pass}$"
+warned 'Install Vesper'
+welcome_case try-lost 0 "${light_pass}$"
+warned 'closing Welcome'
+}
+
+group_welcome_fails() {
+welcome_case finish-lost 0 "${light_pass}$"
+warned 'closing Welcome'
+welcome_case welcome-not-shown 1 '^Welcome did not open at login within 90s'
+welcome_case welcome-mode 1 '^Welcome did not open with the live pages and the installer'
+welcome_case welcome-no-focus 1 '^Welcome does not have the keyboard at login'
+welcome_case second-window 1 '^starting Welcome again did not leave exactly one window\. The guest says: starting Welcome again left 2 Welcome windows, not one'
+welcome_case no-installer 1 '^Install Vesper in Welcome did not start the installer'
+welcome_case installer-behind 1 '^the installer did not show over Welcome within 40s: .* in 0\.079 of the middle: it is behind Welcome$'
+welcome_case installer-faded 1 '^the installer did not show over Welcome within 40s: .* in 0\.038 of the middle: it is behind Welcome$'
+welcome_case installer-thin 1 '^the installer did not show over Welcome within 40s: .* in 0\.1974[0-9]* beside Welcome, less than '
+}
+
+group_welcome_ends() {
+welcome_case installer-no-window 1 '^the window over Welcome is not the installer .* The guest says: calamares opened no window\. Open: org.vesper.welcome.qml \(active: Welcome to Vesper\) '
+welcome_case try-closes 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome.s window did not stay open for its Network page'
+welcome_case try-broken 1 '^Welcome did not close with Try it first and Start using Vesper'
+welcome_case installer-stays 1 '^the installer did not end.* The guest says: vesper-install still holds its lock 10s after'
+welcome_case welcome-stays 1 '^Welcome did not close with Try it first and Start using Vesper .* The guest says: Welcome is still open'
+}
+
+group_lines_lost() {
 (launcher_failure=first-line-lost boot_case 'the first line loses its last key' desktop desktop 0 "${light_pass}$"
  typed_again welcome step-1-welcome-1.png
  typed welcome 2
@@ -1283,11 +1290,17 @@ typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
 (launcher_failure=line-lost-twice boot_case 'a line starts its step at the third try' desktop desktop 0 "${light_pass}$"
  typed_again newfile step-6-newfile-2.png
  typed newfile 3)
+}
+
+group_lines_late() {
 (launcher_failure=number-doubled boot_case "a step's number arrives doubled" desktop desktop 0 "${light_pass}$"
  typed newfile 2)
 # check_steps sees that it ran once.
 (launcher_failure=begins-late boot_case 'a step begins only when its line is typed again' desktop desktop 0 "${light_pass}$"
  typed newfile 2)
+}
+
+group_lines_never() {
 (launcher_failure=line-always-lost boot_case 'a step never starts' desktop desktop 1 \
     '^the guest never started "vesper": its line was typed into KRunner three times \(step-5-vesper-\*\.png\)$'
  typed vesper 3
@@ -1301,6 +1314,9 @@ typed() { [ "$(grep -c " $1\( [23]\)*'*\$" "$work/guest-lines")" -eq "$2" ]; }
 (more_steps=yes launcher_failure=lost-keys boot_case 'keys lost in the edit, all of it again' desktop desktop 0 "${light_pass}$"
  grep -q '^::warning::the file check needed a second try' "$work/out"
  [ -f "$output/file-vesper-results-1.png" ])
+}
+
+group_desktop() {
 boot_case 'desktop disappears' desktop below-threshold 1 '^desktop lost:'
 boot_case 'idle lock screen at the end' desktop lock-screen 1 \
     '^desktop lost: final\.png top bar rows are 1\.0 bare sky'
@@ -1312,7 +1328,9 @@ boot_case 'just enough in the top bar at the end' desktop bare-bar 0 "${light_pa
 boot_case 'desktop never appears' dark dark 1 '^desktop not reached:'
 boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
     "${light_pass}$"
+}
 
+group_launcher() {
 (launcher_failure=open boot_case 'launcher never dims' desktop desktop 1 \
     '^launcher did not open within 30s: launcher\.png fraction .* never fell below half of ')
 (launcher_failure=search boot_case 'typing changes nothing' desktop desktop 1 \
@@ -1329,12 +1347,17 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
     '^launcher did not launch Konsole within 30s, twice: launcher-launched\.png fraction 0\.07975')
 (launcher_failure=after boot_case 'desktop only partly recovers after exit' desktop desktop 1 \
     '^desktop did not recover within 20s after Konsole exited, twice: launcher-after\.png fraction 0\.6275')
+}
+
+group_konsole() {
 (launcher_failure=launch-lost boot_case 'a key lost while searching for Konsole' desktop desktop 0 "${light_pass}$"
  warned 'launching Konsole'
  cmp "$work/dim-desktop.png" "$output/launcher-typed-1.png")
 (launcher_failure=exit-lost boot_case 'a key lost in Konsole' desktop desktop 0 "${light_pass}$"
  warned 'closing Konsole')
+}
 
+group_windows() {
 # What a window is, KWin says, not its colors.
 (launcher_failure=no-clock boot_case 'the top bar has no clock' desktop desktop 1 \
     "^the top bar or the dock is not Vesper's.* The guest says: the panels have no org.kde.plasma.digitalclock: ")
@@ -1353,14 +1376,14 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
     "^Enter in the launcher's grid did not open an app of the category")
 (launcher_failure=tab-lost boot_case 'a key lost while choosing a category' desktop desktop 0 "${light_pass}$"
  warned 'choosing a category in the launcher')
+}
 
+group_settings() {
 (launcher_failure=no-page boot_case 'no File Search page marker' desktop desktop 1 \
     '^the File Search page did not open or did not read')
 (launcher_failure=search-lost boot_case "a key lost in Settings' search field" desktop desktop 0 "${light_pass}$"
  warned 'opening the File Search page'
  [ -s "$output/filesearch-vesper-1.png" ])
-# What the guest knows goes with a failure: a step's own output, and the services and the journal.
-report_has() { grep -Fxq -- "$1" "$output/guest-report.log" || { echo "FAIL: $name: guest-report.log has no: $1" >&2; exit 1; }; }
 (launcher_failure=settings-never boot_case 'Settings never opens' desktop desktop 1 \
     '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
  typed vesper 1
@@ -1378,6 +1401,9 @@ report_has() { grep -Fxq -- "$1" "$output/guest-report.log" || { echo "FAIL: $na
     '^Vesper Settings did not open within 60s \(settings-vesper\.png\) \(guest-report\.log\)$'
  typed report 3
  report_has 'begin 5 vesper')
+}
+
+group_search() {
 for failure in 'not-enabled disabled and active' 'not-active enabled and failed'; do
     (launcher_failure=${failure%% *} boot_case "$failure before search" desktop desktop 1 \
         "^switch failed: .*not enabled and running .*before any search.* The guest says: vesper-search\\.service is ${failure#* } "
@@ -1403,7 +1429,9 @@ done
  grep -q '^stub-journal -b -n 80 --no-pager _UID=' "$report"
  grep -Eq '^stub-index query vesperprobe-[0-9a-f]{12}\.txt$' "$report"
  report_has 'stub-index ctl status')
+}
 
+group_texts() {
 (launcher_failure=no-text boot_case 'no file found by its text' desktop desktop 1 \
     '^search inside documents failed: the guest did not find a file by its text.* The guest says: no file found by its text; status: stub-index ctl status')
 (launcher_failure=launcher-no-text boot_case 'the launcher finds no file by its text' desktop desktop 1 \
@@ -1414,8 +1442,9 @@ done
 (profile=partial boot_case 'boot report cut short' desktop desktop 0 "$light_pass")
 (profile=partial launcher_failure=no-window boot_case 'boot report cut short, failing boot' desktop desktop 1 \
     '^file probe failed: the launcher did not open the file ')
+}
 
-dark_pass="${light_pass}, dark mode after [0-9]+s$"
+group_dark() {
 dark_after=7 boot_case 'dark after a while' desktop desktop 0 "${light_pass}, dark mode after 1[0-9]s$" '#27384A'
 check_keys
 cmp "$work/dark-desktop.png" "$output/dark.png"
@@ -1432,7 +1461,9 @@ cmp "$work/dark-desktop.png" "$output/dark.png"
 boot_case 'light failure before dark switch' dark dark 1 '^desktop not reached:' '#27384A'
 check_keys
 [ ! -e "$output/dark.png" ]
+}
 
+group_deadline() {
 boot_seconds=420 dark_after=1 boot_case 'all UI checks inside CI observation' desktop desktop 0 "$dark_pass" '#27384A'
 check_keys
 cmp "$work/desktop.png" "$output/baseline.png"
@@ -1446,3 +1477,51 @@ done
     '^UI checks exceeded their deadline$'
  [ "$(cat "$work/clock")" -eq 598 ]
  [ ! -e "$output/file-vesper-launcher.png" ])
+}
+
+all_groups='clean welcome_lost welcome_fails welcome_ends lines_lost lines_late lines_never desktop launcher konsole windows settings search texts dark deadline'
+groups=${BOOT_TEST_GROUPS:-$all_groups}
+# One that is written but not in the list would never run.
+[ "$(sed -n 's/^group_\([a-z_]*\)() {$/\1/p' tests/shell/boot_color_test.sh)" = "$(printf '%s\n' $all_groups)" ] ||
+    { echo 'FAIL: all_groups is not the list of the groups' >&2; exit 1; }
+
+# worker: runs groups nobody has begun, one after another. A failure doesn't stop the others.
+shared=$work
+fixtures=$(ls "$shared")
+worker() {
+    for group in $groups; do
+        mkdir "$shared/group-$group" 2>/dev/null || continue
+        set +e
+        (
+            set -e
+            work=$shared/group-$group
+            BOOT_TEST_WORK=$work
+            TMPDIR=$work
+            ovmf=$work/ovmf
+            for file in $fixtures; do cp -R "$shared/$file" "$work/"; done
+            "group_$group"
+        ) >"$shared/$group.said" 2>&1
+        echo "$?" >"$shared/$group.status"
+        set -e
+    done
+}
+
+jobs=${BOOT_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+[ "$jobs" -le 12 ] || jobs=12
+while [ "$jobs" -gt 0 ]; do
+    worker &
+    workers="$workers $!"
+    jobs=$((jobs - 1))
+done
+wait
+workers=
+failed=
+for group in $groups; do
+    cat "$shared/$group.said"
+    if [ "$(cat "$shared/$group.status" 2>/dev/null)" != 0 ]; then
+        echo "FAIL: group $group (alone: BOOT_TEST_GROUPS=$group sh tests/shell/boot_color_test.sh)" >&2
+        failed="$failed $group"
+    fi
+done
+[ -z "$failed" ] || exit 1
+echo 'PASS: every group of startups'
