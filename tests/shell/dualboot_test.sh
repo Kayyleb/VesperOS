@@ -963,7 +963,7 @@ for label, wrong in {
     others = [p for p in (boot, root) if p[1] != wrong[1]]
     for more in ([], [grub]):
         message = refused("the flag on " + label, start + plan(*more, wrong, *others, gpt=[sda]), **bios)
-        assert "used for something else" in message and (wrong[0] or wrong[1]) in message, message
+        assert "may hold something else" in message and (wrong[0] or wrong[1]) in message, message
     passes("the flag on %s, on another disk" % label, start + plan(sda, grub, sdb, wrong, *others, gpt=[sda, sdb]), **bios)
 passes("GRUB on another disk, with an old table", start + plan(sda, idle, sdb, boot, root, gpt=[sdb]), **bios)
 passes("GRUB on another disk, which has the flag", start + plan(sda, grub, sdb, boot, root, gpt=[sda, sdb]), **bios)
@@ -973,9 +973,10 @@ refused("GRUB's disk is empty", start + plan(sda, sdb, boot, root, gpt=[sda]), *
 passes("no boot loader", start + plan(boot, root, gpt=[sda], loader=""), **bios)
 passes("in a partition", start + plan(boot, root, gpt=[sda], loader="/boot"), **bios)
 refused("the installer doesn't say where", start + plan(boot, root, loader=None), **bios)
-message = refused("GRUB's disk has no table", start + plan(boot, root, loader=sdb).replace("Something else",
-    '.. partition table type "" on "/dev/sdb"'), **bios)
-assert "/dev/sdb, which has no partition table" in message, message
+for kind in ("", "none"):
+    message = refused("GRUB's disk has no table: '%s'" % kind, start + plan(boot, root, loader=sdb).replace("Something else",
+        '.. partition table type "%s" on "/dev/sdb"' % kind), **bios)
+    assert "/dev/sdb, which has no partition table" in message, message
 refused("a disk that isn't in the list", start + plan(boot, root, loader="/dev/sdx"), **bios)
 refused("only said in an earlier run", start + plan(boot, root) + start + plan(boot, root, loader=None), **bios)
 passes("the last choice counts", start + plan(boot, root, gpt=[sda]) + plan(sda, idle, sdb, boot, root, loader=sdb, gpt=[sda]), **bios)

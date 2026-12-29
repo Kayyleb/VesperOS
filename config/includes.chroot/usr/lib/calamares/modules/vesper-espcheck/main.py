@@ -107,10 +107,12 @@ BIOS_STEPS = PLAN_AGAIN + (
 )
 FLAG_STEPS = PLAN_AGAIN + (
     "Take the \"bios-grub\" flag off that partition. Then create one of 8 MiB on {}, \"unformatted\", "
-    "without a mount point, and give that one the flag."
+    "without a mount point, and give that one the flag. Or, if nothing on the partition is needed any "
+    "more, edit it and choose \"Format\" and \"unformatted\"."
 )
 TABLE_STEPS = PLAN_AGAIN + (
-    "Choose another disk under \"Install boot loader on\", or make a \"New Partition Table\" on {}."
+    "Choose another disk under \"Install boot loader on\", or make a \"New Partition Table\" on {}, "
+    "which deletes everything on it."
 )
 # The type of a partition on the disk that already is one for GRUB.
 BIOS_BOOT = "21686148-6449-6e6f-744e-656564454649"
@@ -341,7 +343,7 @@ def check_plan_bios(plan, loader, table):
         return None
     if table is None:
         return refuse("Vesper couldn't check the disk that the computer would start from.", PLAN_AGAIN)
-    if not table:
+    if table in ("", "none"):  # "none": a file system on the whole disk
         return refuse("The boot loader would go on {}, which has no partition table.".format(loader),
                       TABLE_STEPS.format(loader))
     if table != "gpt":
@@ -352,7 +354,7 @@ def check_plan_bios(plan, loader, table):
         empty = p["fs"] == "unformatted" or p["fs"] == "unknown" and p["type"] == BIOS_BOOT
         if p["mountPoint"] or not empty:
             name = p["device"] or p["mountPoint"] or "to be created on " + loader
-            return refuse("The partition {} has the \"bios-grub\" flag, but it is used for something else. The boot "
+            return refuse("The partition {} has the \"bios-grub\" flag, but it may hold something else. The boot "
                           "loader would write over it.".format(name), FLAG_STEPS.format(loader))
     if not flagged:
         return refuse("The disk {} has no \"bios-grub\" partition. This computer needs one to start from a disk with "
