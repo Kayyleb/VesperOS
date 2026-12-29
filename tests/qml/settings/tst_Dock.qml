@@ -217,6 +217,32 @@ Item {
                 compare(choice("size").value, 80)
             }
 
+            // Plasma was starting again, and answers now.
+            function test_7_answers_again() {
+                openPage()
+                verify(shown("Plasma doesn't say where the dock is."))
+                run("echo '[{\"location\": \"left\", \"height\": 88}]' >docks")
+                page.refresh()
+                settle()
+                verify(!shown("Plasma doesn't say where the dock is."))
+                verify(choice("position-left").picked && choice("size").enabled)
+            }
+
+            // A size that isn't one of the slider's, from the edit mode: the keys go to one that is.
+            function test_8_keyboard_from_between_data() {
+                return [{ tag: "smaller", key: Qt.Key_Left, size: 64 }, { tag: "larger", key: Qt.Key_Right, size: 96 }]
+            }
+            function test_8_keyboard_from_between(row) {
+                openPage([{ location: "bottom", height: 84 }])
+                const size = choice("size")
+                size.forceActiveFocus()
+                keyClick(row.key)
+                settle()
+                compare(size.value, row.size)
+                compare(page.iconSize, row.size)
+                verify(!shown(failure))
+            }
+
             function test_8_keyboard() {
                 app.width = 460
                 app.height = 360

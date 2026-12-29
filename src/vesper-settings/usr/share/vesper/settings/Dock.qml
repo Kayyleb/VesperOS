@@ -48,6 +48,8 @@ OwnPage {
 
     // What went wrong.
     property string error: ""
+    // Plasma gave no answer when it was last asked.
+    property bool silent: false
 
     function common(key, otherwise) {
         return docks && docks.length > 0 && docks.every(dock => dock[key] === docks[0][key]) ? docks[0][key] : otherwise;
@@ -89,12 +91,13 @@ OwnPage {
                 // No Plasma, or none that takes scripts now.
             }
             const known = Array.isArray(said);
+            silent = !known;
             if (known)
                 docks = said.map(dock => ({ location: dock.location, size: drawn(dock.height) }));
             const well = known && (!wantedLocation || common("location", "") === wantedLocation)
                          && (!wantedSize || common("size", 0) === wantedSize);
-            if (!well)
-                error = wantedLocation || wantedSize ? "The dock could not be changed." : "Plasma doesn't say where the dock is.";
+            if (!well && (wantedLocation || wantedSize))
+                error = "The dock could not be changed.";
             wantedLocation = "";
             wantedSize = 0;
         });
@@ -115,8 +118,10 @@ OwnPage {
         wantedLocation = location;
         change();
     }
+    // To the nearest of the slider's sizes: with the arrow keys it goes on from where it is, and somebody may
+    // have set another one in Plasma's edit mode.
     function resize(size) {
-        wantedSize = Math.round(size);
+        wantedSize = smallest + Math.round((size - smallest) / step) * step;
         change();
     }
 
@@ -126,8 +131,9 @@ OwnPage {
         Kirigami.InlineMessage {
             id: note
             visible: text !== ""
-            type: page.error ? Kirigami.MessageType.Error : Kirigami.MessageType.Information
+            type: page.error || page.silent ? Kirigami.MessageType.Error : Kirigami.MessageType.Information
             text: page.error ? page.error
+                  : page.silent ? "Plasma doesn't say where the dock is."
                 : page.docks === null ? ""
                 : page.docks.length === 0 ? "There is no dock now."
                 : page.location === "" || page.iconSize === 0 ? "Your docks differ now, or one is on a screen that isn't connected. A choice here goes for all of them." : ""
