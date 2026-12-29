@@ -997,7 +997,7 @@ new_guest() {
 	printf 'ID=vesper\n' >"$guest/etc/os-release"
 	echo vesper >"$guest/etc/hostname"
 	echo 'BOOT_IMAGE=/boot/vmlinuz root=UUID=1 ro quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3' >"$guest/proc/cmdline"
-	echo 'GRUB_TIMEOUT=5' >"$guest/etc/default/grub"
+	printf '%s\n' 'GRUB_TIMEOUT=5' 'GRUB_DISABLE_OS_PROBER=false' >"$guest/etc/default/grub"
 	echo 'GRUB_DISTRIBUTOR=Vesper' >"$guest/etc/default/grub.d/00calamares.cfg"
 	{
 		echo '0123  /etc/default/other'
@@ -1105,6 +1105,7 @@ broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-u
 broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
 broken grub_settings "not as GRUB's package wrote it" 'echo GRUB_DISTRIBUTOR=Vesper >>etc/default/grub'
+broken grub_settings 'not look for other systems' "echo '#GRUB_DISABLE_OS_PROBER=false' >etc/default/grub; sum=\$(md5sum <etc/default/grub); echo \"\${sum%% *}  /etc/default/grub\" >var/lib/ucf/hashfile"
 broken grub_settings 'cannot tell how' ': >var/lib/ucf/hashfile'
 broken grub_settings 'cannot read /etc/default/grub' 'rm etc/default/grub'
 broken grub_settings 'no settings from the installer' 'mv etc/default/grub.d/00calamares.cfg etc/default/grub.d/00calamares'

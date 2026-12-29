@@ -56,22 +56,23 @@ apt-get install -y -qq python3-yaml </dev/null >/dev/null 2>&1
 here=$(cd "$(dirname "$0")/../.." && pwd)
 module=$(dpkg -L calamares | grep '/grubcfg/main\.py$')
 grub=$work/target/etc/default
-settings() { # ENCRYPTED: the installer's step on a new system
+settings() { # WHAT IS ENCRYPTED (nothing, root, or everything with /boot): the installer's step
 	rm -rf "$work/target"
 	mkdir -p "$grub/grub.d"
 	cp "$here/src/vesper-branding/etc/default/grub.d/vesper.cfg" "$grub/grub.d/"
-	printf '%s\n' 'GRUB_TIMEOUT=5' 'GRUB_DISTRIBUTOR=Debian' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"' '#GRUB_DISABLE_OS_PROBER=false' >"$grub/grub"
+	printf '%s\n' 'GRUB_TIMEOUT=5' 'GRUB_DISTRIBUTOR=Debian' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"' >"$grub/grub"
 	cp "$grub/grub" "$work/before"
 	python3 - "$module" "$here/config/includes.chroot/etc/calamares/modules/grubcfg.conf" "$work/target" "$1" <<'PY' || fail "GRUB's step fails"
 import importlib.util, sys, types, yaml
 module, conf, target, encrypted = sys.argv[1:]
 root = {"mountPoint": "/", "fs": "ext4", "uuid": "1"}
-if encrypted == "yes":
+if encrypted != "nothing":
     root.update(luksMapperName="luks-2", luksUuid="2")
 values = {"firmwareType": "efi", "efiSystemPartition": "/boot/efi", "rootMountPoint": target,
           "branding": {"bootloaderEntryName": "Vesper"},
-          "partitions": [root, {"mountPoint": "/boot", "fs": "ext4", "uuid": "3"},
-                         {"mountPoint": "/boot/efi", "fs": "vfat", "uuid": "4"}]}
+          "partitions": [root, {"mountPoint": "/boot/efi", "fs": "vfat", "uuid": "4"}]}
+if encrypted != "everything":
+    values["partitions"].append({"mountPoint": "/boot", "fs": "ext4", "uuid": "3"})
 lib = types.ModuleType("libcalamares")
 lib.job = types.SimpleNamespace(configuration=yaml.safe_load(open(conf)))
 lib.globalstorage = types.SimpleNamespace(value=values.get)
@@ -87,20 +88,20 @@ assert said is None, said
 PY
 	cmp "$work/before" "$grub/grub" || fail 'the installer changed /etc/default/grub'
 }
-# What GRUB gets, read as grub-mkconfig does: it has this one value before it reads the files.
+# What GRUB gets, read as grub-mkconfig does.
 gets() {
-	rm -rf /etc/default/grub /etc/default/grub.d
-	cp -R "$grub/grub" "$grub/grub.d" /etc/default/
-	sh -ec 'GRUB_DISABLE_OS_PROBER=true; . "$0/grub"; for x in "$0"/grub.d/*.cfg; do . "$x"; done
-		echo "$GRUB_CMDLINE_LINUX_DEFAULT|$GRUB_DISTRIBUTOR|$GRUB_DISABLE_OS_PROBER|$GRUB_TIMEOUT"' /etc/default
+	sh -ec '. "$0/grub"; for x in "$0"/grub.d/*.cfg; do . "$x"; done
+		echo "$GRUB_CMDLINE_LINUX_DEFAULT|$GRUB_DISTRIBUTOR|$GRUB_ENABLE_CRYPTODISK|$GRUB_TIMEOUT"' "$grub"
 }
 is() { said=$(gets); [ "$said" = "$1" ] || fail "GRUB gets: $said, not $1"; }
-settings yes
-is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper|false|5'
-printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="nomodeset loglevel=7"' 'GRUB_DISABLE_OS_PROBER=true' 'GRUB_TIMEOUT=9' >"$grub/grub"
-is 'nomodeset loglevel=7 cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2|Vesper|true|9'
-settings no
-is 'quiet loglevel=3|Vesper|false|5'
+settings root
+is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper||5'
+printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="nomodeset loglevel=7"' 'GRUB_TIMEOUT=9' >"$grub/grub"
+is 'nomodeset loglevel=7 cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2|Vesper||9'
+settings everything
+is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper|y|5'
+settings nothing
+is 'quiet loglevel=3|Vesper||5'
 
 apt-get purge -y -qq calamares </dev/null >/dev/null 2>&1
 echo 'calamares: ok'

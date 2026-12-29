@@ -399,7 +399,7 @@ SCRIPT
 chmod +x "$baseline/$sources" "$baseline/$boot_helper"
 # What the hook looks for in our patched Calamares.
 mkdir -p "$baseline/$(dirname "$grub_module")"
-printf '%s\n' '            default_config_file = "00calamares.cfg"' 'def write_grub_d(config_file, grub_config_items, defaults):' \
+printf '%s\n' '            default_config_file = "00calamares.cfg"' 'def write_grub_d(config_file, grub_config_items):' \
     >"$baseline/$grub_module"
 
 run_hook() {
@@ -566,17 +566,31 @@ space_in_path() {
     check_success "$target"
 }
 
-# Debian's script, edited by the hook and run on a made-up target, writes its own
-# Debian's script after the hook has been there: the same but for the edit of /etc/default/grub.
+# Debian's script after the hook has been there: it answers GRUB's question about other systems,
+# and doesn't edit /etc/default/grub. Everything else is the same. Then it runs, with stand-ins.
 boot_helper_leaves_grub() {
     target=$work/boot-helper
     cp -R "$baseline" "$target"
     run_hook "$target" >/dev/null || return 1
     grep -v 'Re-enable os-prober\|^sed -i ' "$baseline/$boot_helper" >"$work/helper.expected"
-    diff -u "$work/helper.expected" "$target/$boot_helper" || return 1
-    bash -n "$target/$boot_helper" && [ -x "$target/$boot_helper" ]
+    grep -v enable_os_prober "$target/$boot_helper" | diff -u "$work/helper.expected" - || return 1
+    mkdir "$work/helper-bin"
+    cat >"$work/helper-bin/chroot" <<'SH'
+#!/bin/sh
+shift
+echo "$*"
+[ "$1" != debconf-set-selections ] || sed 's/^/  /'
+SH
+    printf '%s\n' '#!/bin/sh' 'echo "proc on /tmp/calamares-root-x/proc type proc (rw)"' >"$work/helper-bin/mount"
+    chmod +x "$work/helper-bin/chroot" "$work/helper-bin/mount" && [ -x "$target/$boot_helper" ] || return 1
+    PATH="$work/helper-bin:$PATH" bash "$target/$boot_helper" >"$work/helper.said" || return 1
+    if [ -d /sys/firmware/efi/efivars ]; then owner=grub-efi-amd64 package=grub-efi; else owner=grub-pc package=grub-pc; fi
+    printf '%s\n' debconf-set-selections "  $owner grub2/enable_os_prober boolean true" "apt-get -y install $package" \
+        /usr/sbin/update-grub >"$work/helper.steps"
+    grep -v '^Running\|^ \* ' "$work/helper.said" | diff -u "$work/helper.steps" -
 }
 
+# Debian's script, edited by the hook and run on a made-up target, writes its own
 # sources.list with contrib added and nothing else changed.
 installed_sources() {
     target=$work/sources
@@ -704,10 +718,8 @@ EOF
         grub-overrules)
             sed '/^def write_grub_d/d' "$target/$grub_module" >"$work/module.edited"
             cat "$work/module.edited" >"$target/$grub_module" ;;
-        grub-in-one-file | grub-no-others)
-            sed -e "$([ "$1" = grub-no-others ] || echo 's/^prefer_grub_d: true$/prefer_grub_d: false/')" \
-                -e "$([ "$1" = grub-in-one-file ] || echo 's/OS_PROBER: false/OS_PROBER: true/')" \
-                "$target/etc/calamares/modules/grubcfg.conf" >"$work/grubcfg.edited"
+        grub-in-one-file)
+            sed 's/^prefer_grub_d: true$/prefer_grub_d: false/' "$target/etc/calamares/modules/grubcfg.conf" >"$work/grubcfg.edited"
             cat "$work/grubcfg.edited" >"$target/etc/calamares/modules/grubcfg.conf" ;;
         grub-helper-*)
             case $1 in
@@ -982,10 +994,9 @@ run_case 'installer: an installed system keeps contrib in its package sources' i
 run_case "installer: GRUB is installed, and its own settings file is left alone" boot_helper_leaves_grub
 run_case 'installer: requires the script that installs GRUB' reject_hook missing-helper "$boot_helper" "$boot_helper"
 run_case 'installer: rejects a script that changes another setting of GRUB' reject_hook grub-helper-other-edit "still changes GRUB's settings file"
-run_case 'installer: rejects a script that installs no GRUB for BIOS' reject_hook grub-helper-without-bios "doesn't install GRUB"
+run_case 'installer: rejects a script that installs no GRUB for BIOS' reject_hook grub-helper-without-bios "doesn't answer grub-pc's question"
 run_case "installer: requires the settings for GRUB's step" reject_hook missing-helper "no 'prefer_grub_d: true'" etc/calamares/modules/grubcfg.conf
 run_case "installer: rejects GRUB's settings in one file" reject_hook grub-in-one-file "no 'prefer_grub_d: true'"
-run_case 'installer: rejects a boot menu without other systems' reject_hook grub-no-others 'GRUB_DISABLE_OS_PROBER is not false'
 run_case "installer: rejects a Calamares whose settings GRUB doesn't read" reject_hook grub-old-name "a file that GRUB doesn't read"
 run_case 'installer: rejects a Calamares that overrules the settings file' reject_hook grub-overrules 'would overrule /etc/default/grub'
 run_case "installer: rejects settings without GRUB's step" reject_hook no-grubcfg-step 'not written between bootloader-config and bootloader'

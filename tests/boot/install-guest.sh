@@ -376,6 +376,7 @@ check_grub_settings() (
 		wrong "cannot tell how GRUB's package wrote /etc/default/grub"
 	ours=$(md5sum <"$root/etc/default/grub") || wrong 'cannot read /etc/default/grub'
 	[ "${ours%% *}" = "$theirs" ] || wrong "/etc/default/grub is not as GRUB's package wrote it"
+	grep -qx 'GRUB_DISABLE_OS_PROBER=false' "$root/etc/default/grub" || wrong 'GRUB would not look for other systems'
 	[ -s "$root/etc/default/grub.d/00calamares.cfg" ] || wrong 'no settings from the installer in /etc/default/grub.d'
 	line=$(cat "$root/proc/cmdline") && [ -n "$line" ] || wrong "cannot read the kernel's command line"
 	for word in quiet loglevel=3 'cryptdevice=UUID=[^ ]*' 'root=/dev/mapper/luks-[^ ]*'; do
