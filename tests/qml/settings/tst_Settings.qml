@@ -170,6 +170,15 @@ Item {
                 compare(tiles(), [])
             }
 
+            // The name's color is the window's, so what is behind it may only be a tint, whatever Qt's style draws.
+            function test_name_of_a_tile_on_the_keyboard_s_way() {
+                app.pageStack.initialPage.focusSearch()
+                keyClick(Qt.Key_Down)
+                const tile = find(app.contentItem, item => item.visible && item.highlighted === true && item.background)
+                verify(tile, "no tile is marked")
+                verify(tile.background.color.a > 0.1 && tile.background.color.a < 0.3, "the tint is " + tile.background.color.a)
+            }
+
             function test_page_that_opens_data() {
                 return [{ tag: "stays open", id: "kcm_mouse", name: "Mouse" }, { tag: "closed soon", id: "kcm_users", name: "Users" }]
             }
