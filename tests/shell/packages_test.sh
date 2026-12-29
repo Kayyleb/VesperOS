@@ -61,12 +61,13 @@ for package in packages:
             sys.exit(f"FAIL: {package}: {message}")
 
     # Versions only go up; the revision ends in +deb13. For Debian's own packages N is Debian's, so
-    # ours count behind it: +deb13, +deb13.1, +deb13.2.
+    # ours count behind it: +deb13, +deb13p1, +deb13p2. A "p" sorts below the "u" of Debian's
+    # security updates (+deb13u1), which must win; a "." or a "-" would not.
     entries = re.findall(rf"^{package} \((\S+)\) (\S+); urgency=\w+$", read("changelog"), re.M)
     check(entries and len(entries) == read("changelog").count(f"{package} ("), "a malformed changelog entry")
     keys = []
     for version, suite in entries:
-        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:~([a-z]+)\.?(\d+))?-([1-9]\d*)\+deb13(?:\.([1-9]\d*))?", version)
+        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:~([a-z]+)\.?(\d+))?-([1-9]\d*)\+deb13(?:p([1-9]\d*))?", version)
         check(match, f"version {version}: want X.Y.Z-N+deb13 or X.Y.Z~rcN-N+deb13")
         check(package in PATCHED or not match[7], f"version {version}: only for a package of Debian's")
         check(suite == "trixie", f"suite {suite}")
@@ -134,7 +135,7 @@ for package in packages:
     check(re.findall(r"^# In Debian: (.*)$", control, re.M) == [PATCHED[p] for p in PATCHED if p == package],
           "Debian's maintainer")
     # Debian's version 1.2-3 becomes 1.2-3+deb13: newer than that one, older than Debian's next.
-    check(package not in PATCHED or f"Debian's package {re.sub(r'[+]deb13[.0-9]*$', '', entries[0][0])} " in read("changelog"),
+    check(package not in PATCHED or f"Debian's package {re.sub(r'[+]deb13(p\d+)?$', '', entries[0][0])} " in read("changelog"),
           "the changelog must name Debian's version")
 
     # The container has what the build needs.

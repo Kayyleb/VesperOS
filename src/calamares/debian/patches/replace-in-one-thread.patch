@@ -3,38 +3,37 @@ Description: "Replace a partition" plans in the window's own thread
  same data. When the disk had to be read again first, the window could follow a partition that
  was just freed, and the installer crashed: about once in 15 plans, and each picked partition
  and each change of a complete passphrase makes a new one.
- Now only reading the disk again stays in the background. The old copy of the disk is freed
- in the window's thread, after the previews have heard of the new one.
+ Now only reading the disk again stays in the background, and the old copy of the disk is freed
+ in the window's thread, after the previews have heard of the new one. One plan is made at a
+ time, always for the newest choice, and "Next" waits for it. No dialog opens for it any more:
+ it took the keyboard away from the window.
+ The list of boot loaders is also only touched in the window's thread.
 Author: Vesper <vesper@example.invalid>
 Forwarded: no
 Last-Update: 2026-12-28
 
 --- a/src/modules/partition/core/PartitionCoreModule.cpp
 +++ b/src/modules/partition/core/PartitionCoreModule.cpp
-@@ -58,6 +58,7 @@
- #include <kpmcore/fs/lvm2_pv.h>
- 
- // Qt
-+#include <QCoreApplication>
- #include <QDir>
- #include <QFutureWatcher>
+@@ -63,6 +63,8 @@
  #include <QStandardItemModel>
-@@ -123,13 +124,28 @@
+ #include <QtConcurrent/QtConcurrent>
+ 
++#include <memory>
++
+ using Calamares::Partition::isPartitionFreeSpace;
+ using Calamares::Partition::isPartitionNew;
+ using Calamares::Partition::PartitionIterator;
+@@ -123,13 +125,23 @@
  }
  
  /**
-+ * The window may be drawing a disk that another thread replaces at this moment. So the old one
-+ * goes later, in the window's own thread, after the views have heard of the new one.
++ * Like QScopedPointer, but can also give its Device away
 + */
-+struct DeleteDeviceLater
++struct DevicePointer : public std::unique_ptr< Device >
 +{
-+    static void cleanup( Device* device )
-+    {
-+        if ( device )
-+        {
-+            QMetaObject::invokeMethod( qApp, [ device ] { delete device; }, Qt::QueuedConnection );
-+        }
-+    }
++    using std::unique_ptr< Device >::unique_ptr;
++    Device* data() const { return get(); }
++    bool isNull() const { return !get(); }
 +};
 +
 +/**
@@ -45,82 +44,341 @@ Last-Update: 2026-12-28
      DeviceInfo( Device* );
      ~DeviceInfo();
 -    QScopedPointer< Device > device;
-+    QScopedPointer< Device, DeleteDeviceLater > device;
++    DevicePointer device;
      QScopedPointer< PartitionModel > partitionModel;
      const QScopedPointer< Device > immutableDevice;
  
-@@ -1105,8 +1121,8 @@
+@@ -1105,6 +1117,8 @@
      devInfo->forgetChanges();
      CoreBackend* backend = CoreBackendManager::self()->backend();
      Device* newDev = backend->scanDevice( devInfo->device->deviceNode() );
--    devInfo->device.reset( newDev );
++    // The window may be drawing the old one, if this is another thread.
++    Device* oldDev = devInfo->device.release();
+     devInfo->device.reset( newDev );
      devInfo->partitionModel->init( newDev, m_osproberLines );
-+    devInfo->device.reset( newDev );
  
-     m_deviceModel->swapDevice( dev, newDev );
+@@ -1126,6 +1140,8 @@
+         refreshAfterModelChange();
+     }
+     Q_EMIT deviceReverted( newDev );
++    // In the window's thread, and after the views there have heard of the new one.
++    QMetaObject::invokeMethod( this, [ oldDev ] { delete oldDev; }, Qt::QueuedConnection );
+ }
+ 
  
 --- a/src/modules/partition/gui/ChoicePage.cpp
 +++ b/src/modules/partition/gui/ChoicePage.cpp
-@@ -827,9 +827,9 @@
-     // This will be deleted by the second lambda, below.
-     QString* homePartitionPath = new QString();
+@@ -824,120 +824,173 @@
+         return;
+     }
+ 
+-    // This will be deleted by the second lambda, below.
+-    QString* homePartitionPath = new QString();
++    // Later, from the event loop: the page may still be changing for this choice, and a plan that is
++    // being made has to be finished first.
++    m_replaceWanted = true;
++    updateNextEnabled();
++    QMetaObject::invokeMethod( this, [ this ] { planReplace( false ); }, Qt::QueuedConnection );
++}
  
 -    ScanningDialog::run(
 -        QtConcurrent::run(
 -            [ this, current, homePartitionPath ]( bool doReuseHomePartition )
-+    // Runs in the window's own thread, as for "Erase disk": the previews draw the same data.
-+    auto plan =
-+            [ this, current, homePartitionPath, doReuseHomePartition = m_reuseHomeCheckBox->isChecked() ]() mutable
++/**
++ * @brief makes the plan for "Replace a partition", if one is wanted and none is being made
++ *
++ * This runs in the window's thread, because the previews draw the same data. Only reading the
++ * disk again, which takes long, happens in another one. @p isFresh: that has just been done. What
++ * is still dirty then is another disk, and nothing to wait for.
++ *
++ * There is no dialog meanwhile: when it closes at once, the keyboard may not come back to this
++ * window. KPMcore handles events while it waits for a program, so this can be called in the
++ * middle of a plan.
++ */
++void
++ChoicePage::planReplace( bool isFresh )
++{
++    if ( m_replaceRuns || !m_replaceWanted )
++    {
++        return;
++    }
++    const QModelIndex current
++        = m_beforePartitionBarsView ? m_beforePartitionBarsView->selectionModel()->currentIndex() : QModelIndex();
++    if ( m_config->installChoice() != InstallChoice::Replace || !current.isValid() )
++    {
++        m_replaceWanted = false;
++        updateNextEnabled();
++        return;
++    }
++
++    m_replaceRuns = true;
++    const bool isIdle = m_coreMutex.tryLock();
++    if ( !isIdle || ( m_core->isDirty() && !isFresh ) )
++    {
++        if ( isIdle )
++        {
++            m_coreMutex.unlock();
++        }
++        auto* watcher = new QFutureWatcher< void >( this );
++        connect( watcher,
++                 &QFutureWatcher< void >::finished,
++                 this,
++                 [ this, watcher ]
++                 {
++                     watcher->deleteLater();
++                     m_replaceRuns = false;
++                     planReplace( true );
++                 } );
++        watcher->setFuture( QtConcurrent::run(
++            [ this ]
              {
                  QMutexLocker locker( &m_coreMutex );
+-
+                 if ( m_core->isDirty() )
+                 {
+                     m_core->revertDevice( selectedDevice() );
+                 }
++            } ) );
++        return;
++    }
  
-@@ -913,8 +913,8 @@
-                         }
-                     }
+-                // if the partition is unallocated(free space), we don't replace it but create new one
+-                // with the same first and last sector
+-                Partition* selectedPartition
+-                    = static_cast< Partition* >( current.data( PartitionModel::PartitionPtrRole ).value< void* >() );
+-                if ( isPartitionFreeSpace( selectedPartition ) )
+-                {
+-                    //NOTE: if the selected partition is free space, we don't deal with
+-                    //      a separate /home partition at all because there's no existing
+-                    //      rootfs to read it from.
+-                    PartitionRole newRoles = PartitionRole( PartitionRole::Primary );
+-                    PartitionNode* newParent = selectedDevice()->partitionTable();
+-
+-                    if ( selectedPartition->parent() )
+-                    {
+-                        Partition* parent = dynamic_cast< Partition* >( selectedPartition->parent() );
+-                        if ( parent && parent->roles().has( PartitionRole::Extended ) )
+-                        {
+-                            newRoles = PartitionRole( PartitionRole::Logical );
+-                            newParent = findPartitionByPath( { selectedDevice() }, parent->partitionPath() );
+-                        }
+-                    }
+-
+-                    m_core->layoutApply( selectedDevice(),
+-                                         selectedPartition->firstSector(),
+-                                         selectedPartition->lastSector(),
+-                                         m_config->luksFileSystemType(),
+-                                         m_encryptWidget->passphrase(),
+-                                         newParent,
+-                                         newRoles );
+-                }
+-                else
++    // What changes from here on needs another plan. No clicks in the middle of this one.
++    m_replaceWanted = false;
++    setAttribute( Qt::WA_TransparentForMouseEvents, true );
++    bool doReuseHomePartition = m_reuseHomeCheckBox->isChecked();
++    QString homePartitionPath;
++
++    // if the partition is unallocated(free space), we don't replace it but create new one
++    // with the same first and last sector
++    Partition* selectedPartition
++        = static_cast< Partition* >( current.data( PartitionModel::PartitionPtrRole ).value< void* >() );
++    if ( isPartitionFreeSpace( selectedPartition ) )
++    {
++        //NOTE: if the selected partition is free space, we don't deal with
++        //      a separate /home partition at all because there's no existing
++        //      rootfs to read it from.
++        PartitionRole newRoles = PartitionRole( PartitionRole::Primary );
++        PartitionNode* newParent = selectedDevice()->partitionTable();
++
++        if ( selectedPartition->parent() )
++        {
++            Partition* parent = dynamic_cast< Partition* >( selectedPartition->parent() );
++            if ( parent && parent->roles().has( PartitionRole::Extended ) )
++            {
++                newRoles = PartitionRole( PartitionRole::Logical );
++                newParent = findPartitionByPath( { selectedDevice() }, parent->partitionPath() );
++            }
++        }
++
++        m_core->layoutApply( selectedDevice(),
++                             selectedPartition->firstSector(),
++                             selectedPartition->lastSector(),
++                             m_config->luksFileSystemType(),
++                             m_encryptWidget->passphrase(),
++                             newParent,
++                             newRoles );
++    }
++    else
++    {
++        // We can't use the PartitionPtrRole because we need to make changes to the
++        // main DeviceModel, not the immutable copy.
++        QString partPath = current.data( PartitionModel::PartitionPathRole ).toString();
++        selectedPartition = findPartitionByPath( { selectedDevice() }, partPath );
++        if ( selectedPartition )
++        {
++            // Find out is the selected partition has a rootfs. If yes, then make the
++            // m_reuseHomeCheckBox visible and set its text to something meaningful.
++            homePartitionPath.clear();
++            for ( const OsproberEntry& osproberEntry : m_core->osproberEntries() )
++            {
++                if ( osproberEntry.path == partPath )
+                 {
+-                    // We can't use the PartitionPtrRole because we need to make changes to the
+-                    // main DeviceModel, not the immutable copy.
+-                    QString partPath = current.data( PartitionModel::PartitionPathRole ).toString();
+-                    selectedPartition = findPartitionByPath( { selectedDevice() }, partPath );
+-                    if ( selectedPartition )
+-                    {
+-                        // Find out is the selected partition has a rootfs. If yes, then make the
+-                        // m_reuseHomeCheckBox visible and set its text to something meaningful.
+-                        homePartitionPath->clear();
+-                        for ( const OsproberEntry& osproberEntry : m_core->osproberEntries() )
+-                        {
+-                            if ( osproberEntry.path == partPath )
+-                            {
+-                                *homePartitionPath = osproberEntry.homePath;
+-                            }
+-                        }
+-                        if ( homePartitionPath->isEmpty() )
+-                        {
+-                            doReuseHomePartition = false;
+-                        }
+-
+-                        Calamares::GlobalStorage* gs = Calamares::JobQueue::instance()->globalStorage();
+-
+-                        PartitionActions::doReplacePartition( m_core,
+-                                                              selectedDevice(),
+-                                                              selectedPartition,
+-                                                              { gs->value( "defaultPartitionType" ).toString(),
+-                                                                m_config->replaceModeFilesystem(),
+-                                                                m_config->luksFileSystemType(),
+-                                                                m_encryptWidget->passphrase() } );
+-                        Partition* homePartition = findPartitionByPath( { selectedDevice() }, *homePartitionPath );
+-
+-                        if ( homePartition && doReuseHomePartition )
+-                        {
+-                            PartitionInfo::setMountPoint( homePartition, "/home" );
+-                            gs->insert( "reuseHome", true );
+-                        }
+-                        else
+-                        {
+-                            gs->insert( "reuseHome", false );
+-                        }
+-                    }
++                    homePartitionPath = osproberEntry.homePath;
                  }
 -            },
 -            m_reuseHomeCheckBox->isChecked() ),
-+            };
-+    auto show =
-         [ this, homePartitionPath ]
-         {
-             m_reuseHomeCheckBox->setVisible( !homePartitionPath->isEmpty() );
-@@ -936,8 +936,36 @@
+-        [ this, homePartitionPath ]
+-        {
+-            m_reuseHomeCheckBox->setVisible( !homePartitionPath->isEmpty() );
+-            if ( !homePartitionPath->isEmpty() )
+-            {
+-                m_reuseHomeCheckBox->setText( tr( "Reuse %1 as home partition for %2", "@label" )
+-                                                  .arg( *homePartitionPath )
+-                                                  .arg( Calamares::Branding::instance()->shortProductName() ) );
+             }
+-            delete homePartitionPath;
+-
+-            if ( m_isEfi )
++            if ( homePartitionPath.isEmpty() )
              {
-                 m_bootloaderComboBox->setCurrentIndex( m_lastSelectedDeviceIndex );
+-                setupEfiSystemPartitionSelector();
++                doReuseHomePartition = false;
+             }
+ 
+-            updateNextEnabled();
+-            if ( !m_bootloaderComboBox.isNull() && m_bootloaderComboBox->currentIndex() < 0 )
++            Calamares::GlobalStorage* gs = Calamares::JobQueue::instance()->globalStorage();
++
++            PartitionActions::doReplacePartition( m_core,
++                                                  selectedDevice(),
++                                                  selectedPartition,
++                                                  { gs->value( "defaultPartitionType" ).toString(),
++                                                    m_config->replaceModeFilesystem(),
++                                                    m_config->luksFileSystemType(),
++                                                    m_encryptWidget->passphrase() } );
++            Partition* homePartition = findPartitionByPath( { selectedDevice() }, homePartitionPath );
++
++            if ( homePartition && doReuseHomePartition )
++            {
++                PartitionInfo::setMountPoint( homePartition, "/home" );
++                gs->insert( "reuseHome", true );
++            }
++            else
+             {
+-                m_bootloaderComboBox->setCurrentIndex( m_lastSelectedDeviceIndex );
++                gs->insert( "reuseHome", false );
              }
 -        },
 -        this );
-+        };
++        }
++    }
++    m_coreMutex.unlock();
 +
-+    // Only reading the disk again takes long. That, or waiting for another thread that does it,
-+    // stays in the background.
-+    const bool isIdle = m_coreMutex.tryLock();
-+    if ( isIdle )
++    m_reuseHomeCheckBox->setVisible( !homePartitionPath.isEmpty() );
++    if ( !homePartitionPath.isEmpty() )
 +    {
-+        m_coreMutex.unlock();
++        m_reuseHomeCheckBox->setText( tr( "Reuse %1 as home partition for %2", "@label" )
++                                          .arg( homePartitionPath )
++                                          .arg( Calamares::Branding::instance()->shortProductName() ) );
 +    }
-+    if ( isIdle && !m_core->isDirty() )
++    if ( m_isEfi )
 +    {
-+        plan();
-+        show();
-+        return;
++        setupEfiSystemPartitionSelector();
 +    }
-+    ScanningDialog::run( QtConcurrent::run(
-+                             [ this ]
-+                             {
-+                                 QMutexLocker locker( &m_coreMutex );
-+                                 if ( m_core->isDirty() )
-+                                 {
-+                                     m_core->revertDevice( selectedDevice() );
-+                                 }
-+                             } ),
-+                         [ plan, show ]() mutable
-+                         {
-+                             plan();
-+                             show();
-+                         },
-+                         this );
++
++    if ( !m_bootloaderComboBox.isNull() && m_bootloaderComboBox->currentIndex() < 0 )
++    {
++        m_bootloaderComboBox->setCurrentIndex( m_lastSelectedDeviceIndex );
++    }
++    setAttribute( Qt::WA_TransparentForMouseEvents, false );
++    m_replaceRuns = false;
++    updateNextEnabled();
++    planReplace( false );
  }
  
  /**
+@@ -1522,6 +1575,11 @@
+             cDebug() << "No partition selected for alongside or replace";
+             return false;
+         }
++        if ( m_config->installChoice() == InstallChoice::Replace && ( m_replaceWanted || m_replaceRuns ) )
++        {
++            cDebug() << "The plan for replace is not ready";
++            return false;
++        }
+         break;
+     case InstallChoice::Erase:
+     case InstallChoice::Manual:
+@@ -1678,6 +1736,7 @@
+ 
+     connect( m_core->bootLoaderModel(),
+              &QAbstractItemModel::modelReset,
++             this,  // so that it runs in this thread, whichever read the disk again
+              [ this ]()
+              {
+                  if ( !m_bootloaderComboBox.isNull() )
+--- a/src/modules/partition/gui/ChoicePage.h
++++ b/src/modules/partition/gui/ChoicePage.h
+@@ -96,6 +96,7 @@
+ private slots:
+     void onPartitionToReplaceSelected( const QModelIndex& current, const QModelIndex& previous );
+     void doReplaceSelectedPartition( const QModelIndex& current );
++    void planReplace( bool isFresh );
+     void doAlongsideSetupSplitter( const QModelIndex& current, const QModelIndex& previous );
+     void onEncryptWidgetStateChanged();
+     void onHomeCheckBoxStateChanged();
+@@ -176,6 +177,11 @@
+     bool m_preCheckActivated = false;
+ 
+     QMutex m_coreMutex;
++
++    // For "Replace a partition": the choices changed since the last plan was begun; and a plan is
++    // being made. Only planReplace() makes them, one after the other.
++    bool m_replaceWanted = false;
++    bool m_replaceRuns = false;
+ };
+ 
+ #endif  // CHOICEPAGE_H

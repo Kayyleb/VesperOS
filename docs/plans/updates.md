@@ -113,8 +113,8 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   Vesper's patches or its extra icon a new revision.
 - **`calamares`** is not ours: Debian's package with two patches (`src/calamares/debian/patches`). The
   installer removes it from installed systems, so it never goes into the update repository. Its
-  version is Debian's with `+deb13`, then `+deb13.1` and so on: above that one, below Debian's
-  next, which `tests/packages/calamares.sh` and the source check notice. Then: Debian's new
+  version is Debian's with `+deb13`, then `+deb13p1`, `+deb13p2`: above that one, below Debian's
+  next (`+deb13u1` for a security update, or a new revision), which `tests/packages/calamares.sh` and the source check notice. Then: Debian's new
   `debian/` folder, our patches on it, the new pin in `tools/build/fetch-calamares.sh`. Drop the
   package once Debian's has both fixes.
 - **`vesper-theme`'s source** also holds `design/tokens.json`, the generators and

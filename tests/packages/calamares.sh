@@ -19,9 +19,12 @@ apt-get update -qq
 # Debian's next version must not go unnoticed: it can close a security hole.
 version=$(dpkg-deb -f "$deb" Version)
 theirs=$(apt-cache policy calamares | awk '$1 == "Candidate:" { print $2 }')
-# 3.3.14-1+deb13 and 3.3.14-1+deb13.1 are both based on Debian's 3.3.14-1.
-[ "${version%%+deb13*}" = "$theirs" ] ||
+# 3.3.14-1+deb13 and 3.3.14-1+deb13p1 are both based on Debian's 3.3.14-1.
+[ "${version%+deb13*}" = "$theirs" ] ||
 	fail "Debian has calamares $theirs, and this is $version: base src/calamares on Debian's (tools/build/fetch-calamares.sh)"
+# Ours wins over that one, and Debian's next security update wins over ours.
+dpkg --compare-versions "$version" gt "$theirs" && dpkg --compare-versions "$version" lt "$theirs+deb13u1" ||
+	fail "$version must be above Debian's $theirs and below its next, $theirs+deb13u1"
 (cd "$work" && apt-get download -qq "calamares=$theirs" 2>/dev/null)
 old=$(ls "$work"/calamares_*.deb)
 
