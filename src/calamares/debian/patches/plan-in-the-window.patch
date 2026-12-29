@@ -1,0 +1,317 @@
+Description: Three ways the partition page could close the installer
+ 1. "Back" crashed after "Install alongside" was chosen, if no partition was picked and the
+ computer has more than one EFI system partition. 2. "Revert All Changes" changed the window's
+ widgets and lists from another thread, while the window was drawing them. 3. A disk that had been
+ unplugged crashed the installer when the disks were read again. Now the other thread only reads
+ the disk, and everything the window shows changes in the window's own thread. A disk that is
+ gone leaves the list, and nothing is chosen for the one that is shown instead.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-29
+
+--- a/src/modules/partition/core/PartitionCoreModule.cpp
++++ b/src/modules/partition/core/PartitionCoreModule.cpp
+@@ -60,6 +60,7 @@
+ // Qt
+ #include <QDir>
+ #include <QFutureWatcher>
++#include <QThread>
+ #include <QStandardItemModel>
+ #include <QtConcurrent/QtConcurrent>
+ 
+@@ -1068,80 +1069,124 @@
+ 
+ 
+ void
+-PartitionCoreModule::revertAllDevices()
++PartitionCoreModule::inWindowThread( const std::function< void() >& change )
+ {
+-    for ( auto it = m_deviceInfos.begin(); it != m_deviceInfos.end(); )
++    if ( QThread::currentThread() == thread() )
+     {
+-        // In new VGs device info, there will be always a CreateVolumeGroupJob as the first job in jobs list
+-        if ( dynamic_cast< LvmDevice* >( ( *it )->device.data() ) )
+-        {
+-            ( *it )->isAvailable = true;
++        change();
++    }
++    else
++    {
++        QMetaObject::invokeMethod( this, change, Qt::BlockingQueuedConnection );
++    }
++}
+ 
+-            if ( !( *it )->jobs().empty() )
++void
++PartitionCoreModule::revertAllDevices()
++{
++    QList< Device* > devices;
++    inWindowThread(
++        [ this, &devices ]
++        {
++            for ( auto it = m_deviceInfos.begin(); it != m_deviceInfos.end(); )
+             {
+-                CreateVolumeGroupJob* vgJob = dynamic_cast< CreateVolumeGroupJob* >( ( *it )->jobs().first().data() );
+-
+-                if ( vgJob )
++                // In new VGs device info, there will be always a CreateVolumeGroupJob as the first job in jobs list
++                if ( dynamic_cast< LvmDevice* >( ( *it )->device.data() ) )
+                 {
+-                    vgJob->undoPreview();
++                    ( *it )->isAvailable = true;
+ 
+-                    ( *it )->forgetChanges();
++                    if ( !( *it )->jobs().empty() )
++                    {
++                        CreateVolumeGroupJob* vgJob
++                            = dynamic_cast< CreateVolumeGroupJob* >( ( *it )->jobs().first().data() );
+ 
+-                    m_deviceModel->removeDevice( ( *it )->device.data() );
++                        if ( vgJob )
++                        {
++                            vgJob->undoPreview();
+ 
+-                    it = m_deviceInfos.erase( it );
++                            ( *it )->forgetChanges();
+ 
+-                    continue;
++                            m_deviceModel->removeDevice( ( *it )->device.data() );
++
++                            it = m_deviceInfos.erase( it );
++
++                            continue;
++                        }
++                    }
+                 }
++
++                devices.append( ( *it )->device.data() );
++                ++it;
+             }
+-        }
++        } );
+ 
+-        revertDevice( ( *it )->device.data(), false );
+-        ++it;
++    for ( Device* device : devices )
++    {
++        revertDevice( device, false );
+     }
+ 
+-    refreshAfterModelChange();
++    inWindowThread( [ this ] { refreshAfterModelChange(); } );
+ }
+ 
+ 
+ void
+ PartitionCoreModule::revertDevice( Device* dev, bool individualRevert )
+ {
+-    QMutexLocker locker( &m_revertMutex );
+     DeviceInfo* devInfo = infoForDevice( dev );
+ 
+     if ( !devInfo )
+     {
+         return;
+     }
+-    devInfo->forgetChanges();
+-    CoreBackend* backend = CoreBackendManager::self()->backend();
+-    Device* newDev = backend->scanDevice( devInfo->device->deviceNode() );
+-    // The window may be drawing the old one, if this is another thread.
+-    Device* oldDev = devInfo->device.release();
+-    devInfo->device.reset( newDev );
+-    devInfo->partitionModel->init( newDev, m_osproberLines );
+-
+-    m_deviceModel->swapDevice( dev, newDev );
+-
+-    QList< Device* > devices;
+-    for ( DeviceInfo* const info : m_deviceInfos )
++    Device* newDev = nullptr;
+     {
+-        if ( info && !info->device.isNull() && info->device->type() == Device::Type::Disk_Device )
+-        {
+-            devices.append( info->device.data() );
+-        }
++        // Not longer than this: the window must not wait for it while this waits for the window.
++        QMutexLocker locker( &m_revertMutex );
++        newDev = CoreBackendManager::self()->backend()->scanDevice( devInfo->device->deviceNode() );
+     }
+ 
+-    m_bootLoaderModel->init( devices );
++    inWindowThread(
++        [ this, devInfo, newDev, individualRevert ]
++        {
++            devInfo->forgetChanges();
++            if ( newDev )
++            {
++                Device* oldDev = devInfo->device.release();
++                devInfo->device.reset( newDev );
++                devInfo->partitionModel->init( newDev, m_osproberLines );
++                m_deviceModel->swapDevice( oldDev, newDev );
++                // Only after what happens now is over: the window may be in the middle of using it.
++                QMetaObject::invokeMethod( this, [ oldDev ] { delete oldDev; }, Qt::QueuedConnection );
++            }
++            else
++            {
++                // Unplugged. It isn't deleted, because a view may still show it.
++                cWarning() << "The disk" << devInfo->device->deviceNode() << "is gone.";
++                Q_EMIT deviceGone();
++                m_deviceInfos.removeOne( devInfo );
++                m_deviceModel->removeDevice( devInfo->device.data() );
++            }
+ 
+-    if ( individualRevert )
+-    {
+-        refreshAfterModelChange();
+-    }
+-    Q_EMIT deviceReverted( newDev );
+-    // In the window's thread, and after the views there have heard of the new one.
+-    QMetaObject::invokeMethod( this, [ oldDev ] { delete oldDev; }, Qt::QueuedConnection );
++            QList< Device* > devices;
++            for ( DeviceInfo* const info : m_deviceInfos )
++            {
++                if ( info && !info->device.isNull() && info->device->type() == Device::Type::Disk_Device )
++                {
++                    devices.append( info->device.data() );
++                }
++            }
++
++            m_bootLoaderModel->init( devices );
++
++            if ( individualRevert )
++            {
++                refreshAfterModelChange();
++            }
++            if ( newDev )
++            {
++                Q_EMIT deviceReverted( newDev );
++            }
++        } );
+ }
+ 
+ 
+--- a/src/modules/partition/core/PartitionCoreModule.h
++++ b/src/modules/partition/core/PartitionCoreModule.h
+@@ -250,8 +250,16 @@
+     void isDirtyChanged( bool value );
+     void reverted();
+     void deviceReverted( Device* device );
++    void deviceGone();  // a disk was unplugged; it leaves the DeviceModel right after this
+ 
+ private:
++    /** @brief Runs @p change in the thread of the window, and waits for it
++     *
++     * The disks may be read again in another thread, because that takes long. But the window draws
++     * the plan and the lists of disks, so only its own thread may change them.
++     */
++    void inWindowThread( const std::function< void() >& change );
++
+     void refreshAfterModelChange();
+ 
+     void doInit();
+--- a/src/modules/partition/core/PartitionModel.cpp
++++ b/src/modules/partition/core/PartitionModel.cpp
+@@ -58,11 +58,10 @@
+ void
+ PartitionModel::init( Device* device, const OsproberEntryList& osproberEntries )
+ {
+-    QMutexLocker lock( &m_lock );
+-    beginResetModel();
++    // Unlocks before it tells the views, which look at the new data at once.
++    ResetHelper reset( this );
+     m_device = device;
+     m_osproberEntries = osproberEntries;
+-    endResetModel();
+ }
+ 
+ int
+--- a/src/modules/partition/gui/ChoicePage.cpp
++++ b/src/modules/partition/gui/ChoicePage.cpp
+@@ -186,6 +186,19 @@
+                  setModelToComboBox( m_drivesCombo, core->deviceModel() );
+                  m_drivesCombo->setCurrentIndex( m_lastSelectedDeviceIndex );
+              } );
++    // Another disk is selected then, but nobody chose anything for that one.
++    connect( core,
++             &PartitionCoreModule::deviceGone,
++             this,
++             [ this ]
++             {
++                 if ( m_config->installChoice() != InstallChoice::Manual )
++                 {
++                     m_lastSelectedDeviceIndex = -1;
++                     m_config->setInstallChoice( InstallChoice::NoChoice );
++                     checkInstallChoiceRadioButton( InstallChoice::NoChoice );
++                 }
++             } );
+     setModelToComboBox( m_drivesCombo, core->deviceModel() );
+ 
+     connect( m_drivesCombo, qOverload< int >( &QComboBox::currentIndexChanged ), this, &ChoicePage::applyDeviceChoice );
+@@ -407,6 +420,10 @@
+         hideButtons();
+         return;
+     }
++    if ( m_config->installChoice() == InstallChoice::Manual && !isVisible() )
++    {
++        return;  // The list of disks changed during manual partitioning, which has its own page
++    }
+ 
+     if ( needsRevert() )
+     {
+@@ -545,6 +562,10 @@
+                     } ),
+                 [ = ]
+                 {
++                    if ( m_config->installChoice() != InstallChoice::Erase )
++                    {
++                        return;  // This disk is gone, and another one is selected
++                    }
+                     PartitionActions::doAutopartition( m_core, selectedDevice(), options );
+                     Q_EMIT deviceChosen();
+                 },
+@@ -751,6 +772,10 @@
+                 efiSystemPartitions.first(),
+                 Calamares::JobQueue::instance()->globalStorage()->value( "efiSystemPartition" ).toString() );
+         }
++        else if ( efiSystemPartitions.count() > 1 && m_efiComboBox && m_efiComboBox->currentIndex() < 0 )
++        {
++            cDebug() << "No partition was picked, so there is no choice of an EFI system partition.";
++        }
+         else if ( efiSystemPartitions.count() > 1 && m_efiComboBox )
+         {
+             PartitionInfo::setMountPoint(
+@@ -1636,7 +1661,8 @@
+             cDebug() << "No partition selected for alongside or replace";
+             return false;
+         }
+-        if ( m_config->installChoice() == InstallChoice::Replace && ( m_replaceWanted || m_replaceRuns ) )
++        // Also for alongside: until an earlier plan for replace is undone, no other can be made.
++        if ( m_replaceRuns || ( m_config->installChoice() == InstallChoice::Replace && m_replaceWanted ) )
+         {
+             cDebug() << "The plan for replace is not ready";
+             return false;
+--- a/src/modules/partition/gui/PartitionPage.cpp
++++ b/src/modules/partition/gui/PartitionPage.cpp
+@@ -452,19 +452,19 @@
+ void
+ PartitionPage::onRevertClicked()
+ {
++    const int oldIndex = m_ui->deviceComboBox->currentIndex();
+     ScanningDialog::run(
+         QtConcurrent::run(
+             [ this ]
+             {
+                 QMutexLocker locker( &m_revertMutex );
+-
+-                int oldIndex = m_ui->deviceComboBox->currentIndex();
+                 m_core->revertAllDevices();
+-                m_ui->deviceComboBox->setCurrentIndex( ( oldIndex < 0 ) ? 0 : oldIndex );
+-                updateFromCurrentDevice();
+             } ),
+-        [ this ]
++        [ this, oldIndex ]
+         {
++            // There may be fewer disks than before.
++            m_ui->deviceComboBox->setCurrentIndex( qBound( 0, oldIndex, m_ui->deviceComboBox->count() - 1 ) );
++            updateFromCurrentDevice();
+             m_bootLoaderChoice.forget();
+             showBootLoader();
+         },

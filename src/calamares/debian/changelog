@@ -1,3 +1,11 @@
+calamares (3.3.14-1+deb13p5) trixie; urgency=medium
+
+  * The installer no longer closes by itself on the partition page: after
+    "Back" without a chosen partition, after "Revert All Changes", and when a
+    disk was unplugged (plan-in-the-window.patch).
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 07:32:24 +0000
+
 calamares (3.3.14-1+deb13p4) trixie; urgency=medium
 
   * "Install alongside" and "Replace a partition" can be used with the keyboard
