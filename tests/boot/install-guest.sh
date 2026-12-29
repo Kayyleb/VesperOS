@@ -290,8 +290,8 @@ check_boot_files() (
 		wrong "the firmware started: $(printf '%s\n' "$entries" | grep "^Boot$entry")"
 )
 
-# The other system on the disk: its partitions are where they were, what is on them is the same
-# to the last bit, and Vesper's boot menu has it. Vesper lies in the room that C: gave up, so C:
+# The other system on the disk: its partitions are where they were, the files we know on them are
+# the same, and Vesper's boot menu has it. Vesper lies in the room that C: gave up, so C:
 # ends sooner; or, with $neighbour_old, in the place of that partition, which is gone.
 check_neighbour() (
 	disk=$(lsblk -ndpo PKNAME "$(findmnt -nro SOURCE /boot)") && [ -n "$disk" ] || wrong 'cannot tell which disk this is'

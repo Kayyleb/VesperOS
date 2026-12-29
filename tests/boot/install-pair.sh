@@ -13,8 +13,9 @@
 set -u
 [ $# = 3 ] || { echo "usage: $0 ISO BESIDE-SHOTS REPLACE-SHOTS" >&2; exit 2; }
 test=${INSTALL_TEST:-$(dirname "$0")/install-test.sh}
+# --foreground: only the test itself is told to end, not its machine, or there is no last picture.
 limit=
-! command -v timeout >/dev/null || limit='timeout -k 60 2400' # macOS, where the tests run too, has none
+! command -v timeout >/dev/null || limit='timeout --foreground -k 60 2400' # macOS, where the tests run too, has none
 log=$(mktemp "${TMPDIR:-/tmp}/install-pair.XXXXXX") || exit 1
 trap 'rm -f "$log"' EXIT
 beside='' replace=''

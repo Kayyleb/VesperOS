@@ -301,7 +301,7 @@ next_page() {
 # one will do.
 pick_partition() {
 	if [ -n "$replace" ]; then
-		for height in 530 540 520 550 510; do
+		for height in 510 520 500 530 490; do
 			mark calamares
 			monitor "click 950 $height"
 			if await 5 calamares 'doReplacePartition for device +"[^"]*"'; then
@@ -347,13 +347,9 @@ partitions() {
 	sleep 2
 	[ -z "$beside" ] || pick_partition
 	for try in 1 2 3 none; do
-		[ "$try" != none ] || fail '"Encrypt system" is not ticked from the start'
-		if [ "$try" -gt 1 ] && [ -n "$replace" ]; then
-			# The dialog that Calamares 3.3.14 showed after each pick could take the keyboard
-			# away for good (#260). A click where nothing is gives it back.
-			note "live: no key arrived after the partition was picked (try $try)"
-			monitor 'click 1130 250'
-		fi
+		# Calamares 3.3.14 showed a dialog after each partition picked to be replaced, which could
+		# take the keyboard away for good. Ours doesn't (#260), so nothing here gives it back.
+		[ "$try" != none ] || fail '"Encrypt system" is not ticked from the start, or the installer gets no keys'
 		mark calamares
 		keys alt-c alt-c
 		sleep 1
@@ -376,8 +372,7 @@ partitions() {
 		# Calamares plans the disk again as soon as the two are the same, and is deaf for a
 		# moment then. If that is before the last letter, the first one lacks it.
 		secret passphrase start
-		sleep 1
-		if ! has calamares "$same"; then secret passphrase last; else mark calamares; fi
+		if ! await 3 calamares "$same"; then secret passphrase last; else mark calamares; fi
 		! await 10 calamares "$same" || break
 		shot passphrases-differ
 		keys ctrl-a backspace shift-tab ctrl-a backspace
