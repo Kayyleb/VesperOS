@@ -26,6 +26,7 @@ cal=$root/etc/calamares
 brand=$cal/branding/vesper
 launcher=$root/usr/share/applications/calamares-install-debian.desktop
 sources=$root/usr/share/calamares/helpers/calamares-sources-final
+loader=$root/usr/share/calamares/helpers/calamares-bootloader-config
 
 fail() {
 	echo "installer: $*" >&2
@@ -42,7 +43,7 @@ edit() {
 }
 
 for f in "$cal/settings.conf" "$cal/modules/bootloader.conf" "$cal/modules/welcome.conf" "$cal/modules/users.conf" \
-	"$launcher" "$sources" "$brand/branding.desc" "$brand/show.qml"; do
+	"$launcher" "$sources" "$loader" "$brand/branding.desc" "$brand/show.qml"; do
 	[ -f "$f" ] || fail "missing $f"
 done
 
@@ -275,6 +276,18 @@ for type in deb deb-src; do
 done
 [ "$(grep -cE '^[[:space:]]*deb' "$sources")" -eq 8 ] || fail "not eight package sources in $sources"
 [ -x "$sources" ] || fail "$sources is not executable"
+
+# calamares-bootloader-config (the bootloader-config step) installs the programs that ask for
+# the passphrase if the name of the disk that / is on begins with "luks". vesper-diskname gives
+# it another name, so ask whether that disk is an encrypted one instead.
+by_name='if [ "$(mount | grep $CHROOT" " | cut -c -16)" = "/dev/mapper/luks" ]; then'
+by_type='if [ "$(lsblk -ndro TYPE "$(findmnt -nro SOURCE "$CHROOT")")" = crypt ]; then'
+awk -v from="$by_name" -v to="$by_type" '$0 == from { print to; next } { print }' "$loader" >"$loader.tmp"
+cat "$loader.tmp" >"$loader"
+rm "$loader.tmp"
+[ "$(grep -cxF "$by_type" "$loader")" -eq 1 ] && [ "$(grep -c luks "$loader")" -eq 1 ] ||
+	fail "$loader finds out in another way whether the disk is encrypted"
+[ -x "$loader" ] || fail "$loader is not executable"
 
 # users.conf: suggest "vesper" as the computer's name. Calamares' own suggestion is the
 # person's first name and the laptop's model (${first}-${product}), which every network the

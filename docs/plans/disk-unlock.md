@@ -46,7 +46,9 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 5. **A name instead of a code** (2026-12-28): Calamares opens the disk as `luks-<uuid>`, and that is
    what the question would show. Between `partition` and `mount`, `vesper-diskname` renames it to
    `Vesper` (`dmsetup rename`) and tells Calamares, whose later steps then write that name to
-   `fstab`, `crypttab` and GRUB. If it can't, the long name stays. Systems installed earlier
+   `fstab`, `crypttab` and GRUB. Debian's `calamares-bootloader-config` installs
+   `cryptsetup-initramfs` by the old name's first letters; the 0400-installer hook makes it look
+   at the kind of disk. If it can't, the long name stays. Systems installed earlier
    keep theirs.
 6. **Hibernation is turned off** (`sleep.conf.d`): nothing would find the saved memory at the
    next start, and it would be lost.
