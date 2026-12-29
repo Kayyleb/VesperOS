@@ -1,10 +1,38 @@
 #!/bin/sh
 # 0300-flathub.hook.chroot
 #
-# Register Flathub as a system remote so Discover can install apps.
+# Register Flathub as a system remote so Discover can install apps. Its address and its signing
+# key come from Flathub, so this needs the network. Without them the build stops: the image
+# would look fine, but Discover would have no apps.
 #
 # Author: Kayyleb
 # Created: 2026-12-05
 # License: GPL-3.0-or-later
-set -e
-flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
+set -eu
+
+# For the tests: where the image is.
+repo=${VESPER_ROOT:-}/var/lib/flatpak/repo
+
+fail() {
+	echo "0300-flathub: $*" >&2
+	exit 1
+}
+
+# A short network problem shouldn't throw away the whole build, so it tries four times. flatpak
+# writes the remote first and checks the signature of Flathub's list of apps last. If that
+# fails, the remote stays, and the next try would find it there and call that a success: so
+# what is left of a failed try is removed.
+tries=4
+until timeout 60 flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; do
+	tries=$((tries - 1))
+	[ "$tries" -gt 0 ] || fail "can't add Flathub (see above); start the build again when dl.flathub.org answers"
+	flatpak remote-delete --system --force flathub 2>/dev/null || :
+	sleep 20
+done
+
+# What it wrote, not only what it says: Flathub's own address, and signatures checked with its key.
+settings=$(sed -n '/^\[remote "flathub"\]$/,/^$/p' "$repo/config") || fail "can't read $repo/config"
+for line in url=https://dl.flathub.org/repo/ gpg-verify=true gpg-verify-summary=true; do
+	printf '%s\n' "$settings" | grep -Fqx "$line" || fail "Flathub was added without $line"
+done
+[ -s "$repo/flathub.trustedkeys.gpg" ] || fail 'Flathub was added without its signing key'
