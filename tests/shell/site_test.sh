@@ -110,7 +110,17 @@ check_site() {
                 /*) echo "$name: absolute path $url (use relative URLs)" >> "$out"; continue ;;
                 */ | '') path=${path}index.html ;;
             esac
-            [ -f "$dir/$path" ] || echo "$name: $url does not exist" >> "$out"
+            if [ ! -f "$dir/$path" ]; then
+                echo "$name: $url does not exist" >> "$out"
+                continue
+            fi
+            # A place on another page of ours.
+            case $url in *.html'#'?* | */'#'?*)
+                tags "$dir/$path" > "$work/tags2"
+                attrs "$work/tags2" > "$work/attrs2"
+                attr_values id "$work/attrs2" | grep -Fxq -- "${url#*#}" ||
+                    echo "$name: link to missing id $url" >> "$out" ;;
+            esac
         done < "$work/urls"
 
         # Only the href of a plain <a> may point off-site; no other attribute value (srcset
@@ -200,6 +210,7 @@ plant() {
 }
 plant 'missing local file' index.html 's#</body>#<a href="missing.html">x</a></body>#' 'missing.html does not exist'
 plant 'missing image' index.html 's#</body>#<img src="assets/missing.png" alt="" width="1" height="1"></body>#' 'assets/missing.png does not exist'
+plant 'missing fragment on another page' index.html 's#</body>#<a href="install.html\#nowhere">x</a></body>#' 'missing id install.html'
 plant 'missing fragment' index.html 's#</body>#<a href="\#nowhere">x</a></body>#' 'missing id'
 plant 'missing srcset file' index.html 's#</body>#<picture><source srcset="assets/none.png 2x"><img src="assets/vesper-icon.svg" alt="" width="1" height="1"></picture></body>#' 'assets/none.png does not exist'
 plant 'remote image' index.html 's#</body>#<img src="https://example.com/x.png" alt="" width="1" height="1"></body>#' 'remote URL in src of <img>'
