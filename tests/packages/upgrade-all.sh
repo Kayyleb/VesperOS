@@ -1,0 +1,115 @@
+#!/bin/sh
+# upgrade-all.sh NEW [OLD]: install Vesper's whole desktop from the packages in the folder OLD,
+# then upgrade it to those in NEW as `apt full-upgrade` does, with nobody there to answer a
+# question. Then take all of Vesper away, and install it again. As root in a throwaway trixie
+# container (it downloads the real desktop, 1.5 GB); CI runs it on every build's packages.
+#
+# Without OLD, NEW under older version numbers stands in. That tries the installation scripts
+# and how the packages go together, not what changed between two releases: before a release,
+# give it the one before and the oldest that is still supported.
+#
+# Fails on any question, error, warning of dpkg's, removal, package held back or wrong version, and
+# on files or settings that stay after purging. Calamares isn't in it: an installed system has none.
+# Each package's own test is beside this one, and what a restart brings is up to the boot tests.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+new=$(cd "$1" && pwd)
+old=${2:+$(cd "$2" && pwd)}
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+work=$(mktemp -d)
+chmod 755 "$work" # apt reads the package source below as its own user.
+trap 'rm -rf "$work"; rm -f /etc/apt/sources.list.d/upgrade-all-test.list' EXIT
+fail() { echo "FAIL: upgrade-all: $*" >&2; exit 1; }
+# quiet COMMAND...: with nobody at the keyboard, a time limit, and its words only if it fails.
+quiet() {
+	timeout 1800 "$@" </dev/null >"$work/log" 2>&1 || { tail -n 40 "$work/log" >&2; fail "$*"; }
+	if grep -E '^dpkg(-[a-z]+)?: (warning|error)|^W: |^E: ' "$work/log" >&2; then fail "it complains: $*"; fi
+}
+version() { dpkg-query -W -f '${db:Status-Status} ${Version}' "$1" 2>/dev/null | sed -n 's/^installed //p'; }
+
+apt-get update -qq
+command -v apt-ftparchive >/dev/null || quiet apt-get install -y -qq --no-install-recommends apt-utils
+
+# ---- the two sets of packages ----
+mkdir "$work/new" "$work/old" "$work/source"
+for deb in "$new"/vesper-*.deb; do
+	case $deb in *-dbgsym_*) ;; *) cp "$deb" "$work/new/" ;; esac
+done
+packages=$(for deb in "$work"/new/*.deb; do dpkg-deb -f "$deb" Package; done | sort)
+for control in "$root"/src/vesper-*/debian/control; do
+	name=$(sed -n 's/^Package: //p' "$control")
+	printf '%s\n' "$packages" | grep -qx "$name" || fail "$name is not in $new"
+done
+if [ -n "$old" ]; then
+	cp "$old"/vesper-*.deb "$work/old/"
+	rm -f "$work"/old/*-dbgsym_*
+else
+	for deb in "$work"/new/*.deb; do
+		rm -rf "$work/open"
+		dpkg-deb -R "$deb" "$work/open"
+		sed -i 's/^Version: .*/Version: 0~older/' "$work/open/DEBIAN/control"
+		dpkg-deb -b --root-owner-group "$work/open" "$work/old" >/dev/null
+	done
+fi
+for deb in "$work"/new/*.deb; do
+	# Debconf's questions are answered by nobody without a word, so there must be none.
+	if dpkg-deb --ctrl-tarfile "$deb" | tar -t | grep -E '^\./(config|templates)$'; then fail "$deb asks questions while it is installed"; fi
+done
+
+# offer FOLDER: Vesper's package source has these now.
+offer() {
+	rm -rf "$work/source"
+	cp -R "$work/$1" "$work/source"
+	(cd "$work/source" && apt-ftparchive packages . >Packages)
+	echo "deb [trusted=yes] file:$work/source ./" >/etc/apt/sources.list.d/upgrade-all-test.list
+	apt-get update -qq
+}
+# are FOLDER: exactly its versions are installed, and all is well.
+are() {
+	for deb in "$work/$1"/*.deb; do
+		name=$(dpkg-deb -f "$deb" Package)
+		[ "$(version "$name")" = "$(dpkg-deb -f "$deb" Version)" ] ||
+			fail "$2: $name is '$(version "$name")', not $(dpkg-deb -f "$deb" Version)"
+	done
+	audit=$(dpkg --audit)
+	[ -z "$audit" ] || fail "$2: dpkg --audit: $audit"
+	quiet apt-get check
+	VESPER_PACKAGES=$packages VESPER_DEBS=$work/$1 sh "$root/config/hooks/live/0970-vesper-packages.hook.chroot" ||
+		fail "$2: the packages are not as they were built"
+	wanted=$(apt-mark showmanual 'vesper-*')
+	[ "$wanted" = vesper-desktop ] || fail "$2: wanted for their own sake: $wanted"
+	plan=$(apt-get -s autoremove | awk '$1 == "Remv" { print $2 }')
+	[ -z "$plan" ] || fail "$2: autoremove would take $plan"
+}
+
+# ---- the release before, and the upgrade ----
+offer old
+quiet apt-get install -y vesper-desktop
+if [ -z "$old" ]; then are old 'the older versions'; fi
+[ -n "$(version vesper-desktop)" ] || fail 'the older vesper-desktop is not installed'
+echo "upgrade-all: $(dpkg-query -W -f '${db:Status-Status}\n' | grep -c '^installed') packages installed, of Vesper: $(printf '%s\n' "$packages" | wc -l)"
+
+offer new
+apt-get -s full-upgrade >"$work/plan"
+if grep '^Remv' "$work/plan" >&2; then fail 'the upgrade would remove packages'; fi
+if grep -A3 'kept back' "$work/plan" >&2; then fail 'the upgrade leaves packages out'; fi
+quiet apt-get full-upgrade -y
+are new 'after the upgrade'
+echo 'upgrade-all: upgraded without a question'
+
+# ---- all of Vesper goes, and comes back ----
+quiet apt-get purge -y $packages
+for name in $packages; do
+	[ -z "$(dpkg-query -W -f '${db:Status-Status}' "$name" 2>/dev/null | grep -v '^not-installed$')" ] || fail "purging left $name"
+done
+left=$(find /etc /usr /var/lib /var/cache -name '*vesper*' ! -path '/var/lib/apt/*' ! -path "$root/*")
+[ -z "$left" ] || fail "purging left: $left"
+moved=$(dpkg-divert --list | grep -i vesper) && fail "purging left diversions: $moved"
+quiet apt-get check
+quiet apt-get install -y vesper-desktop
+are new 'installed again'
+echo 'upgrade-all: ok'
