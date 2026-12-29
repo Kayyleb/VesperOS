@@ -59,6 +59,9 @@ systemd-analyze --man=no verify "/usr/lib/systemd/system/$unit" >"$work/log" 2>&
 asks=$(find /etc/systemd/system /usr/lib/systemd/system -name "$unit" -path '*.*/*')
 [ "$asks" = "/usr/lib/systemd/system/system-update.target.wants/$unit" ] || fail "who starts $unit: $asks"
 [ "$(readlink -f "$asks")" = "/usr/lib/systemd/system/$unit" ] || fail "$asks leads nowhere"
+for line in TTYPath=/dev/tty1 StandardInput=tty-force StandardOutput=tty; do
+	grep -qx "$line" "/usr/lib/systemd/system/$unit" || fail "$unit has no $line"
+done
 program=$(sed -n 's/^ExecStart=//p' "/usr/lib/systemd/system/$unit")
 [ -x "$program" ] || fail "$program can't be run"
 "$program" 1 </dev/null | grep -q 'Installing updates' || fail "$program doesn't say what happens"
