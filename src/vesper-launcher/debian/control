@@ -33,6 +33,9 @@ Depends:
 # Files are found with Baloo unless its user switches to Vesper's own search.
 Recommends:
  vesper-search,
+# An older one doesn't put this package's stand-in for it aside, and KRunner would find either.
+Breaks:
+ vesper-search (<< 0.1.19-2~),
 Description: Vesper's launcher for KDE Plasma
  A full-screen window with a search field, app categories and a grid of apps.
  It finds apps, files and settings, calculates, and opens from the dock, with

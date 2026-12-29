@@ -20,6 +20,12 @@ printf 'Package: vesper-launcher\nVersion: 0\nArchitecture: all\nMaintainer: Tes
 cp "$(dirname "$0")/../../src/vesper-launcher$standin" "$work/launcher$runners/"
 dpkg-deb -b --root-owner-group "$work/launcher" "$work/launcher.deb" >/dev/null
 dpkg -i "$work/launcher.deb" >/dev/null
+# This package as it was before it had scripts.
+dpkg-deb -R "$deb" "$work/old"
+rm "$work/old/DEBIAN/preinst" "$work/old/DEBIAN/postrm"
+sed -i 's/^Version: .*/Version: 0.1.19-1+deb13/' "$work/old/DEBIAN/control"
+dpkg-deb -b --root-owner-group "$work/old" "$work/old.deb" >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$work/old.deb" >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$deb" >/dev/null
 
 dpkg-deb -f "$deb" Depends | grep -F "libsqlite3-0 (>= 3.42.0)"
@@ -44,6 +50,38 @@ grep -Fx SystemdService=vesper-search.service /usr/share/dbus-1/services/org.ves
 grep -q '^License: GPL-3.0-or-later' /usr/share/doc/vesper-search/copyright
 grep -q '^Files: vendor/rusqlite-' /usr/share/doc/vesper-search/copyright
 
+# Exactly one entry has the name that people's settings hold: this package's while it is
+# installed, whichever of the two came first, and KDE's search under that name without it.
+chosen() {
+	entry=$(grep -lx X-KDE-PluginInfo-Name=vesper-search $runners/*.desktop) || entry=none
+	asks=$(sed -n 's/^X-Plasma-DBusRunner-Service=//p' "$entry" 2>/dev/null) || :
+	[ "$entry $asks" = "$1" ] || { echo "FAIL: $2: KRunner finds $entry $asks" >&2; exit 1; }
+	audit=$(dpkg --verify vesper-launcher)
+	[ -z "$audit" ] || { echo "FAIL: $2: $audit" >&2; exit 1; }
+}
+# Without both packages nothing of either is left.
+nothing_left() {
+	left=$(find $runners -name 'vesper-search*' 2>/dev/null; dpkg-divert --list '*vesper-search*')
+	[ -z "$left" ] || { echo "FAIL: $1: left behind: $left" >&2; exit 1; }
+}
+ours="$runners/vesper-search.desktop org.vesper.Search"
+kdes="$standin org.kde.runners.baloo"
+chosen "$ours" 'updated from a version without scripts'
+
+# An update from that version that fails after it put the stand-in aside: the old one stays, and
+# can be removed.
+dpkg -r vesper-search >/dev/null
+dpkg -i "$work/old.deb" >/dev/null
+dpkg-deb -R "$deb" "$work/broken"
+echo 'exit 1' >>"$work/broken/DEBIAN/preinst"
+dpkg-deb -b --root-owner-group "$work/broken" "$work/broken.deb" >/dev/null
+if dpkg -i "$work/broken.deb" >"$work/log" 2>&1; then echo 'FAIL: the update did not fail' >&2; exit 1; fi
+[ "$(dpkg-query -W -f '${Version} ${db:Status-Status}' vesper-search)" = '0.1.19-1+deb13 installed' ] ||
+	{ cat "$work/log" >&2; echo 'FAIL: the old version did not stay' >&2; exit 1; }
+dpkg -r vesper-search >/dev/null
+chosen "$kdes" 'the update failed, and the old version was removed'
+dpkg -i "$deb" >/dev/null
+
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
 home=$(mktemp -d)
@@ -63,17 +101,7 @@ switch vesper || code=$?
 [ "$code" -eq 3 ]
 [ "$(switch)" = vesper ]
 
-# Exactly one entry has the name in the settings: this package's while it is installed, whichever
-# of the two came first, and KDE's search under that name after it is removed.
-chosen() {
-	entry=$(grep -lx X-KDE-PluginInfo-Name=vesper-search $runners/*.desktop) || entry=none
-	asks=$(sed -n 's/^X-Plasma-DBusRunner-Service=//p' "$entry" 2>/dev/null) || :
-	[ "$entry $asks" = "$1" ] || { echo "FAIL: $2: KRunner finds $entry $asks" >&2; exit 1; }
-	audit=$(dpkg --verify vesper-launcher)
-	[ -z "$audit" ] || { echo "FAIL: $2: $audit" >&2; exit 1; }
-}
-ours="$runners/vesper-search.desktop org.vesper.Search"
-kdes="$standin org.kde.runners.baloo"
+# Whoever chose this search finds files without it too, and has it again after installing it.
 before=$(cksum "$home/.config/krunnerrc")
 chosen "$ours" 'both installed'
 dpkg -i "$work/launcher.deb" >/dev/null
@@ -84,7 +112,7 @@ dpkg -i "$deb" >/dev/null
 chosen "$ours" 'installed again'
 [ "$(switch)" = vesper ]
 dpkg -r vesper-launcher vesper-search >/dev/null
-[ -z "$(find $runners -name 'vesper-search*')" ] && [ -z "$(dpkg-divert --list '*vesper-search*')" ]
+nothing_left 'both removed'
 dpkg -i "$deb" >/dev/null
 dpkg -i "$work/launcher.deb" >/dev/null
 chosen "$ours" 'the launcher installed after it'
@@ -92,4 +120,5 @@ dpkg -P vesper-search >/dev/null
 chosen "$kdes" 'purged'
 [ "$(cksum "$home/.config/krunnerrc")" = "$before" ]
 dpkg -P vesper-launcher >/dev/null
+nothing_left 'both purged'
 rm -r "$home" "$work"
