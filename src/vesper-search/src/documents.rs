@@ -349,6 +349,9 @@ pub(crate) fn keep(
         Outcome::Skipped(Skip::TooBig | Skip::Binary | Skip::Encoding | Skip::Secret) => {
             (SKIPPED, Done::Skipped)
         }
+        Outcome::Skipped(Skip::Locked) => (LOCKED, Done::Skipped),
+        // As that of a document whose reader found no text.
+        Outcome::Skipped(Skip::NoText) => (DocState::Empty.as_str(), Done::Skipped),
     };
     // Remembered, so that it isn't read again until it changes.
     if store.put_without_text(id, &read.identity, name, version, state)? {
@@ -367,6 +370,8 @@ fn identity(file: &File) -> Option<Identity> {
 /// The `state` of a file that isn't text, is too big or has a secret in it: one for all, as the
 /// index would otherwise be a list of the files with secrets.
 const SKIPPED: &str = "skipped";
+/// That of a document with a password. Anybody who opens it sees as much.
+const LOCKED: &str = "locked";
 
 fn failed(why: Fail) -> &'static str {
     match why {

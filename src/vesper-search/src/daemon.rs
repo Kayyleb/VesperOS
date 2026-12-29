@@ -131,12 +131,14 @@ pub struct Counters {
     /// it reaches the writer.
     pub opens_epoch: AtomicU64,
     /// Search inside documents: `reading::State` and `reading::Reason` as numbers, the files with
-    /// a text, those the helper broke on, those waiting, and the bytes of the index in use.
+    /// a text, those the helper broke on, those waiting, those that can't be found by their text
+    /// for any reason, and the bytes of the index in use.
     pub content: AtomicU8,
     pub content_reason: AtomicU8,
     pub content_docs: AtomicU64,
     pub content_failed: AtomicU64,
     pub content_pending: AtomicU64,
+    pub content_unread: AtomicU64,
     pub content_bytes: AtomicU64,
 }
 
@@ -173,6 +175,7 @@ impl Counters {
         self.content_docs.store(counts.texts, Ordering::Relaxed);
         self.content_failed.store(counts.failed, Ordering::Relaxed);
         self.content_pending.store(counts.waiting, Ordering::Relaxed);
+        self.content_unread.store(counts.unread, Ordering::Relaxed);
         self.content_bytes.store(size, Ordering::Relaxed);
         self.content_reason.store(reason as u8, Ordering::Relaxed);
         // Last: with "current" the numbers are the last ones.

@@ -231,7 +231,8 @@ as an extra layer.
     file has to be on the same mount as its folder (by mount id: on the live session's overlay
     a file has another device number than its folder);
   - a file that isn't text, is too big or holds a secret is remembered as `skipped`, all alike:
-    otherwise the index would list the files with secrets. One that the helper broke on has its
+    otherwise the index would list the files with secrets. (Since #235 one with a password is
+    `locked`, and one without any text `empty`: "Which files couldn't be read" below.) One that the helper broke on has its
     reason (`crashed`, `timeout`, `bad reply`, `killed`). Files in places that are never read
     aren't in it at all;
   - the pass compares all of a file's identity but the device, so a `chmod` or a rename has it
@@ -778,6 +779,9 @@ What removes a text:
     `deleting`, `error`), `content_docs`, `content_pending`, `content_failed`,
     `content_bytes`, `content_max_bytes`, and `content_reason` (for example "PDF needs
     Landlock").
+  - `UnreadDocuments()` gives the files that can't be found by their text (#235): `paths` and
+    `reasons` (`as`, one for each path), `more` and `unnamed` (`t`). `Status()` has their number as
+    `content_unread`.
   - `SetContent(b)`, `SetContentTypes(as)`, `AddContentExclude(s)`,
     `RemoveContentExclude(s)`, `SetContentMaxMb(u)`, `SetContentSnippets(b)`, `ReadContentNow()`. They follow the
     M3 path rules and error names, with no path or text in error messages, and refuse
@@ -998,6 +1002,24 @@ Every step's PR updates the README for what it ships, and only that.
      page has no name for are kept as they are;
    - the page is longer than its window now: it follows the keyboard, and the result of an action
      is shown at the window's lower edge.
+
+   **Which files couldn't be read (#235).** The page's number opens a list, and
+   `vesper-search ctl content unread` prints it: the file, and in plain words that it has a
+   password, has no text (only pictures, perhaps), is too big, had to make room, or that its
+   reader broke on it. Settled:
+   - **files that may hold passwords or keys aren't in it.** The index doesn't know them: they
+     are `skipped`, as are files that aren't such documents after all and those in an encoding that
+     isn't read. All of these are one number, with a line that says what they may be. Telling the
+     harmless ones apart would leave a list of the files with secrets;
+   - "too big" is told by the file's size, which the index has anyway, and says nothing about what
+     is in the file: it wasn't opened;
+   - that a document has a password is in the index, as anybody sees it who opens the file;
+   - text files with nothing in them aren't counted, nor are files of which only the first part is
+     searched;
+   - at most 500 files are named, those that were looked at last;
+   - files that wait to be read, an error of the disk too, are under "waits to be read";
+   - a sandboxed app is refused, as for the lists of folders;
+   - a file that was `skipped` before this change keeps that until it is read again.
 6. **PDF** (#120): `pdf.rs`, `tests/pdf.rs`. `poppler-utils` and `poppler-data` in the package list (the 0440 hook checks
    `pdftotext`); the `pdf` group through its own worker with its Landlock grant; refused when
    Landlock is missing. Tests: text PDFs, a scanned PDF (empty, counted), an encrypted one,

@@ -23,6 +23,7 @@ use common::set_mtime;
 use dbus::Message;
 use dbus::arg::{PropMap, RefArg, Variant};
 use rusqlite::{Connection, OpenFlags};
+use vesper_search::extract::Group;
 use vesper_search::policy::Policy;
 
 const UPOWER: &str = "org.freedesktop.UPower";
@@ -117,6 +118,7 @@ fn it_is_off_and_keeps_nothing() {
     assert!(!c.status().contains_key("content_docs"));
     assert_eq!(c.policy()["content"].0.as_i64(), Some(0));
     assert_eq!(c.refused0("ReadContentNow"), format!("{ERR}.NotRunning"));
+    assert_eq!(c.refused0("UnreadDocuments"), format!("{ERR}.NotRunning"));
     assert!(!texts_file(&env).exists());
     assert!(
         fs::read_to_string(env.policy_file())
@@ -124,6 +126,84 @@ fn it_is_off_and_keeps_nothing() {
             .contains("\ncontent=false\n")
     );
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+}
+
+/// Those that have no text are listed by `ctl`, but not the one with a key in it.
+#[test]
+fn files_that_can_t_be_found_by_their_text_are_listed() {
+    let Some(env) = Env::new() else { return };
+    write_policy(&env, true);
+    let _power = Stub::start(&env.system.address, UPOWER, Answer::VariantBool(false));
+    let compositor = Compositor::start(&env.t);
+    document(&env, "a.txt", "an armadillo");
+    document(&env, "key.txt", &format!("glpat{}", "-MADEUPMADEUP1234MADE"));
+    let locked: Vec<u8> = "EncryptedPackage"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    document(&env, "locked.docx", "");
+    fs::write(
+        env.t.path("home/locked.docx"),
+        [&[0xD0, 0xCF, 0x11, 0xE0][..], &locked].concat(),
+    )
+    .unwrap();
+    set_mtime(&env.t.path("home/locked.docx"), 1_600_000_000);
+    document(&env, "big.txt", "");
+    fs::File::create(env.t.path("home/big.txt"))
+        .unwrap()
+        .set_len(Group::Text.max_file() + 1)
+        .unwrap();
+    set_mtime(&env.t.path("home/big.txt"), 1_600_000_000);
+    let (mut d, c) = start(&env, &compositor, true);
+    c.control("ReadContentNow").unwrap();
+    wait_content(&c, "current");
+    assert_eq!(
+        (
+            number(&c, "content_docs"),
+            number(&c, "content_unread"),
+            number(&c, "content_failed")
+        ),
+        (1, 3, 0)
+    );
+    let ctl = |args: &[&str]| {
+        let o = common::output_with_timeout(env.command().arg("ctl").args(args));
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let said = ctl(&["content", "unread"]);
+    let mut lines: Vec<&str> = said.lines().collect();
+    lines.sort();
+    let path = |name: &str| env.home().join(name).display().to_string();
+    assert_eq!(lines.len(), 3, "{said}");
+    assert_eq!(lines[0], format!("has a password: {}", path("locked.docx")));
+    assert_eq!(lines[1], format!("is too big: {}", path("big.txt")));
+    assert!(lines[2].starts_with("not named: 1 ("), "{said}");
+    assert!(!said.contains("key.txt"));
+    assert!(ctl(&["status"]).contains("\ncontent_unread: 3\n"));
+
+    // Kept out by the user from now on: also while the index has them still, as here, where each
+    // question is there before the change is done.
+    for (change, file, left) in [
+        ("AddContentExclude", "big.txt", vec!["locked.docx"]),
+        ("AddExclude", "locked.docx", vec![]),
+    ] {
+        let changed = c.send_control(change, |m| m.append1(path(file)));
+        let asked = c.send_control("UnreadDocuments", |m| m);
+        c.replies([changed, asked], |serial, msg| {
+            if serial == asked {
+                let map: PropMap = msg.read1().unwrap();
+                let paths = map["paths"].0.as_iter().unwrap();
+                let paths: Vec<_> = paths.map(|p| p.as_str().unwrap().to_string()).collect();
+                assert_eq!(
+                    paths,
+                    left.iter().map(|f| path(f)).collect::<Vec<_>>(),
+                    "{change}"
+                );
+            }
+        });
+    }
+    assert!(exited_cleanly(d.signal(libc::SIGTERM)));
+    d.assert_private(&env, &["locked", "big", "key"]);
 }
 
 /// Office files, each read by a helper of its own, beside a text file; and what isn't one.

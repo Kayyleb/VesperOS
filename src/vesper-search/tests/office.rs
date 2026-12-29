@@ -22,7 +22,7 @@ use common::TempDir;
 use miniz_oxide::deflate::compress_to_vec;
 use vesper_search::extract::{FILE_TIME, Group, Kind, MAX_OFFICE, MAX_READ, MAX_TEXT, Outcome, Skip, Worker};
 use vesper_search::office;
-use vesper_search::zip::{MAX_MEMBER, MAX_UNPACKED, Source, Zip};
+use vesper_search::zip::{MAX_MEMBER, MAX_UNPACKED, Source, Zip, holds};
 
 const TEXT: &str = "application/vnd.oasis.opendocument.text";
 
@@ -696,8 +696,14 @@ fn what_isn_t_an_office_document_is_skipped() {
         &Archive::of(&[("mimetype", TEXT)]),
         &Archive::of(&[("_rels/.rels", &relation("word/document.xml"))]),
         &Archive::of(&[("_rels/.rels", "<Relationships/>"), ("word/document.xml", PLAIN)]),
-        // LibreOffice's encryption.
         &Archive::of(&[("mimetype", TEXT), ("content.xml", "\u{1}\u{2}secret")]),
+        &Archive::of(&[
+            ("mimetype", TEXT),
+            ("content.xml", "\u{1}\u{2}secret"),
+            ("META-INF/manifest.xml", "<manifest><file-entry/></manifest>"),
+        ]),
+        // Word's old format, whatever the name says.
+        &compound(&["WordDocument", "1Table"]),
     ] {
         assert_eq!(
             read(file),
@@ -709,6 +715,83 @@ fn what_isn_t_an_office_document_is_skipped() {
     // An unfinished download has no list.
     let whole = fs::read(fixture("letter.docx")).unwrap();
     assert_eq!(read(&whole[..whole.len() / 2]), Err(Skip::Binary));
+}
+
+/// How Microsoft's programs wrap a document with a password: a file with names like these in it.
+fn compound(names: &[&str]) -> Vec<u8> {
+    let mut file = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    file.resize(3 * 512, 0xFF);
+    for name in names {
+        file.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+        file.resize(file.len().next_multiple_of(128), 0);
+    }
+    file.extend([0; 900]);
+    file
+}
+
+#[test]
+fn a_document_with_a_password_is_known() {
+    let key = "<m:manifest xmlns:m='urn:x'><m:file-entry m:full-path='content.xml'>\
+        <m:encryption-data><m:algorithm/></m:encryption-data></m:file-entry></m:manifest>";
+    for (what, file) in [
+        ("Microsoft's", compound(&["EncryptionInfo", "EncryptedPackage"])),
+        (
+            "LibreOffice's",
+            Archive::of(&[
+                ("mimetype", TEXT),
+                ("content.xml", "\u{1}\u{2}secret"),
+                ("META-INF/manifest.xml", key),
+            ]),
+        ),
+        (
+            "LibreOffice's since 24.8",
+            Archive::of(&[
+                ("mimetype", TEXT),
+                ("encrypted-package", "\u{1}\u{2}secret"),
+                ("META-INF/manifest.xml", key),
+            ]),
+        ),
+    ] {
+        assert_eq!(read(&file), Err(Skip::Locked), "{what}");
+    }
+    // Only pictures are locked, if that: the text counts.
+    let open = Archive::of(&[
+        ("mimetype", TEXT),
+        (
+            "content.xml",
+            "<document-content><p>armadillo</p></document-content>",
+        ),
+        ("META-INF/manifest.xml", key),
+    ]);
+    assert_eq!(text(&open), "armadillo");
+}
+
+/// It is looked for part by part.
+#[test]
+fn a_word_is_found_wherever_it_is_in_a_file() {
+    let found = |at: usize, size: usize| {
+        let mut file = vec![b'E'; size];
+        file[at..at + 4].copy_from_slice(b"/Enc");
+        holds(file.as_slice(), b"/Enc").unwrap()
+    };
+    let part = 1 << 16;
+    for at in [
+        0,
+        1,
+        part - 5,
+        part - 4,
+        part - 3,
+        part - 1,
+        part,
+        2 * part - 6,
+        2 * part,
+    ] {
+        assert!(found(at, 3 * part), "{at}");
+        assert!(found(at, at + 4), "{at}, at the end");
+    }
+    for size in [0, 1, 3, 4, part, part + 1, 3 * part] {
+        assert!(!holds(vec![b'/'; size].as_slice(), b"/Enc").unwrap(), "{size}");
+    }
 }
 
 #[test]

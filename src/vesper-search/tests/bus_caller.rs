@@ -125,7 +125,7 @@ fn a_sandboxed_app_can_search_and_narrow_but_not_widen() {
     for types in [vec!["text"], vec!["text", "office"]] {
         assert_eq!(c.refused("SetContentTypes", types), DENIED);
     }
-    for member in ["ResetPolicy", "Policy", "UnwatchedFolders"] {
+    for member in ["ResetPolicy", "Policy", "UnwatchedFolders", "UnreadDocuments"] {
         assert_eq!(c.refused0(member), DENIED, "{member}");
     }
     // A call may leave out the interface.

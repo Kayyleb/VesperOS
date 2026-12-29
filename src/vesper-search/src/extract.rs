@@ -173,8 +173,12 @@ pub enum Skip {
     NotAFile,
     /// Over [`Group::max_file`], or with more in it than any document has.
     TooBig,
-    /// Not text, or not such a document, whatever its name says. Or an encrypted one.
+    /// Not text, or not such a document, whatever its name says.
     Binary,
+    /// It can't be read without a password or a shop's key.
+    Locked,
+    /// Such a document, but with nothing to read in it: only pictures, perhaps.
+    NoText,
     /// In an encoding that isn't read.
     Encoding,
     /// Its text holds a key, a password export or a token.
@@ -227,7 +231,7 @@ pub enum End {
 }
 
 impl End {
-    const NUMBERS: [(End, u8); 8] = [
+    const NUMBERS: [(End, u8); 10] = [
         (End::All, 0),
         (End::Partial, 1),
         (End::Skipped(Skip::Binary), 2),
@@ -236,6 +240,8 @@ impl End {
         (End::Skipped(Skip::Unknown), 5),
         (End::Skipped(Skip::Secret), 6),
         (End::Skipped(Skip::TooBig), 7),
+        (End::Skipped(Skip::Locked), 8),
+        (End::Skipped(Skip::NoText), 9),
     ];
 
     pub(crate) fn frame(self) -> Vec<u8> {

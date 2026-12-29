@@ -94,6 +94,7 @@ const CONTROL_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Ob
     <method name="SetContentTypes"><arg name="types" type="as" direction="in"/></method>
     <method name="SetContentSnippets"><arg name="shown" type="b" direction="in"/></method>
     <method name="ReadContentNow"/>
+    <method name="UnreadDocuments"><arg name="documents" type="a{sv}" direction="out"/></method>
   </interface>
   <interface name="org.freedesktop.DBus.Introspectable">
     <method name="Introspect"><arg name="xml" type="s" direction="out"/></method>
@@ -135,6 +136,9 @@ const CALLER_WAIT: Duration = Duration::from_secs(2);
 const CALLER_LIMIT: Duration = Duration::from_secs(10);
 
 const BUS: &str = "org.freedesktop.DBus";
+
+/// Files that `UnreadDocuments` names at most: a list for people.
+const UNREAD_MOST: usize = 500;
 
 /// A call that waits for its turn (`Bus::queue`).
 struct Queued {
@@ -777,6 +781,18 @@ impl Bus<'_> {
                 };
                 msg.method_return().append1(paths)
             }
+            "UnreadDocuments" => match self.unread_documents() {
+                None => error(
+                    msg,
+                    "org.vesper.Search1.Error.NotRunning",
+                    "search inside documents is off",
+                ),
+                Some(Ok(documents)) => msg.method_return().append1(documents),
+                Some(Err(why)) => {
+                    eprintln!("vesper-search: listing the documents that aren't read: {why}");
+                    error(msg, "org.vesper.Search1.Error.Failed", "can't list the documents")
+                }
+            },
             "Pause" | "Resume" | "Reindex" => match &self.writer {
                 Some(w) => {
                     w.send(match member {
@@ -1050,6 +1066,33 @@ impl Bus<'_> {
     }
 
     /// The search of documents' text for `query`, which arrived at `came`, if that is on.
+    fn unread_documents(&self) -> Option<Result<PropMap, String>> {
+        let rules = match (&self.policy, &self.rules) {
+            (PolicyState::Good(p), Some(rules)) if p.enabled && p.content => rules,
+            _ => return None,
+        };
+        // Asked now: a folder may have been hidden since its files were looked at.
+        let never = match NeverRead::system() {
+            Ok(never) => never.with(&self.choice, &self.table),
+            Err(e) => return Some(Err(format!("can't tell what is private: {:?}", e.kind()))),
+        };
+        let shown = |path: &Path| rules.allows(path) && never.file(path).is_none();
+        // None while the texts aren't open, as when they are being deleted: there is nothing.
+        let found = match self.setup.gate.with(|s| s.unread_documents(UNREAD_MOST, &shown)) {
+            Some(Ok(found)) => found,
+            Some(Err(why)) => return Some(Err(why)),
+            None => Default::default(),
+        };
+        let paths: Vec<String> = found.files.iter().map(|(path, _)| escape_path(path)).collect();
+        let reasons: Vec<String> = found.files.iter().map(|(_, why)| why.name().into()).collect();
+        let mut documents = PropMap::new();
+        documents.insert("paths".into(), Variant(Box::new(paths)));
+        documents.insert("reasons".into(), Variant(Box::new(reasons)));
+        documents.insert("more".into(), Variant(Box::new(found.more)));
+        documents.insert("unnamed".into(), Variant(Box::new(found.unnamed)));
+        Some(Ok(documents))
+    }
+
     fn ask_texts(&mut self, query: &Query, came: Instant) -> Option<Asked> {
         let snippets = match &self.policy {
             PolicyState::Good(p) if p.content => p.content_snippets,
@@ -1377,6 +1420,7 @@ impl Bus<'_> {
             ("content_docs", &c.content_docs),
             ("content_pending", &c.content_pending),
             ("content_failed", &c.content_failed),
+            ("content_unread", &c.content_unread),
             ("content_bytes", &c.content_bytes),
         ] {
             values.push((key, Box::new(n.load(Ordering::Relaxed))));
@@ -1510,10 +1554,12 @@ fn is_control(msg: &Message) -> bool {
 }
 
 /// Whether a control call lets search cover, show or remember more, or gives out the lists of
-/// folders: not for sandboxed apps. The names of files they get from `Match` as before.
+/// folders or of documents: not for sandboxed apps. The names of files they get from `Match` as before.
 fn widens(member: &str, msg: &Message) -> bool {
     match member {
-        "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" => true,
+        "AddRoot" | "RemoveExclude" | "ResetPolicy" | "Policy" | "UnwatchedFolders" | "UnreadDocuments" => {
+            true
+        }
         // More of the texts are kept, or many are lost.
         "SetContentMaxMb" | "SetContentTypes" | "RemoveContentExclude" => true,
         "SetEnabled" | "SetHidden" | "SetRememberOpens" | "SetContent" | "SetContentSnippets" => {
@@ -1547,7 +1593,7 @@ fn in_signature(path: &str, iface: &str, member: &str) -> Option<&'static str> {
             | "AddContentExclude"
             | "RemoveContentExclude" => Some("s"),
             "Status" | "Policy" | "ResetPolicy" | "UnwatchedFolders" | "Pause" | "Resume" | "Reindex"
-            | "ForgetOpens" | "ReadContentNow" => Some(""),
+            | "ForgetOpens" | "ReadContentNow" | "UnreadDocuments" => Some(""),
             _ => None,
         },
         _ => None,

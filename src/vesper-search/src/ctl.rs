@@ -20,7 +20,8 @@ use crate::policy::{Edit, Policy, escape_path};
 
 pub const USAGE: &str = "vesper-search ctl status | policy | pause | resume | reindex | on | off |
                    add PATH | remove PATH | exclude PATH | include PATH |
-                   hidden on|off | opens on|off | forget-opens | reset | content on|off|now";
+                   hidden on|off | opens on|off | forget-opens | reset | content on|off|now |
+                   content unread";
 
 /// One `ctl` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub enum Request {
     ForgetOpens,
     /// Read the documents that wait now, not when the user is away.
     ReadContent,
+    /// List the documents that can't be found by their text, and why.
+    UnreadContent,
 }
 
 impl Request {
@@ -111,6 +114,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
             Some("on") => Request::Edit(Edit::Content(true)),
             Some("off") => Request::Edit(Edit::Content(false)),
             Some("now") => Request::ReadContent,
+            Some("unread") => Request::UnreadContent,
             Some("limit") => {
                 // Digits only: the same as in the policy file.
                 let mb = word(2).filter(|w| w.bytes().all(|b| b.is_ascii_digit()));
@@ -136,7 +140,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
             Some("include") => Request::Edit(Edit::RemoveContentExclude(path_arg(args.get(2), false)?)),
             _ => {
                 return Err(Error::Usage(
-                    "content takes on, off, now, limit, types, snippets, exclude or include".into(),
+                    "content takes on, off, now, unread, limit, types, snippets, exclude or include".into(),
                 ));
             }
         },
@@ -155,7 +159,7 @@ pub fn parse(args: &[OsString]) -> Result<Request, Error> {
             | Edit::AddContentExclude(_)
             | Edit::RemoveContentExclude(_),
         ) => 3,
-        Request::Edit(_) | Request::ReadContent => 2,
+        Request::Edit(_) | Request::ReadContent | Request::UnreadContent => 2,
         _ => 1,
     };
     if args.len() != takes {
@@ -258,9 +262,11 @@ fn offline(request: Request, places: &Places, out: &mut dyn Write) -> Result<(),
             Ok(p) => print_policy(&p, out).map_err(io),
             Err(why) => Err(Error::Failed(why)),
         },
-        Request::Pause | Request::Resume | Request::Reindex | Request::ReadContent => {
-            Err(Error::Failed("the daemon is not running".into()))
-        }
+        Request::Pause
+        | Request::Resume
+        | Request::Reindex
+        | Request::ReadContent
+        | Request::UnreadContent => Err(Error::Failed("the daemon is not running".into())),
         Request::ForgetOpens => forget_opens(places),
         Request::Reset => {
             let p = Policy::default_for(&places.home, &mountinfo);
@@ -344,6 +350,7 @@ mod online {
 
     use super::{Error, Request, io};
     use crate::bus::{CONTROL, CONTROL_PATH, SERVICE};
+    use crate::content::Unread;
     use crate::policy::{Edit, escape_path};
 
     /// Long enough for turning search off, which replies once the index is deleted.
@@ -362,6 +369,7 @@ mod online {
             Request::Reset => ("ResetPolicy", None),
             Request::ForgetOpens => ("ForgetOpens", None),
             Request::ReadContent => ("ReadContentNow", None),
+            Request::UnreadContent => ("UnreadDocuments", None),
             Request::Edit(e) => match e {
                 Edit::Enabled(on) => ("SetEnabled", Some(Arg::Bool(*on))),
                 Edit::Hidden(on) => ("SetHidden", Some(Arg::Bool(*on))),
@@ -424,6 +432,10 @@ mod online {
                 .read1::<PropMap>()
                 .map_err(|e| Error::Failed(e.to_string()))
                 .and_then(|m| print_policy_map(&m, out).map_err(io)),
+            Request::UnreadContent => reply
+                .read1::<PropMap>()
+                .map_err(|e| Error::Failed(e.to_string()))
+                .and_then(|m| print_unread(&m, out).map_err(io)),
             _ => Ok(()),
         })
     }
@@ -466,6 +478,7 @@ mod online {
             "content_docs",
             "content_pending",
             "content_failed",
+            "content_unread",
             "content_bytes",
             "content_max_bytes",
         ] {
@@ -478,6 +491,34 @@ mod online {
                 let on = v.0.as_u64().or_else(|| v.0.as_i64().map(|n| n as u64)) == Some(1);
                 writeln!(out, "{key}: {on}")?;
             }
+        }
+        Ok(())
+    }
+
+    fn print_unread(m: &PropMap, out: &mut dyn Write) -> std::io::Result<()> {
+        let list = |key: &str| -> Vec<String> {
+            let items = m.get(key).and_then(|v| v.0.as_iter());
+            items.map(|items| items.map(text).collect()).unwrap_or_default()
+        };
+        for (path, why) in list("paths").iter().zip(list("reasons")) {
+            // A newer daemon may know more reasons.
+            let words = match Unread::from_name(&why) {
+                Some(known) => known.words(),
+                None => &why,
+            };
+            writeln!(out, "{words}: {path}")?;
+        }
+        let number = |key: &str| m.get(key).and_then(|v| v.0.as_u64()).unwrap_or(0);
+        if number("more") > 0 {
+            writeln!(out, "and {} more", number("more"))?;
+        }
+        if number("unnamed") > 0 {
+            writeln!(
+                out,
+                "not named: {} (they aren't documents after all, use an encoding that isn't read, or may \
+                 hold passwords or keys)",
+                number("unnamed")
+            )?;
         }
         Ok(())
     }

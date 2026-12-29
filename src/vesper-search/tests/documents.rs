@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::{TempDir, is_root, set_mtime};
-use vesper_search::content::{Budget, Identity, search_content};
+use vesper_search::content::{Budget, Identity, Unread, UnreadFiles, search_content};
 use vesper_search::crawl::crawl;
 use vesper_search::documents::{Stats, group_of, read_documents};
 use vesper_search::extract::{Fail, Group, Outcome, Skip};
@@ -87,7 +87,7 @@ impl Home {
             &never,
             &table(),
             &mut |file: &File, group| {
-                assert_eq!(group, Group::Text);
+                assert!(matches!(group, Group::Text | Group::Html));
                 let mut text = String::new();
                 { file }.read_to_string(&mut text).unwrap();
                 self.asked.borrow_mut().push(text.clone());
@@ -472,6 +472,8 @@ fn a_file_that_fails_is_not_tried_again_until_it_changes() {
         (Outcome::Skipped(Skip::Binary), "skipped"),
         (Outcome::Skipped(Skip::Encoding), "skipped"),
         (Outcome::Skipped(Skip::TooBig), "skipped"),
+        (Outcome::Skipped(Skip::Locked), "locked"),
+        (Outcome::Skipped(Skip::NoText), "empty"),
     ] {
         let home = Home::new();
         home.write("a.txt", "a heron");
@@ -492,6 +494,97 @@ fn a_file_that_fails_is_not_tried_again_until_it_changes() {
         assert_eq!(home.read(), Stats { read: 1, ..NONE });
         assert_eq!(home.found("heron"), ["a.txt"]);
     }
+}
+
+/// Each file in the list of those that can't be found by their text, by name.
+fn unread(home: &Home, most: usize, shown: &dyn Fn(&Path) -> bool) -> (Vec<(String, Unread)>, u64, u64) {
+    let UnreadFiles { files, more, unnamed } = home.store.unread_documents(most, shown).unwrap();
+    let name = |p: &Path| {
+        p.strip_prefix(home.path(""))
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let files = files.iter().map(|(path, why)| (name(path), *why)).collect();
+    (files, more, unnamed)
+}
+
+#[test]
+fn the_files_without_a_text_are_listed_with_the_reason() {
+    let home = Home::new();
+    for (name, text) in [
+        ("a.txt", "a heron"),
+        ("blank.txt", " \n"),
+        ("picture.html", "no text"),
+        ("locked.md", "locked"),
+        ("broken.md", "crashed"),
+        ("slow.md", "timeout"),
+        ("sub/secret.txt", "secret"),
+        ("binary.txt", "binary"),
+        ("latin.txt", "encoding"),
+    ] {
+        home.write(name, text);
+    }
+    let big = File::create(home.path("big.txt")).unwrap();
+    big.set_len(Group::Text.max_file() + 1).unwrap();
+    let mut say = |text: &str| {
+        Ok(match text.trim_matches('\0') {
+            "no text" => Outcome::Skipped(Skip::NoText),
+            "locked" => Outcome::Skipped(Skip::Locked),
+            "crashed" => Outcome::Failed(Fail::Crashed),
+            "timeout" => Outcome::Failed(Fail::Timeout),
+            "secret" => Outcome::Skipped(Skip::Secret),
+            "binary" => Outcome::Skipped(Skip::Binary),
+            "encoding" => Outcome::Skipped(Skip::Encoding),
+            "" => Outcome::Skipped(Skip::TooBig),
+            text => whole(text),
+        })
+    };
+    home.read_with(&mut say).unwrap();
+    let all = |_: &Path| true;
+    let (files, more, unnamed) = unread(&home, 100, &all);
+    let expected = [
+        ("big.txt", Unread::TooBig),
+        ("broken.md", Unread::Broken),
+        ("locked.md", Unread::Locked),
+        ("picture.html", Unread::NoText),
+        ("slow.md", Unread::Broken),
+    ];
+    assert_eq!(files, expected.map(|(name, why)| (name.to_string(), why)));
+    // Which of these three may hold a secret isn't said, nor what they are called.
+    assert_eq!((more, unnamed), (0, 3));
+    let counts = home.store.content_counts().unwrap();
+    assert_eq!((counts.unread, counts.failed, counts.texts), (8, 2, 1));
+
+    // Only so many, and the others in numbers.
+    let (few, more, unnamed) = unread(&home, 2, &all);
+    assert_eq!((few.len(), more, unnamed), (2, 3, 3));
+    // Those that may not be shown aren't even counted.
+    let (files, more, unnamed) = unread(&home, 100, &|p| p.extension().is_some_and(|e| e == "txt"));
+    assert_eq!((files.len(), more, unnamed), (1, 0, 3));
+    let (files, _, unnamed) = unread(&home, 100, &|p| !p.starts_with(home.path("sub")));
+    assert_eq!((files.len(), unnamed), (5, 2));
+
+    // One that changes and can be read then leaves the list.
+    home.write("locked.md", "a heron without a password");
+    home.read_with(&mut say).unwrap();
+    let (files, ..) = unread(&home, 100, &all);
+    assert!(files.iter().all(|(name, _)| name != "locked.md"), "{files:?}");
+}
+
+#[test]
+fn a_reason_has_the_same_name_both_ways() {
+    for why in [
+        Unread::Locked,
+        Unread::NoText,
+        Unread::TooBig,
+        Unread::NoRoom,
+        Unread::Broken,
+    ] {
+        assert_eq!(Unread::from_name(why.name()), Some(why));
+    }
+    assert_eq!(Unread::from_name(""), None);
 }
 
 #[test]

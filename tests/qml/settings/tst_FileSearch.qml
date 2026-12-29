@@ -1088,6 +1088,105 @@ Item {
                 verify(!shown(privatePath))
             }
 
+            readonly property string showUnread: "Show Files That Couldn't Be Read"
+            readonly property string hideUnread: "Hide Files That Couldn't Be Read"
+
+            function test_unreadListed() {
+                documents({content_unread: 5, content_failed: 1})
+                verify(shown("5 couldn't be read"), page.documentsCount(page.documentsStatus))
+                verify(!shown("a.pdf"))
+                fixture({unread: {paths: [home + "/<b>a</b>.pdf", "/data/b.odt", "/data/c.txt", "/data/d.docx", "/data/e.txt", "/data/f"],
+                                  reasons: ["locked", "no-text", "too-big", "no-room", "broken", "a new one"], more: 1200, unnamed: 1}})
+                const start = events().length
+                buttonAt(page, showUnread).clicked()
+                tryVerify(() => shown("~/<b>a</b>.pdf"))
+                const list = events().slice(start)
+                compare(list.length, 1)
+                compare(list[0].member, "UnreadDocuments")
+                compare(list[0].signature, "")
+                // A read: it goes to the running daemon's unique name, never starting one.
+                compare(list[0].destination, owner)
+                for (const text of ["Has a password", "/data/b.odt", "No text in it, only pictures perhaps", "Too big",
+                                    "No room left for its text", "The file may be damaged", "Couldn't be read",
+                                    "And 1,200 more files.", "1 file isn't named here: "])
+                    verify(shown(text), text)
+                buttonAt(page, hideUnread).clicked()
+                verify(!shown("/data/b.odt"))
+                verify(!shown("isn't named"))
+                traffic(start + 1, [])
+            }
+
+            // Hundreds of files don't make the page long, and don't have to be passed one by one.
+            function test_unreadByKeyboard() {
+                documents({content_unread: 300})
+                const paths = [...Array(300).keys()].map(i => "/data/" + String(i).padStart(3, "0") + ".pdf")
+                fixture({unread: {paths: paths, reasons: paths.map(() => "locked"), more: 0, unnamed: 2}})
+                const button = buttonAt(page, showUnread)
+                button.clicked()
+                tryVerify(() => shown("/data/000.pdf"))
+                verify(shown("2 files aren't named here: they"))
+                const list = findChild(page, "unreadList")
+                const view = page.flickable
+                const inView = item => {
+                    const y = item.mapToItem(view.contentItem, 0, 0).y
+                    return y >= view.contentY && y + item.height <= view.contentY + view.height
+                }
+                compare(list.count, 300)
+                verify(list.height < 400, "height " + list.height)
+                verify(!shown("/data/200.pdf"))
+                button.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Tab)
+                verify(list.activeFocus, "Tab stops at the list")
+                compare(list.currentItem.Accessible.name, "/data/000.pdf, Has a password")
+                verify(list.currentItem.activeFocus, "a screen reader hears of the file")
+                verify(inView(list) && inView(list.currentItem), "the page follows")
+                for (let i = 0; i < 40; i++)
+                    keyClick(Qt.Key_Down)
+                compare(list.currentItem.Accessible.name, "/data/040.pdf, Has a password")
+                tryVerify(() => list.currentItem.y + list.currentItem.height <= list.contentY + list.height + 1, 3000, "it is in view")
+                tryVerify(() => inView(list.currentItem), 3000)
+                keyClick(Qt.Key_Tab)
+                verify(!list.activeFocus)
+                verify(buttonAt(page, "Read Documents Now").activeFocus, "and goes on behind it")
+                buttonAt(page, hideUnread).clicked()
+                compare(list.count, 0)
+            }
+
+            function test_unreadFollowsTheCount() {
+                documents({content: "reading", content_unread: 2})
+                buttonAt(page, showUnread).clicked()
+                tryVerify(() => shown("/home/x/a.pdf"))
+                verify(!shown("more file"))
+                verify(!shown("named"))
+                page.windowActive = true
+                fixture({status: {content_unread: 1}, unread: {paths: ["/home/x/c.pdf"], reasons: ["locked"], more: 0, unnamed: 0}})
+                tryVerify(() => shown("/home/x/c.pdf") && !shown("/home/x/a.pdf"), 4000, "asked again")
+                fixture({status: {content_unread: 0}})
+                tryVerify(() => !shown("/home/x/c.pdf"), 4000, "nothing is left")
+                compare(page.unread, null)
+                verify(!buttonAt(page, hideUnread) && !buttonAt(page, showUnread))
+                page.windowActive = false
+            }
+
+            function test_unreadOfAnOlderDaemon() {
+                documents({content_failed: 2})
+                verify(shown("2 couldn't be read"))
+                verify(!buttonAt(page, showUnread))
+            }
+
+            function test_unreadOdd() {
+                documents({content_unread: 2})
+                fixture({unread: {paths: ["/a"], reasons: [], more: 0, unnamed: 0}})
+                buttonAt(page, showUnread).clicked()
+                tryVerify(() => shown("sent a reply this page doesn't understand"))
+                compare(page.unread, null)
+                fixture({errors: {UnreadDocuments: ["org.vesper.Search1.Error.Failed", "can't list " + privatePath]}})
+                buttonAt(page, showUnread).clicked()
+                tryVerify(() => page.note !== null && !page.note.text.includes("understand"))
+                verify(!shown(privatePath))
+                compare(page.unread, null)
+            }
+
             function test_documentsPolledWhileReading() {
                 documents({content: "reading"})
                 page.windowActive = true
