@@ -83,11 +83,12 @@ for package in packages:
     check(len(dates) == len(entries) and dates == sorted(set(dates), reverse=True), "changelog dates must go up")
 
     # Not /usr/local, and nothing in /etc that dpkg would ask about, but for what is read nowhere
-    # else: GRUB's settings, and the programs that start at login.
+    # else: GRUB's settings, the firewall's names for apps, and the programs that start at login.
     # And what KDE starts with, which an administrator may change there.
     in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
               "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
+              "vesper-kdeconnect": ["etc/ufw/applications.d/vesper-kdeconnect"],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
@@ -149,6 +150,7 @@ for package in packages:
     needs = {"calamares": {"os-prober"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
+             "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
@@ -157,6 +159,8 @@ for package in packages:
                                 "qt6-svg-plugins", "vesper-settings"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
+    # Or removing KDE Connect would take its check along, and installing it again not bring it back.
+    check(package != "vesper-kdeconnect" or "kdeconnect" not in depends, "must outlive kdeconnect")
     if package == "vesper-settings":
         # Each costs one tile. As a dependency, removing it would take Settings away too.
         tiles = {"bluedevil", "kinfocenter", "kscreen", "plasma-discover", "plasma-nm", "plasma-pa", "powerdevil"}

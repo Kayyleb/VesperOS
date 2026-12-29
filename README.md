@@ -160,6 +160,7 @@ computer's boot menu next to the other system.
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
+| `src/vesper-kdeconnect/` | What keeps KDE Connect off until its user allows it, as a package |
 | `src/vesper-defaults/` | Vesper's default settings as a package: the look, the fonts, the default browser and file search by name |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |

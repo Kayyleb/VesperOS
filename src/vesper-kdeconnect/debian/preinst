@@ -1,0 +1,26 @@
+#!/bin/sh
+# preinst
+#
+# Moves three of KDE Connect's files aside, for Vesper's to take their places: its program, and
+# the launcher's entries for the app and for SMS. dpkg puts new versions of them there too.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+divert() { # FILE ITS-NEW-PLACE
+	mkdir -p "$(dirname "$2")"
+	dpkg-divert --package vesper-kdeconnect --rename --divert "$2" --add "$1"
+}
+case $1 in
+install | upgrade)
+	divert /usr/bin/kdeconnectd /usr/lib/vesper/kdeconnect/kdeconnectd
+	divert /usr/share/applications/org.kde.kdeconnect.app.desktop \
+		/usr/share/vesper/kdeconnect/org.kde.kdeconnect.app.desktop
+	divert /usr/share/applications/org.kde.kdeconnect.sms.desktop \
+		/usr/share/vesper/kdeconnect/org.kde.kdeconnect.sms.desktop
+	;;
+esac
+
+#DEBHELPER#
