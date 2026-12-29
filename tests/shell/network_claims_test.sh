@@ -63,6 +63,10 @@ printf 'SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/s
 ln -s ../init.d/ufw "$good/etc/rc5.d/S01ufw"
 : >"$good/usr/lib/systemd/system/ufw.service"
 printf '[Unit]\nWants=dbus.socket network.target\nAfter=phone-home.service\n' >"$good/usr/lib/systemd/system/systemd-logind.service.d/dbus.conf"
+# Of vesper-updates: Debian's unit that installs security updates starts the search for them.
+mkdir -p "$good/usr/lib/systemd/system/apt-daily-upgrade.service.d"
+cp src/vesper-updates/usr/lib/systemd/system/apt-daily-upgrade.service.d/10-vesper.conf "$good/usr/lib/systemd/system/apt-daily-upgrade.service.d/"
+: >"$good/usr/lib/systemd/system/apt-daily.service"
 printf '[main]\nplugins=ifupdown,keyfile\n\n[connectivity]\n#uri=http://example.org\nuri=\n\n[device]\nuri=unrelated\n' \
 	>"$good/etc/NetworkManager/NetworkManager.conf"
 printf '[Global]\nFeedbackLevel=0\n' >"$good/etc/xdg/PlasmaUserFeedback"
@@ -71,9 +75,13 @@ printf '[Module-geotimezoned]\nautoload=No\n[Module-appmenu]\nautoload=true\n' >
 cat >"$work/apt.good" <<'EOF'
 APT "";
 APT::Periodic "";
-APT::Periodic::Update-Package-Lists "0";
-APT::Periodic::Unattended-Upgrade "";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Download-Upgradeable-Packages "0";
 APT::Periodic::AutocleanInterval "7";
+Unattended-Upgrade "";
+Unattended-Upgrade::Origins-Pattern "";
+Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
 EOF
 
 new_root() {
@@ -104,6 +112,7 @@ run_hook || { cat "$work/out" >&2; fail 'rejected an image like ours'; }
 count=$(grep '^/' "$image" | sed 's|^/etc/cron\.|cron cron.|; s|.*/systemd/\([a-z]*\)/.*/|\1 |; s|.*/autostart/|autostart |
 	s|^/etc/network/|connect network/|; s|^/etc/profile\.d/|login profile.d/|; s|^/etc/X11/|login X11/|' |
 	grep -Ev '\.target$|fwupd-refresh|^/etc/crontab$' | LC_ALL=C sort -u | wc -l | tr -d ' ')
+count=$((count + 1)) # apt-daily.service, which only the drop-in above names
 [ "$count" -gt 100 ] || fail "image.txt gave only $count names"
 grep -q ": $count things start by themselves, all known" "$work/out" || fail "expected $count: $(cat "$work/out")"
 [ "$before" = "$(snapshot)" ] || fail 'the hook changed the image'
@@ -242,10 +251,15 @@ reject 'an empty tree' 'is this the image?'
 
 # Settings.
 new_root aptly
-for line in 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "always";' \
-	'apt::periodic::Download-Upgradeable-Packages "10";'; do
+for line in 'APT::Periodic::Unattended-Upgrade "always";' 'apt::periodic::Download-Upgradeable-Packages "10";' \
+	'Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename},label=Debian";' \
+	'Unattended-Upgrade::Allowed-Origins:: "Brave Software:stable";'; do
 	{ cat "$work/apt.good"; echo "$line"; } >"$work/apt"
-	reject "apt with $line" "apt downloads by itself: $line"
+	reject "apt with $line" "and nothing else, but has: " "$line"
+done
+for missing in Update-Package-Lists Unattended-Upgrade Origins-Pattern::; do
+	grep -v "::$missing " "$work/apt.good" >"$work/apt"
+	reject "apt without $missing" "and nothing else, but has: "
 done
 rm "$work/apt"
 reject 'an image whose apt settings cannot be read' 'apt-config dump failed'

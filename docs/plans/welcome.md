@@ -181,6 +181,7 @@ were wrong in both directions):
 | What | When | Where |
 |---|---|---|
 | Discover's update notifier (`/etc/xdg/autostart/org.kde.discover.notifier.desktop`) through PackageKit | 5 minutes after login (PR #45), then every 24 h | Debian's mirrors and security server, Brave's apt repository |
+| Security updates (`apt-daily.timer`, `apt-daily-upgrade.timer`) through apt | 10 minutes after the start, then once a day, plugged in and not on a metered connection; not in the live session; `vesper-security-updates off` stops it (#172) | the same |
 | The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
 | Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |
@@ -192,8 +193,7 @@ in the 3.3.14-1 package and by watching its connections). The `0400` hook keeps 
 Crash reports (`drkonqi-sentry-postman.timer`) go to KDE only once the user has sent one or
 turned automatic reports on; the page should say so in its "when you ask" part.
 
-Not in the list on purpose: `apt-daily.timer` runs but downloads nothing (apt's
-`APT::Periodic` settings are off and nothing in the image sets them). KDE Connect would
+Not in the list on purpose: KDE Connect would
 announce the computer on every network at login; from PR #45 it is off until its user
 allows it, so step 3 needs that PR, and "the firewall blocks incoming connections" gets
 "except KDE Connect's, if you allowed it".

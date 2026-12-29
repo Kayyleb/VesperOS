@@ -89,6 +89,7 @@ for package in packages:
               "vesper-defaults": ["etc/apt/apt.conf.d/85vesper-updates"] +
                                  [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
+              "vesper-updates": ["etc/apt/apt.conf.d/86vesper-security-updates"],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
@@ -149,6 +150,7 @@ for package in packages:
     # What it can't work without and no tool would notice.
     needs = {"calamares": {"os-prober"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
+             "vesper-updates": {"gir1.2-glib-2.0", "pkexec", "powermgmt-base", "python3-gi", "unattended-upgrades"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",

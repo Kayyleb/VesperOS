@@ -51,7 +51,8 @@ asked user dirmngr.socket - GnuPG's lookups of keys, when a program asks for one
 local system NetworkManager.service NetworkManager-wait-online.service wpa_supplicant.service networking.service ModemManager.service - the network connections themselves; no check whether they reach the internet (below)
 local system bluetooth.service - Bluetooth devices
 local system ufw.service apparmor.service - firewall and AppArmor
-local system apt-daily.timer apt-daily-upgrade.timer - download nothing: APT::Periodic is off (checked below)
+claim:updates system apt-daily.timer apt-daily-upgrade.timer apt-daily.service - look for updates (Debian, Brave) and install Debian's security updates (nothing else, checked below), once a day
+local system unattended-upgrades.service - at shutdown, waits for an update that is just being installed
 local system packagekit-offline-update.service - installs updates that Discover has already downloaded
 local system dpkg-db-backup.timer logrotate.timer man-db.timer systemd-tmpfiles-clean.timer - housekeeping
 local system e2scrub_all.timer e2scrub_reap.service fstrim.timer smartmontools.service - disks
@@ -213,13 +214,17 @@ missing=$(
 [ -z "$missing" ] || bad "rows of the privacy page with nothing behind them in the image:
 $missing"
 
-# apt's own daily download and upgrade, which its timers run when these are set. Asked of apt
-# itself, which knows every way to write them.
+# What apt's timers download and install by themselves: Debian's security updates (vesper-updates)
+# and nothing else. Asked of apt itself, which knows every way to write its settings.
 if ! dump=$(apt-config dump) || [ -z "$dump" ]; then
 	bad 'apt-config dump failed'
 fi
-periodic=$(printf '%s\n' "$dump" | grep -iE '^APT::Periodic::(Update-Package-Lists|Download-Upgradeable-Packages|Unattended-Upgrade) ' | grep -vE ' "0*";$' || :)
-[ -z "$periodic" ] || bad "apt downloads by itself: $periodic"
+periodic=$(printf '%s\n' "$dump" | grep -iE '^(APT::Periodic::(Update-Package-Lists|Download-Upgradeable-Packages|Unattended-Upgrade)|Unattended-Upgrade::(Origins-Pattern|Allowed-Origins)(::[^ ]*)?) ' |
+	grep -vE ' "0*";$' | LC_ALL=C sort)
+[ "$periodic" = 'APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Update-Package-Lists "1";
+Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' ] ||
+	bad "apt must install Debian's security updates by itself, once a day, and nothing else, but has: $periodic"
 
 # NetworkManager's connectivity check: a request to a server at every connection.
 # Looked up in the whole list: asked about one package, dpkg-query says "not found" also when

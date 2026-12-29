@@ -1,0 +1,16 @@
+// 86vesper-security-updates
+//
+// What installs by itself: Debian's security updates, and nothing else. Debian's own setting
+// (50unattended-upgrades) has the point releases too; Vesper leaves those, and the updates of
+// Brave, Flathub and Vesper itself, to the user, in Discover.
+//
+// Whether it is on at all is in 20auto-upgrades: vesper-security-updates on|off.
+//
+// Author: Kayyleb
+// Created: 2026-12-29
+// License: GPL-3.0-or-later
+#clear Unattended-Upgrade::Origins-Pattern;
+#clear Unattended-Upgrade::Allowed-Origins;
+Unattended-Upgrade::Origins-Pattern {
+	"origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};

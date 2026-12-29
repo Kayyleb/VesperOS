@@ -1,0 +1,95 @@
+#!/bin/sh
+# security_updates_test.sh
+#
+# The command vesper-security-updates, in a folder that stands in for the system, with a fake
+# apt-config. That the updates really come, and only the right ones, is in
+# tests/packages/vesper-updates.sh.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+cd "$(dirname "$0")/../.."
+command=$PWD/src/vesper-updates/usr/bin/vesper-security-updates
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+root=$work/root
+conf=$root/etc/apt/apt.conf.d
+mkdir -p "$conf" "$root/var/lib/apt/periodic" "$root/run" "$work/bin"
+
+# apt-config shell NAME KEY...: what the files in the folder say, the last one wins, and nothing
+# for a key that none has.
+cat >"$work/bin/apt-config" <<'END'
+#!/bin/sh
+[ ! -e "$VESPER_ROOT/broken" ] || exit 100
+[ "$1" = shell ] || exit 9
+shift
+while [ $# -gt 0 ]; do
+	value=$(cat "$VESPER_ROOT"/etc/apt/apt.conf.d/* 2>/dev/null | sed -n "s/^ *$2 \"\(.*\)\";\$/\1/p" | tail -n 1)
+	[ -z "$value" ] || echo "$1='$value'"
+	shift 2
+done
+END
+chmod +x "$work/bin/apt-config"
+run() { PATH="$work/bin:$PATH" VESPER_ROOT="$root" sh "$command" "$@"; }
+is() { [ "$(run | sed -n 1p)" = "security-updates: $1" ] || fail "$2: $(run)"; }
+
+is off 'without any setting'
+[ "$(run status | sed -n '2,$p')" = 'last-done: never
+restart-needed: no' ] || fail "nothing happened yet: $(run)"
+printf '// Debian'"'"'s file\nAPT::Periodic::Update-Package-Lists "1";\napt::periodic::unattended-upgrade "1";\nAPT::Periodic::AutocleanInterval "7";\n' >"$conf/20auto-upgrades"
+run off
+is off 'after off'
+[ "$(cat "$conf/20auto-upgrades")" = '// Debian'"'"'s file
+APT::Periodic::AutocleanInterval "7";
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "0";' ] || fail "the file after off: $(cat "$conf/20auto-upgrades")"
+run on
+is on 'after on'
+grep -q 'AutocleanInterval "7"' "$conf/20auto-upgrades" || fail 'another setting is gone'
+[ "$(grep -c Unattended-Upgrade "$conf/20auto-upgrades")" = 1 ] || fail 'the setting is there twice'
+[ -r "$conf/20auto-upgrades" ] && [ "$(ls "$root/etc/apt")" = apt.conf.d ] || fail "left behind: $(ls "$root/etc/apt")"
+case $(ls -l "$conf/20auto-upgrades") in -rw-r--r--*) ;; *) fail 'the file is not for everybody to read' ;; esac
+rm "$conf/20auto-upgrades"
+run on
+is on 'without the file before'
+
+touch "$root/var/lib/apt/periodic/upgrade-stamp" "$root/run/reboot-required"
+[ "$(run status | sed -n '2,$p')" = "last-done: $(date +%Y-%m-%d)
+restart-needed: yes" ] || fail "after an update: $(run)"
+echo 'PASS: on, off, and what it says'
+
+for line in 'APT::Periodic::Enable "0";' 'APT::Periodic::Update-Package-Lists "0";' 'APT::Periodic::Unattended-Upgrade "0";'; do
+	echo "$line" >"$conf/99local"
+	is off "$line in a later file"
+	if run on 2>"$work/err"; then fail "on in spite of $line"; fi
+	grep -q 'another file in .* says otherwise' "$work/err" || fail "it says: $(cat "$work/err")"
+done
+rm "$conf/99local"
+: >"$root/broken"
+if run status >"$work/out" 2>"$work/err"; then fail 'a state, though apt-config fails'; fi
+[ ! -s "$work/out" ] && grep -q "can't read apt's settings" "$work/err" || fail "apt-config fails: $(cat "$work/out" "$work/err")"
+rm "$root/broken"
+for wrong in 'on off' 'On' 'status now' '--help'; do
+	code=0
+	# shellcheck disable=SC2086 # words
+	run $wrong >"$work/out" 2>&1 || code=$?
+	[ "$code" = 2 ] && grep -q '^usage: ' "$work/out" || fail "$wrong: $code, $(cat "$work/out")"
+done
+echo 'PASS: other settings, and wrong words'
+
+# A user who isn't root: polkit asks for the password, for this very program and word.
+printf '#!/bin/sh\necho 1000\n' >"$work/bin/id"
+printf '#!/bin/sh\necho "pkexec $*"\n' >"$work/bin/pkexec"
+chmod +x "$work/bin/id" "$work/bin/pkexec"
+[ "$(PATH="$work/bin:$PATH" VESPER_ROOT='' sh "$command" off)" = 'pkexec /usr/bin/vesper-security-updates off' ] || fail 'not through pkexec'
+policy=src/vesper-updates/usr/share/polkit-1/actions/org.vesper.security-updates.policy
+grep -q '"org.freedesktop.policykit.exec.path">/usr/bin/vesper-security-updates<' "$policy" || fail "$policy is for another program"
+python3 -I - "$policy" <<'END' || fail "$policy"
+import sys
+import xml.etree.ElementTree as tree
+defaults = tree.parse(sys.argv[1]).find("action/defaults")
+assert {d.tag: d.text for d in defaults} == {"allow_any": "auth_admin", "allow_inactive": "auth_admin", "allow_active": "auth_admin_keep"}
+END
+echo 'PASS: only with an administrator'"'"'s password'

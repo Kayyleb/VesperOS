@@ -80,6 +80,9 @@ called **Vesper**.
   its profiles in a live session), and disk encryption, on by default in the installer (all
   but a small `/boot` with the kernel). It asks for the passphrase at startup in the keyboard layout
   you installed with. Vesper doesn't hibernate; sleep works as usual.
+- **Updates:** Debian's security updates install by themselves, once a day, while the computer is
+  plugged in and not on a metered connection. All others wait for you in Discover.
+  `vesper-security-updates off` in a terminal leaves the security updates to you as well.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests
@@ -160,6 +163,7 @@ computer's boot menu next to the other system.
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
+| `src/vesper-updates/` | Debian's security updates install by themselves: a package with the settings and the command that turns it off and on |
 | `src/vesper-defaults/` | Vesper's default settings as a package: the look, the fonts, the default browser, file search by name, and updates that keep a changed settings file without asking |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |

@@ -1,0 +1,7 @@
+vesper-updates (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First package: Debian's security updates install by themselves, with
+    unattended-upgrades, on a schedule for computers that aren't always on.
+    The command vesper-security-updates turns that off and on
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 13:40:00 +0000
