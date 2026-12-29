@@ -26,6 +26,7 @@ cal=$root/etc/calamares
 brand=$cal/branding/vesper
 launcher=$root/usr/share/applications/calamares-install-debian.desktop
 sources=$root/usr/share/calamares/helpers/calamares-sources-final
+boot_helper=$root/usr/share/calamares/helpers/calamares-bootloader-config
 
 fail() {
 	echo "installer: $*" >&2
@@ -42,7 +43,7 @@ edit() {
 }
 
 for f in "$cal/settings.conf" "$cal/modules/bootloader.conf" "$cal/modules/welcome.conf" "$cal/modules/users.conf" \
-	"$launcher" "$sources" "$brand/branding.desc" "$brand/show.qml"; do
+	"$launcher" "$sources" "$boot_helper" "$brand/branding.desc" "$brand/show.qml"; do
 	[ -f "$f" ] || fail "missing $f"
 done
 
@@ -191,6 +192,25 @@ if [ "$(grep -c '^[[:space:]]*installEFIFallback:' "$bootloader")" -ne 1 ] ||
 	fail "installEFIFallback is not false in $bootloader"
 fi
 [ -x "$root/usr/lib/vesper/efi-fallback" ] || fail "missing $root/usr/lib/vesper/efi-fallback"
+
+# grubcfg.conf is ours (see the file): GRUB's settings go into a file of their own, which needs
+# our patched Calamares. Debian's step before it (bootloader-config) installs GRUB and then
+# changes /etc/default/grub, to have other systems in the menu; ours says that too.
+grubcfg=$cal/modules/grubcfg.conf
+grep -qx 'prefer_grub_d: true' "$grubcfg" 2>/dev/null || fail "no 'prefer_grub_d: true' in $grubcfg"
+grep -qx '    GRUB_DISABLE_OS_PROBER: false' "$grubcfg" || fail "GRUB_DISABLE_OS_PROBER is not false in $grubcfg"
+for module in "$root"/usr/lib/*/calamares/modules/grubcfg/main.py; do
+	grep -qF '"00calamares.cfg"' "$module" 2>/dev/null || fail "Calamares would write a file that GRUB doesn't read: $module"
+	grep -qF 'def write_grub_d(' "$module" || fail "Calamares would overrule /etc/default/grub: $module"
+done
+edit "$boot_helper" -e '/^# Re-enable os-prober:$/d' -e '/^sed -i .*GRUB_DISABLE_OS_PROBER=false.*etc\/default\/grub$/d'
+! grep -n 'default/grub' "$boot_helper" >&2 || fail "$boot_helper still changes GRUB's settings file"
+grep -q 'apt-get -y install grub-efi$' "$boot_helper" && grep -q 'apt-get -y install grub-pc$' "$boot_helper" ||
+	fail "$boot_helper doesn't install GRUB"
+[ -x "$boot_helper" ] || fail "$boot_helper is not executable"
+order=$(awk '/^  - (bootloader-config|grubcfg|bootloader)$/ { sub(/^  - /, ""); printf "%s ", $0 }' "$settings")
+[ "$order" = "bootloader-config grubcfg bootloader " ] ||
+	fail "GRUB's settings are not written between bootloader-config and bootloader in $settings (order: $order)"
 
 # settings.conf: the vesper-espcheck job stops an install whose EFI partition has Debian's
 # GRUB config, or whose encrypted disk could not be opened at startup

@@ -369,6 +369,21 @@ check_packages() (
 	printf '%s\n' "$sources" | grep -qE '^deb .* trixie main contrib non-free-firmware$' || wrong 'no Debian in sources.list'
 )
 
+# GRUB's settings: its own file is as its package wrote it, so that no update asks about it, and
+# the kernel gets each word once from the three files (Debian's, the installer's, Vesper's).
+check_grub_settings() (
+	theirs=$(awk '$2 == "/etc/default/grub" { print $1 }' "$root/var/lib/ucf/hashfile") && [ -n "$theirs" ] ||
+		wrong "cannot tell how GRUB's package wrote /etc/default/grub"
+	ours=$(md5sum <"$root/etc/default/grub") || wrong 'cannot read /etc/default/grub'
+	[ "${ours%% *}" = "$theirs" ] || wrong "/etc/default/grub is not as GRUB's package wrote it"
+	[ -s "$root/etc/default/grub.d/00calamares.cfg" ] || wrong 'no settings from the installer in /etc/default/grub.d'
+	line=$(cat "$root/proc/cmdline") && [ -n "$line" ] || wrong "cannot read the kernel's command line"
+	for word in quiet loglevel=3 'cryptdevice=UUID=[^ ]*' 'root=/dev/mapper/luks-[^ ]*'; do
+		count=$(printf '%s\n' "$line" | tr ' ' '\n' | grep -cx "$word")
+		[ "$count" -eq 1 ] || wrong "$count times $word in: $line"
+	done
+)
+
 # Welcome opens by itself only in the live session for now (vesper-welcome --autostart).
 check_welcome() (
 	pgrep -f /usr/share/vesper/welcome/Main.qml >/dev/null
@@ -392,7 +407,7 @@ $(systemctl --failed --no-legend --plain)"
 greeter() { pgrep -f sddm-greeter >/dev/null; }
 desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
-checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+checks='identity accounts sudo installer_gone encryption no_secrets boot_files grub_settings packages welcome units'
 [ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
 
 # Logins that SDDM has refused since the start.

@@ -64,7 +64,7 @@ replace= # and Vesper takes the place of a third one
 choice='Config::Erase "erase"'
 # What install-guest.sh must have checked on the installed system. Its own list says what it
 # does; this one says what counts, so that neither can lose a check alone.
-required='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+required='identity accounts sudo installer_gone encryption no_secrets boot_files grub_settings packages welcome units'
 reason='unexpected error'
 pid=
 tmp=
