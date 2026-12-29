@@ -1,7 +1,7 @@
 #!/bin/sh
 # install_pair_test.sh: tests/boot/install-pair.sh with a stand-in for the install test: both
 # installations run, at the same time, each into its own folder, a failure of either counts, and
-# neither goes on when the script is stopped.
+# neither goes on when the script is stopped or takes too long.
 #
 # Author: Kayyleb
 # Created: 2026-12-28
@@ -43,7 +43,7 @@ run() {
 	echo "$1" >"$work/exit.beside"
 	echo "$2" >"$work/exit.replace"
 	code=0
-	WORK=$work INSTALL_TEST=$work/stand-in.sh TMPDIR=$work/temp \
+	WORK=$work INSTALL_TEST=$work/stand-in.sh INSTALL_LIMIT=2417 TMPDIR=$work/temp \
 		sh tests/boot/install-pair.sh 'a vesper.iso' 'one shots' two-shots >"$work/said" 2>"$work/errors" || code=$?
 	[ "$code" = "$3" ] || fail "$1 and $2 gave $code: $(cat "$work/said" "$work/errors")"
 	[ -e "$work/done.beside" ] && [ -e "$work/done.replace" ] || fail "it did not wait for both ($1, $2)"
@@ -73,12 +73,14 @@ rm "$work/slow.replace"
 : >"$work/slow.beside"
 run 0 4 4
 
-# Stopped: by a signal for it alone, and by Ctrl+C, which its whole group gets.
+# Stopped: by a signal for it alone, by Ctrl+C, which its whole group gets, and by its limit.
 : >"$work/forever"
-for signal in TERM INT; do
+for signal in TERM INT limit; do
 	rm -f "$work"/args.* "$work"/waits.* "$work"/stopped.*
 	code=0
-	WORK=$work INSTALL_TEST=$work/stand-in.sh TMPDIR=$work/temp python3 -I - "$signal" "$work" <<'END' >"$work/said" 2>&1 || code=$?
+	limit=2417
+	[ "$signal" != limit ] || limit=3
+	WORK=$work INSTALL_TEST=$work/stand-in.sh INSTALL_LIMIT=$limit TMPDIR=$work/temp python3 -I - "$signal" "$work" <<'END' >"$work/said" 2>&1 || code=$?
 import os, signal, subprocess, sys, time
 from pathlib import Path
 name, work = sys.argv[1], Path(sys.argv[2])
@@ -91,7 +93,7 @@ while not all((work / f"waits.{kind}").exists() for kind in ("beside", "replace"
     time.sleep(0.05)
 if name == "INT":
     os.killpg(pair.pid, signal.SIGINT)
-else:
+elif name == "TERM":
     pair.send_signal(signal.SIGTERM)
 sys.exit(pair.wait(timeout=30))
 END
@@ -102,6 +104,10 @@ END
 	done
 	[ -z "$(ls -A "$work/temp")" ] || fail "$signal: it left its log behind"
 done
+
+# What watched the time is gone too.
+ps -A -o args= >"$work/programs"
+! grep -Ex 'sleep (2417|3|60)' "$work/programs" || fail 'its clock goes on'
 
 code=0
 sh tests/boot/install-pair.sh one two >/dev/null 2>&1 || code=$?
