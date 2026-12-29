@@ -32,13 +32,16 @@ read -r seconds _ <"${VESPER_ROOT:-}/proc/uptime"
 # A way out, whoever made it: NetworkManager also calls itself connected with nothing but the
 # bridge of a virtual machine, and knows nothing of a network that something else looks after.
 online() { { ip route show default && ip -6 route show default; } 2>/dev/null | grep -q '^default '; }
-left=0
+left=0 waited=
 [ "${1:-}" != --wait ] || left=30
 until online; do
 	[ "$left" -gt 0 ] || later 'no network'
 	left=$((left - 1))
 	sleep 1
+	waited=1
 done
+# The way out can be there a moment before NetworkManager says what kind of connection it is.
+[ -z "$waited" ] || sleep 2
 # 1 and 3: yes, and a guess that it is, for a phone's hotspot for example.
 metered=$(busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
 	org.freedesktop.NetworkManager Metered) || metered=

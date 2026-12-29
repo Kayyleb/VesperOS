@@ -111,18 +111,25 @@ case $* in
 esac
 exit 0
 END
-printf '#!/bin/sh\n[ "$1" = 1 ]\n' >"$work/bin/sleep"
+printf '#!/bin/sh\necho "$1" >>"$LOOKS.slept"\n' >"$work/bin/sleep"
 printf '#!/bin/sh\n[ -n "$METERED" ] && echo "u $METERED"\n' >"$work/bin/busctl"
 chmod +x "$work/bin/ip" "$work/bin/sleep" "$work/bin/busctl"
 when() { # EXPECTED LOOKS UPTIME UP ROUTE METERED [--wait]
 	expected=$1 looks=$2 up=$3
 	echo "$up 1000.00" >"$root/proc/uptime"
 	: >"$work/looks"
+	: >"$work/looks.slept"
 	code=0
 	PATH="$work/bin:$PATH" VESPER_ROOT="$root" LOOKS="$work/looks" UP=$4 ROUTE=$5 METERED=$6 \
 		sh src/vesper-updates/usr/lib/vesper/updates-can-run ${7:+"$7"} >"$work/out" 2>&1 || code=$?
 	[ "$code" = "$expected" ] && [ "$(grep -c . "$work/looks")" = "$looks" ] ||
 		fail "updates-can-run $*: $code after $(grep -c . "$work/looks") looks, $(cat "$work/out")"
+	# A second between two looks, and two more if the network came only now: NetworkManager says
+	# a little later what kind it is.
+	slept=
+	while [ "$looks" -gt 1 ]; do slept="${slept}1 " looks=$((looks - 1)); done
+	[ -z "$slept" ] || [ "$code$(cat "$work/out")" = '1not now: no network' ] || slept="${slept}2 "
+	[ "$(tr '\n' ' ' <"$work/looks.slept")" = "$slept" ] || fail "updates-can-run $*: slept $(cat "$work/looks.slept")"
 }
 when 1 0 299.99 0 4 4
 when 0 1 300.00 0 4 4
@@ -136,6 +143,7 @@ when 1 1 9000.10 5 4 4
 when 0 6 9000.10 5 4 4 --wait
 when 0 31 9000.10 30 6 4 --wait
 when 1 31 9000.10 99 4 4 --wait
+when 1 4 9000.10 3 4 1 --wait
 # The search waits for the network, installing doesn't.
 units=src/vesper-updates/usr/lib/systemd/system
 grep -qx 'ExecCondition=/usr/lib/vesper/updates-can-run --wait' "$units/apt-daily.service.d/10-vesper.conf" ||
