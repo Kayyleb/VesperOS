@@ -1,0 +1,51 @@
+#!/bin/sh
+# wallet-open
+#
+# After a login without a password, give a new person's KDE wallet no password either.
+#
+# Programs keep secrets (Wi-Fi passwords, a browser's key) in KDE's wallet. pam_kwallet makes it
+# at the first login and opens it with the password typed there. When the login is automatic, as
+# in the live session, nobody types one, and the first program that needs the wallet opens a
+# window that asks about "blowfish" and "GPG". So here KDE's own service makes the wallet with an
+# empty password; such a wallet opens without a question. What is in it is then protected by the
+# disk's encryption and the file's permissions only.
+#
+# It does nothing when a password was typed, when there is a wallet already, or when wallets are
+# switched off. Runs at login (/etc/xdg/autostart/org.vesper.wallet.desktop).
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -u
+
+# pam_kwallet sets this in a session that began with a password.
+[ -z "${PAM_KWALLET5_LOGIN:-}" ] || exit 0
+[ "$(kreadconfig6 --file kwalletrc --group Wallet --key Enabled --default true 2>/dev/null)" != false ] || exit 0
+
+folder=${XDG_DATA_HOME:-$HOME/.local/share}/kwalletd
+for file in "$folder"/*.kwl "$folder"/*.salt; do
+	[ ! -e "$file" ] || exit 0
+done
+
+# The service takes a key made from the password: PBKDF2 with SHA-512, 50000 rounds and this
+# salt, which it reads again when it opens the wallet. The key is that of an empty password
+# (tests/shell/wallet_test.sh works it out). Neither is a secret.
+umask 077
+mkdir -p "$folder" || exit 1
+printf %s 'Vesper: a wallet without a password has nothing to guess' >"$folder/kdewallet.salt" || exit 1
+busctl --user --timeout=20 call org.kde.kwalletd6 /modules/kwalletd6 org.kde.KWallet pamOpen sayi kdewallet \
+	56 37 20 15 46 245 248 222 204 98 241 68 176 232 64 85 109 165 93 48 24 255 244 25 15 55 176 19 39 \
+	117 128 57 227 114 186 123 157 199 2 16 117 104 171 218 1 18 246 192 122 198 31 8 155 162 90 152 210 0
+
+# It gives no answer, so look whether the wallet is there. Without one the salt must not stay:
+# a wallet made later, with a password, gets a salt of its own then.
+tries=0
+until [ -s "$folder/kdewallet.kwl" ]; do
+	tries=$((tries + 1))
+	if [ "$tries" -gt "${VESPER_WALLET_TRIES:-20}" ]; then
+		rm -f "$folder/kdewallet.salt"
+		echo "wallet-open: KDE's wallet service made no wallet" >&2
+		exit 1
+	fi
+	sleep 0.5
+done

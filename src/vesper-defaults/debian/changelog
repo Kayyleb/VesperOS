@@ -1,3 +1,11 @@
+vesper-defaults (0.1.1-1+deb13) trixie; urgency=medium
+
+  * After an automatic login, the first Wi-Fi password or browser start no
+    longer opens the questions of KDE's wallet: it is there already, without a
+    password
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 20:10:00 +0000
+
 vesper-defaults (0.1.0-1+deb13) trixie; urgency=medium
 
   * First package. Until now its files were copied into the image, and the

@@ -177,7 +177,8 @@ def start():
             text=True).split()
     if live:
         write("serial", 'BdsDxe: starting Boot0002 "UEFI QEMU DVD-ROM QM00005 " from PciRoot(0x0)')
-        tell("on: live", *(["on: welcome"] if fault != "no-welcome" else []))
+        tell("on: live", *(["on: welcome"] if fault != "no-welcome" else []),
+             "lost: wallet" if fault == "no-wallet" else "on: wallet")
         return
     if not installed or not installed.get("password"):
         write("serial", "BdsDxe: No bootable option or device was found.")
@@ -951,12 +952,14 @@ done
 new_guest() {
 	rm -rf "$guest"
 	for dir in dev etc/apt/sources.list.d etc/sudoers.d etc/sddm.conf.d usr/lib/sddm/sddm.conf.d usr/lib/vesper usr/lib/shim \
-		home/tester/Desktop root tmp var/log var/tmp proc boot/efi/EFI/BOOT boot/efi/EFI/vesper; do
+		home/tester/Desktop home/tester/.local/share/kwalletd root tmp var/log var/tmp proc boot/efi/EFI/BOOT boot/efi/EFI/vesper; do
 		mkdir -p "$guest/$dir"
 	done
 	printf '%s\n' 'root:x:0:0::/root:/bin/sh' 'sddm:x:110:1::/:/bin/false' 'tester:x:1000:1000::/home/tester:/bin/sh' \
 		'nobody:x:65534:1::/:/bin/false' >"$guest/etc/passwd"
 	printf 'ID=vesper\n' >"$guest/etc/os-release"
+	echo wallet >"$guest/home/tester/.local/share/kwalletd/kdewallet.kwl"
+	echo 5a17 >"$guest/home/tester/.local/share/kwalletd/kdewallet.salt"
 	echo vesper >"$guest/etc/hostname"
 	echo 'BOOT_IMAGE=/boot/vmlinuz quiet' >"$guest/proc/cmdline"
 	printf '%%sudo ALL=(ALL:ALL) ALL\n# x NOPASSWD: ALL\n' >"$guest/etc/sudoers"
@@ -979,7 +982,7 @@ answer() {
 	asked=$1
 	shift
 	: >"$guest/dev/ttyS1"
-	env "$@" PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; user=tester password=word5ecret passphrase=phrase5ecret; check "$1"' \
+	env "$@" GUEST_PATIENCE=0 PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; user=tester password=word5ecret passphrase=phrase5ecret; check "$1"' \
 		"${harness:-$repo/tests/boot}/install-guest.sh" "$asked"
 	sed -n '/^ok: /p; /^bad: /p' "$guest/dev/ttyS1"
 }
@@ -1060,6 +1063,8 @@ broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
 broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'
 broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
+broken wallet 'the login made no wallet' ': >home/tester/.local/share/kwalletd/kdewallet.kwl'
+broken wallet 'the wallet has no password' "sed -n \"s/.*printf %s '\(Vesper: a wallet[^']*\)'.*/\1/p\" '$repo/src/vesper-defaults/usr/lib/vesper/wallet-open' >home/tester/.local/share/kwalletd/kdewallet.salt"
 broken welcome 'counts as seen' 'mkdir home/tester/.config; echo Shown=1 >home/tester/.config/vesper-welcomerc'
 echo 'PASS: install-guest.sh notices each fault in a made-up system'
 
@@ -1340,6 +1345,7 @@ cases() {
 job good_image
 for key in ${INSTALL_TEST_LOST:-3 7 9 13 44 72 114 120 130 154}; do job lost_key "$key"; done
 job passes 'a password in the wrong field' LOST=72 HURRY_LIVE=35
+job refused no-wallet 'lost: wallet'
 job refused no-welcome 'did not come up with Welcome'
 job refused plain 'the plan on the Summary page is not the one asked for'
 job refused other-disk 'the plan on the Summary page is not the one asked for'

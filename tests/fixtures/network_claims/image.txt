@@ -121,6 +121,7 @@
 /etc/xdg/autostart/org.kde.plasma-fallback-session-restore.desktop
 /etc/xdg/autostart/org.kde.plasmashell.desktop
 /etc/xdg/autostart/org.kde.xwaylandvideobridge.desktop
+/etc/xdg/autostart/org.vesper.wallet.desktop
 /etc/xdg/autostart/org.vesper.welcome.qml.desktop
 /etc/xdg/autostart/pam_kwallet_init.desktop
 /etc/xdg/autostart/polkit-kde-authentication-agent-1.desktop

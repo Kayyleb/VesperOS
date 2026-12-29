@@ -79,7 +79,9 @@ called **Vesper**.
   right-click menu turns it off again. AppArmor on installed systems (Debian doesn't load
   its profiles in a live session), and disk encryption, on by default in the installer (all
   but a small `/boot` with the kernel). It asks for the passphrase at startup in the keyboard layout
-  you installed with. Vesper doesn't hibernate; sleep works as usual.
+  you installed with. Vesper doesn't hibernate; sleep works as usual. Saved Wi-Fi passwords and
+  the like are in KDE's wallet, which your login password locks. If you choose to log in
+  automatically, only the disk encryption protects them.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests

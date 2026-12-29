@@ -52,6 +52,15 @@ live_welcome() {
 	grep -qsx Shown=1 "$root"/home/*/.config/vesper-welcomerc
 }
 
+# has_wallet HOME: KDE's wallet is there. open_wallet HOME: and it is the one without a password
+# (/usr/lib/vesper/wallet-open), which no program has to ask about.
+has_wallet() { [ -s "$1/.local/share/kwalletd/kdewallet.kwl" ]; }
+open_wallet() { has_wallet "$1" && grep -qs '^Vesper: a wallet without a password' "$1/.local/share/kwalletd/kdewallet.salt"; }
+live_wallet() {
+	for home in "$root"/home/*; do ! open_wallet "$home" || return 0; done
+	return 1
+}
+
 # How the install is doing, for a run that has to be judged from its log.
 progress() {
 	printf 'load %s; ' "$(cut -d ' ' -f 1-3 "$root/proc/loadavg")"
@@ -68,6 +77,7 @@ live() {
 		return
 	fi
 	say 'on: welcome'
+	if wait_for 60 live_wallet; then say 'on: wallet'; else say 'lost: wallet'; fi
 	wait_for 600 runs calamares || return
 	say 'on: calamares'
 	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
@@ -371,6 +381,13 @@ check_welcome() (
 	nothing 'Welcome counts as seen, though it never opened' "$seen" '^Shown=1$'
 )
 
+# Nobody has to answer questions about a wallet, and the login password locks it.
+check_wallet() (
+	home=$root/home/$user
+	wait_for "${GUEST_PATIENCE:-60}" has_wallet "$home" || wrong 'the login made no wallet'
+	! open_wallet "$home" || wrong 'the wallet has no password'
+)
+
 check_units() (
 	state=$(timeout 180 systemctl is-system-running --wait)
 	[ "$state" = running ] || wrong "the system is ${state:-not answering}
@@ -382,7 +399,7 @@ $(systemctl --failed --no-legend --plain)"
 greeter() { pgrep -f sddm-greeter >/dev/null; }
 desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
-checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages wallet welcome units'
 [ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
 
 # Logins that SDDM has refused since the start.
