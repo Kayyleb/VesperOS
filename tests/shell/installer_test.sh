@@ -40,7 +40,7 @@ done
 # The texts vesper-espcheck reads in the installer's log, among other bytes.
 partition_module=usr/lib/x86_64-linux-gnu/calamares/modules/partition/libcalamares_viewmodule_partition.so
 mkdir -p "$baseline/$(dirname "$partition_module")"
-printf '\177ELF\000\377Building partition information map\000partitions on\000mapping for\000mountPoint:\000fs:\000claimed\000luksMapperName:\000\001' \
+printf '\177ELF\000\377Building partition information map\000partitions on\000mapping for\000mountPoint:\000fs:\000claimed\000luksMapperName:\000PCM::setBootLoaderInstallPath\000partition table type\000biosGrub:\000\001' \
     >"$baseline/$partition_module"
 # The real file's layout: comments, tabs, and more columns on some lines.
 mkdir -p "$baseline/usr/share/zoneinfo"
@@ -650,6 +650,9 @@ EOF
         other-log-texts)
             LC_ALL=C sed 's/mountPoint:/mount_point:/' "$target/$partition_module" >"$work/module.edited"
             cat "$work/module.edited" >"$target/$partition_module" ;;
+        unpatched-log)
+            LC_ALL=C sed 's/biosGrub://' "$target/$partition_module" >"$work/module.edited"
+            cat "$work/module.edited" >"$target/$partition_module" ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         no-sources-step)
             sed '/^  - sources-final$/d' "$settings" >"$work/settings.edited"
@@ -888,6 +891,7 @@ run_case 'installer: rejects a plan check that is not told to be one' reject_hoo
 run_case "installer: rejects a Calamares without its partition module" reject_hook missing-helper \
     "Calamares' partition module no longer logs" "$partition_module"
 run_case 'installer: rejects a Calamares that logs its plan in other words' reject_hook other-log-texts "no longer logs 'mountPoint:'"
+run_case 'installer: rejects a Calamares without our patches' reject_hook unpatched-log "no longer logs 'biosGrub:'"
 for step in fstab initramfs; do
     run_case "installer: rejects a missing $step step" reject_hook "no-$step-step" "no single '  - $step' step"
 done

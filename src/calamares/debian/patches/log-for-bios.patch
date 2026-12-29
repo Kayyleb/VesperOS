@@ -1,0 +1,52 @@
+Description: Say what a computer without UEFI needs to start from GPT
+ GRUB needs a small partition with the "bios-grub" flag there. Calamares only shows a note when
+ there is none, and showed it also when the flag had just been set: it looked at the flags on
+ the disk, not at the planned ones.
+ The log now says each disk's kind of partition table and which partition has the flag. Vesper's
+ check (vesper-espcheck) reads it and refuses the plan before anything on the disk changes.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-28
+
+--- a/src/modules/partition/PartitionViewStep.cpp
++++ b/src/modules/partition/PartitionViewStep.cpp
+@@ -17,6 +17,7 @@
+ #include "core/BootLoaderModel.h"
+ #include "core/DeviceModel.h"
+ #include "core/PartitionCoreModule.h"
++#include "core/PartitionInfo.h"
+ #include "gui/ChoicePage.h"
+ #include "gui/PartitionBarsView.h"
+ #include "gui/PartitionLabelsView.h"
+@@ -501,7 +502,8 @@
+             for ( const auto& partition : std::as_const( table->children() ) )
+             {
+                 using Calamares::Units::operator""_MiB;
+-                if ( ( partition->activeFlags() & KPM_PARTITION_FLAG( BiosGrub ) )
++                // The flags as planned: a new partition has none on the disk yet.
++                if ( ( PartitionInfo::flags( partition ) & KPM_PARTITION_FLAG( BiosGrub ) )
+                      && ( partition->fileSystem().type() == FileSystem::Unformatted )
+                      && ( partition->capacity() >= 8_MiB ) )
+                 {
+--- a/src/modules/partition/jobs/FillGlobalStorageJob.cpp
++++ b/src/modules/partition/jobs/FillGlobalStorageJob.cpp
+@@ -122,7 +122,8 @@
+         << TR( "fs:", map[ "fs" ].toString() )
+         << TR( "fsName", map[ "fsName" ].toString() )
+         << TR( "filesystem-uuid (uuid)", Logger::RedactedName( "FSUUID", uuid ) )
+-        << TR( "claimed", map[ "claimed" ].toString() );
++        << TR( "claimed", map[ "claimed" ].toString() )
++        << TR( "biosGrub:", PartitionInfo::flags( partition ) & KPM_PARTITION_FLAG( BiosGrub ) ? "true" : "false" );
+     // clang-format on
+     if ( partition->roles().has( PartitionRole::Luks ) )
+     {
+@@ -372,6 +373,9 @@
+     for ( auto device : m_devices )
+     {
+         cDebug() << Logger::SubEntry << "partitions on" << device->deviceNode();
++        cDebug() << Logger::SubEntry << "partition table type"
++                 << ( device->partitionTable() ? device->partitionTable()->typeName() : QString() ) << "on"
++                 << device->deviceNode();
+         for ( auto it = PartitionIterator::begin( device ); it != PartitionIterator::end( device ); ++it )
+         {
+             // Debug-logging is done when creating the map

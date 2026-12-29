@@ -1,3 +1,11 @@
+calamares (3.3.14-1+deb13p3) trixie; urgency=medium
+
+  * The log says whether a computer without UEFI can start from the planned
+    partitions, for Vesper's own check; the installer's note about it no longer
+    appears when the "bios-grub" flag was just set (log-for-bios.patch).
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 02:00:00 +0000
+
 calamares (3.3.14-1+deb13p2) trixie; urgency=medium
 
   * On a computer without UEFI, the boot loader goes on the disk to install on,
