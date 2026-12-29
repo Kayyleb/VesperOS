@@ -13,6 +13,11 @@
 # - "Replace a partition" or "Install alongside" on a disk with an old partition table (MBR),
 #   which has room for four partitions of the usual kind. Vesper needs two, and Calamares only
 #   finds out that there is no room after it has shrunk or deleted what was there.
+# - A Windows that is only asleep on a disk that would change, and is to stay. Its normal "Shut
+#   down" hibernates: it would wake up with its old picture of the disk and could destroy its own
+#   file system. "Install alongside" and shrinking by hand also need a Windows
+#   partition without faults. The installer's own tool shrinks both kinds without a word
+#   (ntfsresize --force).
 #
 # It runs twice (0400-installer.hook.chroot checks the order):
 #
@@ -32,8 +37,9 @@
 # replace, alongside or manual). But the Summary page, which nobody can skip, works out the
 # same list and writes it to the installer's log (FillGlobalStorageJob::createPartitionList;
 # the log always has these lines, whatever the debug level). So the first job reads the last
-# list there: each partition's disk, device (empty for a new one), mount point, whether it will
-# be formatted ("claimed"), and "luksMapperName:" for an encrypted one. The build fails if Calamares no longer has those texts (the
+# list there: each partition's disk, device (empty for a new one), file system, mount point, whether it
+# will be formatted ("claimed"), and "luksMapperName:" for an encrypted one. Which disks and partitions
+# change is in the list of all jobs that the installer logs before it starts the first. The build fails if Calamares no longer has those texts (the
 # 0400-installer hook). Without a list, only "Erase disk" goes on, which always makes a new
 # ESP. With one it is checked too: a mount point given to another disk's partition in Manual
 # mode, before going back and choosing "Erase disk" on this one, is still in the plan.
@@ -91,6 +97,23 @@ FORMAT_STEPS = PLAN_AGAIN + "Edit the partition and choose \"Format\". That dele
 MBR_STEPS = PLAN_AGAIN + (
     "Create an unencrypted ext4 partition of 2 GiB with the mount point /boot, and one with the "
     "mount point /. If the disk is out of primary partitions, make them logical ones."
+)
+WINDOWS_STEPS = (
+    "Your disks, and the systems on them, are as they were. Close this window and start Windows. "
+    "There, click Restart in the Start menu, not Shut down: only that ends Windows completely. "
+    "Then start the Vesper live system again.\n"
+    "If that Windows is gone or no longer starts, copy the files you need from the partition to "
+    "another disk. Then format or delete it with \"Manual partitioning\"."
+)
+WINDOWS_FAULT_STEPS = (
+    "Your disks, and the systems on them, are as they were. Close this window and start Windows. If "
+    "it checks its disk, let it finish. Then click Restart in the Start menu, and start the Vesper "
+    "live system again."
+)
+IN_USE_STEPS = (
+    "Your disks, and the systems on them, are as they were. Close this window. If you opened that "
+    "partition in the file manager, right-click it there and choose Unmount. Then open \"Install "
+    "Vesper\" again."
 )
 
 
@@ -163,7 +186,7 @@ def log_file():
 
 def planned_partitions(log):
     """The last partition list in the log of the running installer: a list of dicts with disk,
-    device, mountPoint, claimed and encrypted. None if there is none, or it can't be understood."""
+    device, fs, mountPoint, claimed and encrypted. None if there is none, or it can't be understood."""
     log = log.rpartition("=== START CALAMARES")[2]
     _, found, text = log.rpartition("Building partition information map")
     if not found:
@@ -177,12 +200,29 @@ def planned_partitions(log):
         device = re.match(r'"([^"\n]*)" "', block)
         mount_point = re.search(r'^ +mountPoint: : +"([^"\n]*)" *$', block, re.MULTILINE)
         claimed = re.search(r'^ +claimed : +"(true|false)" *$', block, re.MULTILINE)
-        if not (device and mount_point and claimed):
+        file_system = re.search(r'^ +fs: : +"([^"\n]*)" *$', block, re.MULTILINE)
+        if not (device and mount_point and claimed and file_system):
             return None
-        rows.append({"disk": disk, "device": device[1], "mountPoint": mount_point[1],
+        rows.append({"disk": disk, "device": device[1], "mountPoint": mount_point[1], "fs": file_system[1],
                      "claimed": claimed[1] == "true",
                      "encrypted": bool(re.search(r"^ +luksMapperName: :", block, re.MULTILINE))})
     return rows or None
+
+
+def planned_jobs(log):
+    """What the installer is about to do, from its log: it lists the names of all jobs before it
+    starts the first one, which is this check. They are translated, but every one that changes a
+    disk or a partition names it. None if there is no such list, or it can't be understood."""
+    log = log.rpartition("=== START CALAMARES")[2]
+    text = log.rpartition(" jobs, total weight ")[2]
+    return re.findall(r'^[^\n]* Job \d+ "(.*)" \+wt ', text, re.MULTILINE) or None
+
+
+def named(jobs, path):
+    """Whether a job names this disk or partition. Every disk that changes is named itself: its
+    mounts are cleared first."""
+    # Not \w: Korean puts a letter of its own right behind the name.
+    return jobs is None or any(re.search(re.escape(path) + "(?![0-9A-Za-z_])", job) for job in jobs)
 
 
 class StillMounted(Exception):
@@ -201,13 +241,18 @@ def release(directory):
     raise StillMounted(directory)
 
 
-def device_has_debian_grub(device):
-    """has_debian_grub for a partition, mounted read-only for a moment if it isn't mounted."""
+def mounted_at(device):
+    """Where a partition is mounted, as findmnt -r writes it."""
     found = subprocess.run(["findmnt", "-rno", "TARGET", "--source", device],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            universal_newlines=True, timeout=30)
-    targets = found.stdout.splitlines()
-    if found.returncode == 0 and targets:
+    return found.stdout.splitlines() if found.returncode == 0 else []
+
+
+def device_has_debian_grub(device):
+    """has_debian_grub for a partition, mounted read-only for a moment if it isn't mounted."""
+    targets = mounted_at(device)
+    if targets:
         # -r writes a space in a path as \x20.
         return has_debian_grub(re.sub(r"\\x([0-9a-f]{2})", lambda m: chr(int(m[1], 16)), targets[0]))
     # vesper-install knows the name: it won't start the installer while this is mounted.
@@ -225,10 +270,11 @@ def device_has_debian_grub(device):
         os.rmdir(directory)
 
 
-def read_plan():
+def read_log(find):
+    """What find (planned_partitions or planned_jobs) gets from the installer's log, or None."""
     try:
         with open(log_file(), encoding="utf-8", errors="replace") as log:
-            return planned_partitions(log.read())
+            return find(log.read())
     except OSError as error:
         libcalamares.utils.warning("vesper-espcheck@plan: {}".format(error))
         return None
@@ -281,18 +327,61 @@ def check_plan_system(plan, choice):
     return None
 
 
+# What ntfs-3g.probe says about a partition (its manual page).
+NTFS_FINE, NTFS_NONE, NTFS_FAULTY, NTFS_ASLEEP, NTFS_UNCLEAN = 0, 12, 13, 14, 15
+
+
+def ntfs_state(device):
+    """Could it be written to? Nothing changes on one that is asleep. None if it can't tell."""
+    try:
+        return subprocess.run(["ntfs-3g.probe", "--readwrite", device], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=60).returncode
+    except (OSError, subprocess.SubprocessError) as error:
+        libcalamares.utils.warning("vesper-espcheck@plan: {}".format(error))
+        return None
+
+
+def check_plan_windows(plan):
+    """Windows' partitions that stay, on the disks that change."""
+    windows = [p for p in plan if p["fs"] == "ntfs" and p["device"] and not p["claimed"]]
+    jobs = read_log(planned_jobs) if windows else []
+    if jobs is None:
+        libcalamares.utils.warning("vesper-espcheck@plan: no list of jobs, so any disk may change")
+    for row in windows:
+        device = row["device"]
+        if not (named(jobs, row["disk"]) or named(jobs, device)):
+            continue
+        state, is_open = ntfs_state(device), bool(mounted_at(device))
+        libcalamares.utils.debug("vesper-espcheck@plan: ntfs-3g.probe says {} for {}".format(state, device))
+        if state == NTFS_ASLEEP:
+            return refuse("Windows wasn't shut down completely ({}). It is probably only asleep. If its disk "
+                          "changes now, Windows can destroy its files when it starts again.".format(device),
+                          WINDOWS_STEPS)
+        if state in (NTFS_FAULTY, NTFS_UNCLEAN) and not is_open:
+            # Only what is made smaller must be without faults.
+            if named(jobs, device):
+                return refuse("Windows' partition {} has faults that Windows must repair before it can be "
+                              "changed.".format(device), WINDOWS_FAULT_STEPS)
+        # One that is open for writing looks faulty too, and is fine once it is closed.
+        elif state != NTFS_FINE and (is_open or named(jobs, device)):
+            return refuse("Vesper couldn't check Windows' partition {}, so it isn't safe to change its "
+                          "disk.".format(device), IN_USE_STEPS)
+    return None
+
+
 def check_plan(gs, firmware):
     esp_mount = gs.value("efiSystemPartition")
     if firmware == "efi" and not esp_mount:
         return refuse("The installer didn't say where the EFI partition goes.")
     choice = (gs.value("partitionChoices") or {}).get("install")
-    plan = read_plan()
+    plan = read_log(planned_partitions)
     if plan is None:
         if choice == "erase":
             libcalamares.utils.debug("vesper-espcheck@plan: erasing the disk makes new partitions")
             return None
         return refuse("Vesper couldn't check which partitions the installer would use.")
-    return check_plan_system(plan, choice) or (check_plan_esp(plan, esp_mount) if firmware == "efi" else None)
+    return (check_plan_system(plan, choice) or check_plan_windows(plan) or
+            (check_plan_esp(plan, esp_mount) if firmware == "efi" else None))
 
 
 def check_plan_esp(plan, esp_mount):

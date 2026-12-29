@@ -34,6 +34,9 @@ systemd-oomd
 calamares-settings-debian
 # The "Install Vesper" launcher's warning dialog (vesper-install).
 kdialog
+# Making Windows' partition smaller, and seeing that Windows is only asleep (vesper-install,
+# vesper-espcheck).
+ntfs-3g
 
 # Apps
 flatpak
