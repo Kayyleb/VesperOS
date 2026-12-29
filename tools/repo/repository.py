@@ -7,10 +7,12 @@
                                             put published files in place of a build's own, where
                                             only the bytes differ and not the source
     repository.py add REPO SUITE FOLDER     take in the packages and sources of a build
+                                            (only trixie-testing takes any)
     repository.py promote REPO FROM TO      TO gets what FROM has (trixie-testing -> trixie)
     repository.py release REPO [--days N]   write what gets signed, valid for N days (21)
     repository.py check REPO                would the commands above have made it?
     repository.py sign REPO KEY             check, then sign; the only step that needs the key
+                                            (--new SUITE: never published before; --expired)
     repository.py publish REPO PUBLISHED    copy it there so that a cut-off copy harms nobody
 
 start, reuse, check, sign and publish take --keyring FILE: the public key that installed systems
@@ -36,8 +38,11 @@ What it stands for (docs/plans/updates.md, "The Vesper repository"):
   under their checksums (by-hash). So at any moment a computer finds everything the list it has
   names. After a cut-off upload, publish again, or start again: only what InRelease names counts.
 
-What it can't notice: the storage puts back a state that we signed and that is still valid. start
-says the date of the one it begins with.
+- What a build delivers under our names, with a new version, does get signed: its scripts run as
+  root on every computer. This can only see to it that nothing else changes.
+
+What it can't notice: the storage puts back a state that we signed and that is still valid, or
+hides a whole suite. start and sign say which suites they build on, and of what date.
 Two of these at the same time on one PUBLISHED aren't safe: run one after the other.
 Needs only Python, gpgv, and gpg for sign. Exit codes: 1 refused or damaged, 2 wrong use.
 
@@ -61,7 +66,8 @@ from datetime import datetime, timedelta, timezone
 from itertools import zip_longest
 from pathlib import Path, PurePosixPath
 
-SUITES = {'trixie-testing', 'trixie'}
+# Each suite, and where its packages come from: a build, or the suite that had them first.
+SUITES = {'trixie-testing': None, 'trixie': 'trixie-testing'}
 COMPONENT = 'main'
 ARCHITECTURES = ('amd64',)
 NAME = re.compile(r'vesper-[a-z0-9][a-z0-9+.-]*')
@@ -75,6 +81,11 @@ LISTS = sorted([f'{index}{end}' for kind in INDEXES.values() for index in kind f
 NOT_PUBLISHED = {'calamares'}
 # With these a package takes another's place. Each name that isn't ours is here for a reason.
 CLAIMS = ('Provides', 'Replaces', 'Conflicts', 'Breaks')
+# What this tool says of a file. A package that says it itself could mislead apt.
+OURS = re.compile(r'filename|directory|size|md5sum|sha.*|checksums-.*|files', re.IGNORECASE)
+# What Debian packages have beside the control file.
+CONTROL = {'control', 'md5sums', 'conffiles', 'preinst', 'postinst', 'prerm', 'postrm', 'triggers', 'shlibs', 'symbols',
+           'templates', 'config'}
 CLAIMED = {
     ('vesper-defaults', 'Replaces'): {'desktop-base'},  # /etc/xdg/kcm-about-distrorc is in both
 }
@@ -88,6 +99,8 @@ class Refused(Exception):
 
 def stanzas(text):
     """The entries of a control file or list, each as {field: value} in its order."""
+    if re.search(r'[\x00-\x08\x0b-\x1f\x7f]', text):
+        raise Refused('a control file with characters that do not belong there')
     found = []
     for block in re.split(r'\n[ \t]*\n', text.strip('\n')):
         fields, name = {}, None
@@ -101,8 +114,8 @@ def stanzas(text):
                 continue
             name, colon, value = line.partition(':')
             # apt and dpkg take "package" for "Package", and of two the last. So only one spelling.
-            usual = name == '-'.join(part.capitalize() for part in name.split('-')) or name in ('SHA256', 'MD5sum')
-            if not colon or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]*', name) or not usual or name in fields or '\r' in line:
+            usual = name == ('SHA256' if name.lower() == 'sha256' else '-'.join(part.capitalize() for part in name.split('-')))
+            if not colon or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]*', name) or not usual or name in fields:
                 raise Refused(f'not a control file: {line[:60]!r}')
             fields[name] = value.strip()
         if fields:
@@ -158,11 +171,20 @@ def control_of(deb):
     unpack = {'control.tar': bytes, 'control.tar.gz': gzip.decompress, 'control.tar.xz': lzma.decompress}
     if name not in unpack:
         raise Refused(f'{deb.name}: this tool cannot read {name}')
-    with tarfile.open(fileobj=io.BytesIO(unpack[name](body))) as tar:
-        found = [member for member in tar if os.path.normpath(member.name).lstrip('/') == 'control']
-        if len(found) != 1 or not found[0].isfile():
-            raise Refused(f'{deb.name} has {len(found)} control files')
-        entries = stanzas(tar.extractfile(found[0]).read().decode())
+    body = unpack[name](body)
+    with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+        files = {}
+        for member in tar:
+            part = member.name.removeprefix('./')
+            if member.isdir() and part in ('', '.'):
+                continue
+            # A link, a folder or a name in another form could bring a second control file.
+            if not member.isreg() or part not in CONTROL or part in files or member.pax_headers:
+                raise Refused(f'{deb.name}: {member.name!r} does not belong beside its control file')
+            files[part] = tar.extractfile(member).read()
+        if 'control' not in files or body[tar.offset:].strip(b'\0'):
+            raise Refused(f'{deb.name} has no control file, or something after it')
+        entries = stanzas(files['control'].decode())
     if len(entries) != 1:
         raise Refused(f'{deb.name}: its control file has {len(entries)} entries')
     return entries[0]
@@ -176,6 +198,8 @@ def file_list(entry, field='Checksums-Sha256'):
             checksum, size, name = line.split()
             if not FILE.fullmatch(name) or not re.fullmatch(r'[0-9a-f]{64}', checksum):
                 raise Refused(f'a source lists a file that cannot be: {name!r}')
+            if name in files:
+                raise Refused(f'a source lists {name} twice')
             files[name] = (checksum, int(size))
     return files
 
@@ -186,6 +210,9 @@ def parse(text, name):
     """A list's entries by (package, architecture), if it is written exactly as this tool does."""
     entries = {}
     for entry in stanzas(text):
+        # Everywhere else, this tells a package from a source.
+        if ('Filename' in entry) != name.endswith('Packages'):
+            raise Refused(f'{name}: {entry["Package"]} does not belong in this list')
         if entry['Package'] in {package for package, _ in entries}:
             raise Refused(f'{name} has {entry["Package"]} twice')
         entries[entry['Package'], entry.get('Architecture') if 'Filename' in entry else None] = entry
@@ -200,7 +227,7 @@ def render(entries):
 
 def remembered(text, name):
     memory = {}
-    for line in text.splitlines():
+    for line in text.split('\n')[:-1]:
         checksum, _, path = line.partition(' ')
         if not re.fullmatch(r'[0-9a-f]{64}', checksum) or not path.startswith(f'pool/{COMPONENT}/') or path in memory:
             raise Refused(f'{name} is damaged')
@@ -245,15 +272,19 @@ def release_text(suite, files, date, days):
 def listed(release):
     """{name: checksum} of the lists that a Release text names."""
     fields = stanzas(release)
-    return {line.split()[2]: line.split()[0] for line in fields[0].get('SHA256', '').split('\n') if len(line.split()) == 3} if fields else {}
+    lines = [line.split() for line in fields[0].get('SHA256', '').split('\n')] if fields else []
+    return {line[2]: line[0] for line in lines if len(line) == 3}
 
 
 def signed_text(path, keyring):
     """What an InRelease says, if the signature is right. Nothing outside the signed text counts."""
-    done = subprocess.run(['gpgv', '--quiet', '--keyring', str(Path(keyring).resolve()), '--output', '-', str(path)],
+    done = subprocess.run(['gpgv', '--quiet', '--status-fd', '2', '--keyring', str(Path(keyring).resolve()), '--output', '-', str(path)],
                           stdin=subprocess.DEVNULL, capture_output=True)
-    if done.returncode:
-        raise Refused(f'{path} has no valid signature of ours: {done.stderr.decode(errors="replace").strip()}')
+    said = done.stderr.decode(errors='replace').strip()
+    # gpgv also says yes to a key that has expired or was revoked. Only these words tell.
+    kinds = re.findall(r'^\[GNUPG:\] ((?!KEY)\w*SIG)\b', said, re.MULTILINE)
+    if done.returncode or sorted(kinds) != ['GOODSIG', 'NEWSIG', 'VALIDSIG']:
+        raise Refused(f'{path} has no valid signature of ours: {said}')
     return done.stdout.decode()
 
 
@@ -262,8 +293,8 @@ def signed_suites(folder, keyring):
     upload was cut off before it was done, and nothing in it counts."""
     folder = Path(folder)
     suites = sorted(path.name for path in folder.iterdir() if (path / 'InRelease').is_file()) if folder.is_dir() else []
-    if set(suites) - SUITES:
-        raise Refused(f'not a suite of ours: {", ".join(sorted(set(suites) - SUITES))}')
+    if set(suites) - set(SUITES):
+        raise Refused(f'not a suite of ours: {", ".join(sorted(set(suites) - set(SUITES)))}')
     texts = {suite: signed_text(folder / suite / 'InRelease', keyring) for suite in suites}
     for suite, text in texts.items():
         if f'\nSuite: {suite}\n' not in text:
@@ -280,8 +311,8 @@ class Repository:
     def suites(self):
         dists = self.root / 'dists'
         found = {path.name for path in dists.iterdir()} if dists.is_dir() else set()
-        if found - SUITES:
-            raise Refused(f'not a suite of ours: {", ".join(sorted(found - SUITES))}')
+        if found - set(SUITES):
+            raise Refused(f'not a suite of ours: {", ".join(sorted(found - set(SUITES)))}')
         return sorted(found)
 
     def read(self, suite, part='dists'):
@@ -308,7 +339,23 @@ class Repository:
                     for path, checksum in known.items():
                         if memory.setdefault(path, checksum) != checksum:
                             raise Refused(f'{path} has two contents')
+        one_each = {}
+        for path in memory:
+            if path.endswith('.deb') and one_each.setdefault(build_of(path), path) != path:
+                raise Refused(f'{path} has two contents: also {one_each[build_of(path)]}')
         return memory
+
+
+def build_of(path):
+    """NAME_VERSION of a package's file."""
+    return PurePosixPath(path).name.rsplit('_', 1)[0]
+
+
+def other_file(path, memory):
+    """Another file with the same package in the same version: from another source, or for another
+    architecture. (With a second architecture, only "all" and one of them exclude each other.)"""
+    return next((one for one in memory if path.endswith('.deb') and one.endswith('.deb')
+                 and one != path and build_of(one) == build_of(path)), None)
 
 
 def pool_folder(source):
@@ -324,6 +371,8 @@ def binary_entry(deb):
         raise Refused(f'{package}: version {version!r} for {architecture!r}')
     if deb.name != f'{package}_{version}_{architecture}.deb':
         raise Refused(f'{deb.name} holds {package} {version} for {architecture}')
+    if any(OURS.fullmatch(name) for name in control):
+        raise Refused(f'{package}: its control file says what only the list may say')
     for field in ('Essential', 'Protected', 'Important'):
         if control.get(field, 'no') != 'no':
             raise Refused(f'{package} says it is {field.lower()}')
@@ -342,13 +391,15 @@ def binary_entry(deb):
 
 def source_entry(dsc):
     """The entry of a source package, whose files must all be beside its .dsc."""
-    fields = stanzas(dsc.read_text())
+    fields = stanzas(dsc.read_bytes().decode())
     if len(fields) != 1 or 'Source' not in fields[0]:
         raise Refused(f'{dsc.name} is not the description of a source package')
     control = fields[0]
     source, version = control['Source'], control.get('Version', '')
     if not NAME.fullmatch(source) or not VERSION.fullmatch(version) or dsc.name != f'{source}_{version}.dsc':
         raise Refused(f'{dsc.name} holds the source {source!r} {version!r}')
+    if {'Package', 'Filename', 'Directory', 'Size', 'SHA256'} & set(control):
+        raise Refused(f'{dsc.name} says what only the list may say')
     files = file_list(control)
     if not files:
         raise Refused(f'{dsc.name} names no files')
@@ -411,6 +462,14 @@ def settle(state, news):
         news.append(f'no {gone["Package"]} any more')
 
 
+def still_valid(texts, now):
+    """Whoever has the storage can put an old state back, and this would sign it anew."""
+    for suite, text in texts.items():
+        until = stanzas(text)[0]['Valid-Until']
+        if datetime.strptime(until, DATE) < now:
+            raise Refused(f'{suite} was valid until {until}. Is that the last one? (--expired)')
+
+
 def start(published, repository, keyring, first, expired, now):
     if repository.root.exists() and any(repository.root.iterdir()):
         raise Refused(f'{repository.root} is not empty')
@@ -419,12 +478,10 @@ def start(published, repository, keyring, first, expired, now):
         raise Refused(f'this is not the first: {", ".join(texts)} is published')
     if not first and not texts:
         raise Refused(f'nothing is published in {published} (--first, if that is right)')
-    repository.root.mkdir(parents=True, exist_ok=True)
+    if not expired:
+        still_valid(texts, now)
+    found = {}
     for suite, text in texts.items():
-        # Whoever has the storage can put an old state back, and this would sign it anew.
-        until = stanzas(text)[0]['Valid-Until']
-        if datetime.strptime(until, DATE) < now and not expired:
-            raise Refused(f'{suite} was valid until {until}. Is that the last one? (--expired)')
         names, files = listed(text), {}
         if set(names) != set(LISTS):
             raise Refused(f'{suite}: the signed list names others than this tool writes')
@@ -432,12 +489,15 @@ def start(published, repository, keyring, first, expired, now):
             files[name] = ((Path(published) / 'dists' / suite / name).parent / 'by-hash' / 'SHA256' / checksum).read_bytes()
             if hashlib.sha256(files[name]).hexdigest() != checksum:
                 raise Refused(f'{suite}: {name} is not the one that was signed')
+        found[suite] = files, State(files, suite)
+    repository.root.mkdir(parents=True, exist_ok=True)
+    for suite, (files, state) in found.items():
         old = repository.root / 'from' / suite
         for name, data in files.items():
             (old / name).parent.mkdir(parents=True, exist_ok=True)
             (old / name).write_bytes(data)
         shutil.copyfile(Path(published) / 'dists' / suite / 'InRelease', old / 'InRelease')
-        repository.write(suite, State(files, suite))
+        repository.write(suite, state)
     begins = [f'{suite} of {stanzas(text)[0]["Date"]}' for suite, text in texts.items()]
     print(f'repository: begins with {", ".join(begins) or "nothing"}')
 
@@ -468,8 +528,6 @@ def reuse(repository, folder, published, keyring):
             theirs = Path(published) / name
             if not theirs.is_file() or digest(theirs) != known[name]:
                 raise Refused(f'{name} is not in {published} as it was published')
-            if (source_entry(theirs) if path == dsc else binary_entry(theirs)[0]) not in entries:
-                raise Refused(f'{name} is not what the list says')
             shutil.copyfile(theirs, path)
             count += 1
             print(f'repository: {path.name} is the published one now')
@@ -498,7 +556,7 @@ def add(repository, suite, folder):
         if origin not in sources:
             raise Refused(f'{deb.name} has no source beside it ({origin[0]}_{origin[1]}.dsc)')
         used.add(origin)
-        if known.get(entry['Filename'], entry['SHA256']) != entry['SHA256']:
+        if known.get(entry['Filename'], entry['SHA256']) != entry['SHA256'] or other_file(entry['Filename'], [*known, *copies]):
             raise Refused(f'{entry["Package"]} {entry["Version"]} is published with other contents: '
                           'give it a new version, or take the published file into the build (reuse)')
         copies[entry['Filename']] = deb
@@ -522,6 +580,8 @@ def add(repository, suite, folder):
 
 
 def promote(repository, origin, target):
+    if SUITES[target] != origin:
+        raise Refused(f'{target} does not get its packages from {origin}')
     if origin not in repository.suites():
         raise Refused(f'there is no {origin}')
     news, state = [], repository.read(target)
@@ -585,7 +645,7 @@ def check(repository, keyring):
         files = state.files()
         if state.memory != memory:
             raise Refused(f'{suite}: {MEMORY} is not what was published and what is listed (release)')
-        text = (dist / 'Release').read_text() if (dist / 'Release').is_file() else ''
+        text = (dist / 'Release').read_bytes().decode() if (dist / 'Release').is_file() else ''
         try:
             fields = stanzas(text)[0]
             date, until = (datetime.strptime(fields[name], DATE) for name in ('Date', 'Valid-Until'))
@@ -613,6 +673,8 @@ def check(repository, keyring):
             needed |= contents(entry)
             name = f'{entry["Package"]}_{entry["Version"]}.dsc'
             path = repository.root / (entry['Filename'] if 'Filename' in entry else f'{pool_folder(entry["Package"])}/{name}')
+            if SUITES[suite] and entry not in [one for name in (suite, SUITES[suite]) if name in old for one in old[name].entries()]:
+                raise Refused(f'{suite}: {entry["Package"]} {entry["Version"]} was not on {SUITES[suite]} before')
             if entry in signed_before:
                 continue
             if not path.is_file() or entry != (binary_entry(path)[0] if 'Filename' in entry else source_entry(path)):
@@ -645,11 +707,20 @@ def is_by_hash(name, files):
         PurePosixPath(one).parent.parts == parts[:-3] and hashlib.sha256(data).hexdigest() == parts[-1] for one, data in files.items())
 
 
-def sign(repository, key, keyring, now):
+def sign(repository, key, keyring, now, new, expired):
     check(repository, keyring)
+    # Whoever hands this over can leave out from/, or bring an old one. The person or the workflow
+    # that signs knows whether that is right.
+    texts = trusted(repository, keyring)
+    unknown = set(repository.suites()) - set(texts)
+    if unknown != set(new):
+        raise Refused(f'new, never published: {", ".join(sorted(unknown)) or "nothing"} (--new SUITE, if that is right)')
+    if not expired:
+        still_valid(texts, now)
+    print(f'repository: builds on {", ".join(f"{suite} of {stanzas(text)[0]['Date']}" for suite, text in texts.items()) or "nothing"}')
     for suite in repository.suites():
         dist = repository.root / 'dists' / suite
-        date = datetime.strptime(stanzas((dist / 'Release').read_text())[0]['Date'], DATE)
+        date = datetime.strptime(stanzas((dist / 'Release').read_bytes().decode())[0]['Date'], DATE)
         if abs(now - date) > timedelta(days=1):
             raise Refused(f'{suite}: its Release file is of {date}, not of now')
     for suite in repository.suites():
@@ -657,7 +728,7 @@ def sign(repository, key, keyring, now):
         subprocess.run(['gpg', '--batch', '--yes', '--quiet', '--local-user', key, '--digest-algo', 'SHA512',
                         '--output', str(dist / 'InRelease'), '--clearsign', str(dist / 'Release')], check=True, stdin=subprocess.DEVNULL)
         try:
-            if signed_text(dist / 'InRelease', keyring) != (dist / 'Release').read_text():
+            if signed_text(dist / 'InRelease', keyring) != (dist / 'Release').read_bytes().decode():
                 raise Refused(f'{suite}: gpg signed something else')
         except Refused:
             (dist / 'InRelease').unlink()
@@ -671,7 +742,7 @@ def publish(repository, published, keyring):
     target = Path(published)
     ours = signed_suites(repository.root / 'dists', keyring)
     for suite in repository.suites():
-        if ours.get(suite) != (repository.root / 'dists' / suite / 'Release').read_text():
+        if ours.get(suite) != (repository.root / 'dists' / suite / 'Release').read_bytes().decode():
             raise Refused(f'{suite} is not signed')
     # What is there must be what this began with, or already this (after a cut-off).
     before = trusted(repository, keyring)
@@ -681,7 +752,8 @@ def publish(repository, published, keyring):
     for path, checksum in sorted(needed.items()):
         if path not in pool and not ((target / path).is_file() and digest(target / path) == checksum):
             raise Refused(f'{path} is listed, but is neither here nor published as it should be')
-    files = [path.relative_to(repository.root) for part in ('pool', 'dists') for path in (repository.root / part).rglob('*') if path.is_file()]
+    files = [path.relative_to(repository.root) for part in ('pool', 'dists')
+             for path in (repository.root / part).rglob('*') if path.is_file()]
 
     def turn(path):
         return (0 if path.parts[0] == 'pool' else 1 if 'by-hash' in path.parts else 3 if path.name == 'InRelease' else 2, path)
@@ -710,7 +782,8 @@ def main():
                         'publish': 'repo published'}.items():
         command = commands.add_parser(name)
         for word in words.split():
-            command.add_argument(word, choices=sorted(SUITES) if word in ('suite', 'origin', 'target') else None)
+            command.add_argument(word, choices=[suite for suite in SUITES if word != 'suite' or not SUITES[suite]]
+                                 if word in ('suite', 'origin', 'target') else None)
         if name in ('start', 'reuse', 'check', 'sign', 'publish'):
             command.add_argument('--keyring', required=True)
         if name in ('start', 'release', 'sign'):
@@ -719,6 +792,9 @@ def main():
             command.add_argument('--days', type=int, default=21)
         if name == 'start':
             command.add_argument('--first', action='store_true')
+        if name == 'sign':
+            command.add_argument('--new', action='append', default=[], choices=sorted(SUITES))
+        if name in ('start', 'sign'):
             command.add_argument('--expired', action='store_true')
     options = parser.parse_args()
     repository = Repository(options.repo)
@@ -740,10 +816,11 @@ def main():
             case 'check':
                 check(repository, options.keyring)
             case 'sign':
-                sign(repository, options.key, options.keyring, now)
+                sign(repository, options.key, options.keyring, now, options.new, options.expired)
             case 'publish':
                 publish(repository, options.published, options.keyring)
-    except (Refused, OSError, subprocess.CalledProcessError, lzma.LZMAError, EOFError, tarfile.TarError, zlib.error, KeyError, ValueError) as problem:
+    except (Refused, OSError, subprocess.CalledProcessError, lzma.LZMAError, EOFError, tarfile.TarError, zlib.error,
+            KeyError, ValueError) as problem:
         sys.exit(f'repository: {f"no field {problem}" if isinstance(problem, KeyError) else problem}')
 
 

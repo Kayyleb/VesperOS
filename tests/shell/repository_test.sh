@@ -26,11 +26,14 @@ sum=$({ echo "$key"; cat "$1"; } | cksum)
 END
 cat >"$work/bin/gpgv" <<'END'
 #!/bin/sh
-[ "$1 $2 $4 $5 $#" = "--quiet --keyring --output - 6" ] || exit 2
-text=$(sed '1,3d;/^-----BEGIN PGP SIGNATURE/,$d' "$6")
-sum=$({ cat "$3"; echo "$text"; } | cksum)
-[ "$(sed '1,/^-----BEGIN PGP SIGNATURE/d;/^$/d;/^-----END/d' "$6")" = "$sum" ] || { echo 'BAD signature' >&2; exit 1; }
+[ "$1 $2 $3 $4 $6 $7 $#" = "--quiet --status-fd 2 --keyring --output - 8" ] || exit 2
+text=$(sed '1,3d;/^-----BEGIN PGP SIGNATURE/,$d' "$8")
+sum=$({ cat "$5"; echo "$text"; } | cksum)
+echo '[GNUPG:] NEWSIG' >&2
+[ "$(sed '1,/^-----BEGIN PGP SIGNATURE/d;/^$/d;/^-----END/d' "$8")" = "$sum" ] || { echo '[GNUPG:] BADSIG x' >&2; exit 1; }
+printf '[GNUPG:] KEY_CONSIDERED x 0\n[GNUPG:] %s x\n[GNUPG:] VALIDSIG x\n' "${GPGV_SAYS:-GOODSIG}" >&2
 echo "$text"
+exit "${GPGV_EXIT:-0}"
 END
 chmod +x "$work/bin/gpg" "$work/bin/gpgv"
 echo KEY >"$work/keyring"
@@ -48,8 +51,9 @@ import subprocess
 import sys
 import tarfile
 import unittest
+import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 WORK, TOOL = Path(sys.argv.pop(1)), str(Path(sys.argv.pop(1)).resolve())
@@ -64,13 +68,16 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def tar(files):
+def tar(files, pax=None):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode='w') as archive:
         for name, data in files:
             member = tarfile.TarInfo(name)
-            member.size = len(data)
-            archive.addfile(member, io.BytesIO(data))
+            if data is None:
+                member.type, member.linkname = tarfile.SYMTYPE, 'control'
+            member.size = len(data or b'')
+            member.pax_headers = pax or {}
+            archive.addfile(member, io.BytesIO(data or b''))
     return out.getvalue()
 
 
@@ -163,7 +170,9 @@ class Test(unittest.TestCase):
     def sign(self):
         self.day += 1
         self.ok('release', self.repo)
-        self.ok('sign', self.repo, 'KEY')
+        new = [word for path in sorted((self.repo / 'dists').iterdir()) if not (self.repo / 'from' / path.name).exists()
+               for word in ('--new', path.name)]
+        self.ok('sign', self.repo, 'KEY', *new)
 
     def finish(self):
         self.sign()
@@ -221,6 +230,13 @@ class Test(unittest.TestCase):
         self.assertIn('ok, 6 files listed, 6 of them here', self.ok('check', self.repo))
         shutil.rmtree(self.repo)
         self.refused('this is not the first', 'start', self.out, self.repo, '--first')
+        # Without --now, dates are of now, in UTC, wherever the computer is.
+        self.ok('start', self.out, self.repo, '--expired')
+        environment = {**os.environ, 'TZ': 'XXX-9'}
+        subprocess.run([sys.executable, '-IB', TOOL, 'release', self.repo], env=environment, check=True, capture_output=True)
+        said = next(line for line in (self.repo / 'dists/trixie-testing/Release').read_text().split('\n') if line.startswith('Date: '))
+        self.assertLess(abs(datetime.strptime(said, 'Date: %a, %d %b %Y %H:%M:%S UTC') - datetime.now(timezone.utc).replace(tzinfo=None)),
+                        timedelta(minutes=5))
 
     def test_next_release_needs_only_the_new_files(self):
         self.first()
@@ -261,29 +277,42 @@ class Test(unittest.TestCase):
         self.update()
         self.assertEqual(Computer(self.out, 'trixie').update()['vesper-one'], '1.0-1+deb13')
         self.assertEqual(Computer(self.out).update()['vesper-one'], '1.1-1+deb13')
-        package(self.dist, version='1.1-1+deb13', code='again')
-        self.refused('published with other contents', 'add', self.repo, 'trixie', self.dist)
-        self.refused('is not newer', 'promote', self.repo, 'trixie', 'trixie-testing')
+        # trixie gets nothing that wasn't on testing, neither from a build nor from a promotion right after it.
+        package(self.dist, version='1.2-1+deb13', code='new')
+        self.assertEqual(self.run_tool('add', self.repo, 'trixie', self.dist).returncode, 2)
+        self.refused('does not get its packages from trixie', 'promote', self.repo, 'trixie', 'trixie-testing')
+        self.again()
+        package(self.dist, version='1.2-1+deb13', code='new')
+        self.ok('add', self.repo, 'trixie-testing', self.dist)
+        self.ok('promote', self.repo, 'trixie-testing', 'trixie')
+        self.ok('release', self.repo)
+        self.refused('vesper-one 1.2-1+deb13 was not on trixie-testing before', 'sign', self.repo, 'KEY')
         self.assertEqual(self.run_tool('promote', self.repo, 'trixie-testing', 'other').returncode, 2)
 
     def test_promote_from_nothing(self):
-        package(self.dist)
-        self.ok('add', self.repo, 'trixie', self.dist)
+        self.repo.mkdir()
         self.refused('there is no trixie-testing', 'promote', self.repo, 'trixie-testing', 'trixie')
 
     def test_a_version_that_no_list_has_any_more(self):
-        """trixie has 1.0, testing went on to 1.1 and 1.2: 1.1 still can't come back changed."""
+        """1.0 was published, then 1.1. If 1.1 ever goes, 1.0 still can't come back changed."""
         self.first()
-        self.again()
-        self.ok('promote', self.repo, 'trixie-testing', 'trixie')
-        self.finish()
         self.update()
-        self.update(version='1.2-1+deb13')
+        memory = tool.Repository(self.repo).memory()
+        old = 'pool/main/v/vesper-one/vesper-one_1.0-1+deb13_all.deb'
+        self.assertNotIn(old, self.index())
+        self.assertEqual(memory[old], sha((self.out / old).read_bytes()))
+        self.assertIn(old, (self.out / 'dists/trixie-testing/main/published').read_text())
         self.again()
-        package(self.dist, version='1.1-1+deb13', code='another')
-        self.refused('published with other contents', 'add', self.repo, 'trixie', self.dist)
-        package(self.dist, version='1.1-1+deb13', code='1.1-1+deb13')
-        self.ok('add', self.repo, 'trixie', self.dist)
+        for options in ({}, {'arch': 'amd64'}, {'source': 'vesper-other (1.0-1+deb13)'}):
+            shutil.rmtree(self.dist, ignore_errors=True)
+            package(self.dist, code='another', **options)
+            self.refused('published with other contents', 'add', self.repo, 'trixie-testing', self.dist)
+
+    def test_one_version_for_two_architectures(self):
+        package(self.dist)
+        package(self.dist, arch='amd64')
+        self.repo.mkdir()
+        self.refused('published with other contents', 'add', self.repo, 'trixie-testing', self.dist)
 
     def test_what_a_source_no_longer_makes(self):
         package(self.dist, makes='vesper-one, vesper-data')
@@ -388,9 +417,17 @@ class Test(unittest.TestCase):
             ('says it is essential', {**x, 'extra': 'Essential: yes\n'}), ('says it is protected', {**x, 'extra': 'Protected: yes\n'}),
             # What apt or dpkg would read in another way than this tool.
             ('not a control file', {**x, 'extra': 'package: libc6\n'}), ('not a control file', {**x, 'extra': 'provides: libc6\n'}),
-            ('not a control file', {**x, 'extra': 'Package: libc6\n'}), ('has 2 entries', {**x, 'extra': 'Section: x\n\nSection: y\n'}),
-            ('has 2 control files', {**x, 'more': [('control', b'Package: libfoo\n')]}),
-            ('has 2 control files', {**x, 'more': [('./a/../control', b'Package: libfoo\n')]}),
+            ('not a control file', {**x, 'extra': 'Package: libc6\n'}), ('do not belong there', {**x, 'extra': 'Section: x\rPackage: libc6\n'}),
+            ('do not belong there', {**x, 'extra': 'Section: x\n y\rPackage: libc6\n'}), ('not a control file', {**x, 'extra': 'Sha256: x\n'}),
+            ('only the list may say', {**x, 'extra': 'SHA256: x\n'}), ('only the list may say', {**x, 'extra': 'Sha512: x\n'}),
+            ('only the list may say', {**x, 'extra': 'Filename: x\n'}), ('says it is important', {**x, 'extra': 'Important: yes\n'}),
+            ('has 2 entries', {**x, 'extra': 'Section: x\n\nSection: y\n'}),
+            *(('does not belong beside its control file', {**x, 'more': [(name, b'Package: libfoo\n')]})
+              for name in ('control', './a/../control', './d/control', '/control', './control\0', './other')),
+            ('does not belong beside its control file', {**x, 'more': [('./postinst', None)]}), # a link
+            ('does not belong beside its control file', # a name that not every program reads the same way
+             {**x, 'compress': ('xz', lambda data: lzma.compress(tar([('./control', b'Package: libfoo\n')], {'comment': 'x'})))}),
+            ('or something after it', {**x, 'compress': ('xz', lambda data: lzma.compress(data + tar([('./control', b'x')])))}),
             ('has other parts', {**x, 'members': lambda parts: parts[1:]}),
             ('has other parts', {**x, 'members': lambda parts: parts + parts[1:2]}),
             ('has other parts', {**x, 'members': lambda parts: [parts[0], parts[1], ('other', b'x')]}),
@@ -411,6 +448,17 @@ class Test(unittest.TestCase):
         dsc = package(self.dist, 'vesper-x').with_name('vesper-x_1.0-1+deb13.dsc')
         dsc.write_text(dsc.read_text().replace(' vesper-x_', ' ../vesper-x_'))
         self.refused('a file that cannot be', 'add', self.repo, 'trixie-testing', self.dist)
+        dsc = package(self.dist, 'vesper-x').with_name('vesper-x_1.0-1+deb13.dsc')
+        good, line = dsc.read_text(), next(line for line in dsc.read_text().split('\n') if line.endswith('.tar.xz'))
+        for words, text in (('twice', good.replace(line, f'{line}\n {"0" * 64} 1 vesper-x_1.0-1+deb13.tar.xz')),
+                            ('only the list may say', good + 'Filename: x\n'), ('do not belong there', good.replace('Format: 3.0', 'Format: 3\r0'))):
+            dsc.write_bytes(text.encode())
+            self.refused(words, 'add', self.repo, 'trixie-testing', self.dist)
+        archive = package(self.dist, 'vesper-x').with_name('vesper-x_1.0-1+deb13.tar.xz')
+        archive.rename(self.at / 'archive')
+        archive.symlink_to(self.at / 'archive')
+        self.refused('missing or not the file', 'add', self.repo, 'trixie-testing', self.dist)
+        archive.unlink()
         deb = package(self.dist, 'vesper-x')
         whole = deb.read_bytes()
         for words, data in (('not a Debian package', b'nothing'), ('is damaged', whole[:-20]), ('is damaged', whole[:40]),
@@ -455,6 +503,7 @@ class Test(unittest.TestCase):
                 shutil.copytree(good, self.out)
                 damage()
                 self.refused(words, 'start', self.out, self.repo)
+                self.assertFalse(self.repo.exists())
         # The lists beside, which nothing has signed, and what an upload left don't count.
         shutil.rmtree(self.out)
         shutil.copytree(good, self.out)
@@ -473,6 +522,45 @@ class Test(unittest.TestCase):
         shutil.rmtree(self.repo)
         self.refused('--expired', 'start', self.out, self.repo)
         self.ok('start', self.out, self.repo, '--expired')
+
+    def test_damage_in_the_second_suite(self):
+        self.first()
+        self.again()
+        self.ok('promote', self.repo, 'trixie-testing', 'trixie')
+        self.finish()
+        shutil.rmtree(self.repo)
+        next((self.out / 'dists/trixie-testing/main/source/by-hash/SHA256').iterdir()).write_bytes(b'x')
+        self.refused('trixie-testing: main/source', 'start', self.out, self.repo)
+        self.assertFalse(self.repo.exists(), 'nothing is begun')
+
+    def test_a_key_that_no_longer_counts(self):
+        """gpgv says yes to it, and tells only in other words."""
+        self.first()
+        shutil.rmtree(self.repo)
+        for said in ('EXPKEYSIG', 'REVKEYSIG', 'EXPSIG', 'GOODSIG x\n[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG'):
+            with self.subTest(said=said), unittest.mock.patch.dict(os.environ, GPGV_SAYS=said):
+                self.refused('no valid signature', 'start', self.out, self.repo)
+        # Good words, and still it failed: it couldn't write all of the text, say.
+        with unittest.mock.patch.dict(os.environ, GPGV_EXIT='2'):
+            self.refused('no valid signature', 'start', self.out, self.repo)
+
+    def test_what_the_signer_must_know(self):
+        """Without from/ this looks like a first release, and with an old one like the last state."""
+        self.first()
+        self.again()
+        self.ok('release', self.repo)
+        self.refused('--expired', 'sign', self.repo, 'KEY', '--now', '2027-01-24T12:00:00')
+        self.assertIn('builds on trixie-testing of Sat, 02 Jan 2027', self.ok('sign', self.repo, 'KEY'))
+        self.refused('new, never published: nothing', 'sign', self.repo, 'KEY', '--new', 'trixie-testing')
+        self.ok('promote', self.repo, 'trixie-testing', 'trixie')
+        self.ok('release', self.repo)
+        self.refused('new, never published: trixie ', 'sign', self.repo, 'KEY')
+        self.ok('sign', self.repo, 'KEY', '--new', 'trixie')
+        shutil.rmtree(self.repo)
+        package(self.dist, code='another')
+        self.ok('add', self.repo, 'trixie-testing', self.dist)
+        self.ok('release', self.repo)
+        self.refused('new, never published: trixie-testing', 'sign', self.repo, 'KEY')
 
     def test_changed_after_the_start(self):
         """What a build job hands over is checked again by the one that signs."""
@@ -593,8 +681,8 @@ class Test(unittest.TestCase):
         self.first()
         self.ok('release', self.repo)
         for day in (4, 23):
-            self.refused('not of now', 'sign', self.repo, 'KEY', '--now', f'2027-01-{day:02}T12:00:01')
-        self.refused('no valid signature', 'sign', self.repo, 'OTHER')
+            self.refused('not of now', 'sign', self.repo, 'KEY', '--new', 'trixie-testing', '--now', f'2027-01-{day:02}T12:00:01')
+        self.refused('no valid signature', 'sign', self.repo, 'OTHER', '--new', 'trixie-testing')
 
     def test_damaged(self):
         """check, and sign and publish with it, refuse what the other commands would not have made."""
@@ -630,6 +718,15 @@ class Test(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 tool.release(repository, 21, date)
 
+        def moved(origin, goal):
+            repository = tool.Repository(self.repo)
+            state = repository.read('trixie-testing')
+            entry = next(entry for entry in state.lists[origin].values() if entry['Package'] == 'vesper-one')
+            state.lists[goal] = {key: one for key, one in state.lists[goal].items() if key[0] != 'vesper-one'}
+            state.lists[goal]['vesper-one', None] = {**entry, 'Architecture': 'all'}
+            repository.write('trixie-testing', state)
+            (dist / 'Release').write_text(tool.release_text('trixie-testing', state.files(), date, 21))
+
         def other(**options):
             """Another package in the file, and the list says its checksum."""
             shutil.copyfile(package(self.at / 'other', **options), deb)
@@ -658,6 +755,9 @@ class Test(unittest.TestCase):
             ('libfoo without its source', lambda: listed(lambda entry: entry.update(Package='libfoo'))),
             ('without its source', lambda: listed(lambda entry: entry.update(Version='1.2-1'))),
             (says, lambda: listed(lambda entry: entry.update(Binary='other'), 'Sources')),
+            # An entry in the wrong list: then nothing would look at its source, or at what it claims.
+            ('does not belong in this list', lambda: moved('Packages', 'Sources')),
+            ('does not belong in this list', lambda: moved('Sources', 'Packages')),
             # The lists.
             ('has vesper-one twice', lambda: raw(packages, lambda text: text.replace(b'Package: vesper-two', b'Package: vesper-one'))),
             ('not as this tool writes it', lambda: raw(packages, lambda text: text + b'\n')),
@@ -677,6 +777,7 @@ class Test(unittest.TestCase):
             ('no Release file of ours', lambda: release('Valid-Until: Sat, 23 Jan 2027 12:00:00 UTC\n', '')),
             (not_ours, lambda: release('Label:', 'Signed-By: 0123\nLabel:')), (not_ours, lambda: release('Origin: Vesper', 'Origin: Debian')),
             (not_ours, lambda: release('Suite: trixie-testing', 'Suite: trixie')), (not_ours, lambda: release('Hash: yes', 'Hash: no')),
+            ('do not belong there', lambda: (dist / 'Release').write_bytes((dist / 'Release').read_bytes().replace(b'\nValid', b'\rValid'))),
             ('no Release file of ours', lambda: (dist / 'Release').write_text('')), ('no Release file of ours', (dist / 'Release').unlink),
         ):
             with self.subTest(words=words):
@@ -709,9 +810,20 @@ class Test(unittest.TestCase):
             sources['vesper-one', None] = tool.source_entry(older.with_name('vesper-one_1.0-1+deb13.dsc'))
             shutil.copytree(older.parent, self.repo / 'pool/main/v/vesper-one')
 
+        def source_back(packages, sources):
+            sources['vesper-one', None] = tool.source_entry(older.with_name('vesper-one_1.0-1+deb13.dsc'))
+            shutil.copytree(older.parent, self.repo / 'pool/main/v/vesper-one')
+
+        def architecture(packages, sources):
+            changed = package(self.at / 'changed', 'vesper-two', code='x', with_source=False)
+            del packages['vesper-two', 'amd64']
+            packages['vesper-two', 'all'] = tool.binary_entry(changed)[0]
+            shutil.copytree(changed.parent, self.repo / 'pool/main/v/vesper-two')
+
         def without(packages, sources):
             del packages['vesper-two', 'amd64'], sources['vesper-two', None]
         for words, work in (('goes back from 1.1-1+deb13 to 1.0-1+deb13', back), ('vesper-two is gone', without),
+                            ('without its source', source_back), ('has two contents', architecture),
                             ('vesper-two is gone', lambda packages, sources: packages.pop(('vesper-two', 'amd64'))),
                             ('has two contents', lambda packages, sources: packages['vesper-two', 'amd64'].update(SHA256='0' * 64))):
             with self.subTest(words=words):

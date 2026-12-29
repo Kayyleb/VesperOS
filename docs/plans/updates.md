@@ -273,9 +273,15 @@ misses files that maintainer scripts create).
     begins with `repository.py start`, which takes only what the published `InRelease` names
     and our key has signed. `sign` checks the same again, reads each new package itself, and
     refuses what claims to be or to replace other packages. So both jobs need the public key.
+    What it can't judge is a new version of a package of ours: its scripts run as root on
+    every computer, so what is signed is only as good as the build.
+  - A build's packages go to `trixie-testing` only, and `trixie` takes only what was published
+    there before. How long it has to be there is up to the workflow.
   - What it can't notice: the storage puts back a state that we signed and that hasn't expired
-    yet. `start` prints the date of the state it begins with. The workflow must compare it with
-    the last one it published.
+    yet, or hides a whole suite. `start` and `sign` print the suites they build on, with their
+    dates. The workflow must compare them with what it published last. A suite that was never
+    published has to be named to `sign` (`--new`), so a hidden one doesn't pass for a first
+    release.
 - The AI model manifest (M4) could ship as a `.deb` from this repository instead of a
   separately signed file: apt's check then covers it, and the key has one use. To decide
   in M4.
