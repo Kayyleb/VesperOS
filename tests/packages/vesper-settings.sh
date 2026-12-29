@@ -55,10 +55,10 @@ tiles() {
 	sed -n 's/.*TILES //p' "$work/log" | tr ' ' '\n' | sort | tr '\n' ' '
 }
 all=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' /usr/share/vesper/settings/Main.qml | sort | tr '\n' ' ')
-# Each recommended package has one tile, and nothing it depends on brings any of them.
+# Each recommended package has one tile (kinfocenter a button of About), and nothing it depends on brings any of them.
 # vesper-search's tile is File Search: that package is another job's, so its command stands in for it.
 optional='bluedevil kinfocenter kscreen plasma-discover plasma-nm plasma-pa powerdevil'
-their_tiles='kcm_about-distro|kcm_bluetooth|kcm_kscreen|kcm_networkmanagement|kcm_powerdevilprofilesconfig|kcm_pulseaudio|filesearch|updates'
+their_tiles='kcm_bluetooth|kcm_kscreen|kcm_networkmanagement|kcm_powerdevilprofilesconfig|kcm_pulseaudio|filesearch|updates'
 without=$(printf '%s' "$all" | tr ' ' '\n' | grep -vxE "$their_tiles" | tr '\n' ' ')
 shown=$(tiles)
 [ "$shown" = "$without" ] || fail "without the recommended packages it shows [$shown], not [$without]"
@@ -69,6 +69,14 @@ appearance() {
 		VESPER_SCHEMES_DIR=/usr/share/color-schemes VESPER_LNF_DIR=$repo/src/vesper-theme/usr/share/plasma/look-and-feel \
 		timeout 60 vesper-appearance "$@"
 }
+# What About shows, on a real Debian and without pciutils.
+vesper-about >"$work/about" || fail 'vesper-about'
+cat "$work/about"
+for name in Version 'Based on' Kernel Processor Memory; do
+	grep -q "^$name: ." "$work/about" || fail "vesper-about says nothing of: $name"
+done
+! grep -qF "$(uname -n)" "$work/about" || fail "vesper-about says the computer's name"
+
 mkdir -p "$work/config" /usr/share/color-schemes
 cp "$repo"/src/vesper-theme/usr/share/color-schemes/Vesper*.colors /usr/share/color-schemes/
 [ "$(command -v vesper-appearance)" = /usr/bin/vesper-appearance ] || fail 'vesper-appearance is not in /usr/bin'
