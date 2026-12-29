@@ -1168,6 +1168,43 @@ Item {
                 page.windowActive = false
             }
 
+            // A new count doesn't throw anybody back to the first file.
+            function test_unreadKeepsItsPlace() {
+                documents({content: "reading", content_unread: 100})
+                const paths = [...Array(101).keys()].map(i => "/data/" + String(i).padStart(3, "0") + ".pdf")
+                const some = n => ({paths: paths.slice(0, n), reasons: paths.slice(0, n).map(() => "locked"), more: 0, unnamed: 0})
+                fixture({unread: some(100)})
+                buttonAt(page, showUnread).clicked()
+                const list = findChild(page, "unreadList")
+                tryCompare(list, "count", 100)
+                page.windowActive = true
+                list.forceActiveFocus(Qt.TabFocusReason)
+                for (let i = 0; i < 30; i++)
+                    keyClick(Qt.Key_Down)
+                compare(list.currentIndex, 30)
+                fixture({status: {content_unread: 101}, unread: some(101)})
+                tryVerify(() => page.documentsStatus.unread === 101, 4000)
+                settled()
+                compare(list.count, 100, "not while the keyboard is in it")
+                compare(list.currentIndex, 30)
+                verify(list.currentItem.activeFocus)
+                const at = list.contentY
+                verify(at > 0)
+                buttonAt(page, hideUnread).forceActiveFocus(Qt.TabFocusReason)
+                tryCompare(list, "count", 101, 4000, "but after that")
+                compare(list.contentY, at)
+                buttonAt(page, hideUnread).clicked()
+                page.windowActive = false
+            }
+
+            function test_unreadNotReady() {
+                documents({content_unread: 2})
+                fixture({unread: {paths: [], reasons: [], more: 0, unnamed: 0}})
+                buttonAt(page, showUnread).clicked()
+                tryVerify(() => shown("The list isn't ready yet"))
+                verify(buttonAt(page, showUnread), "and can be asked again")
+            }
+
             function test_unreadOfAnOlderDaemon() {
                 documents({content_failed: 2})
                 verify(shown("2 couldn't be read"))

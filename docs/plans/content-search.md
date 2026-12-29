@@ -1008,9 +1008,16 @@ Every step's PR updates the README for what it ships, and only that.
    password, has no text (only pictures, perhaps), is too big, had to make room, or that its
    reader broke on it. Settled:
    - **files that may hold passwords or keys aren't in it.** The index doesn't know them: they
-     are `skipped`, as are files that aren't such documents after all and those in an encoding that
-     isn't read. All of these are one number, with a line that says what they may be. Telling the
-     harmless ones apart would leave a list of the files with secrets;
+     are `skipped`, as are files that aren't such documents after all, have too much in them, or an
+     encoding that isn't read. All of these are one number under the list, with a line that says
+     what they may be. The more harmless ones are told apart, the more of the others hold secrets:
+     among text files nothing changed; among PDFs, office documents and books those with a password
+     or without text are told apart now, and what is left is damaged, false or secret. That was
+     accepted: only the index has it, which whoever can read can read the files too;
+   - any app may ask for `Status()`, a sandboxed one too, so `content_unread` counts only files with
+     a reason. With the others in it, an app could keep a file out (`AddContentExclude`) and see from
+     the number that it was one of them. So with only such files, the page has no button;
+   - after the names index was made again, nothing is listed until the texts have their new ids;
    - "too big" is told by the file's size, which the index has anyway, and says nothing about what
      is in the file: it wasn't opened;
    - that a document has a password is in the index, as anybody sees it who opens the file;
@@ -1019,7 +1026,9 @@ Every step's PR updates the README for what it ships, and only that.
    - at most 500 files are named, those that were looked at last;
    - files that wait to be read, an error of the disk too, are under "waits to be read";
    - a sandboxed app is refused, as for the lists of folders;
-   - a file that was `skipped` before this change keeps that until it is read again.
+   - the readers of PDFs, office documents and books have a new version (`Group::version`), so those
+     files are read once more: until now, those with a password were `skipped`;
+   - the page doesn't change the list while the keyboard is in it, only after that.
 6. **PDF** (#120): `pdf.rs`, `tests/pdf.rs`. `poppler-utils` and `poppler-data` in the package list (the 0440 hook checks
    `pdftotext`); the `pdf` group through its own worker with its Landlock grant; refused when
    Landlock is missing. Tests: text PDFs, a scanned PDF (empty, counted), an encrypted one,

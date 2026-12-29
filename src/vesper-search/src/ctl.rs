@@ -515,8 +515,8 @@ mod online {
         if number("unnamed") > 0 {
             writeln!(
                 out,
-                "not named: {} (they aren't documents after all, use an encoding that isn't read, or may \
-                 hold passwords or keys)",
+                "not named: {} (they aren't documents after all, have too much in them, use an encoding \
+                 that isn't read, or may hold passwords or keys)",
                 number("unnamed")
             )?;
         }

@@ -498,7 +498,7 @@ fn a_file_that_fails_is_not_tried_again_until_it_changes() {
 
 /// Each file in the list of those that can't be found by their text, by name.
 fn unread(home: &Home, most: usize, shown: &dyn Fn(&Path) -> bool) -> (Vec<(String, Unread)>, u64, u64) {
-    let UnreadFiles { files, more, unnamed } = home.store.unread_documents(most, shown).unwrap();
+    let UnreadFiles { files, more, unnamed } = home.store.unread_documents(most, &mut |p| shown(p)).unwrap();
     let name = |p: &Path| {
         p.strip_prefix(home.path(""))
             .unwrap()
@@ -551,26 +551,56 @@ fn the_files_without_a_text_are_listed_with_the_reason() {
         ("picture.html", Unread::NoText),
         ("slow.md", Unread::Broken),
     ];
+    let files_with_a_reason = expected.map(|(name, _)| name);
     assert_eq!(files, expected.map(|(name, why)| (name.to_string(), why)));
     // Which of these three may hold a secret isn't said, nor what they are called.
     assert_eq!((more, unnamed), (0, 3));
     let counts = home.store.content_counts().unwrap();
-    assert_eq!((counts.unread, counts.failed, counts.texts), (8, 2, 1));
+    assert_eq!((counts.unread, counts.failed, counts.texts), (5, 2, 1));
 
     // Only so many, and the others in numbers.
     let (few, more, unnamed) = unread(&home, 2, &all);
     assert_eq!((few.len(), more, unnamed), (2, 3, 3));
-    // Those that may not be shown aren't even counted.
+    // Those that may not be shown aren't counted among the others.
     let (files, more, unnamed) = unread(&home, 100, &|p| p.extension().is_some_and(|e| e == "txt"));
     assert_eq!((files.len(), more, unnamed), (1, 0, 3));
-    let (files, _, unnamed) = unread(&home, 100, &|p| !p.starts_with(home.path("sub")));
-    assert_eq!((files.len(), unnamed), (5, 2));
+    // Only files with a reason are looked up at all.
+    home.store
+        .unread_documents(100, &mut |p| {
+            assert!(files_with_a_reason.iter().any(|name| p.ends_with(name)), "{p:?}");
+            true
+        })
+        .unwrap();
 
     // One that changes and can be read then leaves the list.
     home.write("locked.md", "a heron without a password");
     home.read_with(&mut say).unwrap();
     let (files, ..) = unread(&home, 100, &all);
     assert!(files.iter().all(|(name, _)| name != "locked.md"), "{files:?}");
+}
+
+/// When the names index was made again, the texts' ids are other files' until the re-key.
+#[test]
+fn no_wrong_file_is_listed_after_a_names_rebuild() {
+    let mut home = Home::new();
+    home.write("b/locked.md", "locked");
+    home.read_with(&mut |_| Ok(Outcome::Skipped(Skip::Locked)))
+        .unwrap();
+    let all = |_: &Path| true;
+    let locked = || vec![("b/locked.md".to_string(), Unread::Locked)];
+    assert_eq!(unread(&home, 100, &all).0, locked());
+
+    for n in 0..5 {
+        home.write(&format!("holiday{n}.md"), "a heron");
+    }
+    home.store = Store::open_with(&home.dir.path("again.sqlite"), table()).unwrap();
+    crawl(&home.store, &home.rules).unwrap();
+    home.store
+        .attach_content(&home.dir.path("content.sqlite"))
+        .unwrap();
+    assert_eq!(unread(&home, 100, &all), (vec![], 0, 0));
+    home.store.rekey_content().unwrap();
+    assert_eq!(unread(&home, 100, &all).0, locked());
 }
 
 #[test]

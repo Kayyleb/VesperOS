@@ -158,10 +158,13 @@ impl Group {
 
     /// Its reader's version. One that would read a file otherwise, or take another text for a
     /// secret ([`Group::holds_secret`]), gets a new number, and the group's files are read
-    /// again.
+    /// again. So does one with a new answer in the protocol: during an update the older daemon,
+    /// which doesn't know it, takes it for a broken helper and notes that.
     pub fn version(self) -> i64 {
         match self {
-            Group::Text | Group::Office | Group::Ebook | Group::Html | Group::Pdf => 1,
+            Group::Text | Group::Html => 1,
+            // 2: they tell a password, and a file without any text, from no such document.
+            Group::Office | Group::Ebook | Group::Pdf => 2,
         }
     }
 }

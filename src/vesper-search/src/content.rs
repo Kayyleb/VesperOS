@@ -434,7 +434,9 @@ pub struct Counts {
     /// Those of [`Counts::unread`] that the helper broke on.
     pub failed: u64,
     pub waiting: u64,
-    /// Files that were looked at, or read, and can't be found by their text.
+    /// Files that can't be found by their text, those with a reason ([`Unread`]). The others
+    /// ([`UnreadFiles::unnamed`]) aren't in it: any app may ask for this number, and could keep a
+    /// file out to see whether it was one of them.
     pub unread: u64,
 }
 
@@ -520,8 +522,9 @@ pub struct UnreadFiles {
     pub files: Vec<(PathBuf, Unread)>,
     /// How many more there are with a reason.
     pub more: u64,
-    /// How many aren't named: they aren't such documents after all, have an encoding that isn't
-    /// read, or may hold passwords or keys. Which it is, the index doesn't know.
+    /// How many aren't named: they aren't such documents after all, have too much in them or an
+    /// encoding that isn't read, or may hold passwords or keys. Which it is, the index doesn't
+    /// know. Of all files, also those that `shown` keeps out: they aren't looked up.
     pub unnamed: u64,
 }
 
@@ -2234,7 +2237,7 @@ impl Store {
                 "SELECT count(*) FILTER (WHERE bytes > 0),
                         count(*) FILTER (WHERE why = '{}'),
                         (SELECT count(*) FROM content.pending),
-                        count(why)
+                        count(*) FILTER (WHERE why != '')
                  FROM (SELECT bytes, {} AS why FROM content.docs WHERE entry IS NOT NULL)",
                 Unread::Broken.name(),
                 Unread::sql()
@@ -2251,32 +2254,48 @@ impl Store {
         )?)
     }
 
-    /// The files that can't be found by their text, by path: `most` at most, those that were looked at last.
-    /// Only those that `shown` lets through. (The others aren't counted either, but for those that
-    /// there is no place for: they aren't looked up.)
-    pub fn unread_documents(&self, most: usize, shown: &dyn Fn(&Path) -> bool) -> Result<UnreadFiles> {
-        let mut found = UnreadFiles::default();
+    /// The files that can't be found by their text, by path: `most` at most, those that were
+    /// looked at last. Only those that `shown` lets through; the others aren't in `more` either,
+    /// but for those that there is no place for: they aren't looked up. Nothing after a names
+    /// rebuild until the re-key: the ids are other files' then.
+    pub fn unread_documents(&self, most: usize, shown: &mut dyn FnMut(&Path) -> bool) -> Result<UnreadFiles> {
+        self.snapshot(|| {
+            if self.content_current()? {
+                self.unread_now(most, shown)
+            } else {
+                Ok(UnreadFiles::default())
+            }
+        })
+    }
+
+    fn unread_now(&self, most: usize, shown: &mut dyn FnMut(&Path) -> bool) -> Result<UnreadFiles> {
+        let docs = format!(
+            "(SELECT id, entry, {} AS why FROM content.docs WHERE entry IS NOT NULL)",
+            Unread::sql()
+        );
+        let unnamed: i64 =
+            self.conn
+                .query_row(&format!("SELECT count(*) FROM {docs} WHERE why = ''"), [], |r| {
+                    r.get(0)
+                })?;
+        let mut found = UnreadFiles {
+            unnamed: unnamed as u64,
+            ..Default::default()
+        };
         let mut cache = HashMap::new();
         let mut rows = self.conn.prepare(&format!(
-            "SELECT entry, why FROM (SELECT id, entry, {} AS why FROM content.docs WHERE entry IS NOT NULL)
-             WHERE why IS NOT NULL ORDER BY id DESC",
-            Unread::sql()
+            "SELECT entry, why FROM {docs} WHERE why != '' ORDER BY id DESC"
         ))?;
         let mut rows = rows.query([])?;
         while let Some(row) = rows.next()? {
-            let why = Unread::from_name(row.get_ref(1)?.as_str().unwrap_or_default());
-            if found.files.len() < most {
-                let Some(path) = self.path_of(row.get(0)?, &mut cache)?.filter(|p| shown(p)) else {
-                    continue;
-                };
-                match why {
-                    Some(why) => found.files.push((path, why)),
-                    None => found.unnamed += 1,
-                }
-            } else if why.is_some() {
+            if found.files.len() >= most {
                 found.more += 1;
-            } else {
-                found.unnamed += 1;
+                continue;
+            }
+            let why = Unread::from_name(row.get_ref(1)?.as_str().unwrap_or_default());
+            let path = self.path_of(row.get(0)?, &mut cache)?;
+            if let (Some(why), Some(path)) = (why, path.filter(|p| shown(p))) {
+                found.files.push((path, why));
             }
         }
         found.files.sort_by(|a, b| a.0.cmp(&b.0));

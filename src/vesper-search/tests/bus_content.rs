@@ -148,12 +148,13 @@ fn files_that_can_t_be_found_by_their_text_are_listed() {
     )
     .unwrap();
     set_mtime(&env.t.path("home/locked.docx"), 1_600_000_000);
-    document(&env, "big.txt", "");
-    fs::File::create(env.t.path("home/big.txt"))
-        .unwrap()
-        .set_len(Group::Text.max_file() + 1)
-        .unwrap();
-    set_mtime(&env.t.path("home/big.txt"), 1_600_000_000);
+    for name in ["big.txt", "album/large.txt"] {
+        document(&env, name, "");
+        let path = env.t.path("home").join(name);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(Group::Text.max_file() + 1).unwrap();
+        set_mtime(&path, 1_600_000_000);
+    }
     let (mut d, c) = start(&env, &compositor, true);
     c.control("ReadContentNow").unwrap();
     wait_content(&c, "current");
@@ -163,7 +164,8 @@ fn files_that_can_t_be_found_by_their_text_are_listed() {
             number(&c, "content_unread"),
             number(&c, "content_failed")
         ),
-        (1, 3, 0)
+        (1, 3, 0),
+        "any app may ask for these: the file that isn't named is in none of them"
     );
     let ctl = |args: &[&str]| {
         let o = common::output_with_timeout(env.command().arg("ctl").args(args));
@@ -174,12 +176,17 @@ fn files_that_can_t_be_found_by_their_text_are_listed() {
     let mut lines: Vec<&str> = said.lines().collect();
     lines.sort();
     let path = |name: &str| env.home().join(name).display().to_string();
-    assert_eq!(lines.len(), 3, "{said}");
+    assert_eq!(lines.len(), 4, "{said}");
     assert_eq!(lines[0], format!("has a password: {}", path("locked.docx")));
-    assert_eq!(lines[1], format!("is too big: {}", path("big.txt")));
-    assert!(lines[2].starts_with("not named: 1 ("), "{said}");
+    assert_eq!(lines[1], format!("is too big: {}", path("album/large.txt")));
+    assert_eq!(lines[2], format!("is too big: {}", path("big.txt")));
+    assert!(lines[3].starts_with("not named: 1 ("), "{said}");
     assert!(!said.contains("key.txt"));
     assert!(ctl(&["status"]).contains("\ncontent_unread: 3\n"));
+
+    // A folder that says from now on that nothing in it is to be read, before the index is without it.
+    fs::write(env.t.path("home/album/.gpg-id"), "").unwrap();
+    assert!(!ctl(&["content", "unread"]).contains("album"));
 
     // Kept out by the user from now on: also while the index has them still, as here, where each
     // question is there before the change is done.
@@ -203,7 +210,7 @@ fn files_that_can_t_be_found_by_their_text_are_listed() {
         });
     }
     assert!(exited_cleanly(d.signal(libc::SIGTERM)));
-    d.assert_private(&env, &["locked", "big", "key"]);
+    d.assert_private(&env, &["locked", "big", "key", "album", "large"]);
 }
 
 /// Office files, each read by a helper of its own, beside a text file; and what isn't one.

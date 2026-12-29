@@ -1065,7 +1065,8 @@ impl Bus<'_> {
         }
     }
 
-    /// The search of documents' text for `query`, which arrived at `came`, if that is on.
+    /// The documents that can't be found by their text, if those are searched. The text search
+    /// waits for this, so the disk is asked about each folder once, not for each file.
     fn unread_documents(&self) -> Option<Result<PropMap, String>> {
         let rules = match (&self.policy, &self.rules) {
             (PolicyState::Good(p), Some(rules)) if p.enabled && p.content => rules,
@@ -1076,9 +1077,27 @@ impl Bus<'_> {
             Ok(never) => never.with(&self.choice, &self.table),
             Err(e) => return Some(Err(format!("can't tell what is private: {:?}", e.kind()))),
         };
-        let shown = |path: &Path| rules.allows(path) && never.file(path).is_none();
+        let mut folders: HashMap<PathBuf, bool> = HashMap::new();
+        let mut shown = |path: &Path| {
+            let Some(folder) = path
+                .parent()
+                .filter(|_| rules.allows(path) && never.by_path(path).is_none())
+            else {
+                return false;
+            };
+            if let Some(&may) = folders.get(folder) {
+                return may;
+            }
+            let may = never.folder(folder).is_none();
+            folders.insert(folder.to_path_buf(), may);
+            may
+        };
         // None while the texts aren't open, as when they are being deleted: there is nothing.
-        let found = match self.setup.gate.with(|s| s.unread_documents(UNREAD_MOST, &shown)) {
+        let found = match self
+            .setup
+            .gate
+            .with(|s| s.unread_documents(UNREAD_MOST, &mut shown))
+        {
             Some(Ok(found)) => found,
             Some(Err(why)) => return Some(Err(why)),
             None => Default::default(),
@@ -1093,6 +1112,7 @@ impl Bus<'_> {
         Some(Ok(documents))
     }
 
+    /// The search of documents' text for `query`, which arrived at `came`, if that is on.
     fn ask_texts(&mut self, query: &Query, came: Instant) -> Option<Asked> {
         let snippets = match &self.policy {
             PolicyState::Good(p) if p.content => p.content_snippets,

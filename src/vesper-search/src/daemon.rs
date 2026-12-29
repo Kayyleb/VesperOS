@@ -132,7 +132,7 @@ pub struct Counters {
     pub opens_epoch: AtomicU64,
     /// Search inside documents: `reading::State` and `reading::Reason` as numbers, the files with
     /// a text, those the helper broke on, those waiting, those that can't be found by their text
-    /// for any reason, and the bytes of the index in use.
+    /// with a reason to tell, and the bytes of the index in use.
     pub content: AtomicU8,
     pub content_reason: AtomicU8,
     pub content_docs: AtomicU64,

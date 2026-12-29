@@ -472,8 +472,8 @@ Kirigami.ScrollablePage {
         // The index doesn't know which it is, so that it isn't a list of files with secrets.
         if (list.unnamed > 0)
             parts.push(list.unnamed === 1
-                ? "1 file isn't named here: it isn't a document after all, uses an encoding that isn't read, or may hold passwords or keys."
-                : plural(list.unnamed, "", "files aren't named here: they aren't documents after all, use an encoding that isn't read, or may hold passwords or keys."));
+                ? "1 file isn't named here: it isn't a document after all, has too much in it, uses an encoding that isn't read, or may hold passwords or keys."
+                : plural(list.unnamed, "", "files aren't named here: they aren't documents after all, have too much in them, use an encoding that isn't read, or may hold passwords or keys."));
         return parts.join(" ");
     }
 
@@ -793,7 +793,8 @@ Kirigami.ScrollablePage {
                         clearUnwatched();
                     if (!s.documents || s.documents.unread === 0)
                         clearUnread();
-                    else if (unread !== null && s.documents.unread !== unreadAt)
+                    // Not under the hands of somebody who goes through the list: when they left it.
+                    else if (unread !== null && s.documents.unread !== unreadAt && focused !== unreadList)
                         showUnread();
                     if (policy || policyError)
                         readError = "";
@@ -974,13 +975,23 @@ Kirigami.ScrollablePage {
             if (token !== unreadToken)
                 return;
             const list = reply.isError ? null : normaliseUnread(reply.value);
-            if (list !== null)
-                unread = list;
-            else
+            if (list === null) {
                 note = {
                     type: Kirigami.MessageType.Error,
                     text: reply.isError ? readErrorText(reply) : "Vesper's search sent a reply this page doesn't understand."
                 };
+            } else if (list.files.length === 0 && list.more === 0 && list.unnamed === 0) {
+                // The index is being opened or made again.
+                if (unread === null)
+                    note = { type: Kirigami.MessageType.Information, text: "The list isn't ready yet. Try again in a moment." };
+                unread = null;
+            } else {
+                // A new list starts at its top: back to where the last one was.
+                const at = unread !== null ? unreadList.contentY : 0;
+                unread = list;
+                unreadList.forceLayout();
+                unreadList.contentY = Math.max(0, Math.min(at, unreadList.contentHeight - unreadList.height));
+            }
         });
     }
 
@@ -1636,6 +1647,8 @@ Kirigami.ScrollablePage {
                             clip: true
                             activeFocusOnTab: true
                             boundsBehavior: Flickable.StopAtBounds
+                            // Sliding, it would come seconds after somebody who holds a key.
+                            highlightMoveDuration: 0
                             model: page.unreadShown && page.unread !== null ? page.unread.files : []
                             QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
                             Accessible.role: Accessible.List
