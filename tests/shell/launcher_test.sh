@@ -303,6 +303,7 @@ pointer = body(window, 'function pointerAt(position)')
 if shutil.which('node'):
     js = """
         let selected = 4, chosen = false, hit = 1, lastPointer = {x: -1, y: -1};
+        const search = {forceActiveFocus() {}};
         function itemIndexAt() { return hit; }
         function pointerAt(position) { POINTER_BODY }
         let searching = true, resultsCurrent = false, rowsCurrent = false, enterPending = false, resultCount = 5;
@@ -575,6 +576,12 @@ for scheme in schemes:
     low, high = sorted((luminance(accent), luminance(text)))
     contrast = (high + 0.05) / (low + 0.05)
     assert contrast >= 4.5, f'{scheme.stem}: text on the accent has contrast {contrast:.1f}'
+
+# "Files" closes the launcher before it opens the folder. The other way round nothing opens on
+# Wayland, which only a real session shows.
+files = qml.split('id: filesButton\n')[1].split('id: powerButton\n')[0]
+code = re.sub(r'//.*', '', files)
+assert 0 < code.index('win.dismiss()') < code.index('Qt.openUrlExternally(')
 
 # The names in the last column stay clear of the scroll bar.
 assert 'QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: gridBar }' in qml

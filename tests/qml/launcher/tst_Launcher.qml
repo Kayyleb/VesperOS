@@ -392,6 +392,152 @@ Item {
         }
 
         // Too long a line: a folder keeps its start and end, a document's text what was found.
+        // The launcher, open: "All apps" with 14, and two categories with 3 and 2 of them.
+        function openGrid() {
+            const launcher = Qt.createComponent("main.qml").createObject(root);
+            Array.from(launcher.data).find(o => o.apps !== undefined).apps = [14, 3, 2];
+            launcher.toggle();
+            const s = { launcher: launcher, win: launcher.window };
+            const all = i => find(s.win.mainItem, i);
+            s.field = all(i => i.placeholderText !== undefined);
+            s.files = all(i => i.text === "Files" && i.click !== undefined);
+            s.power = all(i => i.text === "Power" && i.click !== undefined);
+            verify(s.files && s.power, "it has its two buttons");
+            ready(s);
+            return s;
+        }
+        // Keys go to the window that is active.
+        function ready(s) {
+            tryVerify(() => s.win.active && s.field.activeFocus, 2000);
+        }
+        // Where the keyboard is: a category and an app, or a button.
+        function where(s) {
+            compare([s.field, s.files, s.power].filter(i => i.activeFocus).length, 1);
+            compare(s.win.onButton, !s.field.activeFocus);
+            compare(s.win.keyEventProxy, s.field.activeFocus ? s.field : null);
+            return s.files.activeFocus ? "Files" : s.power.activeFocus ? "Power" : s.win.chip + ":" + s.win.selected;
+        }
+        function press(s, ...keys) {
+            for (const key of keys)
+                keyClick(key);
+            return where(s);
+        }
+
+        function test_tab_goes_through_the_categories_and_the_buttons() {
+            const s = openGrid();
+            compare(where(s), "0:0");
+            compare(press(s, Qt.Key_Tab), "1:0");
+            compare(press(s, Qt.Key_Tab), "2:0");
+            compare(s.win.gridCount, 2);
+            compare(press(s, Qt.Key_Tab), "Files");
+            compare(press(s, Qt.Key_Tab), "Power");
+            compare(press(s, Qt.Key_Tab), "0:0");
+            keyClick(Qt.Key_Backtab);
+            compare(where(s), "Power");
+            compare(press(s, Qt.Key_Backtab), "Files");
+            compare(press(s, Qt.Key_Backtab), "0:0");
+            // From a category in the middle: "Files" is one step from it by Down, and Shift+Tab
+            // goes back to it.
+            compare(press(s, Qt.Key_Tab, Qt.Key_Down), "Files");
+            compare(press(s, Qt.Key_Backtab), "1:0");
+            s.launcher.destroy();
+        }
+
+        function test_down_from_the_last_row_reaches_the_buttons() {
+            const s = openGrid();
+            compare(s.win.gridCount, 14); // two rows of six, and two more
+            compare(press(s, Qt.Key_Down, Qt.Key_Right), "0:7");
+            compare(press(s, Qt.Key_Down), "0:13");
+            compare(press(s, Qt.Key_Down), "Files");
+            compare(press(s, Qt.Key_Left), "Files");
+            compare(press(s, Qt.Key_Down), "Files");
+            compare(press(s, Qt.Key_Right), "Power");
+            compare(press(s, Qt.Key_Right), "Power");
+            compare(press(s, Qt.Key_Left), "Files");
+            compare(press(s, Qt.Key_Up), "0:13");
+            compare(press(s, Qt.Key_Up), "0:7");
+            s.launcher.destroy();
+        }
+
+        function test_the_buttons_are_pressed_with_the_keyboard_data() {
+            return [{ tag: "Enter", key: Qt.Key_Return }, { tag: "Enter on the number pad", key: Qt.Key_Enter },
+                    { tag: "space bar", key: Qt.Key_Space }];
+        }
+        function test_the_buttons_are_pressed_with_the_keyboard(data) {
+            const s = openGrid();
+            const session = Array.from(s.win.mainItem.data).find(i => i.logoutPrompts !== undefined);
+            verify(session);
+            press(s, Qt.Key_Backtab);
+            compare(where(s), "Power");
+            verify(s.power.visualFocus, "it shows that it is selected");
+            verify(!s.files.visualFocus);
+            const marking = button => Array.from(button.children).find(i => i.z === -1 && i.radius > 0).color;
+            verify(Qt.colorEqual(marking(s.power), s.win.selectionColor), "as an app does");
+            verify(Qt.colorEqual(marking(s.files), "transparent"));
+            compare(s.win.gridModel.triggered.length, 0);
+            keyClick(data.key);
+            compare(session.logoutPrompts, 1);
+            verify(!s.win.visible, "the launcher closes");
+            compare(s.win.gridModel.triggered.length, 0, "and no app starts");
+            // The next time it starts at the search field again.
+            s.launcher.toggle();
+            ready(s);
+            compare(where(s), "0:0");
+            s.launcher.destroy();
+        }
+
+        function test_typing_on_a_button_searches() {
+            const s = openGrid();
+            press(s, Qt.Key_Backtab);
+            keyClick("k");
+            keyClick("a");
+            compare(s.field.text, "ka");
+            verify(s.field.activeFocus);
+            verify(!s.power.visible);
+            keyClick(Qt.Key_Backspace);
+            keyClick(Qt.Key_Backspace);
+            compare(s.field.text, "");
+            press(s, Qt.Key_Backtab);
+            keyClick("q", Qt.ControlModifier);
+            keyClick("q", Qt.AltModifier);
+            keyClick(Qt.Key_Shift);
+            keyClick(Qt.Key_Delete);
+            compare(s.field.text, "", "a shortcut is no text");
+            compare(where(s), "Power");
+            s.launcher.destroy();
+        }
+
+        function test_one_thing_is_selected_at_a_time() {
+            const s = openGrid();
+            const tiles = () => {
+                let found = 0;
+                find(s.win.mainItem, i => {
+                    if (i.radius > 0 && i.parent?.index === s.win.selected && Qt.colorEqual(i.color, s.win.selectionColor))
+                        ++found;
+                    return false;
+                });
+                return found;
+            };
+            verify(tiles() > 0, "an app is selected");
+            // The pointer lies over the third app, and stays there.
+            const grid = find(s.win.mainItem, i => i.cellWidth !== undefined);
+            const at = grid.mapToItem(null, grid.cellWidth * 2.5, grid.cellHeight / 2);
+            s.win.pointerAt(Qt.point(at.x - 1, at.y));
+            press(s, Qt.Key_Backtab);
+            compare(tiles(), 0, "on a button, no app is");
+            s.win.pointerAt(Qt.point(at.x - 1, at.y));
+            compare(where(s), "Power", "a pointer that hasn't moved changes nothing");
+            // Moved, it takes the selection there.
+            s.win.pointerAt(Qt.point(at.x, at.y));
+            compare(where(s), "0:2");
+            verify(tiles() > 0);
+            // And so does a click on a category.
+            press(s, Qt.Key_Backtab);
+            s.win.chip = 1;
+            compare(where(s), "1:0");
+            s.launcher.destroy();
+        }
+
         function test_where_a_long_line_is_cut_off() {
             const launcher = Qt.createComponent("main.qml").createObject(root);
             const runner = Array.from(launcher.data).find(o => o.runners !== undefined);
