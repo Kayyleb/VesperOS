@@ -1,3 +1,11 @@
+vesper-theme (0.1.2-1+deb13) trixie; urgency=medium
+
+  * Between the login screen and the desktop there is a start screen of
+    Vesper's own instead of KDE's black one: the default wallpaper, which goes
+    from dark to light in the light theme.
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 11:00:00 +0000
+
 vesper-theme (0.1.1-1+deb13) trixie; urgency=medium
 
   * Every file says what it is, who wrote it and when

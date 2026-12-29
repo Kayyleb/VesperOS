@@ -353,12 +353,22 @@ image() { # a new package root with the generated wallpaper
 }
 install_them() { sh "$finish" "$root/usr/share" "$root/pictures" >"$work/log" 2>&1; }
 login() { readlink "$root/usr/share/sddm/themes/vesper/login-background"; }
+# What the start screen shows: every link must lead to a picture. "MODE-SHAPE:FILE" for each.
+start() {
+	for link in dark-16x10 dark-16x9 light-16x10 light-16x9; do
+		[ -s "$root/usr/share/vesper/start-screen/$link" ] || { echo "$link leads nowhere"; return; }
+		to=$(readlink "$root/usr/share/vesper/start-screen/$link")
+		printf '%s:%s ' "$link" "${to#../../wallpapers/Vesper/contents/}"
+	done
+}
 
 image
 install_them || fail "package, empty folder: $(cat "$work/log")"
 [ "$(ls "$root/usr/share/wallpapers")" = Vesper ] || fail 'package, empty folder: the wallpapers changed'
 [ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "package, empty folder: login screen $(login)"
 [ -s "$root/usr/share/sddm/themes/vesper/login-background" ] || fail 'package, empty folder: the login link leads nowhere'
+[ "$(start)" = 'dark-16x10:images_dark/1920x1200.png dark-16x9:images_dark/3840x2160.png light-16x10:images/1920x1200.png light-16x9:images/3840x2160.png ' ] ||
+	fail "package, empty folder: start screen $(start)"
 
 folder
 make_picture "$src/light.jpg" jpg 3840 2160
@@ -370,6 +380,9 @@ run || fail 'package: cannot make packages'
 install_them || fail "package, own pictures: $(cat "$work/log")"
 [ "$(ls "$root/usr/share/wallpapers" | tr '\n' ' ')" = 'Vesper Vesper-lake VesperMoon ' ] || fail "package, own pictures: $(ls "$root/usr/share/wallpapers")"
 [ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/2560x1600.jpg ] || fail "package, own pictures: login screen $(login)"
+# One picture of each: it serves every screen.
+[ "$(start)" = 'dark-16x10:images_dark/2560x1600.jpg dark-16x9:images_dark/2560x1600.jpg light-16x10:images/3840x2160.jpg light-16x9:images/3840x2160.jpg ' ] ||
+	fail "package, own pictures: start screen $(start)"
 cmp -s "$src/light.jpg" "$root/usr/share/wallpapers/Vesper/contents/images/3840x2160.jpg" || fail 'package: the default is not the picture'
 python3 -I - "$root/usr/share/wallpapers/VesperMoon" <<'PY' || fail 'package: the generated wallpaper'
 import json, pathlib, sys
@@ -388,6 +401,17 @@ image
 for sub in images images_dark; do echo small >"$root/usr/share/wallpapers/Vesper/contents/$sub/960x540.png"; done
 install_them || fail "package, sizes: $(cat "$work/log")"
 [ "$(login)" = ../../../wallpapers/Vesper/contents/images_dark/3840x2160.png ] || fail "package, sizes: login screen $(login)"
+case $(start) in *dark-16x9:images_dark/3840x2160.png*light-16x9:images/3840x2160.png*) ;; *) fail "package, sizes: start screen $(start)" ;; esac
+
+# A wide and an upright picture: the nearest shape counts, before the size.
+image
+for sub in images images_dark; do
+	rm "$root/usr/share/wallpapers/Vesper/contents/$sub"/*
+	for size in 3440x1440 1366x768 2160x3840 1280x1024; do echo picture >"$root/usr/share/wallpapers/Vesper/contents/$sub/$size.png"; done
+done
+install_them || fail "package, shapes: $(cat "$work/log")"
+[ "$(start)" = 'dark-16x10:images_dark/1366x768.png dark-16x9:images_dark/1366x768.png light-16x10:images/1366x768.png light-16x9:images/1366x768.png ' ] ||
+	fail "package, shapes: start screen $(start)"
 
 image
 mv "$root/pictures" "$root/elsewhere"

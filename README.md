@@ -29,7 +29,8 @@ called **Vesper**.
   wallpaper with light and dark versions, tray and clock right on the wallpaper at the top, and
   a floating dock that marks the active app with a bar in the accent color, and the
   [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons. Neutral is
-  the default accent. The boot menu, login screen and installer are themed to match;
+  the default accent. The boot menu, login screen, the start of the
+  desktop and the installer are themed to match;
   a login theme picked in System Settings takes precedence.
 - **Settings:** a Vesper Settings window in the dock, with search and tiles for everyday
   settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
@@ -168,7 +169,7 @@ computer's boot menu next to the other system.
 | `src/vesper-search/` | Vesper's own file-name index, in Rust: a daemon that keeps it current (full rescans only on AC power while you are away) and answers the launcher (a KRunner runner; results keep their identity when a file is saved over, so the launcher learns what you open) and `vesper-search ctl` over D-Bus; searches take filters (`ext:pdf`, `type:image`, `file:`, `folder:`, `in:Projects`) and initials (`ir` finds `invoice-report.pdf`); files you open from search can rank higher, off unless you turn it on (`vesper-search ctl opens on`; `forget-opens` clears them). It can also read text, office documents, PDFs, EPUB books and web pages in the background, off unless you turn it on (in Settings, or `vesper-search ctl content on`; `content off` deletes what it kept): the launcher (with this search switched on, below) and `vesper-search query` then find them by what they say too (Milestone 3, in progress: in the ISO as a sandboxed user service; the launcher uses Baloo by default, and Settings, File Search or `vesper-file-search vesper` switches to it for a trial and starts the service) |
 | `src/vesper-icons-fluent/` | How the [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons become a package: upstream's release, pinned in `tools/build/fetch-fluent.sh`, with Vesper's changes |
 | `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with a few changes of ours to the page where the disk is divided (`debian/patches`) |
-| `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
+| `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers, the login screen and the start screen, mostly made by `make gen` |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings, `vesper-appearance` and `vesper-about` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session and at the first login, as a package |

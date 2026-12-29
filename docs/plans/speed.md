@@ -113,7 +113,8 @@ Repeated runs of the same image, or real hardware, are needed to put a number on
 6. **kdeconnectd** starts at login and listens for phones; deferring it, or off until
    KDE Connect is first opened, is the owner's call (it's a shipped feature).
 7. **The splash** (ksplashqml, 2.7 s CPU in CI) is costly only under llvmpipe; measure on
-   real GPUs before changing it.
+   real GPUs before changing it. Since #254 it is Vesper's own: a still picture with a bar
+   that moves only when a step is done, and one fade of 0.9 s in the light theme.
 
 ## On real hardware
 
