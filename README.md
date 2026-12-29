@@ -187,7 +187,7 @@ computer's boot menu next to the other system.
 | `tools/` | `build/` makes the packages and the ISO, `gen/` the colors and pictures, `repo/` makes the update repository, `vm/` starts an ISO or a Debian virtual machine for the tests, `bench/` measures |
 | `tests/` | `shell/` runs with `make test`, `qml/` has the window tests, `packages/` and `boot/` run in CI, `fixtures/` is test data |
 | `docs/` | Design, roadmap, plans and measurements |
-| `site/` | The project website, https://kayyleb.github.io/VesperOS/: one static page with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
+| `site/` | The project website, https://kayyleb.github.io/VesperOS/: static pages with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
 
 ## License
 
