@@ -6,6 +6,7 @@
 //!
 //! It puts copies of the units into the runtime folder for a moment, so it only runs when asked:
 //! `VESPER_TEST_UNITS=1 cargo test --test extract_unit`, on Debian 13, as a user who is logged in.
+//! `tests/units/extract_unit.sh` does that in a container, in CI too.
 //!
 //! Author: Kayyleb
 //! Created: 2026-12-26
@@ -223,13 +224,41 @@ fn look_around(canary: &Path) -> String {
             unsafe { libc::kill(libc::getpid(), 0) };
         }),
     );
-    let mut cpu = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `cpu` outlives the call.
-    unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut cpu) };
-    note("processor time", format!("{}:{}", cpu.rlim_cur, cpu.rlim_max));
+    // A call that no reader needs, with an address that is none: without the filter, only an error.
+    note(
+        "other calls",
+        ended_by(|| {
+            // SAFETY: nothing is done with an address that is none.
+            unsafe { libc::syscall(libc::SYS_swapoff, 0) };
+        }),
+    );
+    // Each in a child, as it would stay so.
+    // SAFETY: an anonymous page, which nothing uses.
+    let code = works(|| unsafe {
+        let how = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        libc::mmap(std::ptr::null_mut(), 4096, how, flags, -1, 0) != libc::MAP_FAILED
+    });
+    note("memory to write and run", code);
+    // SAFETY: takes numbers only, here and below.
+    let namespace = works(|| unsafe { libc::unshare(libc::CLONE_NEWUSER) == 0 });
+    note("new namespace", namespace);
+    let personality = works(|| unsafe { libc::personality(libc::ADDR_NO_RANDOMIZE as _) >= 0 });
+    note("personality", personality);
+    for (name, which) in [
+        ("processor time", libc::RLIMIT_CPU),
+        ("address space", libc::RLIMIT_AS),
+        ("open files", libc::RLIMIT_NOFILE),
+        ("file size", libc::RLIMIT_FSIZE),
+    ] {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` outlives the call.
+        unsafe { libc::getrlimit(which, &mut limit) };
+        note(name, format!("{}:{}", limit.rlim_cur, limit.rlim_max));
+    }
     report
 }
 
@@ -255,6 +284,26 @@ fn ended_by(what: impl FnOnce()) -> String {
             .signal()
             .unwrap_or(0)
             .to_string()
+    }
+}
+
+/// Whether a child gets this done, or how it ended.
+fn works(what: impl FnOnce() -> bool) -> String {
+    // SAFETY: there is one thread, and the child ends without coming back here.
+    unsafe {
+        let child = libc::fork();
+        if child == 0 {
+            libc::_exit(if what() { 0 } else { 1 });
+        }
+        let mut status = 0;
+        if child < 0 || libc::waitpid(child, &mut status, 0) != child {
+            return "not tried".into();
+        }
+        match std::process::ExitStatus::from_raw(status).code() {
+            Some(0) => "yes".into(),
+            Some(_) => "no".into(),
+            None => "ended".into(),
+        }
     }
 }
 
@@ -570,7 +619,9 @@ fn a_helper_taken_over(canary: &Path) {
         "home: no\nhome through a process: no\nhome through a process: no\n/media: no\n/mnt: no\n/srv: no\n\
          /tmp: no\n/dev: no\nsystem: read-only\nbus: no\nbus: no\n\
          unix socket: no\ninet socket: no\nnetlink socket: no\nnetwork: no\nwriting: no\n\
-         io_uring: {0}\nanother program: no\nsignals: {0}\nprocessor time: 60:61\n",
+         io_uring: {0}\nanother program: no\nsignals: {0}\nother calls: {0}\n\
+         memory to write and run: no\nnew namespace: no\npersonality: no\n\
+         processor time: 60:61\naddress space: 1073741824:1073741824\nopen files: 32:32\nfile size: 0:0\n",
         libc::SIGSYS
     );
     assert_eq!(report, expected);
