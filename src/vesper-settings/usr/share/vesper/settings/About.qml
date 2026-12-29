@@ -57,6 +57,28 @@ Kirigami.ScrollablePage {
     }
 
     Keys.onEscapePressed: page.back()
+
+    // In a small window it is longer than the view. The keyboard moves it: Back shows the
+    // beginning, the buttons the end, and the arrows and Page keys everything between.
+    function scroll(by) {
+        const view = page.flickable;
+        const top = view.originY - view.topMargin;
+        const end = view.originY + view.contentHeight + view.bottomMargin - view.height;
+        view.contentY = Math.max(top, Math.min(end, view.contentY + by));
+    }
+    Keys.onPressed: event => {
+        const line = Kirigami.Units.gridUnit * 2;
+        const by = {
+            [Qt.Key_Up]: -line,
+            [Qt.Key_Down]: line,
+            [Qt.Key_PageUp]: line - page.flickable.height,
+            [Qt.Key_PageDown]: page.flickable.height - line
+        }[event.key];
+        if (by === undefined)
+            return;
+        page.scroll(by);
+        event.accepted = true;
+    }
     // Kirigami's own Back (Alt+Left, a mouse's back button) goes the same way as ours.
     onBackRequested: event => {
         event.accepted = true;
@@ -88,6 +110,8 @@ Kirigami.ScrollablePage {
                 icon.name: "go-previous"
                 display: QQC2.AbstractButton.TextBesideIcon
                 onClicked: page.back()
+                onVisualFocusChanged: if (visualFocus)
+                    page.scroll(-Infinity)
                 Keys.onReturnPressed: page.back()
                 Keys.onEnterPressed: page.back()
             }
@@ -175,6 +199,8 @@ Kirigami.ScrollablePage {
                 icon.name: page.copied ? "dialog-ok-apply" : "edit-copy"
                 enabled: page.lines.length > 0
                 onClicked: page.copy()
+                onVisualFocusChanged: if (visualFocus)
+                    page.scroll(Infinity)
                 Keys.onReturnPressed: page.copy()
                 Keys.onEnterPressed: page.copy()
             }
@@ -183,12 +209,14 @@ Kirigami.ScrollablePage {
                 icon.name: "help-about"
                 visible: page.moreInstalled
                 onClicked: page.openSettingsPage("kcm_about-distro")
+                onVisualFocusChanged: if (visualFocus)
+                    page.scroll(Infinity)
                 Keys.onReturnPressed: page.openSettingsPage("kcm_about-distro")
                 Keys.onEnterPressed: page.openSettingsPage("kcm_about-distro")
             }
         }
         QQC2.Label {
-            text: "Your name, the computer's name, serial numbers and addresses are left out."
+            text: "Your name, the computer's name, serial numbers and addresses are not read. Check the lines before you post them."
             color: Kirigami.Theme.disabledTextColor
             wrapMode: Text.Wrap
             Layout.fillWidth: true

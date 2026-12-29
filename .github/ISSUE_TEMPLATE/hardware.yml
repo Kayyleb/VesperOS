@@ -26,7 +26,7 @@ body:
     id: hw
     attributes:
       label: Build, processor, graphics and memory
-      description: In Settings open About, press "Copy for a Bug Report" and paste it here (or run `vesper-about` in Konsole). An older build without that? Write these down, with the line of `grep BUILD_ID /etc/os-release`.
+      description: In Settings open About, press "Copy for a Bug Report" and paste it here (or run `vesper-about` in Konsole). An older build without that? Write these down, with the line of `grep BUILD_ID /etc/os-release`, or the day you built it if there is none.
     validations:
       required: true
   - type: dropdown

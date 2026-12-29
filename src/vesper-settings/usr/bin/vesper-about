@@ -4,8 +4,9 @@
 #
 # Usage: vesper-about
 #
-# One line for each, "Name: value"; what can't be found out is left out. Nothing in it says whose
-# computer it is: no computer or user name, no serial number, no address.
+# One line for each, "Name: value"; what can't be found out is left out. It doesn't read whose
+# computer it is: no computer or user name, no serial number, no address. (Whoever builds a kernel
+# may have put a name into its version.)
 #
 # Author: Kayyleb
 # Created: 2026-12-28
@@ -35,10 +36,11 @@ debian=$(cat "$root/etc/debian_version" 2>/dev/null)
 [ -z "$debian" ] || line 'Based on' "Debian $debian"
 line Kernel "$(uname -sr)"
 
-# ARM's /proc/cpuinfo has no name; lscpu knows some of them, and says "-" for others.
+# ARM's /proc/cpuinfo has no name; lscpu knows some of them, also two in one chip, and says "-"
+# for others.
 cpuinfo=$root/proc/cpuinfo
 name=$(sed -n 's/^model name[[:space:]]*: *//p' "$cpuinfo" 2>/dev/null | head -n 1)
-[ -n "$name" ] || name=$(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | grep -vx -e - | head -n 1)
+[ -n "$name" ] || name=$(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | grep -vx -e - | paste -s -d , - | sed 's/,/, /g')
 threads=$(grep -c '^processor' "$cpuinfo" 2>/dev/null)
 case $threads in
 '' | 0) threads= ;;
@@ -47,7 +49,7 @@ case $threads in
 esac
 line Processor "${name:-$(uname -m)}$threads"
 
-# From pciutils, which kinfocenter brings. Phones and small boards have no such list.
+# From pciutils. Phones and small boards have no such list.
 line Graphics "$(lspci 2>/dev/null | sed -n \
 	-e 's/ (rev [0-9a-f]*)$//' \
 	-e 's/^[^ ]* VGA compatible controller: //p' -e 's/^[^ ]* 3D controller: //p' -e 's/^[^ ]* Display controller: //p' |
