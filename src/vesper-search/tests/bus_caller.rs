@@ -14,7 +14,7 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use busenv::{CONTROL_PATH, Client, Daemon, Env, SERVICE, error_name, wait};
 use dbus::Message;
@@ -270,12 +270,26 @@ fn a_call_is_refused_if_the_bus_does_not_say_who_calls() {
 fn a_call_is_not_refused_because_the_daemon_is_slow() {
     let Some(env) = Env::new() else { return };
     let (d, c) = start(&env);
+    let mut monitor = env.monitor();
     let calls = call_and_stop(&env, &d, &c, &[true, false, true]);
-    d.signal_only(libc::SIGCONT);
-    // It asks.
-    std::thread::sleep(Duration::from_millis(500));
-    d.signal_only(libc::SIGSTOP);
-    bus(&env, libc::SIGCONT);
+    // It asks about the two that show more. That can only be seen when the bus goes on: if the
+    // daemon hadn't got there yet, the bus is stopped once more and the daemon gets longer.
+    let asked = [100, 1_000, 10_000].into_iter().any(|time| {
+        d.signal_only(libc::SIGCONT);
+        std::thread::sleep(Duration::from_millis(time));
+        d.signal_only(libc::SIGSTOP);
+        bus(&env, libc::SIGCONT);
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            if monitor.calls("GetConnectionUnixProcessID") == 2 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        bus(&env, libc::SIGSTOP);
+        false
+    });
+    assert!(asked, "the daemon didn't ask who calls");
     std::thread::sleep(Duration::from_millis(2500));
     d.signal_only(libc::SIGCONT);
     for serial in calls {

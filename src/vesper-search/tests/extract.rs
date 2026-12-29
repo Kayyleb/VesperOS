@@ -20,6 +20,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use common::{TempDir, output_with_timeout};
@@ -396,9 +397,9 @@ extern "C" fn helper() {
                 say(&frame(b'E', 1, &[2]));
             }
             "one more reply" => {
-                say(&frame(b'T', 2, b"ab"));
-                say(&frame(b'E', 1, &[0]));
-                *text = "for the next file".to_string();
+                // In one piece: with the end of the first, the start of the second is there too.
+                let first = [frame(b'T', 2, b"ab"), frame(b'E', 1, &[0])].concat();
+                say(&[first, frame(b'T', 17, b"for the next file")].concat());
             }
             other => panic!("no such mode: {other}"),
         }
@@ -531,23 +532,10 @@ fn a_file_is_not_blamed_when_somebody_ends_the_helper() {
         (libc::SIGSEGV, Outcome::Failed(Fail::Crashed)),
     ] {
         let mut helper = start("spin").unwrap();
-        let pid = helper.pid() as i32;
         let file = some_file(&dir, "a");
-        // The helper gets this same open file, so its reading moves the position here too.
-        let mut same = file.try_clone().unwrap();
-        let sender = std::thread::spawn(move || {
-            let until = Instant::now() + FILE_TIME;
-            while same.stream_position().unwrap() == 0 && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let has_read = same.stream_position().unwrap() > 0;
-            // SAFETY: the child is this test's, and not waited for until it is gone.
-            (has_read, unsafe { libc::kill(pid, signal) })
-        });
+        let ended = end_when_read(&helper, &file, signal);
         let got = helper.read(&file, Group::Text, FILE_TIME);
-        let (has_read, sent) = sender.join().unwrap();
-        assert!(has_read, "the helper never read the file");
-        assert_eq!(sent, 0);
+        ended.join().unwrap();
         assert_eq!(got, want, "signal {signal}");
     }
 }
@@ -593,8 +581,7 @@ fn a_reply_sent_before_it_was_asked_for_is_not_taken_for_the_next_file_s() {
     let mut helper = start("one more reply").unwrap();
     let file = some_file(&dir, "a");
     assert_eq!(helper.read(&file, Group::Text, FILE_TIME), all("ab"));
-    // Its second reply is on the way: wait for it.
-    std::thread::sleep(Duration::from_millis(300));
+    // Its second reply came with the first.
     assert_eq!(helper.read(&file, Group::Text, FILE_TIME), Outcome::NotTried);
     assert!(helper.is_done());
 }
@@ -620,14 +607,24 @@ fn the_file_stays_open_and_usable_here() {
 
 // One helper after the other
 
-/// Ends `helper` in a moment, when it has the file.
-fn soon(helper: &Worker, signal: i32) {
+/// Ends `helper` when it has read from `file`, which it will be given. Joining fails if it never did.
+fn end_when_read(helper: &Worker, file: &File, signal: i32) -> JoinHandle<()> {
     let pid = helper.pid() as i32;
+    // The helper gets this same open file, so its reading moves the position here too. The one
+    // before may have moved it.
+    let mut same = file.try_clone().unwrap();
+    same.rewind().unwrap();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
+        let until = Instant::now() + FILE_TIME;
+        while same.stream_position().unwrap() == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let has_read = same.stream_position().unwrap() > 0;
         // SAFETY: the child is this test's, and not waited for until it is gone.
-        unsafe { libc::kill(pid, signal) }
-    });
+        let sent = unsafe { libc::kill(pid, signal) };
+        assert!(has_read, "the helper never read the file");
+        assert_eq!(sent, 0);
+    })
 }
 
 #[test]
@@ -658,6 +655,8 @@ fn helpers_are_started_when_needed_and_used_up() {
 fn a_file_whose_helper_was_killed_is_read_once_more_from_its_start() {
     let dir = TempDir::new();
     let mut started = 0;
+    let mut ended = vec![];
+    let file = some_file(&dir, "3 herons");
     let mut helpers = Helpers::new(|_| {
         started += 1;
         if started > 1 {
@@ -665,25 +664,25 @@ fn a_file_whose_helper_was_killed_is_read_once_more_from_its_start() {
         }
         // Reads the first letter, and hangs.
         let helper = start("spin on three")?;
-        soon(&helper, libc::SIGKILL);
+        ended.push(end_when_read(&helper, &file, libc::SIGKILL));
         Ok(helper)
     });
-    let got = helpers.read(&some_file(&dir, "3 herons"), Group::Text).unwrap();
+    let got = helpers.read(&file, Group::Text).unwrap();
     assert_eq!(got, all("3 herons"));
     drop(helpers);
     assert_eq!(started, 2);
 
-    let mut started = 0;
+    let file = some_file(&dir, "a");
     let mut helpers = Helpers::new(|_| {
-        started += 1;
         let helper = start("spin")?;
-        soon(&helper, libc::SIGKILL);
+        ended.push(end_when_read(&helper, &file, libc::SIGKILL));
         Ok(helper)
     });
-    let got = helpers.read(&some_file(&dir, "a"), Group::Text).unwrap();
+    let got = helpers.read(&file, Group::Text).unwrap();
     assert_eq!(got, Outcome::Failed(Fail::Killed));
     drop(helpers);
-    assert_eq!(started, 2);
+    assert_eq!(ended.len(), 1 + 2);
+    ended.into_iter().for_each(|e| e.join().unwrap());
 }
 
 #[test]
@@ -704,16 +703,17 @@ fn a_crash_is_not_tried_again_and_the_next_file_gets_a_new_helper() {
 #[test]
 fn when_every_helper_is_told_to_stop_reading_stops_and_no_file_is_blamed() {
     let dir = TempDir::new();
-    let mut started = 0;
+    let mut ended = vec![];
+    let file = some_file(&dir, "a");
     let mut helpers = Helpers::new(|_| {
-        started += 1;
         let helper = start("spin")?;
-        soon(&helper, libc::SIGTERM);
+        ended.push(end_when_read(&helper, &file, libc::SIGTERM));
         Ok(helper)
     });
-    assert!(helpers.read(&some_file(&dir, "a"), Group::Text).is_err());
+    assert!(helpers.read(&file, Group::Text).is_err());
     drop(helpers);
-    assert_eq!(started, 4);
+    assert_eq!(ended.len(), 4);
+    ended.into_iter().for_each(|e| e.join().unwrap());
     let mut helpers = Helpers::new(|_| Worker::spawn(Path::new("/nonexistent/vesper-search"), Kind::Own));
     assert!(helpers.read(&some_file(&dir, "a"), Group::Text).is_err());
 }
