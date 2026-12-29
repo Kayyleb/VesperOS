@@ -306,11 +306,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # Again on a disk that has another system: that one must come through unharmed.
-      - name: Install beside another system and start both
+      # Again on disks that have another system, which must come through unharmed: in room that it
+      # gives up, and in the place of a third one. Both at the same time, to save ten minutes.
+      - name: Install beside another system, and in the place of one
         if: needs.check.outputs.install == 'yes'
         timeout-minutes: 45
-        run: sh tests/boot/install-test.sh --beside "$(ls -1 *.iso | head -n 1)" beside-shots
+        run: |
+          iso=$(ls -1 *.iso | head -n 1)
+          sh tests/boot/install-test.sh --replace "$iso" replace-shots >replace.log 2>&1 &
+          replace=$!
+          code=0
+          sh tests/boot/install-test.sh --beside "$iso" beside-shots || code=$?
+          wait "$replace" || code=$?
+          echo '--- in the place of an old Linux:'
+          cat replace.log
+          exit "$code"
 
       - name: Upload that test's screenshots and logs
         if: always() && needs.check.outputs.install == 'yes'
@@ -318,6 +328,15 @@ jobs:
         with:
           name: beside-shots
           path: beside-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the screenshots and logs of the one in its place
+        if: always() && needs.check.outputs.install == 'yes'
+        uses: actions/upload-artifact@v7
+        with:
+          name: replace-shots
+          path: replace-shots/
           if-no-files-found: ignore
           retention-days: 14
 
