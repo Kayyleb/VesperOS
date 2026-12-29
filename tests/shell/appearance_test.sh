@@ -296,6 +296,30 @@ for mode in light dark; do
     done <"$work/accents"
 done
 
+# Icons somebody chose stay; those of KDE's own themes make way.
+for icons in Papirus:Papirus breeze-dark:Fluent-light breeze:Fluent-light; do
+    printf '[General]\nColorScheme=VesperDarkSage\n[Icons]\nTheme=%s\n' "${icons%:*}" >"$kdeglobals"
+    label="--mode light with the icons ${icons%:*}"
+    run_appearance --mode light
+    expect_success
+    grep -qx "Theme=${icons#*:}" "$kdeglobals" && grep -qx ColorScheme=VesperLightSage "$kdeglobals" ||
+        fail "$label: $(cat "$kdeglobals")"
+    printf 'PASS: %s\n' "$label"
+done
+# Another accent says nothing about icons, unless the scheme before wasn't Vesper's.
+for case in VesperLightSage:Fluent-dark:Fluent-dark VesperLightSage:breeze:breeze VesperLightSage::Fluent-light BreezeLight:breeze:Fluent-light; do
+    before=${case#*:}
+    before=${before%:*}
+    printf '[General]\nColorScheme=%s\n[Icons]\nTheme=%s\n' "${case%%:*}" "$before" >"$kdeglobals"
+    label="--accent amber from ${case%%:*} with the icons '$before'"
+    run_appearance --accent amber
+    expect_success
+    grep -qx "Theme=${case##*:}" "$kdeglobals" && grep -qx ColorScheme=VesperLightAmber "$kdeglobals" ||
+        fail "$label: $(cat "$kdeglobals")"
+    printf 'PASS: %s\n' "$label"
+done
+seed_scheme VesperLightAmber
+
 label='icon helper override'
 VESPER_CHANGEICONS="$work/bin/plasma-changeicons" run_appearance --mode dark --accent sage
 expect_success
