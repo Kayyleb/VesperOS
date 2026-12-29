@@ -1,8 +1,8 @@
 #!/bin/sh
 # calamares.sh FOLDER: compare the installer's package in FOLDER with Debian's, which it is but
-# for one patch, install it over Debian's and start the program. As root in a throwaway trixie
-# container; CI's deb job runs it. That the patch does what it should shows
-# in the install test (tests/boot/install-test.sh --beside).
+# for a few patches, install it over Debian's and start the program. As root in a throwaway trixie
+# container; CI's deb job runs it. That align-alongside.patch does what it should shows in the
+# install test (tests/boot/install-test.sh --beside).
 #
 # Author: Kayyleb
 # Created: 2026-12-25
@@ -19,7 +19,8 @@ apt-get update -qq
 # Debian's next version must not go unnoticed: it can close a security hole.
 version=$(dpkg-deb -f "$deb" Version)
 theirs=$(apt-cache policy calamares | awk '$1 == "Candidate:" { print $2 }')
-[ "$version" = "$theirs+deb13" ] ||
+# 3.3.14-1+deb13 and 3.3.14-1+deb13.1 are both based on Debian's 3.3.14-1.
+[ "${version%%+deb13*}" = "$theirs" ] ||
 	fail "Debian has calamares $theirs, and this is $version: base src/calamares on Debian's (tools/build/fetch-calamares.sh)"
 (cd "$work" && apt-get download -qq "calamares=$theirs" 2>/dev/null)
 old=$(ls "$work"/calamares_*.deb)

@@ -1,0 +1,126 @@
+Description: "Replace a partition" plans in the window's own thread
+ The whole plan was made in a background thread, while the window drew the previews from the
+ same data. When the disk had to be read again first, the window could follow a partition that
+ was just freed, and the installer crashed: about once in 15 plans, and each picked partition
+ and each change of a complete passphrase makes a new one.
+ Now only reading the disk again stays in the background. The old copy of the disk is freed
+ in the window's thread, after the previews have heard of the new one.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-28
+
+--- a/src/modules/partition/core/PartitionCoreModule.cpp
++++ b/src/modules/partition/core/PartitionCoreModule.cpp
+@@ -58,6 +58,7 @@
+ #include <kpmcore/fs/lvm2_pv.h>
+ 
+ // Qt
++#include <QCoreApplication>
+ #include <QDir>
+ #include <QFutureWatcher>
+ #include <QStandardItemModel>
+@@ -123,13 +124,28 @@
+ }
+ 
+ /**
++ * The window may be drawing a disk that another thread replaces at this moment. So the old one
++ * goes later, in the window's own thread, after the views have heard of the new one.
++ */
++struct DeleteDeviceLater
++{
++    static void cleanup( Device* device )
++    {
++        if ( device )
++        {
++            QMetaObject::invokeMethod( qApp, [ device ] { delete device; }, Qt::QueuedConnection );
++        }
++    }
++};
++
++/**
+  * Owns the Device, PartitionModel and the jobs
+  */
+ struct PartitionCoreModule::DeviceInfo
+ {
+     DeviceInfo( Device* );
+     ~DeviceInfo();
+-    QScopedPointer< Device > device;
++    QScopedPointer< Device, DeleteDeviceLater > device;
+     QScopedPointer< PartitionModel > partitionModel;
+     const QScopedPointer< Device > immutableDevice;
+ 
+@@ -1105,8 +1121,8 @@
+     devInfo->forgetChanges();
+     CoreBackend* backend = CoreBackendManager::self()->backend();
+     Device* newDev = backend->scanDevice( devInfo->device->deviceNode() );
+-    devInfo->device.reset( newDev );
+     devInfo->partitionModel->init( newDev, m_osproberLines );
++    devInfo->device.reset( newDev );
+ 
+     m_deviceModel->swapDevice( dev, newDev );
+ 
+--- a/src/modules/partition/gui/ChoicePage.cpp
++++ b/src/modules/partition/gui/ChoicePage.cpp
+@@ -827,9 +827,9 @@
+     // This will be deleted by the second lambda, below.
+     QString* homePartitionPath = new QString();
+ 
+-    ScanningDialog::run(
+-        QtConcurrent::run(
+-            [ this, current, homePartitionPath ]( bool doReuseHomePartition )
++    // Runs in the window's own thread, as for "Erase disk": the previews draw the same data.
++    auto plan =
++            [ this, current, homePartitionPath, doReuseHomePartition = m_reuseHomeCheckBox->isChecked() ]() mutable
+             {
+                 QMutexLocker locker( &m_coreMutex );
+ 
+@@ -913,8 +913,8 @@
+                         }
+                     }
+                 }
+-            },
+-            m_reuseHomeCheckBox->isChecked() ),
++            };
++    auto show =
+         [ this, homePartitionPath ]
+         {
+             m_reuseHomeCheckBox->setVisible( !homePartitionPath->isEmpty() );
+@@ -936,8 +936,36 @@
+             {
+                 m_bootloaderComboBox->setCurrentIndex( m_lastSelectedDeviceIndex );
+             }
+-        },
+-        this );
++        };
++
++    // Only reading the disk again takes long. That, or waiting for another thread that does it,
++    // stays in the background.
++    const bool isIdle = m_coreMutex.tryLock();
++    if ( isIdle )
++    {
++        m_coreMutex.unlock();
++    }
++    if ( isIdle && !m_core->isDirty() )
++    {
++        plan();
++        show();
++        return;
++    }
++    ScanningDialog::run( QtConcurrent::run(
++                             [ this ]
++                             {
++                                 QMutexLocker locker( &m_coreMutex );
++                                 if ( m_core->isDirty() )
++                                 {
++                                     m_core->revertDevice( selectedDevice() );
++                                 }
++                             } ),
++                         [ plan, show ]() mutable
++                         {
++                             plan();
++                             show();
++                         },
++                         this );
+ }
+ 
+ /**
