@@ -11,17 +11,17 @@ Rules-Requires-Root: no
 Package: vesper-kdeconnect
 Architecture: all
 # What vesper-kdeconnect asks with (kdialog, pkexec) and stops the program with (pkill, in
-# procps), and the firewall that kdeconnect-allow opens (ufw). KDE Connect itself is only
-# recommended: removing it must not take the check along, or KDE Connect would start unasked
-# once somebody installs it again.
+# procps). KDE Connect itself and the firewall that kdeconnect-allow opens (ufw) are only
+# recommended: removing one of them must not take the check along, or KDE Connect would start
+# unasked, at once or when somebody installs it again.
 Depends:
  kdialog,
  pkexec,
  procps,
- ufw,
  ${misc:Depends},
 Recommends:
  kdeconnect,
+ ufw,
 Description: KDE Connect stays off until you allow it
  KDE Connect links a phone with this computer. For that it tells every network
  the computer joins its name, and waits for connections. With this package it
@@ -30,4 +30,4 @@ Description: KDE Connect stays off until you allow it
  .
  A check takes the place of KDE Connect's own program, which is kept beside it,
  up to date, and is back in its place when this package is removed. The check
- stays when KDE Connect is removed, and is there when it comes back.
+ stays when KDE Connect or the firewall is removed.

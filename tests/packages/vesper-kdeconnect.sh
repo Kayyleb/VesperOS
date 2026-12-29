@@ -39,7 +39,7 @@ guarded() {
 }
 
 # KDE Connect was there first, as in the image.
-install kdeconnect desktop-file-utils
+install kdeconnect desktop-file-utils ufw
 debian_again 'before'
 cksum <$program >"$work/program"
 # Something of KDE Connect's name that runs, for the installation to stop or to leave alone.
@@ -102,6 +102,23 @@ rm /tmp/ran
 ask || : # the stand-in never takes the name
 grep -q '^program' /tmp/ran || fail 'allowed, but D-Bus does not start it'
 rm /tmp/ran
+
+# The firewall is removed: the check stays, with what it knows. Then it is back.
+mv /usr/sbin/ufw "$work/stand-in"
+mv "$work/ufw" /usr/sbin/ufw
+apt-get remove -y -qq ufw </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing ufw'; }
+[ "$(dpkg-query -W -f '${db:Status-Status}' vesper-kdeconnect)" = installed ] || fail 'removing ufw took the check along'
+guarded 'without ufw'
+/usr/lib/vesper/kdeconnect-allow --remove somebody || fail 'without ufw it can not be turned off'
+as $program
+none 'without ufw, turned off'
+/usr/lib/vesper/kdeconnect-allow somebody || fail 'without ufw it can not be allowed'
+as $program
+grep -q '^program' /tmp/ran || fail 'allowed without ufw, but it does not start'
+rm /tmp/ran
+install ufw
+mv /usr/sbin/ufw "$work/ufw"
+mv "$work/stand-in" /usr/sbin/ufw
 
 # Removed, without the check: its entries hide, and nothing complains. Installed again, it still
 # needs permission.

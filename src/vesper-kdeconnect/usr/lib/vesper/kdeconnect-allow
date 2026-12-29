@@ -17,6 +17,10 @@
 # before what it stands for is done and removed after that is undone, so whatever is cut
 # short or fails can be repeated, and either command can be repeated anyway.
 # If a rule can't be added, the user isn't let in, and rules nobody needs go again.
+#
+# Somebody may have removed the firewall. Then there is nothing to open, and only the user is
+# remembered. ufw keeps its rules when it is removed, so "rules" stays as well: they are taken
+# out the next time this has something to close with ufw back.
 # VESPER_ROOT (default empty) prefixes ufw's settings file and that folder; for tests.
 #
 # Author: Kayyleb
@@ -63,6 +67,9 @@ mkdir -p "$dir"
 exec 9>"$dir/lock"
 flock 9
 
+# Is the firewall installed?
+firewall() { command -v ufw >/dev/null; }
+
 # Is there anyone else who needs the rules? An account that is gone doesn't.
 others() {
 	for grant in "$dir"/[0-9]*; do
@@ -75,7 +82,7 @@ others() {
 
 # Take out the rules added here, and forget each once it is out.
 close() {
-	[ -f "$rules" ] || return 0
+	[ -f "$rules" ] && firewall || return 0
 	failed=
 	for net in $(cat "$rules"); do
 		if ufw delete allow from "$net" to any app 'KDE Connect' >/dev/null; then
@@ -109,7 +116,11 @@ nets='10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16'
 if ! grep -qi '^IPV6=no' "${VESPER_ROOT:-}/etc/default/ufw" 2>/dev/null; then
 	nets="$nets fe80::/10 fd00::/8"
 fi
-there=$(ufw show added) || fail 'cannot read the firewall rules'
+if firewall; then
+	there=$(ufw show added) || fail 'cannot read the firewall rules'
+else
+	nets=
+fi
 printf '%s\n' "$name" >"$dir/$uid.new"
 mv "$dir/$uid.new" "$dir/$uid"
 for net in $nets; do
