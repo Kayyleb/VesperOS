@@ -380,7 +380,7 @@ misses files that maintainer scripts create).
   package. What it can't finish within 15 minutes is in the journal, and is tried again only once
   other packages are half done. The startup screen says why it takes longer, or the console where there is
   none. With it, 40 more machines whose power was cut 1.6 to 26 seconds after the update began all
-  finished it by themselves at the next start.
+  finished it by themselves at the next start, two of them in the startup files (below).
 
   It is wanted by `graphical.target`, not by `multi-user.target`: a package whose service starts after
   `multi-user.target` and is restarted here would otherwise wait for the repair, and the repair for it.
