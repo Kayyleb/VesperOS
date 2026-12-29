@@ -18,7 +18,9 @@ workers=
 # Stopped half way: ends the workers, and each startup with all it began (hmp.py wrote its
 # process group down), which would go on writing here.
 stop() {
+    trap '' HUP INT TERM # A second one would leave the folder.
     if [ -n "$workers" ]; then
+        : >"$work/stopped" # For startups that are about to begin.
         kill -KILL $workers 2>/dev/null || :
         for group in "$work"/group-*/pgid; do
             [ ! -s "$group" ] || kill -KILL "-$(cat "$group")" 2>/dev/null || :
@@ -388,6 +390,9 @@ if sys.argv[1] == "launch":
         group = os.path.join(os.environ["BOOT_TEST_WORK"], "pgid")
         with open(group, "w") as file:
             file.write(str(os.getpid()))
+        # Either stop() finds the file above, or this finds what stop() wrote before it looked.
+        if os.path.exists(os.path.join(os.environ["BOOT_TEST_WORK"], "../stopped")):
+            sys.exit("the test was stopped")
         status = subprocess.call(sys.argv[2:], env=env, pass_fds=(client.fileno(), server.fileno()))
         os.unlink(group)
         # A step in the guest may still be running, though its machine is gone.
