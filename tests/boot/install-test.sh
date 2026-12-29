@@ -522,6 +522,20 @@ for name in "passphrase", "password":
 
 echo "user=$user" >guest-values
 # shellcheck disable=SC2086  # the options for the mouse are several words
+# asks_again WORD: types a wrong passphrase, which shows that the text on the screen is the question
+# for it. Then the screen has three more lines: two about it, and the question again. With fewer
+# the keys were lost, or nobody was asking.
+asks_again() {
+	for try in 1 2 3 none; do
+		[ "$try" != none ] || fail "it does not ask again after a wrong passphrase ($phase)"
+		before=$lines
+		words "wrong $1"
+		keys ret
+		if more_lines 30 && settled 30 && [ $((lines - before)) -ge 3 ]; then return; fi
+		settled 30 || fail "it stopped asking after a wrong passphrase ($phase)"
+	done
+}
+
 start_machine live calamares -cdrom live.iso -nic none \
 	${beside:+-device virtio-tablet-pci -qmp unix:live.qmp,server=on,wait=off}
 need 300 live-status '^on: welcome$' 'the live session did not come up with Welcome'
@@ -574,18 +588,8 @@ need 90 installed-serial "$own_entry" \
 settled 120 || fail 'the installed system did not ask for the passphrase'
 note "installed: asks for the passphrase after $(since) s"
 shot passphrase
-# After a wrong one the screen has three more lines: two about it, and the question again.
-# With fewer the keys were lost, or nobody was asking.
-for wrong in one two; do
-	for try in 1 2 3 none; do
-		[ "$try" != none ] || fail 'it does not ask again after a wrong passphrase'
-		before=$lines
-		words "wrong $wrong"
-		keys ret
-		if more_lines 30 && settled 30 && [ $((lines - before)) -ge 3 ]; then break; fi
-		settled 30 || fail 'it stopped asking after a wrong passphrase'
-	done
-done
+asks_again one
+asks_again two
 shot passphrase-refused
 # No pictures from here to the login screen: a console nobody reads from shows what is typed.
 private=yes
@@ -662,6 +666,8 @@ else
 	cp "$vars" vars.fd || fail 'cannot reset the firmware'
 	start_machine forgotten forgotten-third -nic none
 	settled 120 || fail 'Vesper did not start after the firmware forgot its settings'
+	shot forgotten
+	asks_again three
 	! has forgotten-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail 'the firmware has not forgotten Vesper'
 	stop_machine
 	start_machine restored restored-third -nic none

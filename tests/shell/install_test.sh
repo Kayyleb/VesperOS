@@ -193,6 +193,8 @@ def start():
                 Path(state["nvram"]).write_text("vesper")
             if fault == "forgotten-hang":
                 state["lines"] = 0
+            if fault == "forgotten-dead":  # Some text, and nobody asks.
+                state["page"] = "dead"
         else:
             name = "debian" if fault == "debian-entry" else "vesper"
             write("serial", "BdsDxe: starting Boot0002 " + (vesper.replace('"vesper"', f'"{name}"') if entry else other))
@@ -1376,6 +1378,7 @@ job refused check-twice 'the check "sudo" did not answer exactly once' 1
 job refused check-extra 'a check answered that is not on the list' 1
 job refused stays-on 'did not turn off' 3
 job refused forgotten-hang 'did not start after the firmware forgot its settings' 1
+job refused forgotten-dead 'does not ask again after a wrong passphrase (forgotten)' 1
 job refused not-restored 'not called vesper, or was not made' 1
 job refused debian-entry 'not called vesper, or was not made' 1
 job passes 'a live system that waits for Enter' FAULT=wants-enter

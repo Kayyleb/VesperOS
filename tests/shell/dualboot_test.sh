@@ -985,6 +985,12 @@ own_entry() { # In the folder that is there, as on FAT: this disk may tell efi f
 entry_list() {
     python3 -c 'import sys; sys.stdout.buffer.write(f"shimx64.efi,{sys.argv[1]},,This is the boot entry for {sys.argv[1]}\n".encode("utf-16-le"))' "$1"
 }
+installed_with_debians_name() {
+    expect_status 0
+    grep -q 'name of a restored boot entry could not be written' "$work/fallback.log" || fail "the install's log doesn't say so"
+    entry_list debian | cmp - "$own/BOOTX64.CSV" || fail 'the install spoiled the list'
+    [ "$(boot_set)" = "$before" ] && [ -f "$record" ] || fail 'the install left something out, or behind'
+}
 named_vesper() {
     entry_list vesper | cmp - "$own/BOOTX64.CSV" || fail 'a restored entry would not be called vesper'
     [ "$(find "$own" -iname '*.csv' | wc -l | tr -d ' ')" = 1 ] || fail 'more than one list of entries'
@@ -1085,7 +1091,7 @@ grep -q 'name of a restored boot entry could not be written' "$work/fallback.log
 entry_list debian | cmp - "$own/BOOTX64.CSV" || fail 'spoiled the list'
 [ "$(boot_set)" = "$before" ] && [ -z "$(find "$esp" -name 'vesper-new*')" ] || fail 'left something behind'
 run_fallback install efi /boot/efi
-expect_status 0
+installed_with_debians_name
 rm cut/iconv
 : >"$calls/tools"
 
@@ -1221,6 +1227,7 @@ left_alone() {
     run_fallback refresh
     expect_status 0
     [ "$(boot_set)" = "$before" ] || fail 'a GRUB update changed EFI/BOOT'
+    named_vesper
     [ ! -e "$own/${record##*/}" ] || fail "a record claims another system's files"
     [ -s "$own/shimx64.efi" ] || fail "Vesper's own boot loader is gone"
 }

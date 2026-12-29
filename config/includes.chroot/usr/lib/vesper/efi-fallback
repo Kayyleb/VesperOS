@@ -191,8 +191,8 @@ fi
 record=$vesper/fallback.sha256
 
 if [ "$mode" = refresh ]; then
-	# Quiet when there is nothing to do or only the name was written: no record, an entry that isn't this system's (or not
-	# yet: grub-install failed), or no change.
+	# Quiet when all is well: no change, only the name written, no record, or an entry that isn't
+	# this system's (or not yet: grub-install failed).
 	entry_is_ours || exit 0
 	name_entry || say "the name of a restored boot entry could not be written; it would be \"debian\"" >&2
 	[ -f "$record" ] || exit 0
