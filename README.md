@@ -33,7 +33,9 @@ called **Vesper**.
   a login theme picked in System Settings takes precedence.
 - **Settings:** a Vesper Settings window in the dock, with search and tiles for everyday
   settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
-  Each tile opens KDE's page for it; "All settings" opens KDE System Settings. File Search
+  Most tiles open KDE's page for it; "All settings" opens KDE System Settings. Updates has the
+  switch for automatic security updates and leads to Discover. About shows the
+  version, the build and the hardware, and copies them for a bug report. File Search
   shows which search the launcher uses and lets you try Vesper's own.
 - **Switching appearance:** light or dark mode with a switch in Settings (colors, icons and
   Vesper's wallpaper together), and the accent in Settings, Colors & Accent. Both also from a
@@ -80,6 +82,10 @@ called **Vesper**.
   its profiles in a live session), and disk encryption, on by default in the installer (all
   but a small `/boot` with the kernel). It asks for the passphrase at startup in the keyboard layout
   you installed with. Vesper doesn't hibernate; sleep works as usual.
+- **Updates:** Debian's security updates install by themselves, once a day, while the computer is
+  plugged in and not on a metered connection. All others wait for you in Discover.
+  A switch in Settings, Updates, leaves the security updates to you as well. The computer never
+  restarts by itself: a notification says when an update needs it.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests
@@ -161,11 +167,12 @@ computer's boot menu next to the other system.
 | `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with one fix of ours, so that "Install alongside" lines Vesper's partitions up with the disk |
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
-| `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
+| `src/vesper-settings/` | Vesper Settings, `vesper-appearance` and `vesper-about` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
 | `src/vesper-kdeconnect/` | What keeps KDE Connect off until its user allows it, as a package |
 | `src/vesper-browser/` | What installs Brave Origin the first time you open it, as a package |
-| `src/vesper-defaults/` | Vesper's default settings as a package: the look, the fonts, the default browser and file search by name |
+| `src/vesper-updates/` | Debian's security updates install by themselves: a package with the settings, the command that turns it off and on, and the notice when a restart is needed |
+| `src/vesper-defaults/` | Vesper's default settings as a package: the look, the fonts, the default browser, file search by name, and updates that keep a changed settings file without asking |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |

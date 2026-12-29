@@ -69,14 +69,26 @@ sh -c "$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "/usr/lib/systemd/user
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
-# An administrator changed one of the files: an update keeps that, and asks nothing as long as
-# the file it brings is the same (dpkg asks when both have changed).
+# An administrator changed one of the files: an update keeps that, whether the file it brings has
+# changed or not. Without the package's setting dpkg would ask in the second case, and stop, as
+# nobody answers. The new file is beside it then. One that nobody changed is replaced.
 sed -i 's/^GlobalViewProps=.*/GlobalViewProps=true/' /etc/xdg/dolphinrc
+cp /etc/xdg/dolphinrc "$work/dolphinrc"
 dpkg-deb -R "$deb" "$work/next"
-sed -i 's/^Version: .*/&+next/' "$work/next/DEBIAN/control"
-dpkg-deb -b --root-owner-group "$work/next" "$work/next.deb" >/dev/null
-install "$work/next.deb"
-is dolphinrc General GlobalViewProps true
+next() {
+	sed -i "s/^Version: .*/&+$1/" "$work/next/DEBIAN/control"
+	dpkg-deb -b --root-owner-group "$work/next" "$work/$1.deb" >/dev/null
+	install "$work/$1.deb"
+	cmp -s /etc/xdg/dolphinrc "$work/dolphinrc" || fail "$1: the changed file is gone"
+}
+next same
+[ ! -e /etc/xdg/dolphinrc.dpkg-dist ] || fail 'a new file beside the changed one, but nothing is new'
+for file in dolphinrc plasmarc; do echo '# next' >>"$work/next/etc/xdg/$file"; done
+next both
+cmp -s /etc/xdg/dolphinrc.dpkg-dist "$work/next/etc/xdg/dolphinrc" || fail 'the new file is not beside the changed one'
+cmp -s /etc/xdg/plasmarc "$work/next/etc/xdg/plasmarc" || fail 'a file that nobody changed was not updated'
+# As it says in the setting itself.
+[ "$(find /etc -name '*.dpkg-dist')" = /etc/xdg/dolphinrc.dpkg-dist ] || fail "beside changed files: $(find /etc -name '*.dpkg-dist')"
 
 # Debian's desktop-base has one of the files too. Vesper's stays, whichever is installed first.
 both() {
@@ -99,7 +111,7 @@ install "$deb"
 both before
 
 apt-get purge -y -qq vesper-defaults </dev/null >/dev/null 2>&1
-[ ! -e /etc/xdg/plasmarc ] && [ ! -e /etc/xdg/dolphinrc ] || fail 'left behind after purging'
+[ ! -e /etc/xdg/plasmarc ] && [ ! -e /etc/xdg/dolphinrc ] && [ ! -e /etc/apt/apt.conf.d/85vesper-updates ] || fail 'left behind after purging'
 grep -qx 'BrowserApplication=other.desktop' "$work/config/kdeglobals" || fail "purging changed a person's settings"
 rm -r "$work"
 echo 'vesper-defaults: ok'

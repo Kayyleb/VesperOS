@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+org.vesper.security-updates.policy
+
+Who may turn the automatic security updates off and on (vesper-security-updates): an
+administrator, with their password.
+
+Author: Kayyleb
+Created: 2026-12-29
+License: GPL-3.0-or-later
+-->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Vesper</vendor>
+  <vendor_url>https://github.com/Kayyleb/VesperOS</vendor_url>
+  <action id="org.vesper.security-updates">
+    <description>Turn automatic security updates on or off</description>
+    <message>Vesper needs your password to change automatic security updates.</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/vesper-security-updates</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,17 @@
+# vesper-restart-notice.path
+#
+# Waits until an update leaves the file that says "this counts from the next start on".
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+[Unit]
+Description=Wait for an update that needs a restart
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Path]
+PathExists=/run/reboot-required
+
+[Install]
+WantedBy=graphical-session.target

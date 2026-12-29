@@ -84,12 +84,14 @@ for package in packages:
 
     # Not /usr/local, and nothing in /etc that dpkg would ask about, but for what is read nowhere
     # else: GRUB's settings, the firewall's names for apps, apt's settings, and the programs that start at login.
-    # And what KDE starts with, which an administrator may change there.
+    # And what KDE starts with, which an administrator may change there, and apt's settings.
     in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
               "vesper-browser": ["etc/apt/apt.conf.d/90vesper-browser", "etc/apt/sources.list.d/brave-browser-release.sources"],
-              "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
+              "vesper-defaults": ["etc/apt/apt.conf.d/85vesper-updates"] +
+                                 [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
               "vesper-kdeconnect": ["etc/ufw/applications.d/vesper-kdeconnect"],
+              "vesper-updates": ["etc/apt/apt.conf.d/51vesper-security-updates"],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():
@@ -151,6 +153,7 @@ for package in packages:
     needs = {"calamares": {"os-prober"},
              "vesper-browser": {"ca-certificates", "libkf6kcmutils-bin", "plasma-workspace", "polkitd"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
+             "vesper-updates": {"gir1.2-glib-2.0", "libnotify-bin", "pkexec", "powermgmt-base", "python3-gi", "unattended-upgrades"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},

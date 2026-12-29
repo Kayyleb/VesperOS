@@ -43,7 +43,8 @@ export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACH
 mkdir -p "$HOME/chosen folder" "$TMPDIR" "$work/bin" "$work/qml" "$XDG_DATA_HOME/dbus-1/services"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cp src/vesper-settings/usr/share/vesper/settings/*.qml tests/qml/settings/tst_FileSearch.qml \
-    tests/qml/settings/tst_VesperSwitch.qml tests/qml/settings/tst_Settings.qml "$work/qml/"
+    tests/qml/settings/tst_VesperSwitch.qml tests/qml/settings/tst_Settings.qml \
+    tests/qml/settings/tst_About.qml tests/qml/settings/tst_Updates.qml "$work/qml/"
 cp tests/qml/settings/vesper-file-search "$work/bin/"
 chmod +x "$work/bin/vesper-file-search"
 # The programs that tiles open (tst_Settings.qml).
@@ -51,15 +52,34 @@ cat >"$work/bin/kcmshell6" <<'FAKE'
 #!/bin/sh
 case $1 in kcm_mouse) exec sleep 10 ;; kcm_users) exit 0 ;; *) exit 1 ;; esac
 FAKE
-# As if there were none, also on a computer that has the real one.
-printf '#!/bin/sh\nexit 127\n' >"$work/bin/plasma-discover"
 cat >"$work/bin/vesper-appearance" <<'FAKE'
 #!/bin/sh
 echo "$*" >>"$SETTINGS_TEST_DIR/modes"
 sleep 1
 [ "$(wc -l <"$SETTINGS_TEST_DIR/modes")" -ne 4 ]
 FAKE
-chmod +x "$work/bin/kcmshell6" "$work/bin/plasma-discover" "$work/bin/vesper-appearance"
+# As if there were none, also where Discover is installed.
+printf '#!/bin/sh\nexit 127\n' >"$work/bin/plasma-discover"
+# What tst_About.qml's page shows.
+printf '%s\n' 'Version: Vesper 0.1' 'Processor: Made up: with a colon, 4 threads' 'Memory: 15.4 GiB usable' >"$work/about"
+printf '#!/bin/sh\ncat "$SETTINGS_TEST_DIR/about"\n' >"$work/bin/vesper-about"
+# And tst_Updates.qml's.
+cat >"$work/bin/vesper-security-updates" <<'FAKE'
+#!/bin/sh
+cd "$SETTINGS_TEST_DIR" || exit 1
+[ $# = 1 ] || exec cat security
+echo "$1" >>security-asked
+code=$(cat security-code)
+case $code in
+slow) sleep 4; code=0 ;;
+"slowly refused") sleep 4; code=126 ;;
+turned) sed -i "s/^security-updates: .*/security-updates: $1/" security; code=1 ;;
+gone) rm security; code=127 ;;
+esac
+[ "$code" = 0 ] || exit "$code"
+sed "s/^security-updates: .*/security-updates: $1/" security >security-new && mv security-new security
+FAKE
+chmod +x "$work/bin/vesper-appearance" "$work/bin/kcmshell6" "$work/bin/plasma-discover" "$work/bin/vesper-about" "$work/bin/vesper-security-updates"
 export PATH="$work/bin:$PATH"
 
 # A real activating call wakes the fixture even after it releases the search

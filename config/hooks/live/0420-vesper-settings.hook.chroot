@@ -3,7 +3,7 @@
 #
 # Check Vesper Settings (/usr/share/vesper/settings/Main.qml) against the built image: every
 # tile's KDE settings page (kcm_* plugin) must exist, and so must the programs and QML
-# modules it uses, its File Search page (FileSearch.qml) included. A page renamed or
+# modules it uses, its own pages (FileSearch.qml, Updates.qml, About.qml) included. A page renamed or
 # dropped by a Plasma update fails the build here instead of shipping a tile that does
 # nothing. Changes nothing; idempotent.
 # It comes from the package vesper-settings, whose own test (tests/packages) runs this too. The
@@ -27,15 +27,18 @@ fail() {
 
 [ -f "$qml" ] || fail "missing $qml"
 [ -f "$pages/FileSearch.qml" ] || fail "missing $pages/FileSearch.qml"
+for own in Updates About OwnPage; do
+	[ -f "$pages/$own.qml" ] || fail "missing $pages/$own.qml"
+done
 [ -f "$pages/VesperSwitch.qml" ] || fail "missing $pages/VesperSwitch.qml"
-for prog in vesper-settings vesper-appearance; do
+for prog in vesper-settings vesper-appearance vesper-about; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing $root/usr/bin/$prog"
 done
 [ -f "$root/usr/share/applications/org.vesper.settings.qml.desktop" ] ||
 	fail "missing $root/usr/share/applications/org.vesper.settings.qml.desktop"
 
-# Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates", "all" and
-# "filesearch" (Vesper's own page).
+# Tile ids: { id: "kcm_kscreen", ... } lines. The special ids are "updates", "all", and
+# "filesearch" and "about" (Vesper's own pages; so is "updates", with vesper-updates).
 ids=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' "$qml")
 [ -n "$ids" ] || fail "no tiles found in $qml"
 # A tile split over lines would be skipped above; every id: "..." must have been read.
@@ -49,7 +52,7 @@ while IFS= read -r id; do
 	# Letters spelled out: in some locales [a-z] also matches capitals.
 	case $id in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]* | '') fail "unexpected characters in tile id '$id'" ;; esac
 	case $id in
-	updates | all | filesearch) continue ;;
+	updates | all | filesearch | about) continue ;;
 	kcm_*) ;;
 	*) fail "unexpected tile id '$id' in $qml" ;;
 	esac
@@ -66,22 +69,24 @@ done <<EOF
 $ids
 EOF
 [ "$kcms" -gt 0 ] || fail "no kcm_* tiles in $qml"
-for special in updates all filesearch; do
+for special in updates all filesearch about; do
 	printf '%s\n' "$ids" | grep -qx "$special" || fail "no '$special' tile in $qml"
 done
 
-# File Search's page opens Baloo's own settings page with a button, not a tile.
-found=
-for kdir in "$root"/usr/lib/*/qt6/plugins/plasma/kcms; do
-	for sub in "" /systemsettings /systemsettings_qwidgets; do
-		[ -f "$kdir$sub/kcm_baloofile.so" ] && found=yes
+# Vesper's own pages open one of KDE's with a button, not a tile.
+for needs in 'File Search:kcm_baloofile' 'About:kcm_about-distro'; do
+	found=
+	for kdir in "$root"/usr/lib/*/qt6/plugins/plasma/kcms; do
+		for sub in "" /systemsettings /systemsettings_qwidgets; do
+			[ -f "$kdir$sub/${needs#*:}.so" ] && found=yes
+		done
 	done
+	[ -n "$found" ] || fail "${needs%:*}: no settings page ${needs#*:}.so for its button"
 done
-[ -n "$found" ] || fail "File Search: no settings page kcm_baloofile.so for its Baloo settings button"
 
-# Programs the tiles, the launcher and the File Search page run (the switch takes a
-# lock with flock).
-for prog in qml6 kcmshell6 systemsettings plasma-discover flock vesper-file-search; do
+# Programs the tiles, the launcher and the pages run (File Search's switch takes a lock with
+# flock).
+for prog in qml6 kcmshell6 systemsettings plasma-discover flock vesper-file-search vesper-security-updates; do
 	[ -x "$root/usr/bin/$prog" ] || fail "missing /usr/bin/$prog"
 done
 # QML modules it imports (D-Bus from plasma-workspace, the folder dialog), and the

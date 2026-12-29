@@ -232,7 +232,7 @@ Item {
 
             function cleanup() {
                 if (page && page.current)
-                    app.closeFileSearch()
+                    app.closeOwn(app.ownPages.filesearch)
                 if (page)
                     page.windowActive = false
                 fixture({release: true})

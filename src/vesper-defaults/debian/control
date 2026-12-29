@@ -25,4 +25,6 @@ Description: Vesper's default settings
  browser, file search by name, and when Discover first looks for updates.
  Everybody's own settings always win.
  .
- Also turns hibernation off, which Vesper's disk layout can't use.
+ Also turns hibernation off, which Vesper's disk layout can't use, and has
+ updates keep the settings files in /etc that were changed on this computer
+ instead of asking.

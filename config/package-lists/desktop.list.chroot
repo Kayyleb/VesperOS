@@ -74,7 +74,7 @@ fonts-noto-color-emoji
 
 # Draws the installer's pictures (0400 hook) and the boot menu's background (live-build)
 librsvg2-bin
-# The pages its Bluetooth, Display, Power and About tiles open (otherwise only
+# The pages its Bluetooth, Display and Power tiles and About's button open (otherwise only
 # Recommends of plasma-desktop).
 bluedevil
 kscreen

@@ -1,0 +1,33 @@
+Source: vesper-updates
+Section: admin
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-updates
+Architecture: all
+# iproute2: updates-can-run. powermgmt-base and python3-gi (with GLib's part): how unattended-upgrades finds out that the
+# computer runs on battery or on a metered connection. Without them it doesn't look. libnotify-bin: the notice
+# that a restart is needed.
+Depends:
+ gir1.2-glib-2.0,
+ iproute2,
+ libnotify-bin,
+ pkexec,
+ powermgmt-base,
+ python3-gi,
+ unattended-upgrades,
+ ${misc:Depends},
+Description: Security updates that install by themselves, for Vesper
+ Installs Debian's security updates once a day in the background, while the
+ computer is plugged in and not on a metered connection. All other updates
+ are left to the user, who finds them in Discover. A notification says when
+ an update counts only after a restart; nothing restarts by itself.
+ .
+ The command vesper-security-updates turns this off and on again. Do that rather
+ than removing this package: unattended-upgrades may stay, and then installs
+ all of Debian's updates, as it does on Debian.
