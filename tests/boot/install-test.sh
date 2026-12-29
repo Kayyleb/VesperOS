@@ -624,6 +624,8 @@ done
 need 90 calamares 'All requirements have been checked' 'the installer did not get ready'
 sleep 5
 shot installer
+# It runs as root, away from the live session the screen reader is in (vesper-install).
+need 120 live-status '^on: read-aloud$' 'the screen reader cannot read the installer (live-status.txt)'
 next_page location 'LocaleConfiguration::fromLanguageAndLocation'
 next_page keyboard 'guessLocaleKeyboardLayout'
 partitions

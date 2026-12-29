@@ -28,6 +28,11 @@
 # shipped is kept beside it (locale.conf.shipped), and each start begins from that one, so a
 # zone that was set and taken back doesn't stay.
 #
+# The installer runs as root, where it can't find what the screen reader listens to: the live
+# session's accessibility bus. Its address goes along (VESPER_A11Y_BUS; 0400-installer puts it
+# into the line that starts the installer), whether or not the screen reader is on: it can be
+# turned on later, with the installer open.
+#
 # Tests set VESPER_LIVE_MEDIUM (the live medium's mount point), VESPER_LOCALE_CONF and
 # VESPER_ZONE_TAB.
 #
@@ -234,6 +239,11 @@ use_live_zone() {
 	return 0
 }
 use_live_zone
+
+# busctl prints: s "unix:path=/run/user/1000/at-spi/bus_0,guid=..."
+VESPER_A11Y_BUS=$(timeout 10 busctl --user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress 2>/dev/null |
+	sed -n 's/^s "\(unix:[^"]*\)"$/\1/p')
+export VESPER_A11Y_BUS
 
 trap - EXIT INT TERM HUP
 exec calamares-install-debian "$@"

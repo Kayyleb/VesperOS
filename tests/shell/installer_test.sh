@@ -25,6 +25,7 @@ icon=usr/share/icons/hicolor/scalable/apps/vesper-installer.svg
 os_release=usr/lib/os-release
 sources=usr/share/calamares/helpers/calamares-sources-final
 loader=usr/share/calamares/helpers/calamares-bootloader-config
+starter=usr/bin/calamares-install-debian
 baseline=$work/debian
 mkdir -p "$baseline/etc" "$baseline/usr/lib" "$baseline/$(dirname "$launcher")" "$baseline/$(dirname "$icon")"
 cp -R "$includes/etc/calamares" "$baseline/etc/"
@@ -56,6 +57,17 @@ mkdir -p "$baseline/usr/bin" "$baseline/$(dirname "$session")"
 cp -p "$includes/$session" "$baseline/$session"
 touch "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config" "$baseline/usr/bin/ntfs-3g.probe"
 chmod +x "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config" "$baseline/usr/bin/ntfs-3g.probe"
+# Debian's own (calamares-settings-debian 13.0.13), without its comments.
+cat >"$baseline/$starter" <<'EOF'
+#!/bin/sh
+sudo mv /etc/fstab /etc/fstab.orig.calamares
+export QT_AUTO_SCREEN_SCALE_FACTOR=1
+xhost +si:localuser:root
+pkexec calamares
+xhost -si:localuser:root
+sudo mv /etc/fstab.orig.calamares /etc/fstab
+EOF
+chmod +x "$baseline/$starter"
 
 # Exercise the real renderer when available. Otherwise supply a blank PNG with
 # the SVG's dimensions so the hook can still be tested without librsvg.
@@ -483,6 +495,17 @@ EOF
         echo 'launcher still mentions Debian' >&2
         return 1
     fi
+    # The line that starts the installer: with the address of the accessibility bus, and without
+    # one as Debian has it. Everything else in that file stays.
+    sed 's/^pkexec .*//' "$baseline/$starter" >"$work/starter.expected"
+    sed 's/^pkexec .*//' "$root/$starter" | diff -u "$work/starter.expected" -
+    # shellcheck disable=SC1090  # the edited file itself
+    started() { (pkexec() { printf '<%s>' "$@"; }; xhost() { :; }; sudo() { :; }; DISPLAY=:0; . "$root/$starter"); }
+    [ "$(VESPER_A11Y_BUS='' started)" = '<calamares>' ]
+    bus='unix:path=/run/user/1000/at-spi/bus_0,guid=a b'
+    [ "$(unset XAUTHORITY; VESPER_A11Y_BUS=$bus started)" = "<env><AT_SPI_BUS_ADDRESS=$bus><DISPLAY=:0><calamares>" ]
+    [ "$(XAUTHORITY='/run/x y' VESPER_A11Y_BUS=$bus started)" = \
+        "<env><AT_SPI_BUS_ADDRESS=$bus><DISPLAY=:0><XAUTHORITY=/run/x y><calamares>" ]
     # Compare all other launcher lines and preserve the mutable keys themselves.
     sed -E 's/^(Name|Icon|Comment|Keywords|Exec)=.*/\1=/' "$baseline/$launcher" >"$work/launcher.expected"
     sed -E 's/^(Name|Icon|Comment|Keywords|Exec)=.*/\1=/' "$root/$launcher" >"$work/launcher.actual"
@@ -658,6 +681,8 @@ reject_hook() {
             sed "$edit" "$settings" >"$work/settings.edited"
             mv "$work/settings.edited" "$settings" ;;
         missing-helper) rm "$target/$3" ;;
+        other-start) sed 's/^pkexec calamares$/pkexec calamares -d/' "$baseline/$starter" >"$target/$starter" ;;
+        two-starts) sed 's/^pkexec calamares$/&; pkexec true/p' "$baseline/$starter" >"$target/$starter" ;;
         no-umount)
             sed '/^  - umount$/d' "$settings" >"$work/settings.edited"
             mv "$work/settings.edited" "$settings" ;;
@@ -942,10 +967,31 @@ run_case() {
 
 failed=0
 set +e
+# A changed program of Debian's needs its reason in the list of sources, or the build fails at its
+# very end (settings in /etc don't).
+check_changed_are_known() {
+    target=$work/changed-files
+    cp -R "$baseline" "$target"
+    run_hook "$target"
+    (cd "$baseline" && find usr -type f) | sort >"$work/debian-files"
+    changed=0
+    while IFS= read -r file; do
+        ! cmp -s "$baseline/$file" "$target/$file" || continue
+        changed=$((changed + 1))
+        grep -q "^changed  */$file " tools/build/source-bundle.known || {
+            echo "the hook changes /$file, and tools/build/source-bundle.known doesn't say why" >&2
+            return 1
+        }
+    done <"$work/debian-files"
+    [ "$changed" -ge 3 ]
+}
+run_case 'installer: every file of Debian that changes has its reason' check_changed_are_known
 run_case 'installer: offline EFI and BIOS package lists cover Calamares and keep conflicting GRUB packages apart' check_installer_package_lists
 run_case 'installer: brands the Debian fixtures, renders PNGs and preserves the tree on repeat' success_and_repeat
 run_case 'installer: handles a root path with spaces' space_in_path
 run_case 'installer: rejects missing settings.conf' reject_hook missing-settings 'missing '"$work/missing-settings/etc/calamares/settings.conf"
+run_case 'installer: rejects another way of starting the installer' reject_hook other-start "doesn't start the installer"
+run_case 'installer: rejects two starts of the installer' reject_hook two-starts "doesn't start the installer"
 run_case 'installer: rejects a missing unmount step' reject_hook no-umount "no single '  - umount' step"
 run_case 'installer: rejects duplicate unmount steps' reject_hook duplicate-umount "no single '  - umount' step"
 run_case 'installer: rejects bootloader after umount' reject_hook wrong-order 'Vesper steps are not between bootloader and umount'

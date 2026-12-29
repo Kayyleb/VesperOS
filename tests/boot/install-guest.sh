@@ -79,6 +79,35 @@ live_logins() {
 	journalctl -b --no-pager | grep -cF "$login"
 }
 
+# What the screen reader could read of the installer: roles and names, from the live session's
+# accessibility bus. Ends with an error when the installer isn't on it.
+installer_read() {
+	# The live session is of the account Welcome opened for.
+	for home in "$root"/home/*; do [ ! -f "$home/.config/vesper-welcomerc" ] || person=${home##*/}; done
+	run=/run/user/$(id -u "${person:-}") || return 1
+	runuser -u "$person" -- env XDG_RUNTIME_DIR="$run" DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" \
+		timeout 20 python3 -I -c '
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+def walk(thing, depth=0):
+    if thing is None or depth > 12:
+        return
+    yield f"{thing.get_role_name()}: {thing.get_name()}"
+    for at in range(thing.get_child_count()):
+        yield from walk(thing.get_child_at_index(at), depth + 1)
+desktop = Atspi.get_desktop(0)
+for at in range(desktop.get_child_count()):
+    program = desktop.get_child_at_index(at)
+    if program and program.get_name().lower() == "calamares":
+        seen = [line for line in walk(program) if not line.endswith(": ")]
+        print("\n".join(seen))
+        # Without the button to go on, its first page is not there yet.
+        raise SystemExit(not any(line.startswith(("button: ", "push button: ")) and "Next" in line for line in seen))
+raise SystemExit("the installer is not there")
+' 2>&1
+}
+
 live() {
 	say 'on: live'
 	if ! wait_for 240 live_welcome; then
@@ -95,6 +124,13 @@ live() {
 	say 'on: calamares'
 	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
 	tail -n +1 -F "$calamares_log" 2>/dev/null >>"$root/dev/ttyS2" &
+	if wait_for 30 installer_read >"$root/tmp/read-aloud"; then
+		grep -v '^list item: ' "$root/tmp/read-aloud" | tell # A hundred languages are in lists.
+		say 'on: read-aloud'
+	else
+		tail -n 5 "$root/tmp/read-aloud" | tell
+		say 'lost: read-aloud'
+	fi
 	seconds=0
 	while runs calamares; do
 		sleep 1

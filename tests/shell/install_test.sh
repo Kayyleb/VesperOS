@@ -359,7 +359,7 @@ def press(name):
             state["focus"] = "install"
         elif name == "ret" and state["focus"] == "install":
             state["page"] = "welcome"
-            tell("on: calamares")
+            tell("on: calamares", *({"silent": [], "unread": ["lost: read-aloud"]}.get(fault, ["on: read-aloud"])))
             log("All requirements have been checked. ")
         return
     if name == "tab" or name == "shift-tab":
@@ -1061,6 +1061,53 @@ bad() {
 	esac
 }
 
+# installer_read, on a made-up accessibility bus: the programs on it, and what is in them.
+read_aloud_test() {
+	new_guest
+	bus=$work/bus
+	mkdir -p "$bus/gi" "$guest/home/tester/.config"
+	touch "$guest/home/tester/.config/vesper-welcomerc"
+	mkdir "$guest/home/other"
+	cat >"$bus/gi/__init__.py" <<'PY'
+def require_version(name, version):
+    assert (name, version) == ("Atspi", "2.0")
+PY
+	cat >"$bus/gi/repository.py" <<'PY'
+import json, os
+class Thing:
+    def __init__(self, role, name, *inside):
+        self.role, self.name, self.inside = role, name, inside
+    def get_role_name(self): return self.role
+    def get_name(self): return self.name
+    def get_child_count(self): return len(self.inside)
+    def get_child_at_index(self, at): return self.inside[at]
+def made(what):
+    return what and Thing(what[0], what[1], *map(made, what[2:]))
+class Atspi:
+    @staticmethod
+    def get_desktop(number):
+        assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus"
+        return made(["desktop", "main", *json.loads(os.environ["ON_THE_BUS"])])
+PY
+	printf '#!/bin/sh\n[ "$1 $2 $3" = "-u tester --" ] || exit 9\nshift 3\nexec "$@"\n' >"$bus/runuser"
+	printf '#!/bin/sh\n[ "$1" = 20 ] || exit 9\nshift\nexec "$@"\n' >"$bus/timeout"
+	printf '#!/bin/sh\n[ "$*" = "-u tester" ] && echo 1000\n' >"$bus/id"
+	# -I keeps other modules out, the made-up ones too.
+	printf '#!/bin/sh\n[ "$1 $2" = "-I -c" ] || exit 9\nexec "%s" -c "import sys; sys.path.insert(0, \\"%s\\")\n$3"\n' \
+		"$(command -v python3)" "$bus" >"$bus/python3"
+	chmod +x "$bus/runuser" "$bus/timeout" "$bus/id" "$bus/python3"
+	reads() { env ON_THE_BUS="$1" PATH="$bus:$PATH" sh -c '. "$0"; installer_read' "$repo/tests/boot/install-guest.sh"; }
+	welcome='["application", "Welcome", ["button", "Next"]]'
+	said=$(reads "[null, $welcome, [\"application\", \"Calamares\", null, [\"frame\", \"\", [\"label\", \"Hello\"], [\"button\", \"&Next\"]]]]") ||
+		fail "installer_read: $said"
+	[ "$said" = 'application: Calamares
+label: Hello
+button: &Next' ] || fail "installer_read: $said"
+	if said=$(reads "[$welcome]"); then fail 'installer_read is content without the installer'; fi
+	case $said in *'the installer is not there'*) ;; *) fail "installer_read: $said" ;; esac
+	if reads '[["application", "calamares", ["label", "Next"]]]' >/dev/null; then fail 'installer_read is content without a button'; fi
+}
+
 guest_test() {
 guest_setup
 new_guest
@@ -1082,6 +1129,7 @@ for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:
 	rest=${case#*:}
 	bad "${case%%:*}" "${rest%:*}" "GUEST_FAULT=${rest##*:}"
 done
+read_aloud_test
 # A question that gets no answer is not a good answer.
 for case in 'installer_gone:cannot read the packages:no-dpkg' 'packages:cannot read the packages:no-dpkg' \
 	'encryption:cannot list the swap:swapon-fails' 'encryption:cannot tell where / is:no-findmnt' \
@@ -1503,6 +1551,8 @@ for key in ${INSTALL_TEST_LOST:-3 7 9 13 44 72 114 120 130 154}; do job lost_key
 job passes 'a password in the wrong field' LOST=72 HURRY_LIVE=35
 job refused no-welcome 'did not come up with Welcome'
 job second_login
+job refused silent 'the screen reader cannot read the installer'
+job refused unread 'the guest waited in vain'
 job refused plain 'the plan on the Summary page is not the one asked for'
 job refused other-disk 'the plan on the Summary page is not the one asked for'
 job installer_fails
