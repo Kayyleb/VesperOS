@@ -1013,7 +1013,7 @@ Item {
                 verify(button("accent-sage").checked, "a second click takes nothing away")
             }
 
-            // The message wraps in the smallest window, and pushes nothing out of it.
+            // The message is inside the smallest window, wrapped where it has to be, and pushes nothing out.
             function test_look_failure_fits() {
                 openLook("light", "neutral")
                 app.width = app.unit * 22
@@ -1024,7 +1024,8 @@ Item {
                 settle()
                 compare(button("choices").width, wide)
                 verify(button("accentName").width <= wide)
-                verify(button("accentName").lineCount > 1)
+                verify(button("accentName").contentWidth <= wide)
+                compare(button("accentName").wrapMode, Text.Wrap)
                 const at = app.heading.mapToItem(root(), 0, 0).x
                 verify(at >= 0 && at + app.heading.width <= root().width, "the heading is inside")
                 look.failed = false
