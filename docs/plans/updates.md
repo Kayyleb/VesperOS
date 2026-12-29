@@ -293,14 +293,17 @@ misses files that maintainer scripts create).
   their home folder (`~/.config`) and always win, so a new default never undoes a choice.
 - Conffiles: dpkg asks before replacing an edited one, which a desktop user must never
   see. So Vesper's conffiles are ones nobody needs to edit, or drop-ins (`*.d/`) where
-  the user adds their own file beside Vesper's. The upgrade test fails on any prompt.
+  the user adds their own file beside Vesper's. The upgrade test fails on any prompt
+  (for `vesper-defaults` itself, which has the setting below, on a file that isn't the package's).
   For all others, Debian's too, `vesper-defaults` sets apt to keep the edited file and put the new
-  one beside it as `.dpkg-dist` (#250; `find /etc -name '*.dpkg-dist'` finds them). Tried on Debian
-  13 with a file changed on both sides, before and with it: `apt` in a terminal asked, and without
+  one beside it as `.dpkg-dist` (#250; the setting's file says how to find them and how to be
+  asked after all). Tried on Debian 13 with a file changed on both sides, before and with it: `apt` in a terminal asked, and without
   an answer stopped with the package half installed; `unattended-upgrade` left the package out and
   said so only in its log; PackageKit, and so Discover, kept the edited file by itself. With it, all
-  three go through. `dpkg -i` by hand still asks. A program whose new version can't read the old
-  file isn't helped by this.
+  three go through. `dpkg -i` by hand still asks. So does `ucf` in a terminal, which looks after a
+  few files instead of dpkg, `/etc/default/grub` among them; without a terminal it keeps the file
+  too (`.ucf-dist`). Tried as well. The price: a program whose new version can't read the old file
+  is updated all the same and may not start, where an automatic update would have left it out.
 - Some defaults are copied into the user's config when applied (a color scheme's colors
   into `~/.config/kdeglobals`, a global theme's settings), and the dock and top bar are
   made once per user at first login. Fixes that must reach existing users come as

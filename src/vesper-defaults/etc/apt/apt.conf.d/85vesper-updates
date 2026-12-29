@@ -1,13 +1,20 @@
 // 85vesper-updates
 //
-// An update never stops to ask about a settings file in /etc that somebody changed on this
-// computer: without a terminal nobody can answer, and automatic updates would leave such a
+// In an update dpkg doesn't stop to ask about a settings file in /etc that somebody changed on
+// this computer: without a terminal nobody can answer, and automatic updates would leave such a
 // package out, a security fix too. The changed file stays, and the update's own is put beside it,
-// with .dpkg-dist after its name. To find those:
+// with .dpkg-dist after its name. Files that nobody changed are updated as always.
 //
-//     find /etc -name '*.dpkg-dist'
+// A few files, /etc/default/grub among them, are looked after by another program, ucf. That still
+// asks in a terminal; without one it keeps the file too, and names the new one .ucf-dist.
 //
-// Files that nobody changed are updated as always.
+// To find the new files:
+//
+//     find /etc -name '*.dpkg-dist' -o -name '*.ucf-dist'
+//
+// To be asked by dpkg after all (or, with --force-confnew behind these, to get the new files):
+//
+//     apt -o DPkg::Options::=--no-force-confdef -o DPkg::Options::=--no-force-confold upgrade
 //
 // Author: Kayyleb
 // Created: 2026-12-29
