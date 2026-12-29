@@ -3,6 +3,10 @@
 # The checks of every push (lint, tests, Vesper's packages), then the ISO, started in a
 # virtual machine and photographed.
 #
+# Every week, without a push and without an ISO: the same checks with the Debian packages of that
+# day. The launcher and the login screen use parts of KDE that an ordinary update can change, and
+# whoever installed Vesper gets that update. A failure becomes an issue.
+#
 # Author: Kayyleb
 # Created: 2026-12-05
 # License: GPL-3.0-or-later
@@ -13,10 +17,13 @@ on:
   push:
     paths-ignore: ["**.md", "docs/**", "site/**"]
   workflow_dispatch:
+  schedule: # of the main branch
+    - cron: "23 4 * * 1"
 
-# A newer push to the same branch cancels the build in progress.
+# A newer push to the same branch cancels the build in progress, but not the weekly check, nor
+# the other way round.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-weekly' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -41,6 +48,7 @@ jobs:
       # Only a warning until the first package is published: nobody can have an older one with
       # the same number yet. Then drop the "|| echo" (docs/plans/updates.md).
       - name: Has a changed package a new version?
+        if: github.event_name != 'schedule'
         env: # on main itself: what this push added
           BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
         run: sh tools/build/deb-version.sh "$BASE" || echo "::warning::a package changed without a new version"
@@ -176,7 +184,27 @@ jobs:
       - name: Test the browser's first-use window
         run: sh tests/shell/browser_qml_test.sh
 
+  # The weekly check has nobody watching it.
+  weekly-report:
+    needs: [check, rust, rust-deny, deb, settings-qml]
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open, add to or close the issue about it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # A job that ran out of time counts as cancelled.
+          RESULT: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) && 'bad' || 'good' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: sh tools/build/weekly-report.sh "$RESULT" "$RUN"
+
   build:
+    if: github.event_name != 'schedule'
     needs: [check, rust, rust-deny, deb, settings-qml]
     runs-on: ubuntu-latest
     timeout-minutes: 120
