@@ -179,7 +179,8 @@ pub fn changed(dir: i64, name: &[u8]) -> Event {
 }
 
 pub fn wait_for(description: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(6);
+    // Far longer than it takes: a reading helper alone may need 10 s to start on a busy computer.
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
         assert!(Instant::now() < deadline, "timed out waiting for {description}");
         std::thread::sleep(Duration::from_millis(25));

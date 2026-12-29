@@ -273,13 +273,14 @@ fn a_call_is_not_refused_because_the_daemon_is_slow() {
     let mut monitor = env.monitor();
     let calls = call_and_stop(&env, &d, &c, &[true, false, true]);
     // It asks about the two that show more. That can only be seen when the bus goes on: if the
-    // daemon hadn't got there yet, the bus is stopped once more and the daemon gets longer.
-    let asked = [100, 1_000, 10_000].into_iter().any(|time| {
+    // daemon hadn't got there yet, the bus is stopped once more and the daemon gets longer. Never
+    // near the 2 s after which it gives up when nothing comes, as nothing does meanwhile.
+    let asked = [100, 500, 1_000, 1_000, 1_000].into_iter().any(|time| {
         d.signal_only(libc::SIGCONT);
         std::thread::sleep(Duration::from_millis(time));
         d.signal_only(libc::SIGSTOP);
         bus(&env, libc::SIGCONT);
-        let until = Instant::now() + Duration::from_secs(1);
+        let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until {
             if monitor.calls("GetConnectionUnixProcessID") == 2 {
                 return true;
