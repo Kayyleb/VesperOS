@@ -43,7 +43,7 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 4. **After the initrd is made**, a last check on an encrypted install: every initrd has the
    mapping of `/` and what opens it, and there is no key file on the disk or in an initrd.
    A failure stops the install, with the disk already written but nothing pretending to work.
-5. **A name instead of a code** (2026-12-29): Calamares opens the disk as `luks-<uuid>`, and that is
+5. **A name instead of a code** (2026-12-28): Calamares opens the disk as `luks-<uuid>`, and that is
    what the question would show. Between `partition` and `mount`, `vesper-diskname` renames it to
    `Vesper` (`dmsetup rename`) and tells Calamares, whose later steps then write that name to
    `fstab`, `crypttab` and GRUB. If it can't, the long name stays. Systems installed earlier
