@@ -1176,7 +1176,7 @@ for case in 'installer_gone:cannot read the packages:no-dpkg' 'packages:cannot r
 	"boot_files:cannot read the firmware's entries:no-efibootmgr" 'welcome_once:cannot tell:no-pgrep' \
 	'welcome_once:Welcome opened again:welcome-again' 'welcome_once:cannot log in a second time:no-login' \
 	'welcome_once:cannot log in a second time:stays' 'welcome_once:proves nothing:not-started' 'welcome_other:the new account cannot log in:no-login' \
-	'welcome_other:Welcome did not open:welcome-once'; do
+	'welcome_other:Welcome did not open:welcome-once' \
 	'screen_reader:cannot tell:no-pgrep'; do
 	rest=${case#*:}
 	new_guest
@@ -1222,7 +1222,7 @@ said=$(answer screen_reader reader=on GUEST_FAULT=reader)
 bad screen_reader 'is off now' reader=on READER_WAIT=1
 said=$(answer screen_reader reader=on GUEST_FAULT=reader READER_OWNER=root)
 case $said in 'bad: screen_reader: its setting belongs to root'*) ;; *) fail "a setting of root's: $said" ;; esac
-broken screen_reader 'set to start' "mkdir home/tester/.config; printf '[ScreenReader]\nEnabled=true\n' >home/tester/.config/kaccessrc"
+broken screen_reader 'set to start' "mkdir -p home/tester/.config; printf '[ScreenReader]\nEnabled=true\n' >home/tester/.config/kaccessrc"
 broken installer_gone '/usr/lib/vesper/keep-screen-reader' 'touch usr/lib/vesper/keep-screen-reader'
 broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'
 broken identity 'cannot read the kernel' ': >proc/cmdline'
@@ -1240,12 +1240,12 @@ live_says() {
 	cat "$guest/dev/ttyS1"
 }
 new_guest
+rm "$guest/home/tester/.config/vesper-welcomerc"
 mkdir -p "$guest/home/tester/.local/share/sddm"
 echo 'startplasma said this' >"$guest/home/tester/.local/share/sddm/wayland-session.log"
 said=$(live_says login1)
 case $said in *'lost: welcome'*'only in its own part'*'the session said 1'*'startplasma said'*) ;; *) fail "no Welcome: $said" ;; esac
 case $said in *drkonqi* | *'on: welcome'*) fail "no Welcome: $said" ;; esac
-mkdir "$guest/home/tester/.config"
 echo Shown=1 >"$guest/home/tester/.config/vesper-welcomerc"
 said=$(live_says login1 | tr '\n' ' ')
 [ "$said" = 'on: live on: welcome ' ] || fail "one login: $said"

@@ -238,7 +238,7 @@ jobs:
 
   # The weekly check has nobody watching it.
   weekly-report:
-    needs: [check, rust, rust-deny, deb, settings-qml]
+    needs: [check, rust, rust-units, rust-deny, deb, settings-qml]
     if: ${{ !cancelled() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     permissions:
