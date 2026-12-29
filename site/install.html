@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<!-- install.html
+
+     Help: getting Vesper onto a computer, for somebody who has never installed a system. From the
+     USB stick to the first start, alone or beside Windows.
+
+     Author: Kayyleb
+     Created: 2026-12-29
+     License: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install Vesper: USB stick, trying it, alone or beside Windows</title>
+<meta name="description" content="How to put Vesper on a USB stick, try it without changing your computer, and install it alone or beside Windows, step by step.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eceef1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17181b" media="(prefers-color-scheme: dark)">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="assets/vesper-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="index.html" aria-label="VesperOS, to the front page">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/vesper-dark.svg">
+        <img src="assets/vesper-light.svg" alt="" width="27" height="24">
+      </picture>
+      <span>VesperOS</span>
+    </a>
+    <nav aria-label="Site">
+      <ul role="list">
+        <li><a href="index.html#get">Get it</a></li>
+        <li><a href="https://github.com/Kayyleb/VesperOS">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="section">
+<div class="wrap prose">
+  <p class="eyebrow">Help</p>
+  <h1>Install Vesper</h1>
+  <p class="lede">You need a computer, a USB stick and about an hour. You can try Vesper from the stick first;
+    that changes nothing on the computer.</p>
+
+  <div class="panel">
+    <p><strong>There is no release yet,</strong> so there is nothing to download. Until then this page is for people who
+      <a href="https://github.com/Kayyleb/VesperOS#try-it">build the image themselves</a>. Installing has been
+      tested in virtual machines, not yet on real computers: use one that you can do without.</p>
+  </div>
+
+  <nav aria-label="On this page">
+    <ol>
+      <li><a href="#before">Before you start</a></li>
+      <li><a href="#stick">Make the USB stick</a></li>
+      <li><a href="#start">Start from the stick</a></li>
+      <li><a href="#try">Try it</a></li>
+      <li><a href="#install">Install it</a></li>
+      <li><a href="#first">The first start</a></li>
+    </ol>
+  </nav>
+
+  <section aria-labelledby="before">
+    <h2 id="before">1. Before you start</h2>
+    <ul>
+      <li><strong>Copy your files somewhere else,</strong> to another disk or to another computer. Installing
+        changes the disk, and a wrong click or a power cut can cost everything on it.</li>
+      <li><strong>The computer:</strong> a PC with a 64-bit Intel or AMD processor. The installer asks for at least
+        15&nbsp;GB of room on the disk; more is better. Macs with Apple&rsquo;s own processors don&rsquo;t work.</li>
+      <li><strong>The stick:</strong> 8&nbsp;GB or more. Everything on it is deleted.</li>
+      <li><strong>If Windows stays on the computer,</strong> have its BitLocker recovery key at hand. Windows may ask for it after
+        another system was started, also if you never turned BitLocker on yourself. It is often in your Microsoft account:
+        look there <em>before</em> you go on, and write it down.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="stick">
+    <h2 id="stick">2. Make the USB stick</h2>
+    <p>Copying the <code>.iso</code> file onto the stick isn&rsquo;t enough. A small program has to write it:</p>
+    <ul>
+      <li><strong>Windows:</strong> <a href="https://rufus.ie">Rufus</a>. Choose the stick, choose the file, press Start.
+        When it asks how to write the image, choose <strong>DD Image</strong>.</li>
+      <li><strong>Mac or Linux:</strong> <a href="https://github.com/FedoraQt/MediaWriter">Fedora Media Writer</a>. Choose
+        &ldquo;Select .iso file&rdquo;, then the file and the stick.</li>
+    </ul>
+    <p>Look twice that it is the stick you chose. Afterwards Windows may offer to format the stick: say no. It just can&rsquo;t read
+      what is on it now.</p>
+  </section>
+
+  <section aria-labelledby="start">
+    <h2 id="start">3. Start from the stick</h2>
+    <ul>
+      <li><strong>From Windows:</strong> plug the stick in. Hold <kbd>Shift</kbd> while you click Restart in the Start menu,
+        then choose &ldquo;Use a device&rdquo; and the stick.</li>
+      <li><strong>Otherwise:</strong> switch the computer on and press the key for its boot menu again and again, often
+        <kbd>F12</kbd>, <kbd>F11</kbd>, <kbd>F9</kbd> or <kbd>Esc</kbd>. If the stick is there twice, choose the entry with
+        &ldquo;UEFI&rdquo;.</li>
+    </ul>
+    <p>Secure Boot can stay on.</p>
+  </section>
+
+  <section aria-labelledby="try">
+    <h2 id="try">4. Try it</h2>
+    <p>After a while the desktop is there, with a window that offers to install Vesper or to try it first. Look whether Wi-Fi, sound,
+      the touchpad and the screen work. Take your time: nothing is written to the computer&rsquo;s disk, and what you change is gone
+      when you switch off.</p>
+    <figure>
+      <img src="assets/install-welcome.png" alt="The Welcome to Vesper window on the desktop, with the buttons Install Vesper and Try it first" width="1280" height="800" loading="lazy">
+      <figcaption>The desktop from the stick.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="install">
+    <h2 id="install">5. Install it</h2>
+    <p>Plug a laptop in. Then choose <strong>Install Vesper</strong> in that window or on the desktop. The installer asks for your language, where you live (for the clock)
+      and your keyboard. Then comes the page that matters, <strong>Partitions</strong>. Look at the top first: with more than one
+      disk, choose the right one there.</p>
+
+    <h3>Only Vesper on this computer</h3>
+    <p>Choose <strong>Erase disk</strong>. This deletes everything on that disk, Windows and your files too.</p>
+
+    <h3>Beside Windows</h3>
+    <p>Choose <strong>Install alongside</strong>. Then click the biggest partition in the upper bar, which is Windows, and drag the
+      line in the lower bar: what is on its right becomes Vesper&rsquo;s.</p>
+    <figure>
+      <img src="assets/install-alongside.png" alt="The installer&rsquo;s Partitions page: Install alongside is chosen, Encrypt system is ticked with a passphrase, and two bars show the disk before and after" width="1280" height="800" loading="lazy">
+      <figcaption>Half of the disk for Windows, half for Vesper, encrypted.</figcaption>
+    </figure>
+    <p>If Windows&rsquo; partition can&rsquo;t be made smaller there, BitLocker is probably on. Cancel, go back to Windows, open
+      Disk Management, and use &ldquo;Shrink Volume&rdquo; on drive C:. Then start the installer again, choose
+      <strong>Replace a partition</strong> and click the free space.</p>
+
+    <h3>Beside another Linux</h3>
+    <p>Beside Ubuntu or Mint it goes as beside Windows. Beside Debian, Vesper needs one more small partition;
+      <a href="https://github.com/Kayyleb/VesperOS#installing-beside-another-system">the README says how</a>, and the installer
+      stops before it changes anything if that is missing.</p>
+
+    <h3>The passphrase</h3>
+    <p><strong>Encrypt system</strong> is ticked. It keeps your files from whoever finds or steals the computer, and asks for a
+      passphrase at every start. Take one that you will remember, and write it down in a safe place:
+      <strong>without it nobody can get your files back,</strong> not even we. If you don&rsquo;t want that, untick it.</p>
+
+    <h3>The rest</h3>
+    <p>On the next page you choose your name and a password. This one is for logging in, and for changes to the system. Then the installer
+      shows once more what it will do. Up to here the disk is as it was; <strong>Install</strong> begins to change it. Don&rsquo;t switch
+      the computer off until it says that it is done.</p>
+  </section>
+
+  <section aria-labelledby="first">
+    <h2 id="first">6. The first start</h2>
+    <p>Restart, and take the stick out when the screen goes dark. The computer asks for the passphrase, then for your password.</p>
+    <ul>
+      <li><strong>It starts Windows instead?</strong> Open the boot menu as in step 3 and choose
+        &ldquo;vesper&rdquo;. The same menu gets you back to Windows.</li>
+      <li><strong>It starts the stick again?</strong> Switch it off, take the stick out, switch it on.</li>
+      <li><strong>Windows shows the wrong time now?</strong> The two read the computer&rsquo;s clock differently. The
+        <a href="https://github.com/Kayyleb/VesperOS#installing-beside-another-system">README has the one command</a> that settles it.</li>
+    </ul>
+    <p>Something else went wrong? <a href="https://github.com/Kayyleb/VesperOS/issues">Tell us on GitHub</a>, with the
+      name of the computer and what you saw last.</p>
+  </section>
+</div>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <img src="assets/vesper-icon.svg" alt="" width="32" height="32">
+      <span>VesperOS</span>
+    </div>
+    <p>Source on <a href="https://github.com/Kayyleb/VesperOS">GitHub</a>.
+      Free software under the <a href="https://github.com/Kayyleb/VesperOS/blob/main/LICENSE">GPL, version 3 or later</a>.</p>
+    <p>Built on Debian and KDE Plasma; not affiliated with either project.
+      This page uses no cookies, analytics or trackers. It is hosted on GitHub Pages.</p>
+  </div>
+</footer>
+</body>
+</html>

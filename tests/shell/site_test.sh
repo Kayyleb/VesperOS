@@ -245,7 +245,7 @@ for asset in site/assets/*; do
     esac
     [ -f "$source" ] || fail "$asset has no source at $source"
     cmp -s "$asset" "$source" || fail "$asset differs from $source; copy it again"
-    grep -Fq "assets/$name" site/index.html || fail "$asset is not used by site/index.html"
+    cat site/*.html | grep -Fq "assets/$name" || fail "$asset is not used by any page"
 done
 
 # Vercel's settings: valid JSON with known keys only, and exactly this content security
@@ -285,7 +285,9 @@ for what, pattern in {"a script": r"<script\b", "an inline style sheet": r"<styl
         sys.exit(f"{page}: {what}, which the policy in {path} blocks")
 PY
 }
-vercel_check site/vercel.json site/index.html || fail 'site/vercel.json: see above'
+for page in site/*.html; do
+    vercel_check site/vercel.json "$page" || fail "site/vercel.json and $page: see above"
+done
 # vercel_rejects NAME SED [index.html]: the check must refuse the settings (or the page)
 # changed by SED.
 vercel_rejects() {
