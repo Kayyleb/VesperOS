@@ -124,8 +124,8 @@ Start the USB stick in UEFI mode (not "Legacy" or "CSM") so Vesper is added to t
 computer's boot menu next to the other system.
 
 - **Windows:** first end it with **Restart** in its Start menu, not "Shut down", which only
-  puts it to sleep: Windows could then destroy its files. The installer checks this and stops
-  before it changes anything.
+  puts it to sleep: Windows could then destroy its files. The installer stops before it
+  changes anything if it sees that. With BitLocker on it can't see it, so always use Restart.
 - **Windows, Ubuntu, Mint:** use "Install alongside", or shrink the disk in Windows first
   and choose "Replace a partition" on the free space. Vesper adds its own folder to the
   shared EFI partition and leaves Windows' fallback boot loader alone. Windows keeps the

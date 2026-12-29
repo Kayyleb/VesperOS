@@ -390,7 +390,7 @@ for choice in continue cancel; do
     windows_is sda3:14 sda4:0 sdb1:14
     [ "$choice" = continue ] || dialog_status=2
     launch "$choice"
-    message_has 'Windows on this computer is only asleep: /dev/sda3 /dev/sdb1'
+    message_has "Windows wasn't shut down completely: /dev/sda3 /dev/sdb1"
     message_has 'Click Restart in its Start menu, not Shut down'
     ! grep -q sda4 "$calls/message" || fail 'names a partition that is fine'
 done
@@ -947,11 +947,22 @@ for firmware in ("efi", "bios"):
 refused("unknown firmware", start + plan(windows, root), firmwareType="other")
 
 # Windows' partitions, and what ntfs-3g.probe says of them: 14, it is only asleep.
-def sleeping(label, *rows, states, wrong=None, **kwargs):
-    """wrong: part of the reason, or None if it goes on."""
+def todo(*jobs):
+    """The installer's list of what it is about to do, as Calamares logs it (a real run)."""
+    jobs = ("vesper-espcheck", "Managing auto-mount settings…", "Clearing all temporary mounts…", *jobs)
+    return "2026-12-29 - 10:06:34 [6]: void Calamares::JobThread::finalize()\n" + "".join(
+        ["2026-12-29 - 10:06:34 [6]:     There are %d jobs, total weight 2 \n" % len(jobs)] +
+        ['2026-12-29 - 10:06:34 [6]:     .. Job %d "%s" +wt 0.125 tot.wt 1.5 \n' % (n, job) for n, job in enumerate(jobs, 1)] +
+        ['2026-12-29 - 10:06:34 [6]:     Starting job "vesper-espcheck" ( 1 / %d ) \n' % len(jobs)])
+
+
+def sleeping(label, *rows, states, jobs, wrong=None, **kwargs):
+    """jobs: what the installer is about to do, or None if it doesn't say; wrong: part of the
+    reason, or None if it goes on."""
     for name, state in states.items():
         (disks / (name + ".state")).write_text(str(state))
-    result = check(label, start + plan(*rows), looked=["/dev/sda3"] if wrong is None else [], **kwargs)
+    text = start + todo("Clear /dev/sdb") + start + plan(*rows)  # Not the last run's.
+    result = check(label, text + ("" if jobs is None else todo(*jobs)), looked=["/dev/sda3"] if wrong is None and "targets" not in kwargs else [], **kwargs)
     if wrong is None:
         assert result is None, (label, result)
         return
@@ -959,30 +970,46 @@ def sleeping(label, *rows, states, wrong=None, **kwargs):
     assert ("Unmount" if "couldn't check" in wrong else "start Windows") in result[1], (label, result)
 
 
-c, rest = ("/dev/sda5", "", False, "ntfs"), ("/dev/sda6", "", False, "ntfs")
+c, rest, free = ("/dev/sda5", "", False, "ntfs"), ("/dev/sda6", "", False, "ntfs"), ("", "", False)
 beside = (windows, c, boot, closed, rest)
+clear, shrink = "Clear mounts for partitioning operations on /dev/sda", "Resize partition /dev/sda5"
+make = "Create new 2048MiB partition on /dev/sda (sda) with entries boot"
+other = ("Clear mounts for partitioning operations on /dev/sdb", "Create new 2048MiB partition on /dev/sdb (sdb)")
+sleep, message = "wasn't shut down completely (/dev/sda5)", "couldn't check"
 for choice in ("manual", "replace", "alongside"):
-    sleeping("awake, " + choice, *beside, states={"sda5": 0, "sda6": 0}, choice=choice)
-    sleeping("asleep, " + choice, *beside, states={"sda5": 14, "sda6": 0}, wrong="asleep (/dev/sda5)", choice=choice)
-    sleeping("asleep, BIOS, " + choice, *beside, states={"sda5": 14, "sda6": 0}, wrong="asleep", choice=choice,
-             firmwareType="bios")
-    sleeping("the second one, " + choice, *beside, states={"sda5": 0, "sda6": 14}, wrong="/dev/sda6", choice=choice)
-    # Windows goes, or is on a disk where nothing changes.
-    sleeping("formatted, " + choice, windows, ("/dev/sda5", "", True, "ntfs"), boot, closed, states={"sda5": 14}, choice=choice)
-    sleeping("on another disk, " + choice, "/dev/sdb", ("/dev/sdb1", "", False, "ntfs"), "/dev/sda", windows, boot, closed,
-             states={"sdb1": 14}, choice=choice)
-# Only "Install alongside" makes it smaller for certain.
-for state, wrong in ((13, "faults"), (15, "faults"), (16, "couldn't check"), (12, "couldn't check"), (19, "couldn't check")):
-    sleeping("state %d" % state, *beside, states={"sda5": state, "sda6": 0}, wrong=wrong, choice="alongside")
-    sleeping("state %d, manual" % state, *beside, states={"sda5": state, "sda6": 0})
-    # Open for writing, a fine one looks faulty.
-    sleeping("state %d, mounted" % state, *beside, states={"sda5": state, "sda6": 0}, wrong="couldn't check",
-             choice="alongside", targets="/media/user/Windows\n")
-sleeping("asleep, mounted", *beside, states={"sda5": 14, "sda6": 0}, wrong="asleep", targets="/media/user/Windows\n")
+    sleeping("awake, " + choice, *beside, states={"sda5": 0, "sda6": 0}, jobs=(clear, shrink, make), choice=choice)
+    sleeping("asleep, " + choice, *beside, states={"sda5": 14, "sda6": 0}, jobs=(clear, make), wrong=sleep, choice=choice)
+    sleeping("asleep, BIOS, " + choice, *beside, states={"sda5": 14, "sda6": 0}, jobs=(clear, make), wrong=sleep,
+             choice=choice, firmwareType="bios")
+    sleeping("in another language", *beside, states={"sda5": 14, "sda6": 0}, jobs=("„/dev/sda“ aushängen",), wrong=sleep)
+    sleeping("the second one, " + choice, *beside, states={"sda5": 0, "sda6": 14}, jobs=(clear, make), wrong="/dev/sda6",
+             choice=choice)
+    sleeping("formatted, " + choice, windows, ("/dev/sda5", "", True, "ntfs"), boot, closed, states={"sda5": 14},
+             jobs=(clear, make), choice=choice)
+# Windows on a disk where nothing changes, with free space there. Not even sdaa is sda.
+away = ("/dev/sda", c, free, "/dev/sdb", windows, boot, closed)
+for choice in ("erase", "manual", "replace", "alongside"):
+    sleeping("on another disk, " + choice, *away, states={"sda5": 14}, jobs=other, choice=choice)
+    sleeping("faults on another disk, " + choice, *away, states={"sda5": 13}, jobs=other, choice=choice)
+sleeping("a disk with a longer name", *away, states={"sda5": 14}, jobs=(*other, clear + "a", shrink + "0"))
+# Its disk changes too: only something deleted there, or only Windows made smaller.
+sleeping("deleted beside it", *away, states={"sda5": 14}, jobs=(*other, clear, "Delete partition /dev/sda7"), wrong=sleep)
+sleeping("made smaller", *away, states={"sda5": 14}, jobs=(*other, clear, shrink), wrong=sleep)
+sleeping("no list of jobs", *away, states={"sda5": 14}, jobs=None, wrong=sleep)
+# Only what changes itself must be without faults.
+for state, wrong in ((13, "faults"), (15, "faults"), (12, message), (16, message), (19, message)):
+    sleeping("state %d, beside it" % state, *beside, states={"sda5": state, "sda6": 0}, jobs=(clear, make))
+    for choice in ("alongside", "manual"):
+        sleeping("state %d, %s" % (state, choice), *beside, states={"sda5": state, "sda6": 0}, jobs=(clear, shrink, make),
+                 wrong=wrong, choice=choice)
+        # Open for writing, a fine one looks faulty.
+        sleeping("state %d, mounted" % state, *beside, states={"sda5": state, "sda6": 0}, jobs=(clear, make), wrong=message,
+                 choice=choice, targets="/media/user/Windows\n")
+sleeping("asleep, mounted", *beside, states={"sda5": 14, "sda6": 0}, jobs=(clear, make), wrong=sleep,
+         targets="/media/user/Windows\n")
+sleeping("fine, mounted", *beside, states={"sda5": 0, "sda6": 0}, jobs=(clear, shrink), targets=str(disks / "sda3") + "\n")
 with patch.dict(os.environ, PATH=str(work / "nothing here")):
     assert module.ntfs_state("/dev/sda5") is None
-sleeping("erase, asleep on another disk", "/dev/sdb", ("/dev/sdb1", "", False, "ntfs"), "/dev/sda", windows, boot, closed,
-         states={"sdb1": 14}, choice="erase")
 
 # Going back to choose again leaves the earlier lists in the log.
 refused("chose Debian's last", start + plan(windows, root) + plan(debian, root), looked=["/dev/sda1"])

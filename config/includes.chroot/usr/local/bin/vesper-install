@@ -153,21 +153,21 @@ list_ntfs() {
 }
 asleep=
 for dev in $(list_ntfs); do
-	# Only looks. 14: hibernated (its manual page).
+	# 14: hibernated, or not closed properly (its manual page). Nothing changes on such a one.
 	sudo -n ntfs-3g.probe --readwrite "$dev" >/dev/null 2>&1
 	[ $? -ne 14 ] || asleep="$asleep $dev"
 done
 if [ -n "$asleep" ]; then
-	kdialog --title "Install Vesper" --warningcontinuecancel "Windows on this computer is only asleep:$asleep
+	kdialog --title "Install Vesper" --warningcontinuecancel "Windows wasn't shut down completely:$asleep
 
-That is what its normal \"Shut down\" does. If the disk is changed now, Windows can destroy its files when it wakes up.
+It is probably only asleep, which is what its normal \"Shut down\" does. If the disk is changed now, Windows can destroy its files when it starts again.
 
 To install Vesper beside Windows:
 1. Click Cancel and start Windows.
 2. Click Restart in its Start menu, not Shut down.
 3. Start from the Vesper live system again.
 
-Continue only if Windows is to be erased, or if you install Vesper on another disk." \
+Continue only if this partition is to be erased, or if you install Vesper on another disk." \
 		--continue-label "Continue to the installer" || exit 0
 fi
 

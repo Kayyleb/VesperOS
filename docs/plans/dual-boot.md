@@ -87,9 +87,10 @@ disk has changed. Its log has the same layout before that, from the Summary page
      disk is still in the plan.
    - A Windows that is only asleep (Fast Startup: its normal "Shut down" hibernates) is refused
      too, if it stays and its disk changes (2026-12-29, #277). KPMcore shrinks NTFS with
-     `ntfsresize --force`, which doesn't look for it; `ntfs-3g.probe --readwrite` does, and
-     only looks. "Install alongside" also needs one without faults. `vesper-install` warns
-     before the installer opens.
+     `ntfsresize --force`, which doesn't look for it; `ntfs-3g.probe --readwrite` does. A
+     partition that is made smaller must also be without faults. Which disks and partitions
+     change is in the log too: Calamares lists all jobs before it starts the first.
+     `vesper-install` warns before the installer opens. BitLocker hides it from all of this.
    - The message says that nothing on the disks was changed, and gives the manual steps.
    - The hook fails the build if Calamares' partition module no longer has the log's texts.
    - Checked with trixie's Calamares 3.3.14 on a scratch disk in a VM (arm64, partition and
