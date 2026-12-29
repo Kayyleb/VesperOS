@@ -82,8 +82,12 @@ none "the user's file alone"
 rm /home/somebody/.config/vesper/kdeconnect-allowed
 
 # Allowed. The firewall is a stand-in: a container has none.
-mv /usr/sbin/ufw "$work/ufw"
-cat >/usr/sbin/ufw <<'FAKE'
+# Its package is a stand-in too, so that dpkg knows the file.
+mkdir -p "$work/fw/DEBIAN" "$work/fw/usr/sbin" "$work/fw/etc/ufw"
+printf 'Package: ufw\nVersion: 99\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: stand-in\n' >"$work/fw/DEBIAN/control"
+echo /etc/ufw/user.rules >"$work/fw/DEBIAN/conffiles" # As ufw's, it stays after "remove".
+: >"$work/fw/etc/ufw/user.rules"
+cat >"$work/fw/usr/sbin/ufw" <<'FAKE'
 #!/bin/sh
 case $* in
 'show added') cat /tmp/rules 2>/dev/null || : ;;
@@ -91,7 +95,10 @@ case $* in
 'allow from '*) echo "ufw allow from $3 to any app 'KDE Connect'" >>/tmp/rules ;;
 esac
 FAKE
-chmod 755 /usr/sbin/ufw
+chmod 755 "$work/fw/usr/sbin/ufw"
+dpkg-deb -b --root-owner-group "$work/fw" "$work/fw.deb" >/dev/null
+apt-get purge -y -qq ufw </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing ufw'; }
+install "$work/fw.deb"
 /usr/lib/vesper/kdeconnect-allow somebody
 as $program
 none "the firewall's side alone"
@@ -103,22 +110,28 @@ ask || : # the stand-in never takes the name
 grep -q '^program' /tmp/ran || fail 'allowed, but D-Bus does not start it'
 rm /tmp/ran
 
-# The firewall is removed: the check stays, with what it knows. Then it is back.
-mv /usr/sbin/ufw "$work/stand-in"
-mv "$work/ufw" /usr/sbin/ufw
-apt-get remove -y -qq ufw </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing ufw'; }
+# The firewall is removed: the check stays, with what it knows.
+rules() { sort -u /tmp/rules | grep -c . || :; }
+no_ufw() { apt-get remove -y -qq ufw </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing ufw'; }; }
+[ "$(rules)" -ge 4 ] || fail "allowed, but the rules are: $(cat /tmp/rules)"
+no_ufw
 [ "$(dpkg-query -W -f '${db:Status-Status}' vesper-kdeconnect)" = installed ] || fail 'removing ufw took the check along'
 guarded 'without ufw'
 /usr/lib/vesper/kdeconnect-allow --remove somebody || fail 'without ufw it can not be turned off'
 as $program
 none 'without ufw, turned off'
+# It is back, with the rules it had. Nobody needs them now.
+[ "$(rules)" -ge 4 ] || fail 'the stand-in forgot its rules'
+install "$work/fw.deb"
+[ "$(rules)" = 0 ] || fail "ufw is back, and still lets KDE Connect in: $(cat /tmp/rules)"
+# Allowed without it: it opens when it comes.
+no_ufw
 /usr/lib/vesper/kdeconnect-allow somebody || fail 'without ufw it can not be allowed'
 as $program
 grep -q '^program' /tmp/ran || fail 'allowed without ufw, but it does not start'
 rm /tmp/ran
-install ufw
-mv /usr/sbin/ufw "$work/ufw"
-mv "$work/stand-in" /usr/sbin/ufw
+install "$work/fw.deb"
+[ "$(rules)" -ge 4 ] || fail 'allowed, but the new ufw does not let KDE Connect in'
 
 # Removed, without the check: its entries hide, and nothing complains. Installed again, it still
 # needs permission.
@@ -176,6 +189,5 @@ dpkg-deb -b --root-owner-group "$work/clash" "$work/clash.deb" >/dev/null
 if dpkg -i "$work/clash.deb" >"$work/log" 2>&1; then fail 'a clash was installed'; fi
 grep -q 'trying to overwrite' "$work/log" || { cat "$work/log" >&2; fail 'another failure'; }
 debian_again 'a failed installation'
-mv "$work/ufw" /usr/sbin/ufw
 rm -rf "$work" /tmp/rules
 echo 'vesper-kdeconnect: ok'

@@ -536,11 +536,13 @@ for prog in "$wbin"/*; do
 	[ "${prog##*/}" = ufw ] || ln -s "$prog" "$bare/${prog##*/}"
 done
 rm -f "$work/home-one/log.ufw"
+mkdir -p "$machine/etc/ufw"
+: >"$machine/etc/ufw/user.rules" # What ufw keeps when it is removed, not purged.
 path=$bare
 off one 'no firewall, at first'
 wrap one 1 0
 [ "$st$ran" = 0 ] || fail "no firewall, not now: status and what ran: $st $ran"
-said one "The firewall isn't installed, so nothing keeps others" 'no firewall'
+said one "firewall (ufw) isn't installed, so unless you use another one, nothing keeps others" 'no firewall'
 off one 'no firewall, not now'
 wrap one 0 126
 [ "$st" != 0 ] || fail 'no firewall, cancelled: reported success'
@@ -557,29 +559,62 @@ wrap one 0 126 --off
 off one 'no firewall, off, prompt cancelled'
 wrap one 0 0 --off
 [ "$(ls "$grants")" = lock ] || fail "no firewall, off: still remembered: $(ls "$grants")"
-# Removed while KDE Connect was on: off all the same. Its rules come back with ufw, and go with the
-# next one who turns it off, or with the package.
+[ ! -e "$work/home-one/log.ufw" ] || fail "no firewall: called ufw: $(cat "$work/home-one/log.ufw")"
+# Removed while KDE Connect was on: off all the same. ufw's rules come back with it, and then the
+# check takes them out.
 for last in '--remove one' --remove-all; do
 	path=
 	helper one || fail 'kdeconnect-allow one'
 	path=$bare
 	# shellcheck disable=SC2086 # several arguments
-	helper $last || fail "no firewall, $last"
+	helper $last 2>&1 || fail "no firewall, $last"
 	[ "$(ls "$grants" | tr '\n' ' ')" = 'lock rules ' ] || fail "no firewall, $last: remembered: $(ls "$grants")"
 	opened "no firewall, $last" # in ufw's own files, which nothing reads
 	path=
-	# shellcheck disable=SC2086
-	helper $last || fail "the firewall is back, $last"
+	helper --check || fail "the firewall is back, $last"
 	closed "the firewall is back, $last"
 	[ "$(ls "$grants")" = lock ] || fail "the firewall is back, $last: still remembered: $(ls "$grants")"
 done
-echo 'PASS: without the firewall KDE Connect still asks, says so, and forgets no rule'
+# The package goes while ufw is gone: it says what ufw still has.
+helper one
+path=$bare
+as one env FAKE_ROOT=1 sh "$allow" --remove-all 2>"$work/err" || fail 'no firewall, --remove-all'
+grep -q 'saved rules let KDE Connect in' "$work/err" || fail "no firewall, --remove-all: said: $(cat "$work/err")"
+# Purged: there is nothing left to take out, and a rule that somebody makes later is theirs.
+rm "$machine/etc/ufw/user.rules"
+: >"$work/rules"
+as one env FAKE_ROOT=1 sh "$allow" --remove-all 2>"$work/err" && [ ! -s "$work/err" ] || fail "ufw purged: $(cat "$work/err")"
+[ "$(ls "$grants")" = lock ] || fail "ufw purged: still remembered: $(ls "$grants")"
+# Allowed without ufw, which is installed later, or anew: the rules are added, once.
+: >"$work/home-one/$mark"
+helper one && helper --check || fail 'no firewall, --check'
+on one 'no firewall, --check'
+path=
+helper --check && helper --check || fail 'a new firewall, --check'
+opened 'a new firewall'
+[ "$(cat "$grants/rules" | wc -l)" -eq 6 ] || fail "a new firewall: remembered: $(cat "$grants/rules")"
+on one 'a new firewall'
+refuses=fe80::/10
+: >"$work/rules"
+if helper --check; then fail '--check passed though a rule was refused'; fi
+refuses=
+on one 'a rule was refused'
+helper --remove one || fail 'a new firewall, --remove'
+closed 'a new firewall, off'
+rm "$work/home-one/$mark"
+if helper --check one; then fail '--check: accepted a user'; fi
+echo 'PASS: without the firewall KDE Connect still asks and says so, and the rules fit when it is back'
 # With it in /usr/sbin, which is not in a user's PATH, the wrapper sees it.
 mkdir -p "$machine/usr/sbin"
 ln -s "$wbin/ufw" "$machine/usr/sbin/ufw"
 path=$bare
 wrap one 1 0
 said one "Vesper's firewall lets devices on local networks" 'the firewall is in /usr/sbin'
+# And so does the helper, from a root shell with a user's PATH.
+helper one || fail 'the firewall is in /usr/sbin: kdeconnect-allow'
+opened 'the firewall is in /usr/sbin'
+helper --remove one || fail 'the firewall is in /usr/sbin: --remove'
+closed 'the firewall is in /usr/sbin'
 path=
 rm "$machine/usr/sbin/ufw"
 

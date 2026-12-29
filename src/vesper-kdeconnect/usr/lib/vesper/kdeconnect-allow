@@ -8,6 +8,7 @@
 #   kdeconnect-allow [USER]            for this user
 #   kdeconnect-allow --remove [USER]   no longer; the last one to go takes the rules along
 #   kdeconnect-allow --remove-all      for nobody any more (when the package is removed)
+#   kdeconnect-allow --check           the rules fit who is allowed now (when ufw was installed)
 #
 # Run as root; vesper-kdeconnect runs it through pkexec, and then USER is who ran that.
 #
@@ -19,9 +20,9 @@
 # If a rule can't be added, the user isn't let in, and rules nobody needs go again.
 #
 # Somebody may have removed the firewall. Then there is nothing to open, and only the user is
-# remembered. ufw keeps its rules when it is removed, so "rules" stays as well: they are taken
-# out the next time this has something to close with ufw back.
-# VESPER_ROOT (default empty) prefixes ufw's settings file and that folder; for tests.
+# remembered. ufw keeps its rules when it is removed (not when it is purged), so "rules" stays as
+# long as they do. When ufw comes back, --check adds what is missing or takes them out.
+# VESPER_ROOT (default empty) prefixes ufw's files and that folder; for tests.
 #
 # Author: Kayyleb
 # Created: 2026-12-21
@@ -29,32 +30,35 @@
 set -eu
 umask 022
 export LC_ALL=C
+# A root shell can have a user's PATH, without the folder that ufw is in.
+PATH=$PATH:${VESPER_ROOT:-}/usr/sbin
 
 fail() {
 	echo "kdeconnect-allow: $*" >&2
 	exit 1
 }
 usage() {
-	echo 'usage: kdeconnect-allow [--remove] [USER] | --remove-all' >&2
+	echo 'usage: kdeconnect-allow [--remove] [USER] | --remove-all | --check' >&2
 	exit 2
 }
 
 [ "$(id -u)" -eq 0 ] || fail 'run as root'
 action=allow
+uid=
 case ${1:-} in
 --remove)
 	action=remove
 	shift
 	;;
---remove-all)
-	action=remove-all
+--remove-all | --check)
+	action=${1#--}
 	shift
 	[ $# -eq 0 ] || usage
 	;;
 -*) usage ;;
 esac
 [ $# -le 1 ] || usage
-if [ "$action" != remove-all ]; then
+if [ "$action" = allow ] || [ "$action" = remove ]; then
 	who=${1:-${PKEXEC_UID:-${SUDO_UID:-}}}
 	[ -n "$who" ] || usage
 	uid=$(id -u "$who") && name=$(id -un "$who") || fail "no such user: $who"
@@ -62,6 +66,7 @@ fi
 
 dir=${VESPER_ROOT:-}/var/lib/vesper/kdeconnect
 rules=$dir/rules
+saved=${VESPER_ROOT:-}/etc/ufw/user.rules
 mkdir -p "$dir"
 # One at a time: two people may turn it on and off at once.
 exec 9>"$dir/lock"
@@ -82,7 +87,11 @@ others() {
 
 # Take out the rules added here, and forget each once it is out.
 close() {
-	[ -f "$rules" ] && firewall || return 0
+	[ -f "$rules" ] || return 0
+	if ! firewall; then
+		[ -e "$saved" ] || rm -f "$rules"
+		return 0
+	fi
 	failed=
 	for net in $(cat "$rules"); do
 		if ufw delete allow from "$net" to any app 'KDE Connect' >/dev/null; then
@@ -104,10 +113,16 @@ leave() {
 if [ "$action" = remove-all ]; then
 	close || fail 'ufw did not remove every rule'
 	rm -f "$dir"/[0-9]*
+	[ ! -f "$rules" ] || echo "kdeconnect-allow: ufw is not installed, but its saved rules let KDE Connect in from local networks. If you install it again, delete them: sudo ufw status numbered" >&2
 	exit 0
 fi
 if [ "$action" = remove ]; then
 	leave || fail 'ufw did not remove every rule'
+	exit 0
+fi
+
+if [ "$action" = check ] && { ! firewall || ! others; }; then
+	close || fail 'ufw did not remove every rule'
 	exit 0
 fi
 
@@ -121,13 +136,15 @@ if firewall; then
 else
 	nets=
 fi
-printf '%s\n' "$name" >"$dir/$uid.new"
-mv "$dir/$uid.new" "$dir/$uid"
+if [ "$action" = allow ]; then
+	printf '%s\n' "$name" >"$dir/$uid.new"
+	mv "$dir/$uid.new" "$dir/$uid"
+fi
 for net in $nets; do
 	! printf '%s\n' "$there" | grep -qF "ufw allow from $net to any app 'KDE Connect'" || continue
 	grep -qxF "$net" "$rules" 2>/dev/null || echo "$net" >>"$rules"
 	ufw allow from "$net" to any app 'KDE Connect' >/dev/null || {
-		leave || :
+		[ "$action" = check ] || leave || :
 		fail "ufw refused the rule for $net"
 	}
 done

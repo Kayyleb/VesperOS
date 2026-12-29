@@ -1,0 +1,8 @@
+# triggers
+#
+# When the firewall (ufw) is installed, updated or removed, postinst runs with "triggered".
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+interest-noawait /usr/sbin/ufw

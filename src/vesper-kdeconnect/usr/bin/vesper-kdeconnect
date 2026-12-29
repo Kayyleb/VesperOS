@@ -65,7 +65,7 @@ esac
 
 if ! "$lib/kdeconnect-daemon" --allowed; then
 	who='and Vesper'"'s firewall lets devices on local networks connect to it (ports 1714 to 1764)"
-	firewall || who="and lets devices connect to it (ports 1714 to 1764). The firewall isn't installed, so nothing keeps others on the network from trying"
+	firewall || who="and lets devices connect to it (ports 1714 to 1764). Vesper's firewall (ufw) isn't installed, so unless you use another one, nothing keeps others on the network from trying"
 	# Anything but Allow (Not Now, a closed dialog, one that couldn't open) leaves it off.
 	kdialog --title "$title" --yes-label 'Allow' --no-label 'Not Now' --yesno \
 		"KDE Connect links this computer with your phone. While it is on, it tells other devices on every network you join this computer's name, $who.
