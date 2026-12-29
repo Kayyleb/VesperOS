@@ -8,7 +8,6 @@
 [Unit]
 Description=Wait for an update that needs a restart
 PartOf=graphical-session.target
-After=graphical-session.target
 
 [Path]
 PathExists=/run/reboot-required
