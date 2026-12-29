@@ -311,16 +311,7 @@ jobs:
       - name: Install beside another system, and in the place of one
         if: needs.check.outputs.install == 'yes'
         timeout-minutes: 45
-        run: |
-          iso=$(ls -1 *.iso | head -n 1)
-          sh tests/boot/install-test.sh --replace "$iso" replace-shots >replace.log 2>&1 &
-          replace=$!
-          code=0
-          sh tests/boot/install-test.sh --beside "$iso" beside-shots || code=$?
-          wait "$replace" || code=$?
-          echo '--- in the place of an old Linux:'
-          cat replace.log
-          exit "$code"
+        run: sh tests/boot/install-pair.sh "$(ls -1 *.iso | head -n 1)" beside-shots replace-shots
 
       - name: Upload that test's screenshots and logs
         if: always() && needs.check.outputs.install == 'yes'
