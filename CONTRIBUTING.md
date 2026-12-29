@@ -7,6 +7,8 @@ Thanks for your interest in VesperOS. It is in early development.
 - **Pull requests:** please open an issue first, so we can agree on the change before you
   write it. [What a pull request needs](#pull-requests) is below. Contributions are donations to the project; read the
   [contribution terms](#contribution-terms) first.
+- **Your computer:** [docs/SETUP.md](docs/SETUP.md) takes you from a fresh computer to passing tests in a virtual
+  machine, on Linux or a Mac, and says which tests belong to which change.
 - Every change to `main` goes through a pull request that the maintainer checks before
   merging.
 - Security problems: see [SECURITY.md](SECURITY.md).
@@ -29,7 +31,8 @@ A step that doesn't apply gets its tick and the reason.
 4. **Tests:** code comes with tests that fail without it. `make lint` and `make test` pass.
 5. **Files that explain themselves:** [the header](#what-every-file-starts-with), and comments where the code needs them.
 6. **A virtual machine, for every pull request.** For anything in the image: build it and try the change there
-   (`make iso`, then `make run`). For anything else, `make test` on Debian 13 in a virtual machine is enough.
+   (`make iso`, then `make run`). For anything else, `make test` on Debian 13 in a virtual machine is enough:
+   `sh tools/vm/dev-vm.sh test` ([how to set it up](docs/SETUP.md)).
 7. **Review:** when everything else is ticked, press "Ready for review". Somebody who didn't write the change reads it. Each finding is fixed or answered in the pull request.
    A push after the review needs another look.
 8. **Merge:** the maintainer approves and merges it.
