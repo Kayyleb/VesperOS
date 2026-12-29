@@ -27,21 +27,23 @@ fail() {
 	exit 1
 }
 
-# Asked of apt, which reads all of its files: another one may say otherwise.
-state() {
+# Sets `now` (on or off), and `lists` (0: nothing looks for updates by itself). Asked of apt, which
+# reads all of its files: another one may say otherwise. Without looking it is still on: it installs
+# what Discover has found.
+look() {
 	lists=0 upgrade=0
 	settings=$(apt-config shell lists APT::Periodic::Update-Package-Lists \
 		upgrade APT::Periodic::Unattended-Upgrade enable APT::Periodic::Enable) || fail "can't read apt's settings"
 	enable=1
 	eval "$settings"
-	case $enable:$lists:$upgrade in
-	0:* | *:0:* | *:0 | *::* | *:) echo off ;;
-	*) echo on ;;
+	case $enable:$upgrade in
+	0:* | *:0 | *:) now=off ;;
+	*) now=on ;;
 	esac
 }
 
 status() {
-	now=$(state)
+	look
 	echo "security-updates: $now"
 	stamp=$root/var/lib/apt/periodic/upgrade-stamp
 	if [ -e "$stamp" ]; then
@@ -57,20 +59,22 @@ status() {
 	fi
 }
 
-# The two settings in Debian's file, and whatever else somebody wrote in it.
+# The two settings at the end of Debian's file, where they count, after whatever else is in it.
 set_to() {
 	case $1 in on) number=1 ;; off) number=0 ;; esac
 	new=$(mktemp "$root/etc/apt/vesper-security-updates.XXXXXX")
 	trap 'rm -f "$new"' EXIT
 	if [ -e "$file" ]; then
-		grep -viE '^[[:space:]]*APT::Periodic::(Update-Package-Lists|Unattended-Upgrade)[[:space:]]' "$file" >"$new" ||
+		grep -viE '^[[:space:]]*APT::Periodic::(Update-Package-Lists|Unattended-Upgrade)[[:space:]]+"[^"]*"[[:space:]]*;[[:space:]]*$' "$file" >"$new" ||
 			[ $? -eq 1 ] || fail "can't read $file"
 	fi
 	printf 'APT::Periodic::Update-Package-Lists "%s";\nAPT::Periodic::Unattended-Upgrade "%s";\n' "$number" "$number" >>"$new"
 	chmod 644 "$new"
 	mv "$new" "$file"
 	trap - EXIT
-	[ "$(state)" = "$1" ] || fail "still not $1: another file in $root/etc/apt/apt.conf.d says otherwise"
+	look
+	[ "$now" = "$1" ] && { [ "$1" = off ] || [ "${lists:-0}" != 0 ]; } ||
+		fail "still not $1: another file in $root/etc/apt/apt.conf.d says otherwise"
 }
 
 case $#:${1:-status} in

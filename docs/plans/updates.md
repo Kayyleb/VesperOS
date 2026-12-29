@@ -338,8 +338,10 @@ misses files that maintainer scripts create).
   - only `trixie-security`. Debian's own setting has the point releases too, and one of these
     changes hundreds of packages at once. A security update that needs a new package from a point
     release waits until the user installs that;
-  - 10 minutes after the start and then every four hours, at most once a day, plugged in only, not
-    on a metered connection. Debian's timers wait up to 12 hours at random and start again at every
+  - about 10 minutes after the start and then every four hours, at most once a day, plugged in only,
+    online and not on a metered connection (`updates-can-run`; apt itself looks on a metered one too,
+    and counts a day without a network as done). A network whose login page isn't filled in yet can
+    still cost a day. Debian's timers wait up to 12 hours at random and start again at every
     boot, so a computer that is on for two hours in the evening would often miss them;
   - looking for updates comes right before, from the same sources as Discover's (Debian, Brave);
   - not in the live session;
@@ -348,6 +350,8 @@ misses files that maintainer scripts create).
   - on or off is Debian's own setting (`20auto-upgrades`), so `dpkg-reconfigure
     unattended-upgrades` and other programs see the same. `vesper-security-updates on|off` changes
     it after an administrator's password; a page in Settings comes next;
+  - it removes old kernels that are no longer needed, and what an update itself made unnecessary
+    (unattended-upgrades' own setting), nothing else;
   - it never restarts the computer. `/run/reboot-required` says that an update counts from the next
     start on, and nothing in Plasma shows that yet.
 

@@ -181,7 +181,7 @@ were wrong in both directions):
 | What | When | Where |
 |---|---|---|
 | Discover's update notifier (`/etc/xdg/autostart/org.kde.discover.notifier.desktop`) through PackageKit | 5 minutes after login (PR #45), then every 24 h | Debian's mirrors and security server, Brave's apt repository |
-| Security updates (`apt-daily.timer`, `apt-daily-upgrade.timer`) through apt | 10 minutes after the start, then once a day, plugged in and not on a metered connection; not in the live session; `vesper-security-updates off` stops it (#172) | the same |
+| Security updates (`apt-daily.timer`, `apt-daily-upgrade.timer`) through apt | once a day, usually about 10 minutes after the start, plugged in and not on a metered connection; not in the live session; `vesper-security-updates off` stops it (#172) | the same |
 | The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
 | Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |

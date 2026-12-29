@@ -15,7 +15,8 @@
 #     /etc/profile.d (SDDM reads it for Wayland sessions too, and so does every login shell).
 # Not looked at: what these start in turn (a unit's own Wants=, D-Bus services, KDE's
 # background modules), except for the settings checked further down; systemd's generators;
-# the hooks of pppd and of DHCP clients (/etc/ppp, /etc/dhcp, dhcpcd); and files that one
+# the hooks of pppd and of DHCP clients (/etc/ppp, /etc/dhcp, dhcpcd); what runs at sleep and
+# shutdown (/usr/lib/systemd/system-sleep and system-shutdown); and files that one
 # program reads for itself (/etc/profile, /etc/bash.bashrc, SDDM's own session scripts).
 # Changes nothing; idempotent.
 #
@@ -215,12 +216,14 @@ missing=$(
 $missing"
 
 # What apt's timers download and install by themselves: Debian's security updates (vesper-updates)
-# and nothing else. Asked of apt itself, which knows every way to write its settings.
+# and nothing else: no other package, no removal beyond unattended-upgrades' own rules, no restart,
+# nothing at shutdown. Asked of apt itself, which knows every way to write its settings.
 if ! dump=$(apt-config dump) || [ -z "$dump" ]; then
 	bad 'apt-config dump failed'
 fi
-periodic=$(printf '%s\n' "$dump" | grep -iE '^(APT::Periodic::(Update-Package-Lists|Download-Upgradeable-Packages|Unattended-Upgrade)|Unattended-Upgrade::(Origins-Pattern|Allowed-Origins)(::[^ ]*)?) ' |
-	grep -vE ' "0*";$' | LC_ALL=C sort)
+periodic=$(printf '%s\n' "$dump" | grep -iE '^(APT::Periodic::(Update-Package-Lists|Download-Upgradeable-Packages|Unattended-Upgrade)|Unattended-Upgrade::((Origins-Pattern|Allowed-Origins)(::[^ ]*)?|Automatic-Reboot|InstallOnShutdown|Remove-Unused-Dependencies)) ' |
+	grep -viE ' "(0*|false|no|off|without|disable)";$' | LC_ALL=C sort)
+! printf '%s\n' "$dump" | grep -iE '^APT::Periodic::Enable "0+";' || bad 'apt does nothing by itself: APT::Periodic::Enable is 0'
 [ "$periodic" = 'APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Update-Package-Lists "1";
 Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' ] ||

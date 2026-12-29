@@ -79,7 +79,9 @@ APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::Download-Upgradeable-Packages "0";
 APT::Periodic::AutocleanInterval "7";
+APT::Periodic::Enable "1";
 Unattended-Upgrade "";
+Unattended-Upgrade::Automatic-Reboot "false";
 Unattended-Upgrade::Origins-Pattern "";
 Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
 EOF
@@ -253,10 +255,13 @@ reject 'an empty tree' 'is this the image?'
 new_root aptly
 for line in 'APT::Periodic::Unattended-Upgrade "always";' 'apt::periodic::Download-Upgradeable-Packages "10";' \
 	'Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename},label=Debian";' \
-	'Unattended-Upgrade::Allowed-Origins:: "Brave Software:stable";'; do
+	'Unattended-Upgrade::Allowed-Origins:: "Brave Software:stable";' 'Unattended-Upgrade::Automatic-Reboot "true";' \
+	'Unattended-Upgrade::InstallOnShutdown "true";' 'Unattended-Upgrade::Remove-Unused-Dependencies "1";'; do
 	{ cat "$work/apt.good"; echo "$line"; } >"$work/apt"
 	reject "apt with $line" "and nothing else, but has: " "$line"
 done
+{ cat "$work/apt.good"; echo 'APT::Periodic::Enable "0";'; } >"$work/apt"
+reject 'apt with everything off' 'apt does nothing by itself'
 for missing in Update-Package-Lists Unattended-Upgrade Origins-Pattern::; do
 	grep -v "::$missing " "$work/apt.good" >"$work/apt"
 	reject "apt without $missing" "and nothing else, but has: "

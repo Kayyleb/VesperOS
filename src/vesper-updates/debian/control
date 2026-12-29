@@ -24,4 +24,6 @@ Description: Security updates that install by themselves, for Vesper
  computer is plugged in and not on a metered connection. All other updates
  are left to the user, who finds them in Discover.
  .
- The command vesper-security-updates turns this off and on again.
+ The command vesper-security-updates turns this off and on again. Do that rather
+ than removing this package: unattended-upgrades may stay, and then installs
+ all of Debian's updates, as it does on Debian.

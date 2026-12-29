@@ -1,8 +1,8 @@
 #!/bin/sh
 # security_updates_test.sh
 #
-# The command vesper-security-updates, in a folder that stands in for the system, with a fake
-# apt-config. That the updates really come, and only the right ones, is in
+# The command vesper-security-updates, and updates-can-run, which says when, in a folder that stands
+# in for the system, with a fake apt-config and other commands. That the updates really come, and only the right ones, is in
 # tests/packages/vesper-updates.sh.
 #
 # Author: Kayyleb
@@ -38,11 +38,11 @@ is() { [ "$(run | sed -n 1p)" = "security-updates: $1" ] || fail "$2: $(run)"; }
 is off 'without any setting'
 [ "$(run status | sed -n '2,$p')" = 'last-done: never
 restart-needed: no' ] || fail "nothing happened yet: $(run)"
-printf '// Debian'"'"'s file\nAPT::Periodic::Update-Package-Lists "1";\napt::periodic::unattended-upgrade "1";\nAPT::Periodic::AutocleanInterval "7";\n' >"$conf/20auto-upgrades"
+printf '// Debian'"'"'s file\nAPT::Periodic::Update-Package-Lists "1";\napt::periodic::unattended-upgrade "1" ;\nAPT::Periodic::Update-Package-Lists "1"; APT::Periodic::AutocleanInterval "7";\n' >"$conf/20auto-upgrades"
 run off
 is off 'after off'
 [ "$(cat "$conf/20auto-upgrades")" = '// Debian'"'"'s file
-APT::Periodic::AutocleanInterval "7";
+APT::Periodic::Update-Package-Lists "1"; APT::Periodic::AutocleanInterval "7";
 APT::Periodic::Update-Package-Lists "0";
 APT::Periodic::Unattended-Upgrade "0";' ] || fail "the file after off: $(cat "$conf/20auto-upgrades")"
 run on
@@ -62,7 +62,7 @@ echo 'PASS: on, off, and what it says'
 
 for line in 'APT::Periodic::Enable "0";' 'APT::Periodic::Update-Package-Lists "0";' 'APT::Periodic::Unattended-Upgrade "0";'; do
 	echo "$line" >"$conf/99local"
-	is off "$line in a later file"
+	case $line in *Lists*) is on "$line: what Discover finds still installs" ;; *) is off "$line in a later file" ;; esac
 	if run on 2>"$work/err"; then fail "on in spite of $line"; fi
 	grep -q 'another file in .* says otherwise' "$work/err" || fail "it says: $(cat "$work/err")"
 done
@@ -93,3 +93,31 @@ defaults = tree.parse(sys.argv[1]).find("action/defaults")
 assert {d.tag: d.text for d in defaults} == {"allow_any": "auth_admin", "allow_inactive": "auth_admin", "allow_active": "auth_admin_keep"}
 END
 echo 'PASS: only with an administrator'"'"'s password'
+
+# When: a fake NetworkManager, up or not, online or not, metered or not.
+mkdir -p "$root/proc"
+printf '#!/bin/sh\n[ "$*" = "is-active --quiet NetworkManager.service" ] && [ "$NM" = yes ]\n' >"$work/bin/systemctl"
+printf '#!/bin/sh\n[ "$ONLINE" = yes ]\n' >"$work/bin/nm-online"
+printf '#!/bin/sh\n[ -n "$METERED" ] && echo "u $METERED"\n' >"$work/bin/busctl"
+chmod +x "$work/bin/systemctl" "$work/bin/nm-online" "$work/bin/busctl"
+when() { # EXPECTED UPTIME NM ONLINE METERED
+	echo "$2 1000.00" >"$root/proc/uptime"
+	code=0
+	PATH="$work/bin:$PATH" VESPER_ROOT="$root" NM=$3 ONLINE=$4 METERED=$5 \
+		sh src/vesper-updates/usr/lib/vesper/updates-can-run >"$work/out" 2>&1 || code=$?
+	[ "$code" = "$1" ] || fail "updates-can-run, $2 s after the start, NetworkManager $3, online $4, metered $5: $code, $(cat "$work/out")"
+}
+when 1 299.99 yes yes 4
+when 0 300.00 yes yes 4
+when 0 9000.10 yes yes 2
+when 0 9000.10 yes yes 0
+when 1 9000.10 yes yes 1
+when 1 9000.10 yes yes 3
+when 1 9000.10 yes no 4
+when 0 9000.10 yes yes ''
+when 0 9000.10 no no 1
+for unit in apt-daily apt-daily-upgrade; do
+	grep -qx 'ExecCondition=/usr/lib/vesper/updates-can-run' "src/vesper-updates/usr/lib/systemd/system/$unit.service.d/10-vesper.conf" ||
+		fail "$unit doesn't ask whether it can run"
+done
+echo 'PASS: online, not metered, and not right after the start'

@@ -85,6 +85,6 @@ done
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 apt-get purge -y -qq vesper-updates </dev/null >/dev/null 2>&1
-[ ! -e /etc/apt/apt.conf.d/86vesper-security-updates ] || fail 'left behind after purging'
+[ ! -e /etc/apt/apt.conf.d/51vesper-security-updates ] || fail 'left behind after purging'
 rm -r "$work"
 echo 'vesper-updates: ok'
