@@ -25,7 +25,9 @@ MADE = tuple((re.compile(path), re.compile(contents, re.DOTALL)) for path, conte
     (r'/scripts/[\w-]+/ORDER', rb'(/scripts/[\w./-]+ "\$@"\n|\[ -e /conf/param\.conf \] && \. /conf/param\.conf\n)*'),
     (r'/conf/arch\.conf', rb'DPKG_ARCH=\w+\n'),
     (r'/etc/ld\.so\.cache', rb'glibc-ld\.so\.cache.*'),
-    (r'/etc/nsswitch\.conf', rb'hosts: files dns\n'),  # live-boot's hook
+    # live-boot's hook, and plymouth's, which looks up root.
+    (r'/etc/nsswitch\.conf', rb'(hosts: files dns\n)?(passwd: files\n)?'),
+    (r'/etc/passwd', rb'root:x:0:0:root:/root:/bin/sh\n'),
     # depmod's index of the drivers that were copied.
     (r'/usr/lib/modules/[^/]+/modules\.((alias|dep|symbols)(\.bin)?|devname|softdep|weakdep)', rb'(?!#!).*'),
 ))
