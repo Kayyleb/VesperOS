@@ -39,7 +39,8 @@
 # only after SDDM has refused it.
 #
 # Not tried here: real firmware, Secure Boot, BIOS, other languages and keyboards, a network
-# during the install, a partition of the old system kept for /home, real Windows (BitLocker, a disk it has not let go
+# during the install, an encrypted partition replaced, one of the old system kept for /home, its
+# folder on the EFI partition and its entry in the firmware, real Windows (BitLocker, a disk it has not let go
 # of), more than one kernel. It needs /dev/kvm: without it an install takes hours.
 #
 # OUTDIR: a screenshot of every page and every 30 s (NN-name.png), timings.txt,
@@ -303,7 +304,7 @@ pick_partition() {
 		for height in 530 540 520 550 510; do
 			mark calamares
 			monitor "click 950 $height"
-			if await 5 calamares 'doReplacePartition for device'; then
+			if await 5 calamares 'doReplacePartition for device +"[^"]*"'; then
 				has calamares 'doReplacePartition for device +"/dev/vda5"' || fail 'the click picked another partition than the old Linux'
 				return
 			fi
@@ -355,21 +356,23 @@ partitions() {
 		shot not-encrypted
 		keys esc alt-v tab # Close what Cancel may have asked, and go back to the first choice.
 	done
-	if [ -n "$beside" ]; then
+	if [ -n "$beside" ] && [ -z "$replace" ]; then
 		passphrase_beside
 		return
 	fi
+	same='InstallChoice Config::Erase "erase"'
+	[ -z "$replace" ] || same='doReplacePartition for device +"[^"]*"'
 	for try in 1 2 3 none; do
 		[ "$try" != none ] || fail 'the installer did not take the passphrase'
 		mark calamares
 		secret passphrase
 		keys tab
-		# Calamares takes the two as soon as they are the same, and is deaf for a moment
-		# then. If that is before the last letter, the first one lacks it.
+		# Calamares plans the disk again as soon as the two are the same, and is deaf for a
+		# moment then. If that is before the last letter, the first one lacks it.
 		secret passphrase start
 		sleep 1
-		if ! has calamares 'InstallChoice Config::Erase "erase"'; then secret passphrase last; else mark calamares; fi
-		! await 10 calamares 'InstallChoice Config::Erase "erase"' || break
+		if ! has calamares "$same"; then secret passphrase last; else mark calamares; fi
+		! await 10 calamares "$same" || break
 		shot passphrases-differ
 		keys ctrl-a backspace shift-tab ctrl-a backspace
 	done
@@ -377,8 +380,7 @@ partitions() {
 	shot encrypted
 }
 
-# With "Install alongside" and "Replace a partition" the log says nothing when the two are the same, so Alt+N has to show
-# it. If they are not, it types an "n" into the field, which is emptied then. But the page
+# With "Install alongside" the log says nothing when the two are the same, so Alt+N has to show it. If they are not, it types an "n" into the field, which is emptied then. But the page
 # may also only be slow, and then a second try types into the next one, where all can read it:
 # no pictures from there until users has put that right. It goes back a page if need be.
 passphrase_beside() {
@@ -411,8 +413,8 @@ users() {
 			note "live: the Users page needs try $try"
 			mark calamares
 			keys alt-b
-			if [ -n "$beside" ]; then
-				# Calamares has forgotten which partition it was.
+			if [ -n "$beside" ] && [ -z "$replace" ]; then
+				# Calamares has forgotten which partition to shrink. (One to replace it keeps.)
 				await 10 calamares "InstallChoice $choice" || fail 'the installer did not go back a page'
 				pick_partition
 			fi
@@ -558,7 +560,7 @@ shot installer
 next_page location 'LocaleConfiguration::fromLanguageAndLocation'
 next_page keyboard 'guessLocaleKeyboardLayout'
 partitions
-[ -n "$beside" ] || next_page users 'No password supplied'
+{ [ -n "$beside" ] && [ -z "$replace" ]; } || next_page users 'No password supplied'
 users
 check_plan
 note "live: ready to install after $(since) s"

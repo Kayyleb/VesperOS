@@ -317,9 +317,11 @@ check_neighbour() (
 		}
 		$1 in was { if ($0 != was[$1]) print "partition " $1 " was " was[$1] " and is " $0; next }
 		start() < end || start() + size() > room { print "partition " $1 " is not in the room for Vesper: " $0 }
+		{ end = start() + size(); used += size() }
 		END {
 			for (number in was) if (!(number in is)) print "partition " number " is gone"
 			if (seen != count + 2) print seen " partitions"
+			if (old != "" && used < 0.99 * long[old]) print "Vesper has only " used " of the " long[old] " sectors of the old one"
 		}') || wrong 'cannot compare the partitions'
 	[ -z "$said" ] || wrong "$said"
 	said=$(cd "$root/boot/efi" && printf '%s\n' "$neighbour_efi" | sha256sum -c - 2>&1) || wrong "on the EFI partition: $said"
