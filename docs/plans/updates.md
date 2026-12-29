@@ -376,9 +376,11 @@ misses files that maintainer scripts create).
     (unattended-upgrades' own setting), nothing else;
   - it never restarts the computer. `/run/reboot-required` says that an update counts from the next
     start on. A notification says so once in a session (`vesper-restart-notice`, #276) and stays until
-    it is closed; its button opens Plasma's question about restarting. Settings, Updates shows it too;
-  - Debian leaves that file for a new kernel, not for libraries. Services that use an updated library
-    are mostly restarted by its package; apps that are open keep the old one until they are closed.
+    it is closed; its button opens Plasma's question, which restarts after 30 seconds unless it is
+    canceled, as in the launcher. Settings, Updates shows it too;
+  - Debian leaves that file for a new kernel and by a few packages (D-Bus, for example), not for most
+    libraries. Some libraries' packages restart the services that use them; apps that are open keep
+    the old one until they are closed.
     `needrestart` would find these, but in the terminal, and it restarts services on its own. Left as
     it is: apps close at the latest when somebody logs out.
 

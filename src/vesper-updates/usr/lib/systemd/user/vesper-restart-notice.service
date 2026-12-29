@@ -8,6 +8,8 @@
 [Unit]
 Description=Say that an update needs a restart
 PartOf=graphical-session.target
+# Here, not in the path unit: that one is started before any session, and the two would wait for each other.
+After=graphical-session.target
 
 [Service]
 Type=exec

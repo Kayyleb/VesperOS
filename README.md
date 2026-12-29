@@ -86,8 +86,8 @@ called **Vesper**.
   you installed with. Vesper doesn't hibernate; sleep works as usual.
 - **Updates:** Debian's security updates install by themselves, once a day, while the computer is
   plugged in and not on a metered connection. All others wait for you in Discover.
-  A switch in Settings, Updates, leaves the security updates to you as well. The computer never
-  restarts by itself: a notification says when an update needs it.
+  A switch in Settings, Updates, leaves the security updates to you as well. An update never
+  restarts the computer: a notification says when one is needed, and you choose when.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests
