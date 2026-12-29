@@ -36,12 +36,15 @@ launcher = Path('usr/bin/vesper-settings')
 appearance = launcher.with_name('vesper-appearance')
 file_search = qml.with_name('FileSearch.qml')
 about = qml.with_name('About.qml')
+updates = qml.with_name('Updates.qml')
+own_page = qml.with_name('OwnPage.qml')
 vesper_switch = qml.with_name('VesperSwitch.qml')
 desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
 qt = Path('usr/lib/x86_64-linux-gnu/qt6')
 kcms = qt / 'plugins/plasma/kcms'
 engine = qt / 'plugins/plasma5support/dataengine/plasma_engine_executable.so'
-programs = ('qml6', 'kcmshell6', 'systemsettings', 'plasma-discover', 'flock', 'vesper-file-search', 'vesper-about')
+programs = ('qml6', 'kcmshell6', 'systemsettings', 'plasma-discover', 'flock', 'vesper-file-search', 'vesper-about',
+            'vesper-security-updates')
 modules = ('QtCore', 'QtQuick/Controls', 'QtQuick/Dialogs', 'QtQuick/Layouts', 'org/kde/kirigami',
            'org/kde/plasma/plasma5support', 'org/kde/plasma/workspace/dbus')
 
@@ -94,10 +97,11 @@ class Settings(unittest.TestCase):
         command = function('command')
         branch = r'if\s*\(\s*id\s*===\s*"([^"]+)"\s*\)\s*return\s+"([^"]+)"\s*;\s*'
         self.assertCountEqual(re.findall(branch, command),
-                              [('all', 'systemsettings'), ('updates', 'plasma-discover --mode update')])
+                              [('all', 'systemsettings'), ('discover', 'plasma-discover --mode update')])
         self.assertRegex(command, '^' + '(?:' + branch + '){2}' + r'return\s+"kcmshell6 "\s*\+\s*id\s*;?$')
         self.assertRegex(function('open'),
-                         r'^if\s*\(\s*id\s+in\s+ownPages\s*\)\s*return\s+showOwn\(\s*ownPages\[id\]\s*\)\s*;\s*'
+                         r'^if\s*\(\s*id\s*===\s*"updates"\s*&&\s*!has\("securityupdates"\)\s*\)\s*id\s*=\s*"discover"\s*;\s*'
+                         r'if\s*\(\s*id\s+in\s+ownPages\s*\)\s*return\s+showOwn\(\s*ownPages\[id\]\s*\)\s*;\s*'
                          r'opened\+\+;\s*'
                          r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 & '
                          r'sleep 3; kill -0 \$! 2>/dev/null \|\| wait \$! # " \+ opened \+ " " \+ id\);$')
@@ -134,7 +138,8 @@ class Settings(unittest.TestCase):
                                 ('volume', 'kcm_pulseaudio'), ('dark mode', 'kcm_colors'),
                                 ('date time', 'kcm_clock'), ('battery', 'kcm_powerdevilprofilesconfig'),
                                 ('browser', 'kcm_componentchooser'), ('file search', 'filesearch'),
-                                ('indexing', 'filesearch'), ('version', 'about'), ('memory', 'about'), ('zzzz', None)]:
+                                ('indexing', 'filesearch'), ('version', 'about'), ('memory', 'about'),
+                                ('security', 'updates'), ('zzzz', None)]:
             with self.subTest(query=query):
                 q = squash(query)
                 first = next((t['id'] for t in tiles if q in squash(t['name']) or q in squash(t['keywords'])), None)
@@ -185,9 +190,14 @@ class Settings(unittest.TestCase):
         add('usr/bin/vesper-file-search')
         self.assertNotIn('filesearch', run())
         add('usr/bin/vesper-file-search', 0o755)
+        add('usr/bin/vesper-security-updates', 0o755)
+        self.assertEqual(run()[-3:], ['securityupdates', 'updates', 'filesearch'])
+        (root / 'usr/bin/vesper-security-updates').unlink()
         add('usr/bin/plasma-discover', 0o755)
         add('usr/bin/systemsettings', 0o755)
-        self.assertEqual(run()[-3:], ['updates', 'filesearch', 'all'])
+        self.assertEqual(run()[-4:], ['discover', 'updates', 'filesearch', 'all'])
+        add('usr/bin/vesper-security-updates', 0o755)
+        self.assertEqual(run()[-5:], ['discover', 'securityupdates', 'updates', 'filesearch', 'all'])
 
     def test_only_installed_tiles(self):
         shown = re.search(r'shownTiles: tiles\.filter\((.*?)\)\n', source, re.S)
@@ -221,7 +231,7 @@ class Settings(unittest.TestCase):
 
     def test_build_hook(self):
         root = work / 'image root'
-        for path in (qml, file_search, about, vesper_switch, launcher, appearance, desktop):
+        for path in (qml, file_search, updates, about, own_page, vesper_switch, launcher, appearance, desktop):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
             shutil.copy2(package / path, root / path)
 
@@ -283,8 +293,8 @@ class Settings(unittest.TestCase):
         run_hook('keep each tile on one line')
         (root / qml).write_text(source)
 
-        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, about, vesper_switch, launcher, appearance, baloo, distro,
-                     desktop]:
+        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, updates, about, own_page,
+                     vesper_switch, launcher, appearance, baloo, distro, desktop]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')
                 try:

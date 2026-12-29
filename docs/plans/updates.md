@@ -62,7 +62,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
-| `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance`, `vesper-about` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out. Also `kinfocenter` and `pciutils`, for a button and a line of the About page |
+| `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance`, `vesper-about` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out. `vesper-updates` too, without which Updates is Discover. Also `kinfocenter` and `pciutils`, for a button and a line of the About page |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, when Discover first looks for updates, and that updates keep edited settings files without asking. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
 | `vesper-updates` | Debian's security updates install by themselves (#172): what, when, and `vesper-security-updates`, which turns it off and on | `unattended-upgrades`; `powermgmt-base` and `python3-gi`, with which it sees a battery and a metered connection |
@@ -349,11 +349,11 @@ misses files that maintainer scripts create).
   - a shutdown waits for the package that is just being installed, not for all of them;
   - on or off is Debian's own setting (`20auto-upgrades`), so `dpkg-reconfigure
     unattended-upgrades` and other programs see the same. `vesper-security-updates on|off` changes
-    it after an administrator's password; a page in Settings comes next;
+    it after an administrator's password, and so does the switch in Settings, Updates;
   - it removes old kernels that are no longer needed, and what an update itself made unnecessary
     (unattended-upgrades' own setting), nothing else;
   - it never restarts the computer. `/run/reboot-required` says that an update counts from the next
-    start on, and nothing in Plasma shows that yet.
+    start on; so far only Settings, Updates shows that (#276).
 
 ### 5. Testing the update path
 

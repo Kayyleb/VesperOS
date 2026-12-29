@@ -4,7 +4,7 @@
 // on, with a button that copies it for a bug report. The lines come from vesper-about, which
 // leaves out whose computer it is. KDE's own page, which shows more, is one button away.
 //
-// Main.qml pushes it from the About tile and pops it on back().
+// Main.qml shows it; the frame is OwnPage.qml.
 //
 // Author: Kayyleb
 // Created: 2026-12-28
@@ -16,17 +16,12 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.plasma5support as P5Support
 
-Kirigami.ScrollablePage {
+OwnPage {
     id: page
 
     title: "About"
 
-    // Main.qml pops the page; and opens a KDE settings page by id.
-    signal back()
-    signal openSettingsPage(string id)
-
-    // Bound by Main.qml: whether this is the window's current page, and whether KDE's page is there.
-    property bool current: false
+    // Bound by Main.qml: whether KDE's page is there.
     property bool moreInstalled: true
 
     // What vesper-about said: its text, and its lines as { name, value }.
@@ -45,44 +40,11 @@ Kirigami.ScrollablePage {
             source.connectSource("vesper-about");
     }
 
-    function focusBack() {
-        backButton.forceActiveFocus();
-    }
-
     function copy() {
         clipboard.text = page.text;
         clipboard.selectAll();
         clipboard.copy();
         copied = true;
-    }
-
-    Keys.onEscapePressed: page.back()
-
-    // In a small window it is longer than the view. The keyboard moves it: Back shows the
-    // beginning, the buttons the end, and the arrows and Page keys everything between.
-    function scroll(by) {
-        const view = page.flickable;
-        const top = view.originY - view.topMargin;
-        const end = view.originY + view.contentHeight + view.bottomMargin - view.height;
-        view.contentY = Math.max(top, Math.min(end, view.contentY + by));
-    }
-    Keys.onPressed: event => {
-        const line = Kirigami.Units.gridUnit * 2;
-        const by = {
-            [Qt.Key_Up]: -line,
-            [Qt.Key_Down]: line,
-            [Qt.Key_PageUp]: line - page.flickable.height,
-            [Qt.Key_PageDown]: page.flickable.height - line
-        }[event.key];
-        if (by === undefined)
-            return;
-        page.scroll(by);
-        event.accepted = true;
-    }
-    // Kirigami's own Back (Alt+Left, a mouse's back button) goes the same way as ours.
-    onBackRequested: event => {
-        event.accepted = true;
-        page.back();
     }
 
     P5Support.DataSource {
@@ -100,27 +62,6 @@ Kirigami.ScrollablePage {
         id: clipboard
         visible: false
         textFormat: TextEdit.PlainText
-    }
-
-    header: QQC2.ToolBar {
-        contentItem: RowLayout {
-            QQC2.ToolButton {
-                id: backButton
-                text: "Back"
-                icon.name: "go-previous"
-                display: QQC2.AbstractButton.TextBesideIcon
-                onClicked: page.back()
-                onVisualFocusChanged: if (visualFocus)
-                    page.scroll(-Infinity)
-                Keys.onReturnPressed: page.back()
-                Keys.onEnterPressed: page.back()
-            }
-            Kirigami.Heading {
-                text: page.title
-                level: 2
-                Layout.fillWidth: true
-            }
-        }
     }
 
     ColumnLayout {

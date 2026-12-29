@@ -56,7 +56,8 @@ tiles() {
 }
 all=$(sed -n 's/^[[:space:]]*{ id: "\([^"]*\)".*/\1/p' /usr/share/vesper/settings/Main.qml | sort | tr '\n' ' ')
 # Each recommended package has one tile (kinfocenter a button of About), and nothing it depends on brings any of them.
-# vesper-search's tile is File Search: that package is another job's, so its command stands in for it.
+# vesper-search's tile is File Search and vesper-updates' page Updates: these packages are other jobs', so
+# their commands stand in for them.
 optional='bluedevil kinfocenter kscreen plasma-discover plasma-nm plasma-pa powerdevil'
 their_tiles='kcm_bluetooth|kcm_kscreen|kcm_networkmanagement|kcm_powerdevilprofilesconfig|kcm_pulseaudio|filesearch|updates'
 without=$(printf '%s' "$all" | tr ' ' '\n' | grep -vxE "$their_tiles" | tr '\n' ' ')
@@ -95,13 +96,13 @@ is_set KDE LookAndFeelPackage org.vesper.desktop
 # With them, as in the image, whose own check then finds everything.
 # shellcheck disable=SC2086 # one word per package
 install $optional
-cp "$repo/src/vesper-search/data/vesper-file-search" /usr/bin/
+cp "$repo/src/vesper-search/data/vesper-file-search" "$repo/src/vesper-updates/usr/bin/vesper-security-updates" /usr/bin/
 shown=$(tiles)
 [ "$shown" = "$all" ] || fail "with the recommended packages it shows [$shown], not [$all]"
 sh "$repo/config/hooks/live/0420-vesper-settings.hook.chroot" || fail "the image's check of Settings"
 
 # Removing any of them leaves Settings, without that tile.
-rm /usr/bin/vesper-file-search
+rm /usr/bin/vesper-file-search /usr/bin/vesper-security-updates
 # shellcheck disable=SC2086
 apt-get purge -y -qq $optional </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing the recommended packages'; }
 dpkg-query -W -f '${db:Status-Status}\n' vesper-settings | grep -qx installed || fail 'Settings went with a package it only recommends'

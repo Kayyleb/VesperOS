@@ -2,8 +2,8 @@
 //
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
-// System Settings, unchanged; File Search and About open Vesper's own pages (FileSearch.qml,
-// About.qml) in this window. Nothing in KDE is hidden or patched.
+// System Settings, unchanged; File Search, Updates and About open Vesper's own pages
+// (FileSearch.qml, Updates.qml, About.qml) in this window. Nothing in KDE is hidden or patched.
 //
 // Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
@@ -44,7 +44,7 @@ Kirigami.ApplicationWindow {
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
 
     // id: a KDE settings page (kcm_*) opened with kcmshell6, a special command, or
-    // "filesearch" and "about" (Vesper's pages, in this window).
+    // "filesearch", "updates" and "about" (Vesper's pages, in this window).
     // keywords: other words people search for. One tile per line (the build hook reads it).
     readonly property var tiles: [
         { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network", keywords: "wifi wireless internet ethernet vpn hotspot" },
@@ -63,7 +63,7 @@ Kirigami.ApplicationWindow {
         { id: "kcm_componentchooser", name: "Default Apps", icon: "preferences-desktop-default-applications", keywords: "browser email applications open with" },
         { id: "kcm_notifications", name: "Notifications", icon: "preferences-desktop-notification", keywords: "alerts do not disturb" },
         { id: "filesearch", name: "File Search", icon: "preferences-desktop-baloo", keywords: "search indexing index files documents text content launcher baloo vesper privacy" },
-        { id: "updates", name: "Updates", icon: "system-software-update", keywords: "upgrade software packages" },
+        { id: "updates", name: "Updates", icon: "system-software-update", keywords: "upgrade software packages security automatic discover" },
         { id: "about", name: "About", icon: "help-about", keywords: "system version build information hardware processor memory bug report" },
         { id: "all", name: "All settings", icon: "preferences-system", keywords: "more advanced kde system settings" }
     ]
@@ -73,19 +73,25 @@ Kirigami.ApplicationWindow {
     // Qt gives a list that is not a JS array, so it is copied first.
     readonly property var words: Array.prototype.slice.call(argv)
     readonly property int installedAt: words.indexOf("--installed")
-    readonly property var shownTiles: tiles.filter(t => installedAt < 0
-                                                        || words.indexOf(t.id, installedAt + 1) > 0)
+    readonly property var shownTiles: tiles.filter(t => has(t.id))
     onShownTilesChanged: page.refill()
+
+    function has(word) {
+        return installedAt < 0 || words.indexOf(word, installedAt + 1) > 0;
+    }
 
     function command(id) {
         if (id === "all")
             return "systemsettings";
-        if (id === "updates")
+        if (id === "discover")
             return "plasma-discover --mode update";
         return "kcmshell6 " + id;
     }
 
     function open(id) {
+        // The page is about the package vesper-updates. Without it, Updates is Discover.
+        if (id === "updates" && !has("securityupdates"))
+            id = "discover";
         if (id in ownPages)
             return showOwn(ownPages[id]);
         // Detached, so the page stays when this window closes. The shell looks again after three
@@ -98,7 +104,7 @@ Kirigami.ApplicationWindow {
     property int opened: 0
 
     // Vesper's own pages, by their tile's id.
-    readonly property var ownPages: ({ filesearch: fileSearch, about: about })
+    readonly property var ownPages: ({ filesearch: fileSearch, updates: updates, about: about })
 
     function showOwn(own) {
         if (pageStack.currentItem === own)
@@ -136,11 +142,21 @@ Kirigami.ApplicationWindow {
         onOpenSettingsPage: id => root.open(id)
     }
 
+    Updates {
+        id: updates
+        visible: false
+        current: root.pageStack.currentItem === updates
+        discoverInstalled: root.has("discover")
+        onCurrentChanged: root.ownMoved("updates", current)
+        onBack: root.closeOwn(updates)
+        onOpenSettingsPage: id => root.open(id)
+    }
+
     About {
         id: about
         visible: false
         current: root.pageStack.currentItem === about
-        moreInstalled: root.installedAt < 0 || root.words.indexOf("kcm_about-distro", root.installedAt + 1) > 0
+        moreInstalled: root.has("kcm_about-distro")
         onCurrentChanged: root.ownMoved("about", current)
         onBack: root.closeOwn(about)
         onOpenSettingsPage: id => root.open(id)
@@ -171,7 +187,7 @@ Kirigami.ApplicationWindow {
             if (data["exit code"] === 0)
                 return;
             const id = source.slice(source.lastIndexOf(" ") + 1);
-            const tile = root.tiles.find(t => t.id === id);
+            const tile = id === "discover" ? { name: "Discover" } : root.tiles.find(t => t.id === id);
             root.showPassiveNotification((tile ? tile.name : "The settings page")
                                          + " could not be opened. It may have been removed, or be broken.", "long");
         }

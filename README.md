@@ -33,7 +33,8 @@ called **Vesper**.
   a login theme picked in System Settings takes precedence.
 - **Settings:** a Vesper Settings window in the dock, with search and tiles for everyday
   settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
-  Each tile opens KDE's page for it; "All settings" opens KDE System Settings. About shows the
+  Most tiles open KDE's page for it; "All settings" opens KDE System Settings. Updates has the
+  switch for automatic security updates and leads to Discover. About shows the
   version, the build and the hardware, and copies them for a bug report. File Search
   shows which search the launcher uses and lets you try Vesper's own.
 - **Switching appearance:** the accent from Settings, Colors & Accent (pick the Vesper
@@ -83,7 +84,7 @@ called **Vesper**.
   you installed with. Vesper doesn't hibernate; sleep works as usual.
 - **Updates:** Debian's security updates install by themselves, once a day, while the computer is
   plugged in and not on a metered connection. All others wait for you in Discover.
-  `vesper-security-updates off` in a terminal leaves the security updates to you as well.
+  A switch in Settings, Updates, leaves the security updates to you as well.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests

@@ -33,7 +33,8 @@ Depends:
 # One tile each: Bluetooth, Display, Updates, Wi-Fi & Network, Sound and Power; with
 # kinfocenter one button of the About page, and with pciutils its Graphics line. Whoever
 # removes one loses that, not Settings. The File Search page runs vesper-search's
-# vesper-file-search, so it goes with that package.
+# vesper-file-search, so it goes with that package. Without vesper-updates the Updates tile opens
+# Discover.
 Recommends:
  bluedevil,
  kinfocenter,
@@ -44,6 +45,7 @@ Recommends:
  plasma-pa,
  powerdevil,
  vesper-search (>= 0.1.19),
+ vesper-updates,
 Description: Vesper Settings, everyday settings in one window
  A short, searchable list of the settings people need most: network, sound,
  displays, colors, power, updates. Each opens KDE's own page for it, and all of

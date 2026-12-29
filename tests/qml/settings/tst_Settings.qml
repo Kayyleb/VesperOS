@@ -91,7 +91,7 @@ Item {
 
             function test_page_that_fails_data() {
                 return [{ tag: "ends with an error", id: "kcm_colors", name: "Colors & Accent" },
-                        { tag: "no program", id: "updates", name: "Updates" }]
+                        { tag: "no program", id: "discover", name: "Discover" }]
             }
             function test_page_that_fails(row) {
                 app.open(row.id)
