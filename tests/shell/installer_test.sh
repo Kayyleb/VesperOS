@@ -49,8 +49,8 @@ printf '# tzdb\nSH\t-1555-00542\tAtlantic/St_Helena\nUS\t+404251-0740023\tAmeric
 session=usr/lib/live/config/2000-vesper-session
 mkdir -p "$baseline/usr/bin" "$baseline/$(dirname "$session")"
 cp -p "$includes/$session" "$baseline/$session"
-touch "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
-chmod +x "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
+touch "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config" "$baseline/usr/bin/ntfs-3g.probe"
+chmod +x "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config" "$baseline/usr/bin/ntfs-3g.probe"
 
 # Exercise the real renderer when available. Otherwise supply a blank PNG with
 # the SVG's dimensions so the hook can still be tested without librsvg.
@@ -872,7 +872,7 @@ run_case 'installer: rejects a later duplicate mount step with vesper-espcheck a
 run_case 'installer: rejects unpackfs before mount' reject_hook unpack-first "install steps don't start"
 run_case 'installer: rejects a misplaced existing vesper-espcheck' reject_hook misplaced-espcheck "install steps don't start"
 run_case 'installer: rejects a plan check after the partition step' reject_hook late-plan "install steps don't start"
-for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" \
+for file in usr/local/bin/vesper-install usr/bin/kdialog usr/bin/ntfs-3g.probe "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" \
     etc/calamares/modules/vesper-espcheck-plan.conf etc/calamares/modules/partition.conf \
     etc/calamares/modules/shellprocess_vesper_crypttab.conf etc/calamares/modules/shellprocess_vesper_unlock_check.conf; do
     run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"

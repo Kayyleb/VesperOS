@@ -85,6 +85,11 @@ disk has changed. Its log has the same layout before that, from the Summary page
    - "Erase disk" goes on without a list, but a list is checked: Calamares only takes back
      the choices on the disk being erased, so a mount point given in Manual mode on another
      disk is still in the plan.
+   - A Windows that is only asleep (Fast Startup: its normal "Shut down" hibernates) is refused
+     too, if it stays and its disk changes (2026-12-29, #277). KPMcore shrinks NTFS with
+     `ntfsresize --force`, which doesn't look for it; `ntfs-3g.probe --readwrite` does, and
+     only looks. "Install alongside" also needs one without faults. `vesper-install` warns
+     before the installer opens.
    - The message says that nothing on the disks was changed, and gives the manual steps.
    - The hook fails the build if Calamares' partition module no longer has the log's texts.
    - Checked with trixie's Calamares 3.3.14 on a scratch disk in a VM (arm64, partition and

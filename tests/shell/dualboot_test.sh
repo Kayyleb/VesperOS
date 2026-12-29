@@ -56,6 +56,10 @@ case $tool in
             exit "$lsblk_status"
         elif [ "$#" = 3 ] && [ "$1" = -rnpo ] && [ "$2" = PKNAME ] && [ "$3" = "$medium_source" ]; then
             awk -v source="$3" '$1 == source {print $2}' "$disks/rows"
+        elif [ "$*" = '-rnpo NAME,PKNAME,FSTYPE' ]; then
+            # Whole disks have only a name; Windows' partitions are in this file.
+            printf '/dev/sda  \n/dev/sda1 /dev/sda vfat\n'
+            cat "$disks/ntfs" 2>/dev/null || :
         elif [ "$#" = 3 ] && [ "$1" = -dnro ] && [ "$2" = PTTYPE ]; then
             printf %s "$3" >"$calls/asked"
             [ -s "$calls/table" ] || exit 1
@@ -92,6 +96,7 @@ case $tool in
         # into place.
         case $1:$# in
             mount:*|umount:*) exec "$@" ;;
+            ntfs-3g.probe:3) exec "$@" ;;
             tee:2)
                 case $2 in "$VESPER_LOCALE_CONF.new"|"$VESPER_LOCALE_CONF.shipped.new") ;; *) bad_call "$@" ;; esac
                 [ "$tee_status" = 0 ] || exit 1
@@ -105,6 +110,10 @@ case $tool in
                 exec "$@" ;;
             *) bad_call "$@" ;;
         esac ;;
+    ntfs-3g.probe)
+        # Its exit code: what the case says about this partition.
+        [ "$#" = 2 ] && [ "$1" = --readwrite ] || bad_call "$@"
+        exit "$(cat "$disks/${2##*/}.state")" ;;
     timedatectl)
         [ "$*" = 'show --property=Timezone --value' ] || bad_call "$@"
         [ -n "$live_zone" ] || exit 1
@@ -162,7 +171,7 @@ case $tool in
 esac
 SH
 chmod +x bin/stub
-for tool in lsblk findmnt sudo timedatectl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
+for tool in lsblk findmnt sudo ntfs-3g.probe timedatectl mount umount sleep kdialog calamares-install-debian grub-install debconf-set-selections; do
     ln -s stub "bin/$tool"
 done
 
@@ -360,6 +369,38 @@ run_launcher || fail 'launcher returned non-zero'
 [ "$(cat "$calls/devices")" = /dev/sda1 ] || fail 'did not check the partition again'
 rmdir "$mount_dir" "${mount_dir%/*}"
 unlink "$TMPDIR/vesper-espcheck.abc123"
+
+# Windows' partitions, and what ntfs-3g.probe says of each: 14, it is only asleep.
+windows_is() {
+    for state do
+        name=${state%:*}
+        printf '/dev/%s /dev/%s ntfs\n' "$name" "${name%?}" >>"$disks/ntfs"
+        echo "${state#*:}" >"$disks/${state%:*}.state"
+    done
+}
+# sdz is the live medium's disk.
+for states in '' 'sda3:0 sda4:0' 'sda3:15' 'sda3:13 sda4:12' 'sda3:19' 'sdz2:14'; do
+    new_launcher_case "Windows is not asleep ($states)"
+    # shellcheck disable=SC2086 # words
+    windows_is $states
+    launch silent
+done
+for choice in continue cancel; do
+    new_launcher_case "Windows is asleep ($choice)"
+    windows_is sda3:14 sda4:0 sdb1:14
+    [ "$choice" = continue ] || dialog_status=2
+    launch "$choice"
+    message_has 'Windows on this computer is only asleep: /dev/sda3 /dev/sdb1'
+    message_has 'Click Restart in its Start menu, not Shut down'
+    ! grep -q sda4 "$calls/message" || fail 'names a partition that is fine'
+done
+new_launcher_case 'Windows is asleep, and cancelled: no more questions'
+windows_is sda3:14
+partition /dev/sda1 "$gpt" debian
+dialog_status=2
+launch cancel /dev/sda1
+message_has 'only asleep'
+echo 'PASS: the launcher says that Windows is only asleep'
 
 new_launcher_case 'a signal while the probe is being mounted'
 partition /dev/sda1 "$gpt" debian
@@ -781,7 +822,7 @@ for name, config in (("sda1", "EFI/debian/grub.cfg"), ("sda3", "EFI/Microsoft/x"
 
 def plan(*rows):
     """A partition list as Calamares logs it: (device, mount point, will be formatted), and
-    "secret" for an encrypted one. A text starts another disk."""
+    "secret" for an encrypted one or "ntfs" for one of Windows. A text starts another disk."""
     text = "2026-12-24 - 00:29:50 [6]:     Building partition information map \n"
     if not isinstance(rows[0], str):
         rows = ("/dev/sda", *rows)
@@ -790,9 +831,11 @@ def plan(*rows):
             text += '2026-12-24 - 00:29:50 [6]:     .. partitions on "%s" \n' % row
             continue
         device, mount_point, claimed, *secret = row
+        fs = "ntfs" if secret == ["ntfs"] else "fat32"
+        secret = secret == ["secret"]
         text += ('2026-12-24 - 00:29:50 [6]:     ..  mapping for "%s" "%s" \n     partlabel :   "" \n'
-                 '     mountPoint: :   "%s" \n     fs: :   "fat32" \n     claimed :   "%s" \n'
-                 % (device, device or "New Partition", mount_point, str(claimed).lower()))
+                 '     mountPoint: :   "%s" \n     fs: :   "%s" \n     claimed :   "%s" \n'
+                 % (device, device or "New Partition", mount_point, fs, str(claimed).lower()))
         if secret:
             text += '     luksMapperName: :   "" \n'
     return text + "2026-12-24 - 00:29:50 [6]:     Something else \n"
@@ -903,6 +946,44 @@ for firmware in ("efi", "bios"):
             passes("an old table, " + choice, start + plan(efi, boot, closed), choice=choice, table=table, firmwareType=firmware)
 refused("unknown firmware", start + plan(windows, root), firmwareType="other")
 
+# Windows' partitions, and what ntfs-3g.probe says of them: 14, it is only asleep.
+def sleeping(label, *rows, states, wrong=None, **kwargs):
+    """wrong: part of the reason, or None if it goes on."""
+    for name, state in states.items():
+        (disks / (name + ".state")).write_text(str(state))
+    result = check(label, start + plan(*rows), looked=["/dev/sda3"] if wrong is None else [], **kwargs)
+    if wrong is None:
+        assert result is None, (label, result)
+        return
+    assert "Nothing on your disks was changed" in result[0] and wrong in result[1], (label, result)
+    assert ("Unmount" if "couldn't check" in wrong else "start Windows") in result[1], (label, result)
+
+
+c, rest = ("/dev/sda5", "", False, "ntfs"), ("/dev/sda6", "", False, "ntfs")
+beside = (windows, c, boot, closed, rest)
+for choice in ("manual", "replace", "alongside"):
+    sleeping("awake, " + choice, *beside, states={"sda5": 0, "sda6": 0}, choice=choice)
+    sleeping("asleep, " + choice, *beside, states={"sda5": 14, "sda6": 0}, wrong="asleep (/dev/sda5)", choice=choice)
+    sleeping("asleep, BIOS, " + choice, *beside, states={"sda5": 14, "sda6": 0}, wrong="asleep", choice=choice,
+             firmwareType="bios")
+    sleeping("the second one, " + choice, *beside, states={"sda5": 0, "sda6": 14}, wrong="/dev/sda6", choice=choice)
+    # Windows goes, or is on a disk where nothing changes.
+    sleeping("formatted, " + choice, windows, ("/dev/sda5", "", True, "ntfs"), boot, closed, states={"sda5": 14}, choice=choice)
+    sleeping("on another disk, " + choice, "/dev/sdb", ("/dev/sdb1", "", False, "ntfs"), "/dev/sda", windows, boot, closed,
+             states={"sdb1": 14}, choice=choice)
+# Only "Install alongside" makes it smaller for certain.
+for state, wrong in ((13, "faults"), (15, "faults"), (16, "couldn't check"), (12, "couldn't check"), (19, "couldn't check")):
+    sleeping("state %d" % state, *beside, states={"sda5": state, "sda6": 0}, wrong=wrong, choice="alongside")
+    sleeping("state %d, manual" % state, *beside, states={"sda5": state, "sda6": 0})
+    # Open for writing, a fine one looks faulty.
+    sleeping("state %d, mounted" % state, *beside, states={"sda5": state, "sda6": 0}, wrong="couldn't check",
+             choice="alongside", targets="/media/user/Windows\n")
+sleeping("asleep, mounted", *beside, states={"sda5": 14, "sda6": 0}, wrong="asleep", targets="/media/user/Windows\n")
+with patch.dict(os.environ, PATH=str(work / "nothing here")):
+    assert module.ntfs_state("/dev/sda5") is None
+sleeping("erase, asleep on another disk", "/dev/sdb", ("/dev/sdb1", "", False, "ntfs"), "/dev/sda", windows, boot, closed,
+         states={"sdb1": 14}, choice="erase")
+
 # Going back to choose again leaves the earlier lists in the log.
 refused("chose Debian's last", start + plan(windows, root) + plan(debian, root), looked=["/dev/sda1"])
 passes("chose Debian's first", start + plan(debian, root) + plan(windows, root), looked=["/dev/sda3"])
@@ -940,6 +1021,32 @@ if os.path.isdir("/proc/self/fd"):
         assert module.log_file() == str(log)
 PY
 echo 'PASS: Calamares refuses a planned ESP with a Debian boot loader before a disk changes'
+echo 'PASS: Calamares refuses to change the disk of a Windows that is only asleep'
+
+# The real tools: a partition with the file that a hibernated Windows leaves.
+if (PATH=${PATH#"$work/bin:"}:/usr/sbin:/sbin; command -v mkntfs && command -v ntfscp && command -v ntfs-3g.probe) >/dev/null; then
+    label='a real NTFS partition'
+    (
+        PATH=${PATH#"$work/bin:"}:/usr/sbin:/sbin
+        truncate -s 20M "$work/awake.img"
+        mkntfs -q -Q -F "$work/awake.img" >/dev/null 2>&1 || fail mkntfs
+        cp "$work/awake.img" "$work/asleep.img"
+        { printf hibr; head -c 100000 /dev/zero; } >"$work/hiberfil.sys"
+        ntfscp -q "$work/asleep.img" "$work/hiberfil.sys" /hiberfil.sys || fail ntfscp
+        PYTHONPATH="$work/python" python3 -B - "$job" "$work" <<'PY'
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location("espcheck", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+states = [module.ntfs_state(f"{sys.argv[2]}/{name}.img") for name in ("awake", "asleep")]
+assert states == [module.NTFS_FINE, module.NTFS_ASLEEP], states
+PY
+    ) || exit 1
+    echo 'PASS: the real ntfs-3g.probe tells a hibernated partition from another'
+else
+    echo 'SKIP: a real NTFS partition (ntfs-3g is not installed)'
+fi
 
 esp=$VESPER_ROOT/boot/efi
 packages=$VESPER_ROOT/usr/lib
