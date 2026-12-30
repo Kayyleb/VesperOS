@@ -80,7 +80,7 @@ Not in the prototype: running-app dots/indicators, magnification, hover highligh
 - Empty state: text `No matches for "<q>" in the index.` 14px Sub, padding 18px 14px 22px (AI row still shows below when AI is on).
 - Footer: padding 11px 20px, 1px top border, 12px Sub, space-between. Left `↑ ↓ to move · Enter to open`. Right `N result(s) · X.X ms · M demo items indexed` (ms = filter timing, shown after first keystroke).
 
-**Keyboard**: Enter runs the selected item. Esc closes. Grid mode: Left/Right +-1, Up/Down +-6 (one row), clamped, no wrap. List mode: Up/Down move with wrap. Mouse hover sets selection. Typing resets selection to 0. Tab order and PageUp/Down are undefined. Running a Setting opens Settings on the matching page; "Toggle dark mode" flips mode; other items show a toast.
+**Keyboard**: Enter runs the selected item. Esc closes. Grid mode: Left/Right +-1, Up/Down +-6 (one row), clamped, no wrap. List mode: Up/Down move with wrap. Mouse hover sets selection. Typing resets selection to 0. Tab and Shift+Tab go through the categories, then Files and Power, and round again; Down from the last row of apps reaches Files and Power too, Up goes back. PageUp/Down are undefined. Running a Setting opens Settings on the matching page; "Toggle dark mode" flips mode; other items show a toast.
 
 **Toast** (prototype stub): top 46, centered, padding 10px 18px, pill, 13px, Panel solid, 1px Border, shadow `0 10px 30px`; auto-hides after 2400 ms. Not needed in production.
 

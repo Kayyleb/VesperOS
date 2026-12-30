@@ -257,9 +257,9 @@ assert keys[:len(tokens('if (inputMethodComposing) { return; }'))] == tokens('if
 switch = body(keys, 'switch (event.key)')
 locate(switch, 'case Qt.Key_Return: case Qt.Key_Enter: win.runSelected(); event.accepted = true; break;')
 locate(switch, 'case Qt.Key_Escape: win.dismiss(); event.accepted = true; break;')
-locate(switch, 'default: event.accepted = win.moveSelection(event.key)')
+locate(switch, 'default: event.accepted = win.moveSelection(event.key, event.isAutoRepeat)')
 assert not {'Key_Left', 'Key_Right', 'Key_Up', 'Key_Down'}.intersection(switch), 'arrows must reach moveSelection'
-move = body(window, 'function moveSelection(key)')
+move = body(window, 'function moveSelection(key, repeated)')
 listing = body(move, 'if (searching)')
 locate(listing, 'const n = resultCount')
 locate(listing, '''if (key === Qt.Key_Down) { selected = (selected + 1) % n; }
@@ -303,6 +303,7 @@ pointer = body(window, 'function pointerAt(position)')
 if shutil.which('node'):
     js = """
         let selected = 4, chosen = false, hit = 1, lastPointer = {x: -1, y: -1};
+        const search = {forceActiveFocus() {}};
         function itemIndexAt() { return hit; }
         function pointerAt(position) { POINTER_BODY }
         let searching = true, resultsCurrent = false, rowsCurrent = false, enterPending = false, resultCount = 5;
@@ -575,6 +576,15 @@ for scheme in schemes:
     low, high = sorted((luminance(accent), luminance(text)))
     contrast = (high + 0.05) / (low + 0.05)
     assert contrast >= 4.5, f'{scheme.stem}: text on the accent has contrast {contrast:.1f}'
+
+# "Files" closes the launcher before it opens the folder. The other way round nothing opens on
+# Wayland, which only a real session shows.
+files = qml.split('id: filesButton\n')[1].split('id: powerButton\n')[0]
+code = re.sub(r'//.*', '', files)
+assert 0 < code.index('win.dismiss()') < code.index('Qt.openUrlExternally(')
+
+# A held Enter presses a button once.
+assert 'if (!event.isAutoRepeat) {\n                                (onFiles ? filesButton : powerButton).click();' in qml
 
 # The names in the last column stay clear of the scroll bar.
 assert 'QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: gridBar }' in qml

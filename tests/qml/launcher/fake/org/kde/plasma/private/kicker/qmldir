@@ -11,3 +11,4 @@ DashboardWindow 0.1 DashboardWindow.qml
 RootModel 0.1 RootModel.qml
 RunnerModel 0.1 RunnerModel.qml
 Results 0.1 Results.qml
+AppsModel 0.1 AppsModel.qml
