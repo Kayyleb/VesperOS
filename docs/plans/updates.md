@@ -399,7 +399,36 @@ misses files that maintainer scripts create).
   menu.
 - Not covered: a power cut while GRUB itself is being written, on a computer without UEFI. There
   GRUB reads its parts from `/boot`, without the file system's journal, and may find them half
-  written. A USB stick with Vesper is the way back.
+  written. A USB stick with Vesper is the way back (next point).
+- A Vesper that doesn't start any more, whatever the reason: `vesper-repair` in the live session, "Repair
+  Vesper" in the launcher (#280). It finishes the update, makes the startup files of every kernel, writes the
+  boot loader and makes the menu. What it has to get
+  right, and what people get wrong by hand:
+  - an encrypted disk is opened under the name in the system's own `/etc/crypttab`. Under
+    another name, `update-initramfs` leaves the passphrase question out of the startup files. It
+    looks into each of them afterwards;
+  - `/run` of the live session stays outside. With it, packages would start and stop the live
+    session's services;
+  - it runs `grub-install` itself. The packages (`dpkg-reconfigure`) say that all is well when the boot
+    loader could not be written, and without UEFI they ask which disk it belongs on (#281). Without
+    UEFI it writes where GRUB is already, whichever system's GRUB that is, as each update of the package
+    does. Where something else is, for example Windows' start of the disk, it asks first;
+  - nothing stops it in the middle, because half a boot loader is worse than an old one: not Ctrl+C, and
+    not closing the window. The terminal kills what runs in it, so the repair runs as a service of its own
+    (`systemd-run --pty`). Tried by closing the window; sending signals doesn't show it. While it runs a
+    second one doesn't start, and switching off waits for it, for 15 minutes at most;
+  - it looks for Vesper without writing anything, because another system on the computer may only
+    be asleep. After a power cut `mount -o ro,noload` isn't enough for that: the kernel tidies up all the
+    same, without the journal, and breaks the file system. A read-only loop device keeps it
+    from that. What can't be read that way is only opened after a yes.
+
+  It doesn't mend a damaged file system beyond what each start does (`fsck -p`), and says so.
+  Tried on small Debian 13 machines in QEMU, repaired from a second system: encrypted ones (arm64, UEFI)
+  whose systemd was half updated and whose startup files were gone, also under another name in
+  crypttab; ones whose power was cut in an update and that nobody started in between; and one without
+  UEFI (amd64) without its startup files, menu and GRUB's own files, also with a foreign start of the
+  disk. All started again. Not tried:
+  btrfs, beside Windows, and Vesper's own live session on a real computer.
 
 ### 5. Testing the update path
 
@@ -420,8 +449,8 @@ Every release, in CI:
    with screenshots, and check the user's changes survived. The live-ISO boot test stays
    a separate gate.
 3. **Failure tests (before v1):** done by hand (above, #171): an upgrade cut off at many moments, a
-   full `/boot`, booting the previous kernel (apt keeps it). Still open: repairing from the USB
-   stick. The steps go in the help pages. Releases can be stopped before promotion, and a broken
+   full `/boot`, booting the previous kernel (apt keeps it), and repairing from the USB stick
+   (#280). The steps go in the help pages. Releases can be stopped before promotion, and a broken
    release is fixed by publishing a higher version, never by deleting one.
 4. **Evidence kept:** a manifest of every `amd64` and `all` package handed from build to
    publish (not one `vesper-search` file), `lintian`, two clean builds compared before

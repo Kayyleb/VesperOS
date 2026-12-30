@@ -93,6 +93,9 @@ called **Vesper**.
   see. It doesn't overwrite other systems' boot loaders (unless you choose to format their EFI
   partition), and warns before it starts if Vesper can't share an EFI partition with a system
   already there.
+- **When it doesn't start any more:** start the USB stick and open "Repair Vesper". It finds the
+  installed Vesper, also on an encrypted disk, finishes an update that was cut off, and makes the
+  startup files, the boot loader and the boot menu again. Your own files stay as they are.
 
 Planned next: optional on-device AI. To help choose its hardware tiers,
 `python3 tools/bench/ai-bench.py` measures local models on a Linux machine and writes a report

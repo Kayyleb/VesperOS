@@ -1,0 +1,18 @@
+# vesper-repair.desktop
+#
+# The live session's "Repair Vesper", for an installed Vesper that doesn't start any more. The
+# installer removes it.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+[Desktop Entry]
+Type=Application
+Name=Repair Vesper
+Comment=For an installed Vesper that doesn't start any more
+Keywords=rescue;recovery;boot;startup;
+Exec=konsole --hold -e vesper-repair
+Icon=system-run
+Terminal=false
+Categories=System;
