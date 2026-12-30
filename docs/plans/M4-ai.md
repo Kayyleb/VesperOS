@@ -137,8 +137,9 @@ will run it; nothing does yet.
 
 ## Runtime
 
-- **A bundled, pinned llama.cpp** (`llama-server`), Vulkan by default, CUDA optional on
-  NVIDIA. Not Ollama: its stable release couldn't turn off Qwen3.5's thinking mode and
+- **llama.cpp's server as a package of ours** (`vesper-llama`, #283): Debian's source, built for Debian 13
+  with Debian's `ggml`, which brings a part for each kind of processor and one for Vulkan. So APT updates
+  it and its source is published. CUDA isn't in it (Debian's is in contrib, for later, if NVIDIA cards need it). Not Ollama: its stable release couldn't turn off Qwen3.5's thinking mode and
   couldn't load Qwen4 at launch.
 - **Endpoint:** per user, not reachable by other users or the network (a Unix socket in
   the user's runtime dir, or 127.0.0.1 with a per-session key); started on demand by a

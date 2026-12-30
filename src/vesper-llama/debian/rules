@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+# rules
+#
+# Builds llama.cpp's server, and nothing else of it: one program, with its own libraries inside and
+# Debian's ggml, which loads what fits the processor and the graphics by itself.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@ --buildsystem=cmake
+
+# LLAMA_SUBPROCESS: what its "tools" run commands with. LLAMA_OPENSSL: what it downloads models with.
+override_dh_auto_configure:
+	dh_auto_configure -- -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=OFF -DLLAMA_USE_SYSTEM_GGML=ON \
+		-DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF \
+		-DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_SUBPROCESS=OFF \
+		-DLLAMA_BUILD_IS_DEV=OFF -DLLAMA_BUILD_COMMIT=Vesper -DLLAMA_BUILD_NUMBER=$(shell sed 's/^b//' nightly-tag.txt)
+
+override_dh_auto_build:
+	dh_auto_build -- llama-server
+
+# Its tests need models. tests/packages/vesper-llama.sh starts the program.
+override_dh_auto_test:
+
+# 77 MB that nobody downloads.
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+override_dh_auto_install:
+	install -D -m 755 obj-$(DEB_HOST_MULTIARCH)/bin/llama-server debian/vesper-llama/usr/libexec/vesper-llama-server

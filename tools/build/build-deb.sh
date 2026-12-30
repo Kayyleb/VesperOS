@@ -11,8 +11,8 @@
 #              file is never packed, and leaves out one that was deleted
 #   fetch      write the source package's .orig archives: the package's files with what
 #              makes them (design/tokens.json, the generators, default-wallpapers/).
-#              vesper-search: also the crates of Cargo.lock, downloaded. vesper-icons-fluent and
-#              calamares: upstream's own archive, as pinned in tools/build/fetch-*.sh. With
+#              vesper-search: also the crates of Cargo.lock, downloaded. vesper-icons-fluent,
+#              calamares and vesper-llama: somebody else's archive, as pinned in tools/build/fetch-*.sh. With
 #              ORIG_DIR=folder, take them from that published source package instead, if they
 #              hold the same
 #   build      add src/PACKAGE/debian, run dpkg-buildpackage, then lintian, whose errors fail
@@ -45,6 +45,7 @@ source=$root/src/$package
 [ -n "$package" ] && [ -f "$source/debian/changelog" ] || die "no package src/$package/debian"
 
 pin='' # the script that fetches somebody else's archive
+type=gz # how that is compressed
 outside=''
 case $package in
 calamares) pin=fetch-calamares.sh ;;
@@ -52,6 +53,7 @@ vesper-branding)
 	outside='LICENSE design/tokens.json tools/gen/logo.py tools/gen/tokens.py tools/gen/wallpaper.py'
 	;;
 vesper-icons-fluent) pin=fetch-fluent.sh ;;
+vesper-llama) pin=fetch-llama.sh type=xz ;;
 vesper-launcher) outside='LICENSE design/tokens.json tools/gen/launcher.py tools/gen/tokens.py' ;;
 vesper-theme)
 	outside='LICENSE default-wallpapers design/tokens.json tools/default-wallpapers.py tools/gen/colorschemes.py
@@ -218,7 +220,7 @@ copyright)
 	;;
 fetch)
 	if [ -n "$pin" ]; then
-		archive=$name.orig.tar.gz
+		archive=$name.orig.tar.$type
 		if [ -n "${ORIG_DIR:-}" ]; then
 			published "$archive"
 			cp "$ORIG_DIR/$archive" "$out/$archive"
