@@ -26,6 +26,7 @@ changelog=src/$package/debian/changelog
 case $package in
 vesper-search) die "vesper-search's version is also in Cargo.toml and Cargo.lock: change all three by hand" ;;
 calamares) die "calamares has the version of Debian's package that tools/build/fetch-calamares.sh pins: change both by hand" ;;
+vesper-llama) die "vesper-llama has the version of llama.cpp that tools/build/fetch-llama.sh pins: change both by hand" ;;
 vesper-icons-fluent) die "vesper-icons-fluent has the version of the Fluent release in tools/build/fetch-fluent.sh: change both by hand" ;;
 esac
 text=$(printf '%s' "$2" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')

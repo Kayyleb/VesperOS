@@ -91,7 +91,7 @@ test:
 
 # Vesper's own packages, each a folder of src/ with a debian/ folder: build the .deb and its
 # source package in a trixie container, into dist/. What a package needs is downloaded first
-# (vesper-search's crates, Fluent's and Calamares' archives); the build runs with the network off. One
+# (vesper-search's crates, the archives of Fluent, Calamares and llama.cpp); the build runs with the network off. One
 # package only: make deb PACKAGES=vesper-search
 # What a person can get wrong (a picture git doesn't know) is checked for all of them first,
 # before anything slow.
@@ -99,7 +99,9 @@ PACKAGES ?= $(patsubst src/%/debian/changelog,%,$(wildcard src/*/debian/changelo
 DEB_RUN = docker run --rm --platform=linux/amd64 -v "$(CURDIR)":/work -w /work
 DEB_IMAGE = vesper-deb-build
 # In a loop over $$p: the image that package is built in (deb-build.Dockerfile).
-DEB_IN = $(DEB_IMAGE)$$([ $$p != calamares ] || echo -calamares)
+DEB_IN = $(DEB_IMAGE)$$(case " $(DEB_OWN) " in (*" $$p "*) echo "-$$p" ;; esac)
+# Packages with an image of their own there.
+DEB_OWN = calamares vesper-llama
 # For a new Debian revision of a published version: the folder (in this one) with that
 # version's .dsc and .orig archives, which are then used as they are. With PACKAGES.
 ORIG_DIR ?=
@@ -129,7 +131,9 @@ deb-copyright: deb-image
 deb-image:
 	mkdir -p dist
 	docker build -q --platform=linux/amd64 --target vesper -t $(DEB_IMAGE) -f tools/build/deb-build.Dockerfile tools/build >/dev/null
-	$(if $(filter calamares,$(PACKAGES)),docker build -q --platform=linux/amd64 --target calamares -t $(DEB_IMAGE)-calamares -f tools/build/deb-build.Dockerfile tools/build >/dev/null)
+	set -e; for p in $(filter $(DEB_OWN),$(PACKAGES)); do \
+		docker build -q --platform=linux/amd64 --target $$p -t $(DEB_IMAGE)-$$p -f tools/build/deb-build.Dockerfile tools/build >/dev/null; \
+	done
 
 # vesper-search's own checks (needs a Rust toolchain; CI runs them in trixie). On Linux
 # the bus tests need dbus-daemon; VESPER_SKIP_BUS_TESTS=1 skips them outside CI. The reading

@@ -1,0 +1,251 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: llama.cpp
+Source: https://github.com/ggml-org/llama.cpp
+Files-Excluded: examples/llama.android/gradle/wrapper/gradle-wrapper.jar
+                ggml/CMakeLists.txt
+                ggml/include
+                ggml/src
+                models
+                ui/apps/chat/src/lib/vendors
+Comment:
+ The source is Debian's archive of llama.cpp, unchanged; "we" below, and the
+ list of its copyrights, are from the llama.cpp package of Debian's Deep Learning
+ Team (1:1.1.0+dfsg-2).
+ .
+ We remove all of the embedded ggml except for ggml/cmake, which contains
+ functionality needed by the llama.cpp build. This is to avoid unnecessary
+ repetition of copyright statements.
+ .
+ DFSG compliance
+ ---------------
+ We remove all of the model-related files, as some where generated from
+ external sources, such as huggingface data.
+ .
+ We remove some pre-built files of the Web UI, as well as of the Android
+ sources.
+ .
+ We remove vendor libraries of the Web UI, as we don't build the UI.
+ .
+ False positives
+ ---------------
+ The following files contain the string "copyright", but these aren't
+ assertions, just part of documentation or output or other:
+  - docs/backend/CUDA-FEDORA.md
+  - examples/retrieval/README.md
+  - scripts/apple/validate-macos.sh
+
+Files: *
+Copyright: 2023-2026, The ggml authors
+License: Expat
+
+Files: common/base64.hpp
+Copyright: Placed in the public domain
+License: public-domain-1
+
+Files: gguf-py/*
+Copyright: 2023 Georgi Gerganov
+License: Expat
+
+Files: examples/llama.android/gradlew
+Copyright: 2015, the original authors
+License: Apache-2.0
+Comment: The "original authors" seem to refer to the Gradle project, where this
+ script seems to originate from. See:
+ https://github.com/gradle/gradle/blob/master/gradlew
+
+Files: scripts/install-oneapi.bat
+       examples/sycl/update-ops-doc.sh
+Copyright: 2024-2026, Intel Corporation
+License: Expat
+
+Files: tools/mtmd/legacy-models/minicpmv-convert-image-encoder-to-gguf.py
+Copyright: 2024, Google AI and The HuggingFace Team
+License: Apache-2.0
+
+Files: vendor/hash/rotate-bits/rotate-bits.h
+Copyright: 2021 William Casarin <jb55@jb55.com>
+License: Expat
+
+Files: vendor/nlohmann/*
+Copyright: 2009, Florian Loitsch <https://florian.loitsch.com/>
+           2008-2009 Bjoern Hoehrmann <bjoern@hoehrmann.de>
+           2013-2025, Niels Lohmann <https://nlohmann.me>
+           2016-2021, Even Nemerson <evan@nemerson.com>
+           2017, The Abseil authors
+License: Expat and Apache-2.0
+Comment: The copyright year for the code by the Abseil authors is not mentioned
+ in the code. I have retrieved it from the upstream repository referenced in
+ the code comment.
+
+Files: vendor/stb/*
+Copyright: Placed in the public domain
+           Alternatively: 2017, Sean Barrett
+License: public-domain-2 or Expat
+Comment:
+ ------------------------------------------------------------------------------
+ This software is available under 2 licenses -- choose whichever you prefer.
+ ------------------------------------------------------------------------------
+ ALTERNATIVE A - MIT License
+ ------------------------------------------------------------------------------
+ ALTERNATIVE B - Public Domain (www.unlicense.org)
+ ------------------------------------------------------------------------------
+
+Files: vendor/cpp-httplib/*
+Copyright: 2026 Yuji Hirose
+License: Expat
+
+Files: vendor/miniaudio/*
+Copyright: 2026, David Reid
+License: public-domain-2 or MIT-no-attribution
+Comment:
+ ------------------------------------------------------------------------------
+ This software is available under 2 licenses -- choose whichever you prefer.
+ ------------------------------------------------------------------------------
+ ALTERNATIVE A - Public Domain (www.unlicense.org)
+ ------------------------------------------------------------------------------
+ ALTERNATIVE B - MIT No Attribution
+ ------------------------------------------------------------------------------
+
+Files: vendor/sheredom/subprocess.h
+Copyright: Placed in the public domain
+License: public-domain-2
+
+Files: vendor/hash/xxhash/xxhash.*
+Copyright: 2012-2021, Yann Collet
+License: BSD-2-clause
+
+Files: debian/*
+Copyright: 2026 Kayyleb
+License: GPL-3.0-or-later
+
+License: Expat
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+
+License: MIT-no-attribution
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+
+License: BSD-2-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are
+ met:
+ .
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following disclaimer
+      in the documentation and/or other materials provided with the
+      distribution.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+License: Apache-2.0
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+ .
+ http://www.apache.org/licenses/LICENSE-2.0
+ .
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+ .
+ On Debian systems, the complete text of the Apache version 2.0 license
+ can be found in "/usr/share/common-licenses/Apache-2.0".
+
+License: public-domain-1
+ This is free and unencumbered software released into the public domain.
+ .
+ Anyone is free to copy, modify, publish, use, compile, sell, or
+ distribute this software, either in source code form or as a compiled
+ binary, for any purpose, commercial or non-commercial, and by any
+ means.
+ .
+ In jurisdictions that recognize copyright laws, the author or authors
+ of this software dedicate any and all copyright interest in the
+ software to the public domain. We make this dedication for the benefit
+ of the public at large and to the detriment of our heirs and
+ successors. We intend this dedication to be an overt act of
+ relinquishment in perpetuity of all present and future rights to this
+ software under copyright law.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+ OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ OTHER DEALINGS IN THE SOFTWARE.
+ .
+ For more information, please refer to <http://unlicense.org>
+
+License: public-domain-2
+ This is free and unencumbered software released into the public domain.
+ .
+ Anyone is free to copy, modify, publish, use, compile, sell, or distribute this
+ software, either in source code form or as a compiled binary, for any purpose,
+ commercial or non-commercial, and by any means.
+ .
+ In jurisdictions that recognize copyright laws, the author or authors of this
+ software dedicate any and all copyright interest in the software to the public
+ domain. We make this dedication for the benefit of the public at large and to
+ the detriment of our heirs and successors. We intend this dedication to be an
+ overt act of relinquishment in perpetuity of all present and future rights to
+ this software under copyright law.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+Comment: For more information, please refer to <http://unlicense.org/>
+
+License: GPL-3.0-or-later
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+ .
+ On Debian systems, the complete text of the GNU General Public License version
+ 3 can be found in "/usr/share/common-licenses/GPL-3".

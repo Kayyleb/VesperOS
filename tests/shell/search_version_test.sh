@@ -162,6 +162,13 @@ passes "another archive with a new version"
 cala=$repo/src/calamares/debian
 centry() { printf 'calamares (%s) trixie; urgency=medium\n\n -- V <v@example.invalid>  date\n\n' "$1"; }
 cpin() { printf 'TAG=%s\nSHA256=%s\n' "$1" "$2" >"$repo/tools/build/fetch-calamares.sh"; }
+llama=$repo/src/vesper-llama/debian
+g checkout -q main && branch llama && mkdir -p "$llama" && printf 'vesper-llama (1.1.0-1+deb13) trixie; urgency=medium\n\n -- V <v@example.invalid>  date\n\n' >"$llama/changelog" &&
+	printf 'TAG=1.1.0\nSHA256=1\n' >"$repo/tools/build/fetch-llama.sh" && commit llama
+passes "vesper-llama, new"
+g checkout -q main && g merge -q llama && branch lpin
+printf 'TAG=1.1.0\nSHA256=2\n' >"$repo/tools/build/fetch-llama.sh" && commit another
+refuses "another llama.cpp under the same version" "vesper-llama 1.1.0-1+deb13 needs a new version"
 g checkout -q main && branch cala && mkdir -p "$cala" && centry 3.3.14-1+deb13 >"$cala/changelog" && cpin 3.3.14 1 && commit cala
 passes "calamares, new"
 g checkout -q main && g merge -q cala

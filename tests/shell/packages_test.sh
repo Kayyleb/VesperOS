@@ -31,11 +31,12 @@ from pathlib import Path
 packages = sorted(p.parent.parent.name for p in Path("src").glob("*/debian/changelog"))
 assert packages == sorted(p.name for p in Path("src").iterdir() if not p.name.startswith(".")), "src/ without debian/"
 made = {}
-# calamares is built in the second image, which has what is in the first too.
-common, second, more = Path("tools/build/deb-build.Dockerfile").read_text().partition("\nFROM vesper AS calamares\n")
-assert second, "deb-build.Dockerfile has no image for calamares"
+# These are built in an image of their own, which has what is in the first too.
+common, *more = re.split(r"\nFROM vesper AS (\S+)\n", Path("tools/build/deb-build.Dockerfile").read_text())
+own_images = dict(zip(more[::2], more[1::2]))
+assert sorted(own_images) == ["calamares", "vesper-llama"], f"images in deb-build.Dockerfile: {sorted(own_images)}"
 # Upstream authors whose address is in their own notices, copied as they are.
-UPSTREAM = {"vinceliuice@hotmail.com"}
+UPSTREAM = {"vinceliuice@hotmail.com", "bjoern@hoehrmann.de", "evan@nemerson.com", "jb55@jb55.com"}
 # Debian's packages with a patch of ours: Debian's files, and who maintains the package there.
 PATCHED = {"calamares": "Jonathan Carter <jcc@debian.org>"}
 # Where trixie has the Plasma modules that our windows import (dpkg -S .../qml/org/kde/plasma/...).
@@ -139,7 +140,7 @@ for package in packages:
     builds = re.search(r"^Build-Depends:\n((?: .*\n)+)", control, re.M).group(1)
     builds = {re.match(r"[\w.+-]+", item.strip()).group() for item in builds.split(",") if item.strip()}
     builds = (builds - {"debhelper-compat"}) | {"debhelper", "build-essential", "lintian"}
-    image = set((common + more * (package == "calamares")).split())
+    image = set((common + own_images.get(package, "")).split())
     check(builds <= image, f"not in tools/build/deb-build.Dockerfile: {builds - image}")
 
     # What it can't work without and no tool would notice.
@@ -190,19 +191,23 @@ steps = {m.group(2): "--network none" in m.group(1)
 assert steps == {"fetch": False, "build": True, "rebuild": True, "copyright": False}, steps
 assert "for p in vesper-search; do" in make("deb", "PACKAGES=vesper-search")
 
-# calamares needs hundreds of packages more to build, so it has an image of its own, made only for it.
+# calamares needs hundreds of packages more to build, and vesper-llama some from the backports, so each has an
+# image of its own, made only for it.
 def images(*args):
     """The images made, and for each step in the container the one it runs in."""
     plan = make(*args)
     runs = re.findall(r"^\s*docker run .* (vesper-deb-build(?:\$\(.*?\))?) sh tools/build/build-deb.sh (\w+) (\S+) dist", plan, re.M)
     name = lambda word, package: subprocess.run(["sh", "-c", f"p={package}; echo {word}"], text=True, capture_output=True, check=True).stdout.strip()
-    return re.findall(r"^docker build .*--target (\w+) -t (\S+) ", plan, re.M), runs, name
+    first = re.findall(r"^docker build .*--target (\S+) -t (\S+) ", plan, re.M)
+    others = re.findall(r"^set -e; for p in ([\w -]*); do \\\n\s*docker build .*--target (\S+) -t (\S+) ", plan, re.M)
+    assert len(first) == len(others) == 1, plan
+    return first + [(p, name(others[0][2], p)) for p in others[0][0].split() if name(others[0][1], p) == p], runs, name
 
 
-for package, other in (("calamares", "-calamares"), ("vesper-theme", "")):
+for package, other in (("calamares", "-calamares"), ("vesper-llama", "-vesper-llama"), ("vesper-theme", "")):
     for goal, steps in (("deb", ["fetch", "build"]), ("deb-rebuild", ["rebuild"])):
         built, runs, name = images(goal, f"PACKAGES={package}")
-        assert built == [("vesper", "vesper-deb-build"), ("calamares", "vesper-deb-build-calamares")][:2 if other else 1], built
+        assert built == [("vesper", "vesper-deb-build"), (package, "vesper-deb-build" + other)][:2 if other else 1], built
         assert [step for _, step, _ in runs] == steps and {name(word, package) for word, _, _ in runs} == {"vesper-deb-build" + other}, runs
 built, runs, name = images("deb-copyright")
 assert built == [("vesper", "vesper-deb-build")] and name(runs[0][0], "vesper-search") == "vesper-deb-build", (built, runs)
@@ -357,30 +362,37 @@ done
 rules || fail "debian/rules, after putting the files back"
 echo 'PASS: the theme package'\''s source'
 
-# calamares: Debian's archive as it is, by its checksum, becomes the .orig.
-cala=$work/cala
+# calamares and vesper-llama: Debian's archive as it is, by its checksum, becomes the .orig.
+their_archive() { # PACKAGE FETCHER ORIG-ENDING ADDRESS
+their=$1 fetcher=$2
+cala=$work/their-$their
 mkdir -p "$cala/tools/build" "$cala/src" "$work/net"
-cp -R src/calamares "$cala/src/"
-cp tools/build/build-deb.sh tools/build/fetch-calamares.sh "$cala/tools/build/"
+cp -R "src/$their" "$cala/src/"
+cp tools/build/build-deb.sh "tools/build/$fetcher" "$cala/tools/build/"
 printf '#!/bin/sh\nfor last; do :; done\necho "$last" >>"$ASKED"\nwhile [ "$1" != -o ]; do shift; done\necho archive >"$2"\nexit "$CURL_STATUS"\n' >"$work/net/curl"
 command -v sha256sum >/dev/null 2>&1 || printf '#!/bin/sh\nshasum -a 256 "$@"\n' >"$work/net/sha256sum"
 chmod +x "$work/net/"*
-fetch() { env PATH="$work/net:$PATH" ASKED="$work/asked" CURL_STATUS=0 "$@" sh "$cala/tools/build/build-deb.sh" fetch calamares "$work/caladist" >"$work/log" 2>&1; }
-orig=$work/caladist/calamares_$(sed -n 's/^TAG=//p' tools/build/fetch-calamares.sh).orig.tar.gz
-if fetch; then fail 'fetch-calamares.sh takes other bytes than the pinned ones'; fi
-grep -q 'has SHA-256 .* expected' "$work/log" && [ -z "$(ls "$work/caladist")" ] || { cat "$work/log" >&2; fail 'fetch-calamares.sh: wrong bytes'; }
-[ "$(cat "$work/asked")" = "https://deb.debian.org/debian/pool/main/c/calamares/${orig##*/}" ] || fail "fetch-calamares.sh asked for $(cat "$work/asked")"
+fetch() { env PATH="$work/net:$PATH" ASKED="$work/asked" CURL_STATUS=0 "$@" sh "$cala/tools/build/build-deb.sh" fetch "$their" "$cala/dist" >"$work/log" 2>&1; }
+tag=$(sed -n 's/^TAG=//p' "tools/build/$fetcher")
+orig=$cala/dist/${their}_$tag.orig.tar.$3
+if fetch; then fail "$fetcher takes other bytes than the pinned ones"; fi
+grep -q 'has SHA-256 .* expected' "$work/log" && [ -z "$(ls "$cala/dist")" ] || { cat "$work/log" >&2; fail "$fetcher: wrong bytes"; }
+[ "$(cat "$work/asked")" = "$4" ] || fail "$fetcher asked for $(cat "$work/asked")"
 sum=$(echo archive | PATH="$work/net:$PATH" sha256sum | cut -d ' ' -f 1)
-sed "s/^SHA256=.*/SHA256=$sum/" tools/build/fetch-calamares.sh >"$cala/tools/build/fetch-calamares.sh"
-if fetch CURL_STATUS=7; then fail 'fetch-calamares.sh goes on after a failed download'; fi
-fetch || { cat "$work/log" >&2; fail 'build-deb.sh fetch calamares'; }
-[ "$(cat "$orig")" = archive ] || fail "calamares' .orig isn't the archive as it is"
+sed "s/^SHA256=.*/SHA256=$sum/" "tools/build/$fetcher" >"$cala/tools/build/$fetcher"
+if fetch CURL_STATUS=7; then fail "$fetcher goes on after a failed download"; fi
+fetch || { cat "$work/log" >&2; fail "build-deb.sh fetch $their"; }
+[ "$(cat "$orig")" = archive ] || fail "the .orig of $their isn't the archive as it is"
 : >"$work/asked"
-fetch && [ ! -s "$work/asked" ] || fail 'fetch-calamares.sh downloads an archive that is there'
-sed 's/^TAG=.*/TAG=9.9/' tools/build/fetch-calamares.sh >"$cala/tools/build/fetch-calamares.sh"
-if fetch; then fail 'accepts a new pin of calamares under the old version'; fi
-grep -q "tools/build/fetch-calamares.sh '9.9'" "$work/log" || fail 'a new pin of calamares: wrong message'
-echo "PASS: calamares' archive"
+fetch && [ ! -s "$work/asked" ] || fail "$fetcher downloads an archive that is there"
+sed 's/^TAG=.*/TAG=9.9/' "tools/build/$fetcher" >"$cala/tools/build/$fetcher"
+if fetch; then fail "accepts a new pin of $their under the old version"; fi
+grep -q "tools/build/$fetcher '9.9'" "$work/log" || fail "a new pin of $their: wrong message"
+echo "PASS: the archive of $their"
+}
+their_archive calamares fetch-calamares.sh gz 'https://deb.debian.org/debian/pool/main/c/calamares/calamares_3.3.14.orig.tar.gz'
+their_archive vesper-llama fetch-llama.sh xz \
+    'https://snapshot.debian.org/archive/debian/20261128T143449Z/pool/main/l/llama.cpp/llama.cpp_1.1.0+dfsg.orig.tar.xz'
 
 # tools/build/new-version.sh, on the copy.
 cp tools/build/new-version.sh "$theme/tools/build/"
@@ -414,7 +426,7 @@ for case in 'nothing-here|text' 'vesper-theme| ' '|text'; do
 done
 if version vesper-theme; then fail "new-version.sh accepted a missing text"; fi
 cmp -s "$changelog" "$work/before" || fail "new-version.sh changed the file and failed"
-for package in vesper-search vesper-icons-fluent calamares; do
+for package in vesper-search vesper-icons-fluent vesper-llama calamares; do
     mkdir -p "$theme/src/$package/debian"
     cp "src/$package/debian/changelog" "$theme/src/$package/debian/"
     if version $package text; then fail "new-version.sh accepted $package, whose version is elsewhere too"; fi

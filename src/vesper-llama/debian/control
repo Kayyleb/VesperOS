@@ -1,0 +1,25 @@
+Source: vesper-llama
+Section: science
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ cmake,
+ debhelper-compat (= 13),
+ libggml-dev (>= 1.1.1),
+Standards-Version: 4.7.2
+Homepage: https://github.com/ggml-org/llama.cpp
+Rules-Requires-Root: no
+
+Package: vesper-llama
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Recommends:
+ libggml1-backend-vulkan,
+Description: runs AI models on this computer, for Vesper's optional AI
+ The server of llama.cpp, in /usr/libexec/vesper-llama-server. Nothing starts it
+ by itself, there is no model in it, and it can't fetch one: it is built without
+ HTTPS, without its chat page and without the parts that start other programs.
+ .
+ With libggml1-backend-vulkan it uses the graphics card or chip.

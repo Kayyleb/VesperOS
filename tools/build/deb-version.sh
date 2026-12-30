@@ -68,6 +68,7 @@ check() {
 	case $package in
 	calamares) pinned=fetch-calamares.sh ;;
 	vesper-icons-fluent) pinned=fetch-fluent.sh ;;
+	vesper-llama) pinned=fetch-llama.sh ;;
 	*) pinned= ;;
 	esac
 	if [ -n "$pinned" ] && [ "$(pin "$base")" != "$(pin HEAD)" ]; then

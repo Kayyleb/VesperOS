@@ -64,6 +64,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
+| `vesper-llama` | llama.cpp's server, `/usr/libexec/vesper-llama-server` | `libggml1`; recommends `libggml1-backend-vulkan` |
 | `vesper-ai` | `vesper-ai-tier` and `vesper-ai-models` with its list of models; the runtime later (M4) | `python3`, `ca-certificates` |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -116,6 +117,15 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
   `tests/packages/calamares.sh` and the source check notice. Then: Debian's new
   `debian/` folder, our patch on it, the new pin in `tools/build/fetch-calamares.sh`. Drop the
   package once Debian's has the fix.
+- **`vesper-llama`** is llama.cpp's server for Debian 13, which has only the library it uses (`ggml`, in the
+  backports). The source is Debian's archive, pinned in `tools/build/fetch-llama.sh`; the few lines in
+  `src/vesper-llama/debian` are ours and build that one program, without HTTPS, the chat page and the
+  parts that start other programs. It has a name of its own because Debian splits it into nine packages, whose
+  files would clash with ours later. Upstream says that the server isn't made for input from strangers and
+  often has security fixes, so: follow Debian's tracker, take the newest version that builds with the
+  `ggml` in the backports, and let nothing reach it but `vesper-ai`, which shuts it in (#195). Once Debian has
+  `llama.cpp` for this release, `tests/packages/vesper-llama.sh` fails and says so: then `vesper-ai` needs
+  that instead, and this package goes.
 - **`vesper-theme`'s source** also holds `design/tokens.json`, the generators and
   `default-wallpapers/`, which its files are made from; the build checks that they agree. So
   a new color or picture needs a new version of it (`sh tools/build/new-version.sh vesper-theme

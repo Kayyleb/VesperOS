@@ -3,7 +3,8 @@
 # What building Vesper's own Debian packages needs: the Build-Depends of every
 # src/*/debian/control, plus lintian, Python and curl for tools/build/build-deb.sh. `make deb`
 # downloads the crates and others' archives with this image, then builds with the network off.
-# calamares needs so much more that it has an image of its own, on top of the first.
+# calamares needs so much more that it has an image of its own, on top of the first; vesper-llama has
+# one too, with the ggml of the backports.
 #
 # Author: Kayyleb
 # Created: 2026-12-15
@@ -26,3 +27,9 @@ RUN apt-get update \
       pkg-kde-tools pkexec qml-module-qtquick-layouts qml-module-qtquick-privatewidgets \
       qml-module-qtquick-window2 qml-module-qtquick2 qt6-base-dev \
  && rm -rf /var/lib/apt/lists/*
+
+FROM vesper AS vesper-llama
+RUN echo 'deb http://deb.debian.org/debian trixie-backports main' >/etc/apt/sources.list.d/backports.list \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports libggml-dev
