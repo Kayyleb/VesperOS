@@ -7,6 +7,11 @@
 #
 #   gh run download RUN --name found && age --decrypt -i ~/.config/vesper/test-iso.key found.tar.age | tar -x
 #
+# Without a key (.github/test-iso-keys.txt) it isn't uploaded, and the run only says which reader it was:
+# tests/fuzz/run.sh, for as long, should find it again on a computer of one's own.
+#
+# GitHub stops a schedule when nothing has happened in the repository for 60 days, and says so by mail.
+#
 # Author: Kayyleb
 # Created: 2026-12-30
 # License: GPL-3.0-or-later
@@ -39,13 +44,11 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             cargo rustc rust-clippy rustfmt g++ libsqlite3-dev libdbus-1-dev pkg-config ca-certificates git age
       - uses: actions/checkout@v7
-      # Before anything can be found that nobody could then have.
-      - run: sh tools/build/test-iso.sh check-key
       - name: Format and lint
         working-directory: tests/fuzz
         run: |
           cargo fmt --check -- --config-path ../../src/vesper-search
-          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --all-targets -- -D warnings
       # What the fuzzer has learned. Each run that finds nothing saves its own; the newest one is fetched.
       - uses: actions/cache@v6
         with:
@@ -58,6 +61,10 @@ jobs:
         if: failure()
         run: |
           [ -d tests/fuzz/found ] || exit 0
+          if ! sh tools/build/test-iso.sh check-key; then
+            echo "::warning::Not uploaded, as there is no key to encrypt it to. Run tests/fuzz/run.sh on your own computer."
+            exit 0
+          fi
           tar -cf found.tar -C tests/fuzz found
           sh tools/build/test-iso.sh encrypt found.tar
       - uses: actions/upload-artifact@v7

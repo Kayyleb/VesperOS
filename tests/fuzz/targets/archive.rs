@@ -9,11 +9,11 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use vesper_search::extract::MAX_OFFICE;
+use vesper_search::extract::{Group, MAX_OFFICE};
 use vesper_search::{epub, office};
 use vesper_search_fuzz::check;
 
 fuzz_target!(|input: &[u8]| {
-    check(office::read(input, MAX_OFFICE));
-    check(epub::read(input, MAX_OFFICE));
+    check(Group::Office, office::read(input, MAX_OFFICE));
+    check(Group::Ebook, epub::read(input, MAX_OFFICE));
 });

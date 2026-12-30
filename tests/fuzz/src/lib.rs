@@ -8,16 +8,28 @@
 //! License: GPL-3.0-or-later
 
 use vesper_search::content;
-use vesper_search::extract::{MAX_READ, MAX_TEXT, Skip};
+use vesper_search::extract::{Group, MAX_READ, MAX_TEXT, Skip};
 use vesper_search::text_file;
 
 /// Ends one part of an input for [`archive`]. Not in any UTF-8 text.
 pub const END: u8 = 0xFF;
 
-/// What the helper and the daemon do with a text that was read, and what they rely on.
-pub fn check(read: Result<(String, bool), Skip>) {
+/// What the helper and the daemon do with a text that was read from a file of `group`, and what they
+/// rely on.
+pub fn check(group: Group, read: Result<(String, bool), Skip>) {
     let Ok((mut text, _)) = read else { return };
     assert!(text.len() <= MAX_READ + 4, "{} bytes of text", text.len());
+    // The whole text, before it is cut.
+    group.holds_secret(&text);
+    // No input here is long enough for the real limit, so it is cut at others too.
+    for most in [
+        text.len() / 2,
+        usize::from(*text.as_bytes().first().unwrap_or(&0)),
+    ] {
+        let mut cut = text.clone();
+        assert_eq!(text_file::shorten(&mut cut, most), text.len() > most);
+        assert!(cut.len() <= most.min(text.len()) && text.starts_with(&cut));
+    }
     text_file::shorten(&mut text, MAX_TEXT);
     assert!(text.len() <= MAX_TEXT);
     let normal = content::normalize(&text);

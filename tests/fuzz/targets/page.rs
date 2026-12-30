@@ -9,7 +9,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use vesper_search::extract::Group;
 use vesper_search::html;
 use vesper_search_fuzz::check;
 
-fuzz_target!(|input: &[u8]| check(html::read(input)));
+fuzz_target!(|input: &[u8]| check(Group::Html, html::read(input)));
