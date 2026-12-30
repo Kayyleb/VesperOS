@@ -26,6 +26,7 @@ cal=$root/etc/calamares
 brand=$cal/branding/vesper
 launcher=$root/usr/share/applications/calamares-install-debian.desktop
 sources=$root/usr/share/calamares/helpers/calamares-sources-final
+starter=$root/usr/bin/calamares-install-debian
 
 fail() {
 	echo "installer: $*" >&2
@@ -42,7 +43,7 @@ edit() {
 }
 
 for f in "$cal/settings.conf" "$cal/modules/bootloader.conf" "$cal/modules/welcome.conf" "$cal/modules/users.conf" \
-	"$launcher" "$sources" "$brand/branding.desc" "$brand/show.qml"; do
+	"$launcher" "$sources" "$starter" "$brand/branding.desc" "$brand/show.qml"; do
 	[ -f "$f" ] || fail "missing $f"
 done
 
@@ -295,6 +296,14 @@ grep -qx 'Icon=vesper-installer' "$launcher" || fail "launcher icon not set in $
 grep -qx 'Exec=vesper-install' "$launcher" || fail "launcher Exec not set in $launcher"
 [ -x "$root/usr/local/bin/vesper-install" ] || fail "missing $root/usr/local/bin/vesper-install"
 [ -x "$root/usr/bin/kdialog" ] || fail "missing $root/usr/bin/kdialog (vesper-install's dialog)"
+# calamares-install-debian runs "pkexec calamares", which clears the environment. With the
+# address of the accessibility bus (see vesper-install) the screen reader can read the
+# installer; without one, the line does what Debian's does. pkexec keeps the display's variables
+# only for calamares itself, so they are named here.
+edit "$starter" 's/^pkexec calamares$/pkexec ${VESPER_A11Y_BUS:+env "AT_SPI_BUS_ADDRESS=$VESPER_A11Y_BUS" "DISPLAY=$DISPLAY" ${XAUTHORITY:+"XAUTHORITY=$XAUTHORITY"}} calamares/'
+[ "$(grep -c '^[^#]*pkexec' "$starter")" -eq 1 ] && grep -q '^pkexec ${VESPER_A11Y_BUS:+env .*} calamares$' "$starter" ||
+	fail "$starter doesn't start the installer with pkexec calamares"
+[ -x "$starter" ] || fail "$starter is not executable"
 left=$(grep -i 'debian' "$launcher" || :)
 [ -z "$left" ] || fail "launcher still says Debian: $left"
 [ -f "$root/usr/share/icons/hicolor/scalable/apps/vesper-installer.svg" ] ||
