@@ -1,3 +1,10 @@
+calamares (3.3.14-1+deb13p1) trixie; urgency=medium
+
+  * "Replace a partition" doesn't crash any more while it plans
+    (replace-in-one-thread.patch).
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 00:00:00 +0000
+
 calamares (3.3.14-1+deb13) trixie; urgency=medium
 
   * Debian's package 3.3.14-1 with one change: "Install alongside" starts the
