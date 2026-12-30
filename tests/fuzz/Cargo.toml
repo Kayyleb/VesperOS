@@ -1,0 +1,49 @@
+# Cargo.toml
+#
+# Fuzzing of the document readers (run.sh). A package of its own, so that nothing here gets into
+# vesper-search: neither its crates nor how it is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-30
+# License: GPL-3.0-or-later
+
+[package]
+name = "vesper-search-fuzz"
+version = "0.0.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+# libFuzzer, from LLVM, and what calls it from Rust.
+libfuzzer-sys = "=0.4.10"
+vesper-search = { path = "../../src/vesper-search" }
+
+# Fast, but with the checks that the finished program doesn't have.
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "archive"
+path = "targets/archive.rs"
+test = false
+
+[[bin]]
+name = "parts"
+path = "targets/parts.rs"
+test = false
+
+[[bin]]
+name = "page"
+path = "targets/page.rs"
+test = false
+
+[[bin]]
+name = "text"
+path = "targets/text.rs"
+test = false
+
+[workspace]

@@ -1,0 +1,69 @@
+# fuzz.yml
+#
+# Fuzzes the readers of documents (tests/fuzz/run.sh) for half an hour twice a week, and for a minute when the
+# fuzzing itself changes. It fails when something was found. The input may show a security problem
+# (SECURITY.md) and everybody can read this log and download what a run uploads, so it is uploaded encrypted to
+# the maintainers' keys:
+#
+#   gh run download RUN --name found && age --decrypt -i ~/.config/vesper/test-iso.key found.tar.age | tar -x
+#
+# Author: Kayyleb
+# Created: 2026-12-30
+# License: GPL-3.0-or-later
+
+name: Fuzz the document readers
+
+on:
+  schedule: # of the main branch
+    # Twice, as GitHub forgets a cache that nobody has used for a week.
+    - cron: "41 3 * * 2,5"
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/fuzz.yml", "tests/fuzz/**"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 60
+    steps:
+      - name: Install trixie's Rust
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            cargo rustc rust-clippy rustfmt g++ libsqlite3-dev libdbus-1-dev pkg-config ca-certificates git age
+      - uses: actions/checkout@v7
+      # Before anything can be found that nobody could then have.
+      - run: sh tools/build/test-iso.sh check-key
+      - name: Format and lint
+        working-directory: tests/fuzz
+        run: |
+          cargo fmt --check -- --config-path ../../src/vesper-search
+          cargo clippy --locked --all-targets -- -D warnings
+      # What the fuzzer has learned. Each run that finds nothing saves its own; the newest one is fetched.
+      - uses: actions/cache@v6
+        with:
+          path: tests/fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz
+        run: sh tests/fuzz/run.sh ${{ github.event_name == 'push' && 60 || 1800 }}
+      - name: Encrypt what was found
+        if: failure()
+        run: |
+          [ -d tests/fuzz/found ] || exit 0
+          tar -cf found.tar -C tests/fuzz found
+          sh tools/build/test-iso.sh encrypt found.tar
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: found
+          path: found.tar.age
+          if-no-files-found: ignore
+          retention-days: 30

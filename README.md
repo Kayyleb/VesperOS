@@ -164,7 +164,7 @@ computer's boot menu next to the other system.
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
 | `tools/` | `build/` makes the packages and the ISO, `gen/` the colors and pictures, `vm/` starts an ISO, `bench/` measures |
-| `tests/` | `shell/` runs with `make test`, `qml/` has the window tests, `packages/` and `boot/` run in CI, `fixtures/` is test data |
+| `tests/` | `shell/` runs with `make test`, `qml/` has the window tests, `packages/` and `boot/` run in CI, `fuzz/` feeds damaged documents to the readers twice a week, `fixtures/` is test data |
 | `docs/` | Design, roadmap, plans and measurements |
 | `site/` | The project website, https://kayyleb.github.io/VesperOS/: one static page with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
 
