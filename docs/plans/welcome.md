@@ -146,17 +146,16 @@ runs there).
    `vesper-appearance --list`; picking one applies it at once (`--mode`, `--accent`), and
    the window follows. The current state comes from `vesper-appearance` (light and
    Neutral on a new account).
-5. **AI** (lands with M4, step 4 below). Runs the detector only when this page is
-   reached, and only `vesper-ai-tier --files-only` (M4 plan, "Before the choice, files
-   only"): `/proc` and `/sys`, no llama.cpp, Vulkan or CUDA code. It shows each tier this
-   computer can run, with what it does, its download and its disk space, and **Off** as an
-   equal card. Nothing is preselected. **Continue** without a choice is allowed and keeps AI
-   unchosen (nothing runs; Settings offers it, without reminders). Choosing a tier records it through M4's
-   command; M4 then checks the GPU backend and downloads when there is a network, and the
-   page says so. On an unencrypted disk the page says the AI index is as readable as the
-   files. If the choice was already made (another user, or Settings), the page shows it
-   and points to Settings. Welcome only shows and records; tiers, downloads and state
-   belong to M4.
+5. **AI** (built; shown once something uses AI). `vesper-ai` (`docs/plans/M4-ai.md`, "The choice") says what
+   there is, and is only asked when this page is reached: it then runs `vesper-ai-tier --files-only`, which
+   reads `/proc` and `/sys` and starts no llama.cpp, Vulkan or CUDA code. **Off** and each tier this
+   computer can run are equal cards, with what they are and their download. Nothing is picked in advance, and
+   a click only marks a card, since the arrow keys pass over several: the main button, then **Download and
+   continue**, makes it so. **Continue** without a choice keeps AI unchosen (nothing runs; Settings offers it,
+   without reminders). The download goes on when Welcome closes; back on the page, the card says how far it
+   is or what is wrong, and one whose models are here has nothing to download. The small print says who sees the download, and on a disk that isn't encrypted what
+   that means for what AI saves. A computer that can't run any tier gets a sentence saying why.
+   The page is left out while no feature has put its file into `/usr/share/vesper/ai/uses`.
 6. **Apps and updates** (built). Discover is the app store, with Flathub. **Open Discover** and LibreOffice with
    **Install from Flathub** (owner decision). `welcome-libreoffice` installs it for everyone, as
    Discover does, which then updates it; an administrator isn't asked for a password, others are.
@@ -187,7 +186,7 @@ were wrong in both directions):
 | The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
 | Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |
-| After an AI choice (M4) | when the model downloads | the manifest's mirrors |
+| After an AI choice (M4) | when the model downloads | Hugging Face, and the network that sends its files (`docs/plans/M4-ai.md`) |
 
 The installer isn't in the list: an earlier version had its time-zone guess from KDE's GeoIP
 server, but that is in Calamares' sample `locale.conf`, which Debian doesn't ship (checked
@@ -334,7 +333,7 @@ the page says "connected to a network", never "online".
      words itself from each `--disk-state` answer.
 4. **AI page**, with M4's "tier detection and the AI choice at first login". M4 defines
    the detector's output and the command that records a choice; QML tests feed fake
-   detector output: no preselection, Off always offered, unknown hardware (Off and Basic
+   detector output: no preselection, Off always offered beside a tier, unknown hardware (Off and Basic
    only), a failing detector (Off and "decide later" only), the detector not run before
    the page is reached and only with `--files-only`, no other AI command run before a
    pick.

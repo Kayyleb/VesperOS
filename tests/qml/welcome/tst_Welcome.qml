@@ -1187,6 +1187,354 @@ Item {
                 compare(office.percent, 3)
             }
 
+            // The page about AI, with a stand-in for vesper-ai that says what these two files have.
+            property Item ai: null
+            readonly property var someTiers: ({ recommended: "standard", disk: "encrypted", uses: ["find files by what they mean"], tiers: [
+                { tier: "basic", fits: "yes", why: "on the processor", size: 1919986432, download: 1919986432, room: true, newest: false },
+                { tier: "standard", fits: "yes", why: "on the graphics chip", size: 3380088480, download: 3380088480, room: true, newest: false },
+                { tier: "performance", fits: "unknown", why: "the NVIDIA card's memory is checked after you choose", size: 6319673056, download: 6319673056, room: false, newest: false },
+                { tier: "plus", fits: "no", why: "needs 32 GB of memory", size: 22773679584, download: 22773679584, room: true, newest: false }] })
+            function aiState(changes) {
+                return Object.assign({ choice: "", ready: "", kept: 0, step: "", done: 0, total: 0, tier: "", why: "" }, changes)
+            }
+            function put(name, what) {
+                const text = (typeof what === "string" ? what : JSON.stringify(what)).replace(/'/g, "'\\''")
+                app.run("{ printf '%s\\n' '" + text + "' >\"$WELCOME_TEST_DIR/" + name + "\"; }")
+                wait(150)
+            }
+            function openAi(tiers, state, after) {
+                put("ai.tiers", tiers)
+                put("ai.state", typeof state === "string" ? state : aiState(state))
+                put("ai.after", aiState(after))
+                app.aiHelper = "\"$WELCOME_TEST_DIR/ai\""
+                app.aiReached = false
+                reset(modes.reopened.concat("--ai"), 4)
+                app.height = app.unit * 28
+                app.go("ai")
+                ai = button("aiCards").item
+                tryVerify(() => ai.known, 5000)
+                settle()
+            }
+            function words(tier) { return button("words-ai-" + tier).text }
+
+            function test_ai_page_is_only_there_when_something_uses_it() {
+                reset(modes.reopened, 4)
+                verify(!pageIds().includes("ai"))
+                reset(modes.reopened.concat("--ai"), 4)
+                compare(pageIds(), ["welcome", "network", "look", "ai", "apps", "tour"])
+                reset(modes.live.concat("--ai"), 4)
+                compare(pageIds(), ["live", "network"])
+            }
+
+            function test_ai_asks_nothing_before_its_page() {
+                app.aiReached = false
+                app.aiHelper = "\"$WELCOME_TEST_DIR/ai\""
+                reset(modes.reopened.concat("--ai"), 4)
+                for (const id of app.pages.filter(id => id !== "ai")) {
+                    app.go(id)
+                    compare(button("aiCards").item, null, id)
+                }
+            }
+
+            function test_ai_nothing_is_picked_in_advance() {
+                openAi(someTiers, {})
+                for (const tier of ["off", "basic", "standard", "performance"]) {
+                    const card = button("ai-" + tier)
+                    verify(card.visible && !card.picked && !card.Accessible.checked, tier)
+                    compare(card.Accessible.role, Accessible.RadioButton)
+                }
+                compare(button("ai-plus"), null, "what this computer can't run isn't offered")
+                compare(button("ai-off").width, button("ai-basic").width, "Off is as large as the others")
+                verify(Math.abs(button("ai-off").height - button("ai-basic").height) < 2)
+                compare(button("pageButton0").text, "Continue")
+                verify(spoken().indexOf("Nothing you write or ask leaves it") > 0)
+                verify(spoken().indexOf("It helps to find files by what they mean.") > 0)
+                verify(spoken().indexOf("Hugging Face") > 0)
+                verify(button("ai-standard").Accessible.description.startsWith("Recommended"))
+                verify(button("ai-basic").Accessible.description.indexOf("Recommended") < 0)
+                verify(button("ai-basic").Accessible.description.indexOf("Download: 1.9 GB") > 0)
+                verify(spoken().indexOf("encrypted") < 0, "nothing to say about an encrypted disk")
+                // Going on without one chooses nothing.
+                mouseClick(button("pageButton0"))
+                compare(app.currentId, "apps")
+                compare(ai.asking, "")
+                compare(ai.now.choice, "")
+            }
+
+            function test_ai_choose_a_tier() {
+                openAi(someTiers, {}, { choice: "basic", step: "downloading", done: 30, total: 200, tier: "basic" })
+                mouseClick(button("ai-standard"))
+                mouseClick(button("ai-basic"))
+                verify(button("ai-basic").picked && !button("ai-standard").picked)
+                verify(button("mark-ai-basic").border.width === 0 && button("mark-ai-standard").border.width === 1)
+                compare(ai.asking, "", "a click only marks it")
+                compare(button("pageButton0").text, "Download and continue")
+                settle()
+                mouseClick(button("pageButton0"))
+                compare(app.currentId, "apps")
+                verify(ai.asking.indexOf(" choose basic; ") > 0)
+                verify(ai.pending)
+                tryVerify(() => !ai.pending, 5000)
+                app.go("ai")
+                verify(button("ai-basic").picked, "and is shown when the page comes back")
+                compare(button("pageButton0").text, "Continue")
+                compare(words("basic"), "Downloading, 15%. It goes on when you close Welcome.")
+                put("ai.state", aiState({ choice: "basic", step: "downloading", done: 199, total: 200, tier: "basic" }))
+                tryVerify(() => words("basic").startsWith("Downloading, 99%"), 5000, "it asks again by itself")
+                put("ai.state", aiState({ choice: "basic", ready: "basic" }))
+                tryVerify(() => words("basic") === "It is on.", 5000)
+                wait(1500)
+                compare(ai.asking, "", "and then no more")
+            }
+
+            function test_ai_off() {
+                openAi(someTiers, { choice: "basic", ready: "basic" }, { choice: "off", ready: "basic" })
+                verify(button("ai-basic").picked)
+                mouseClick(button("ai-off"))
+                compare(button("pageButton0").text, "Continue without AI")
+                settle()
+                mouseClick(button("pageButton0"))
+                verify(ai.asking.indexOf(" choose off; ") > 0)
+                tryVerify(() => !ai.pending, 5000)
+                app.go("ai")
+                verify(button("ai-off").picked && !button("ai-basic").picked)
+                compare(words("basic"), "The smallest and quickest.")
+            }
+
+            // Its models are here: nothing to download, whatever the disk has room for.
+            function test_ai_that_is_here() {
+                const some = JSON.parse(JSON.stringify(someTiers))
+                Object.assign(some.tiers[0], { download: 0, newest: true })
+                some.tiers[1].download = 2740000000
+                openAi(some, { choice: "off", ready: "basic" }, { choice: "basic", ready: "basic" })
+                verify(button("ai-basic").Accessible.description.indexOf("Download") < 0)
+                verify(button("ai-standard").Accessible.description.indexOf("Download: 2.7 GB") > 0, "only what is still to come")
+                mouseClick(button("ai-basic"))
+                compare(button("pageButton0").text, "Switch on and continue")
+                // In use, and a newer one that there is no room for.
+                Object.assign(some.tiers[0], { download: 1900000000, newest: false, room: false })
+                openAi(some, { choice: "basic", ready: "basic" })
+                compare(words("basic"), "It is on.")
+                verify(button("ai-basic").enabled && button("ai-basic").activeFocusOnTab)
+            }
+
+            // What it says about the chosen one stays when somebody clicks it, or another and back.
+            function test_ai_clicks_on_the_chosen_one() {
+                openAi(someTiers, { choice: "basic", step: "downloading", done: 30, total: 200, tier: "basic" })
+                mouseClick(button("ai-basic"))
+                verify(words("basic").startsWith("Downloading, 15%"))
+                mouseClick(button("ai-standard"))
+                verify(words("basic").startsWith("Downloading, 15%"))
+                compare(button("pageButton0").text, "Download and continue")
+                mouseClick(button("ai-basic"))
+                compare(ai.picked, "")
+                put("ai.state", aiState({ choice: "basic", step: "failed", tier: "basic" }))
+                tryVerify(() => words("basic").indexOf("didn't work") > 0, 5000)
+                compare(button("pageButton0").text, "Continue", "it doesn't change by itself")
+            }
+
+            function test_ai_keyboard_when_the_chosen_one_is_gone_data() {
+                return [{ tag: "no room", tier: { room: false }, first: "ai-basic" },
+                        { tag: "it doesn't run here", tier: { fits: "no" }, first: "ai-off" }]
+            }
+            function test_ai_keyboard_when_the_chosen_one_is_gone(data) {
+                const some = JSON.parse(JSON.stringify(someTiers))
+                Object.assign(some.tiers[0], data.tier)
+                openAi(some, { choice: "basic", step: "space", tier: "basic" })
+                app.focusHeading()
+                settle()
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, data.first)
+                keyClick(Qt.Key_Backtab)
+                verify(!app.activeFocusItem.objectName.startsWith("ai-"), "one stop for Tab")
+            }
+
+            // The end of a download changes what the cards say; the one with the keyboard stays.
+            function test_ai_new_numbers_keep_the_keyboard() {
+                openAi(someTiers, { choice: "basic", step: "downloading", done: 30, total: 200, tier: "basic" })
+                app.focusHeading()
+                keyClick(Qt.Key_Tab)
+                const card = button("ai-basic")
+                verify(card.activeFocus)
+                const some = JSON.parse(JSON.stringify(someTiers))
+                Object.assign(some.tiers[0], { download: 0, newest: true })
+                put("ai.tiers", some)
+                put("ai.state", aiState({ choice: "basic", ready: "basic" }))
+                tryVerify(() => ai.tiers[0].download === 0 && words("basic") === "It is on.", 5000)
+                verify(card.activeFocus && app.activeFocusItem === card)
+                verify(card.Accessible.description.indexOf("Download") < 0)
+            }
+
+            // Settings has the same choice.
+            function test_ai_changed_elsewhere() {
+                openAi(someTiers, { choice: "basic", ready: "basic" })
+                put("ai.state", aiState({ choice: "off", ready: "basic" }))
+                const fewer = JSON.parse(JSON.stringify(someTiers))
+                fewer.tiers[0].download = 0
+                put("ai.tiers", fewer)
+                app.go("look")
+                app.go("ai")
+                tryVerify(() => button("ai-off").picked && ai.offer.tiers[0].download === 0, 5000)
+                put("ai.state", aiState({ choice: "basic", ready: "basic" }))
+                ai.inFrontChanged() // As when the window is active again.
+                tryVerify(() => ai.now.choice === "basic", 5000)
+            }
+
+            function test_ai_what_is_wrong_data() {
+                return [
+                    { tag: "offline", state: { choice: "basic", step: "offline", tier: "basic" }, word: "goes on by itself" },
+                    { tag: "waiting", state: { choice: "basic", step: "waiting", tier: "basic" }, word: "goes on by itself" },
+                    { tag: "checking", state: { choice: "basic", step: "checking", tier: "basic" }, word: "Getting ready", fine: true },
+                    { tag: "space", state: { choice: "basic", step: "space", tier: "basic" }, word: "enough room" },
+                    { tag: "failed", state: { choice: "basic", step: "failed", tier: "basic" }, word: "didn't work" },
+                    { tag: "unfit", state: { choice: "", step: "unfit", tier: "basic", why: "needs more" }, word: "can't run it after all: needs more." }
+                ]
+            }
+            function test_ai_what_is_wrong(data) {
+                openAi(someTiers, data.state)
+                verify(words("basic").indexOf(data.word) >= 0, words("basic"))
+                compare(words("standard"), "Better answers.")
+                compare(button("pageButton0").text, "Continue")
+                // The same again tries again, if there is anything to try.
+                mouseClick(button("ai-basic"))
+                compare(button("pageButton0").text, data.tag === "checking" || data.tag === "waiting" ? "Continue" : "Download and continue")
+                if (data.tag !== "offline")
+                    return
+                // The connection is back before the button is pressed: nothing to do any more.
+                put("ai.state", aiState({ choice: "basic", step: "downloading", done: 1, total: 10, tier: "basic" }))
+                tryVerify(() => words("basic").startsWith("Downloading"), 5000)
+                compare(button("pageButton0").text, "Continue")
+            }
+
+            function test_ai_off_did_not_work() {
+                openAi(someTiers, { choice: "off", step: "failed", tier: "off" })
+                verify(button("aiSentence").text.indexOf("couldn't be switched off") > 0)
+                mouseClick(button("ai-off"))
+                compare(button("pageButton0").text, "Continue without AI")
+            }
+
+            function test_ai_state_that_cannot_be_read() {
+                openAi(someTiers, "sh: something went wrong")
+                verify(button("ai-off").visible && !button("ai-off").picked)
+                compare(button("pageButton0").text, "Continue")
+            }
+
+            function test_ai_no_room() {
+                openAi(someTiers, {})
+                const card = button("ai-performance")
+                verify(!card.enabled)
+                compare(words("performance"), "There isn't enough room on the disk for it.")
+                mouseClick(card)
+                compare(ai.picked, "")
+                const roomy = JSON.parse(JSON.stringify(someTiers))
+                roomy.tiers[2].room = true
+                openAi(roomy, {})
+                compare(words("performance"), "On your graphics card, if it has enough memory.")
+            }
+
+            function test_ai_what_an_open_disk_means() {
+                for (const [disk, word] of [["unencrypted", "isn't encrypted"], ["partly", "isn't all encrypted"]]) {
+                    openAi(Object.assign({}, someTiers, { disk: disk }), {})
+                    const note = button("note"), at = note.mapToItem(root(), 0, 0).y
+                    verify(note.text.indexOf(word) > 0 && note.text.indexOf("Hugging Face") > 0, note.text)
+                    verify(at > 0 && at + note.height <= app.height, "in view without scrolling")
+                }
+                openAi(Object.assign({}, someTiers, { disk: "unknown" }), {})
+                verify(spoken().indexOf("encrypted") < 0, "nothing is claimed")
+                compare(button("aiSentence").text, " ")
+                verify(button("aiSentence").Accessible.ignored)
+            }
+
+            function test_ai_nothing_to_choose() {
+                const weak = JSON.parse(JSON.stringify(someTiers))
+                for (const tier of weak.tiers) {
+                    tier.fits = "no"
+                    tier.why = "the processor lacks AVX2"
+                }
+                openAi(weak, {})
+                compare(button("ai-off"), null)
+                verify(!button("aiSentence").Accessible.ignored)
+                compare(button("aiSentence").text, "This computer can't run it: the processor lacks AVX2.")
+                verify(spoken().indexOf("Hugging Face") < 0)
+                verify(spoken().indexOf("It runs on this computer") < 0)
+                verify(spoken().indexOf("Everything in Vesper works without it.") >= 0)
+                // Unless it is on: then there is Off.
+                openAi(weak, { choice: "basic", ready: "basic" })
+                mouseClick(button("ai-off"))
+                compare(button("pageButton0").text, "Continue without AI")
+                // It couldn't be switched off: that is said, and can be tried again.
+                openAi(weak, { choice: "off", step: "failed", tier: "off" })
+                verify(button("aiSentence").text.indexOf("couldn't be switched off") > 0)
+                mouseClick(button("ai-off"))
+                compare(button("pageButton0").text, "Continue without AI")
+                openAi("", { choice: "basic", ready: "basic" })
+                verify(button("ai-off").visible && button("aiSentence").text.indexOf("nothing else to choose") > 0)
+                for (const broken of ["", "sh: vesper-ai: not found", "[]", "null", { tiers: [], disk: "unknown", recommended: "off" }]) {
+                    openAi(broken, {})
+                    compare(button("ai-off"), null)
+                    verify(button("aiSentence").text.indexOf("couldn't be looked at") > 0, JSON.stringify(broken))
+                    compare(button("pageButton0").text, "Continue")
+                }
+            }
+
+            function test_ai_with_the_keyboard() {
+                openAi(someTiers, {}, { choice: "standard", step: "checking", tier: "standard" })
+                app.height = app.unit * 20
+                app.focusHeading()
+                settle()
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, "ai-off")
+                compare(ai.picked, "", "getting there picks nothing")
+                keyClick(Qt.Key_Down)
+                keyClick(Qt.Key_Down)
+                compare(app.activeFocusItem.objectName, "ai-standard")
+                compare(ai.picked, "standard")
+                const flick = ai.parent.parent.parent.parent
+                const card = button("ai-standard"), top = card.mapToItem(flick, 0, 0).y
+                verify(top >= 0 && top + card.height <= flick.height, "scrolled to it")
+                keyClick(Qt.Key_Down)
+                compare(app.activeFocusItem.objectName, "ai-off", "past the one there is no room for")
+                keyClick(Qt.Key_Up)
+                compare(ai.picked, "standard")
+                compare(ai.asking, "", "and nothing is downloaded on the way")
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, "pageButton0")
+                keyClick(Qt.Key_Return)
+                verify(ai.asking.indexOf(" choose standard; ") > 0)
+                tryVerify(() => !ai.pending, 5000)
+            }
+
+            // Closed right after the choice: the program stays until it is written down.
+            function test_ai_choice_when_welcome_closes() {
+                openAi(someTiers, {}, { choice: "basic", step: "checking", tier: "basic" })
+                let quits = 0
+                app.quit = () => quits++
+                mouseClick(button("ai-basic"))
+                settle()
+                mouseClick(button("pageButton0"))
+                app.close()
+                verify(!app.visible && quits === 0)
+                tryVerify(() => quits === 1, 5000)
+                compare(ai.now.choice, "basic")
+                app.leaving = false
+                app.visible = true
+                settle()
+            }
+
+            // An answer from before the click must not undo what the page shows.
+            function test_ai_takes_no_late_answer() {
+                openAi(someTiers, {}, { choice: "basic", step: "checking", tier: "basic" })
+                ai.picked = "basic"
+                tryVerify(() => ai.asking === "", 5000)
+                ai.refresh()
+                verify(ai.asking !== "")
+                ai.choose()
+                for (let i = 0; i < 20; i++) {
+                    verify(ai.now.choice === "basic" && ai.now.step === "checking")
+                    wait(50)
+                }
+            }
+
             function test_tour_page() {
                 reset(modes.reopened, 4)
                 app.go("tour")
@@ -1200,10 +1548,10 @@ Item {
                 const allowed = /^(kioclient exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|kcmshell6 kcm_clock|vesper-settings|plasma-discover)$/
                 for (const setup of [[modes.live, 1], [modes.reopened, 1], [modes.noZone, 1]]) {
                     reset(setup[0], setup[1])
-                    for (const id of ["live", "network", "welcome", "look", "apps", "tour"]) {
+                    for (const id of ["live", "network", "welcome", "look", "ai", "apps", "tour"]) {
                         app.currentId = id
                         for (const b of app.page.buttons)
-                            verify(b.command === "next" || b.command === "close" || allowed.test(b.command), id + ": " + b.command)
+                            verify(b.command === "next" || b.command === "choose" || b.command === "close" || allowed.test(b.command), id + ": " + b.command)
                     }
                 }
             }

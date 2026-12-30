@@ -128,90 +128,6 @@ ColumnLayout {
 
     spacing: Kirigami.Units.largeSpacing
 
-    // One of a group: the arrow keys choose the neighbor, Tab leaves the group.
-    component Choice: QQC2.AbstractButton {
-        id: choice
-        property bool picked: false
-        property bool only: false // Nothing is picked yet: Tab goes to the first one.
-        property real radius: 0
-        // Qt tells a screen reader these itself when one is turned on, so they have to be right too.
-        checkable: true
-        autoExclusive: true
-        checked: picked
-        Accessible.onToggleAction: click()
-        onVisualFocusChanged: {
-            if (visualFocus)
-                look.reached(choice);
-        }
-        activeFocusOnTab: picked || only || activeFocus
-        Accessible.role: Accessible.RadioButton
-        Accessible.name: text
-        Accessible.checkable: true
-        Accessible.checked: picked
-        Accessible.onPressAction: click()
-        Keys.onReturnPressed: event => pressOnce(event)
-        Keys.onEnterPressed: event => pressOnce(event)
-        function pressOnce(event) {
-            if (!event.isAutoRepeat)
-                click();
-        }
-        Keys.onLeftPressed: neighbor(-1)
-        Keys.onUpPressed: neighbor(-1)
-        Keys.onRightPressed: neighbor(1)
-        Keys.onDownPressed: neighbor(1)
-        function neighbor(step) {
-            const all = Array.prototype.filter.call(parent.children, item => item instanceof Choice);
-            const next = all[(all.indexOf(choice) + step + all.length) % all.length];
-            next.forceActiveFocus(Qt.TabFocusReason);
-            next.click();
-        }
-        // Keyboard focus: a ring clear of what it is about, as around Welcome's buttons.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: -5
-            radius: choice.radius + 5
-            color: "transparent"
-            border.width: 2
-            border.color: look.colors.text
-            visible: choice.visualFocus
-        }
-    }
-
-    // The check mark of what is picked, so that it isn't shown by color alone. Two strokes and no
-    // icon: some themes' check mark is a filled disc, which in one color is a dot.
-    component Mark: Rectangle {
-        id: mark
-        property color fill
-        property color ink
-        width: look.unit
-        height: width
-        radius: width / 2
-        color: fill
-        Item {
-            readonly property real stroke: mark.width * 0.11
-            anchors.centerIn: parent
-            anchors.verticalCenterOffset: -mark.width * 0.07
-            width: mark.width * 0.54
-            height: mark.width * 0.3
-            rotation: -45
-            Rectangle {
-                width: parent.stroke
-                height: parent.height
-                radius: width / 2
-                color: mark.ink
-                antialiasing: true
-            }
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: parent.stroke
-                radius: height / 2
-                color: mark.ink
-                antialiasing: true
-            }
-        }
-    }
-
     Row {
         objectName: "modes"
         Layout.alignment: Qt.AlignHCenter
@@ -227,6 +143,8 @@ ColumnLayout {
                 required property int index
                 objectName: "mode-" + modelData
                 text: modelData === "light" ? "Light" : "Dark"
+                colors: look.colors
+                onReached: choice => look.reached(choice)
                 picked: look.shownMode === modelData
                 only: look.shownMode === "" && index === 0
                 radius: 10
@@ -288,6 +206,7 @@ ColumnLayout {
                         border.color: own.border
                     }
                     Mark {
+                        unit: look.unit
                         objectName: "mark-" + card.modelData
                         visible: card.picked
                         anchors { right: parent.right; bottom: parent.bottom; margins: look.unit * 0.3 }
@@ -323,6 +242,8 @@ ColumnLayout {
                 required property int index
                 objectName: "accent-" + modelData
                 text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
+                colors: look.colors
+                onReached: choice => look.reached(choice)
                 picked: look.shownAccent === modelData
                 only: !look.accents.includes(look.shownAccent) && index === 0
                 radius: width / 2
@@ -336,6 +257,7 @@ ColumnLayout {
                     border.color: look.colors.text
                 }
                 Mark {
+                    unit: look.unit
                     objectName: "mark-" + swatch.modelData
                     visible: swatch.picked
                     anchors.centerIn: parent

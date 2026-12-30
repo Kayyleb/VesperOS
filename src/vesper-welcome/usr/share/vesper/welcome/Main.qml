@@ -9,12 +9,12 @@
 // Run by Qt's qml runtime through /usr/bin/vesper-welcome, which passes the mode:
 //   --live | (nothing: first login), --reopened (started by hand: every page is shown),
 //   --installer (the installer's launcher exists on this system), --zone-unset (the clock is
-//   still on the zone the installer starts with), --report-shown (started at login: record
-//   that it was seen once it is on screen).
+//   still on the zone the installer starts with), --ai (there is AI to choose, and something that
+//   uses it), --report-shown (started at login: record that it was seen once it is on screen).
 // Commands are fixed strings below, run by Plasma's "executable" engine; nothing typed
 // reaches them. Nothing is fetched from the network, unless somebody clicks Install on the card
-// for LibreOffice (Office.qml). The files this needs are checked at build time
-// (config/hooks/live/0450-vesper-welcome.hook.chroot).
+// for LibreOffice (Office.qml) or chooses a tier of AI (Ai.qml). The files this needs are checked at
+// build time (config/hooks/live/0450-vesper-welcome.hook.chroot).
 //
 // Author: Kayyleb
 // Created: 2026-12-21
@@ -78,6 +78,8 @@ QQC2.ApplicationWindow {
     // Vesper's own packages update too: its software source is set up.
     readonly property bool vesperUpdates: words.indexOf("--vesper-updates") >= 0
 
+    readonly property bool aiOffered: words.indexOf("--ai") >= 0
+
     // Nobody picked a time zone, so the first page says so and offers it. Looked at again when
     // the window is back in front, as it is after the settings page it opens.
     property bool zoneSet: false
@@ -133,20 +135,20 @@ QQC2.ApplicationWindow {
     // someone who is on it.
     property string currentId: mode === "live" ? "live" : "welcome"
     readonly property var pages: {
-        const wanted = mode === "live" ? ["live", "network"] : ["welcome", "network", "look", "apps", "tour"];
+        const wanted = mode === "live" ? ["live", "network"] : ["welcome", "network", "look", "ai", "apps", "tour"];
         const keepNetwork = mode === "live" || reopened || !connected || currentId === "network";
-        return wanted.filter(id => id !== "network" || keepNetwork);
+        return wanted.filter(id => (id !== "network" || keepNetwork) && (id !== "ai" || aiOffered));
     }
     readonly property int index: Math.max(0, pages.indexOf(currentId))
     readonly property bool first: index === 0
     readonly property bool last: index === pages.length - 1
 
-    // Closed while the Look page still has a choice to set, or LibreOffice's installation is just
-    // starting: the window goes at once, and the program when that is done, or after a minute if
+    // Closed while the Look page still has a choice to set, or LibreOffice's installation or AI's
+    // download is just starting: the window goes at once, and the program when that is done, or after a minute if
     // it never is.
     property var quit: () => Qt.quit() // Tests change it.
     property bool leaving: false
-    readonly property bool pending: (choices.item?.pending ?? false) || (card.item?.pending ?? false)
+    readonly property bool pending: (choices.item?.pending ?? false) || (card.item?.pending ?? false) || (aiCards.item?.pending ?? false)
     readonly property bool done: leaving && !pending
     onDoneChanged: {
         if (done)
@@ -167,13 +169,18 @@ QQC2.ApplicationWindow {
     }
 
     // The Look page is made when it is first reached, and stays: its last change may still run.
-    // So does the card on the page about apps, which only then asks what is installed.
+    // So does the card on the page about apps, which only then asks what is installed, and the page
+    // about AI: nothing of that runs before.
     property bool lookReached: false
+    property bool aiReached: false
     property bool appsReached: false
     property string officeHelper: "/usr/lib/vesper/welcome-libreoffice" // Tests change it.
+    property string aiHelper: "vesper-ai" // Tests change it.
     onCurrentIdChanged: {
         if (currentId === "look")
             lookReached = true;
+        if (currentId === "ai")
+            aiReached = true;
         if (currentId === "apps")
             appsReached = true;
     }
@@ -213,8 +220,13 @@ QQC2.ApplicationWindow {
         launcher.connectSource(command + " >/dev/null 2>&1 &");
     }
 
-    // What a button does: "next" moves on, "close" closes Welcome, anything else is a command.
+    // What a button does: "next" moves on, "choose" does so with the card picked on the page about
+    // AI, "close" closes Welcome, anything else is a command.
     function act(command) {
+        if (command === "choose") {
+            aiCards.item.choose();
+            command = "next";
+        }
         if (command === "next")
             next();
         else if (command === "close")
@@ -262,6 +274,17 @@ QQC2.ApplicationWindow {
                      lines: ["Light or dark, and a color. You can change both later in Settings."],
                      note: "",
                      buttons: [{ text: "Continue", command: "next" }] };
+        if (id === "ai") {
+            const uses = aiCards.item?.offer?.uses ?? [];
+            const wish = aiCards.item?.wish ?? "";
+            const none = aiCards.item?.known && aiCards.item.tiers.length === 0;
+            return { icon: "", title: "AI, if you want it",
+                     lines: none ? ["Everything in Vesper works without it."]
+                            : ["It runs on this computer. Nothing you write or ask leaves it."].concat(uses.length > 0 ? ["It helps to " + uses.join(", and to ") + "."] : []),
+                     note: aiCards.item?.note ?? "",
+                     buttons: [wish === "" ? { text: "Continue", command: "next" }
+                                           : { text: wish === "off" ? "Continue without AI" : aiCards.item.here ? "Switch on and continue" : "Download and continue", command: "choose" }] };
+        }
         if (id === "apps")
             return { icon: "", title: "Apps and updates",
                      lines: ["Discover is the app store. It finds apps from Debian and Flathub, and brings their updates.",
@@ -455,6 +478,22 @@ QQC2.ApplicationWindow {
                             }
                         }
 
+                        // The page about AI: Off and what this computer can run.
+                        Loader {
+                            id: aiCards
+                            objectName: "aiCards"
+                            active: root.aiReached
+                            visible: root.currentId === "ai"
+                            Layout.fillWidth: true
+                            Layout.topMargin: Kirigami.Units.largeSpacing
+                            sourceComponent: Ai {
+                                helper: root.aiHelper
+                                unit: root.unit
+                                colors: tokens
+                                onReached: choice => root.reveal(choice)
+                            }
+                        }
+
                         // The page about apps: LibreOffice in one click.
                         Loader {
                             id: card
@@ -513,6 +552,8 @@ QQC2.ApplicationWindow {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
+                Layout.leftMargin: root.unit
+                Layout.rightMargin: root.unit
                 Layout.topMargin: Kirigami.Units.smallSpacing
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
