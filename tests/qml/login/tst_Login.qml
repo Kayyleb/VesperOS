@@ -23,6 +23,10 @@ TestCase {
     height: 300
     visible: true
 
+    Item {
+        id: elsewhere
+    }
+
     Component {
         id: main
 
@@ -60,8 +64,17 @@ TestCase {
         compare(page.person, "Kim");
     }
 
+    function test_the_person_stays_while_the_password_is_checked() {
+        elsewhere.forceActiveFocus();
+        tryCompare(page, "focused", elsewhere);
+        compare(page.person, "Kim");
+        page.password.forceActiveFocus();
+        compare(page.password.Accessible.description, "Kim, Password");
+    }
+
     function test_what_is_around_the_field_is_left_out() {
         verify(page.stack.Accessible.ignored);
+        verify(!page.Accessible.ignored);
         verify(!page.password.Accessible.ignored);
         verify(!page.list.Accessible.ignored);
     }
@@ -81,12 +94,11 @@ TestCase {
         compare(page.password.text, "");
     }
 
-    function test_a_wrong_password_away_from_any_field() {
-        // Without a focused item there is nothing to say it with; that is no error.
+    // That it is spoken can only be heard with a screen reader; here, that saying it is no error.
+    function test_a_wrong_password() {
         failOnWarning(/./);
         page.notificationMessage = "Login Failed";
         page.sddm.loginFailed();
-        page.password.focus = false;
         wait(400);
     }
 }

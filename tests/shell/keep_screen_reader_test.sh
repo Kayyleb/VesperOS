@@ -82,4 +82,5 @@ refused NO_LOGIN=yes sh "$script" "$work/new system" kim
 mkdir -p "$work/no login/etc"
 grep -v '^sddm:' "$work/new system/etc/passwd" >"$work/no login/etc/passwd"
 refused sh "$script" "$work/no login" kim
+grep -q 'no account of the login screen' "$work/out" || fail "another reason: $(cat "$work/out")"
 echo 'PASS: an account there is not, a setting that cannot be saved: it says so'
