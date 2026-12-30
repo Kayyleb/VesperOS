@@ -245,7 +245,7 @@ Kirigami.ApplicationWindow {
             cellHeight: Kirigami.Units.gridUnit * 7
 
             delegate: QQC2.ItemDelegate {
-                id: tile
+                id: cell
                 width: grid.cellWidth
                 height: grid.cellHeight
                 highlighted: GridView.isCurrentItem && grid.activeFocus
@@ -253,6 +253,15 @@ Kirigami.ApplicationWindow {
                 onClicked: root.open(tileId)
                 Keys.onReturnPressed: root.open(tileId)
                 Keys.onEnterPressed: root.open(tileId)
+
+                // A tint of the accent, on which the name can be read. (Plasma's style fills it whole.)
+                background: Rectangle {
+                    color: cell.highlighted || cell.down ? Qt.alpha(Kirigami.Theme.highlightColor, 0.24)
+                         : Qt.alpha(Kirigami.Theme.textColor, cell.hovered ? 0.06 : 0)
+                    border.width: cell.highlighted ? 1 : 0
+                    border.color: Kirigami.Theme.highlightColor
+                    radius: 10
+                }
 
                 contentItem: ColumnLayout {
                     spacing: Kirigami.Units.smallSpacing
@@ -264,8 +273,6 @@ Kirigami.ApplicationWindow {
                     }
                     QQC2.Label {
                         text: tileName
-                        // The tile is filled with the accent color then, as ItemDelegate's own text knows.
-                        color: tile.highlighted || tile.down ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true

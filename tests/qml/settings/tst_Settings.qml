@@ -12,7 +12,6 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import QtTest
-import org.kde.kirigami as Kirigami
 
 Item {
     Main {
@@ -81,27 +80,16 @@ Item {
                 compare(tiles(), [])
             }
 
-            // A selected tile is filled with the accent color: its name has to be readable on that.
-            function test_name_of_the_selected_tile() {
-                function label(name) { return find(app.contentItem, item => item.text === name && item.horizontalAlignment === Text.AlignHCenter) }
+            // The name's color is the window's, so what is behind it may only be a tint, whatever Qt's style draws.
+            function test_name_of_a_tile_on_the_keyboard_s_way() {
                 app.requestActivate()
-                tryVerify(() => app.active && label("Bluetooth") !== null, 5000)
-                app.pageStack.currentItem.focusTile("kcm_networkmanagement")
-                const first = label("Wi-Fi & Network"), second = label("Bluetooth")
-                tryVerify(() => first.parent.parent.highlighted, 5000)
-                verify(!Qt.colorEqual(first.Kirigami.Theme.highlightedTextColor, first.Kirigami.Theme.textColor))
-                compare(first.color, first.Kirigami.Theme.highlightedTextColor)
-                compare(second.color, second.Kirigami.Theme.textColor)
-                keyClick(Qt.Key_Right)
-                compare(first.color, first.Kirigami.Theme.textColor)
-                compare(second.color, second.Kirigami.Theme.highlightedTextColor)
-                app.pageStack.currentItem.focusSearch()
-                compare(second.color, second.Kirigami.Theme.textColor)
-                mousePress(second)
-                compare(second.color, second.Kirigami.Theme.highlightedTextColor)
-                mouseMove(second, 0, 400)
-                mouseRelease(second, 0, 400)
-                compare(second.color, second.Kirigami.Theme.textColor)
+                tryVerify(() => app.active, 5000)
+                wait(50) // The window gives the search field the keyboard once it is active.
+                app.pageStack.initialPage.focusSearch()
+                keyClick(Qt.Key_Down)
+                const tile = find(app.contentItem, item => item.visible && item.highlighted === true && item.background)
+                verify(tile, "no tile is marked")
+                verify(tile.background.color.a > 0.1 && tile.background.color.a < 0.3, "the tint is " + tile.background.color.a)
             }
 
             function test_page_that_opens_data() {
