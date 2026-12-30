@@ -170,6 +170,8 @@ def start():
     state.update(page="app" if live else "question", lines=1, focus="", fields={}, encrypt=False, selected=False, typed="",
                  confirmed=False, chosen=False, popup=False, guest=bool(guest), installed=installed,
                  checks=[], report="opt/org.vesper.boot-profile" in given)
+    state["says_reader"] = "say 'on: reader'" in guest
+    state["told_reader"] = "\nreader=on\n" in "\n" + guest
     if state["starts"] == 2 and guest:
         # Source the delivered script with its actual values, keeping those off the command line.
         state["checks"] = subprocess.check_output(
@@ -232,6 +234,8 @@ def later():
         pending("checks", 30)
         return
     answers = ["ok: " + check for check in state["checks"]]
+    if state["told_reader"] != bool(state.get("reader")):
+        answers[answers.index("ok: screen_reader")] = "bad: screen_reader: not as during the installation"
     if fault == "bad-check":
         answers[2] = "bad: sudo: sudo does not ask for the password"
     if fault == "check-missing":
@@ -331,7 +335,11 @@ def move(step):
 def press(name):
     page = state["page"]
     if page == "app":  # Welcome to Vesper
-        if name == "tab":
+        if name == "meta_l-alt-s":  # The screen reader, on and off again.
+            state["reader"] = not state.get("reader") and fault != "no-reader"
+            if state["reader"] and state["says_reader"]:
+                tell("on: reader")
+        elif name == "tab":
             state["focus"] = "install"
         elif name == "ret" and state["focus"] == "install":
             state["page"] = "welcome"
@@ -938,6 +946,8 @@ case "$tool $*" in
     ! fault no-user-bus || { echo 'Failed to connect to user scope bus' >&2; exit 1; } ;;
 'timeout 180 systemctl is-system-running --wait') if fault unit; then echo degraded; else echo running; fi ;;
 'systemctl --failed '*) echo 'y.service loaded failed failed' ;;
+'pgrep -u tester -x orca') if fault no-pgrep; then exit 3; fi; fault reader ;;
+'stat -c '*) echo "${READER_OWNER:-tester}" ;;
 'pgrep -f /usr/share/vesper/welcome/Main.qml') if fault no-pgrep; then exit 3; fi; fault welcome ;;
 'id -u tester') echo 1000 ;;
 *) echo "unexpected: $tool $*" >&2; exit 99 ;;
@@ -945,7 +955,7 @@ esac
 SH
 chmod +x "$GUEST_BIN/stub"
 ln -s stub "$GUEST_BIN/stub-grep"
-for tool in sfdisk mount umount dpkg-query dpkg apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep id; do
+for tool in sfdisk mount umount dpkg-query dpkg apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep stat id; do
 	ln -s stub "$GUEST_BIN/$tool"
 done
 new_guest() {
@@ -984,12 +994,15 @@ answer() {
 	sed -n '/^ok: /p; /^bad: /p' "$guest/dev/ttyS1"
 }
 }
-# bad CHECK TEXT [VARIABLE=VALUE]: must fail and say TEXT.
+# bad CHECK TEXT [VARIABLE=VALUE...]: must fail and say TEXT.
 bad() {
-	said=$(answer "$1" ${3:+"$3"})
+	looked=$1
+	text=$2
+	shift 2
+	said=$(answer "$looked" "$@")
 	case $said in
-	"bad: $1: "*"$2"*) ;;
-	*) fail "$1 [$2]: ${said:-no answer}" ;;
+	"bad: $looked: "*"$text"*) ;;
+	*) fail "$looked [$text]: ${said:-no answer}" ;;
 	esac
 }
 
@@ -1057,6 +1070,7 @@ for case in 'installer_gone:calamares:installer-left' 'installer_gone:live-boot:
 	'boot_files:two more kernels need 244000:full-boot' 'boot_files:the firmware started:other-entry' \
 	'boot_files:GRUB updates:debconf' 'sudo:does not ask:free-sudo' 'sudo:does not take:no-sudo' \
 	'units:the system is degraded:unit' 'units:failed in the session:user-unit' 'welcome:Welcome opened:welcome' \
+	'screen_reader:nobody turned it on:reader' \
 	'no_secrets:in the journal:journal-secret'; do
 	rest=${case#*:}
 	bad "${case%%:*}" "${rest%:*}" "GUEST_FAULT=${rest##*:}"
@@ -1068,7 +1082,8 @@ for case in 'installer_gone:cannot read the packages:no-dpkg' 'packages:cannot r
 	'encryption:cannot read how /dev/vda3:no-header' 'encryption:cannot read:no-lsinitramfs' 'encryption:cannot ask:no-logind' \
 	'encryption:cannot read the journal:no-journal' 'no_secrets:cannot read the journal:no-journal' \
 	'no_secrets:Input/output error:grep-fails' 'units:do not answer:no-user-bus' 'sudo:fails without asking:sudo-broken' \
-	"boot_files:cannot read the firmware's entries:no-efibootmgr" 'welcome:cannot tell:no-pgrep'; do
+	"boot_files:cannot read the firmware's entries:no-efibootmgr" 'welcome:cannot tell:no-pgrep' \
+	'screen_reader:cannot tell:no-pgrep'; do
 	rest=${case#*:}
 	new_guest
 	bad "${case%%:*}" "${rest%:*}" "GUEST_FAULT=${rest##*:}"
@@ -1105,6 +1120,14 @@ broken packages 'still a package source' "echo 'deb [trusted=yes] file:/run/live
 broken no_secrets 'there is no /var/log' 'mv var/log var/logs'
 broken encryption 'no initrd' 'mv boot/initrd.img-6.12 boot/other'
 broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
+new_guest
+said=$(answer screen_reader reader=on GUEST_FAULT=reader)
+[ "$said" = 'ok: screen_reader' ] || fail "the screen reader stayed on: $said"
+bad screen_reader 'is off now' reader=on READER_WAIT=1
+said=$(answer screen_reader reader=on GUEST_FAULT=reader READER_OWNER=root)
+case $said in 'bad: screen_reader: its setting belongs to root'*) ;; *) fail "a setting of root's: $said" ;; esac
+broken screen_reader 'set to start' "mkdir home/tester/.config; printf '[ScreenReader]\nEnabled=true\n' >home/tester/.config/kaccessrc"
+broken installer_gone '/usr/lib/vesper/keep-screen-reader' 'touch usr/lib/vesper/keep-screen-reader'
 broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'
 broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
@@ -1149,7 +1172,7 @@ if : | sh tests/boot/install-files.sh; then fail 'install-files.sh: no files'; f
 # By name, and hooks and package scripts by what they run.
 {
 	git ls-files auto config src | sed 's,^config/hooks/live/,config/hooks/,' |
-		grep -E 'grub|efi[-_/.]|initramfs|crypt|disk-unlock|sleep\.conf|calamares|vesper-install$|sddm|plymouth|sudoers|pam\.d|/live/|bootloaders|package-lists' |
+		grep -E 'grub|efi[-_/.]|initramfs|crypt|disk-unlock|sleep\.conf|calamares|vesper-install$|sddm|plymouth|sudoers|pam\.d|/live/|bootloaders|package-lists|keep-screen-reader' |
 		sed 's,^config/hooks/,config/hooks/live/,'
 	grep -lE '^[^#]*(update-initramfs|update-grub|grub-install|cryptsetup)' config/hooks/live/* src/*/debian/post*
 } | sort -u >"$work/matter"
@@ -1340,6 +1363,7 @@ caught_mutant() {
 beside_cases() {
     for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab slow-users; do job beside_pass "$fault"; done
     job beside_refused erase-only 'did not take the choice Config::Alongside'
+    job beside_refused no-reader 'Meta+Alt+S does not turn the screen reader on'
     job beside_refused miss-bar 'no click picked the partition to shrink'
     job beside_refused wrong-part 'picked another partition than C:'
     for fault in format-efi format-ntfs mount-ntfs plain; do job beside_refused "$fault" 'the plan on the Summary page'; done
@@ -1379,6 +1403,8 @@ beside_cases() {
     job caught_mutant install-guest.sh '/umount "\$at"/d' 'cannot open partition 4' neighbour_guest tables
     job caught_mutant install-test.sh '/^passphrase_beside()/,/^}/s/private=yes/:/' 'took a picture that shows a secret' \
         beside_pass slow-users
+    job beside_mutant 'the installed system is not as it should be' install-test.sh '/echo reader=on/d'
+    job beside_mutant 'Meta+Alt+S does not turn the screen reader on' install-guest.sh "/say 'on: reader'/d"
     job caught_mutant install-guest.sh 's/sector % 2048/sector % 1/' 'sector 66510850' neighbour_guest grid
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }

@@ -97,6 +97,7 @@ live() {
 		return
 	fi
 	say 'on: welcome'
+	(if wait_for 600 runs orca; then say 'on: reader'; fi) &
 	wait_for 600 runs calamares || return
 	say 'on: calamares'
 	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
@@ -195,7 +196,7 @@ check_installer_gone() (
 	nothing 'still installed' "$packages" '^installed (calamares.*|live-(boot|config|tools).*)$'
 	left=
 	for file in usr/local/bin/vesper-install usr/lib/calamares/modules/vesper-espcheck \
-		usr/lib/vesper/disk-unlock usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
+		usr/lib/vesper/disk-unlock usr/lib/vesper/keep-screen-reader usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
 		usr/share/applications/calamares-install-debian.desktop; do
 		[ ! -e "$root/$file" ] || left="$left /$file"
 	done
@@ -407,6 +408,25 @@ check_welcome() (
 	nothing 'Welcome counts as seen, though it never opened' "$seen" '^Shown=1$'
 )
 
+# $reader is "on" when it was on while the system was installed. It is then on now, at the first
+# login; and otherwise nothing of it is there.
+check_screen_reader() (
+	# It may start a little later than the desktop.
+	[ "${reader:-}" != on ] || wait_for "${READER_WAIT:-30}" pgrep -u "$user" -x orca >/dev/null
+	pgrep -u "$user" -x orca >/dev/null
+	running=$?
+	[ "$running" -le 1 ] || wrong 'cannot tell whether the screen reader runs'
+	saved=$(read_all "$root/home/$user/.config/kaccessrc") || wrong 'cannot read its setting'
+	if [ "${reader:-}" = on ]; then
+		[ "$running" = 0 ] || wrong 'it was on during the installation and is off now'
+		owner=$(stat -c %U "$root/home/$user/.config" "$root/home/$user/.config/kaccessrc" | sort -u)
+		[ "$owner" = "$user" ] || wrong "its setting belongs to $owner"
+	else
+		[ "$running" = 1 ] || wrong 'it is on, and nobody turned it on'
+		nothing 'it is set to start' "$saved" '^Enabled=true$'
+	fi
+)
+
 check_units() (
 	state=$(timeout 180 systemctl is-system-running --wait)
 	[ "$state" = running ] || wrong "the system is ${state:-not answering}
@@ -418,7 +438,7 @@ $(systemctl --failed --no-legend --plain)"
 greeter() { pgrep -f sddm-greeter >/dev/null; }
 desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
-checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome screen_reader units'
 [ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
 
 # Logins that SDDM has refused since the start.
