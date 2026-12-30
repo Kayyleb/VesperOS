@@ -51,7 +51,7 @@ OwnPage {
 
     onCurrentChanged: {
         picked = "";
-        undone = "";
+        wanted = undone = "";
         if (current)
             ask(program + " tiers; " + program + " state");
     }
