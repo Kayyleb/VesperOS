@@ -481,9 +481,9 @@ fn a_locker_name_change_sent_by_a_client_instead_of_the_bus_is_ignored() {
         .channel()
         .send(to(owner_changed("org.freedesktop.ScreenSaver", "", &me), &daemon))
         .unwrap();
+    // The daemon and the bus do one thing after the other. So if the daemon asked the (absent)
+    // locker, it did before it answered this, and the bus answers it before it passes on the next.
     assert!(!flag(&c, "idle"));
-    // Time for the daemon's question to the (absent) locker to be answered.
-    std::thread::sleep(Duration::from_millis(300));
     c.conn.channel().send(locked_changed(true)).unwrap();
     assert!(!flag(&c, "idle"));
     stays(&c, "idle", false);

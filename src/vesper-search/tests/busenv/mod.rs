@@ -175,6 +175,18 @@ impl Env {
         }
     }
 
+    /// Something that sees every message on the bus from now on.
+    pub fn monitor(&self) -> Monitor {
+        let Client { conn } = self.client();
+        let (bus, path) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+        let m = Message::new_method_call(bus, path, "org.freedesktop.DBus.Monitoring", "BecomeMonitor");
+        let m = m.unwrap().append2(Vec::<&str>::new(), 0u32);
+        conn.channel()
+            .send_with_reply_and_block(m, Duration::from_secs(5))
+            .unwrap();
+        Monitor { conn, seen: vec![] }
+    }
+
     /// A client of the stand-in system bus.
     pub fn system_client(&self) -> Client {
         Client {
@@ -268,6 +280,25 @@ impl Env {
             c.wait_match(name.trim_start_matches('='), name);
         }
         (d, c)
+    }
+}
+
+/// See [`Env::monitor`].
+pub struct Monitor {
+    conn: Connection,
+    seen: Vec<String>,
+}
+
+impl Monitor {
+    /// How many calls of `member` have come by so far, whoever they were for.
+    pub fn calls(&mut self, member: &str) -> usize {
+        self.conn.channel().read_write(Some(Duration::ZERO)).unwrap();
+        while let Some(m) = self.conn.channel().pop_message() {
+            if m.msg_type() == MessageType::MethodCall {
+                self.seen.extend(m.member().map(|m| m.to_string()));
+            }
+        }
+        self.seen.iter().filter(|m| *m == member).count()
     }
 }
 
