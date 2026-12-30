@@ -1,0 +1,28 @@
+# vesper-search-missing.desktop
+#
+# KDE's file search (Baloo) under the name of Vesper's, for whoever had chosen Vesper's and then
+# removed the package vesper-search: their settings say that "vesper-search" is on and Baloo is
+# off, and KRunner, and with it the launcher, finds files with whatever has that name.
+# The package vesper-search puts this file aside as long as it is installed. Off for everybody
+# else. Apart from the names, it says what KDE's plasma-runner-baloosearch.desktop does.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+[Desktop Entry]
+Name=File Search (KDE's, in place of Vesper's)
+Comment=Finds files with KDE's search while Vesper's is not installed
+X-KDE-ServiceTypes=Plasma/Runner
+Type=Service
+Icon=baloo
+X-KDE-PluginInfo-Name=vesper-search
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-EnabledByDefault=false
+X-Plasma-API=DBus
+X-Plasma-DBusRunner-Service=org.kde.runners.baloo
+X-Plasma-DBusRunner-Path=/runner
+X-Plasma-Request-Actions-Once=true
+X-Plasma-Runner-Min-Letter-Count=3
+X-Plasma-Runner-Unique-Results=true
+X-Plasma-Runner-Weak-Results=true

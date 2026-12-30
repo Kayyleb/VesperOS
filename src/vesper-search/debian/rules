@@ -32,7 +32,7 @@ execute_after_dh_installdocs:
 	echo "vesper-search $(DEB_VERSION_UPSTREAM), part of Vesper." \
 		>debian/vesper-search/usr/share/doc/vesper-search/README
 
-# No maintainer scripts: debhelper's would turn the service on for every user. Each user
+# None of debhelper's scripts for services: they would turn the service on for every user. Each user
 # chooses (vesper-file-search), and D-Bus starts it when asked.
 override_dh_installsystemduser:
 

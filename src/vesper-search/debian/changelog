@@ -1,3 +1,11 @@
+vesper-search (0.1.19-2+deb13) trixie; urgency=medium
+
+  * Whoever chose this search still finds files after removing the package:
+    the launcher's stand-in, which asks KDE's search, is put aside only as
+    long as the package is installed
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 05:53:10 +0000
+
 vesper-search (0.1.19-1+deb13) trixie; urgency=medium
 
   * The command vesper-file-search, which switches the launcher between this

@@ -57,7 +57,7 @@ pattern for the rest ("How a package is made", below):
 
 | Package | Holds | Depends on (examples) |
 |---|---|---|
-| `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo. Removing the package while its search is in use leaves no file search (#244) | as now |
+| `vesper-search` | The daemon (already a package) and `vesper-file-search`, which switches the launcher between it and Baloo. Whoever removes the package while its search is in use gets Baloo from the next login on: `vesper-launcher` has a stand-in with the same KRunner id, which this package puts aside while it is installed (`dpkg-divert`); nobody's settings change | as now |
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |

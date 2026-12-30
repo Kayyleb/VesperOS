@@ -1,0 +1,23 @@
+#!/bin/sh
+# postrm
+#
+# After the package is removed, the launcher's stand-in for this search goes back to its place
+# (see preinst). Also after a failed update from a version without these scripts, which stays
+# installed and couldn't do it later. Nobody's settings are changed: installed again, this search is in use again for
+# whoever had chosen it.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -e
+
+standin=/usr/share/krunner/dbusplugins/vesper-search-missing.desktop
+back() { dpkg-divert --package vesper-search --rename --divert "$standin.off" --remove "$standin"; }
+case $1 in
+remove | abort-install) back ;;
+abort-upgrade)
+	if dpkg --compare-versions "${2:-0}" lt 0.1.19-2~; then back; fi
+	;;
+esac
+
+#DEBHELPER#

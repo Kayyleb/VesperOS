@@ -1,0 +1,21 @@
+#!/bin/sh
+# preinst
+#
+# Puts the launcher's stand-in for this search aside. It has the same name for KRunner and asks
+# Baloo, so that whoever chose this search still finds files after removing this package.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -e
+
+standin=/usr/share/krunner/dbusplugins/vesper-search-missing.desktop
+case $1 in
+install | upgrade)
+	# The launcher may not be there, nor the folder, or come later: dpkg puts the file aside then.
+	mkdir -p "${standin%/*}"
+	dpkg-divert --package vesper-search --rename --divert "$standin.off" --add "$standin"
+	;;
+esac
+
+#DEBHELPER#
