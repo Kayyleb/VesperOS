@@ -33,7 +33,9 @@ called **Vesper**.
   a login theme picked in System Settings takes precedence.
 - **Settings:** a Vesper Settings window in the dock, with search and tiles for everyday
   settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
-  Each tile opens KDE's page for it; "All settings" opens KDE System Settings. File Search
+  Most tiles open KDE's page for it; "All settings" opens KDE System Settings. Updates has the
+  switch for automatic security updates and leads to Discover. About shows the
+  version, the build and the hardware, and copies them for a bug report. File Search
   shows which search the launcher uses and lets you try Vesper's own.
 - **Switching appearance:** the accent from Settings, Colors & Accent (pick the Vesper
   scheme for the current mode), and light or dark mode (colors and icons together) from a
@@ -82,7 +84,7 @@ called **Vesper**.
   you installed with. Vesper doesn't hibernate; sleep works as usual.
 - **Updates:** Debian's security updates install by themselves, once a day, while the computer is
   plugged in and not on a metered connection. All others wait for you in Discover.
-  `vesper-security-updates off` in a terminal leaves the security updates to you as well.
+  A switch in Settings, Updates, leaves the security updates to you as well.
 - **Installer:** "Install Vesper" on the live desktop (Calamares). Pick your time zone in it:
   it doesn't look up where you are, and starts on the one set in the live session, or else on
   an island in the Atlantic. It suggests
@@ -161,7 +163,7 @@ computer's boot menu next to the other system.
 | `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with one fix of ours, so that "Install alongside" lines Vesper's partitions up with the disk |
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
-| `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
+| `src/vesper-settings/` | Vesper Settings, `vesper-appearance` and `vesper-about` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
 | `src/vesper-updates/` | Debian's security updates install by themselves: a package with the settings and the command that turns it off and on |
 | `src/vesper-defaults/` | Vesper's default settings as a package: the look, the fonts, the default browser, file search by name, and updates that keep a changed settings file without asking |
