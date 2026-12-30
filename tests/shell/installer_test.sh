@@ -24,6 +24,8 @@ launcher=usr/share/applications/calamares-install-debian.desktop
 icon=usr/share/icons/hicolor/scalable/apps/vesper-installer.svg
 os_release=usr/lib/os-release
 sources=usr/share/calamares/helpers/calamares-sources-final
+boot_helper=usr/share/calamares/helpers/calamares-bootloader-config
+grub_module=usr/lib/x86_64-linux-gnu/calamares/modules/grubcfg/main.py
 baseline=$work/debian
 mkdir -p "$baseline/etc" "$baseline/usr/lib" "$baseline/$(dirname "$launcher")" "$baseline/$(dirname "$icon")"
 cp -R "$includes/etc/calamares" "$baseline/etc/"
@@ -365,7 +367,40 @@ EOF
 
 exit 0
 SCRIPT
-chmod +x "$baseline/$sources"
+cat >"$baseline/$boot_helper" <<'SCRIPT'
+#!/bin/bash
+
+CHROOT=$(mount | grep proc | grep calamares | awk '{print $3}' | sed -e "s#/proc##g")
+
+# Install luks utilities if needed.
+# Also, set secure permissions for the initramfs if we're configuring
+# full-disk-encryption. The initramfs is re-generated later in the
+# installation process so we only set the permissions snippet without
+# regenerating the initramfs right now:
+if [ "$(mount | grep $CHROOT" " | cut -c -16)" = "/dev/mapper/luks" ]; then
+    echo "UMASK=0077" > $CHROOT/etc/initramfs-tools/conf.d/initramfs-permissions
+    chroot $CHROOT apt-get -y install cryptsetup-initramfs cryptsetup keyutils
+fi
+
+echo "Running bootloader-config..."
+
+if [ -d /sys/firmware/efi/efivars ]; then
+    echo " * Installing grub-efi (uefi)..."
+    DEBIAN_FRONTEND=noninteractive chroot $CHROOT apt-get -y install grub-efi
+else
+    echo " * install grub... (bios)"
+    DEBIAN_FRONTEND=noninteractive chroot $CHROOT apt-get -y install grub-pc
+fi
+
+# Re-enable os-prober:
+sed -i "s/#GRUB_DISABLE_OS_PROBER=false/# OS_PROBER re-enabled by Debian Calamares installation:\nGRUB_DISABLE_OS_PROBER=false/g" $CHROOT/etc/default/grub
+chroot $CHROOT /usr/sbin/update-grub
+SCRIPT
+chmod +x "$baseline/$sources" "$baseline/$boot_helper"
+# What the hook looks for in our patched Calamares.
+mkdir -p "$baseline/$(dirname "$grub_module")"
+printf '%s\n' '            default_config_file = "00calamares.cfg"' 'def write_grub_d(config_file, grub_config_items):' \
+    >"$baseline/$grub_module"
 
 run_hook() {
     VESPER_ROOT="$1" sh "$hook"
@@ -531,6 +566,30 @@ space_in_path() {
     check_success "$target"
 }
 
+# Debian's script after the hook has been there: it answers GRUB's question about other systems,
+# and doesn't edit /etc/default/grub. Everything else is the same. Then it runs, with stand-ins.
+boot_helper_leaves_grub() {
+    target=$work/boot-helper
+    cp -R "$baseline" "$target"
+    run_hook "$target" >/dev/null || return 1
+    grep -v 'Re-enable os-prober\|^sed -i ' "$baseline/$boot_helper" >"$work/helper.expected"
+    grep -v enable_os_prober "$target/$boot_helper" | diff -u "$work/helper.expected" - || return 1
+    mkdir "$work/helper-bin"
+    cat >"$work/helper-bin/chroot" <<'SH'
+#!/bin/sh
+shift
+echo "$*"
+[ "$1" != debconf-set-selections ] || sed 's/^/  /'
+SH
+    printf '%s\n' '#!/bin/sh' 'echo "proc on /tmp/calamares-root-x/proc type proc (rw)"' >"$work/helper-bin/mount"
+    chmod +x "$work/helper-bin/chroot" "$work/helper-bin/mount" && [ -x "$target/$boot_helper" ] || return 1
+    PATH="$work/helper-bin:$PATH" bash "$target/$boot_helper" >"$work/helper.said" || return 1
+    if [ -d /sys/firmware/efi/efivars ]; then owner=grub-efi-amd64 package=grub-efi; else owner=grub-pc package=grub-pc; fi
+    printf '%s\n' debconf-set-selections "  $owner grub2/enable_os_prober boolean true" "apt-get -y install $package" \
+        /usr/sbin/update-grub >"$work/helper.steps"
+    grep -v '^Running\|^ \* ' "$work/helper.said" | diff -u "$work/helper.steps" -
+}
+
 # Debian's script, edited by the hook and run on a made-up target, writes its own
 # sources.list with contrib added and nothing else changed.
 installed_sources() {
@@ -653,6 +712,26 @@ EOF
         unpatched-log)
             LC_ALL=C sed 's/biosGrub://' "$target/$partition_module" >"$work/module.edited"
             cat "$work/module.edited" >"$target/$partition_module" ;;
+        grub-old-name)
+            sed 's/00calamares\.cfg/00calamares/' "$target/$grub_module" >"$work/module.edited"
+            cat "$work/module.edited" >"$target/$grub_module" ;;
+        grub-overrules)
+            sed '/^def write_grub_d/d' "$target/$grub_module" >"$work/module.edited"
+            cat "$work/module.edited" >"$target/$grub_module" ;;
+        grub-in-one-file)
+            sed 's/^prefer_grub_d: true$/prefer_grub_d: false/' "$target/etc/calamares/modules/grubcfg.conf" >"$work/grubcfg.edited"
+            cat "$work/grubcfg.edited" >"$target/etc/calamares/modules/grubcfg.conf" ;;
+        grub-helper-*)
+            case $1 in
+                grub-helper-other-edit) edit='s/#GRUB_DISABLE_OS_PROBER=false/#GRUB_TIMEOUT=5/; s/GRUB_DISABLE_OS_PROBER=false/GRUB_TIMEOUT=1/' ;;
+                grub-helper-without-bios) edit='/install grub-pc$/d' ;;
+            esac
+            sed "$edit" "$target/$boot_helper" >"$work/helper.edited"
+            if cmp -s "$target/$boot_helper" "$work/helper.edited"; then echo 'nothing edited' >&2; return 1; fi
+            cat "$work/helper.edited" >"$target/$boot_helper" ;;
+        no-grubcfg-step)
+            sed '/^  - grubcfg$/d' "$settings" >"$work/settings.edited"
+            mv "$work/settings.edited" "$settings" ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         no-sources-step)
             sed '/^  - sources-final$/d' "$settings" >"$work/settings.edited"
@@ -912,6 +991,15 @@ for case in internet internet-quoted internet-inline internet-last; do
 done
 run_case 'installer: an internetCheckUrl nobody uses, or the word in a comment, is no reason to stop' unused_internet_url
 run_case 'installer: an installed system keeps contrib in its package sources' installed_sources
+run_case "installer: GRUB is installed, and its own settings file is left alone" boot_helper_leaves_grub
+run_case 'installer: requires the script that installs GRUB' reject_hook missing-helper "$boot_helper" "$boot_helper"
+run_case 'installer: rejects a script that changes another setting of GRUB' reject_hook grub-helper-other-edit "still changes GRUB's settings file"
+run_case 'installer: rejects a script that installs no GRUB for BIOS' reject_hook grub-helper-without-bios "doesn't answer grub-pc's question"
+run_case "installer: requires the settings for GRUB's step" reject_hook missing-helper "no 'prefer_grub_d: true'" etc/calamares/modules/grubcfg.conf
+run_case "installer: rejects GRUB's settings in one file" reject_hook grub-in-one-file "no 'prefer_grub_d: true'"
+run_case "installer: rejects a Calamares whose settings GRUB doesn't read" reject_hook grub-old-name "a file that GRUB doesn't read"
+run_case 'installer: rejects a Calamares that overrules the settings file' reject_hook grub-overrules 'would overrule /etc/default/grub'
+run_case "installer: rejects settings without GRUB's step" reject_hook no-grubcfg-step 'not written between bootloader-config and bootloader'
 run_case 'installer: requires the script that writes the package sources' reject_hook missing-helper "$sources" "$sources"
 run_case 'installer: rejects settings without the sources-final step' reject_hook no-sources-step "no single '  - sources-final' step"
 run_case 'installer: rejects package sources with other components' reject_hook sources-components 'no single deb line with contrib for trixie-backports'

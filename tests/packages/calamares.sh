@@ -2,7 +2,7 @@
 # calamares.sh FOLDER: compare the installer's package in FOLDER with Debian's, which it is but
 # for a few patches, install it over Debian's and start the program. As root in a throwaway trixie
 # container; CI's deb job runs it. That align-alongside.patch does what it should shows in the
-# install test (tests/boot/install-test.sh --beside).
+# install test (tests/boot/install-test.sh --beside). grub-settings-apart.patch is tried here.
 #
 # Author: Kayyleb
 # Created: 2026-12-25
@@ -49,5 +49,59 @@ missing=$(dpkg -L calamares | grep '\.so\|/bin/' | while IFS= read -r file; do l
 [ -z "$missing" ] || fail "libraries are missing: $missing"
 said=$(QT_QPA_PLATFORM=offscreen calamares --version 2>&1) || fail "it doesn't start: $said"
 echo "$said" | grep -q "${version%-*}" || fail "it says it is: $said"
+
+# GRUB's settings: the installer's file adds to /etc/default/grub, which it doesn't touch, and what
+# somebody writes there later still counts. With Vesper's settings for that step.
+apt-get install -y -qq python3-yaml </dev/null >/dev/null 2>&1
+here=$(cd "$(dirname "$0")/../.." && pwd)
+module=$(dpkg -L calamares | grep '/grubcfg/main\.py$')
+grub=$work/target/etc/default
+settings() { # WHAT IS ENCRYPTED (nothing, root, or everything with /boot): the installer's step
+	rm -rf "$work/target"
+	mkdir -p "$grub/grub.d"
+	cp "$here/src/vesper-branding/etc/default/grub.d/vesper.cfg" "$grub/grub.d/"
+	printf '%s\n' 'GRUB_TIMEOUT=5' 'GRUB_DISTRIBUTOR=Debian' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"' >"$grub/grub"
+	cp "$grub/grub" "$work/before"
+	python3 - "$module" "$here/config/includes.chroot/etc/calamares/modules/grubcfg.conf" "$work/target" "$1" <<'PY' || fail "GRUB's step fails"
+import importlib.util, sys, types, yaml
+module, conf, target, encrypted = sys.argv[1:]
+root = {"mountPoint": "/", "fs": "ext4", "uuid": "1"}
+if encrypted != "nothing":
+    root.update(luksMapperName="luks-2", luksUuid="2")
+values = {"firmwareType": "efi", "efiSystemPartition": "/boot/efi", "rootMountPoint": target,
+          "branding": {"bootloaderEntryName": "Vesper"},
+          "partitions": [root, {"mountPoint": "/boot/efi", "fs": "vfat", "uuid": "4"}]}
+if encrypted != "everything":
+    values["partitions"].append({"mountPoint": "/boot", "fs": "ext4", "uuid": "3"})
+lib = types.ModuleType("libcalamares")
+lib.job = types.SimpleNamespace(configuration=yaml.safe_load(open(conf)))
+lib.globalstorage = types.SimpleNamespace(value=values.get)
+# The system has no dracut, no plymouth and no mkinitcpio.
+lib.utils = types.SimpleNamespace(target_env_call=lambda command: 1, debug=print, warning=print,
+                                  gettext_path=lambda: None, gettext_languages=lambda: None)
+sys.modules["libcalamares"] = lib
+spec = importlib.util.spec_from_file_location("grubcfg", module)
+step = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(step)
+said = step.run()
+assert said is None, said
+PY
+	cmp "$work/before" "$grub/grub" || fail 'the installer changed /etc/default/grub'
+}
+# What GRUB gets, read as grub-mkconfig does.
+gets() {
+	sh -ec '. "$0/grub"; for x in "$0"/grub.d/*.cfg; do . "$x"; done
+		echo "$GRUB_CMDLINE_LINUX_DEFAULT|$GRUB_DISTRIBUTOR|$GRUB_ENABLE_CRYPTODISK|$GRUB_TIMEOUT"' "$grub"
+}
+is() { said=$(gets); [ "$said" = "$1" ] || fail "GRUB gets: $said, not $1"; }
+settings root
+is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper||5'
+printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="nomodeset loglevel=7"' 'GRUB_TIMEOUT=9' >"$grub/grub"
+is 'nomodeset loglevel=7 cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2|Vesper||9'
+settings everything
+is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper|y|5'
+settings nothing
+is 'quiet loglevel=3|Vesper||5'
+
 apt-get purge -y -qq calamares </dev/null >/dev/null 2>&1
 echo 'calamares: ok'

@@ -989,14 +989,20 @@ done
 new_guest() {
 	rm -rf "$guest"
 	for dir in dev etc/apt/sources.list.d etc/sudoers.d etc/sddm.conf.d usr/lib/sddm/sddm.conf.d usr/lib/vesper usr/lib/shim \
-		home/tester/Desktop root tmp var/log var/tmp proc boot/efi/EFI/BOOT boot/efi/EFI/vesper; do
+		home/tester/Desktop root tmp var/log var/tmp var/lib/ucf etc/default/grub.d proc boot/efi/EFI/BOOT boot/efi/EFI/vesper; do
 		mkdir -p "$guest/$dir"
 	done
 	printf '%s\n' 'root:x:0:0::/root:/bin/sh' 'sddm:x:110:1::/:/bin/false' 'tester:x:1000:1000::/home/tester:/bin/sh' \
 		'nobody:x:65534:1::/:/bin/false' >"$guest/etc/passwd"
 	printf 'ID=vesper\n' >"$guest/etc/os-release"
 	echo vesper >"$guest/etc/hostname"
-	echo 'BOOT_IMAGE=/boot/vmlinuz quiet' >"$guest/proc/cmdline"
+	echo 'BOOT_IMAGE=/boot/vmlinuz root=UUID=1 ro quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3' >"$guest/proc/cmdline"
+	printf '%s\n' 'GRUB_TIMEOUT=5' 'GRUB_DISABLE_OS_PROBER=false' >"$guest/etc/default/grub"
+	echo 'GRUB_DISTRIBUTOR=Vesper' >"$guest/etc/default/grub.d/00calamares.cfg"
+	{
+		echo '0123  /etc/default/other'
+		md5sum <"$guest/etc/default/grub" | sed 's,-$,/etc/default/grub,'
+	} >"$guest/var/lib/ucf/hashfile"
 	printf '%%sudo ALL=(ALL:ALL) ALL\n# x NOPASSWD: ALL\n' >"$guest/etc/sudoers"
 	printf '[Autologin]\nUser=\n[Theme]\nCurrent=vesper\n' >"$guest/usr/lib/sddm/sddm.conf.d/vesper.conf"
 	echo 'deb http://deb.debian.org/debian trixie main contrib non-free-firmware' >"$guest/etc/apt/sources.list"
@@ -1098,6 +1104,15 @@ broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
 broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'
 broken identity 'cannot read the kernel' ': >proc/cmdline'
 broken packages 'no Debian' ': >etc/apt/sources.list'
+broken grub_settings "not as GRUB's package wrote it" 'echo GRUB_DISTRIBUTOR=Vesper >>etc/default/grub'
+broken grub_settings 'not look for other systems' "echo '#GRUB_DISABLE_OS_PROBER=false' >etc/default/grub; sum=\$(md5sum <etc/default/grub); echo \"\${sum%% *}  /etc/default/grub\" >var/lib/ucf/hashfile"
+broken grub_settings 'cannot tell how' ': >var/lib/ucf/hashfile'
+broken grub_settings 'cannot read /etc/default/grub' 'rm etc/default/grub'
+broken grub_settings 'no settings from the installer' 'mv etc/default/grub.d/00calamares.cfg etc/default/grub.d/00calamares'
+broken grub_settings '2 times quiet' "sed 's/quiet/quiet quiet/' proc/cmdline >c; mv c proc/cmdline"
+broken grub_settings '0 times loglevel=3' "sed 's/ loglevel=3//' proc/cmdline >c; mv c proc/cmdline"
+broken grub_settings '0 times cryptdevice' "sed 's/ cryptdevice=[^ ]*//' proc/cmdline >c; mv c proc/cmdline"
+broken grub_settings "cannot read the kernel's" ': >proc/cmdline'
 broken welcome 'counts as seen' 'mkdir home/tester/.config; echo Shown=1 >home/tester/.config/vesper-welcomerc'
 echo 'PASS: install-guest.sh notices each fault in a made-up system'
 

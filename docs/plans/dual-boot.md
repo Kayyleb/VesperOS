@@ -300,7 +300,7 @@ Don't use Calamares' own systemd-boot mode.
   `bootloader` with GRUB). The step:
   1. writes `/etc/kernel/cmdline` from the Calamares kernel parameters (the same values the
      `grubcfg` module computes; to check how to read them: globalstorage or
-     `/etc/default/grub` after `grubcfg`);
+     `/etc/default/grub.d/00calamares.cfg` after `grubcfg`);
   2. `apt-get install systemd-boot systemd-boot-efi-amd64-signed shim-signed` from the
      offline pool, so the postinst does shim, entries and `kernel-install`;
   3. writes `loader.conf` (timeout) and any Debian/Ubuntu chainload entries;

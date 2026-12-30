@@ -1,0 +1,58 @@
+Description: The boot menu's settings go into a file of their own
+ With "prefer_grub_d" Calamares writes /etc/default/grub.d/00calamares, but grub-mkconfig reads
+ only names that end in .cfg there. Newer versions of Calamares have the right name too.
+ The file is read after /etc/default/grub. It adds the kernel's parameters to those there, so
+ that changing them in /etc/default/grub still works.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-29
+
+--- a/src/modules/grubcfg/main.py
++++ b/src/modules/grubcfg/main.py
+@@ -45,7 +45,8 @@
+         possible_dir = os.path.join(root_mount_point, "etc/default/grub.d")
+         if os.path.exists(possible_dir) and os.path.isdir(possible_dir):
+             default_dir = possible_dir
+-            default_config_file = "00calamares"
++            # grub-mkconfig reads only names that end in .cfg
++            default_config_file = "00calamares.cfg"
+ 
+     if not os.path.exists(default_dir):
+         try:
+@@ -122,6 +123,25 @@
+                     print(f"{dict_key}={dict_val}", file=grub_file)
+ 
+     os.remove(default_grub_orig)
++
++
++def write_grub_d(config_file, grub_config_items):
++    """
++    Writes a file of its own in /etc/default/grub.d, which is read after /etc/default/grub.
++    The kernel's parameters are added to those there, so that changing that file still works.
++    Everything else is set here.
++
++    :param config_file: The absolute path to the file
++    :param grub_config_items: A dict holding the key value pairs, quoted for the shell
++    """
++    with open(config_file, 'w') as grub_file:
++        grub_file.write("# Written by the installer. It is read after /etc/default/grub: the kernel's\n"
++                        "# parameters are added to those there, anything else here counts instead.\n")
++        for key, value in grub_config_items.items():
++            if key != "GRUB_CMDLINE_LINUX_DEFAULT":
++                grub_file.write(f"{key}={value}\n")
++            elif value != "''":
++                grub_file.write(f'{key}="${key} "{value}\n')
+ 
+ 
+ def modify_grub_default(partitions, root_mount_point, distributor):
+@@ -288,7 +308,9 @@
+     if cryptdevice_params and not unencrypted_separate_boot:
+         grub_config_items["GRUB_ENABLE_CRYPTODISK"] = "y"
+ 
+-    if overwrite or not os.path.exists(default_grub) or libcalamares.job.configuration.get("prefer_grub_d", False):
++    if os.path.basename(default_grub) != "grub":
++        write_grub_d(default_grub, grub_config_items)
++    elif overwrite or not os.path.exists(default_grub):
+         with open(default_grub, 'w') as grub_file:
+             for key, value in grub_config_items.items():
+                 grub_file.write(f"{key}={value}\n")

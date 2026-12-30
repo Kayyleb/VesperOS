@@ -1,3 +1,10 @@
+calamares (3.3.14-1+deb13p8) trixie; urgency=medium
+
+  * The boot menu's settings can go into a file of their own that GRUB reads,
+    and that adds to /etc/default/grub (grub-settings-apart.patch).
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 18:40:00 +0000
+
 calamares (3.3.14-1+deb13p7) trixie; urgency=medium
 
   * "Encrypt system" makes its new plan when nobody types any more. Before, the
