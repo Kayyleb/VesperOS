@@ -313,9 +313,13 @@ misses files that maintainer scripts create).
 
 - Updates come through Discover (Discover reads apt through PackageKit), or
   `sudo apt update && sudo apt full-upgrade`.
-- Discover's offline updates (installed at the next restart) are turned on
-  (`/etc/xdg/discoverrc`, `[Software] UseOfflineUpdates=true`; off upstream), so a desktop
-  isn't changed under a running session. Tested on Debian's PackageKit before relying on it.
+- Discover's offline updates are turned on (`/etc/xdg/discoverrc` in `vesper-defaults`,
+  `[Software] UseOfflineUpdates=true`; off upstream): it downloads updates of the system,
+  and they are installed at the next restart, before the desktop starts, so a desktop isn't
+  changed under a running session. Apps from Flathub are updated at once. PackageKit leaves
+  the screen black meanwhile, so `vesper-update-screen.service` says that updates are being
+  installed, and how far it is. Tried with updates from Debian, Brave and a repository on
+  the disk.
 - With `apt` in a terminal the session goes on running, so an update must not break it.
   Tried in a Plasma session on trixie:
   - The launcher: one that was opened before stays the old one until the next login; one

@@ -1,0 +1,11 @@
+# discoverrc
+#
+# Discover's defaults. After "Update All", updates of the system are downloaded and then installed
+# at the next restart, before the desktop starts: replacing a running desktop can break it. Apps
+# from Flathub are updated at once, as before. In System Settings, "Software Update" changes it.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+[Software]
+UseOfflineUpdates=true

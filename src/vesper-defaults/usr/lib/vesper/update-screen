@@ -1,0 +1,52 @@
+#!/bin/sh
+# update-screen
+#
+# Shows "Installing updates" and how far it is, in the middle of the text screen, while updates
+# are installed at a restart. vesper-update-screen.service starts it with the screen as its
+# input and output, and it runs until the computer restarts or, if that was chosen in Discover,
+# turns off.
+#
+# PackageKit writes the percentage to the journal ("percentage 53%"). It counts anew for each
+# thing it does ("status install"): reading its lists and getting the packages, which are there
+# already, take a moment and are left out. Without a percentage the words stand alone.
+#
+# Usage: update-screen [TIMES]    (how often to look, for the tests; otherwise without end)
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -u
+
+times=${1:-0} drawn=''
+
+# systemd's own messages ("A start job is running...") would be written over ours after a while.
+/usr/bin/kill -s RTMIN+21 1 2>/dev/null || :
+
+# Keys do nothing here: no letters on the screen, no Ctrl+C or Ctrl+S that ends or stops this.
+stty -echo -isig -ixon 2>/dev/null || :
+
+# line ROW WIDTH STYLE TEXT: TEXT in the middle of a row, and nothing else in it.
+line() {
+	printf '\033[%d;1H\033[2K\033[%d;%dH\033[%sm%s\033[0m' "$1" "$1" $((($2 - ${#4}) / 2 + 1)) "$3" "$4"
+}
+
+while :; do
+	percent=$(journalctl -b -q -o cat -u packagekit-offline-update.service 2>/dev/null |
+		awk '$1 == "status" { installs = $2 != "loading-cache" && $2 != "download" }
+			installs && /^percentage [0-9]+%$/ { sub(/%/, ""); percent = $2 }
+			END { print percent }')
+	size=$(stty size 2>/dev/null) || size=''
+	rows=${size% *} columns=${size#* }
+	# The size changes when the graphics driver starts, and is unknown on some screens.
+	case $rows$columns in '' | *[!0-9]*) rows=25 columns=80 ;; esac
+	[ "$rows" -ge 5 ] && [ "$columns" -ge 70 ] || rows=25 columns=80
+	if [ "$drawn" != "$rows $columns" ]; then
+		printf '\033[0m\033[2J\033[?25l' # an empty screen without a cursor
+		drawn="$rows $columns"
+	fi
+	line $((rows / 2 - 1)) "$columns" 1 "Installing updates${percent:+  $percent%}"
+	line $((rows / 2 + 1)) "$columns" 0 'Please leave the computer on. It restarts or turns off by itself.'
+	times=$((times - 1))
+	[ "$times" -ne 0 ] || break
+	sleep 1
+done

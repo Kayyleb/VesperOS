@@ -53,6 +53,7 @@ local system bluetooth.service - Bluetooth devices
 local system ufw.service apparmor.service - firewall and AppArmor
 local system apt-daily.timer apt-daily-upgrade.timer - download nothing: APT::Periodic is off (checked below)
 local system packagekit-offline-update.service - installs updates that Discover has already downloaded
+local system vesper-update-screen.service - says so on the screen meanwhile
 local system dpkg-db-backup.timer logrotate.timer man-db.timer systemd-tmpfiles-clean.timer - housekeeping
 local system e2scrub_all.timer e2scrub_reap.service fstrim.timer smartmontools.service - disks
 local system snapper-boot.timer snapper-cleanup.timer snapper-timeline.timer snapperd.service - btrfs snapshots

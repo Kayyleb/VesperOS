@@ -1,0 +1,27 @@
+# vesper-update-screen.service
+#
+# Says on the screen that updates are being installed. When updates wait, systemd starts
+# system-update.target instead of the desktop, PackageKit installs them and restarts the computer or turns it off.
+# Without this the screen stays black meanwhile, and somebody might switch it off.
+# debian/links puts it into system-update.target.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+[Unit]
+Description=Show that updates are being installed
+Documentation=man:systemd.offline-updates(7)
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/vesper/update-screen
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes

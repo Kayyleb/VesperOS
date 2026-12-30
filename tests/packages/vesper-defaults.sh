@@ -44,11 +44,27 @@ is baloofilerc 'Basic Settings' Indexing-Enabled true
 is baloofilerc General 'only basic indexing' true
 is dolphinrc General GlobalViewProps false
 is plasmarc Theme name Vesper
+is discoverrc Software UseOfflineUpdates true
 printf '[General]\nBrowserApplication=other.desktop\n' >"$work/config/kdeglobals"
 is kdeglobals General BrowserApplication other.desktop
 is kdeglobals KDE LookAndFeelPackage org.vesper.desktop.light
 
 systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=no' || fail 'hibernation is on'
+
+# When updates are installed at a restart, the screen says so. Its unit has nothing to do with a
+# normal start: only the target for updates asks for it.
+unit=vesper-update-screen.service
+systemd-analyze --man=no verify "/usr/lib/systemd/system/$unit" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail "systemd doesn't accept $unit"; }
+[ ! -s "$work/log" ] || { cat "$work/log" >&2; fail "systemd complains about $unit"; }
+asks=$(find /etc/systemd/system /usr/lib/systemd/system -name "$unit" -path '*.*/*')
+[ "$asks" = "/usr/lib/systemd/system/system-update.target.wants/$unit" ] || fail "who starts $unit: $asks"
+[ "$(readlink -f "$asks")" = "/usr/lib/systemd/system/$unit" ] || fail "$asks leads nowhere"
+for line in TTYPath=/dev/tty1 StandardInput=tty-force StandardOutput=tty; do
+	grep -qx "$line" "/usr/lib/systemd/system/$unit" || fail "$unit has no $line"
+done
+program=$(sed -n 's/^ExecStart=//p' "/usr/lib/systemd/system/$unit")
+[ -x "$program" ] || fail "$program can't be run"
+"$program" 1 </dev/null | grep -q 'Installing updates' || fail "$program doesn't say what happens"
 
 # The entry of Discover's notifier, made into a unit as at login, runs with Vesper's delay.
 mkdir -p /etc/xdg/autostart "$work/units" /usr/lib/test-linux-gnu/libexec
