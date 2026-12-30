@@ -411,8 +411,11 @@ misses files that maintainer scripts create).
     session's services;
   - it runs `grub-install` itself. The packages (`dpkg-reconfigure`) say that all is well when the boot
     loader could not be written, and without UEFI they ask which disk it belongs on (#281). Without
-    UEFI it only writes where GRUB is already, never over Windows' start of the disk;
-  - Ctrl+C or closing the window doesn't stop it in the middle: half a boot loader is worse than an old one;
+    UEFI it writes where GRUB is already, whichever system's GRUB that is, as each update of the package
+    does. Where something else is, for example Windows' start of the disk, it asks first;
+  - nothing stops it in the middle, because half a boot loader is worse than an old one: not Ctrl+C, and
+    not closing the window. The terminal kills what runs in it, so the repair runs as a service of its own
+    (`systemd-run --pty`). Tried by closing the window; sending signals doesn't show it;
   - it looks for Vesper without writing anything, because another system on the computer may only
     be asleep. After a power cut `mount -o ro,noload` isn't enough for that: the kernel tidies up all the
     same, without the journal, and breaks the file system. A read-only loop device keeps it
@@ -422,7 +425,8 @@ misses files that maintainer scripts create).
   Tried on small Debian 13 machines in QEMU, repaired from a second system: encrypted ones (arm64, UEFI)
   whose systemd was half updated and whose startup files were gone, also under another name in
   crypttab; ones whose power was cut in an update and that nobody started in between; and one without
-  UEFI (amd64) without its startup files, menu and GRUB's own files. All started again. Not tried:
+  UEFI (amd64) without its startup files, menu and GRUB's own files, also with a foreign start of the
+  disk. All started again. Not tried:
   btrfs, beside Windows, and Vesper's own live session on a real computer.
 
 ### 5. Testing the update path

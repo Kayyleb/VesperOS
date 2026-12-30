@@ -10,16 +10,19 @@
 #
 # Only the live session has this command; the installer removes it.
 #
-# Tests set VESPER_REPAIR_LIVE (where the live medium is), VESPER_REPAIR_LOG and
-# VESPER_REPAIR_FIRMWARE (a folder that is there when the computer started with UEFI).
+# VESPER_REPAIR_SERVICE is set by the command itself. Tests set it too, and VESPER_REPAIR_LIVE (where
+# the live medium is), VESPER_REPAIR_LOG and VESPER_REPAIR_FIRMWARE (a folder that is there when the
+# computer started with UEFI).
 #
 # Author: Kayyleb
 # Created: 2026-12-29
 # License: GPL-3.0-or-later
 set -u
 
-# One line for each argument.
-say() { printf '%s\n' "$@"; }
+# One line for each argument, or more in a narrow window, broken between words.
+columns=$(stty size 2>/dev/null | cut -d ' ' -f 2)
+[ "${columns:-0}" -gt 20 ] || columns=1000
+say() { printf '%s\n' "$@" | fold -s -w "$columns"; }
 stop() {
 	say '' "$@" >&2
 	exit 1
@@ -27,7 +30,15 @@ stop() {
 medium=${VESPER_REPAIR_LIVE:-/run/live/medium}
 firmware=${VESPER_REPAIR_FIRMWARE:-/sys/firmware/efi}
 [ -d "$medium" ] || stop 'This repairs an installed Vesper from the USB stick. Start the computer from the stick, then try again.'
-[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+# In a service of its own, with this terminal. As a program of the terminal it would be killed in the
+# middle of the repair when somebody closes the window, and leave everything open. When the computer is
+# switched off from the menu, that waits for it.
+if [ -z "${VESPER_REPAIR_SERVICE:-}" ]; then
+	sudo=
+	[ "$(id -u)" = 0 ] || sudo=sudo
+	exec $sudo systemd-run --quiet --collect --pty --background= -p KillMode=mixed -p TimeoutStopSec=15min \
+		--setenv=VESPER_REPAIR_SERVICE=yes -- "$(command -v "$0")" "$@"
+fi
 
 log=${VESPER_REPAIR_LOG:-/var/log/vesper-repair.log}
 : >"$log" || exit 1
@@ -43,7 +54,7 @@ inside() { ask "$@" >>"$log"; }
 # Close everything again, the last thing first. Never lazily: a disk that is still in use must not
 # look as if it could be switched off.
 close() {
-	trap '' INT TERM HUP
+	trap '' INT TERM HUP QUIT
 	# Somebody may have stopped it at the passphrase.
 	stty echo 2>/dev/null
 	if [ -n "$target" ]; then
@@ -57,11 +68,12 @@ close() {
 	# It isn't open if somebody stopped it just before.
 	[ -z "$opened" ] || { cryptsetup status "$opened" >/dev/null 2>&1 && ! cryptsetup close "$opened" 2>>"$log"; } || opened=
 	[ -n "$target$opened" ] || return 0
+	sync
 	[ -n "$told" ] || say '' 'The disk is still in use. Shut the computer down from the menu, not with its button.' >&2
 	told=yes
 }
 trap close EXIT
-trap 'exit 130' INT TERM HUP
+trap 'exit 130' INT TERM HUP QUIT
 
 # try WORDS COMMAND...: one step of the repair. A step that fails doesn't stop the others.
 try() {
@@ -205,15 +217,18 @@ say ''
 
 # 3. Mount it as when it runs.
 echo '== file system' >>"$log"
-# 0: fine; 1 to 3: mended. More is nothing to decide here.
-fsck -T -p "$root" >>"$log" 2>&1 </dev/null
-[ $? -lt 4 ] || stop "The file system on $partition is damaged, and this command can't mend that." \
-	'Copy your files to another disk: open the partition in Files. Then install Vesper again.' "The details are in $log."
+# tidy DEVICE NAME: as at every start. What needs a decision (code 4) isn't for this command.
+tidy() {
+	fsck -T -p "$1" >>"$log" 2>&1 </dev/null
+	[ $(($? & 4)) = 0 ] || stop "The file system on $2 is damaged, and this command can't mend that." \
+		'Copy your files to another disk: open the partition in Files. Then install Vesper again.' "The details are in $log."
+}
+tidy "$root" "$partition"
 attach "$root" rw || stop "$partition can't be opened for changes. The details are in $log."
 is_vesper || stop "There is no Vesper on $(describe "$partition"). Only its file system was tidied up, as at every start."
 if [ -n "$uuid" ]; then
 	wanted=
-	while read -r listed device _; do
+	while read -r listed device _ || [ -n "$listed" ]; do
 		case $listed in '' | '#'*) continue ;; esac
 		# Somebody may have written it in another way than the installer does.
 		device=$(findfs "$device" 2>/dev/null) || continue
@@ -240,16 +255,18 @@ for folder in dev proc sys; do
 done
 for folder in /var /boot /boot/efi; do
 	device=$(ask findmnt --fstab -nro SOURCE "$folder") || continue
-	# As at every start, too.
-	fsck -T -p "$(findfs "$device" 2>/dev/null || echo "$device")" >>"$log" 2>&1 </dev/null
+	device=$(findfs "$device" 2>/dev/null || echo "$device")
+	tidy "$device" "$device ($folder)"
 	inside mount "$folder" || stop "Vesper's $folder can't be opened, so nothing was repaired. The details are in $log."
 done
 [ -s "$target/var/lib/dpkg/status" ] || stop "Vesper's list of installed programs is missing, so nothing was repaired." \
 	'Copy your files to another disk: open the partition in Files. Then install Vesper again.'
 
-# 4. The repair. A boot loader that is written only half is worse than an old one, so Ctrl+C and closing the
-# window don't stop anything from here on; what runs in the system inherits that.
-trap '' INT TERM HUP
+# 4. The repair. A boot loader that is written only half is worse than an old one, so nothing stops it
+# from here on. What runs in the system inherits that, but for TERM: with that, scripts there may
+# end their own helpers.
+trap '' INT HUP QUIT
+trap : TERM
 say "Don't switch the computer off now."
 finish_update() {
 	# An earlier start may have given up on it.
@@ -295,33 +312,43 @@ boot_loader() {
 		target_name=$arch-efi
 		[ "$arch" != amd64 ] || target_name=x86_64-efi
 		set --
-		case $(ask debconf-show "grub-efi-$arch") in *'force_efi_extra_removable: true'*) set -- --force-extra-removable ;; esac
+		answers=$(ask debconf-show "grub-efi-$arch")
+		case $answers in *'force_efi_extra_removable: true'*) set -- --force-extra-removable ;; esac
+		case $answers in *'update_nvram: false'*) set -- "$@" --no-nvram ;; esac
 		inside grub-install --target="$target_name" "$@"
 	elif installed grub-pc; then
-		disk=$(ask grub-probe --target=disk /boot) || return 1
-		# The start of the disk may belong to another system by now, for example a newer Windows.
-		if ! dd if="$disk" bs=512 count=1 2>>"$log" | LC_ALL=C grep -aq GRUB; then
-			other_loader=$disk
-			return 1
-		fi
-		inside grub-install --target=i386-pc "$disk"
+		# More than one with RAID.
+		disks=$(ask grub-probe --target=disk /boot) || return 1
+		written=0
+		for disk in $disks; do
+			dd if="$disk" of="$start" bs=512 count=1 2>>"$log" || return 1
+			# The start of the disk may belong to another system by now, for example a newer Windows.
+			if ! LC_ALL=C grep -aq GRUB "$start"; then
+				say '' "GRUB, which starts Vesper, isn't at the start of $disk. Usually that is because Windows was installed later." \
+					"It can be put there again. What starts from there now is then only in GRUB's menu, if GRUB finds it. If you don't know what it is, say no."
+				printf 'Put GRUB there? [y/N] '
+				read -r answer || answer=
+				case $answer in [yY] | [yY][eE][sS]) ;; *) echo "no GRUB on $disk" >>"$log"; written=1; continue ;; esac
+			fi
+			inside grub-install --target=i386-pc "$disk" || written=1
+		done
+		return $written
 	else
 		echo 'no boot loader is installed' >>"$log"
 		return 1
 	fi
 }
 efi=
-other_loader=
+start=$(mktemp)
 try 'Finishing the last update' finish_update
 try 'Making the startup files' startup_files
 try 'Writing the boot loader' boot_loader
 try 'Making the boot menu' inside update-grub
 
 cp "$log" "$target/var/log/vesper-repair.log" 2>/dev/null
+rm -f "$start"
 close
-if [ -n "$other_loader" ]; then
-	say '' "Another system starts from $other_loader, so its boot loader was left alone. Vesper can't be started from there."
-elif [ ! -d "$firmware" ] && [ -n "$efi" ]; then
+if [ ! -d "$firmware" ] && [ -n "$efi" ]; then
 	say '' 'The stick was started in the old way ("Legacy", "CSM" or "BIOS"), but Vesper starts with UEFI. If the computer' \
 		"doesn't offer Vesper afterwards, choose the stick's UEFI entry in the boot menu and repair it once more."
 fi

@@ -31,12 +31,15 @@ def end(code=0, text=''):
     sys.exit(code)
 def tree(device): return pc + '/fs/' + devices[device]['fs']
 fault = os.environ.get('FAULT', '')
-if name == 'id': end(0, '0')
+if name == 'id': end(0, '1000' if fault == 'user' else '0')
+if name in ('sudo', 'systemd-run'): end(7)
 if name == 'stty' and args[0] == '-echo' and fault == 'interrupt': os.kill(os.getppid(), signal.SIGTERM)
-if name == 'stty': end()
+if name in ('stty', 'sync'): end()
 if name == 'findfs': end(0, state['specs'][args[0]]) if args[0] in state['specs'] else end(1)
 if name == 'readlink': end(0, args[1])
-if name == 'dd': end(0, state['sector'])
+if name == 'dd':
+    if fault == 'unreadable': end(1)
+    open(args[1][3:], 'w').write(state['sector']); end()
 if name == 'findmnt': end(0, '/dev/sdz1')
 if name == 'lsblk':
     options, columns, rest = args[0], None, args[1:]
@@ -74,7 +77,7 @@ if name == 'umount':
             entry = os.path.join(target, entry); shutil.rmtree(entry) if os.path.isdir(entry) else os.remove(entry)
     end()
 if name == 'dumpe2fs': end(0, 'Filesystem features:      has_journal ' + ('needs_recovery ' if devices[args[1]].get('dirty') else '') + 'extent')
-if name == 'fsck': end(4 if fault == 'fsck' and 'mapper' in args[-1] else 1)
+if name == 'fsck': end({'fsck': 4 if 'mapper' in args[-1] else 1, 'fsck-boot': 5 if args[-1] == '/dev/sda2' else 0, 'no-fsck': 8}.get(fault, 1))
 if name == 'cryptsetup':
     if args[0] == 'luksUUID': end(0, 'u-1')
     if args[0] == 'status': end(0 if '/dev/mapper/' + args[1] in devices else 4)
@@ -100,8 +103,8 @@ if name == 'chroot':
         mounts.append([target + args[1], '', 'inner']); end()
     if args[0] == 'dpkg-query': end(0, 'installed' if args[-1] == state['loader'] else 'config-files')
     if args[0] == 'dpkg': end(0, state['loader'].split('-')[-1] if 'efi' in state['loader'] else 'amd64')
-    if args[0] == 'debconf-show': end(0, '* grub2/force_efi_extra_removable: ' + state['removable'])
-    if args[0] == 'grub-probe': end(0, '/dev/sda')
+    if args[0] == 'debconf-show': end(0, '* grub2/force_efi_extra_removable: ' + state['removable'] + '\n* grub2/update_nvram: ' + state['nvram'])
+    if args[0] == 'grub-probe': end(0, state['disks'])
     if args[0] == 'grub-install' and fault == 'loader': end(1)
     if line.endswith('finish-updates check'):
         # Ctrl+C reaches every program in the window.
@@ -113,7 +116,7 @@ if name == 'chroot':
     end()
 sys.exit('no such command: ' + name)
 END
-for name in dumpe2fs id stty dd findfs readlink findmnt lsblk mount mountpoint umount fsck cryptsetup chroot; do
+for name in dumpe2fs id sudo systemd-run sync stty dd findfs readlink findmnt lsblk mount mountpoint umount fsck cryptsetup chroot; do
 	printf '#!/bin/sh\nexec python3 -I -c "import sys; sys.argv = [\\"%s\\"] + sys.argv[1:]; exec(open(\\"%s\\").read())" "$@"\n' "$name" "$work/fake.py" >"$work/bin/$name"
 	chmod +x "$work/bin/$name"
 done
@@ -136,20 +139,29 @@ import json, sys
 devices = {'/dev/sdz1': {'FSTYPE': 'ext4', 'TYPE': 'part', 'PKNAME': 'sdz', 'fs': 'plain', 'SIZE': '8G'}}
 for name, (kind, fs) in json.loads(sys.argv[2]).items():
     devices['/dev/' + name] = {'FSTYPE': kind, 'TYPE': 'part', 'PKNAME': name.rstrip('0123456789'), 'fs': fs, 'SIZE': '9G'}
-state = {'devices': devices, 'mounts': [], 'fstab': ['/boot', '/boot/efi'], 'loader': 'grub-efi-amd64', 'unfinished': True, 'removable': 'false',
+state = {'devices': devices, 'mounts': [], 'fstab': ['/boot', '/boot/efi'], 'loader': 'grub-efi-amd64', 'unfinished': True, 'removable': 'false', 'nvram': 'true', 'disks': '/dev/sda',
          'sector': 'xGRUB Geom', 'specs': {'UUID=u-1': '/dev/sda3', '/dev/disk/by-partuuid/p-1': '/dev/sda3', 'UUID=s-1': '/dev/sda9', 'UUID=/var': '/dev/sda4', 'UUID=/boot': '/dev/sda2', 'UUID=/boot/efi': '/dev/sda1'}}
 changes = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
 state['specs'].update(changes.pop('specs', {})); state.update(changes)
 json.dump(state, open(sys.argv[1], 'w'))
 END
 }
-# repair ANSWERS [ARGUMENT...]: its answers, one on each line
+# repair ANSWERS [ARGUMENT...]: its answers, one on each line. "with FAULT ANSWERS..." is the same with
+# something going wrong ("FAULT=x repair" would keep the fault for the next one in some shells).
+with() {
+	FAULT=$1
+	shift
+	code=0
+	repair "$@" || code=$?
+	kept=$code FAULT=
+	return "$kept"
+}
 repair() {
 	answers=$1
 	shift
 	code=0
 	# shellcheck disable=SC2059 # the answers have the line ends in them
-	printf "$answers" | PATH="$work/bin:$PATH" PC="$work/pc" TMPDIR="$work" VESPER_REPAIR_LIVE="$work/pc/medium" VESPER_REPAIR_LOG="$work/log" VESPER_REPAIR_FIRMWARE="$work/pc/firmware" \
+	printf "$answers" | PATH="$work/bin:$PATH" PC="$work/pc" FAULT="${FAULT:-}" TMPDIR="$work" VESPER_REPAIR_LIVE="$work/pc/medium" VESPER_REPAIR_LOG="$work/log" VESPER_REPAIR_FIRMWARE="$work/pc/firmware" VESPER_REPAIR_SERVICE="${SERVICE-yes}" \
 		sh "$command" "$@" >"$work/said" 2>&1 || code=$?
 	# Whatever happened: nothing stays mounted or open, and it doesn't only look so ("lazy").
 	! grep -q '^umount.* -[a-zA-Z]*l' "$work/pc/calls" || fail 'a lazy umount'
@@ -212,6 +224,10 @@ echo 'mine /dev/disk/by-partuuid/p-1 none luks' >"$work/pc/fs/locked/etc/cryptta
 repair 'te st\\\ny\n' || fail 'a disk named in another way'
 ran 'cryptsetup open --key-file=- /dev/sda3 mine'
 computer '{"sda3": ["crypto_LUKS", ""]}'
+printf 'last UUID=u-1' >"$work/pc/fs/locked/etc/crypttab"
+repair 'te st\\\ny\n' || fail 'a list without an end of line'
+ran 'cryptsetup open --key-file=- /dev/sda3 last'
+computer '{"sda3": ["crypto_LUKS", ""]}'
 echo '# nothing' >"$work/pc/fs/locked/etc/crypttab"
 if repair 'te st\\\ny\n'; then fail 'a system that has no line for the disk'; fi
 says "doesn't name /dev/sda3"
@@ -237,9 +253,19 @@ ran "$(grep '^mount -o rw,subvol=@ /dev/sda2' "$work/pc/calls")"
 
 # The boot loader. Windows was installed later, without UEFI: its start of the disk stays.
 computer '{"sda2": ["ext4", "plain"]}' '{"loader": "grub-pc", "sector": "Missing operating system"}'
-if repair 'y\n'; then fail "Windows' start of the disk: all is well"; fi
-says "Another system starts from /dev/sda, so its boot loader was left alone."
-! in_system | grep -q grub-install || fail "it overwrote Windows' start of the disk"
+for answer in n '' q; do
+	if repair "y\n$answer\n"; then fail "Windows' start of the disk: all is well"; fi
+	says "GRUB, which starts Vesper, isn't at the start of /dev/sda."
+	! in_system | grep -q grub-install || fail "it overwrote Windows' start of the disk"
+done
+repair 'y\ny\n' || fail 'GRUB put back'
+in_system | grep -qx 'grub-install --target=i386-pc /dev/sda' || fail 'GRUB is not put back'
+computer '{"sda2": ["ext4", "plain"]}' '{"loader": "grub-pc"}'
+if with unreadable 'y\ny\n'; then fail 'a disk that cannot be read: all is well'; fi
+! in_system | grep -q grub-install || fail 'it writes on a disk that it cannot read'
+computer '{"sda2": ["ext4", "plain"]}' '{"loader": "grub-pc", "disks": "/dev/sda\n/dev/sdb"}'
+repair 'y\n' || fail 'two disks'
+[ "$(in_system | grep -c 'grub-install --target=i386-pc /dev/sd[ab]$')" = 2 ] || fail 'not on both disks'
 # The stick was started without UEFI.
 computer '{"sda2": ["ext4", "plain"]}'
 rmdir "$work/pc/firmware"
@@ -252,6 +278,9 @@ repair 'y\n' || fail 'all without UEFI'
 computer '{"sda2": ["ext4", "plain"]}' '{"loader": "grub-efi-arm64", "removable": "true"}'
 repair 'y\n' || fail 'arm64'
 in_system | grep -qx 'grub-install --target=arm64-efi --force-extra-removable' || fail "the boot loader: $(in_system)"
+computer '{"sda2": ["ext4", "plain"]}' '{"nvram": "false"}'
+repair 'y\n' || fail "without the firmware's list"
+in_system | grep -qx 'grub-install --target=x86_64-efi --no-nvram' || fail "the boot loader: $(in_system)"
 computer '{"sda2": ["ext4", "plain"]}' '{"loader": "none"}'
 if repair 'y\n'; then fail 'no boot loader: all is well'; fi
 # /var on a partition of its own; and a system without a list of programs.
@@ -313,6 +342,17 @@ says 'Vesper is on /dev/sdb2'
 if repair 'y\n' /dev/sdq; then fail 'a partition that is not there'; fi
 echo 'PASS: finds the system, or asks which'
 
+# It hands itself to a service of its own, or closing the window would kill it in the middle.
+SERVICE=
+for case in user:sudo root:systemd-run; do
+	computer '{}'
+	code=0
+	with "${case%:*}" '' /dev/sda2 || code=$?
+	[ "$code" = 7 ] && [ "$(tail -n 1 "$work/pc/calls" | sed 's/^sudo //')" = "systemd-run --quiet --collect --pty --background= -p KillMode=mixed -p TimeoutStopSec=15min --setenv=VESPER_REPAIR_SERVICE=yes -- $command /dev/sda2" ] &&
+		grep -q "^${case#*:} " "$work/pc/calls" || fail "started by ${case%:*}"
+done
+SERVICE=yes
+
 # No is no, and so is everything but yes.
 for answer in n '' q; do
 	computer '{"sda3": ["crypto_LUKS", ""]}'
@@ -353,25 +393,27 @@ echo 'PASS: changes nothing without a yes'
 # Ended at the passphrase: the terminal shows again what is typed.
 computer '{"sda3": ["crypto_LUKS", ""]}'
 code=0
-FAULT=interrupt repair 'te st\\\ny\n' || code=$?
+with interrupt 'te st\\\ny\n' || code=$?
 [ "$code" = 130 ] && [ "$(grep ^stty "$work/pc/calls" | tail -n 1)" = 'stty echo' ] || fail "ended at the passphrase: code $code"
 untouched 'ended at the passphrase'
 # Just while the disk is opened.
 computer '{"sda3": ["crypto_LUKS", ""]}'
-if FAULT=opening repair 'te st\\\ny\n'; then fail 'ended while opening'; fi
+if with opening 'te st\\\ny\n'; then fail 'ended while opening'; fi
 untouched 'ended while opening'
 # In the middle of the repair nothing ends it.
 computer '{"sda3": ["crypto_LUKS", ""]}'
-FAULT=late repair 'te st\\\ny\n' || fail 'ended in the middle of the repair'
+with late 'te st\\\ny\n' || fail 'ended in the middle of the repair'
 says 'Done.'
 
 # What goes wrong is said, and the rest is done all the same.
-for case in 'fsck:is damaged' "boot:/boot can't be opened" "bind:/dev can't be used" 'device:not because of the passphrase' \
+computer '{"sda3": ["crypto_LUKS", ""]}'
+with no-fsck 'te st\\\ny\n' || fail 'no program to check a file system'
+for case in 'fsck:is damaged' 'fsck-boot:/dev/sda2 (/boot) is damaged' "boot:/boot can't be opened" "bind:/dev can't be used" 'device:not because of the passphrase' \
 	'initrd:Not everything worked' 'forgets:Not everything worked' 'check:Not everything worked' 'update:Not everything worked' \
 	'loader:Not everything worked' 'busy:still in use'; do
 	computer '{"sda3": ["crypto_LUKS", ""]}'
 	code=0
-	FAULT=${case%%:*} repair 'te st\\\ny\n' || code=$?
+	with "${case%%:*}" 'te st\\\ny\n' || code=$?
 	says "${case#*:}"
 	case $case in
 	initrd* | forgets* | check* | update* | loader*)
