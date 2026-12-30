@@ -1,0 +1,21 @@
+# vesper-ai.socket
+#
+# The two sockets through which this person's apps reach the AI models on this computer. Only this
+# person can open them. Switched off until AI is turned on: systemctl --user enable --now vesper-ai.socket
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+[Unit]
+Description=Vesper's AI on this computer (sockets)
+
+[Socket]
+ListenStream=%t/vesper-ai/language.sock
+ListenStream=%t/vesper-ai/embedding.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

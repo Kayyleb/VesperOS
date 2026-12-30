@@ -14,7 +14,13 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 work=$(mktemp -d)
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends "$deb" </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+
+# Another job's package, tried there. An empty one stands in for it. systemd reads the units below.
+mkdir -p "$work/stand-in/DEBIAN" "$work/stand-in/usr/libexec"
+printf 'Package: vesper-llama\nVersion: 99\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: stand-in\n' \
+	>"$work/stand-in/DEBIAN/control"
+dpkg-deb -b "$work/stand-in" "$work/stand-in.deb" >/dev/null
+apt-get install -y -qq --no-install-recommends systemd "$work/stand-in.deb" "$deb" </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 [ -z "$(dpkg --verify vesper-ai)" ] || fail "files differ from the package's"
 [ "$(dpkg-deb --ctrl-tarfile "$deb" | tar -t | sort | tr '\n' ' ')" = './ ./control ./md5sums ' ] ||
 	fail 'conffiles or maintainer scripts'
@@ -22,6 +28,16 @@ bad=$(dpkg-query -L vesper-ai | grep -v -e '^/usr' -e '^/\.$' || :)$(dpkg-query 
 [ -z "$bad" ] || fail "unexpected files: $bad"
 
 vesper-ai-tier --files-only | tail -n 1 | grep -Eqx 'recommended: (off|basic|standard|performance|plus)' || fail 'vesper-ai-tier recommends nothing'
+
+# Its units: nothing in them that this systemd doesn't know, and nobody has them switched on.
+units=/usr/lib/systemd/user
+said=$(SYSTEMD_LOG_LEVEL=warning systemd-analyze --user verify "$units/vesper-ai.socket" "$units/vesper-ai.service" 2>&1 | grep vesper-ai || :)
+[ -z "$said" ] || fail "the units: $said"
+on=$(find /etc/systemd /usr/lib/systemd /var/lib/systemd -path '*.wants/*' -name 'vesper-ai*')
+[ -z "$on" ] || fail "switched on: $on"
+code=0
+/usr/libexec/vesper-ai-serve 2>/dev/null || code=$?
+[ "$code" = 2 ] || fail "vesper-ai-serve without systemd: $code"
 
 # The models belong to a person.
 code=0
@@ -41,7 +57,7 @@ person remove || fail 'nothing to remove is no mistake'
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
 apt-get purge -y -qq vesper-ai </dev/null >/dev/null 2>&1
-left=$(find /usr/bin /usr/share/vesper -iname '*vesper*' 2>/dev/null || :)
+left=$(find /usr/bin /usr/libexec /usr/lib/systemd /usr/share/vesper -iname '*vesper*' 2>/dev/null || :)
 [ -z "$left" ] || fail "left behind after removal: $left"
 rm -r "$work"
 echo 'vesper-ai: ok'

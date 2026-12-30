@@ -1,0 +1,53 @@
+# vesper-ai.service
+#
+# Runs the AI models while something asks them (vesper-ai-serve). llama.cpp's own makers say it isn't
+# made to be safe with texts from strangers, so it is shut in: no network, none of the person's files but the
+# models, no other drives, no microphone or camera, no way to the session's or the system's other services.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+[Unit]
+Description=Vesper's AI on this computer
+Requires=vesper-ai.socket
+After=vesper-ai.socket
+
+[Service]
+ExecStart=/usr/libexec/vesper-ai-serve
+Environment=VESPER_AI_MODELS=%D/vesper/ai-models
+# For what the graphics driver prepares once and uses again.
+CacheDirectory=vesper-ai
+Environment=XDG_CACHE_HOME=%C/vesper-ai
+KillMode=mixed
+TimeoutStopSec=5
+# The desktop comes first, and if memory runs out all the same, this goes before anything else.
+Nice=10
+OOMScoreAdjust=800
+OOMPolicy=kill
+# A crash would leave what people wrote in a file.
+LimitCORE=0
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=tmpfs
+InaccessiblePaths=-/media -/mnt -/srv -/var
+# Of the devices only the graphics card.
+PrivateDevices=yes
+BindPaths=-/dev/dri -/dev/nvidia0 -/dev/nvidia1 -/dev/nvidia2 -/dev/nvidia3 -/dev/nvidiactl -/dev/nvidia-modeset -/dev/nvidia-uvm
+BindReadOnlyPaths=-%D/vesper/ai-models
+BindPaths=%C/vesper-ai
+TemporaryFileSystem=/run:mode=0755
+BindPaths=%t/vesper-ai
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
