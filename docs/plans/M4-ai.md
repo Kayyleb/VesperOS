@@ -199,6 +199,33 @@ Switched off until somebody chooses AI; nothing asks it yet.
   store of earlier ones (`--cache-ram 0`).
 - Left out of the first version: a shorter context before unloading, and memory stalls (PSI) as a sign.
 
+## Asking from the launcher
+
+Planned (#199), in two parts: the service that asks the model, then the launcher's row.
+
+- **The row:** with AI on, the last row under the results says "Ask AI: …" with what was typed. It is there
+  whether or not anything was found, and is never chosen before a result: Enter goes to it only if somebody
+  moved there or nothing was found and it is seen to be chosen. Nothing is sent, loaded or started by typing.
+- **On or off** the launcher learns from systemd when it opens (is `vesper-ai.socket` active?), without
+  waiting for the reply. Off, not installed, or no reply: no row, and everything as before.
+- **The answer** appears in the launcher in place of the results, as it is written. Changing the text, Escape
+  or closing the launcher ends it at once. It can be copied. Nothing is kept: no history, here or in the service.
+- **What the model gets:** the question, the date, and a short instruction (answer briefly, in the question's
+  language, in plain text; say so when it doesn't know). No files, no earlier questions, nothing about the
+  person. Below the answer it says that it was written on this computer and can be wrong.
+- **Shown as plain text,** never as Markdown or HTML: Qt would load pictures named in it from the internet.
+- **Why a service between them:** QML can't talk to a Unix socket, and a program started by the launcher could
+  only hand over its answer at the end. `org.vesper.Ask1` on the person's session bus, started by the bus when
+  it is called and gone 10 s after the last question, in the package `vesper-ai`.
+  - `Ask(question) → id`. Up to 2,000 characters. A new question of the same app ends its earlier one.
+  - `Read(id, from) → text, state, message`: what came after the first `from` characters, as soon as there is
+    something, or after 10 s without. The states are `loading`, `answering`, `done`, `cut` (it got too long)
+    and `failed`, with a sentence for the person, the one of `vesper-ai-serve` if it gave one.
+  - `Stop(id)`. A question also ends when its app leaves the bus or hasn't read for 15 s. Only the app that
+    asked can read or stop. Replies go to it alone, where signals would go to everyone.
+  - It has no network and sees none of the person's files; it reaches the bus and the model's socket.
+- **Later:** plain-language search and actions ("open the letter from May"), which need tests of their own.
+
 ## Background work
 
 - Same rules as the M3 daemon (`docs/plans/M3-search-daemon.md`, "Power and idle"): AC
