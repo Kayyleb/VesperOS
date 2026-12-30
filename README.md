@@ -111,6 +111,8 @@ make test-iso # the maintainers' own: fetch and decrypt a test ISO built on GitH
 make deb      # build Vesper's own packages (vesper-search is Rust; also: make rust-check)
 ```
 
+[docs/SETUP.md](docs/SETUP.md) takes you from a fresh computer to passing tests in a virtual machine.
+
 Wi-Fi works out of the box on most laptops. Many Broadcom Wi-Fi cards up to about 2013,
 including 2011 and 2012 MacBook Pros, use the `b43` driver and need firmware Vesper may not
 include: connect a cable or your phone's USB tethering once and run
@@ -163,7 +165,7 @@ computer's boot menu next to the other system.
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |
-| `tools/` | `build/` makes the packages and the ISO, `gen/` the colors and pictures, `vm/` starts an ISO, `bench/` measures |
+| `tools/` | `build/` makes the packages and the ISO, `gen/` the colors and pictures, `vm/` starts an ISO or a Debian virtual machine for the tests, `bench/` measures |
 | `tests/` | `shell/` runs with `make test`, `qml/` has the window tests, `packages/` and `boot/` run in CI, `fixtures/` is test data |
 | `docs/` | Design, roadmap, plans and measurements |
 | `site/` | The project website, https://kayyleb.github.io/VesperOS/: one static page with no trackers, published from `main` by GitHub Pages (preview: `python3 -m http.server -d site`) |
