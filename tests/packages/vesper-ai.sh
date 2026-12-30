@@ -31,7 +31,7 @@ vesper-ai-tier --files-only | tail -n 1 | grep -Eqx 'recommended: (off|basic|sta
 
 # Its units: nothing in them that this systemd doesn't know, and nobody has them switched on.
 units=/usr/lib/systemd/user
-said=$(SYSTEMD_LOG_LEVEL=warning systemd-analyze --user verify "$units/vesper-ai.socket" "$units/vesper-ai.service" 2>&1 | grep vesper-ai || :)
+said=$(SYSTEMD_LOG_LEVEL=warning systemd-analyze --user verify "$units"/vesper-ai* 2>&1 | grep vesper-ai || :)
 [ -z "$said" ] || fail "the units: $said"
 on=$(find /etc/systemd /usr/lib/systemd /var/lib/systemd -path '*.wants/*' -name 'vesper-ai*')
 [ -z "$on" ] || fail "switched on: $on"
@@ -53,6 +53,19 @@ person get basic >"$work/said" 2>&1 || code=$?
 # That looks the same without certificates to check a server with, so they are looked for here.
 [ "$(python3 -Ic 'import ssl; print(len(ssl.create_default_context().get_ca_certs()) > 50)')" = True ] || fail 'Python finds no certificates'
 person remove || fail 'nothing to remove is no mistake'
+
+# The choice, as Welcome and Settings ask for it. Nobody's systemd runs here, so what comes after it can't.
+ai() { runuser -u person -- env -u XDG_DATA_HOME -u XDG_CONFIG_HOME XDG_RUNTIME_DIR=/tmp/person HOME=/home/person vesper-ai "$@"; }
+runuser -u person -- mkdir /tmp/person
+ai tiers | python3 -c 'import json, sys; found = json.load(sys.stdin); assert [t["tier"] for t in found["tiers"]] == ["basic", "standard", "performance", "plus"], found' ||
+	fail "what there is to choose from: $(ai tiers)"
+ai state | grep -q '"choice": ""' || fail "without a choice: $(ai state)"
+! [ -e /home/person/.config ] || fail 'a look at the choice leaves something behind'
+code=0
+ai choose basic >"$work/said" 2>&1 || code=$?
+[ "$code" = 1 ] && grep -q 'could not be started' "$work/said" && ai state | grep -q '"choice": "basic".*"step": "failed"' ||
+	fail "without systemd: $code, $(cat "$work/said"), $(ai state)"
+rm -r /tmp/person
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 

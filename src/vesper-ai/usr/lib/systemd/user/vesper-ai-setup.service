@@ -1,0 +1,28 @@
+# vesper-ai-setup.service
+#
+# Downloads the AI models of the tier somebody has chosen, then switches AI on ("vesper-ai choose").
+# In a unit of its own, so that it goes on when the window that asked is closed. It is enabled from the
+# choice until it is done: a restart in the middle, or no connection, only delays it.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+[Unit]
+Description=Sets up Vesper's AI on this computer
+# Somebody may choose as often as they like.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/vesper-ai setup
+# 3: no connection. After anything else that is wrong, somebody has to decide.
+Restart=on-failure
+RestartSec=5min
+RestartPreventExitStatus=1 2 4
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
