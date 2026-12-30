@@ -103,8 +103,7 @@ Models change every few months: pick again when M4 starts.
 
 ## Downloads
 
-Built (#194): `vesper-ai-models`, in the package `vesper-ai`. The choice at first login and Settings
-will run it; nothing does yet.
+Built (#194): `vesper-ai-models`, in the package `vesper-ai`. `vesper-ai choose` runs it (below, "The choice").
 
 - **The list** (`/usr/share/vesper/ai/models.list`) names for each model: Hugging Face repository and
   exact revision, file, byte size, SHA-256, license. It comes with the package, so APT's signature
@@ -132,8 +131,36 @@ will run it; nothing does yet.
   a model (its peak memory) goes into `current.json` with it.
 - **For the windows (first login, Settings):** `--progress` gives lines of JSON with a state, and the ending
   code tells no network (3), no room (4) and already running (5) apart. The download ends when its reader
-  does, so a window that may be closed has to run it as a service of its own, which also keeps the computer
-  awake. After about 30 seconds without a network it gives up; that service tries again later.
+  does. After about 30 seconds without a network it gives up.
+
+## The choice
+
+Built (#196): `vesper-ai`, the one command that the page at first login and the one in Settings use. They
+only show what it says and pass on what somebody picks. Those pages come next.
+
+- **`vesper-ai tiers`** says what there is to choose from: each tier with yes, no or unknown and why, its
+  size, whether there is room for it, what is recommended, and whether the disk is encrypted (as in
+  `docs/plans/welcome.md`, "Disk encryption"; swap counts, since it can hold what was in memory). A disk made
+  of several is encrypted only if each of them is.
+- **`vesper-ai choose TIER`** writes the choice down (`~/.config/vesper/ai.json`) and starts
+  `vesper-ai-setup.service`, for that person. It looks once more, now with the graphics driver and
+  llama.cpp's list of devices, downloads the models, and switches the sockets on. If the computer can't run
+  the tier after all, nothing is downloaded and the earlier choice counts again.
+- **It goes on by itself:** when the window is closed, after a restart, and every five minutes while there is
+  no connection. A full disk or anything else waits for the person, or for the next login. The computer
+  doesn't go to sleep by itself during the download; the lid and the menu still work. A connection that
+  costs by the gigabyte isn't noticed yet.
+- **`vesper-ai state`** says how far it is, and notices when the download has ended without a word. It is
+  quick enough to be asked every second.
+- **Two windows** can choose at the same time: one after the other gets its turn, and the last one counts.
+- **`vesper-ai choose off`** ends a download and every answer at once and switches the sockets off. The models
+  stay, for somebody who only wants to try without; `vesper-ai remove` deletes them. If Off didn't work,
+  `state` says that too.
+- **Offered only when something uses it:** each feature with AI leaves a file in `/usr/share/vesper/ai/uses` that
+  says what it is good for. Without one, Welcome and Settings don't offer AI: nobody should download gigabytes
+  for nothing. Settings has its page all the same once somebody has chosen, so there is always a way to Off.
+- **Without a choice** there is no file, no service and no question to anybody. `tiers` and `state` only read,
+  and `state` asks systemd about the download if there is one.
 
 ## Runtime
 
@@ -147,8 +174,8 @@ Switched off until somebody chooses AI; nothing asks it yet.
 - **Two sockets in the person's runtime folder,** `vesper-ai/language.sock` and `vesper-ai/embedding.sock`,
   with the server's usual HTTP interface. Only that person can open them; nothing listens on a network
   address, so there is no key to keep.
-- **On and off:** `systemctl --user enable --now vesper-ai.socket` after `vesper-ai-models get`, and
-  `disable --now` for off, which ends the server at once, in the middle of an answer too, and frees its memory.
+- **On and off** (`vesper-ai choose`): `systemctl --user enable --now vesper-ai.socket` after
+  `vesper-ai-models get`, and `disable --now` for off, which ends the server at once, in the middle of an answer too, and frees its memory.
 - **Shut in:** upstream says that the server isn't made for input from strangers, and it will read people's
   documents. The service has no network, sees none of the person's files but the models and its own cache, no
   other drives, no microphone or camera, and none of the session's or the system's other sockets. The

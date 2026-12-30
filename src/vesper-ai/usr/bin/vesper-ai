@@ -1,0 +1,443 @@
+#!/usr/bin/python3 -I
+"""vesper-ai: choose AI on this computer, or Off, for the person who is logged in.
+
+  vesper-ai tiers          what there is to choose from
+  vesper-ai state          what was chosen, and how far that is
+  vesper-ai choose TIER    basic, standard, performance, plus or off. A tier's models are downloaded,
+                           then AI is switched on. Off ends it at once and leaves the models here
+  vesper-ai remove         delete the models, once Off is chosen
+
+Welcome and Settings ask with the first two and show what they say; other commands of Vesper's AI
+are not for them. Nothing here runs before somebody has chosen: until then, "tiers" and "state"
+read files, start no graphics driver and contact nobody (docs/plans/M4-ai.md).
+
+"tiers" prints a line of JSON:
+  {"recommended": "basic" or "off", "disk": "encrypted", "partly", "unencrypted" or "unknown",
+   "uses": ["find files by what they mean", ...],
+   "tiers": [{"tier": "basic", "fits": "yes", "no" or "unknown", "why": "on the processor",
+              "size": BYTES, "download": BYTES still to come, "room": is there enough on the disk,
+              "newest": are these the models in use}, ...]}
+"tiers" is empty if the computer can't be looked at: then only Off can be offered. "uses" is what AI is
+good for on this system: whatever uses it leaves a file NAME.txt in /usr/share/vesper/ai/uses, whose last
+line says it in words that go on after "It helps to". While there is none, Welcome and Settings offer no AI; whoever
+chose before still finds it in Settings.
+
+"state" prints a line of JSON:
+  {"choice": "" (never chosen), "off" or a tier, "ready": "" or the tier whose models are in use,
+   "kept": BYTES the models take on the disk, "step": see below, "done": BYTES, "total": BYTES,
+   "tier": the one that step is about, "why": more about it, for people}
+step is "" if nothing is going on and nothing is wrong, or
+  checking      whether this computer can run it, and what is here already
+  downloading   done and total say how far
+  waiting       the connection was lost, or a download by hand is running; it goes on by itself
+  offline       no connection, or the server has a problem: "why" says which. It tries again every five
+                minutes and after the next login
+  space         there isn't enough room
+  unfit         this computer can't run it after all. The earlier choice counts again
+  failed        anything else. Choosing again tries again, for space and offline too. If "tier" is
+                off, AI could not be switched off
+
+The download is vesper-ai-setup.service, so it goes on when the window that started it is closed.
+
+Files: ~/.config/vesper/ai.json is the choice, vesper-ai-setup.json in the runtime folder the step.
+
+Author: Kayyleb
+Created: 2026-12-29
+License: GPL-3.0-or-later
+"""
+import contextlib
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+TIERS = ("basic", "standard", "performance", "plus")
+SOCKET = "vesper-ai.socket"
+SETUP = "vesper-ai-setup.service"
+SERVER = "/usr/libexec/vesper-llama-server"
+SWAPS = Path("/proc/swaps")
+BTRFS = Path("/sys/fs/btrfs")
+USES = Path("/usr/share/vesper/ai/uses")
+KEEP_FREE = 2 * 10**9  # As vesper-ai-models has it.
+# What "setup" ends with. The unit starts it again after AGAIN only.
+AGAIN = 3
+FINAL = 4
+AWAKE_AGAIN = 10
+
+
+class Problem(Exception):
+    """Something to tell the person, in words."""
+
+
+def folder(variable, otherwise):
+    """A folder of this person's. The desktop's rule: a path that isn't whole counts as none."""
+    given = os.environ.get(variable, "")
+    return Path(given) if given.startswith("/") else Path.home() / otherwise
+
+
+def choice_file():
+    return folder("XDG_CONFIG_HOME", ".config") / "vesper/ai.json"
+
+
+def step_file():
+    return folder("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}") / "vesper-ai-setup.json"
+
+
+def models_folder():
+    return folder("XDG_DATA_HOME", ".local/share") / "vesper/ai-models"
+
+
+def read(path):
+    """The dictionary in a file, or an empty one."""
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write(path, what):
+    """Whole or not at all, also for somebody who reads it at this moment."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        new.write_text(json.dumps(what) + "\n", encoding="utf-8")
+        new.replace(path)
+    finally:
+        new.unlink(missing_ok=True)
+
+
+def lock_file():
+    return step_file().with_name("vesper-ai.lock")
+
+
+@contextlib.contextmanager
+def alone():
+    """One at a time decides what is chosen and switched on: two windows, and the setup. A setup that waits here
+    can still be stopped."""
+    with open(lock_file(), "w") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+
+
+def chosen():
+    choice = read(choice_file()).get("choice")
+    return choice if choice in (*TIERS, "off") else ""
+
+
+def ready():
+    """The tier whose models are in use."""
+    tier = read(models_folder() / "current.json").get("tier")
+    return tier if tier in TIERS else ""
+
+
+def switched_on():
+    """Does the socket open at the next login too? What "systemctl enable" leaves says so."""
+    return (folder("XDG_CONFIG_HOME", ".config") / "systemd/user/sockets.target.wants" / SOCKET).is_symlink()
+
+
+def said_by(*command):
+    """What a command prints, or None if it fails."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def systemctl(*words):
+    """Tell this person's systemd. Returns whether that worked."""
+    try:
+        return subprocess.run(("systemctl", "--user", "--quiet", *words), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def verdicts(*options):
+    """vesper-ai-tier's lines, as {tier: (yes, no or unknown; why)}, and what it recommends."""
+    found, recommended = {}, "off"
+    for line in (said_by("vesper-ai-tier", *options) or "").splitlines():
+        name, _, rest = line.partition(": ")
+        word, _, why = rest.partition(", ")
+        if name in TIERS and word in ("yes", "no", "unknown"):
+            found[name] = (word, why)
+        elif name == "recommended" and rest in TIERS:
+            recommended = rest
+    return found, recommended
+
+
+def devices(place):
+    """The devices a path is on. None if that can't be told."""
+    if place.startswith("/dev/"):
+        return [place]
+    found = (said_by("findmnt", "-nvo", "SOURCE,FSTYPE,UUID", "-T", place) or "").split()
+    if len(found) < 2 or not found[0].startswith("/dev/"):
+        return None
+    if found[1] != "btrfs":
+        return found[:1]
+    try:  # It can be on several, and findmnt names one.
+        return [f"/dev/{device.name}" for device in (BTRFS / found[2] / "devices").iterdir()] or None
+    except (OSError, IndexError):
+        return None
+
+
+def under_a_key(device):
+    """A device as lsblk describes it, with what it is made of: it is encrypted, or all of that is."""
+    parts = device.get("children", [])
+    return device["type"] == "crypt" or bool(parts) and all(map(under_a_key, parts))
+
+
+def encrypted(place):
+    """Is all that a path is on, or a device itself, encrypted? None if that can't be told."""
+    try:
+        return all([under_a_key(json.loads(said_by("lsblk", "-sJo", "NAME,TYPE", device))["blockdevices"][0])
+                    for device in devices(place)])
+    except (TypeError, ValueError, LookupError):  # Among them: one of the two has failed.
+        return None
+
+
+def disk():
+    """Can somebody who takes the disk out read what is on it? Swap counts: it can hold what was in memory."""
+    places = ["/", str(Path.home())]
+    try:
+        for line in SWAPS.read_text(encoding="utf-8").splitlines()[1:]:
+            name = line.split()[0]
+            if not name.startswith("/dev/zram"):  # That is memory.
+                places.append(name)
+    except (OSError, IndexError):
+        return "unknown"
+    found = [encrypted(place) for place in places]
+    if None in found:
+        return "unknown"
+    return "encrypted" if all(found) else "partly" if any(found) else "unencrypted"
+
+
+def free_space():
+    """On the disk that the models go to."""
+    place = models_folder()
+    while not place.exists():
+        place = place.parent
+    return shutil.disk_usage(place).free
+
+
+def uses():
+    found = []
+    for file in sorted(USES.glob("*.txt")):
+        try:
+            found.append(file.read_text(encoding="utf-8").strip().splitlines()[-1])
+        except (OSError, ValueError, IndexError):
+            pass
+    return found
+
+
+def command_tiers():
+    found, recommended = verdicts("--files-only")
+    try:
+        models = {row["tier"]: row for row in json.loads(said_by("vesper-ai-models", "list", "--json") or "[]")}
+    except ValueError:
+        models = {}
+    free = free_space()
+    rows = [{"tier": tier, "fits": found[tier][0], "why": found[tier][1], "size": models[tier]["size"],
+             "download": models[tier]["download"],
+             "room": not models[tier]["download"] or free >= models[tier]["download"] + KEEP_FREE,
+             "newest": models[tier]["in_use"] and models[tier]["newest"]}
+            for tier in TIERS if tier in found and tier in models]
+    print(json.dumps({"recommended": recommended if any(row["tier"] == recommended for row in rows) else "off",
+                      "disk": disk(), "uses": uses(), "tiers": rows}))
+
+
+def at_work():
+    """Is the setup running, or waiting for its next try?"""
+    return (said_by("systemctl", "--user", "show", "-P", "ActiveState", SETUP) or "").strip() in ("active", "activating")
+
+
+def step_now():
+    """What the setup is doing, or how it ended."""
+    under_way = ("checking", "downloading", "waiting", "offline")
+    step = read(step_file())
+    if step.get("step") not in under_way:
+        return step
+    # Under the lock, so that nobody is about to start it.
+    with open(lock_file(), "a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return step
+        if at_work():
+            return step
+        step = read(step_file())  # It may have ended just now.
+        return {"step": "failed", "tier": step.get("tier", "")} if step.get("step") in under_way else step
+
+
+def command_state():
+    choice, now, step = chosen(), ready(), step_now()
+    if not step.get("step") and (choice == "off" and switched_on() or choice in TIERS and not (choice == now and switched_on())):
+        # It isn't as it was chosen, and nobody is at it: something went wrong before it could say so.
+        step = {"step": "failed", "tier": choice}
+    kept = 0
+    try:
+        kept = sum(file.stat().st_size for file in models_folder().iterdir() if file.is_file())
+    except OSError:
+        pass
+    print(json.dumps({"choice": choice, "ready": now, "kept": kept, "step": step.get("step", ""), "done": step.get("done", 0),
+                      "total": step.get("total", 0), "tier": step.get("tier", ""), "why": step.get("why", "")}))
+
+
+def command_choose(tier):
+    with alone():
+        choose(tier)
+
+
+def choose(tier):
+    now = chosen()
+    # What counts again if this one doesn't fit: not one that never got here itself.
+    before = now if now == "off" or now == ready() and switched_on() else read(choice_file()).get("before", "")
+    write(choice_file(), {"choice": tier, "before": before})
+    # One that can't be stopped notices at its end that something else was chosen, and does that.
+    stopped = systemctl("stop", SETUP)
+    if tier == "off":
+        # Each on its own, so that one that fails doesn't leave the other running.
+        worked = [stopped, systemctl("disable", "--now", SOCKET), systemctl("stop", "vesper-ai.service"), systemctl("disable", SETUP)]
+        if not all(worked):
+            write(step_file(), {"step": "failed", "tier": "off"})
+            raise Problem("AI could not be switched off.")
+        step_file().unlink(missing_ok=True)
+        return
+    write(step_file(), {"step": "checking", "tier": tier})
+    # Enabled until it is done, so that the next login goes on with it.
+    if not (systemctl("enable", SETUP) and systemctl("start", "--no-block", SETUP)):
+        raise Problem("The download could not be started.")  # "state" sees that nobody is at it.
+
+
+def command_remove():
+    with alone():
+        if chosen() in TIERS:
+            raise Problem("AI is on. Choose Off first: vesper-ai choose off")
+        return subprocess.run(("vesper-ai-models", "remove"), stdin=subprocess.DEVNULL).returncode
+
+
+def unfit(tier):
+    """Why this computer can't run a tier, or "". Only after the choice: this starts graphics drivers."""
+    fits, why = verdicts()[0].get(tier, ("unknown", "this computer couldn't be looked at"))
+    if fits == "no":
+        return why
+    if fits == "unknown":
+        return "the graphics card doesn't say how much memory it has" if "NVIDIA" in why else why
+    # A line for each device, below a heading, and "(none)" for none.
+    if "graphics" in why and "MiB" not in (said_by(SERVER, "--list-devices") or ""):
+        return "its graphics can't be used for this yet"
+    return ""
+
+
+def stay_awake():
+    """No sleep by itself in the middle of a download. The menu and the lid still work. What this returns has
+    to be kept for as long as that should be so."""
+    try:
+        from gi.repository import Gio, GLib  # Only here: it takes a moment, and works without.
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        bus.call_sync("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit",
+                      "org.freedesktop.PowerManagement.Inhibit", "Inhibit",
+                      GLib.Variant("(ss)", ("Vesper", "Downloading AI")), None, Gio.DBusCallFlags.NO_AUTO_START, 5000)
+        return bus
+    except Exception:  # No desktop, another desktop, no Python bindings: the download matters more.
+        return None
+
+
+def command_setup():
+    """What vesper-ai-setup.service runs."""
+    with alone():
+        tier = chosen()
+        if tier not in TIERS:
+            systemctl("disable", SETUP)
+            step_file().unlink(missing_ok=True)
+            return 0
+    try:
+        return set_up(tier)
+    except Exception as error:  # Whatever it is, a window that waits has to hear of it.
+        return give_up(tier, "failed", str(error))
+
+
+def give_up(tier, step, why):
+    print(f"vesper-ai: {tier}: {step}: {why}", file=sys.stderr)
+    write(step_file(), {"step": step, "tier": tier, "why": why})
+    return FINAL
+
+
+def set_up(tier):
+    """Bring the tier's models here, then switch AI on. Whoever chooses something else in the meantime stops
+    this. If that didn't work, it decides nothing for the old choice and turns to the new one."""
+    def say(step, **more):
+        write(step_file(), {"step": step, "tier": tier, **more})
+
+    say("checking")
+    # The one in use has been looked at before.
+    why = "" if tier == ready() else unfit(tier)
+    if why:
+        with alone():
+            if chosen() == tier:
+                before = read(choice_file()).get("before", "")
+                # A tier counts again only if it is still here; else nothing is chosen, or Off if that was.
+                write(choice_file(), {"choice": before if before == "off" or before == ready() else ""})
+                systemctl("disable", SETUP)
+                return give_up(tier, "unfit", why)
+        return command_setup()
+
+    awake, asked = stay_awake(), time.monotonic()
+    with subprocess.Popen(("vesper-ai-models", "get", tier, "--progress"), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as models:
+        for line in models.stdout:
+            now = json.loads(line)
+            say("checking" if now["state"] == "done" else now["state"], done=now["done"], total=now["total"])
+            if not awake and time.monotonic() - asked > AWAKE_AGAIN:  # After a login this is earlier than the desktop.
+                awake, asked = stay_awake(), time.monotonic()
+        why = models.stderr.read().strip()
+    del awake
+    if models.returncode in (3, 5):
+        say("offline" if models.returncode == 3 else "waiting", why=why)
+        return AGAIN
+    if models.returncode:
+        return give_up(tier, "space" if models.returncode == 4 else "failed", why)
+    with alone():
+        if chosen() == tier:
+            if not systemctl("enable", "--now", SOCKET):
+                return give_up(tier, "failed", "AI could not be switched on")
+            systemctl("disable", SETUP)
+            step_file().unlink(missing_ok=True)
+            return 0
+    return command_setup()
+
+
+def main(arguments):
+    commands = {("tiers",): command_tiers, ("state",): command_state, ("remove",): command_remove, ("setup",): command_setup}
+    if tuple(arguments) in commands:
+        return commands[tuple(arguments)]() or 0
+    if arguments[:1] == ["choose"] and len(arguments) == 2 and arguments[1] in (*TIERS, "off"):
+        command_choose(arguments[1])
+        return 0
+    if arguments in (["--help"], ["-h"]):
+        print(__doc__.split("\n\nAuthor:")[0])
+        return 0
+    print("usage: vesper-ai tiers | state | choose basic|standard|performance|plus|off | remove", file=sys.stderr)
+    return 2
+
+
+def run():
+    try:
+        if os.geteuid() == 0:
+            raise Problem("AI is chosen by each person, not for the system: run this without sudo.")
+        return main(sys.argv[1:])
+    except Problem as problem:
+        print(problem, file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"{error.filename or 'A file'} can't be used: {error.strerror}.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(run())
