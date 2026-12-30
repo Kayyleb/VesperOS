@@ -33,7 +33,9 @@ def tree(device): return pc + '/fs/' + devices[device]['fs']
 fault = os.environ.get('FAULT', '')
 if name == 'id': end(0, '1000' if fault == 'user' else '0')
 if name in ('sudo', 'systemd-run'): end(7)
+if name == 'systemctl': end(0, {'running': 'activating', 'stopping': 'deactivating', 'ended-badly': 'failed'}.get(fault, 'inactive'))
 if name == 'stty' and args[0] == '-echo' and fault == 'interrupt': os.kill(os.getppid(), signal.SIGTERM)
+if name == 'stty' and args[0] == 'size' and fault == 'narrow': end(0, '24 40')
 if name in ('stty', 'sync'): end()
 if name == 'findfs': end(0, state['specs'][args[0]]) if args[0] in state['specs'] else end(1)
 if name == 'readlink': end(0, args[1])
@@ -47,6 +49,7 @@ if name == 'lsblk':
     if not rest: end(0, '\n'.join(devices))
     if columns == 'MODEL': end(0, 'Test Disk  ')
     if not rest[0] in devices: end(32)
+    if fault == 'taken' and columns == 'MOUNTPOINT' and 'mapper' in rest[0]: end(0, '/media/live/disk')
     d = devices[rest[0]]; children = [c for c in devices.values() if c.get('inside') == rest[0]]
     rows = [d] if 'd' in options else [d] + children
     end(0, '\n'.join({'MOUNTPOINT': next((t for t, dev, _ in mounts if devices.get(dev) is r), r.get('elsewhere', ''))}.get(columns) or
@@ -108,7 +111,7 @@ if name == 'chroot':
     if args[0] == 'grub-install' and fault == 'loader': end(1)
     if line.endswith('finish-updates check'):
         # Ctrl+C reaches every program in the window.
-        if fault == 'late': os.kill(os.getppid(), signal.SIGINT); os.kill(os.getppid(), signal.SIGHUP)
+        if fault == 'late': [os.kill(os.getppid(), one) for one in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT)]
         end(127 if fault == 'check' else 0 if state['unfinished'] else 1)
     if line.endswith('finish-updates') and fault == 'update': end(1)
     if args[0] == 'update-initramfs' and fault == 'initrd' and args[-1] == '6.1': end(1)
@@ -116,7 +119,7 @@ if name == 'chroot':
     end()
 sys.exit('no such command: ' + name)
 END
-for name in dumpe2fs id sudo systemd-run sync stty dd findfs readlink findmnt lsblk mount mountpoint umount fsck cryptsetup chroot; do
+for name in dumpe2fs id sudo systemd-run systemctl sync stty dd findfs readlink findmnt lsblk mount mountpoint umount fsck cryptsetup chroot; do
 	printf '#!/bin/sh\nexec python3 -I -c "import sys; sys.argv = [\\"%s\\"] + sys.argv[1:]; exec(open(\\"%s\\").read())" "$@"\n' "$name" "$work/fake.py" >"$work/bin/$name"
 	chmod +x "$work/bin/$name"
 done
@@ -348,10 +351,26 @@ for case in user:sudo root:systemd-run; do
 	computer '{}'
 	code=0
 	with "${case%:*}" '' /dev/sda2 || code=$?
-	[ "$code" = 7 ] && [ "$(tail -n 1 "$work/pc/calls" | sed 's/^sudo //')" = "systemd-run --quiet --collect --pty --background= -p KillMode=mixed -p TimeoutStopSec=15min --setenv=VESPER_REPAIR_SERVICE=yes -- $command /dev/sda2" ] &&
+	[ "$code" = 7 ] && [ "$(tail -n 1 "$work/pc/calls" | sed 's/^sudo //')" = "systemd-run --quiet --collect --pty --background= --unit=vesper-repair --description=Repairing Vesper -p KillMode=mixed -p TimeoutStopSec=15min --setenv=VESPER_REPAIR_SERVICE=yes -- $command /dev/sda2" ] &&
 		grep -q "^${case#*:} " "$work/pc/calls" || fail "started by ${case%:*}"
 done
+# A second one doesn't start beside it, and doesn't touch its log.
+for fault in running stopping; do
+	computer '{}'
+	echo first >"$work/log"
+	if with "$fault" ''; then fail "a second start, $fault: all is well"; fi
+	says 'A repair is running already'
+	! grep -q '^systemd-run' "$work/pc/calls" && [ "$(cat "$work/log")" = first ] || fail "a second start, $fault"
+done
+computer '{}'
+code=0
+with ended-badly '' || code=$?
+[ "$code" = 7 ] || fail 'no new start after one that failed'
 SERVICE=yes
+# Lines break between words, as wide as the window is.
+computer '{"sda2": ["ext4", "plain"]}'
+with narrow 'n\n' || :
+grep -q '^cut off, and makes everything new that *$' "$work/said" || fail 'lines are longer than the window, or break in a word'
 
 # No is no, and so is everything but yes.
 for answer in n '' q; do
@@ -408,7 +427,7 @@ says 'Done.'
 # What goes wrong is said, and the rest is done all the same.
 computer '{"sda3": ["crypto_LUKS", ""]}'
 with no-fsck 'te st\\\ny\n' || fail 'no program to check a file system'
-for case in 'fsck:is damaged' 'fsck-boot:/dev/sda2 (/boot) is damaged' "boot:/boot can't be opened" "bind:/dev can't be used" 'device:not because of the passphrase' \
+for case in 'fsck:is damaged' 'fsck-boot:/dev/sda2 (/boot) is damaged' 'fsck-boot:they are on /dev/sda3' 'taken:in use by now' "boot:/boot can't be opened" "bind:/dev can't be used" 'device:not because of the passphrase' \
 	'initrd:Not everything worked' 'forgets:Not everything worked' 'check:Not everything worked' 'update:Not everything worked' \
 	'loader:Not everything worked' 'busy:still in use'; do
 	computer '{"sda3": ["crypto_LUKS", ""]}'
@@ -421,6 +440,7 @@ for case in 'fsck:is damaged' 'fsck-boot:/dev/sda2 (/boot) is damaged' "boot:/bo
 		in_system | grep -qx 'update-initramfs -c -k 6.2' || fail "${case%%:*}: the newest kernel is left out"
 		ran "$(grep ' update-grub$' "$work/pc/calls")"
 		;;
+	taken*) ! grep -q '^fsck\|rw' "$work/pc/calls" || fail 'it used a disk that Files has open' ;;
 	fsck* | boot* | bind* | device*) ! grep -q 'update-initramfs\|update-grub' "$work/pc/calls" || fail "${case%%:*}: it went on" ;;
 	esac
 	case $case in busy*) ;; *) [ "$code" = 1 ] || fail "${case%%:*}: code $code" ;; esac

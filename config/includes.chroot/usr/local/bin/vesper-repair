@@ -34,9 +34,14 @@ firmware=${VESPER_REPAIR_FIRMWARE:-/sys/firmware/efi}
 # middle of the repair when somebody closes the window, and leave everything open. When the computer is
 # switched off from the menu, that waits for it.
 if [ -z "${VESPER_REPAIR_SERVICE:-}" ]; then
+	case $(systemctl show -P ActiveState vesper-repair.service) in
+	inactive | failed) ;;
+	*) stop "A repair is running already, perhaps from a window that was closed. Wait a few minutes, then try again. Don't switch the computer off." ;;
+	esac
 	sudo=
 	[ "$(id -u)" = 0 ] || sudo=sudo
-	exec $sudo systemd-run --quiet --collect --pty --background= -p KillMode=mixed -p TimeoutStopSec=15min \
+	exec $sudo systemd-run --quiet --collect --pty --background= --unit=vesper-repair --description='Repairing Vesper' \
+		-p KillMode=mixed -p TimeoutStopSec=15min \
 		--setenv=VESPER_REPAIR_SERVICE=yes -- "$(command -v "$0")" "$@"
 fi
 
@@ -123,7 +128,7 @@ look() {
 }
 in_use() { [ -n "$(lsblk -nro MOUNTPOINT "$1" | tr -d '\n')" ] || [ "$(lsblk -nro NAME "$1" | wc -l)" -gt 1 ]; }
 
-target=$(mktemp -d /tmp/vesper-repair.XXXXXX) || exit 1
+target=$(mktemp -d "${TMPDIR:-/tmp}/vesper-repair.XXXXXX") || exit 1
 
 # 1. Which partition?
 if [ $# -gt 0 ]; then
@@ -148,13 +153,13 @@ else
 			[ $? = 1 ] || choices="$choices $partition"
 		fi
 	done
-	[ -z "$busy" ] || say "In use, so left out:$busy. If Vesper is there, close it in Files first, or restart from the stick."
+	[ -z "$busy" ] || say "In use, so left out:$busy. If Vesper is there, close it in the file manager first, or restart from the stick."
 fi
 # shellcheck disable=SC2086 # a list of names without spaces
 set -- $choices
 [ $# -gt 0 ] || stop 'No installed Vesper was found.' \
 	'It can be on a partition with ext4 or btrfs, encrypted or not. If it should be there, the disk may be' \
-	'damaged, or the computer may not see it: look for it in Files.'
+	'damaged, or the computer may not see it: look for it in the file manager.'
 if [ $# -gt 1 ]; then
 	say '' 'There is more than one that could be it:'
 	n=0
@@ -169,7 +174,7 @@ if [ $# -gt 1 ]; then
 	shift $((answer - 1))
 fi
 partition=$1
-! in_use "$partition" || stop "$partition is in use. Close it in Files first, or restart the computer from the stick."
+! in_use "$partition" || stop "$partition is in use. Close it in the file manager first, or restart the computer from the stick."
 
 # 2. Open it.
 root=$partition
@@ -217,13 +222,14 @@ say ''
 
 # 3. Mount it as when it runs.
 echo '== file system' >>"$log"
-# tidy DEVICE NAME: as at every start. What needs a decision (code 4) isn't for this command.
+# The file manager may have opened it while the question was there.
+! in_use "$root" || stop "$partition is in use by now, so nothing was repaired. Close it in the file manager, then try again."
+# tidy DEVICE NAME ADVICE: as at every start. What needs a decision (code 4) isn't for this command.
 tidy() {
 	fsck -T -p "$1" >>"$log" 2>&1 </dev/null
-	[ $(($? & 4)) = 0 ] || stop "The file system on $2 is damaged, and this command can't mend that." \
-		'Copy your files to another disk: open the partition in Files. Then install Vesper again.' "The details are in $log."
+	[ $(($? & 4)) = 0 ] || stop "The file system on $2 is damaged, and this command can't mend that." "$3" "The details are in $log."
 }
-tidy "$root" "$partition"
+tidy "$root" "$partition" 'Copy your files to another disk: open the partition in the file manager (the blue folder). Then install Vesper again.'
 attach "$root" rw || stop "$partition can't be opened for changes. The details are in $log."
 is_vesper || stop "There is no Vesper on $(describe "$partition"). Only its file system was tidied up, as at every start."
 if [ -n "$uuid" ]; then
@@ -256,11 +262,11 @@ done
 for folder in /var /boot /boot/efi; do
 	device=$(ask findmnt --fstab -nro SOURCE "$folder") || continue
 	device=$(findfs "$device" 2>/dev/null || echo "$device")
-	tidy "$device" "$device ($folder)"
+	tidy "$device" "$device ($folder)" "Your own files aren't on it: they are on $partition, which is fine. Copy them to another disk, then install Vesper again."
 	inside mount "$folder" || stop "Vesper's $folder can't be opened, so nothing was repaired. The details are in $log."
 done
 [ -s "$target/var/lib/dpkg/status" ] || stop "Vesper's list of installed programs is missing, so nothing was repaired." \
-	'Copy your files to another disk: open the partition in Files. Then install Vesper again.'
+	'Copy your files to another disk: open the partition in the file manager (the blue folder). Then install Vesper again.'
 
 # 4. The repair. A boot loader that is written only half is worse than an old one, so nothing stops it
 # from here on. What runs in the system inherits that, but for TERM: with that, scripts there may
@@ -354,6 +360,6 @@ if [ ! -d "$firmware" ] && [ -n "$efi" ]; then
 fi
 if [ -n "$failed" ]; then
 	stop 'Not everything worked, so Vesper may still not start.' "The details are in $log. It is gone when you switch off." \
-		'You can still reach your files: open the partition in Files.'
+		'You can still reach your files: open the partition in the file manager (the blue folder).'
 fi
 say '' 'Done. Restart the computer without the stick.'

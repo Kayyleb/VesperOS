@@ -415,7 +415,8 @@ misses files that maintainer scripts create).
     does. Where something else is, for example Windows' start of the disk, it asks first;
   - nothing stops it in the middle, because half a boot loader is worse than an old one: not Ctrl+C, and
     not closing the window. The terminal kills what runs in it, so the repair runs as a service of its own
-    (`systemd-run --pty`). Tried by closing the window; sending signals doesn't show it;
+    (`systemd-run --pty`). Tried by closing the window; sending signals doesn't show it. While it runs a
+    second one doesn't start, and switching off waits for it, for 15 minutes at most;
   - it looks for Vesper without writing anything, because another system on the computer may only
     be asleep. After a power cut `mount -o ro,noload` isn't enough for that: the kernel tidies up all the
     same, without the journal, and breaks the file system. A read-only loop device keeps it
