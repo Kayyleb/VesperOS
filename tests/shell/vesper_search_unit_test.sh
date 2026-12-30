@@ -18,6 +18,7 @@ unit=vesper-search.service
 python3 -I - "$data" "$unit" "$work" <<'PY'
 from configparser import ConfigParser, DuplicateOptionError
 from pathlib import Path
+import subprocess
 import sys
 
 data, unit, work = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
@@ -95,8 +96,8 @@ except DuplicateOptionError as error:
 else:
     sys.exit("checker accepted a second WantedBy")
 
-packages = Path("config/package-lists/desktop.list.chroot").read_text().splitlines()
-assert "dbus-user-session" in {line.partition("#")[0].strip() for line in packages}, "missing dbus-user-session"
+packages = subprocess.check_output(["sh", "tools/build/image-packages.sh"], text=True).split()
+assert "dbus-user-session" in packages, "missing dbus-user-session"
 installs = [line.split() for line in Path("src/vesper-search/debian/install").read_text().splitlines()]
 for name, directory in ((unit, "usr/lib/systemd/user"), (activation, "usr/share/dbus-1/services")):
     assert ["data/" + name, directory] in installs, f"missing install of {name} to {directory}"

@@ -163,6 +163,7 @@ computer's boot menu next to the other system.
 | `src/vesper-kdeconnect/` | What keeps KDE Connect off until its user allows it, as a package |
 | `src/vesper-browser/` | What installs Brave Origin the first time you open it, as a package |
 | `src/vesper-defaults/` | Vesper's default settings as a package: the look, the fonts, the default browser and file search by name |
+| `src/vesper-desktop/` | The package that brings in all the others and the desktop, so that a new part of Vesper reaches installed systems with an update, once there is a repository to update from |
 | `src/vesper-startup/` | What helps an installed system start, as a package: drivers and keyboards for the first moments, and the boot loader's spare copy |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |

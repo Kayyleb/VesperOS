@@ -1,0 +1,12 @@
+#!/usr/bin/make -f
+# rules
+#
+# How vesper-desktop's Debian package is built. It has no files but its own papers: what
+# matters is in control, the packages it brings in.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+
+%:
+	dh $@

@@ -548,7 +548,7 @@ Version=4' ] || fail "$dolphin_view: hidden files not shown by default"
 awk '/^\[General\]$/ { g = 1; next } /^\[/ { g = 0 } g && $0 == "GlobalViewProps=false" { found = 1 } END { exit !found }' \
 	"$defaults/etc/xdg/dolphinrc" || fail '/etc/xdg/dolphinrc: GlobalViewProps=false missing from [General]'
 for pkg in haruna elisa; do
-	grep -qx "$pkg" "$repo/config/package-lists/desktop.list.chroot" || fail "$pkg is not in the desktop package list"
+	sh "$repo/tools/build/image-packages.sh" | grep -qx "$pkg" || fail "$pkg is not in the image"
 done
 [ ! -e "$inc/etc/xdg/plasma-welcomerc" ] && [ ! -e "$defaults/etc/xdg/plasma-welcomerc" ] || fail 'plasma-welcomerc is still shipped though Welcome Center is removed'
 echo 'PASS: KDE Connect profile, Dolphin hidden files, Haruna and Elisa'

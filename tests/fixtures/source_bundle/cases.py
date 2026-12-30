@@ -832,7 +832,30 @@ if good(world.run(), "a package of somebody else's archive, pinned") and {'name'
         next(one for one in world.manifest['own_sources'] if one['name'] == 'vesper-icons')['files']:
     fail("the pinned archive is not in the manifest")
 bad("a package of somebody else's archive, another one than pinned", somebody_elses(tarball({'icons-2/icon.svg': b'other'}, 'gz')),
-    r"vesper-icons_2\.orig\.tar\.xz isn't an archive that a tools/build/fetch-\*\.sh of this commit pins")
+    r"vesper-icons_2\.orig\.tar\.xz isn't an archive that a tools/build/fetch-\*\.sh of this commit pins, and src/vesper-icons has no source for what the package installs, for example /usr/share/icons/i\.svg")
+
+
+# A package that only names others has no code: its archive holds the license, and nothing more.
+def names_others(**kind):
+    return lambda world: world.own('vesper-desktop', '1-1', {'vesper-desktop': {'/usr/share/doc/vesper-desktop/copyright': b'free'}}, code={}, **kind)
+
+
+world = World()
+names_others()(world)
+good(world.run(), 'a package without code of its own')
+bad('a package without code of its own, with a stray file', names_others(extra_code={'run': b'#!/bin/sh\n'}),
+    r"vesper-desktop_1\.orig\.tar\.xz isn't an archive .* for example run")
+bad('the same with another license', names_others(extra_code={'LICENSE': b'not free'}), r"vesper-desktop_1\.orig\.tar\.xz isn't an archive .* for example LICENSE")
+# Its program came from somewhere, and the archive doesn't say from where.
+for what, archive in (('only the license', {'vesper-tool-1/LICENSE': b'free'}), ('nothing', {'vesper-tool-1': None})):
+    bad(f'a program without code of its own, its archive has {what}', lambda w, archive=archive: w.own(
+        'vesper-tool', '1-1', {'vesper-tool': {'/usr/bin/tool': ELF + b'tool'}}, upstream_archive=tarball(archive, 'xz')),
+        r'src/vesper-tool has no source for what the package installs, for example /usr/bin/tool')
+bad('a package without code of its own, its archive has nothing', lambda w: w.own('vesper-desktop', '1-1', {'vesper-desktop': {
+    '/usr/share/doc/vesper-desktop/copyright': b'free'}}, upstream_archive=tarball({'vesper-desktop-1': None}, 'xz')), r'orig\.tar\.xz is empty')
+for path in ('/etc/hosts', '../' * 30 + 'etc/hosts'):
+    bad(f'a file of the computer that looks: {path}', names_others(extra_code={path: open('/etc/hosts', 'rb').read()}), r"isn't an archive .* for example")
+bad('the same, damaged', names_others(damage='.orig.'), r'vesper-desktop_1\.orig\.tar\.xz: cannot read it')
 
 
 world = World()

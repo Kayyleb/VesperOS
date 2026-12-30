@@ -1,82 +1,15 @@
 # desktop.list.chroot
 #
-# The desktop: KDE Plasma 6 on Wayland, its apps, fonts and icons, and what the windows of
-# Vesper's own packages need. How it fits together: docs/ARCHITECTURE.md.
+# What the build of the image itself uses. The desktop is the package vesper-desktop: like all of
+# Vesper's packages, live-build installs it from config/packages.chroot.
 #
 # Author: Kayyleb
 # Created: 2026-12-05
 # License: GPL-3.0-or-later
-kde-plasma-desktop
-# The session bus is systemd's, so vesper-search starts in its sandboxed unit (Plasma
-# would also accept dbus-x11, which can't do that).
-dbus-user-session
-sddm
-sddm-theme-breeze
-plasma-nm
-plasma-pa
-pipewire-audio
-xdg-desktop-portal-kde
-plasma-discover
-plasma-discover-backend-flatpak
-# Off until its user allows it (vesper-kdeconnect, which doesn't need it to be there).
-kdeconnect
-dolphin
+
+# vesper-desktop recommends it as well. Named here, it is there before a library that recommends
+# "a terminal", for which apt would add another one (zutty). Hook 0975 marks it as brought in.
 konsole
-kate
-marknote
-gwenview
-okular
-# Video and music (owner, 2026-12-21): KDE's players, from Debian.
-haruna
-elisa
-ark
-kde-spectacle
-# Vesper Settings (/usr/share/vesper/settings/Main.qml): Qt's qml runtime and the QML
-# modules it imports; plasma5support runs the commands its tiles open. Its File Search
-# page also uses the folder dialog and QtCore (listed below); its D-Bus module
-# (org.kde.plasma.workspace.dbus) comes with plasma-workspace, and flock with util-linux.
-qml-qt6
-qml6-module-qtquick-controls
-qml6-module-qtquick-dialogs
-qml6-module-qtquick-layouts
-qml6-module-org-kde-kirigami
-qml6-module-org-kde-plasma-plasma5support
-
-# Welcome to Vesper (/usr/share/vesper/welcome/Main.qml): the window's own QML modules (its
-# plasma-nm module, org.kde.plasma.networkmanagement, comes with plasma-nm above), and
-# kioclient (kde-cli-tools; trixie's has no 6) and kcmshell6 (libkf6kcmutils-bin) for its
-# buttons.
-qml-qt6
-qml6-module-qtquick
-qml6-module-qtquick-window
-kde-cli-tools
-libkf6kcmutils-bin
-
-# Vesper launcher (org.vesper.launcher): QML modules beyond Plasma's own; Plasma's
-# app and KRunner models (org.kde.plasma.private.kicker) come with plasma-workspace.
-# qml-qt6 (qml6) is only for the build hook's compile check.
-qml-qt6
-qml6-module-qtcore
-qml6-module-org-kde-coreaddons
-qml6-module-org-kde-kirigamiaddons-components
-
-# Screen reader (Meta+Alt+S): Orca, and a voice for it. The 0480 hook checks that it speaks.
-# About 97 MB installed, 20 MB as packages: mostly speech-dispatcher and its voices.
-orca
-speech-dispatcher
-speech-dispatcher-espeak-ng
-
-# Fonts and icons
-fonts-inter
-fonts-noto
-fonts-noto-color-emoji
-# Icons: Fluent, not in Debian; from our own package, vesper-icons-fluent (src/).
 
 # Draws the installer's pictures (0400 hook) and the boot menu's background (live-build)
 librsvg2-bin
-# The pages its Bluetooth, Display, Power and About tiles open (otherwise only
-# Recommends of plasma-desktop).
-bluedevil
-kscreen
-powerdevil
-kinfocenter

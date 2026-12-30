@@ -1,7 +1,7 @@
 #!/bin/sh
 # time_test.sh
 #
-# The image sets its clock from the network: one time service is in the package lists, no second.
+# The image sets its clock from the network: it asks for one time service, and no second.
 #
 # Author: Kayyleb
 # Created: 2026-12-06
@@ -11,22 +11,11 @@ set -eu
 
 cd "$(dirname "$0")/../.."
 
-awk '
-    { sub(/#.*/, "") }
-    {
-        for (i = 1; i <= NF; i++) {
-            if ($i == "systemd-timesyncd") count++
-            if ($i ~ /^(chrony|ntpsec|ntp|openntpd)$/) {
-                printf "FAIL: %s:%d lists conflicting NTP client %s\n", FILENAME, FNR, $i
-                conflict = 1
-            }
-        }
-    }
-    END {
-        if (count != 1)
-            printf "FAIL: expected exactly one uncommented systemd-timesyncd entry, found %d\n", count
-        if (count != 1 || conflict) exit 1
-    }
-' config/package-lists/*.list.chroot >&2
+packages=$(sh tools/build/image-packages.sh)
+printf '%s\n' "$packages" | grep -qx systemd-timesyncd || { echo 'FAIL: systemd-timesyncd is not in the image' >&2; exit 1; }
+if printf '%s\n' "$packages" | grep -xE 'chrony|ntpsec|ntp|openntpd' >&2; then
+    echo 'FAIL: a second NTP client' >&2
+    exit 1
+fi
 
-echo 'PASS: chroot package lists contain systemd-timesyncd exactly once and no conflicting NTP clients'
+echo 'PASS: the image asks for systemd-timesyncd and no other NTP client'

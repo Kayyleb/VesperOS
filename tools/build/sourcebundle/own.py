@@ -110,7 +110,9 @@ class Builds:
         """The source package holds what this commit does: every file below src/NAME, and nothing else
         but files that are elsewhere in the commit (LICENSE, the generators) and the crates of its
         Cargo.lock. Where src/NAME has only debian/, the program is somebody else's archive, whose
-        checksum a tools/build/fetch-*.sh pins."""
+        checksum a tools/build/fetch-*.sh pins, or there is no program (vesper-desktop only names
+        other packages): then its .debs have only their papers, and the archive only files of the
+        commit."""
         source = build.source[0]
         folder = self.repo / 'src' / source
         ours = {str(path.relative_to(folder)): path for path in folder.rglob('*') if path.is_file() and not path.is_symlink()}
@@ -126,9 +128,14 @@ class Builds:
                 continue
             parts[part] += 1
             if part == 'orig' and not code:
-                if build.files[name]['sha256'] not in self.pins:
-                    yield f"{name} isn't an archive that a tools/build/fetch-*.sh of this commit pins"
-                continue
+                if build.files[name]['sha256'] in self.pins:
+                    continue
+                installs = [path for package, deb in build.debs.items() if not package.endswith('-dbgsym')
+                            for path, (kind, *_) in deb.contents.files.items() if kind != 'D' and not path.startswith('/usr/share/doc/')]
+                if installs:
+                    yield f"{name} isn't an archive that a tools/build/fetch-*.sh of this commit pins, and src/{source} " \
+                        f"has no source for what the package installs, for example {shown(min(installs))}"
+                    continue
             if not (self.folder / name).is_file():
                 continue  # reported already
             try:
@@ -146,10 +153,16 @@ class Builds:
                 held = {path.partition('/')[2]: data for path, data in held.items()}
             differ = (code if part == 'orig' else ours.keys() - code) - held.keys()
             for path, data in held.items():
-                mine = ours.get(path) or (self.repo / path if part == 'orig' else None)
+                inside = path and '..' not in path.split('/') and not path.startswith('/')
+                mine = ours.get(path) or (self.repo / path if part == 'orig' and inside else None)
                 if data is None or not mine or not mine.is_file() or mine.read_bytes() != data:
                     differ.add(path)
-            if differ:
+            if part == 'orig' and not code and not held:
+                yield f'{name} is empty'
+            elif differ and part == 'orig' and not code:
+                yield f"{name} isn't an archive that a tools/build/fetch-*.sh of this commit pins, and has files " \
+                    f'this commit lacks, for example {shown(min(differ))}'
+            elif differ:
                 yield f"{name} isn't this commit's code: {len(differ)} files differ, for example {shown(min(differ))}"
         for part in ('orig', 'debian', *(['orig-vendor'] if locks else [])):
             if parts[part] != 1 and len(build.files) > 1:  # else it has no .dsc, reported already

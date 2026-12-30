@@ -152,6 +152,7 @@ for package in packages:
     needs = {"calamares": {"os-prober"},
              "vesper-browser": {"ca-certificates", "libkf6kcmutils-bin", "plasma-workspace", "polkitd"},
              "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
+             "vesper-desktop": {"dbus-user-session", "plasma-desktop", "sddm", "sudo", "vesper-defaults"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-kdeconnect": {"kdialog", "pkexec", "procps", "ufw"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},

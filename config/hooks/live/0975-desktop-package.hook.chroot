@@ -1,0 +1,38 @@
+#!/bin/sh
+# 0975-desktop-package.hook.chroot
+#
+# vesper-desktop brings in the desktop (src/vesper-desktop/debian/control), and of Vesper's
+# packages it is the only one that counts as wanted for its own sake: live-build installs each by
+# name, so the others are marked here as brought in. One that a later version no longer asks for
+# can then go. The image must hold everything vesper-desktop recommends, too (apt says nothing
+# when it can't install one of those), and nothing that `apt autoremove` would take away.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -eu
+
+fail() {
+	echo "0975-desktop-package: $*" >&2
+	exit 1
+}
+
+installed() { [ "$(dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null)" = installed ]; }
+
+installed vesper-desktop || fail 'vesper-desktop is not installed (config/packages.chroot)'
+wanted=$(dpkg-query -W -f '${Depends}, ${Recommends}' vesper-desktop | tr ',' '\n' | sed 's/[|(].*//' | tr -d ' ')
+[ "$(printf '%s\n' "$wanted" | wc -l)" -gt 30 ] || fail "vesper-desktop brings in too little: $wanted"
+for package in $wanted; do
+	installed "$package" || fail "$package is not in the image, though vesper-desktop asks for it"
+done
+
+others=$(dpkg-query -W -f '${db:Status-Status} ${Package}\n' 'vesper-*' | sed -n 's/^installed //p' | grep -vx vesper-desktop)
+# shellcheck disable=SC2086 # one word per package
+apt-mark auto $others konsole >/dev/null
+apt-mark manual vesper-desktop >/dev/null
+wanted=$(apt-mark showmanual 'vesper-*')
+[ "$wanted" = vesper-desktop ] || fail "of Vesper's packages these count as wanted for their own sake: $wanted"
+
+plan=$(apt-get -s autoremove) || fail 'cannot plan an autoremove'
+gone=$(printf '%s\n' "$plan" | awk '$1 == "Remv" { print $2 }')
+[ -z "$gone" ] || fail "nothing asks for these (add them to vesper-desktop, or leave them out): $gone"

@@ -1,0 +1,5 @@
+vesper-desktop (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First package: brings in Vesper's packages and the desktop's
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 19:12:51 +0000
