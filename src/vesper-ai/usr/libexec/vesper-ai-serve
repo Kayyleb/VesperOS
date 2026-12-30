@@ -37,8 +37,9 @@ from pathlib import Path
 
 GIB = 1 << 30
 KEEP_FREE = 4 * GIB
-# Beside the weights: the conversation and room to compute. An estimate until it is measured (#191).
-EXTRA = GIB
+# Beside the weights: the text and room to compute. For the language model an estimate until it is measured (#191);
+# the small one took 300 MiB with the longest text that it reads.
+EXTRA = {"language": GIB, "embedding": 400 << 20}
 # What stays free on a graphics card, for the desktop.
 CARD_FREE = GIB
 IDLE = 60
@@ -54,7 +55,7 @@ SERVER = "/usr/libexec/vesper-llama-server"
 JOBS = {
     # One conversation at a time; requests wait for each other. No thinking unless a request asks for it.
     "language": ["--ctx-size", "8192", "--parallel", "1", "--reasoning", "off"],
-    # Texts are taken apart into pieces before they get here; 8192 would take most of EXTRA.
+    # Texts are taken apart into pieces before they get here; 8192 would take more than EXTRA.
     "embedding": ["--embeddings", "--pooling", "last", "--ctx-size", "2048", "--parallel", "1"],
 }
 
@@ -145,12 +146,13 @@ class Model:
             raise Refused("no_model", "There is no AI model on this computer.")
         size = file.stat().st_size
         # On a card that holds all of it, it only passes through the computer's own memory.
-        need = EXTRA if card_free() >= size + EXTRA + CARD_FREE else size + EXTRA
+        extra = EXTRA[self.job]
+        need = extra if card_free() >= size + extra + CARD_FREE else size + extra
         for other in others:
             if available() - need < KEEP_FREE and other.lock.acquire(blocking=False):
                 try:
                     # Not for nothing: only if there is enough room without it.
-                    if other.process and not other.busy() and available() + other.size() + EXTRA - need >= KEEP_FREE:
+                    if other.process and not other.busy() and available() + other.size() + EXTRA[other.job] - need >= KEEP_FREE:
                         other.stop()
                 finally:
                     other.lock.release()

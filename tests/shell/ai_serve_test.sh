@@ -304,6 +304,14 @@ class Serve(Made):
         self.assertFalse(alive(pid))
         self.assertEqual(self.ask(self.language), "low_memory")
 
+    def test_the_small_model_needs_less(self):
+        # 1 GiB of model, 400 MiB beside it.
+        need = 5 * GIB + (400 << 20)
+        self.free = need - 1
+        self.assertEqual(self.ask(self.embedding), "low_memory")
+        self.free = need
+        self.assertIsInstance(self.ask(self.embedding), int)
+
     def test_memory_gets_short_in_the_middle(self):
         app = self.connect(self.language, "/think")
         until((work / "thinking").exists)
@@ -345,9 +353,12 @@ class Serve(Made):
     def test_the_other_model_does_not_go_for_nothing(self):
         first = self.ask(self.embedding)
         until(lambda: not self.embedding.links)
-        self.free = 5 * GIB - 1  # 7 are needed, and it holds 2.
+        self.free = 7 * GIB - (GIB + (400 << 20)) - 1  # 7 are needed, and this is what it holds.
         self.assertEqual(self.ask(self.language), "low_memory")
         self.assertTrue(alive(first))
+        self.free += 1
+        self.ask(self.language)
+        self.assertFalse(alive(first))
 
     def test_a_big_one_has_both(self):
         first, second = self.ask(self.embedding), self.ask(self.language)

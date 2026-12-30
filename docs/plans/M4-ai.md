@@ -184,10 +184,9 @@ Switched off until somebody chooses AI; nothing asks it yet.
   after 5 s without a question. An app that hangs up cancels its request; a load that has begun is finished,
   for the next question. One that takes nothing of its answer for a minute has given up. Models are loaded one
   after the other.
-- **Memory:** before a load, 4 GiB have to stay free beside the weights and 1 GiB for the rest (an estimate
-  until #191 measures it). If that isn't so, the other model goes first if nobody is using it and that is
-  enough. Below 4 GiB
-  while loaded, the model goes at once. The weights lie in real memory, not mapped from the file, so that
+- **Memory:** before a load, 4 GiB have to stay free beside the weights and 1 GiB for the rest (an
+  estimate until #191 measures it; 400 MiB for the embedding model, which was measured). If that isn't so, the
+  other model goes first if nobody is using it and that is enough. Below 4 GiB while loaded, the model goes at once. The weights lie in real memory, not mapped from the file, so that
   what is free can be trusted. A model that fits the graphics card with 1 GiB to spare only needs the 1 GiB.
 - **Telling people:** a request that can't be answered gets status 503 with a word for the app (`low_memory`,
   `no_model`, `failed`) and a sentence for the person. The app that asked shows it. An answer that breaks
@@ -267,9 +266,9 @@ In two parts (#199): the service that asks the model (`vesper-ai-ask`), and the 
 
 ## Data
 
-- AI data (embeddings, tags, summaries) is stored apart from the document text index, so
-  turning AI off or excluding a folder deletes the AI data, caches and pending jobs while
-  text search keeps working. Test: a document stays findable by its text after AI is off.
+- AI data (embeddings, tags, summaries) is stored apart from the text of documents (the vectors of search by
+  meaning in a table of their own, [the plan](search-by-meaning.md)), so turning AI off or excluding a folder deletes
+  the AI data, caches and pending jobs while text search keeps working. Test: a document stays findable by its text after AI is off.
 - Disk encryption is optional at install. On an unencrypted install the AI index is as
   readable as the files it came from; the choice screen says so.
 
