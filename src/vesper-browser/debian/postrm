@@ -1,0 +1,37 @@
+#!/bin/sh
+# postrm
+#
+# After the package is removed, Brave's own launcher entry goes back to its place, if Brave is
+# installed. After a purge, Brave's signing key goes too, unless Brave's own package has it.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+set -e
+
+entry=/usr/share/applications/brave-origin.desktop
+key=/usr/share/keyrings/brave-browser-archive-keyring.gpg
+case $1 in
+remove | abort-install)
+	# Without the diversion, the entry there is Brave's own.
+	if [ "$(dpkg-divert --listpackage "$entry")" = vesper-browser ]; then
+		rm -f "$entry" "$entry.vesper-new"
+		dpkg-divert --package vesper-browser --rename \
+			--divert /usr/share/vesper/browser/own/brave-origin.desktop --remove "$entry"
+	fi
+	# dpkg couldn't remove these while Brave's entry was in there.
+	for folder in /usr/share/vesper/browser/own /usr/share/vesper/browser; do
+		[ ! -d "$folder" ] || rmdir --ignore-fail-on-non-empty "$folder"
+	done
+	;;
+purge)
+	dpkg-query -S "$key" >/dev/null 2>&1 || rm -f "$key"
+	rm -f /var/lib/vesper/browser-installing
+	[ ! -d /var/lib/vesper ] || rmdir --ignore-fail-on-non-empty /var/lib/vesper
+	# Brave's software source was this package's.
+	[ "$(dpkg-query -W -f '${db:Status-Status}' brave-origin 2>/dev/null)" != installed ] ||
+		echo "vesper-browser: Brave stays installed, but gets no updates any more without its software source" >&2
+	;;
+esac
+
+#DEBHELPER#

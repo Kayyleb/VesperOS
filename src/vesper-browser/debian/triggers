@@ -1,0 +1,9 @@
+# triggers
+#
+# Brave's program came or went, so the launcher entry may have to change (postinst). apt has a
+# setting of ours for that too, which also works when Brave's installation fails.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+interest-noawait /opt/brave.com/brave-origin

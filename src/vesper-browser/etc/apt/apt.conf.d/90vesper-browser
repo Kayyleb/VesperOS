@@ -1,7 +1,7 @@
 // 90vesper-browser
 //
-// Vesper's launcher entry for the browser makes way for Brave's own, and comes back if
-// Brave is removed (/usr/lib/vesper/browser-entry says when).
+// The browser's launcher entry is Brave's own while Brave is installed, and Vesper's stand-in
+// otherwise (/usr/lib/vesper/browser-entry).
 //
 // Author: Kayyleb
 // Created: 2026-12-22

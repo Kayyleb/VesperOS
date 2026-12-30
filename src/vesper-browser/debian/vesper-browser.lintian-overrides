@@ -1,0 +1,12 @@
+# vesper-browser.lintian-overrides
+#
+# What Debian's package checker finds here and is meant to be so.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+
+# Packages shouldn't add software sources unasked. This one exists to do it: Brave Origin can't be
+# in the image and is only in Brave's own repository. The source names the one key it trusts, and
+# browser-install takes nothing but Brave's two packages from it.
+vesper-browser: package-installs-apt-sources [etc/apt/sources.list.d/brave-browser-release.sources]

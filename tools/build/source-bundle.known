@@ -49,7 +49,8 @@ made     /usr/lib/*/gio/modules/giomodule.cache  GLib's index of installed modul
 made     /usr/lib/*/gtk-3.0/*/immodules.cache  GTK's index of installed input methods
 made     /usr/lib/*/graphviz/config6a  "dot -c" lists graphviz's own plugins, when libgvc6 is installed
 made     /usr/lib/*/vlc/plugins/plugins.dat  vlc-cache-gen's index of VLC's own plugins
-made     /usr/local/share/applications/mimeinfo.cache  update-desktop-database, from the launcher entries we put there
+copy     /usr/share/applications/brave-origin.desktop  /usr/share/vesper/browser/brave-origin.desktop  vesper-browser's browser-entry, until Brave is installed
+copy     /usr/share/keyrings/brave-browser-archive-keyring.gpg  /usr/share/vesper/browser/brave-browser-archive-keyring.gpg  vesper-browser's postinst, until brave-keyring brings it
 copy     /etc/ufw/after.init  /usr/share/ufw/after.init  ufw's installation script
 copy     /etc/ufw/before.init  /usr/share/ufw/before.init  ufw's installation script
 made     /var/log/apt/eipp.log.xz  apt's own record of its last calculation, packed

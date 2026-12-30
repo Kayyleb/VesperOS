@@ -3,10 +3,10 @@
 #
 # Brave Origin is Vesper's only and default browser, but it isn't in the image: Brave's
 # terms don't clearly allow giving out copies. The first time the browser is opened,
-# /usr/local/bin/vesper-browser installs it from Brave's own apt repo (owner, 2026-12-22).
+# vesper-browser installs it from Brave's own apt repo (owner, 2026-12-22).
 #
-# The repo's source and signing keyring come in through includes.chroot, exactly
-# as Brave documents them for Debian (brave.com/origin/linux):
+# The package vesper-browser has all of that, with the repo's source and signing keyring,
+# exactly as Brave documents them for Debian (brave.com/origin/linux):
 #   /etc/apt/sources.list.d/brave-browser-release.sources (Signed-By the keyring)
 #   /usr/share/keyrings/brave-browser-archive-keyring.gpg (Brave Linux Release keys
 #     DBF1A116..20038257, 47D32A74..6A73CD96, B2A3DCA3..E4B0DCA0)
@@ -46,17 +46,10 @@ left=$(would_install | tr '\n' ' ')
 [ "$left" = 'brave-keyring brave-origin ' ] ||
 	fail "the first use should download only brave-keyring and brave-origin, not: $left"
 
-# Removing Brave for good also deletes the signing key and leaves no launcher entry;
-# browser-install and browser-entry put these copies back.
-cp /usr/share/keyrings/brave-browser-archive-keyring.gpg \
-	/usr/local/share/applications/brave-origin.desktop /usr/share/vesper/browser/
-
-# Programs that open links without KDE use this name. Brave's own entry has priority 201,
-# so it takes over once it is installed.
-update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/vesper-browser 10
-
-[ "$(readlink /etc/alternatives/x-www-browser)" = /usr/local/bin/vesper-browser ] ||
+# Programs that open links without KDE use this name. Firefox had it until just now.
+[ "$(readlink /etc/alternatives/x-www-browser)" = /usr/bin/vesper-browser ] ||
 	fail "x-www-browser is not vesper-browser"
+/usr/lib/vesper/browser-entry
 
 # Fail the build here if anything the first use relies on is missing.
 for f in /usr/share/applications/org.vesper.browser.qml.desktop /usr/share/vesper/browser/Main.qml \
@@ -64,13 +57,13 @@ for f in /usr/share/applications/org.vesper.browser.qml.desktop /usr/share/vespe
 	/usr/lib/systemd/system/vesper-browser-install.service /usr/share/keyrings/brave-browser-archive-keyring.gpg; do
 	[ -f "$f" ] || fail "missing $f"
 done
-for f in /usr/local/bin/vesper-browser /usr/lib/vesper/browser-install /usr/lib/vesper/browser-entry /usr/lib/vesper/browser-state /usr/lib/vesper/raise-window \
+for f in /usr/bin/vesper-browser /usr/lib/vesper/browser-install /usr/lib/vesper/browser-entry /usr/lib/vesper/browser-state /usr/lib/vesper/raise-window \
 	/usr/bin/qml6 /usr/bin/flock /usr/bin/dbus-send /usr/bin/kcmshell6; do
 	[ -x "$f" ] || fail "missing $f"
 done
 # The entry that stands in for Brave's has the same name, which the dock and the default
 # browser settings (kdeglobals, mimeapps.list) use.
-entry=/usr/local/share/applications/brave-origin.desktop
+entry=/usr/share/applications/brave-origin.desktop
 grep -qx 'Exec=vesper-browser %U' "$entry" || fail "$entry doesn't run vesper-browser"
 for theme in Fluent-light Fluent-dark; do
 	[ -f "/usr/share/icons/$theme/scalable/apps/brave-origin.svg" ] || fail "no Brave Origin icon in $theme"

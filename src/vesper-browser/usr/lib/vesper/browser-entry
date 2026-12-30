@@ -1,0 +1,48 @@
+#!/bin/sh
+# browser-entry
+#
+# Keeps one launcher entry for the browser, one that works. Vesper's stand-in (which installs
+# Brave Origin) and Brave's own have the same name, so the dock, the launcher and the default
+# browser settings are the same before and after. Both are kept aside (Brave's by dpkg-divert,
+# see debian/preinst), and this copies the right one to the place where people see it. Run by
+# apt after every change (/etc/apt/apt.conf.d/90vesper-browser), by dpkg when Brave comes or
+# goes, by browser-install and when the package is installed, as root:
+#   Brave is installed                     Brave's own, in its newest version
+#   Brave is not, nor any other browser    the stand-in, so the dock's browser button and
+#                                          links keep working
+#   Brave's installation was cut short     the stand-in: opening it repairs Brave
+#   another browser took over              the stand-in if it was there; after Brave was
+#                                          removed, none
+# "Another browser" is one from a package, which registers itself as x-www-browser.
+# When Brave is removed its signing key goes too. Its software source stays, and without the key
+# every update would complain about it, so the package's copy of the key goes there again.
+# It also takes away browser-install's note that it is installing once nothing is left to do.
+# Tests set VESPER_ROOT.
+#
+# Author: Kayyleb
+# Created: 2026-12-22
+# License: GPL-3.0-or-later
+umask 022
+root=${VESPER_ROOT:-}
+entry=$root/usr/share/applications/brave-origin.desktop
+ours=$root/usr/share/vesper/browser/brave-origin.desktop
+braves=$root/usr/share/vesper/browser/own/brave-origin.desktop
+installing=$root/var/lib/vesper/browser-installing
+key=$root/usr/share/keyrings/brave-browser-archive-keyring.gpg
+spare_key=$root/usr/share/vesper/browser/brave-browser-archive-keyring.gpg
+state() { sh "$root/usr/lib/vesper/browser-state" "$1"; }
+menus() { [ -n "$root" ] || ! command -v update-desktop-database >/dev/null || update-desktop-database -q; }
+# In one step, so there is an entry at every moment, and only when it changes.
+put() { cmp -s "$1" "$entry" || { cp "$1" "$entry.vesper-new" && mv -f "$entry.vesper-new" "$entry" && menus; }; }
+
+if [ -e "$installing" ] && left=$(state unfinished) && [ -z "$left" ]; then rm -f "$installing"; fi
+[ -e "$key" ] || [ ! -e "$spare_key" ] || { cp "$spare_key" "$key.vesper-new" && mv -f "$key.vesper-new" "$key"; }
+if [ -f "$braves" ] && state installed; then
+	put "$braves"
+elif [ -f "$braves" ] || [ "$(readlink "$root/etc/alternatives/x-www-browser")" = /usr/bin/vesper-browser ]; then
+	put "$ours"
+elif [ -e "$entry" ] && ! grep -q '^Exec=vesper-browser' "$entry"; then
+	rm -f "$entry" # what is left of Brave's
+	menus
+fi
+exit 0

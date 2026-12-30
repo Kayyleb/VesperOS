@@ -239,7 +239,7 @@ left=$(unfinished_others)
 drop half-installed unpacked half-configured
 
 # The key belongs to the brave-keyring package once that is installed, and goes when Brave is
-# removed for good. The image's own copy brings it back.
+# removed for good. vesper-browser's own copy brings it back.
 [ -s "$key" ] || cp "$spare_key" "$key" || fail install
 
 # Only Brave's list: quick, and what Brave needs from Debian is already in the image. Any
