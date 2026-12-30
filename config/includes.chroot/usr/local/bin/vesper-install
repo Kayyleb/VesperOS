@@ -14,6 +14,10 @@
 # ESP, with Continue and Cancel. The installer's vesper-espcheck step refuses such an ESP
 # before it changes a disk, and looks again once the disks are mounted.
 #
+# A Windows that is only asleep gets a dialog too. Its normal "Shut down" hibernates, and if the
+# disk changes meanwhile, Windows can destroy its files when it wakes up. The installer's
+# vesper-espcheck step refuses that as well, but only at its last page.
+#
 # One copy runs at a time. On a slow live system the first click can seem to do nothing;
 # a second copy would then race the first for the same mounts and report the ESP as
 # unreadable. The lock is held by flock until the installer exits, so a click while the
@@ -140,6 +144,32 @@ for dev in $esps; do
 	mounted=
 done
 cleanup
+
+# list_ntfs: print the Windows partitions, except those on the live medium's disk.
+list_ntfs() {
+	lsblk -rnpo NAME,PKNAME,FSTYPE 2>/dev/null | while read -r name disk type; do
+		[ "$type" = ntfs ] && [ "$disk" != "$skip_disk" ] && printf '%s\n' "$name"
+	done
+}
+asleep=
+for dev in $(list_ntfs); do
+	# 14: hibernated, or not closed properly (its manual page). Nothing changes on such a one.
+	sudo -n ntfs-3g.probe --readwrite "$dev" >/dev/null 2>&1
+	[ $? -ne 14 ] || asleep="$asleep $dev"
+done
+if [ -n "$asleep" ]; then
+	kdialog --title "Install Vesper" --warningcontinuecancel "Windows wasn't shut down completely:$asleep
+
+It is probably only asleep, which is what its normal \"Shut down\" does. If the disk is changed now, Windows can destroy its files when it starts again.
+
+To install Vesper beside Windows:
+1. Click Cancel and start Windows.
+2. Click Restart in its Start menu, not Shut down.
+3. Start from the Vesper live system again.
+
+Continue only if this partition is to be erased, or if you install Vesper on another disk." \
+		--continue-label "Continue to the installer" || exit 0
+fi
 
 steps='To install Vesper beside it:
 1. In the installer, choose "Manual partitioning".

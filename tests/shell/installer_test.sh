@@ -42,6 +42,8 @@ partition_module=usr/lib/x86_64-linux-gnu/calamares/modules/partition/libcalamar
 mkdir -p "$baseline/$(dirname "$partition_module")"
 printf '\177ELF\000\377Building partition information map\000partitions on\000mapping for\000mountPoint:\000fs:\000claimed\000luksMapperName:\000\001' \
     >"$baseline/$partition_module"
+library=usr/lib/x86_64-linux-gnu/libcalamares.so
+printf '\177ELF\000\377There are\000jobs, total weight\000Job\000+wt\000\001' >"$baseline/$library"
 # The real file's layout: comments, tabs, and more columns on some lines.
 mkdir -p "$baseline/usr/share/zoneinfo"
 printf '# tzdb\nSH\t-1555-00542\tAtlantic/St_Helena\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\n' \
@@ -49,8 +51,8 @@ printf '# tzdb\nSH\t-1555-00542\tAtlantic/St_Helena\nUS\t+404251-0740023\tAmeric
 session=usr/lib/live/config/2000-vesper-session
 mkdir -p "$baseline/usr/bin" "$baseline/$(dirname "$session")"
 cp -p "$includes/$session" "$baseline/$session"
-touch "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
-chmod +x "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config"
+touch "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config" "$baseline/usr/bin/ntfs-3g.probe"
+chmod +x "$baseline/usr/bin/kdialog" "$baseline/usr/bin/live-config" "$baseline/usr/bin/ntfs-3g.probe"
 
 # Exercise the real renderer when available. Otherwise supply a blank PNG with
 # the SVG's dimensions so the hook can still be tested without librsvg.
@@ -650,6 +652,9 @@ EOF
         other-log-texts)
             LC_ALL=C sed 's/mountPoint:/mount_point:/' "$target/$partition_module" >"$work/module.edited"
             cat "$work/module.edited" >"$target/$partition_module" ;;
+        other-job-texts)
+            LC_ALL=C sed 's/+wt/+weight/' "$target/$library" >"$work/module.edited"
+            cat "$work/module.edited" >"$target/$library" ;;
         missing-efi-fallback) rm "$target/etc/calamares/modules/shellprocess_vesper_efi_fallback.conf" ;;
         no-sources-step)
             sed '/^  - sources-final$/d' "$settings" >"$work/settings.edited"
@@ -872,7 +877,7 @@ run_case 'installer: rejects a later duplicate mount step with vesper-espcheck a
 run_case 'installer: rejects unpackfs before mount' reject_hook unpack-first "install steps don't start"
 run_case 'installer: rejects a misplaced existing vesper-espcheck' reject_hook misplaced-espcheck "install steps don't start"
 run_case 'installer: rejects a plan check after the partition step' reject_hook late-plan "install steps don't start"
-for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" \
+for file in usr/local/bin/vesper-install usr/bin/kdialog usr/bin/ntfs-3g.probe "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" \
     etc/calamares/modules/vesper-espcheck-plan.conf etc/calamares/modules/partition.conf \
     etc/calamares/modules/shellprocess_vesper_crypttab.conf etc/calamares/modules/shellprocess_vesper_unlock_check.conf; do
     run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"
@@ -888,6 +893,7 @@ run_case 'installer: rejects a plan check that is not told to be one' reject_hoo
 run_case "installer: rejects a Calamares without its partition module" reject_hook missing-helper \
     "Calamares' partition module no longer logs" "$partition_module"
 run_case 'installer: rejects a Calamares that logs its plan in other words' reject_hook other-log-texts "no longer logs 'mountPoint:'"
+run_case 'installer: rejects a Calamares that lists its jobs in other words' reject_hook other-job-texts "no longer logs '+wt'"
 for step in fstab initramfs; do
     run_case "installer: rejects a missing $step step" reject_hook "no-$step-step" "no single '  - $step' step"
 done
