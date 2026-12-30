@@ -3,3 +3,4 @@ replace-in-one-thread.patch
 boot-loader-stays.patch
 log-for-bios.patch
 keyboard-on-the-bars.patch
+plan-in-the-window.patch
