@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<!-- problems.html
+
+     Help: what to do when Vesper doesn't start or an update went wrong, for somebody who has never
+     used a terminal.
+
+     Author: Kayyleb
+     Created: 2026-12-29
+     License: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>When Vesper doesn&rsquo;t start, or an update went wrong</title>
+<meta name="description" content="What to do when Vesper does not start any more: after a power cut, after an update, with the passphrase, and how to repair it from the USB stick.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eceef1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17181b" media="(prefers-color-scheme: dark)">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="assets/vesper-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="index.html" aria-label="VesperOS, to the front page">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/vesper-dark.svg">
+        <img src="assets/vesper-light.svg" alt="" width="27" height="24">
+      </picture>
+      <span>VesperOS</span>
+    </a>
+    <nav aria-label="Site">
+      <ul role="list">
+        <li><a href="index.html#get">Get it</a></li>
+        <li><a href="https://github.com/Kayyleb/VesperOS">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="section">
+<div class="wrap prose">
+  <p class="eyebrow">Help</p>
+  <h1>When Vesper doesn&rsquo;t start</h1>
+  <p class="lede">Nearly always your files are still there. Go through this page from the top: the easy things come first.</p>
+
+  <nav aria-label="On this page">
+    <ol>
+      <li><a href="#power">The power went out during an update</a></li>
+      <li><a href="#passphrase">It doesn&rsquo;t take the passphrase</a></li>
+      <li><a href="#windows">Another system starts instead</a></li>
+      <li><a href="#before">It stopped starting after an update</a></li>
+      <li><a href="#repair">Repair it from the USB stick</a></li>
+      <li><a href="#tell">It still doesn&rsquo;t start</a></li>
+    </ol>
+  </nav>
+
+  <section aria-labelledby="power">
+    <h2 id="power">1. The power went out during an update</h2>
+    <p>Switch the computer on and wait. Vesper notices it and finishes the update before you can log in. It says so on the
+      screen, and it can take a few minutes. <strong>Let it finish,</strong> even if nothing seems to happen for a while; after 15 minutes
+      at the latest it goes on.</p>
+  </section>
+
+  <section aria-labelledby="passphrase">
+    <h2 id="passphrase">2. It doesn&rsquo;t take the passphrase</h2>
+    <ul>
+      <li>This is the passphrase for the disk, which you chose while installing. It isn&rsquo;t the password you log in with.</li>
+      <li>Press <kbd>Caps Lock</kbd> once and try again. The screen can&rsquo;t show whether it is on.</li>
+      <li>The keyboard has the layout you chose while installing. If you aren&rsquo;t sure, try the numbers in the top row instead of the
+        block on the right, and think of keys that swap places in other countries, like <kbd>Y</kbd> and <kbd>Z</kbd>.</li>
+      <li>You can try as often as you like.</li>
+    </ul>
+    <p>If it is lost, nobody can open the disk, not even we. That is what it is for. Then only installing again helps, with your
+      files from a backup.</p>
+  </section>
+
+  <section aria-labelledby="windows">
+    <h2 id="windows">3. Another system starts instead</h2>
+    <p>Switch the computer on and press the key for its boot menu again and again, often <kbd>F12</kbd>, <kbd>F11</kbd>, <kbd>F9</kbd> or
+      <kbd>Esc</kbd>. Choose &ldquo;vesper&rdquo;. If that works, you can put it first in the computer&rsquo;s own settings (the BIOS).
+      Big updates of Windows sometimes put Windows first again.</p>
+  </section>
+
+  <section aria-labelledby="before">
+    <h2 id="before">4. It stopped starting after an update</h2>
+    <p>An update may have brought a new kernel, the innermost part of the system, that doesn&rsquo;t get along with your computer. The one
+      before is still there:</p>
+    <ol>
+      <li>Switch the computer on. For a few seconds there is a list whose first line is &ldquo;Vesper GNU/Linux&rdquo;. Press the down arrow
+        key, so that it stays.</li>
+      <li>Choose &ldquo;Advanced options for Vesper GNU/Linux&rdquo; and press <kbd>Enter</kbd>.</li>
+      <li>The newest kernel is at the top. Choose the next one below that doesn&rsquo;t say &ldquo;recovery mode&rdquo;.</li>
+    </ol>
+    <p>If Vesper starts now, you can work as always. You have to choose it this way at each start until an update brings a better
+      kernel. Please <a href="https://github.com/Kayyleb/VesperOS/issues">tell us</a>, so that we know of it.</p>
+  </section>
+
+  <section aria-labelledby="repair">
+    <h2 id="repair">5. Repair it from the USB stick</h2>
+    <p>The stick that you installed Vesper with can repair it as well. If you don&rsquo;t have it any more,
+      <a href="install.html#stick">make one</a> on another computer.</p>
+    <ol>
+      <li><a href="install.html#start">Start the computer from the stick</a> and wait for the desktop. Don&rsquo;t choose &ldquo;Install
+        Vesper&rdquo;: that would begin anew.</li>
+      <li>If it is a laptop, plug in its charger.</li>
+      <li>Open the launcher, type <strong>repair</strong> and open <strong>Repair Vesper</strong>. It looks for Vesper on the computer.</li>
+      <li>If the disk is encrypted, it asks for the passphrase. While you type, nothing is shown. The keyboard has the layout of the
+        stick, usually the American one; you can change it in Settings first.</li>
+      <li>It says what it found and asks &ldquo;Repair it?&rdquo;. Type <kbd>y</kbd> and press <kbd>Enter</kbd>.</li>
+      <li>When it says &ldquo;Done&rdquo;, restart the computer and take the stick out.</li>
+    </ol>
+    <p>It finishes an update that was cut off, and makes everything new that the start needs. Your own files stay as they are.</p>
+  </section>
+
+  <section aria-labelledby="tell">
+    <h2 id="tell">6. It still doesn&rsquo;t start</h2>
+    <p>Before you try anything else, <strong>copy your files to another disk</strong>. Start from the stick again, open Files and click the
+      computer&rsquo;s disk on the left. An encrypted one asks for its passphrase. Your files are in the folder <code>home</code>.</p>
+    <p>Then <a href="https://github.com/Kayyleb/VesperOS/issues">tell us on GitHub</a>: the name of the computer, what you did last, and
+      what the screen says; a photo is fine. Don&rsquo;t show your passphrase in it.</p>
+  </section>
+</div>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <img src="assets/vesper-icon.svg" alt="" width="32" height="32">
+      <span>VesperOS</span>
+    </div>
+    <p>Source on <a href="https://github.com/Kayyleb/VesperOS">GitHub</a>.
+      Free software under the <a href="https://github.com/Kayyleb/VesperOS/blob/main/LICENSE">GPL, version 3 or later</a>.</p>
+    <p>Built on Debian and KDE Plasma; not affiliated with either project.
+      This page uses no cookies, analytics or trackers. It is hosted on GitHub Pages.</p>
+  </div>
+</footer>
+</body>
+</html>
