@@ -1210,7 +1210,8 @@ Item {
                 tryVerify(() => times > 0, 5000)
                 page.checkingChanged.disconnect(again)
                 verify(waited, "it took the answer from before")
-                settled()
+                tryCompare(page, "checking", false, 5000)
+                traffic(0, [helper(), helper(), helper()])
                 compare(page.choice, "none")
             }
 

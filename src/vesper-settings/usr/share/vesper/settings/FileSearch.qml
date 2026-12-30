@@ -899,9 +899,9 @@ Kirigami.ScrollablePage {
 
     // Command -> generation it was started in, and the generation that wants its result.
     // The engine runs one process per command string at a time.
-    property int helperCount: 0
     property var helperRuns: ({})
     property var helperWants: ({})
+    property int helperCount: 0
 
     function runHelper(command) {
         helperWants[command] = generation;
