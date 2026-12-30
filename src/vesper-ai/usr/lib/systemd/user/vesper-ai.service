@@ -1,0 +1,47 @@
+# vesper-ai.service
+#
+# Runs the AI models while something asks them (vesper-ai-serve). llama.cpp's own makers say it isn't
+# made to be safe with texts from strangers, so it is shut in: no network, no files but the models, no way
+# to the session's or the system's other services.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+[Unit]
+Description=Vesper's AI on this computer
+Requires=vesper-ai.socket
+After=vesper-ai.socket
+
+[Service]
+ExecStart=/usr/libexec/vesper-ai-serve
+Environment=VESPER_AI_MODELS=%D/vesper/ai-models
+# For what the graphics driver prepares once and uses again.
+CacheDirectory=vesper-ai
+Environment=XDG_CACHE_HOME=%C/vesper-ai
+KillMode=mixed
+TimeoutStopSec=5
+# The desktop comes first, and if memory runs out all the same, this goes before anything else.
+Nice=10
+OOMScoreAdjust=800
+OOMPolicy=kill
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=-%D/vesper/ai-models
+BindPaths=%C/vesper-ai
+TemporaryFileSystem=/run:mode=0755
+BindPaths=%t/vesper-ai
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077

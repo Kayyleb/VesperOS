@@ -144,7 +144,7 @@ for package in packages:
     check(builds <= image, f"not in tools/build/deb-build.Dockerfile: {builds - image}")
 
     # What it can't work without and no tool would notice.
-    needs = {"calamares": {"os-prober"}, "vesper-ai": {"ca-certificates", "python3"},
+    needs = {"calamares": {"os-prober"}, "vesper-ai": {"ca-certificates", "python3", "vesper-llama"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",

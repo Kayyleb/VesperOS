@@ -137,18 +137,34 @@ will run it; nothing does yet.
 
 ## Runtime
 
+Built (#195): `vesper-ai-serve`, in the package `vesper-ai`, with a socket and a service for each person.
+Switched off until somebody chooses AI; nothing asks it yet.
+
 - **llama.cpp's server as a package of ours** (`vesper-llama`, #283): Debian's source, built for Debian 13
   with Debian's `ggml`, which brings a part for each kind of processor and one for Vulkan. So APT updates
-  it and its source is published. CUDA isn't in it (Debian's is in contrib, for later, if NVIDIA cards need it). Not Ollama: its stable release couldn't turn off Qwen3.5's thinking mode and
-  couldn't load Qwen4 at launch.
-- **Endpoint:** per user, not reachable by other users or the network (a Unix socket in
-  the user's runtime dir, or 127.0.0.1 with a per-session key); started on demand by a
-  systemd user service.
-- **Thinking off** for system tasks, set per request in the pinned chat template; tests
-  check that a "think harder" request doesn't leave it on for the next one.
-- **Unload** a model 60 s after its last request finishes. Off stops the server at once,
-  cancelling requests and freeing RAM and VRAM. Tests: concurrent requests, cancel,
-  memory released after unload, Off mid-request.
+  it and its source is published. CUDA isn't in it (Debian's is in contrib, for later, if NVIDIA cards need
+  it). Not Ollama: its stable release couldn't turn off Qwen3.5's thinking mode and couldn't load Qwen4 at launch.
+- **Two sockets in the person's runtime folder,** `vesper-ai/language.sock` and `vesper-ai/embedding.sock`,
+  with the server's usual HTTP interface. Only that person can open them; nothing listens on a network
+  address, so there is no key to keep.
+- **On and off:** `systemctl --user enable --now vesper-ai.socket` after `vesper-ai-models get`, and
+  `disable --now` for off, which ends the server at once, in the middle of an answer too, and frees its memory.
+- **Shut in:** upstream says that the server isn't made for input from strangers, and it will read people's
+  documents. The service has no network, sees no files but the models and its own cache, and none of the
+  session's or the system's other sockets.
+- **Loaded when asked, unloaded 60 s after the last answer.** An open connection alone keeps nothing loaded.
+  An app that hangs up cancels its request. Models are loaded one after the other.
+- **Memory:** before a load, 4 GiB have to stay free beside the weights and 1 GiB for the rest (an estimate
+  until #191 measures it). If that isn't so, the other model goes first if nobody is using it. Below 4 GiB
+  while loaded, the model goes at once. The weights lie in real memory, not mapped from the file, so that
+  what is free can be trusted. A model that fits the graphics card with 1 GiB to spare only needs the 1 GiB.
+- **Telling people:** a request that can't be answered gets status 503 with a word for the app (`low_memory`,
+  `no_model`, `failed`) and a sentence for the person. The app that asked shows it. An answer that breaks
+  off in the middle was cut by one of these: asking again gives the reason.
+- **Thinking off,** unless a request asks for it (`chat_template_kwargs`). To be tested with #191: that one such
+  request doesn't leave it on for the next.
+- **Not kept:** requests aren't logged, and the server keeps no earlier prompts in memory (`--cache-ram 0`).
+- Left out of the first version: a shorter context before unloading, and memory stalls (PSI) as a sign.
 
 ## Background work
 

@@ -9,3 +9,6 @@
 
 %:
 	dh $@
+
+# Installing the package doesn't switch AI on: that is for each person to do (vesper-ai.socket).
+override_dh_installsystemduser:

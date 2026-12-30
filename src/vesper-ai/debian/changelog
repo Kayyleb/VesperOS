@@ -1,3 +1,11 @@
+vesper-ai (0.1.1-1+deb13) trixie; urgency=medium
+
+  * vesper-ai.socket and vesper-ai.service, switched off: they load a model
+    when an app asks for it, shut in, and unload it a minute later or when
+    memory gets short.
+
+ -- Vesper <vesper@example.invalid>  Wed, 30 Dec 2026 04:00:00 +0000
+
 vesper-ai (0.1.0-1+deb13) trixie; urgency=medium
 
   * First version: vesper-ai-models, which downloads, checks, changes and
