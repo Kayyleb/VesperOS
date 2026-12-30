@@ -10,7 +10,7 @@
 set -eu
 
 cd "$(dirname "$0")/../.."
-tool=$PWD/config/includes.chroot/usr/local/bin/vesper-ai-tier
+tool=$PWD/src/vesper-ai/usr/bin/vesper-ai-tier
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 pc=$work/pc

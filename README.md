@@ -158,6 +158,7 @@ computer's boot menu next to the other system.
 | `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with one fix of ours, so that "Install alongside" lines Vesper's partitions up with the disk |
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
+| `src/vesper-ai/` | The base of the optional AI as a package: `vesper-ai-tier` says what a computer can run, `vesper-ai-models` downloads and checks models. Nothing uses them yet |
 | `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |

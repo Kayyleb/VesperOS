@@ -1,0 +1,21 @@
+Source: vesper-ai
+Section: utils
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-ai
+Architecture: all
+Depends:
+ python3,
+ ${misc:Depends},
+Description: Vesper's optional AI on this computer
+ Nothing in it starts by itself, and there is no model in it.
+ .
+ vesper-ai-tier says which tiers of AI this computer can run. vesper-ai-models
+ downloads the models of a tier once somebody has chosen one, checks them
+ against a list of known files, changes them as a whole and removes them.

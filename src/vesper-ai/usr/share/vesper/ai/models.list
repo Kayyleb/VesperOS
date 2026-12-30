@@ -1,0 +1,25 @@
+# models.list
+#
+# The AI models that vesper-ai-models may download, and nothing else. A file is used only if its
+# size and SHA-256 are the ones here. The list comes with the vesper-ai package, so APT checks its
+# signature like that of every other part of the system.
+#
+# One model a line, the fields separated by spaces:
+#   name  job  tiers  repository  revision  file  bytes  sha256  license
+# job is what it is for: embedding (search by meaning) or language. Each tier has one of each.
+# The file is https://huggingface.co/REPOSITORY/resolve/REVISION/FILE, and revision a commit.
+# license is the one on the repository's page; only apache-2.0 and mit are accepted.
+#
+# To change one: take the size and SHA-256 of the file at that exact revision from Hugging Face
+# (lfs.size, lfs.oid), change tools/bench/ai-bench.pins with it, which measures the same files,
+# and measure again (docs/plans/M4-ai.md).
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+qwen3-embedding-0.6b embedding basic,standard,performance,plus Qwen/Qwen3-Embedding-0.6B-GGUF 370f27d7550e0def9b39c1f16d3fbaa13aa67728 Qwen3-Embedding-0.6B-Q8_0.gguf 639150592 06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439 apache-2.0
+qwen3.5-2b language basic unsloth/Qwen3.5-2B-GGUF f6d5376be1edb4d416d56da11e5397a961aca8ae Qwen3.5-2B-Q4_K_M.gguf 1280835840 aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223 apache-2.0
+qwen3.5-4b language standard unsloth/Qwen3.5-4B-GGUF e87f176479d0855a907a41277aca2f8ee7a09523 Qwen3.5-4B-Q4_K_M.gguf 2740937888 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4 apache-2.0
+qwen3.5-9b language performance unsloth/Qwen3.5-9B-GGUF 3885219b6810b007914f3a7950a8d1b469d598a5 Qwen3.5-9B-Q4_K_M.gguf 5680522464 03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8 apache-2.0
+qwen3.6-35b-a3b language plus unsloth/Qwen3.6-35B-A3B-GGUF a483e9e6cbd595906af30beda3187c2663a1118c Qwen3.6-35B-A3B-UD-Q4_K_M.gguf 22134528992 ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61 apache-2.0

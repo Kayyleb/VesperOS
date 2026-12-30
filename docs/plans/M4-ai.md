@@ -40,8 +40,8 @@ Models change every few months: pick again when M4 starts.
 - **Downloads and disk** are shown per choice, as the sum of what that choice installs:
   the embedding model, the language model, the vision file (0.7-0.9 GB per Qwen3.5 model)
   and photo tagger if photo features are on, and Qwen4's 11.5 GB lookup table. Free disk
-  needed = that total + room to stage one update of the largest file + the AI index cap
-  (default 2 GB, a setting). Rough totals: Basic 2 GB, Standard 4.3 GB, Performance 7 GB
+  needed = what is still to come + 2 GB, checked at each download, also of an update
+  (which needs room for the old and the new file); then the AI index cap (default 2 GB, a setting). Rough totals: Basic 2 GB, Standard 4.3 GB, Performance 7 GB
   (33 GB with the Plus option), Plus 24 GB (Qwen3.6) or 33 GB (Qwen4).
 - **SSD:** required only for Qwen4's lookup table, which is read from disk while it runs
   (2.4x slower from a hard disk).
@@ -103,13 +103,25 @@ Models change every few months: pick again when M4 starts.
 
 ## Downloads
 
-- A manifest, signed with the Vesper APT repo key (M5), lists for each file: upstream
-  repo and exact revision, quantization, byte size, SHA-256, license and required notices,
-  measured peak memory. It covers every model above, the fallbacks, vision files and the
-  photo tagger.
-- Any mirror may serve a file; it is accepted only if it matches the manifest. Files
-  download to a staging folder, are verified, then swapped in atomically; the working
-  version stays until the new one verifies. An interrupted download resumes or restarts.
+Built (#194): `vesper-ai-models`, in the package `vesper-ai`. The choice at first login and Settings
+will run it; nothing does yet.
+
+- **The list** (`/usr/share/vesper/ai/models.list`) names for each model: Hugging Face repository and
+  exact revision, file, byte size, SHA-256, license. It comes with the package, so APT's signature
+  covers it (M5) and it needs no key of its own; a new model is an update of the package. Only Apache
+  2.0 and MIT are accepted. The benchmark's list (`tools/bench/ai-bench.pins`) names the same files; a
+  test compares them. Still to come in it: the measured peak memory (with #191's results), vision
+  files, the photo tagger and the fallbacks.
+- **Any server may send a file;** it is used only if size and SHA-256 match. HTTPS only, also after a
+  redirect. Hugging Face sees the computer's address and which file it asks for, nothing else; the
+  choice screen says so.
+- **A tier changes as a whole.** New files lie beside the old ones until all are checked. Then
+  `current.json`, which the runtime reads, is replaced in one step, and what isn't needed any more is
+  deleted. A cut-off download goes on where it stopped; a damaged one starts again.
+- **For each person,** in `~/.local/share/vesper/ai-models`: no administrator password, and removing the
+  account removes them. Two people with AI have the files twice; sharing them would need a service
+  that runs as root and downloads.
+- **2 GB of the disk stay free** at least, checked before the download.
 
 ## Runtime
 
