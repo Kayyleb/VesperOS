@@ -29,7 +29,7 @@ Item {
                 verify(app.visible, "the window opens although the module doesn't load")
                 compare(app.connectivity, -1)
                 compare(app.connected, false)
-                compare(app.pages.slice(), ["welcome", "network", "tour"])
+                compare(app.pages.slice(), ["welcome", "network", "look", "tour"])
                 app.go("network")
                 compare(app.page.buttons.length, 2)
                 compare(app.page.buttons[1].text, "Wi-Fi & Network settings")

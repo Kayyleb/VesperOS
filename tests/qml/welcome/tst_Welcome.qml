@@ -20,6 +20,7 @@ Item {
         height: 410
 
         TestCase {
+            id: testCase
             name: "Welcome"
             when: windowShown
             parent: app.contentItem
@@ -123,28 +124,28 @@ Item {
                 compare(pageIds(), ["live", "network"], "live keeps the Network page even when connected")
                 reset(modes.first, 4)
                 compare(app.mode, "first-login")
-                compare(pageIds(), ["welcome", "tour"], "connected first login leaves the Network page out")
+                compare(pageIds(), ["welcome", "look", "tour"], "connected first login leaves the Network page out")
                 for (const state of [0, 1, 2, 3]) {
                     reset(modes.first, state)
-                    compare(pageIds(), ["welcome", "network", "tour"], "connectivity " + state)
+                    compare(pageIds(), ["welcome", "network", "look", "tour"], "connectivity " + state)
                 }
                 reset(modes.reopened, 4)
-                compare(pageIds(), ["welcome", "network", "tour"], "reopened by hand shows every page")
+                compare(pageIds(), ["welcome", "network", "look", "tour"], "reopened by hand shows every page")
                 reset(modes.first, 4)
                 compare(app.reopened, false)
             }
 
             function test_connectivity_changes_live() {
                 reset(modes.first, 4)
-                compare(pageIds(), ["welcome", "tour"])
+                compare(pageIds(), ["welcome", "look", "tour"])
                 PlasmaNM.FakeState.connectivity = 1
-                compare(pageIds(), ["welcome", "network", "tour"])
+                compare(pageIds(), ["welcome", "network", "look", "tour"])
                 app.go("network")
                 PlasmaNM.FakeState.connectivity = 4
-                compare(pageIds(), ["welcome", "network", "tour"], "the page isn't taken from under the reader")
+                compare(pageIds(), ["welcome", "network", "look", "tour"], "the page isn't taken from under the reader")
                 compare(app.currentId, "network")
                 app.go("tour")
-                compare(pageIds(), ["welcome", "tour"], "and goes once left")
+                compare(pageIds(), ["welcome", "look", "tour"], "and goes once left")
             }
 
             function test_buttons_move_between_pages() {
@@ -157,8 +158,13 @@ Item {
                 compare(back.text, "Back")
                 settle()
                 mouseClick(button("pageButton0"))
+                compare(app.currentId, "look")
+                settle()
+                mouseClick(button("pageButton0"))
                 compare(app.currentId, "tour")
                 settle()
+                mouseClick(back)
+                compare(app.currentId, "look")
                 mouseClick(back)
                 compare(app.currentId, "network")
                 mouseClick(back)
@@ -230,11 +236,11 @@ Item {
 
             function test_dots_follow_the_pages() {
                 reset(modes.first, 1)
-                compare(button("dots").Accessible.name, "Page 1 of 3")
+                compare(button("dots").Accessible.name, "Page 1 of 4")
                 app.next()
-                compare(button("dots").Accessible.name, "Page 2 of 3")
+                compare(button("dots").Accessible.name, "Page 2 of 4")
                 reset(modes.first, 4)
-                compare(button("dots").Accessible.name, "Page 1 of 2")
+                compare(button("dots").Accessible.name, "Page 1 of 3")
             }
 
             function test_alt_arrows() {
@@ -243,9 +249,12 @@ Item {
                 keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "network")
                 keyClick(Qt.Key_Right, Qt.AltModifier)
+                compare(app.currentId, "look")
+                keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "tour")
                 keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "tour", "no page after the last")
+                keyClick(Qt.Key_Left, Qt.AltModifier)
                 keyClick(Qt.Key_Left, Qt.AltModifier)
                 compare(app.currentId, "network")
                 keyClick(Qt.Key_Left, Qt.AltModifier)
@@ -515,7 +524,7 @@ Item {
                         verify(page.lines.length >= 1 && page.lines.length <= 2, id + ": one or two lines")
                         for (const line of page.lines)
                             verify(line.length <= 110, id + ": short: " + line)
-                        verify(page.icon !== "", id + ": a picture")
+                        compare(page.icon === "", id === "look", id + ": a picture, or the cards")
                         for (const dead of ["USB", "stick"])
                             verify(spoken().indexOf(dead) < 0, id + ": it may be a virtual machine")
                     }
@@ -731,6 +740,304 @@ Item {
                 compare(button("pageButton1").text, "Not now")
             }
 
+            // The Look page's own content, with vesper-appearance's word on what is set. The
+            // stand-in (tests/shell/welcome_qml_test.sh) takes a moment for each change.
+            property var look: null
+            SignalSpy {
+                id: asked
+                signalName: "asked"
+            }
+            function settled() { return look !== null && !look.busy && look.wantedMode === "" && look.wantedAccent === "" }
+            function openLook(mode, accent) {
+                reset(modes.reopened, 4)
+                app.go("look")
+                look = button("choices").item
+                asked.target = look
+                tryVerify(() => settled() && look.mode !== "", 5000, "it says what is set")
+                look.choose("mode", mode)
+                look.choose("accent", accent)
+                tryVerify(() => settled(), 5000)
+                compare(look.mode + " " + look.accent, mode + " " + accent)
+                settle()
+                asked.clear()
+            }
+            function changes() { return asked.signalArguments.map(a => a[0]) }
+            function picked(group) {
+                return findAll(button(group), item => item.hasOwnProperty("picked") && item.picked, []).map(item => item.text)
+            }
+
+            function test_look_shows_what_there_is_and_what_is_set() {
+                openLook("light", "rose")
+                const swatches = findAll(button("accents"), item => item.hasOwnProperty("picked"), [])
+                // Ours in our order, then one it doesn't know; a line that is no name is left out.
+                compare(swatches.map(item => item.text), ["Neutral", "Sage", "Amber", "Rose", "Blue", "Teal"])
+                compare(picked("modes"), ["Light"])
+                compare(picked("accents"), ["Rose"])
+                compare(button("accentName").text, "Rose")
+                for (const item of swatches.concat(findAll(button("modes"), i => i.hasOwnProperty("picked"), []))) {
+                    compare(item.Accessible.role, Accessible.RadioButton)
+                    compare(item.Accessible.name, item.text)
+                    compare(item.Accessible.checked, item.picked, item.text)
+                    // Not by color alone.
+                    compare(find(item, "mark-" + item.modelData).visible, item.picked, item.text + ": the check mark")
+                }
+            }
+
+            function test_look_changes_what_is_clicked() {
+                openLook("light", "neutral")
+                mouseClick(button("mode-dark"))
+                compare(picked("modes"), ["Dark"], "a choice shows at once")
+                compare(look.mode, "light", "though it isn't set yet")
+                tryVerify(() => settled(), 5000)
+                compare(look.mode, "dark")
+                mouseClick(button("accent-sage"))
+                tryVerify(() => settled(), 5000)
+                compare(look.accent, "sage")
+                compare(changes(), ["--mode dark", "--accent sage"], "each asks only for what changes")
+                mouseClick(button("mode-dark"))
+                mouseClick(button("accent-sage"))
+                compare(asked.count, 2, "what is set already isn't asked for")
+                compare(look.failed, false)
+            }
+
+            function test_look_takes_the_last_of_several_wishes() {
+                openLook("light", "neutral")
+                mouseClick(button("accent-rose"))
+                mouseClick(button("accent-amber"))
+                mouseClick(button("mode-dark"))
+                mouseClick(button("accent-blue"))
+                compare(picked("accents"), ["Blue"])
+                app.go("tour") // It goes on when the page is left.
+                tryVerify(() => settled(), 5000)
+                compare(look.mode + " " + look.accent, "dark blue")
+                compare(changes(), ["--accent rose", "--mode dark --accent blue"])
+            }
+
+            function test_look_with_the_keyboard() {
+                openLook("light", "neutral")
+                const at = () => app.activeFocusItem.objectName
+                tryVerify(() => app.heading.activeFocus)
+                keyClick(Qt.Key_Tab)
+                compare(at(), "mode-light", "Tab goes to what is picked")
+                keyClick(Qt.Key_Right)
+                compare(at(), "mode-dark")
+                compare(picked("modes"), ["Dark"])
+                keyClick(Qt.Key_Down)
+                compare(at(), "mode-light", "after the last comes the first")
+                keyClick(Qt.Key_Tab)
+                compare(at(), "accent-neutral", "one stop for each group")
+                keyClick(Qt.Key_Left)
+                compare(at(), "accent-teal")
+                keyClick(Qt.Key_Up)
+                compare(at(), "accent-blue")
+                keyClick(Qt.Key_Tab)
+                compare(at(), "pageButton0")
+                keyClick(Qt.Key_Backtab)
+                compare(at(), "accent-blue")
+                button("accent-sage").forceActiveFocus()
+                keyClick(Qt.Key_Return)
+                compare(picked("accents"), ["Sage"], "Enter picks too")
+                button("accent-amber").forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                compare(picked("accents"), ["Amber"], "and Space")
+                tryVerify(() => settled(), 5000)
+                compare(look.mode + " " + look.accent, "light amber")
+                compare(app.currentId, "look", "the arrows don't leave the page")
+            }
+
+            // In a low window the keyboard brings what it is on into view.
+            function test_look_scrolls_to_the_focus() {
+                openLook("light", "neutral")
+                app.width = app.unit * 22
+                app.height = app.unit * 13
+                settle()
+                const flick = button("pageContent").parent.parent.parent
+                const inView = item => {
+                    const y = item.mapToItem(flick, 0, 0).y
+                    return y >= 0 && y + item.height <= flick.height
+                }
+                verify(!inView(button("accent-neutral")), "this window is too low for the swatches")
+                keyClick(Qt.Key_Tab)
+                keyClick(Qt.Key_Tab)
+                verify(inView(button("accent-neutral")), "scrolled to the swatches")
+                keyClick(Qt.Key_Backtab)
+                verify(button("mode-light").mapToItem(flick, 0, 0).y >= 0, "and back to the cards")
+            }
+
+            function test_look_says_when_a_change_fails_data() {
+                return [{ tag: "with an error", how: "exit 1", is: "Neutral" },
+                        { tag: "without saying so", how: "exit 0", is: "Neutral" },
+                        { tag: "after it was half done", how: "echo $mode $accent >$state; exit 1", is: "Sage" }]
+            }
+            function test_look_says_when_a_change_fails(data) {
+                openLook("light", "neutral")
+                app.run("{ echo '" + data.how + "' >\"$WELCOME_TEST_DIR/look.broken\"; }")
+                wait(500)
+                mouseClick(button("accent-sage"))
+                compare(picked("accents"), ["Sage"])
+                tryVerify(() => settled(), 5000)
+                verify(look.failed)
+                compare(picked("accents"), [data.is], "it shows what is set")
+                verify(button("accentName").text.indexOf("didn't work") >= 0)
+                compare(asked.count, 1, "and doesn't try for ever")
+                app.run("rm \"$WELCOME_TEST_DIR/look.broken\"")
+                wait(500)
+                mouseClick(button("accent-rose"))
+                compare(button("accentName").text, "Rose")
+                tryVerify(() => settled(), 5000)
+                compare(look.accent, "rose")
+            }
+
+            // One change fails while another waits, and that one works: the first isn't forgotten.
+            function test_look_remembers_a_failure() {
+                openLook("light", "neutral")
+                app.run("{ echo 'case $accent in *rose) exit 1 ;; esac' >\"$WELCOME_TEST_DIR/look.broken\"; }")
+                wait(500)
+                mouseClick(button("accent-rose"))
+                mouseClick(button("mode-dark"))
+                tryVerify(() => settled(), 5000)
+                compare(look.mode + " " + look.accent, "dark neutral")
+                verify(look.failed)
+                // One that a newer wish has replaced doesn't matter.
+                mouseClick(button("accent-rose"))
+                mouseClick(button("accent-sage"))
+                tryVerify(() => settled(), 5000)
+                compare(look.accent, "sage")
+                verify(!look.failed)
+                app.run("rm \"$WELCOME_TEST_DIR/look.broken\"")
+                wait(300)
+            }
+
+            function test_look_waits_only_so_long() {
+                openLook("light", "neutral")
+                app.run("{ echo 'sleep 20' >\"$WELCOME_TEST_DIR/look.broken\"; }")
+                wait(500)
+                look.patience = 1
+                mouseClick(button("accent-rose"))
+                tryVerify(() => settled(), 4000)
+                verify(look.failed)
+                look.patience = 30
+                app.run("rm \"$WELCOME_TEST_DIR/look.broken\"")
+                wait(300)
+            }
+
+            // Closed with a change running and more wishes waiting: all of them come true.
+            function test_look_finishes_when_welcome_closes() {
+                openLook("light", "neutral")
+                let quits = 0
+                app.quit = () => quits++
+                mouseClick(button("accent-rose"))
+                mouseClick(button("accent-amber"))
+                mouseClick(button("mode-dark"))
+                app.close()
+                verify(!app.visible, "the window goes at once")
+                compare(quits, 0, "the program doesn't")
+                tryVerify(() => quits === 1, 5000)
+                compare(look.mode + " " + look.accent, "dark amber")
+                app.leaving = false
+                app.visible = true
+                settle()
+                // With nothing left to do it closes as usual.
+                app.close()
+                verify(!app.visible && !app.leaving)
+                app.visible = true
+            }
+
+            // After a minute the program ends anyway: Qt.quit() closes the window once more, and
+            // that has to be accepted, though a choice is still pending.
+            function test_look_ends_at_the_limit() {
+                openLook("light", "neutral")
+                app.quit = () => {}
+                const answers = []
+                const listen = event => answers.push(event.accepted)
+                app.closing.connect(listen)
+                mouseClick(button("accent-rose"))
+                app.close()
+                verify(look.pending && app.leaving)
+                app.close()
+                app.closing.disconnect(listen)
+                compare(answers.join(), "false,true")
+                tryVerify(() => !look.pending, 5000)
+                app.leaving = false
+                app.visible = true
+                settle()
+            }
+
+            // The check mark can be seen on each color, in light and dark.
+            function test_look_check_mark_shows() {
+                openLook("light", "neutral")
+                const light = c => {
+                    const part = v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+                    return 0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+                }
+                for (const background of ["#fafafb", "#1c1d21"]) {
+                    app.base = background
+                    settle()
+                    for (const name of ["neutral", "sage", "amber", "rose", "blue"]) {
+                        const on = light(look.colors.accents[name]), ink = light(find(button("accent-" + name), "mark-" + name).ink)
+                        const contrast = (Math.max(on, ink) + 0.05) / (Math.min(on, ink) + 0.05)
+                        verify(contrast >= 4.5, name + " on " + background + ": " + contrast)
+                    }
+                }
+            }
+
+            // Asked again, with the same answer, the keyboard focus stays where it is.
+            function test_look_keeps_the_focus() {
+                openLook("light", "rose")
+                button("accent-rose").forceActiveFocus()
+                look.refresh()
+                verify(look.busy)
+                tryVerify(() => settled(), 5000)
+                compare(app.activeFocusItem.objectName, "accent-rose")
+            }
+
+            // Qt gives a screen reader that is turned on later the button's own state.
+            function test_look_tells_a_late_screen_reader() {
+                openLook("dark", "sage")
+                for (const item of findAll(button("modes"), i => i.hasOwnProperty("picked"), [])
+                     .concat(findAll(button("accents"), i => i.hasOwnProperty("picked"), []))) {
+                    verify(item.checkable, item.text)
+                    compare(item.checked, item.picked, item.text)
+                }
+                mouseClick(button("accent-sage"))
+                verify(button("accent-sage").checked, "a second click takes nothing away")
+            }
+
+            // The message wraps in the smallest window, and pushes nothing out of it.
+            function test_look_failure_fits() {
+                openLook("light", "neutral")
+                app.width = app.unit * 22
+                app.height = app.unit * 20
+                settle()
+                const wide = button("choices").width
+                look.failed = true
+                settle()
+                compare(button("choices").width, wide)
+                verify(button("accentName").width <= wide)
+                verify(button("accentName").lineCount > 1)
+                const at = app.heading.mapToItem(root(), 0, 0).x
+                verify(at >= 0 && at + app.heading.width <= root().width, "the heading is inside")
+                look.failed = false
+            }
+
+            function test_look_without_an_answer() {
+                openLook("light", "neutral")
+                look.answered("sh: vesper-appearance: not found")
+                compare(look.accents.length, 0)
+                verify(!button("accents").visible)
+                compare(picked("modes"), [])
+                verify(!button("accentName").visible)
+                look.failed = true
+                verify(button("accentName").visible, "a failure is said here too")
+                look.failed = false
+                button("mode-dark").forceActiveFocus()
+                app.focusHeading()
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, "mode-light", "Tab still gets there")
+                look.refresh()
+                tryCompare(look, "mode", "light", 5000)
+            }
+
             function test_tour_page() {
                 reset(modes.reopened, 4)
                 app.go("tour")
@@ -744,7 +1051,7 @@ Item {
                 const allowed = /^(kioclient exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|kcmshell6 kcm_clock|vesper-settings)$/
                 for (const setup of [[modes.live, 1], [modes.reopened, 1], [modes.noZone, 1]]) {
                     reset(setup[0], setup[1])
-                    for (const id of ["live", "network", "welcome", "tour"]) {
+                    for (const id of ["live", "network", "welcome", "look", "tour"]) {
                         app.currentId = id
                         for (const b of app.page.buttons)
                             verify(b.command === "next" || b.command === "close" || allowed.test(b.command), id + ": " + b.command)

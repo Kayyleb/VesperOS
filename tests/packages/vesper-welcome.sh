@@ -18,13 +18,14 @@ work=$(mktemp -d)
 apt-get update -qq
 install() { apt-get install -y -qq --no-install-recommends "$@" </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }; }
 
-# Another job's package, tried there. One with only its command stands in for it.
+# Another job's package, tried there. One with only its commands stands in for it.
 if ! dpkg-query -W -f '${db:Status-Status}' vesper-settings 2>/dev/null | grep -qx installed; then
 	mkdir -p "$work/stand-in/DEBIAN" "$work/stand-in/usr/bin"
 	printf 'Package: vesper-settings\nVersion: 0\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: stand-in\n' \
 		>"$work/stand-in/DEBIAN/control"
 	printf '#!/bin/sh\n' >"$work/stand-in/usr/bin/vesper-settings"
-	chmod 755 "$work/stand-in/usr/bin/vesper-settings"
+	cp "$work/stand-in/usr/bin/vesper-settings" "$work/stand-in/usr/bin/vesper-appearance"
+	chmod 755 "$work/stand-in/usr/bin/"*
 	dpkg-deb -b --root-owner-group "$work/stand-in" "$work/stand-in.deb" >/dev/null
 	install "$work/stand-in.deb"
 fi

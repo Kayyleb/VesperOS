@@ -14,8 +14,8 @@ Architecture: all
 # Qt's qml runtime with the modules the window imports (org.kde.plasma.networkmanagement is in
 # plasma-nm), what draws its pictures (qt6-svg-plugins) and runs its buttons' commands
 # (plasma-workspace's engine), and those commands: kcmshell6 (libkf6kcmutils-bin), kioclient
-# (kde-cli-tools) and vesper-settings. vesper-welcome itself runs dbus-send and kwriteconfig6
-# (libkf6config-bin).
+# (kde-cli-tools), and vesper-settings and vesper-appearance (vesper-settings). vesper-welcome
+# itself runs dbus-send and kwriteconfig6 (libkf6config-bin).
 Depends:
  dbus-bin,
  hicolor-icon-theme,

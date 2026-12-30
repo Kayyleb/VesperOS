@@ -1,3 +1,9 @@
+vesper-welcome (0.1.2-1+deb13) trixie; urgency=medium
+
+  * A page to choose light or dark and the accent color at the first login
+
+ -- Vesper <vesper@example.invalid>  Mon, 28 Dec 2026 20:35:20 +0000
+
 vesper-welcome (0.1.1-1+deb13) trixie; urgency=medium
 
   * It opens at an account's first login on an installed system, and says
