@@ -2,7 +2,7 @@
 # install-test.sh
 #
 # Install Vesper as a person would, and start it from the disk.
-# Usage: tests/boot/install-test.sh [--beside] ISO OUTDIR
+# Usage: tests/boot/install-test.sh [--beside|--replace] ISO OUTDIR
 #
 # 1. The ISO starts in QEMU (UEFI) with an empty disk and no network. "Install Vesper" in
 #    Welcome is pressed, and the installer is driven by keyboard through all its pages: Erase
@@ -28,6 +28,9 @@
 # reset, when it must find the other system by itself. Each time that system shows a letter
 # from C: and the checksum of a file there.
 #
+# With --replace that disk also has an old Linux, and "Replace a partition" is chosen: that
+# partition is picked, and Vesper takes its place. C: must keep its size. The rest is the same.
+#
 # Name, password and passphrase are made up for each run, and typed from a file that is
 # deleted at the end. OUTDIR is public in CI, and so is the log. So while it runs this prints
 # only its own words, no picture is taken while a password could be seen, and OUTDIR is filled
@@ -36,7 +39,8 @@
 # only after SDDM has refused it.
 #
 # Not tried here: real firmware, Secure Boot, BIOS, other languages and keyboards, a network
-# during the install, "Replace a partition", real Windows (BitLocker, a disk it has not let go
+# during the install, an encrypted partition replaced, one of the old system kept for /home, its
+# folder on the EFI partition and its entry in the firmware, real Windows (BitLocker, a disk it has not let go
 # of), more than one kernel. It needs /dev/kvm: without it an install takes hours.
 #
 # OUTDIR: a screenshot of every page and every 30 s (NN-name.png), timings.txt,
@@ -55,7 +59,8 @@ here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 hmp=${INSTALL_TEST_HMP:-$here/hmp.py}
 neighbour=${INSTALL_TEST_NEIGHBOUR:-$here/install-neighbour.sh}
 kvm=${INSTALL_TEST_KVM:-/dev/kvm}
-beside=
+beside= # another system is on the disk and stays there
+replace= # and Vesper takes the place of a third one
 choice='Config::Erase "erase"'
 # What install-guest.sh must have checked on the installed system. Its own list says what it
 # does; this one says what counts, so that neither can lose a check alone.
@@ -290,10 +295,23 @@ next_page() {
 	fail "the installer did not go on to its page \"$1\""
 }
 
-# pick_partition: C:, in the bar "Current", which is long and nearly all C:. Its height depends
-# on fonts, so a click that meets nothing is tried a little higher or lower. Below the bar are
-# the partitions' names, which take clicks too: only C: will do.
+# pick_partition: C:, in the bar "Current", which is long and nearly all C:; or the old Linux,
+# in its right half. Its height depends on fonts, so a click that meets nothing is tried a little
+# higher or lower. Below the bar are the partitions' names, which take clicks too: only the right
+# one will do.
 pick_partition() {
+	if [ -n "$replace" ]; then
+		for height in 510 520 500 530 490; do
+			mark calamares
+			monitor "click 950 $height"
+			if await 5 calamares 'doReplacePartition for device +"[^"]*"'; then
+				has calamares 'doReplacePartition for device +"/dev/vda5"' || fail 'the click picked another partition than the old Linux'
+				return
+			fi
+		done
+		shot not-picked
+		fail 'no click picked the partition to replace'
+	fi
 	for height in 530 540 520 550 510; do
 		mark calamares
 		monitor "click 600 $height"
@@ -308,7 +326,8 @@ pick_partition() {
 
 # What to do with the disk, and the passphrase. Alt+V goes to the list of disks, and Tab from
 # there to the first choice: "Erase disk", or "Install alongside" if there is something to
-# shrink. The log says which it was, and only the right one will do. Tab gets no further than the picture of the disk, so on
+# shrink. "Replace a partition" is one further down. The log says which it was, and only the
+# right one will do. Tab gets no further than the picture of the disk, so on
 # with Alt+C: "Cancel" and "Encrypt system" share it, and it goes from one to the other
 # without pressing either, Cancel first. "Encrypt system" must be ticked already: only then are
 # there fields for a passphrase behind it.
@@ -322,13 +341,15 @@ partitions() {
 		keys esc alt-n
 		sleep 3
 		shot partitions
-		keys alt-v tab spc
+		keys alt-v tab spc ${replace:+down}
 		! await 10 calamares "InstallChoice $choice" || break
 	done
 	sleep 2
 	[ -z "$beside" ] || pick_partition
 	for try in 1 2 3 none; do
-		[ "$try" != none ] || fail '"Encrypt system" is not ticked from the start'
+		# Calamares 3.3.14 showed a dialog after each partition picked to be replaced, which could
+		# take the keyboard away for good. Ours doesn't (#260), so nothing here gives it back.
+		[ "$try" != none ] || fail '"Encrypt system" is not ticked from the start, or the installer gets no keys'
 		mark calamares
 		keys alt-c alt-c
 		sleep 1
@@ -337,21 +358,22 @@ partitions() {
 		shot not-encrypted
 		keys esc alt-v tab # Close what Cancel may have asked, and go back to the first choice.
 	done
-	if [ -n "$beside" ]; then
+	if [ -n "$beside" ] && [ -z "$replace" ]; then
 		passphrase_beside
 		return
 	fi
+	same='InstallChoice Config::Erase "erase"'
+	[ -z "$replace" ] || same='doReplacePartition for device +"[^"]*"'
 	for try in 1 2 3 none; do
 		[ "$try" != none ] || fail 'the installer did not take the passphrase'
 		mark calamares
 		secret passphrase
 		keys tab
-		# Calamares takes the two as soon as they are the same, and is deaf for a moment
-		# then. If that is before the last letter, the first one lacks it.
+		# Calamares plans the disk again as soon as the two are the same, and is deaf for a
+		# moment then. If that is before the last letter, the first one lacks it.
 		secret passphrase start
-		sleep 1
-		if ! has calamares 'InstallChoice Config::Erase "erase"'; then secret passphrase last; else mark calamares; fi
-		! await 10 calamares 'InstallChoice Config::Erase "erase"' || break
+		if ! await 3 calamares "$same"; then secret passphrase last; else mark calamares; fi
+		! await 10 calamares "$same" || break
 		shot passphrases-differ
 		keys ctrl-a backspace shift-tab ctrl-a backspace
 	done
@@ -360,8 +382,8 @@ partitions() {
 }
 
 # With "Install alongside" the log says nothing when the two are the same, so Alt+N has to show
-# it. If they are not, it types an "n" into the field, which is emptied then. But the page
-# may also only be slow, and then a second try types into the next one, where all can read it:
+# it. If they are not, it types an "n" into the field, which is emptied then. But the page may
+# also only be slow, and then a second try types into the next one, where all can read it:
 # no pictures from there until users has put that right. It goes back a page if need be.
 passphrase_beside() {
 	mark calamares
@@ -393,8 +415,8 @@ users() {
 			note "live: the Users page needs try $try"
 			mark calamares
 			keys alt-b
-			if [ -n "$beside" ]; then
-				# Calamares has forgotten which partition it was.
+			if [ -n "$beside" ] && [ -z "$replace" ]; then
+				# Calamares has forgotten which partition to shrink. (One to replace it keeps.)
 				await 10 calamares "InstallChoice $choice" || fail 'the installer did not go back a page'
 				pick_partition
 			fi
@@ -431,7 +453,8 @@ users() {
 
 # The plan Calamares logged for its Summary page: this disk and no other, a new EFI partition
 # (or the one that is there, as it is), an unencrypted /boot, and everything else encrypted the
-# way GRUB can't open. Of the other system nothing is formatted or mounted.
+# way GRUB can't open. Of the other system nothing is formatted or mounted. An old Linux isn't in
+# the plan any more: the two new ones have its place.
 check_plan() {
 	planned=$(plain <"$tmp/calamares.raw" | python3 -I -c '
 import re, sys
@@ -468,13 +491,15 @@ neighbour_starts() {
 }
 
 # ---- the run ----
-if [ "${1:-}" = --beside ]; then
-	beside=yes
-	choice='Config::Alongside "alongside"'
+case ${1:-} in
+--beside) beside=yes choice='Config::Alongside "alongside"' ;;
+--replace) beside=yes replace=yes choice='Config::Replace "replace"' ;;
+esac
+if [ -n "$beside" ]; then
 	required="$required neighbour"
 	shift
 fi
-if [ $# != 2 ] || [ ! -f "$1" ] || [ -z "$2" ]; then fail 'usage: install-test.sh [--beside] ISO OUTDIR'; fi
+if [ $# != 2 ] || [ ! -f "$1" ] || [ -z "$2" ]; then fail 'usage: install-test.sh [--beside|--replace] ISO OUTDIR'; fi
 for tool in qemu-system-x86_64 qemu-img python3; do
 	command -v "$tool" >/dev/null || fail "$tool is missing"
 done
@@ -496,7 +521,7 @@ tmp=$(mktemp -d) && chmod 700 "$tmp" && cd "$tmp" && mkdir public || fail 'no te
 cp "$vars" vars.fd && chmod u+w vars.fd && ln -s "$iso" live.iso || fail 'cannot prepare the machine'
 : >guest-neighbour
 if [ -n "$beside" ]; then
-	sh "$neighbour" disk.img guest-neighbour says && [ -s guest-neighbour ] && [ "$(wc -l <says)" -eq 2 ] &&
+	sh "$neighbour" ${replace:+--old} disk.img guest-neighbour says && [ -s guest-neighbour ] && [ "$(wc -l <says)" -eq 2 ] &&
 		qemu-img convert -O qcow2 disk.img disk.qcow2 && rm disk.img || fail 'cannot make the disk with another system on it'
 else
 	qemu-img create -q -f qcow2 disk.qcow2 40G || fail 'cannot prepare the machine'
@@ -537,7 +562,7 @@ shot installer
 next_page location 'LocaleConfiguration::fromLanguageAndLocation'
 next_page keyboard 'guessLocaleKeyboardLayout'
 partitions
-[ -n "$beside" ] || next_page users 'No password supplied'
+{ [ -n "$beside" ] && [ -z "$replace" ]; } || next_page users 'No password supplied'
 users
 check_plan
 note "live: ready to install after $(since) s"

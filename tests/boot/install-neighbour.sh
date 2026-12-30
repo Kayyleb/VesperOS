@@ -1,8 +1,8 @@
 #!/bin/sh
 # install-neighbour.sh
 #
-# Make a disk with another system on it, for install-test.sh --beside.
-# Usage: tests/boot/install-neighbour.sh DISK VALUES SAYS
+# Make a disk with another system on it, for install-test.sh --beside and --replace.
+# Usage: tests/boot/install-neighbour.sh [--old] DISK VALUES SAYS
 #
 # The disk is laid out as Windows 11 lays out an empty one: an EFI partition of only 100 MB, the
 # reserved partition, C: over almost everything, and a recovery partition at the end, so that
@@ -12,9 +12,12 @@
 # big file beside it, and turns the machine off. So it starts only if the firmware still finds
 # it, and says the right thing only if it can still read those two files as they were.
 #
+# With --old there is a partition of 30 GiB between C: and the recovery partition, with files of
+# an old Linux on it: the one to install Vesper in the place of.
+#
 # DISK is a raw image, 64 GiB, nearly all of it holes. VALUES gets what install-guest.sh
 # compares with, as lines for a shell. SAYS gets the two lines the program shows. No root needed.
-# Needs sfdisk, mkfs.vfat, mtools, ntfs-3g and grub-mkstandalone with GRUB's modules for
+# Needs sfdisk, mkfs.vfat, mke2fs, mtools, ntfs-3g and grub-mkstandalone with GRUB's modules for
 # x86_64-efi (GRUB_MODULES names another folder of them).
 #
 # Author: Kayyleb
@@ -22,7 +25,9 @@
 # License: GPL-3.0-or-later
 set -eu
 
-[ $# = 3 ] || { echo 'usage: install-neighbour.sh DISK VALUES SAYS' >&2; exit 2; }
+old=0
+if [ "${1:-}" = --old ]; then old=30720; shift; fi
+[ $# = 3 ] || { echo 'usage: install-neighbour.sh [--old] DISK VALUES SAYS' >&2; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -33,15 +38,19 @@ esp=100
 reserved=16
 recovery=700
 whole=65536
-windows=$((whole - 2 - esp - reserved - recovery))
+windows=$((whole - 2 - esp - reserved - old - recovery))
 rm -f "$1"
 truncate -s "${whole}M" "$1"
+# The old Linux came last, so it has the last number, though it lies before the recovery partition.
+linux=
+[ "$old" = 0 ] || linux="disk5: size=$((old * mib)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+"
 sfdisk --quiet "$1" <<END
 label: gpt
-start=$mib, size=$((esp * mib)), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI system partition"
-size=$((reserved * mib)), type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE, name="Microsoft reserved partition"
-size=$((windows * mib)), type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="Basic data partition"
-size=$((recovery * mib)), type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, attrs="RequiredPartition GUID:63"
+disk1: start=$mib, size=$((esp * mib)), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="EFI system partition"
+disk2: size=$((reserved * mib)), type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE, name="Microsoft reserved partition"
+disk3: size=$((windows * mib)), type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="Basic data partition"
+${linux}disk4: size=$((recovery * mib)), type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, attrs="RequiredPartition GUID:63"
 END
 
 letter="letter $(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
@@ -91,6 +100,14 @@ ntfs() {
 }
 ntfs "$1" 3 "$windows" Windows letter.txt pictures.bin
 ntfs "$1" 4 "$recovery" Recovery winre.wim
+if [ "$old" != 0 ]; then
+	mkdir -p "$work/linux/etc" "$work/linux/home/somebody"
+	echo 'PRETTY_NAME="An old Linux"' >"$work/linux/etc/os-release"
+	echo 'nobody needs this any more' >"$work/linux/home/somebody/notes.txt"
+	truncate -s "${old}M" "$work/part"
+	mke2fs -q -t ext4 -L old-linux -d "$work/linux" "$work/part"
+	put "$1" 5
+fi
 
 {
 	# A line each: number, start, size and the rest, without spaces.
@@ -101,6 +118,7 @@ $(sum "$work/BCD")  EFI/Microsoft/Boot/BCD
 $(sum "$work/fonts.bin")  EFI/Microsoft/Boot/fonts.bin'"
 	echo "neighbour_windows='$(sum "$work/letter.txt")  letter.txt
 $pictures  pictures.bin'"
+	[ "$old" = 0 ] || echo 'neighbour_old=5'
 	echo "neighbour_recovery='$(sum "$work/winre.wim")  winre.wim'"
 } >"$2"
 printf '%s\n%s\n' "$letter" "$pictures" >"$3"
