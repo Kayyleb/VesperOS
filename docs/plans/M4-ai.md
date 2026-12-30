@@ -140,7 +140,8 @@ only show what it says and pass on what somebody picks. Those pages come next.
 
 - **`vesper-ai tiers`** says what there is to choose from: each tier with yes, no or unknown and why, its
   size, whether there is room for it, what is recommended, and whether the disk is encrypted (as in
-  `docs/plans/welcome.md`, "Disk encryption"; swap counts, since it can hold what was in memory).
+  `docs/plans/welcome.md`, "Disk encryption"; swap counts, since it can hold what was in memory). A disk made
+  of several is encrypted only if each of them is.
 - **`vesper-ai choose TIER`** writes the choice down (`~/.config/vesper/ai.json`) and starts
   `vesper-ai-setup.service`, for that person. It looks once more, now with the graphics driver and
   llama.cpp's list of devices, downloads the models, and switches the sockets on. If the computer can't run
@@ -149,11 +150,14 @@ only show what it says and pass on what somebody picks. Those pages come next.
   no connection. A full disk or anything else waits for the person, or for the next login. The computer
   doesn't go to sleep by itself during the download; the lid and the menu still work. A connection that
   costs by the gigabyte isn't noticed yet.
-- **`vesper-ai state`** says how far it is. It is quick enough to be asked every second.
+- **`vesper-ai state`** says how far it is, and notices when the download has ended without a word. It is
+  quick enough to be asked every second.
+- **Two windows** can choose at the same time: one after the other gets its turn, and the last one counts.
 - **`vesper-ai choose off`** ends a download and every answer at once and switches the sockets off. The models
   stay, for somebody who only wants to try without; `vesper-ai remove` deletes them. If Off didn't work,
   `state` says that too.
-- **Without a choice** there is no file, no service and no question to anybody. `tiers` and `state` only read.
+- **Without a choice** there is no file, no service and no question to anybody. `tiers` and `state` only read,
+  and `state` asks systemd about the download if there is one.
 
 ## Runtime
 
