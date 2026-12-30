@@ -22,6 +22,7 @@ Depends:
  kde-cli-tools,
  libkf6config-bin,
  libkf6kcmutils-bin,
+ plasma-desktop,
  plasma-nm,
  plasma-workspace,
  qml-qt6,
@@ -35,6 +36,6 @@ Depends:
  vesper-settings,
  ${misc:Depends},
 Description: Welcome to Vesper
- The window that opens when Vesper is started from a USB stick: install Vesper,
- connect to a network, or try it first. It can be opened again from the
- launcher.
+ The window that opens when Vesper is started from a USB stick (install Vesper,
+ connect to a network, or try it first) and at an account's first login on an
+ installed system. It can be opened again from the launcher.

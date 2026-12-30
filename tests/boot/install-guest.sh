@@ -8,8 +8,8 @@
 #   user=...  password=...  passphrase=...   (the last two only for the installed system)
 #   neighbour_...=...   if there is another system on the disk (install-neighbour.sh)
 #
-# It only looks; the installer is driven by keyboard from outside. It answers on the second
-# serial port, a line each:
+# It only looks (the installer is driven by keyboard from outside), but for the end: there it
+# adds an account and logs in twice more. It answers on the second serial port, a line each:
 #   on: WORD          reached, see live and installed below
 #   lost: WORD        never reached; nothing follows but what it knows about it
 #   ok: CHECK         installed system: this check passed
@@ -359,16 +359,59 @@ check_packages() (
 	printf '%s\n' "$sources" | grep -qE '^deb .* trixie main contrib non-free-firmware$' || wrong 'no Debian in sources.list'
 )
 
-# Welcome opens by itself only in the live session for now (vesper-welcome --autostart).
+# Welcome opens at an account's first login, and only then.
+welcome_seen() { grep -qsx Shown=1 "$root/home/$user/.config/vesper-welcomerc"; }
+
+# Its window has drawn a frame, and it knows whether somebody picked a time zone.
 check_welcome() (
+	wait_for 60 welcome_seen || wrong 'Welcome did not open'
+	open=$(pgrep -u "$user" -af /usr/share/vesper/welcome/Main.qml) || wrong 'Welcome is not open any more'
+	zone=$(readlink "$root/etc/localtime") || wrong 'cannot read the time zone'
+	case $zone in */Atlantic/St_Helena) unset=yes ;; *) unset= ;; esac
+	case $open in *' --zone-unset'*) told=yes ;; *) told= ;; esac
+	[ "$unset" = "$told" ] || wrong "the time zone is $zone, and Welcome runs as: $open"
+)
+
+# log_in_as NAME: end the sessions, and let SDDM open one for NAME without a password.
+session_of() { pgrep -u "$1" -x plasmashell >/dev/null; }
+no_session() { ! desktop; }
+log_in_as() {
+	mkdir -p "$root/etc/sddm.conf.d" || return 1
+	printf '[Autologin]\nUser=%s\nSession=plasma\n' "$1" >"$root/etc/sddm.conf.d/zz-install-test.conf" || return 1
+	! desktop || loginctl terminate-user "$user" || return 1
+	wait_for 60 no_session && systemctl restart sddm && wait_for 120 session_of "$1"
+}
+# no_login WHY: with the journal, for the boot report came before.
+no_login() {
+	journalctl -b --no-pager | tail -n 200
+	wrong "$1"
+}
+
+# What Plasma starts at login runs as a unit of the session. This one has ended.
+welcome_ran() {
+	ended=$(as_user systemctl --user show -P ExecMainExitTimestampMonotonic 'app-org.vesper.welcome.qml@autostart.service') &&
+		[ "${ended:-0}" -gt 0 ]
+}
+
+# These two come last: they end the session that the others look at.
+check_welcome_once() (
+	log_in_as "$user" || no_login 'cannot log in a second time'
+	wait_for 90 welcome_ran
+	ran=$?
 	pgrep -f /usr/share/vesper/welcome/Main.qml >/dev/null
 	case $? in
 	1) ;;
-	0) wrong 'Welcome opened' ;;
+	0) wrong 'Welcome opened again' ;;
 	*) wrong 'cannot tell whether Welcome is open' ;;
 	esac
-	seen=$(read_all "$root/home/$user/.config/vesper-welcomerc") || wrong "cannot read Welcome's file"
-	nothing 'Welcome counts as seen, though it never opened' "$seen" '^Shown=1$'
+	[ "$ran" = 0 ] || wrong 'nothing started it, so this proves nothing'
+)
+
+check_welcome_other() (
+	useradd -m -s /bin/bash other || wrong 'cannot add an account'
+	log_in_as other || no_login 'the new account cannot log in'
+	user=other
+	check_welcome
 )
 
 check_units() (
@@ -383,6 +426,7 @@ greeter() { pgrep -f sddm-greeter >/dev/null; }
 desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
 checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+logins='welcome_once welcome_other'
 [ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
 
 # Logins that SDDM has refused since the start.
@@ -416,7 +460,7 @@ installed() {
 		fi
 	done
 	say 'on: desktop'
-	sleep 20 # Welcome would have opened, and the session's services have started or failed.
+	sleep 20 # Welcome has opened, and the session's services have started or failed.
 	for name in $checks; do check "$name"; done
 	{
 		lsblk -o NAME,TYPE,FSTYPE,SIZE,MOUNTPOINTS
@@ -433,8 +477,10 @@ installed() {
 		# Next time, and only then, GRUB starts the other system, as if it had been picked in the menu.
 		grub-reboot "$(menu_entry)" 2>&1 | tell
 	fi
-	# The boot report (firewall, AppArmor, what listens, the build ID) takes two minutes more.
+	# The boot report (firewall, AppArmor, what listens, the build ID) takes two minutes more, and
+	# is of the first session.
 	wait_for 300 sh -c '! systemctl -q is-active vesper-boot-profile.service'
+	for name in $logins; do check "$name"; done
 	say 'on: end'
 	systemctl poweroff
 }

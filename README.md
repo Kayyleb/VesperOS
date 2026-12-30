@@ -66,7 +66,8 @@ called **Vesper**.
   with Flathub. Links between notes, backlinks and tags are planned ([plan](docs/plans/marknote.md)).
 - **Welcome (in progress):** the live session opens "Welcome to Vesper" at login: install
   Vesper or keep trying it, the network, and what works without one. The launcher opens it
-  again. An installed system has only a short tour so far, opened from the launcher.
+  again. On an installed system it opens once, at each account's first login, with a short
+  tour; if nobody picked a time zone while installing, it says so and opens the settings for it.
 - **Screen reader:** Orca with espeak-ng's voices; Meta+Alt+S turns it on and off, in the
   live session too. Its limits: Orca's own key commands may not work in every app (Plasma 6.3
   lacks the part they need on Wayland), the login screen doesn't speak, and turning it on in
@@ -159,7 +160,7 @@ computer's boot menu next to the other system.
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
-| `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |
+| `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session and at the first login, as a package |
 | `src/vesper-branding/` | Vesper's name and logo as a package: os-release, the logo icon and a boot menu setting |
 | [`default-wallpapers/`](default-wallpapers/README.md) | Put `light.jpg` and `dark.jpg` here and they become the default backgrounds; other pictures become extra choices |
 | `design/tokens.json` | Colors, radii and sizes; `make gen` turns them into themes, wallpaper and artwork |

@@ -37,7 +37,7 @@ same() {
 bin=$work/bin
 mkdir -p "$bin" "$work/home" "$work/run" "$work/config" "$work/apps"
 chmod 700 "$work/run"
-for tool in sh cat grep sed mkdir dirname rm cp; do
+for tool in sh cat grep sed mkdir dirname rm cp readlink; do
 	path=$(command -v "$tool") || { echo "need $tool" >&2; exit 1; }
 	ln -s "$path" "$bin/$tool"
 done
@@ -94,7 +94,7 @@ run() {
 	fi
 	env -i PATH="$bin" HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run" \
 		FAKE_LOG="$log" FAKE_SCRIPT="$work/raise.js" FAKE_LOCKED="$locked" FAKE_QML_STATUS="${qml_status:-0}" \
-		VESPER_QML=/fake/Main.qml VESPER_APPS="$work/apps" VESPER_LIB="$lib" \
+		VESPER_QML=/fake/Main.qml VESPER_APPS="$work/apps" VESPER_LIB="$lib" VESPER_LOCALTIME="$work/localtime" \
 		sh -c 'export "$1"; shift; exec sh "$0" "$@"' "$cmd" "$@" >"$work/out" 2>&1 || status=$?
 }
 calls() { grep -c "^$1 " "$log" || :; }
@@ -148,16 +148,39 @@ same "$(calls qml6)" 1 "no arguments with Shown=1 still opens the window"
 cmp -s "$rc" "$work/rc.before" || fail "no arguments changed the seen file"
 same "$(calls kwriteconfig6)" 0 "no arguments with Shown=1: kwriteconfig6 calls"
 
-# ---- --autostart: once per user, in the live session only ----
-# On an installed system it exits at once: no window, no lock, nothing recorded.
-VESPER_CMDLINE="quiet"
+# ---- the time zone: only an installed system says that nobody picked one ----
+zone_flag() { grep '^qml6 ' "$log" | grep -c -- ' --zone-unset' || :; }
+for place in /usr/share/zoneinfo/Atlantic/St_Helena ../usr/share/zoneinfo/Atlantic/St_Helena; do
+	ln -sf "$place" "$work/localtime"
+	VESPER_CMDLINE=quiet
+	run
+	same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened --zone-unset" "the installer's zone, $place"
+	VESPER_CMDLINE="boot=live"
+	run
+	same "$(zone_flag)" 0 "the live session doesn't mind its zone"
+done
+VESPER_CMDLINE=quiet
+for place in /usr/share/zoneinfo/Europe/Berlin /usr/share/zoneinfo/Etc/UTC /usr/share/zoneinfo/Atlantic/St_Helena2; do
+	ln -sf "$place" "$work/localtime"
+	run
+	same "$(zone_flag)" 0 "the zone $place was picked"
+done
+rm "$work/localtime"
+run
+same "$status $(calls qml6) $(zone_flag)" "0 1 0" "no /etc/localtime"
+
+# ---- --autostart: once per user ----
+# The first login of an installed system.
 rm -f "$rc"
 run --autostart
 same "$status" 0 "autostart on an installed system: status"
-same "$(cat "$log")" "" "autostart on an installed system does nothing"
-[ ! -e "$rc" ] || fail "autostart on an installed system recorded something"
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --report-shown" "autostart opens the first login's pages"
+run --shown
+run --autostart
+same "$(cat "$log")" "" "autostart at the second login does nothing"
 
 VESPER_CMDLINE="boot=live"
+rm -f "$rc"
 record() { printf 'kwriteconfig6 --file %s --group General --key %s 1' "$rc" "$1"; }
 run --autostart
 same "$status" 0 "autostart first time: status"
@@ -390,6 +413,10 @@ mkdir -p "$image/$qt/plugins/plasma5support/dataengine"
 : >"$image/$qt/plugins/plasma5support/dataengine/plasma_engine_executable.so"
 mkdir -p "$image/$qt/plugins/imageformats"
 : >"$image/$qt/plugins/imageformats/libqsvg.so"
+kcms=$qt/plugins/plasma/kcms
+mkdir -p "$image/$kcms/systemsettings_qwidgets"
+: >"$image/$kcms/kcm_networkmanagement.so"
+: >"$image/$kcms/systemsettings_qwidgets/kcm_clock.so"
 
 snapshot() { (cd "$image" && find . | sort | while read -r f; do [ -f "$f" ] && cksum <"$f" | sed "s|^|$f |" || echo "$f"; done); }
 # hook [EXPECTED TEXT]: with no text the hook must pass; with text it must fail and say it.
@@ -421,6 +448,11 @@ for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qm
 	mv "$image/$path" "$work/removed"
 	hook "$(basename "$path")"
 	mv "$work/removed" "$image/$path"
+done
+for page in "$kcms/kcm_networkmanagement.so" "$kcms/systemsettings_qwidgets/kcm_clock.so"; do
+	mv "$image/$page" "$work/removed"
+	hook "missing the settings page $(basename "$page" .so)"
+	mv "$work/removed" "$image/$page"
 done
 # Not executable counts as missing.
 chmod -x "$image/usr/bin/vesper-welcome"

@@ -50,8 +50,8 @@ printf '#!/bin/sh\n' >/usr/local/bin/vesper-install
 chmod 755 /usr/local/bin/vesper-install
 sh "$repo/config/hooks/live/0450-vesper-welcome.hook.chroot" || fail "the image's check of Welcome"
 
-# The command itself, with KDE's real tools: --shown records, and an installed system's login
-# doesn't open the window.
+# The command itself, with KDE's real tools: --shown records, and then a login doesn't open the
+# window.
 welcome() { HOME=$work XDG_CONFIG_HOME=$work/config XDG_RUNTIME_DIR=$work/run VESPER_CMDLINE='quiet' vesper-welcome "$@"; }
 mkdir -m 700 "$work/run"
 mkdir "$work/config"
@@ -59,11 +59,12 @@ mkdir "$work/config"
 status=0
 welcome --help >/dev/null 2>&1 || status=$?
 [ "$status" -eq 2 ] || fail "vesper-welcome with an unknown option: exit status $status, not 2"
-# First, while nothing says that it was shown before: a window here would need the QML runtime.
-VESPER_QML=/nowhere welcome --autostart || fail 'vesper-welcome --autostart on an installed system'
-[ ! -e "$work/config/vesper-welcomerc" ] || fail 'the login on an installed system recorded that it was shown'
+# The first login would open the window: here there is none to open, which is an error.
+if VESPER_QML=/nowhere welcome --autostart >/dev/null 2>&1; then fail 'the first login does not open Welcome'; fi
+grep -qx 'Tried=1' "$work/config/vesper-welcomerc" || fail 'the first try was not recorded'
 welcome --shown || fail 'vesper-welcome --shown'
 grep -qx 'Shown=1' "$work/config/vesper-welcomerc" || fail 'vesper-welcome --shown recorded nothing'
+VESPER_QML=/nowhere welcome --autostart || fail 'Welcome opens again, though it was shown'
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
