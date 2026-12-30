@@ -42,7 +42,9 @@ package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` pa
   size for light and dark; the build of the `vesper-theme` package renders them to PNG. Pictures in
   `default-wallpapers/` take its place as the default (see the README there).
 - `tools/gen/lookandfeel.py` writes the Vesper Light and Vesper Dark global themes and
-  their desktop layout (top bar and dock).
+  their desktop layout (top bar and dock), and the start screen that covers the login until the
+  desktop is there: the default wallpaper, dark at first like the login screen, which becomes
+  the light one in the light theme. No logo and no text; a thin bar shows that it goes on.
 - `tools/gen/installer.py` writes the installer (Calamares) branding: sidebar colors,
   slideshow, logo (the app icon) and welcome image.
 - `tools/gen/plasmatheme.py` writes the `Vesper` Plasma theme: the translucent dock and top

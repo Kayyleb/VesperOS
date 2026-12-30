@@ -749,10 +749,11 @@ out = Path(sys.argv[1])
 expected = {Path(package) / name
             for package in ('org.vesper.desktop.light', 'org.vesper.desktop')
             for name in ('metadata.json', 'contents/defaults',
-                         'contents/layouts/org.kde.plasma.desktop-layout.js')}
+                         'contents/layouts/org.kde.plasma.desktop-layout.js',
+                         'contents/splash/Splash.qml')}
 actual = {path.relative_to(out) for path in out.rglob('*') if not path.is_dir()}
 assert actual == expected, f'missing {sorted(expected - actual)}, extra {sorted(actual - expected)}'
-assert all((out / name).is_file() for name in expected), 'expected six regular files'
+assert all((out / name).is_file() for name in expected), 'expected eight regular files'
 PY
 }
 
@@ -809,6 +810,7 @@ for package, scheme, icons in (
         ('[kdeglobals][Icons]', 'Theme'): icons,
         ('[plasmarc][Theme]', 'name'): 'Vesper',
         ('[Wallpaper]', 'Image'): 'Vesper',
+        ('[KSplash]', 'Theme'): package,
     }
     for (section, key), value in expected.items():
         actual = settings.get((section, key))
@@ -993,6 +995,37 @@ lookandfeel_resize() {
     change_token "$work/panel-sizes.json" size.top_bar 40 size.dock_button 60
     gen_lookandfeel "$work/look-and-feel-resized" --tokens "$work/panel-sizes.json"
     check_layout "$work/look-and-feel-resized" resized
+}
+
+# The start screen between the login screen and the desktop: Vesper's pictures and colors, no
+# text or logo of anybody, and the way from dark to light only in the light theme.
+lookandfeel_splash() {
+    change_token "$work/splash.json" modes.dark.sky '"#010203"' modes.light.sky '"#fdfcfb"'
+    gen_lookandfeel "$work/look-and-feel-splash" --tokens "$work/splash.json"
+    python3 -I - "$tokens" "$lookandfeel" "$work/splash.json" "$work/look-and-feel-splash" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+for token_file, out in (sys.argv[1:3], sys.argv[3:5]):
+    modes = json.loads(Path(token_file).read_text())['modes']
+    for package, scenes in (('org.vesper.desktop.light', ('dark', 'light')), ('org.vesper.desktop', ('dark',))):
+        path = Path(out) / package / 'contents/splash/Splash.qml'
+        text = path.read_text()
+        code = re.sub(r'//.*', '', text.replace('file://', 'file:'))
+        used = re.findall(r'picture: "(\w+)"\s+sky: "(#\w{6})"\s+ink: "(#\w{6})"', code)
+        assert used == [(m, modes[m]['sky'], modes[m]['text']) for m in scenes], f'{path}: scenes {used}'
+        assert set(re.findall(r'#[0-9a-fA-F]{6}', code)) == {c for _, *colors in used for c in colors}, \
+            f'{path}: colors that are not from the tokens'
+        assert code.count('OpacityAnimator') == len(scenes) - 1, f'{path}: way from dark to light'
+        # Bound to the stage itself, it would start again with every step.
+        assert ('running: light.canStart' in code) == (len(scenes) > 1), f'{path}: when the light comes'
+        assert not re.search(r'\b(Text|Label|BusyIndicator)\b|kde\.svg|plasma\.svg', code), f'{path}: text or logo'
+        assert re.search(r'property int stage\b', code), f'{path}: ksplashqml sets "stage"'
+        assert '"file:/usr/share/vesper/start-screen/"' in code, f'{path}: folder of the pictures'
+        assert '"-16x9" : "-16x10"' in code, f'{path}: names of the pictures'
+PY
 }
 
 lookandfeel_deterministic() {
@@ -2014,7 +2047,7 @@ run_case 'wallpaper: rejects a dark sky color with an embedded plus sign' wallpa
 run_case 'wallpaper: matches the committed package' compare_outputs "$wallpapers" "$theme/wallpapers/Vesper"
 run_case 'wallpaper: deterministic across output directories' wallpaper_deterministic
 
-run_case 'look-and-feel: generates exactly six package files' lookandfeel_generate
+run_case 'look-and-feel: generates exactly eight package files' lookandfeel_generate
 run_case 'look-and-feel: valid Plasma metadata for both themes' lookandfeel_metadata
 run_case 'look-and-feel: appearance defaults, Vesper Plasma theme selection, installed assets and skel' lookandfeel_defaults
 run_case 'look-and-feel: identical layouts with expected panels, widgets and packaged launchers' check_layout "$lookandfeel" static
@@ -2024,6 +2057,7 @@ if command -v node >/dev/null 2>&1; then
 else
     echo 'SKIP: node not installed'
 fi
+run_case 'look-and-feel: start screen with the pictures and colors of the mode, without text' lookandfeel_splash
 run_case 'look-and-feel: matches the committed packages' compare_outputs "$lookandfeel" "$committed_lookandfeel"
 run_case 'look-and-feel: deterministic across output directories' lookandfeel_deterministic
 

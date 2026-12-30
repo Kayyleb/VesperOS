@@ -8,6 +8,9 @@
 #    default-wallpapers/). A "Vesper" among them becomes the default, and the generated one
 #    moves to "VesperMoon".
 # 3. The login theme's login-background links to the default's biggest dark picture.
+# 4. The start screen (contents/splash in the global themes) shows the default in the shape
+#    Plasma chooses for the desktop. vesper/start-screen links to the nearest picture for wide
+#    (16:9) and for higher (16:10) screens, dark and light.
 #
 # Author: Kayyleb
 # Created: 2026-12-23
@@ -22,6 +25,7 @@ fail() {
 [ $# = 2 ] && [ -d "$1" ] && [ -d "$2" ] || fail 'usage: wallpapers.sh SHARE PICTURES'
 all=$1/wallpapers
 login=$1/sddm/themes/vesper/login-background
+start=$1/vesper/start-screen
 new=$2
 
 # 1. The generated wallpaper.
@@ -72,4 +76,30 @@ done | sort -t x -k 1,1n | tail -n 1)
 [ -d "$(dirname "$login")" ] || fail "no $(dirname "$login")"
 ln -sfn "../../../wallpapers/Vesper/contents/images_dark/$dark" "$login"
 [ -s "$login" ] || fail "$login leads nowhere"
+
+# 4. The start screen. Of the pictures whose shape is nearest, the biggest.
+mkdir -p "$start"
+for mode in dark light; do
+	case $mode in dark) folder=images_dark ;; *) folder=images ;; esac
+	for shape in 16x9 16x10; do
+		best=$(for file in "$all/Vesper/contents/$folder"/*; do
+			basename "$file"
+		done | awk -v shape="$shape" '
+			BEGIN { split(shape, s, "x"); wanted = s[1] / s[2] }
+			match($0, /^[0-9]+x[0-9]+[.]/) {
+				split(substr($0, 1, RLENGTH - 1), p, "x")
+				off = p[1] / p[2] - wanted
+				if (off < 0) off = -off
+				# Whole thousandths, so that rounding decides nothing.
+				off = int(off * 1000 + 0.5)
+				if (best == "" || off < least || (off == least && p[1] + 0 > width)) {
+					best = $0; least = off; width = p[1] + 0
+				}
+			}
+			END { print best }')
+		[ -n "$best" ] || fail "the default has no picture for the start screen in $folder"
+		ln -sfn "../../wallpapers/Vesper/contents/$folder/$best" "$start/$mode-$shape"
+		[ -s "$start/$mode-$shape" ] || fail "$start/$mode-$shape leads nowhere"
+	done
+done
 echo "wallpapers: $(ls -d "$all"/Vesper* | wc -l | tr -d ' ') to choose from, behind the login screen: $dark"
