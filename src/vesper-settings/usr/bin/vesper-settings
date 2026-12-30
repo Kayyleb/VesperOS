@@ -5,7 +5,9 @@
 # Some pages come from packages that can be removed (Bluetooth, Discover...). This tells the
 # window which are there, and it leaves out the tiles of the others: "--installed", then the
 # names of the KDE pages, "about" (always), "discover", "securityupdates" (the command of
-# vesper-updates), "updates" (either of these), "filesearch" (vesper-search's switch) and "all"
+# vesper-updates), "updates" (either of these), "filesearch" (vesper-search's switch), "ai"
+# (vesper-ai, once something uses it and has left a file in /usr/share/vesper/ai/uses; also if
+# somebody chose it before, so that there is always a way to Off) and "all"
 # (System Settings). It only looks at file names, which costs under a millisecond.
 #
 # Author: Kayyleb
@@ -33,6 +35,9 @@ updates=
 [ ! -x "$root/usr/bin/vesper-security-updates" ] || updates="$updates securityupdates"
 [ -z "$updates" ] || found="$found$updates updates"
 [ ! -x "$root/usr/bin/vesper-file-search" ] || found="$found filesearch"
+for use in "$root"/usr/share/vesper/ai/uses/*.txt "${XDG_CONFIG_HOME:-${HOME:-}/.config}/vesper/ai.json"; do
+	[ ! -f "$use" ] || [ ! -x "$root/usr/bin/vesper-ai" ] || { found="$found ai"; break; }
+done
 [ ! -x "$root/usr/bin/systemsettings" ] || found="$found all"
 set -f
 # shellcheck disable=SC2086 # one word per page

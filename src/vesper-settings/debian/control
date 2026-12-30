@@ -34,7 +34,7 @@ Depends:
 # kinfocenter one button of the About page, and with pciutils its Graphics line. Whoever
 # removes one loses that, not Settings. The File Search page runs vesper-search's
 # vesper-file-search, so it goes with that package. Without vesper-updates the Updates tile opens
-# Discover.
+# Discover. The AI page runs vesper-ai, which comes with whatever uses AI.
 Recommends:
  bluedevil,
  kinfocenter,
