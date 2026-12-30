@@ -10,7 +10,7 @@
 set -eu
 
 cd "$(dirname "$0")/../.."
-hook=$PWD/config/includes.chroot/etc/initramfs-tools/hooks/vesper-trim
+hook=$PWD/src/vesper-startup/usr/share/initramfs-tools/hooks/vesper-trim
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
@@ -21,7 +21,17 @@ fail() {
 }
 
 [ -x "$hook" ] || fail "$hook is not executable"
-[ "$(sh "$hook" prereqs)" = "" ] || fail 'prereqs should print nothing'
+# Last of the hooks in its folder, so it names all the others, and not itself.
+mkdir "$work/hooks"
+cp "$hook" "$work/hooks/"
+touch "$work/hooks/live" "$work/hooks/zzz" "$work/hooks/zzz~" "$work/hooks/a name" "$work/hooks/off" "$work/hooks/README"
+echo 'if then' >"$work/hooks/broken"
+mkdir "$work/hooks/folder"
+chmod 755 "$work/hooks"/*
+chmod 644 "$work/hooks/off" "$work/hooks/README"
+# mkinitramfs runs what is named, so nothing may be named that it would skip.
+[ "$(sh "$work/hooks/vesper-trim" prereqs)" = 'live zzz ' ] || fail "prereqs: $(sh "$work/hooks/vesper-trim" prereqs)"
+[ "$(mkdir "$work/alone" && cp "$hook" "$work/alone/" && sh "$work/alone/vesper-trim" prereqs)" = '' ] || fail 'prereqs, alone'
 
 v=6.12.0-test
 e=kernel/drivers/net/ethernet

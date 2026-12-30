@@ -119,6 +119,7 @@ disk has changed. Its log has the same layout before that, from the Summary page
      (Until 2026-12-23 both counted as Vesper's; found by Codex's review.)
    - After each apt run a hook refreshes a set that is still Vesper's. If another system has
      taken it (Windows installed later), the record goes and Vesper never writes there again.
+     The hook is in the package `vesper-startup`; without it the set stays as it is.
    - Two Vespers on one ESP share `EFI/vesper` and the record. A refresh acts only while
      `EFI/vesper` holds that system's own shim and GRUB, so the older one doesn't put its
      files back.

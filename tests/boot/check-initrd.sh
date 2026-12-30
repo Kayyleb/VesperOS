@@ -3,7 +3,7 @@
 #
 # Check the image's initrd, from the guest's boot report (/usr/lib/vesper/boot-profile,
 # which the CI boot test saves as boot-shots/boot-profile.txt): the data-centre network
-# cards are out (config/includes.chroot/etc/initramfs-tools/hooks/vesper-trim, which only
+# cards are out (src/vesper-startup/usr/share/initramfs-tools/hooks/vesper-trim, which only
 # warns when it can't trim), and what ordinary computers boot with is in.
 # Usage: check-initrd.sh REPORT
 #

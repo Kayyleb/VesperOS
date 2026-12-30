@@ -10,8 +10,9 @@
 # the others' (netronome, liquidio, bnx2x, qed: config/package-lists/firmware.list.chroot
 # leaves them out), so those cards also need their firmware package from Debian. Modules that
 # depend on a removed one (their storage and RDMA offload drivers) go too, so nothing in the
-# initrd is left with a missing dependency. Runs inside mkinitramfs after the first module copy; it also edits
-# mkinitramfs's queue of modules still to copy (see below).
+# initrd is left with a missing dependency. Runs inside mkinitramfs after the first module copy;
+# it also edits mkinitramfs's queue of modules still to copy (see below). A hook that runs later
+# and asks for one of these cards gets it.
 #
 # This only saves time, so it must never cost anyone an initrd: a failing hook stops
 # mkinitramfs, and on an installed system that leaves a kernel update half done. On any
@@ -23,8 +24,20 @@
 # Author: Kayyleb
 # Created: 2026-12-19
 # License: GPL-3.0-or-later
-PREREQ=""
-prereqs() { echo "$PREREQ"; }
+#
+# It has to run last of the hooks in this folder: others, live-boot's for one, ask for every
+# network driver. mkinitramfs orders them only by what each says it needs, so this one names
+# all the others. (Hooks in /etc/initramfs-tools run after all of these.) Only those that it
+# runs anyway: it runs whatever is named here, so one that somebody switched off (chmod -x), or
+# that has a mistake in it, would run and stop the update. The conditions are mkinitramfs's own.
+prereqs() {
+	for other in "${0%/*}"/*; do
+		name=${other##*/}
+		case $name in "${0##*/}" | *[![:alnum:]._-]*) continue ;; esac
+		[ -f "$other" ] && [ -x "$other" ] && sh -n "$other" 2>/dev/null || continue
+		printf '%s ' "$name"
+	done
+}
 case $1 in
 prereqs) prereqs; exit 0 ;;
 esac

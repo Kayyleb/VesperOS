@@ -67,6 +67,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, and when Discover first looks for updates. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
 | `vesper-kdeconnect` | KDE Connect stays off until its user allows it: the check in the place of its program, `vesper-kdeconnect`, which asks and opens the firewall, the two launcher entries that run it, and the firewall's name for its ports | `ufw`, `kdialog`, `pkexec`, `procps`; recommends `kdeconnect` |
 | `vesper-browser` | Brave Origin's place until it is installed: `vesper-browser`, which installs it the first time it is opened, its window, and Brave's software source and key | `plasma-workspace`, `polkitd`, the QML modules it imports; recommends `vesper-icons-fluent` (the icon) and `vesper-welcome` (`raise-window`). Never Brave itself |
+| `vesper-startup` | What helps an installed system start: the initrd hooks `vesper-trim` and `vesper-keyboard`, and `efi-fallback` with apt's setting that runs it | `initramfs-tools` or what takes its place (dracut). dpkg's trigger makes the newest kernel's initrd again when the package comes, changes or goes. What only the installer needs (`disk-unlock`) and what measures the start (`boot-profile`) stay the image's |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -398,9 +399,8 @@ release could change them on installed machines.
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
    `vesper-branding`, `vesper-launcher`, `vesper-settings`, `vesper-welcome`,
-   `vesper-defaults`, `vesper-kdeconnect` and `vesper-browser` first (done), then the startup
-   helpers (#247). Each gets its `Depends` and the ownership checks
-   from the first.
+   `vesper-defaults`, `vesper-kdeconnect`, `vesper-browser` and `vesper-startup` first (done).
+   Each gets its `Depends` and the ownership checks from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
    repository and `trixie-testing`.
 5. The upgrade and failure tests (5). **No update goes to testers until they pass.** Then
