@@ -1,6 +1,6 @@
 # Plan: the matching source with every ISO
 
-Status: draft v2, reviewed 2026-12-22. Milestone 5. Built so far: steps 1 to 4, and the source
+Status: draft v2, reviewed 2026-12-22. Milestone 5. Built so far: steps 1 to 5, and the source
 package of `vesper-search` (step 8).
 
 Vesper hands people other authors' programs in compiled form. Many are under the GPL,
@@ -63,7 +63,7 @@ What the licenses say (checked in their text):
 | Fluent icons (GPL-3.0) | The pinned archive (7 MB) and our changes: both are in the source package of `vesper-icons-fluent` |
 | Calamares (GPL-3.0) | Debian's archive (5 MB) and packaging, and our patch: all in the source package of `calamares` |
 | Vesper's own code | The whole repository at the exact commit: design tokens and generators, not only what they generate |
-| How the image is made | `auto/`, `config/`, `Makefile`, `tools/` (in the repository), and the build log. live-build's source as well: a general tool, so probably not required, but tiny, and our boot menus started from its templates |
+| How the image is made | `auto/`, `config/`, `Makefile`, `tools/` (in the repository), and the build log. live-build itself is a general tool, so probably not required; it isn't in the tar |
 
 Not needed:
 
@@ -238,22 +238,27 @@ commands, because the first is cheap enough for every build and the second is no
    the list names them. Settings in `/etc` may be changed, unless they are
    scripts or programs.
 
-**`pack MANIFEST`** (releases only):
+**`pack`** (releases only; built, issue #177):
 
-1. Downloads with `apt-get source --download-only --only-source name=version`, so apt checks
-   Debian's signatures. A version already replaced comes from snapshot.debian.org at the
-   build's date.
-2. Checks every file against the manifest's SHA-256, and that nothing is missing or extra.
+1. Downloads every file in the manifest from Debian's servers. The manifest's checksums come from
+   Debian's signed lists, so apt isn't needed to check signatures. A file already replaced there
+   comes from snapshot.debian.org.
+2. Compares each file with its checksum, each source package's own list of files (`.dsc`) with the
+   manifest, and everything in the finished tar, read once more, with the checksums. A file that is
+   missing, changed or too much stops it, and no tar is left. What `source-bundle.known` excuses is
+   named in the README, with the reason.
 3. Writes `vesper-<version>-amd64-source.tar`, not compressed again (its contents already
-   are), with a `.contents` list and a line in the signed `SHA256SUMS`:
+   are), with a `.contents` list of the checksums, which is in the tar as `SHA256SUMS`. The tar gets
+   a line in the release's signed `SHA256SUMS` (step 7).
 
 ```
 debian/       Debian source packages, one folder each
 vesper/       git archive of the exact commit
 packages/     source packages of Vesper's own packages: vesper-search with its crates,
               vesper-icons-fluent with the pinned icon archive, and the others
-build/        build.log, live-build's version, the builder image's digest
+build/        build.log (it has live-build's version)
 MANIFEST.json
+SHA256SUMS    of every file here
 README        how to rebuild a package, vesper-search and the ISO
 ```
 
@@ -266,6 +271,12 @@ commit's date on every file, fixed owner. The test packs twice and compares. The
 itself isn't reproducible today and doesn't have to be.
 
 ### Size
+
+**A real run** (2026-12-28, the image of 5492de7): 1,082 source packages of Debian's and 8 of our own,
+3,596 files, **5.80 GB**. Nine minutes, nearly all of it for the download; 12
+seconds with the files there already, and the same tar. All of it was still on Debian's servers. The
+checksums fit after unpacking, and four packages, two of them ours, were built again as its README
+says. The estimate from before:
 
 Measured, without building anything: the package list came from the build log of `main` at
 621f101 (2026-12-22), the sizes from Debian's `Sources` indexes the same day. All 1,071
@@ -476,7 +487,7 @@ Debian without network.
    gives, fails. **The indexes are missing from the image:** fails with its own message, naming the
    size trim that may have removed them
    (they are big and look like waste).
-5. **`source-bundle.py pack`**, started by hand at first. *Tests:* two runs give identical
+5. **`source-bundle.py pack`** (built 2026-12-28), started by hand at first. *Tests:* two runs give identical
    tars; a changed, missing or extra file fails; the snapshot fallback; the tar has the
    exact commit. One real run gives the true size and time.
 6. **Notices:** `SOURCE.txt`, `/usr/share/doc/vesper/SOURCE`, the website's download row.
