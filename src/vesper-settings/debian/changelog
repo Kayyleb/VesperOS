@@ -1,3 +1,10 @@
+vesper-settings (0.1.14-1+deb13) trixie; urgency=medium
+
+  * File Search never shows the answer of an earlier look at which search is
+    in use
+
+ -- Vesper <vesper@example.invalid>  Wed, 30 Dec 2026 08:45:00 +0000
+
 vesper-settings (0.1.5-1+deb13) trixie; urgency=medium
 
   * Without vesper-search, the File Search tile is left out: the command its

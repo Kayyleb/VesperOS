@@ -1193,6 +1193,27 @@ Item {
                 verify(!page.textsUnconfirmed && !shown(said))
             }
 
+            // Plasma's engine still has the answer of a command that ended just now.
+            function test_everyReadingIsNew() {
+                fixture({choice: "none"})
+                openPage()
+                settled()
+                let times = 0, waited = false
+                const again = () => {
+                    if (page.checking || times++ > 0)
+                        return
+                    page.refresh()
+                    waited = page.checking
+                }
+                page.checkingChanged.connect(again)
+                page.refresh()
+                tryVerify(() => times > 0, 5000)
+                page.checkingChanged.disconnect(again)
+                verify(waited, "it took the answer from before")
+                settled()
+                compare(page.choice, "none")
+            }
+
             // The page says what happens to the texts also where it can't know whether there are any.
             function test_textsMayBeDeletedUnknown_data() { return [{tag: "both"}, {tag: "none"}, {tag: "damaged"}, {tag: "stopped"}, {tag: "silent"}, {tag: "older"}] }
 

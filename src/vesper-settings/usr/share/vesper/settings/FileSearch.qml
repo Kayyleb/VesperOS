@@ -899,6 +899,7 @@ Kirigami.ScrollablePage {
 
     // Command -> generation it was started in, and the generation that wants its result.
     // The engine runs one process per command string at a time.
+    property int helperCount: 0
     property var helperRuns: ({})
     property var helperWants: ({})
 
@@ -907,7 +908,9 @@ Kirigami.ScrollablePage {
         if (command in helperRuns)
             return;  // Still running; looked at again when it finishes.
         helperRuns[command] = generation;
-        helperSource.connectSource(command);
+        // The number, for the shell a comment, makes it a new command each time. The engine would
+        // answer one that ended just before with what that one said.
+        helperSource.connectSource(command + " # " + ++helperCount);
     }
 
     function helperDone(command, code, out) {
@@ -1012,7 +1015,7 @@ Kirigami.ScrollablePage {
         engine: "executable"
         onNewData: (source, data) => {
             disconnectSource(source);
-            page.helperDone(source, data["exit code"], data["stdout"]);
+            page.helperDone(source.slice(0, source.lastIndexOf(" # ")), data["exit code"], data["stdout"]);
         }
     }
 
