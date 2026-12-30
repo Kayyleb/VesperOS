@@ -1,6 +1,6 @@
 # VesperOS website
 
-The project website: the front page (`index.html`) and help pages (`install.html`), plain HTML and CSS, no build step and no JavaScript.
+The project website: the front page (`index.html`) and help pages (`install.html`, `problems.html`), plain HTML and CSS, no build step and no JavaScript.
 Every file it loads is in this folder; it loads nothing from other sites.
 
 Preview it from the repo root:
