@@ -15,9 +15,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # It notes its arguments, waits up to 20 s until the other one has started, and ends as told.
 cat >"$work/stand-in.sh" <<'END'
-kind=${1#--}
+case $1 in --*) kind=${1#--} ;; *) kind=plain ;; esac
 printf '%s\n' "$@" >"$WORK/args.$kind"
-case $kind in beside) other=replace ;; *) other=beside ;; esac
+case $kind in beside) other=replace ;; replace) other=beside ;; plain) other=bios ;; *) other=plain ;; esac
 n=0
 until [ -e "$WORK/args.$other" ]; do
 	n=$((n + 1))
@@ -66,12 +66,25 @@ words of replace' ] || fail "it said: $(cat "$work/said")"
 run 3 0 3
 grep -q 'beside another system: exit 3' "$work/errors" || fail 'which one failed (beside)?'
 run 0 4 4
-grep -q 'in the place of another system: exit 4' "$work/errors" || fail 'which one failed (replace)?'
+grep -q 'in the place of an old Linux: exit 4' "$work/errors" || fail 'which one failed (replace)?'
 grep -q '^words of replace$' "$work/said" || fail 'the failed one has no words'
 run 3 4 4
 rm "$work/slow.replace"
 : >"$work/slow.beside"
 run 0 4 4
+
+# The other two: on an empty disk, with UEFI and without.
+rm "$work/slow.beside"
+echo 0 >"$work/exit.plain"
+echo 5 >"$work/exit.bios"
+code=0
+WORK=$work INSTALL_TEST=$work/stand-in.sh INSTALL_LIMIT=2417 TMPDIR=$work/temp \
+	sh tests/boot/install-pair.sh --bios 'a vesper.iso' 'one shots' two-shots >"$work/said" 2>"$work/errors" || code=$?
+[ "$code" = 5 ] && grep -q 'without UEFI: exit 5' "$work/errors" || fail "without UEFI: $code"
+[ "$(cat "$work/args.plain")" = 'a vesper.iso
+one shots' ] && [ "$(cat "$work/args.bios")" = '--bios
+a vesper.iso
+two-shots' ] || fail 'the two on an empty disk got something else'
 
 # Stopped: by a signal for it alone, by Ctrl+C, which its whole group gets, and by its limit.
 : >"$work/forever"
@@ -128,4 +141,7 @@ done
 code=0
 sh tests/boot/install-pair.sh one two >/dev/null 2>&1 || code=$?
 [ "$code" = 2 ] || fail 'two arguments are not enough'
+code=0
+sh tests/boot/install-pair.sh --bios one two >/dev/null 2>&1 || code=$?
+[ "$code" = 2 ] || fail '--bios and two arguments are not enough'
 echo 'install_pair_test: ok'
