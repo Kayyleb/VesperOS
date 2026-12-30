@@ -12,6 +12,7 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import QtTest
+import org.kde.kirigami as Kirigami
 
 Item {
     Main {
@@ -78,6 +79,29 @@ Item {
                 compare(tiles(), ["kcm_mouse"])
                 search("upgrade") // a keyword of Updates
                 compare(tiles(), [])
+            }
+
+            // A selected tile is filled with the accent color: its name has to be readable on that.
+            function test_name_of_the_selected_tile() {
+                function label(name) { return find(app.contentItem, item => item.text === name && item.horizontalAlignment === Text.AlignHCenter) }
+                app.requestActivate()
+                tryVerify(() => app.active && label("Bluetooth") !== null, 5000)
+                app.pageStack.currentItem.focusTile("kcm_networkmanagement")
+                const first = label("Wi-Fi & Network"), second = label("Bluetooth")
+                tryVerify(() => first.parent.parent.highlighted, 5000)
+                verify(!Qt.colorEqual(first.Kirigami.Theme.highlightedTextColor, first.Kirigami.Theme.textColor))
+                compare(first.color, first.Kirigami.Theme.highlightedTextColor)
+                compare(second.color, second.Kirigami.Theme.textColor)
+                keyClick(Qt.Key_Right)
+                compare(first.color, first.Kirigami.Theme.textColor)
+                compare(second.color, second.Kirigami.Theme.highlightedTextColor)
+                app.pageStack.currentItem.focusSearch()
+                compare(second.color, second.Kirigami.Theme.textColor)
+                mousePress(second)
+                compare(second.color, second.Kirigami.Theme.highlightedTextColor)
+                mouseMove(second, 0, 400)
+                mouseRelease(second, 0, 400)
+                compare(second.color, second.Kirigami.Theme.textColor)
             }
 
             function test_page_that_opens_data() {

@@ -245,6 +245,7 @@ Kirigami.ApplicationWindow {
             cellHeight: Kirigami.Units.gridUnit * 7
 
             delegate: QQC2.ItemDelegate {
+                id: tile
                 width: grid.cellWidth
                 height: grid.cellHeight
                 highlighted: GridView.isCurrentItem && grid.activeFocus
@@ -263,6 +264,8 @@ Kirigami.ApplicationWindow {
                     }
                     QQC2.Label {
                         text: tileName
+                        // The tile is filled with the accent color then, as ItemDelegate's own text knows.
+                        color: tile.highlighted || tile.down ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
