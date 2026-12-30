@@ -4,7 +4,8 @@
 # The screen reader: Orca, with espeak-ng's voices through speech-dispatcher. Meta+Alt+S
 # turns it on and off in Plasma (kaccess starts Orca), in the live session too. Checked here:
 # the parts are there, and in the real image the voice really speaks (sound comes out of
-# speech-dispatcher's module, which needs no sound card). Changes nothing; idempotent.
+# speech-dispatcher's module, which needs no sound card). And that Plasma still needs
+# vesper-defaults' way around its bug with the shortcut. Changes nothing; idempotent.
 #
 # Author: Kayyleb
 # Created: 2026-12-22
@@ -21,12 +22,18 @@ fail() {
 	exit 1
 }
 
-for prog in /usr/bin/orca /usr/bin/kaccess /usr/bin/speech-dispatcher "$module"; do
+for prog in /usr/bin/orca /usr/bin/kaccess /usr/lib/vesper/kaccess/kaccess /usr/bin/speech-dispatcher "$module"; do
 	[ -x "$root$prog" ] || fail "missing $prog"
 done
 for f in "$conf" /etc/xdg/autostart/kaccess.desktop /etc/xdg/autostart/at-spi-dbus-bus.desktop; do
 	[ -f "$root$f" ] || fail "missing $f"
 done
+
+plasma=$(dpkg-query ${root:+--root="$root"} -W -f='${Version}' plasma-desktop) || fail 'no plasma-desktop'
+case $plasma in
+4:6.[0-4].*) ;;
+*) fail "Plasma $plasma has the fix for the screen reader's shortcut (KDE bug 505568, from 6.5): take kaccess-again out of vesper-defaults, with what belongs to it, and this check. Its postinst must undo the diversion then (see that file)" ;;
+esac
 
 # speak LANGUAGE TEXT: speech-dispatcher's side of the conversation with a voice module.
 speak() {

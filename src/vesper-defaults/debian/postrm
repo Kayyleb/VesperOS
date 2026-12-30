@@ -1,0 +1,19 @@
+#!/bin/sh
+# postrm
+#
+# After the package is removed, KDE's accessibility helper goes back to its place.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -e
+back() {
+	dpkg-divert --package vesper-defaults --rename --divert /usr/lib/vesper/kaccess/kaccess --remove /usr/bin/kaccess
+	[ ! -d /usr/lib/vesper/kaccess ] || rmdir --ignore-fail-on-non-empty /usr/lib/vesper/kaccess
+}
+case $1 in
+remove | abort-install) back ;;
+# An update from a version without this failed: the version before stays, and knows nothing of it.
+abort-upgrade) if dpkg --compare-versions "$2" lt 0.1.2; then back; fi ;;
+esac
+#DEBHELPER#

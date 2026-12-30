@@ -548,10 +548,14 @@ for program, body in {
         case "$FAILURE $*" in
             'not-enabled --user is-enabled vesper-search.service') echo disabled; exit 1 ;;
             'not-active --user is-active vesper-search.service') echo failed; exit 3 ;;
+            'helper-gone --user show -P MainPID plasma-kaccess.service') [ -e "$GUEST/kaccess" ] && echo 0 || echo 100 ;;
+            *' --user show -P MainPID plasma-kaccess.service') [ -e "$GUEST/kaccess" ] && echo 101 || echo 100 ;;
             *' --user is-enabled vesper-search.service') [ -n "$on" ] && echo enabled || { echo disabled; exit 1; } ;;
             *' --user is-active vesper-search.service') [ -n "$on" ] && echo active || { echo inactive; exit 3; } ;;
             *) echo "stub-systemctl $*" ;;
         esac""",
+    "kaccess": """
+        [ "$FAILURE" = same-helper ] || touch "$GUEST/kaccess" """,
     "pgrep": """
         case "$*" in
             '-x calamares') [ -e "$GUEST/calamares-running" ] && echo 4242 ;;
@@ -583,7 +587,10 @@ for program, body in {
     executable.write_text("#!/bin/sh\n" + body + "\n")
     executable.chmod(0o755)
 guest_env = dict(os.environ, HOME=str(home), PATH=f"{guest_bin}:/usr/bin:/bin", GUEST=str(guest),
-                 XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(home / ".local/state"), VESPER_APPS=str(applications), FAILURE=failure)
+                 XDG_RUNTIME_DIR=str(runtime), XDG_STATE_HOME=str(home / ".local/state"), VESPER_APPS=str(applications), VESPER_PROC=str(guest / "proc"), FAILURE=failure)
+for pid in ("100", "101"):
+    (guest / "proc" / pid).mkdir(parents=True, exist_ok=True)
+    (guest / "proc" / pid / "exe").symlink_to("/usr/bin/dash" if failure == "other-helper" else "/usr/lib/vesper/kaccess/kaccess")
 
 
 def said():
@@ -1104,7 +1111,7 @@ boot_case() {
     esac
     : >"$work/keys.expected"
     case $reason in
-        'UI checks exceeded their deadline'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|"the top bar or the dock is not Vesper's"*|'searching for Konsole opened '*|'Meta+1 did not '*|'Enter in the launcher'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'search inside documents failed:'*|'switch back failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
+        'UI checks exceeded their deadline'|'the guest never started "vesper"'*|'Vesper Settings did not open'*|'the File Search page did not open'*|'the session is not as Vesper sets it up'*|'searching for Konsole opened '*|'Meta+1 did not '*|'Enter in the launcher'*|'switch failed:'*|'file probe setup failed:'*|'file probe failed:'*|'search inside documents failed:'*|'switch back failed:'*|'pass,'*|'dark mode not reached:'*|'launcher did not '*|'typing did not '*|'launcher dismissed '*|'desktop did not recover '*)
             suffix=desktop
             [ "$final_frame" != at-threshold ] || suffix=threshold
             printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
@@ -1173,7 +1180,7 @@ check_steps() {
 # step that watches the apps is started, in 2 + 2 + 2 s.
 check_launch() {
     recovered_at=$(($(cat "$work/desktop-at") + 19))
-    if [ "${launcher_failure:-}" = no-clock ]; then return; fi
+    case ${launcher_failure:-} in no-clock | same-helper | other-helper | helper-gone) return ;; esac
     printf 'sendkey %s\n' meta_l >>"$work/keys.expected"
     if [ "${launcher_failure:-}" = reopen ]; then
         cmp "$work/half-$suffix.png" "$output/launcher-reopened.png"
@@ -1329,7 +1336,13 @@ boot_case 'exactly 10% light sky' at-threshold at-threshold 0 \
 
 # What a window is, KWin says, not its colors.
 (launcher_failure=no-clock boot_case 'the top bar has no clock' desktop desktop 1 \
-    "^the top bar or the dock is not Vesper's.* The guest says: the panels have no org.kde.plasma.digitalclock: ")
+    "^the session is not as Vesper sets it up.* The guest says: the panels have no org.kde.plasma.digitalclock: ")
+(launcher_failure=same-helper boot_case "the accessibility helper goes on after Apply" desktop desktop 1 \
+    "^the session is not as Vesper sets it up.* The guest says: the accessibility helper did not start anew")
+(launcher_failure=other-helper boot_case "something else runs as the accessibility helper" desktop desktop 1 \
+    "^the session is not as Vesper sets it up.* The guest says: At login, the accessibility helper is /usr/bin/dash")
+(launcher_failure=helper-gone boot_case "the accessibility helper is gone after Apply" desktop desktop 1 \
+    "^the session is not as Vesper sets it up.* The guest says: After a change of its settings, the accessibility helper does not run")
 (launcher_failure=other-terminal boot_case "another terminal with Konsole's colors" desktop desktop 1 \
     '^searching for Konsole opened another app \(launcher-launched\.png\)'
  cmp "$work/konsole.png" "$output/launcher-launched.png"

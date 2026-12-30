@@ -27,8 +27,8 @@ if ! dpkg-query -W -f '${db:Status-Status}' vesper-theme 2>/dev/null | grep -qx 
 fi
 install "$deb" libkf6config-bin systemd
 [ -z "$(dpkg --verify vesper-defaults)" ] || fail "files differ from the package's"
-[ "$(dpkg-deb --ctrl-tarfile "$deb" | tar -t | sort | tr '\n' ' ')" = './ ./conffiles ./control ./md5sums ' ] ||
-	fail 'maintainer scripts, or no conffiles'
+[ "$(dpkg-deb --ctrl-tarfile "$deb" | tar -t | sort | tr '\n' ' ')" = './ ./conffiles ./control ./md5sums ./postrm ./preinst ' ] ||
+	fail 'other maintainer scripts, or no conffiles'
 # Everything of it in /etc is a conffile, and it leaves other packages' files alone.
 dpkg-query -L vesper-defaults | while IFS= read -r path; do
 	[ -d "$path" ] || case $path in /etc/*) printf '%s\n' "$path" ;; esac
@@ -94,6 +94,35 @@ login "$work/broken"
 reader true
 rm -r "$work/config/dconf" "$work/config/kaccessrc"
 
+# KDE's helper for accessibility: Vesper's stands in its place, and it is beside, wherever a new
+# version of it comes from. plasma-desktop itself is too large for here.
+# plasma VERSION: install a stand-in for it.
+plasma() {
+	mkdir -p "$work/plasma/DEBIAN" "$work/plasma/usr/bin" "$work/plasma/usr/lib/systemd/user"
+	printf 'Package: plasma-desktop\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: stand-in\n' "$1" \
+		>"$work/plasma/DEBIAN/control"
+	printf '#!/bin/sh\necho %s\n' "$1" >"$work/plasma/usr/bin/kaccess"
+	chmod 755 "$work/plasma/usr/bin/kaccess"
+	printf '[Service]\nExecStart=/usr/bin/kaccess\n' >"$work/plasma/usr/lib/systemd/user/plasma-kaccess.service"
+	dpkg-deb -b --root-owner-group "$work/plasma" "$work/plasma.deb" >/dev/null
+	install "$work/plasma.deb"
+}
+# helpers VERSION: KDE's is that one, and Vesper's stands in front. No service here, so it starts KDE's.
+helpers() {
+	[ "$(readlink -f /usr/bin/kaccess)" = /usr/lib/vesper/kaccess-again ] || fail "KDE $1: /usr/bin/kaccess is $(readlink -f /usr/bin/kaccess)"
+	[ "$(/usr/lib/vesper/kaccess/kaccess) $(kaccess)" = "$1 $1" ] || fail "KDE $1: not the helper that starts"
+}
+if kaccess; then fail 'without Plasma there is a helper'; fi
+plasma 1
+helpers 1
+plasma 2
+helpers 2
+unit=/usr/lib/systemd/user/plasma-kaccess.service
+HOME=$work XDG_RUNTIME_DIR=$work systemd-analyze --user --man=no verify $unit >"$work/log" 2>&1 && [ ! -s "$work/log" ] ||
+	{ cat "$work/log" >&2; fail "systemd doesn't accept the helper's service"; }
+printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/lib/vesper/kaccess/kaccess' 'KillMode=mixed' >"$work/want"
+grep -v '^#' $unit.d/10-vesper.conf | cmp - "$work/want" || fail "$unit.d/10-vesper.conf changed"
+
 systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=no' || fail 'hibernation is on'
 
 # The entry of Discover's notifier, made into a unit as at login, runs with Vesper's delay.
@@ -114,6 +143,7 @@ sh -c "$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "/usr/lib/systemd/user
 [ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "Discover's notifier runs with: $(cat "$work/ran")"
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
+helpers 2
 
 # An administrator changed one of the files: an update keeps that, and asks nothing as long as
 # the file it brings is the same (dpkg asks when both have changed).
@@ -140,12 +170,16 @@ both updated
 apt-get purge -y -qq desktop-base </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'purging desktop-base'; }
 is kcm-about-distrorc General ShowBuild true
 apt-get purge -y -qq vesper-defaults desktop-base </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'purging both'; }
+[ ! -L /usr/bin/kaccess ] && [ "$(kaccess)" = 2 ] && [ ! -e /usr/lib/vesper/kaccess ] || fail "removed, but KDE's helper is not back"
+[ -z "$(dpkg-divert --list '*kaccess*')" ] || fail "removed, but still: $(dpkg-divert --list '*kaccess*')"
 install desktop-base
 install "$deb"
 both before
+helpers 2
 
 apt-get purge -y -qq vesper-defaults </dev/null >/dev/null 2>&1
 [ ! -e /etc/xdg/plasmarc ] && [ ! -e /etc/xdg/dolphinrc ] || fail 'left behind after purging'
+[ "$(kaccess)" = 2 ] || fail "purged, but KDE's helper is not back"
 grep -qx 'BrowserApplication=other.desktop' "$work/config/kdeglobals" || fail "purging changed a person's settings"
 rm -r "$work"
 echo 'vesper-defaults: ok'

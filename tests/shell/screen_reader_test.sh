@@ -32,9 +32,15 @@ grep -q 'Screen reader: Meta+Alt+S' src/vesper-welcome/usr/share/vesper/welcome/
 mkdir "$work/bin" "$work/image"
 # macOS has no timeout.
 printf '#!/bin/sh\nshift\nexec "$@"\n' >"$work/bin/timeout"
-chmod +x "$work/bin/timeout"
+cat >"$work/bin/dpkg-query" <<'EOF'
+#!/bin/sh
+[ "$2 $3 $4" = '-W -f=${Version} plasma-desktop' ] && [ "$1" = "--root=$VESPER_ROOT" ] || exit 2
+cat "${0%/*}/plasma"
+EOF
+chmod +x "$work/bin/timeout" "$work/bin/dpkg-query"
+echo 4:6.3.6-1 >"$work/bin/plasma"
 root=$work/image
-progs='usr/bin/orca usr/bin/kaccess usr/bin/speech-dispatcher usr/lib/speech-dispatcher-modules/sd_espeak-ng'
+progs='usr/bin/orca usr/bin/kaccess usr/lib/vesper/kaccess/kaccess usr/bin/speech-dispatcher usr/lib/speech-dispatcher-modules/sd_espeak-ng'
 files='etc/speech-dispatcher/modules/espeak-ng.conf etc/xdg/autostart/kaccess.desktop etc/xdg/autostart/at-spi-dbus-bus.desktop'
 for f in $progs $files; do
 	mkdir -p "$root/$(dirname "$f")"
@@ -60,7 +66,15 @@ done
 chmod -x "$root/usr/bin/orca"
 reject 'orca that is not executable' 'missing /usr/bin/orca'
 chmod +x "$root/usr/bin/orca"
-echo 'PASS: the hook wants every part of the screen reader'
+for version in 4:6.5.0-1 4:6.10.1-1~bpo13+1 4:7.0.0-1; do
+	echo "$version" >"$work/bin/plasma"
+	reject "Plasma $version" 'take kaccess-again out'
+done
+rm "$work/bin/plasma"
+reject 'no Plasma' 'no plasma-desktop'
+echo 4:6.4.5-1 >"$work/bin/plasma"
+run_hook || { cat "$work/out" >&2; fail 'rejected Plasma 6.4, which has the bug'; }
+echo 'PASS: the hook wants every part of the screen reader, and notices when Plasma has the fix'
 
 # voice BODY: a stand-in for the module. It checks what it is asked, then runs BODY.
 voice() {
