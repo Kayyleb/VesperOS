@@ -95,10 +95,21 @@ OwnPage {
         return (count / 1e9).toFixed(1) + " GB";
     }
 
+    // A button that was pressed turns gray or goes: the keyboard goes on from the marked one.
+    function focusMarked() {
+        for (let i = 0; i < choices.count; i++) {
+            if (choices.itemAt(i).checked)
+                choices.itemAt(i).forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+
     function choose(tier) {
+        const keyboard = apply.activeFocus;
         picked = "";
         now = Object.assign({}, now, { choice: tier, step: tier === "off" ? "" : "checking", tier: tier });
         ask(program + " choose " + tier + "; " + program + " tiers; " + program + " state");
+        if (keyboard)
+            focusMarked();
     }
 
     // A line of JSON for each question.
@@ -170,7 +181,7 @@ OwnPage {
 
         ColumnLayout {
             visible: page.now !== null
-            spacing: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
             Layout.rightMargin: Kirigami.Units.largeSpacing
@@ -195,6 +206,10 @@ OwnPage {
                     id: choice
                     required property var modelData
                     required property int index
+                    // One stop for Tab: the marked one, or Off if that isn't here any more.
+                    activeFocusOnTab: checked || modelData.tier === "off" && page.shown !== "off" && !page.tiers.some(tier => tier.tier === page.shown)
+                    Keys.onReturnPressed: click()
+                    Keys.onEnterPressed: click()
                     Keys.onUpPressed: choices.move(index, -1)
                     Keys.onDownPressed: choices.move(index, 1)
                     readonly property bool best: modelData.tier !== "off" && modelData.tier === page.offer.recommended
@@ -293,6 +308,7 @@ OwnPage {
                   : here ? "Switch On " + page.names[wish]
                   : "Download " + page.names[wish] + " and Switch It On"
             Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.topMargin: Kirigami.Units.largeSpacing
             onClicked: page.choose(wish)
             Keys.onReturnPressed: click()
             Keys.onEnterPressed: click()
@@ -326,7 +342,11 @@ OwnPage {
             text: "Delete the Downloaded Files (" + page.gigabytes(page.now?.kept ?? 0) + ")"
             icon.name: "edit-delete"
             Layout.leftMargin: Kirigami.Units.largeSpacing
-            onClicked: page.ask(page.program + " remove; " + page.program + " tiers; " + page.program + " state")
+            onClicked: {
+                if (activeFocus)
+                    page.focusMarked();
+                page.ask(page.program + " remove; " + page.program + " tiers; " + page.program + " state");
+            }
             Keys.onReturnPressed: click()
             Keys.onEnterPressed: click()
             onVisualFocusChanged: if (visualFocus)

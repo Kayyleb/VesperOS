@@ -149,6 +149,7 @@ Item {
                 verify(asked().includes("choose standard"))
                 compare(part("aiProgress").text, "Downloading Standard: 1.0 GB of 3.4 GB")
                 verify(!part("aiApply").enabled)
+                compare(app.activeFocusItem.objectName, "ai-standard", "the keyboard isn't lost with the button")
                 // It asks again by itself until it is done, then once more what is here, and no more.
                 put("ai.tiers", withBasic({}))
                 put("ai.state", aiState({ choice: "standard", ready: "standard", kept: 3380088480 }))
@@ -176,7 +177,9 @@ Item {
                 verify(!part("aiApply").enabled)
                 verify(part("aiRemove").text.indexOf("1.9 GB") > 0)
                 put("ai.after", aiState({ choice: "off" }))
-                mouseClick(part("aiRemove"))
+                part("aiRemove").forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Return)
+                compare(app.activeFocusItem.objectName, "ai-off")
                 tryVerify(() => !page.busy, 5000)
                 verify(asked().includes("remove") && !part("aiRemove").visible)
             }
@@ -235,6 +238,20 @@ Item {
             }
 
             // Marked, then left: it is not chosen, and not marked on return.
+            function test_one_stop_for_tab_data() {
+                return [{ tag: "chosen", state: { choice: "standard", ready: "standard" }, stop: "ai-standard" },
+                        { tag: "never chosen", state: {}, stop: "ai-off" },
+                        { tag: "it doesn't run here any more", state: { choice: "plus", ready: "plus" }, stop: "ai-off" },
+                        { tag: "no room any more", state: { choice: "performance", step: "space", tier: "performance" }, stop: "ai-performance" }]
+            }
+            function test_one_stop_for_tab(row) {
+                openPage(someTiers, row.state)
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, row.stop)
+                keyClick(Qt.Key_Tab)
+                verify(!(app.activeFocusItem.objectName ?? "").startsWith("ai-"), app.activeFocusItem.objectName)
+            }
+
             function test_left_without_the_button() {
                 openPage(someTiers, {})
                 mouseClick(part("ai-basic"))
