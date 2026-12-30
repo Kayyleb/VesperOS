@@ -18,18 +18,13 @@
 
 ## AI tiers
 
-`vesper-ai-tier` prints `low`, `mid` or `high`:
-
-| Tier | Typical hardware | Behavior |
-|---|---|---|
-| low | under 8 GB RAM or under 4 cores | No local model. Keyword index search only. |
-| mid | 8-16 GB RAM, integrated GPU | Small quantized models for tagging, summaries, semantic search |
-| high | 16 GB+ RAM or a discrete GPU | Larger local models |
+`vesper-ai-tier` says which of the five tiers (Off, Basic, Standard, Performance, Plus) a computer
+can run, why not the others, and which is the largest that fits. It only looks at the hardware. What
+each needs is in the M4 plan (`docs/plans/M4-ai.md`, "Tiers"); our own tests still have to confirm
+the numbers.
 
 Cloud models are never on by default. When enabled, a visible indicator shows
-whenever data leaves the device. The thresholds are a first guess; the M4 plan
-(`docs/plans/M4-ai.md`) replaces these three tiers with five (Off, Basic, Standard,
-Performance, Plus) once our own tests confirm them.
+whenever data leaves the device.
 
 ## Design rules
 

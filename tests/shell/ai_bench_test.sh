@@ -19,6 +19,7 @@ export TMPDIR="$PWD" HOME="$PWD/zzsentinelhome" XDG_CACHE_HOME="$PWD/cache"
 export USER=zzsentineluser LOGNAME=zzsentineluser
 
 python3 -I -B - "$repo" <<'PY'
+import argparse
 import contextlib
 import fcntl
 import gzip
@@ -104,7 +105,7 @@ for name, value in {"plasmashell": "plasmashell 6.3.5 /home/zzsentineluser/x",
                     "kwin_wayland": "kwin 6.3.5", "kscreen-doctor": "1:1920x1080@60*",
                     "powerprofilesctl": "balanced"}.items():
     write(BIN, name, "#!/bin/sh\nprintf '%s\\n' '" + value + "'").chmod(0o755)
-write(BIN, "vesper-ai-tier", '#!/bin/sh\necho "${BENCH_TIER:-mid}"').chmod(0o755)
+write(BIN, "vesper-ai-tier", '#!/bin/sh\necho "off: yes"; echo "plus: no, too small"; echo "recommended: ${BENCH_TIER:-basic}"').chmod(0o755)
 brave = BIN / "brave"
 shutil.copyfile(FIXTURES / "brave.py", brave)
 brave.chmod(0o755)
@@ -1080,7 +1081,8 @@ class Commands(Case):
 
     def test_detector_tiers(self):
         args = m.parse_args(["--root", str(ROOT), "--backend", "cpu", "--first-use"])
-        for word, tier in [("low", "basic"), ("mid", "basic"), ("high", "standard")]:
+        for word, tier in [("off", "basic"), ("basic", "basic"), ("standard", "standard"),
+                           ("performance", "performance"), ("plus", "plus")]:
             with self.subTest(word=word), patch.dict(os.environ, PATH=str(BIN), BENCH_TIER=word):
                 bench = m.Bench(args)
                 bench.cache = self.dir
@@ -1090,6 +1092,20 @@ class Commands(Case):
                 run = bench.report["run"]
                 self.assertEqual(run["tier"], tier)
                 self.assertIn("vesper-ai-tier said " + word, run["tier_source"])
+
+    def test_detector_missing_or_failing(self):
+        # A bench that only decides: nothing is downloaded or measured.
+        bench = argparse.Namespace(args=argparse.Namespace(tier=None))
+        for answer, tier, said in [((0, "off: yes\nrecommended: plus\n"), "plus", "said plus"),
+                                   ((0, "low\n"), "basic", "gave no tier"), ((0, "recommended: huge\n"), "basic", "gave no tier"),
+                                   ((1, "recommended: plus\n"), "basic", "gave no tier"), ((0, None), "basic", "gave no tier")]:
+            with self.subTest(answer=answer), patch.dict(os.environ, PATH=str(BIN)):
+                bench.reg = argparse.Namespace(run=lambda *a, **k: answer)
+                got, source = m.Bench.resolve_tier(bench)
+                self.assertEqual(got, tier)
+                self.assertIn(said, source)
+        with patch.dict(os.environ, PATH=str(self.dir)):
+            self.assertEqual(m.Bench.resolve_tier(bench)[0], "basic")
 
     def test_clean(self):
         sibling = write(CACHE.parent, "keep", "sibling")
@@ -1291,7 +1307,7 @@ class Integration(Case):
                                  f"private data in {p.name}")
         self.assertCountEqual([r["config"] for r in report["results"]], MODELS)
         self.assertEqual(report["run"]["tier"], "basic")
-        self.assertIn("said mid", report["run"]["tier_source"])
+        self.assertIn("said basic", report["run"]["tier_source"])
         self.assertEqual(report["baseline"]["pages_loaded"], 10)
         self.assertEqual(report["baseline"]["browser"], "lost" if scenario == "lost" else "measured")
         self.assertTrue(report["run"]["caps"])
