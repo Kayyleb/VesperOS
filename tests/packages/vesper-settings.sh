@@ -107,6 +107,7 @@ sh "$repo/config/hooks/live/0420-vesper-settings.hook.chroot" || fail "the image
 
 # Removing any of them leaves Settings, without that tile.
 rm /usr/bin/vesper-file-search /usr/bin/vesper-security-updates /usr/bin/vesper-ai
+rm -r /usr/share/vesper/ai
 # shellcheck disable=SC2086
 apt-get purge -y -qq $optional </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; fail 'removing the recommended packages'; }
 dpkg-query -W -f '${db:Status-Status}\n' vesper-settings | grep -qx installed || fail 'Settings went with a package it only recommends'
