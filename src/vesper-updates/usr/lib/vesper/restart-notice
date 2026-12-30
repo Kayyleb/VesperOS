@@ -1,0 +1,20 @@
+#!/bin/sh
+# restart-notice
+#
+# One notification: an update counts from the next start on. It stays until somebody closes it. The
+# button opens Plasma's own question about restarting, which goes ahead after 30 seconds unless
+# somebody cancels it. Without the button nothing restarts.
+# vesper-restart-notice.service runs this, once in a session.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+
+# notify-send waits until it is closed, and prints the name of the button that was pressed.
+answer=$(notify-send --app-name='Updates' --icon=system-reboot --expire-time=0 --action=restart='Restart…' \
+	'Restart to finish an update' \
+	'An update was installed that counts from the next start on. Restart when it suits you.')
+# An error only goes to the journal: a failed service would be started again, and the notice with it.
+[ "$answer" != restart ] ||
+	busctl --user --quiet call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptReboot || :

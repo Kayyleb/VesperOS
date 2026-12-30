@@ -1,0 +1,20 @@
+# vesper-restart-notice.service
+#
+# Says once that a restart is needed. Started by vesper-restart-notice.path.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+[Unit]
+Description=Say that an update needs a restart
+PartOf=graphical-session.target
+# Not in the path unit: the session's target waits, through basic.target, for all path units, so
+# the two would wait for each other.
+After=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/vesper/restart-notice
+# It counts as running afterwards too. The file stays until the restart, so the path unit
+# would start it again and again otherwise.
+RemainAfterExit=yes

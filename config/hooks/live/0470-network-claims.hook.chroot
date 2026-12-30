@@ -84,6 +84,7 @@ local user pipewire.service pipewire.socket pipewire-pulse.service pipewire-puls
 local user mpris-proxy.service - media keys of Bluetooth devices
 local user speech-dispatcher.socket - the screen reader's voice
 local user gpg-agent.socket gpg-agent-browser.socket gpg-agent-extra.socket gpg-agent-ssh.socket keyboxd.socket ssh-agent.service ssh-agent.socket - keys
+local user vesper-restart-notice.path - says that an update needs a restart
 local user pk-debconf-helper.socket - questions packages ask while they are installed
 
 local autostart at-spi-dbus-bus.desktop kaccess.desktop - accessibility; kaccess starts the screen reader
