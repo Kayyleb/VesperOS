@@ -293,6 +293,25 @@ Item {
                 tryVerify(() => part("aiTrouble").visible, 5000)
                 compare(part("aiTrouble").text, "The choice couldn't be saved. Is the disk full?")
                 verify(part("ai-off").checked)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !page.current, 5000)
+                compare(page.trouble, "", "not said again on return")
+                // While a download goes on, it stays there to be read.
+                const downloading = { choice: "basic", step: "downloading", done: 10, total: 100, tier: "basic" }
+                openPage(someTiers, downloading, downloading)
+                page.choose("off")
+                tryVerify(() => part("aiTrouble").visible, 5000)
+                for (let i = 0; i < 40; i++) {
+                    verify(part("aiTrouble").visible, "gone after " + i)
+                    wait(50)
+                }
+                verify(page.atWork)
+                // Nor does an older one that didn't fit hide it.
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !page.current, 5000)
+                openPage(someTiers, { step: "unfit", tier: "standard", why: "x" }, { step: "unfit", tier: "standard", why: "x" })
+                page.choose("basic")
+                tryVerify(() => page.trouble.startsWith("The choice couldn't be saved"), 5000)
             }
 
             // A download that was stopped halfway, for one that then didn't fit.
@@ -303,7 +322,8 @@ Item {
 
             // Chosen before, and what used AI is gone: nobody should download anything for nothing.
             function test_nothing_uses_it() {
-                openPage(Object.assign(withBasic({}), { uses: [] }), { choice: "basic", ready: "basic" })
+                openPage(Object.assign(withBasic({ newest: false, download: 1000000000 }), { uses: [] }), { choice: "basic", ready: "basic" })
+                compare(part("aiApply").text, "Nothing to Change")
                 verify(part("ai-basic").checked && part("ai-off").visible && part("ai-standard") === null)
                 verify(texts(page).indexOf("Nothing in Vesper uses it at the moment.") > 0)
                 verify(texts(page).indexOf("can't run it") < 0)

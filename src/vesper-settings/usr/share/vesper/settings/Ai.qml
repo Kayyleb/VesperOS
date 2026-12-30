@@ -39,7 +39,7 @@ OwnPage {
     readonly property bool atWork: ["checking", "downloading", "waiting", "offline"].includes(step)
     readonly property bool troubled: ["offline", "space", "unfit", "failed"].includes(step)
     // An update of Vesper can bring a newer model; it is downloaded when somebody says so.
-    readonly property bool newer: !atWork && step === "" && now !== null && now.choice === now.ready
+    readonly property bool newer: used && !atWork && step === "" && now !== null && now.choice === now.ready
                                   && tiers.some(tier => tier.tier === now.ready && !tier.newest)
 
     readonly property var names: ({ off: "Off", basic: "Basic", standard: "Standard", performance: "Performance", plus: "Plus" })
@@ -51,7 +51,7 @@ OwnPage {
 
     onCurrentChanged: {
         picked = "";
-        wanted = "";
+        undone = "";
         if (current)
             ask(program + " tiers; " + program + " state");
     }
@@ -75,8 +75,8 @@ OwnPage {
     // What is wrong, for people. Empty if nothing is.
     readonly property string trouble: {
         const name = names[now?.tier] ?? "";
-        if (wanted !== "" && !busy)
-            return wanted === "remove" ? "The files couldn't be deleted." : "The choice couldn't be saved. Is the disk full?";
+        if (undone !== "")
+            return undone === "remove" ? "The files couldn't be deleted." : "The choice couldn't be saved. Is the disk full?";
         switch (step) {
         case "offline": return "The download can't be reached right now. It goes on by itself.";
         case "space": return "There wasn't enough room on the disk for " + name + ".";
@@ -100,8 +100,10 @@ OwnPage {
         return (count / 1e9).toFixed(1) + " GB";
     }
 
-    // What a button was pressed for, a tier, "off" or "remove", until the answer shows that it is so.
+    // What a button was pressed for, a tier, "off" or "remove", until its answer is here; and that again,
+    // if it isn't so then.
     property string wanted: ""
+    property string undone: ""
 
     // A button that was pressed turns gray or goes: the keyboard goes on from the marked one.
     function focusMarked() {
@@ -115,6 +117,7 @@ OwnPage {
         const keyboard = apply.activeFocus;
         picked = "";
         wanted = tier;
+        undone = "";
         now = Object.assign({}, now, { choice: tier, step: tier === "off" ? "" : "checking", tier: tier });
         ask(program + " choose " + tier + "; " + program + " tiers; " + program + " state");
         if (keyboard)
@@ -138,8 +141,10 @@ OwnPage {
         }
         if (!poll)
             offer = offer ?? { tiers: [], disk: "unknown", recommended: "off", uses: [] };
-        if (wanted === "remove" ? state?.kept <= 1e6 : state?.choice === wanted || state?.step === "unfit")
-            wanted = "";
+        if (wanted !== "" && !(wanted === "remove" ? state?.kept <= 1e6
+                               : state?.choice === wanted || state?.step === "unfit" && state.tier === wanted))
+            undone = wanted;
+        wanted = "";
         // Done: which models are in use is in the other answer.
         const finished = atWork && state !== null && state.step === "";
         now = state;
@@ -365,6 +370,7 @@ OwnPage {
                 if (activeFocus)
                     page.focusMarked();
                 page.wanted = "remove";
+                page.undone = "";
                 page.ask(page.program + " remove; " + page.program + " tiers; " + page.program + " state");
             }
             Keys.onReturnPressed: click()
