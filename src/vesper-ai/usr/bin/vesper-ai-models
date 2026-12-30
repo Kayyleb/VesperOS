@@ -1,0 +1,421 @@
+#!/usr/bin/python3 -I
+"""vesper-ai-models: the AI models on this computer, for the person who is logged in.
+
+  vesper-ai-models list [--json]           the tiers, how big each is, and which one is here
+  vesper-ai-models get TIER [--progress]   download what TIER needs, check it, then use it. Also
+                                           brings a damaged model again
+  vesper-ai-models check                   read the models here again and compare them with the list
+  vesper-ai-models remove                  delete them all
+
+TIER is basic, standard, performance or plus. Nothing runs this by itself: a download starts only
+when somebody has chosen a tier (docs/plans/M4-ai.md). Only the models in models.list are ever
+downloaded, over HTTPS, and one is used only if its size and SHA-256 match.
+
+A tier is changed as a whole. The new files lie beside the old ones until all of them are checked;
+then current.json, which says what is in use, is replaced in one step, and what is no longer
+needed is deleted. Whatever cuts it off, the old tier still works, and the next "get" goes on where
+this one stopped.
+
+--progress prints a line of JSON about twice a second instead of text: {"done": BYTES, "total": BYTES,
+"state": "downloading", "checking" (minutes, for a big file on a slow disk), "waiting" (for the network) or
+"done", which is the last line}. If nobody reads it any more, the download stops.
+
+Standard error says what is wrong, and the command ends with 0 if all is well, 2 for a wrong command
+line, 3 if there is no connection or the server has a problem (trying again later helps), 4 if there isn't enough
+room, 5 if a download or removal is running already, 130 if it was stopped, 1 for anything else.
+
+Files: ~/.local/share/vesper/ai-models (or $XDG_DATA_HOME/vesper/ai-models).
+
+Author: Kayyleb
+Created: 2026-12-29
+License: GPL-3.0-or-later
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections import namedtuple
+from http.client import HTTPException
+from pathlib import Path
+
+LIST = Path("/usr/share/vesper/ai/models.list")
+TIERS = ("basic", "standard", "performance", "plus")
+JOBS = ("embedding", "language")
+LICENSES = ("apache-2.0", "mit")
+# What has to stay free on the disk when all is there. A full disk is worse than no AI.
+KEEP_FREE = 2 * 10**9
+# A connection may break this often in a row without bringing anything new.
+ATTEMPTS = 5
+BLOCK = 1 << 20
+
+Model = namedtuple("Model", "name job tiers repository revision file size sha256 license")
+
+
+class Problem(Exception):
+    """Something to tell the person, in words. CODE is what the command ends with."""
+
+    def __init__(self, words, code=1):
+        super().__init__(words)
+        self.code = code
+
+
+class SomethingElse(Exception):
+    """The server answers, but not with our file."""
+
+
+def read_list(text):
+    """The models of models.list, checked: one of each job for each tier, and nothing odd in a name."""
+    models = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split()
+        good = len(fields) == 9
+        if good:
+            name, job, tiers, repository, revision, file, size, sha256, license = fields
+            tiers = tuple(tiers.split(","))
+            good = (re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name) and set(tiers) <= set(TIERS)
+                    and re.fullmatch(r"\w[\w.-]*/\w[\w.-]*", repository, re.A)
+                    and re.fullmatch(r"[0-9a-f]{40}", revision) and re.fullmatch(r"\w[\w.-]*\.gguf", file, re.A)
+                    and re.fullmatch(r"[1-9][0-9]*", size) and re.fullmatch(r"[0-9a-f]{64}", sha256)
+                    and license in LICENSES)
+        if not good:
+            raise Problem(f"The list of models is damaged (line {number}).")
+        models.append(Model(name, job, tiers, repository, revision, file, int(size), sha256, license))
+    for tier in TIERS:
+        if sorted(m.job for m in models if tier in m.tiers) != sorted(JOBS):
+            raise Problem(f"The list of models is damaged (tier {tier}).")
+    return models
+
+
+def of_tier(models, tier):
+    return [m for m in models if tier in m.tiers]
+
+
+def gigabytes(count):
+    return f"{count / 10**9:.1f} GB"
+
+
+# ---- what is on the disk ----
+def folder():
+    data = os.environ.get("XDG_DATA_HOME", "")
+    return (Path(data) if data.startswith("/") else Path.home() / ".local/share") / "vesper/ai-models"
+
+
+def place(model):
+    """Its file. The checksum in the name keeps two versions of one model apart."""
+    return folder() / f"{model.sha256[:12]}-{model.file}"
+
+
+def part(model):
+    return place(model).with_name(place(model).name + ".part")
+
+
+def size_of(path):
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def is_here(model):
+    """Only a checked file gets its final name, so its size is enough."""
+    return size_of(place(model)) == model.size
+
+
+def current():
+    """The tier in use, or None. Its files must be there."""
+    try:
+        said = json.loads((folder() / "current.json").read_text(encoding="utf-8"))
+        files = [folder() / said["files"][job]["file"] for job in JOBS]
+        if all(size_of(file) == said["files"][job]["size"] for file, job in zip(files, JOBS)):
+            return said
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def named():
+    """The files that current.json names, whole or not."""
+    try:
+        files = json.loads((folder() / "current.json").read_text(encoding="utf-8"))["files"]
+        return [str(entry["file"]) for entry in files.values()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def settle(path):
+    """Have the disk really hold it, so that a power cut can't leave a name without the content."""
+    handle = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def use(tier, models):
+    new = folder() / "current.json.new"
+    files = {m.job: {"name": m.name, "file": place(m).name, "size": m.size, "sha256": m.sha256} for m in models}
+    new.write_text(json.dumps({"tier": tier, "files": files}, indent=1) + "\n", encoding="utf-8")
+    settle(new)
+    new.replace(folder() / "current.json")
+    settle(folder())
+
+
+def clean(keep):
+    """Delete our files that aren't in KEEP. What somebody else put there stays."""
+    for file in folder().iterdir():
+        if re.fullmatch(r"[0-9a-f]{12}-.*\.gguf(\.part)?|current\.json(\.new)?", file.name) and file.name not in keep:
+            file.unlink()
+
+
+class Alone:
+    """Only one of us at a time may change the folder."""
+
+    def __enter__(self):
+        folder().mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.file = open(folder() / "lock", "w", encoding="utf-8")
+        try:
+            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.file.close()
+            raise Problem("Models are being downloaded or removed already.", 5) from None
+
+    def __exit__(self, *_):
+        self.file.close()
+
+
+# ---- downloading ----
+class OnlyHttps(urllib.request.HTTPRedirectHandler):
+    """Hugging Face sends us on to where the file lies. That has to be HTTPS too."""
+
+    def redirect_request(self, request, answer, code, message, headers, address):
+        if not address.startswith("https://"):
+            raise Problem("The server sent us to an address without encryption, so nothing was downloaded from there.", 3)
+        return super().redirect_request(request, answer, code, message, headers, address)
+
+
+def ask(address, start):
+    """The server's answer, from byte START on. It learns that this is Python, not that it is Vesper."""
+    request = urllib.request.Request(address)
+    if start:
+        request.add_header("Range", f"bytes={start}-")
+    return urllib.request.build_opener(OnlyHttps).open(request, timeout=30)
+
+
+def receive(model, tell):
+    """One connection: add to the .part file what the server sends."""
+    start = size_of(part(model))
+    address = f"https://huggingface.co/{model.repository}/resolve/{model.revision}/{model.file}"
+    with ask(address, start) as answer:
+        # First what it says it sends. An error page must not take the place of a good piece.
+        if answer.status == 206:
+            span = re.fullmatch(r"bytes (\d+)-\d+/(\d+)", answer.headers.get("Content-Range") or "")
+            begins, size = map(int, span.groups()) if span else (None, None)
+        else:
+            begins, size = 0, int(answer.headers.get("Content-Length") or 0)
+        if size != model.size:
+            raise SomethingElse
+        if begins != start:
+            if begins:
+                part(model).unlink()  # Another part than we asked for: begin again.
+                return
+            start = 0  # All of it again.
+        with open(part(model), "r+b" if start else "wb", buffering=0) as file:
+            file.seek(start)
+            while block := answer.read1(BLOCK):  # What is there, so that a break loses nothing.
+                start += len(block)
+                if start > model.size:
+                    file.truncate(0)
+                    raise Problem(f"The server sent another file than {model.name}. Nothing of it is used.")
+                rest = memoryview(block)
+                while rest:
+                    try:
+                        rest = rest[file.write(rest):]
+                    except OSError as error:  # Not to be mistaken for the network's.
+                        raise Problem(f"The disk doesn't take it: {error.strerror}.") from None
+                tell(start)
+
+
+def checksum(path, tell=lambda: None):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        while block := file.read(BLOCK):
+            digest.update(block)
+            tell()
+    return digest.hexdigest()
+
+
+def fetch(model, tell):
+    """Bring the whole file, however often the connection breaks, and check it."""
+    broken = 0  # tries in a row that brought nothing
+    most = size_of(part(model))  # Only more than ever counts as something, or beginning again could go on forever.
+    fresh = most == 0
+    while True:
+        while (before := size_of(part(model))) != model.size:
+            if before > model.size:
+                part(model).unlink()
+                continue
+            why = "the connection ended too early"
+            try:
+                receive(model, tell)
+            except SomethingElse:
+                why = "the server sends something else"
+            except urllib.error.HTTPError as error:
+                if error.code == 416:  # "no such part": what is here can't be of this file
+                    part(model).unlink()
+                elif error.code not in (408, 429) and error.code < 500:
+                    raise Problem(f"The server doesn't give us {model.name} (error {error.code}).") from None
+                why = f"the server has a problem (error {error.code})"
+            except (HTTPException, OSError) as error:
+                if isinstance(error, OSError) and error.filename:
+                    raise  # not the network but the disk
+                if isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError):
+                    raise Problem("The connection to the server isn't safe, so nothing was downloaded. Is this computer's clock "
+                                  "right? In a company or a hotel, the network itself can be the reason.", 3) from None
+                why = "there is no connection to the server"
+            now = size_of(part(model))
+            broken = 0 if now > most else broken + 1
+            most = max(most, now)
+            if broken == ATTEMPTS:
+                raise Problem(f"{model.name} could not be downloaded: {why}. What is here already is kept for the next try.", 3)
+            if broken:
+                tell(now, "waiting")
+                time.sleep(2**broken)
+        if checksum(part(model), lambda: tell(model.size, "checking")) == model.sha256:
+            break
+        part(model).unlink()
+        if fresh:
+            raise Problem(f"What the server sent isn't the {model.name} on our list. Nothing of it is used.")
+        most, fresh = 0, True  # Perhaps the piece from an earlier time was bad: once more from the start.
+    settle(part(model))
+    part(model).replace(place(model))
+
+
+# ---- the commands ----
+def command_list(models, as_json):
+    now = current()
+    rows = []
+    for tier in TIERS:
+        needed = of_tier(models, tier)
+        rows.append({"tier": tier, "models": [m.name for m in needed], "size": sum(m.size for m in needed),
+                     "download": sum(m.size - min(m.size, size_of(part(m))) for m in needed if not is_here(m)),
+                     "in_use": bool(now) and now["tier"] == tier,
+                     "newest": bool(now) and all(now["files"][m.job]["sha256"] == m.sha256 for m in needed)})
+    if as_json:
+        print(json.dumps(rows))
+        return
+    for row in rows:
+        state = "" if not row["in_use"] else ", in use" if row["newest"] else ", in use, an update is there"
+        print(f"{row['tier']}: {gigabytes(row['size'])} ({', '.join(row['models'])}){state}")
+
+
+def command_get(models, tier, progress):
+    needed = of_tier(models, tier)
+    total = sum(m.size for m in needed)
+    done = 0
+    last = (0.0, "")
+
+    def tell(of_this, state="downloading"):
+        nonlocal last
+        if time.monotonic() - last[0] < 0.5 and state == last[1]:
+            return
+        last = (time.monotonic(), state)
+        try:
+            if progress:
+                print(json.dumps({"done": done + of_this, "total": total, "state": state}), flush=True)
+            elif sys.stdout.isatty():
+                print(f"\r{gigabytes(done + of_this)} of {gigabytes(total)}{'' if state in ('downloading', 'done') else f', {state} ...'}\x1b[K",
+                      end="\n" if state == "done" else "", flush=True)
+        except BrokenPipeError:  # Whoever wanted to know has gone.
+            raise KeyboardInterrupt from None
+
+    with Alone():
+        missing = []
+        for model in needed:
+            if is_here(model) and checksum(place(model), lambda: tell(0, "checking")) != model.sha256:
+                place(model).unlink()  # The disk has damaged it.
+            if is_here(model):
+                done += model.size
+            else:
+                missing.append(model)
+        # Pieces of other files are of no use any more. What is in use stays until the end,
+        # also if only one of the two models is still whole.
+        clean(named() + ["current.json"] + [name for m in needed for name in (place(m).name, part(m).name)])
+        to_come = sum(m.size - min(m.size, size_of(part(m))) for m in missing)
+        free = shutil.disk_usage(folder()).free
+        if missing and free < to_come + KEEP_FREE:
+            raise Problem(f"There isn't enough room: {gigabytes(to_come)} are to come and {gigabytes(KEEP_FREE)} "
+                          f"should stay free, but only {gigabytes(free)} are.", 4)
+        for model in missing:
+            fetch(model, tell)
+            done += model.size
+        use(tier, needed)
+        clean(["current.json"] + [place(m).name for m in needed])
+        tell(0, "done")
+        if not progress:
+            print(f"The models for {tier} are here and checked.")
+
+
+def command_check():
+    now = current()
+    if not now:
+        raise Problem("There are no models here.")
+    bad = [entry["name"] for entry in now["files"].values() if checksum(folder() / entry["file"]) != entry["sha256"]]
+    if bad:
+        raise Problem(f"Not as it should be: {', '.join(bad)}. \"vesper-ai-models get {now['tier']}\" brings it again.")
+    print(f"The models for {now['tier']} are as they should be.")
+
+
+def command_remove():
+    if not folder().exists():
+        return
+    with Alone():
+        # First what says that they are in use.
+        (folder() / "current.json").unlink(missing_ok=True)
+        clean([])
+
+
+def main(arguments):
+    if arguments in (["list"], ["list", "--json"]):
+        command_list(read_list(LIST.read_text(encoding="utf-8")), len(arguments) == 2)
+    elif arguments[:1] == ["get"] and arguments[1:2] and arguments[1] in TIERS and arguments[2:] in ([], ["--progress"]):
+        command_get(read_list(LIST.read_text(encoding="utf-8")), arguments[1], len(arguments) == 3)
+    elif arguments == ["check"]:
+        command_check()
+    elif arguments == ["remove"]:
+        command_remove()
+    elif arguments in (["--help"], ["-h"]):
+        print(__doc__.split("\n\nAuthor:")[0])
+    else:
+        print("usage: vesper-ai-models list [--json] | get TIER [--progress] | check | remove", file=sys.stderr)
+        return 2
+    return 0
+
+
+def run():
+    try:
+        if os.geteuid() == 0:
+            raise Problem("The models belong to a person, not to the system: run this without sudo.")
+        return main(sys.argv[1:])
+    except Problem as problem:
+        print(problem, file=sys.stderr)
+        return problem.code
+    except OSError as error:
+        print(f"The models' folder can't be used: {error.strerror}.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped. The next download goes on from here.", file=sys.stderr)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # Python would complain once more about a reader that has gone.
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(run())

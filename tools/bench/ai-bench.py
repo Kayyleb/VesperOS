@@ -2232,7 +2232,7 @@ class Bench:
         return parse_nvidia_gpus(self.nvidia_smi("gpus"))
 
     def resolve_tier(self):
-        """(tier, source). The last line of vesper-ai-tier (config/includes.chroot/usr/local/bin)
+        """(tier, source). The last line of vesper-ai-tier (src/vesper-ai/usr/bin)
         is "recommended: TIER"; "off" is measured as basic, below its minimum."""
         if self.args.tier:
             return self.args.tier, "chosen with --tier"

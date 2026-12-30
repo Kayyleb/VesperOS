@@ -1,0 +1,7 @@
+vesper-ai (0.1.0-1+deb13) trixie; urgency=medium
+
+  * First version: vesper-ai-models, which downloads, checks, changes and
+    removes the AI models, and vesper-ai-tier, which was a plain file of the
+    image before.
+
+ -- Vesper <vesper@example.invalid>  Wed, 30 Dec 2026 02:50:00 +0000

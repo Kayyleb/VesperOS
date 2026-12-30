@@ -184,7 +184,7 @@ were wrong in both directions):
 | The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
 | Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |
-| After an AI choice (M4) | when the model downloads | the manifest's mirrors |
+| After an AI choice (M4) | when the model downloads | Hugging Face and the network that sends its files (`docs/plans/M4-ai.md`, "Downloads") |
 
 The installer isn't in the list: an earlier version had its time-zone guess from KDE's GeoIP
 server, but that is in Calamares' sample `locale.conf`, which Debian doesn't ship (checked
