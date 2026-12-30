@@ -239,6 +239,10 @@ misses files that maintainer scripts create).
     the project site, checking its fingerprint against the website and the README; or by
     reinstalling. Both tested, from the oldest supported ISO and from a machine that
     skipped the keyring update.
+  - After a revoked or expired key, `repository.py start` refuses the last published state,
+    because that key signed it. Revoked: for one run, give `--keyring` a file with the key from
+    before the revocation and the new one, after comparing the state's date with the last
+    publish. Expired: extend the subkey with the primary key first.
   - `Valid-Until` (about 21 days), so a mirror or attacker can't serve old metadata
     forever. It lives inside the signed `Release` contents, so the weekly job regenerates
     `Release` (new `Date` and `Valid-Until`) for every suite, signs it, publishes it,
@@ -261,6 +265,27 @@ misses files that maintainer scripts create).
   package without its source is refused. Pruning keeps every file that either channel, or
   any metadata still within its `Valid-Until`, refers to, and a source for three years
   after its package is gone (`docs/plans/sources.md`).
+  - Done: `tools/repo/repository.py` takes packages in, promotes, writes the lists, signs and
+    publishes to a folder, in that order. CI makes a repository from every build's packages
+    and reads it with the real apt (`tests/packages/update-repository.sh`). Still to come: the
+    real key, the upload to the real place, the workflows that call it, and pruning.
+  - A build of an unchanged package can have other bytes than the published one, for example
+    after an update of Debian's compiler. If the image had those, apt would offer the published
+    one as an update of the same version. So a release runs `repository.py reuse` before it
+    makes the image: same source, then the published file is taken.
+  - The storage isn't trusted, and the signing job doesn't trust the build either. Each run
+    begins with `repository.py start`, which takes only what the published `InRelease` names
+    and our key has signed. `sign` checks the same again, reads each new package itself, and
+    refuses what claims to be or to replace other packages. So both jobs need the public key.
+    What it can't judge is a new version of a package of ours: its scripts run as root on
+    every computer, so what is signed is only as good as the build.
+  - A build's packages go to `trixie-testing` only, and `trixie` takes only what was published
+    there before. How long it has to be there is up to the workflow.
+  - What it can't notice: the storage puts back a state that we signed and that hasn't expired
+    yet, or hides a whole suite. `start` and `sign` print the suites they build on, with their
+    dates. The workflow must compare them with what it published last. A suite that was never
+    published has to be named to `sign` (`--new`), so a hidden one doesn't pass for a first
+    release.
 - The AI model manifest (M4) could ship as a `.deb` from this repository instead of a
   separately signed file: apt's check then covers it, and the key has one use. To decide
   in M4.
