@@ -80,7 +80,7 @@ if name == 'umount':
             entry = os.path.join(target, entry); shutil.rmtree(entry) if os.path.isdir(entry) else os.remove(entry)
     end()
 if name == 'dumpe2fs': end(0, 'Filesystem features:      has_journal ' + ('needs_recovery ' if devices[args[1]].get('dirty') else '') + 'extent')
-if name == 'fsck': end({'fsck': 4 if 'mapper' in args[-1] else 1, 'fsck-boot': 5 if args[-1] == '/dev/sda2' else 0, 'no-fsck': 8}.get(fault, 1))
+if name == 'fsck': end({'fsck': 4 if 'mapper' in args[-1] else 1, 'fsck-boot': 5 if args[-1] == '/dev/sda2' else 0, 'fsck-var': 4 if args[-1] == '/dev/sda4' else 0, 'no-fsck': 8}.get(fault, 1))
 if name == 'cryptsetup':
     if args[0] == 'luksUUID': end(0, 'u-1')
     if args[0] == 'status': end(0 if '/dev/mapper/' + args[1] in devices else 4)
@@ -290,6 +290,10 @@ if repair 'y\n'; then fail 'no boot loader: all is well'; fi
 computer '{"sda2": ["ext4", "plain"]}' '{"fstab": ["/var"]}'
 repair 'y\n' || fail '/var of its own'
 in_system | grep -qx 'mount /var' || fail '/var is not there'
+computer '{"sda2": ["ext4", "plain"]}' '{"fstab": ["/var"]}'
+if with fsck-var 'y\n'; then fail 'a damaged /var: all is well'; fi
+says 'Programs keep what they store on it'
+! grep -q "Your own files aren't on it" "$work/said" || fail 'it calls /var unimportant'
 computer '{"sda2": ["ext4", "plain"]}'
 : >"$work/pc/fs/plain/var/lib/dpkg/status"
 if repair 'y\n'; then fail 'no list of programs: all is well'; fi
@@ -427,7 +431,7 @@ says 'Done.'
 # What goes wrong is said, and the rest is done all the same.
 computer '{"sda3": ["crypto_LUKS", ""]}'
 with no-fsck 'te st\\\ny\n' || fail 'no program to check a file system'
-for case in 'fsck:is damaged' 'fsck-boot:/dev/sda2 (/boot) is damaged' 'fsck-boot:they are on /dev/sda3' 'taken:in use by now' "boot:/boot can't be opened" "bind:/dev can't be used" 'device:not because of the passphrase' \
+for case in 'fsck:is damaged' 'fsck-boot:/dev/sda2 (/boot) is damaged' "fsck-boot:Your own files aren't on it" 'taken:in use by now' "boot:/boot can't be opened" "bind:/dev can't be used" 'device:not because of the passphrase' \
 	'initrd:Not everything worked' 'forgets:Not everything worked' 'check:Not everything worked' 'update:Not everything worked' \
 	'loader:Not everything worked' 'busy:still in use'; do
 	computer '{"sda3": ["crypto_LUKS", ""]}'
@@ -440,7 +444,7 @@ for case in 'fsck:is damaged' 'fsck-boot:/dev/sda2 (/boot) is damaged' 'fsck-boo
 		in_system | grep -qx 'update-initramfs -c -k 6.2' || fail "${case%%:*}: the newest kernel is left out"
 		ran "$(grep ' update-grub$' "$work/pc/calls")"
 		;;
-	taken*) ! grep -q '^fsck\|rw' "$work/pc/calls" || fail 'it used a disk that Files has open' ;;
+	taken*) ! grep -q '^fsck\|rw' "$work/pc/calls" || fail 'it used a disk that is open elsewhere' ;;
 	fsck* | boot* | bind* | device*) ! grep -q 'update-initramfs\|update-grub' "$work/pc/calls" || fail "${case%%:*}: it went on" ;;
 	esac
 	case $case in busy*) ;; *) [ "$code" = 1 ] || fail "${case%%:*}: code $code" ;; esac

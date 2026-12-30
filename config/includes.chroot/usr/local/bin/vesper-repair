@@ -36,7 +36,7 @@ firmware=${VESPER_REPAIR_FIRMWARE:-/sys/firmware/efi}
 if [ -z "${VESPER_REPAIR_SERVICE:-}" ]; then
 	case $(systemctl show -P ActiveState vesper-repair.service) in
 	inactive | failed) ;;
-	*) stop "A repair is running already, perhaps from a window that was closed. Wait a few minutes, then try again. Don't switch the computer off." ;;
+	*) stop "A repair is running already, perhaps from a window that was closed. Look for that window. If it is gone, wait a few minutes, then try again. Don't switch the computer off." ;;
 	esac
 	sudo=
 	[ "$(id -u)" = 0 ] || sudo=sudo
@@ -262,7 +262,11 @@ done
 for folder in /var /boot /boot/efi; do
 	device=$(ask findmnt --fstab -nro SOURCE "$folder") || continue
 	device=$(findfs "$device" 2>/dev/null || echo "$device")
-	tidy "$device" "$device ($folder)" "Your own files aren't on it: they are on $partition, which is fine. Copy them to another disk, then install Vesper again."
+	case $folder in
+	/var) advice='Programs keep what they store on it, such as databases and web pages.' ;;
+	*) advice="Your own files aren't on it." ;;
+	esac
+	tidy "$device" "$device ($folder)" "$advice Copy everything you need from all of the computer's partitions to another disk, then install Vesper again."
 	inside mount "$folder" || stop "Vesper's $folder can't be opened, so nothing was repaired. The details are in $log."
 done
 [ -s "$target/var/lib/dpkg/status" ] || stop "Vesper's list of installed programs is missing, so nothing was repaired." \
