@@ -114,6 +114,14 @@ Files: vendor/hash/xxhash/xxhash.*
 Copyright: 2012-2021, Yann Collet
 License: BSD-2-clause
 
+Files: vendor/hash/sha1/*
+Copyright: Placed in the public domain
+License: public-domain-sha1
+
+Files: vendor/hash/sha256/*
+Copyright: Placed in the public domain
+License: public-domain-sha256
+
 Files: debian/*
 Copyright: 2026 Kayyleb
 License: GPL-3.0-or-later
@@ -192,6 +200,13 @@ License: Apache-2.0
  .
  On Debian systems, the complete text of the Apache version 2.0 license
  can be found in "/usr/share/common-licenses/Apache-2.0".
+
+License: public-domain-sha1
+ SHA-1 in C, by Steve Reid, 100% Public Domain.
+
+License: public-domain-sha256
+ Crypto/Sha256.c -- SHA-256 Hash. 2010-06-11 : Igor Pavlov : Public domain.
+ This code is based on public domain code from Wei Dai's Crypto++ library.
 
 License: public-domain-1
  This is free and unencumbered software released into the public domain.

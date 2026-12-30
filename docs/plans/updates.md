@@ -120,10 +120,12 @@ builds every package with a `debian/` folder; the examples are `vesper-search`'s
 - **`vesper-llama`** is llama.cpp's server for Debian 13, which has only the library it uses (`ggml`, in the
   backports). The source is Debian's archive, pinned in `tools/build/fetch-llama.sh`; the few lines in
   `src/vesper-llama/debian` are ours and build that one program, without HTTPS, the chat page and the
-  parts that start other programs. It has a name of its own because Debian splits it into nine packages, whose
+  parts that start other programs. It has a name of its own because Debian splits it into several packages, whose
   files would clash with ours later. Upstream says that the server isn't made for input from strangers and
   often has security fixes, so: follow Debian's tracker, take the newest version that builds with the
-  `ggml` in the backports, and let nothing reach it but `vesper-ai`, which shuts it in (#195). Once Debian has
+  `ggml` in the backports, and let nothing reach it but `vesper-ai`, which shuts it in (#195). A fix that
+  needs a newer `ggml` goes into `debian/patches`, with a new revision. When the backports get a newer `ggml`,
+  the next build shows whether this version still fits. Once Debian has
   `llama.cpp` for this release, `tests/packages/vesper-llama.sh` fails and says so: then `vesper-ai` needs
   that instead, and this package goes.
 - **`vesper-theme`'s source** also holds `design/tokens.json`, the generators and

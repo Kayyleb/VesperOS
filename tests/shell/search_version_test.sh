@@ -169,6 +169,7 @@ passes "vesper-llama, new"
 g checkout -q main && g merge -q llama && branch lpin
 printf 'TAG=1.1.0\nSHA256=2\n' >"$repo/tools/build/fetch-llama.sh" && commit another
 refuses "another llama.cpp under the same version" "vesper-llama 1.1.0-1+deb13 needs a new version"
+if grep -q 'this writes it' "$work/log"; then fail "names a command that refuses"; fi
 g checkout -q main && branch cala && mkdir -p "$cala" && centry 3.3.14-1+deb13 >"$cala/changelog" && cpin 3.3.14 1 && commit cala
 passes "calamares, new"
 g checkout -q main && g merge -q cala

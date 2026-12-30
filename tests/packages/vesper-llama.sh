@@ -29,7 +29,7 @@ files=$(dpkg-query -L vesper-llama | while IFS= read -r file; do [ -d "$file" ] 
 [ "$files" = "$server" ] || fail "other files than the server: $files"
 ldd "$server" >"$work/libraries"
 ! grep 'not found' "$work/libraries" || fail 'libraries are missing'
-! grep -i 'ssl\|curl' "$work/libraries" || fail 'it can fetch things from the internet'
+! grep -i 'ssl\|curl' "$work/libraries" || fail 'it is built with HTTPS'
 
 # It says its version, and finds ggml's part for this processor.
 version=$(dpkg-deb -f "$deb" Version)
@@ -39,10 +39,16 @@ grep -q "^version: ${version%-*} " "$work/said" || fail "it says it is: $(cat "$
 grep -q '^Available devices:' "$work/said" || fail "it lists: $(cat "$work/said")"
 # The options that vesper-ai counts on.
 "$server" --help >"$work/said" 2>&1 || fail '--help'
-for option in --offline --no-ui --no-slots --load-mode --cache-ram --reasoning --embeddings --pooling 'UNIX socket'; do
+for option in --offline --alias --no-ui --no-slots --load-mode --cache-ram --reasoning --embeddings --pooling 'UNIX socket'; do
 	grep -qe "$option" "$work/said" || fail "it has no $option any more"
 done
-# Without a model it ends, and downloads none.
+# It can't start other programs, whatever it is told.
+for option in --connect '--tools all'; do
+	# shellcheck disable=SC2086 # two words
+	timeout 60 "$server" --offline --model /nothing.gguf --host "$work/no.sock" $option >"$work/said" 2>&1 || :
+	grep -q 'subprocess support disabled\|subprocess is not enabled' "$work/said" || fail "$option: $(cat "$work/said")"
+done
+# Without a model it ends.
 code=0
 timeout 60 "$server" --offline --model /nothing.gguf --host "$work/it.sock" >"$work/said" 2>&1 || code=$?
 [ "$code" != 0 ] && [ "$code" != 124 ] || fail "without a model: $code, $(cat "$work/said")"

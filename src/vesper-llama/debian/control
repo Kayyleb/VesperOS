@@ -19,7 +19,8 @@ Recommends:
  libggml1-backend-vulkan,
 Description: runs AI models on this computer, for Vesper's optional AI
  The server of llama.cpp, in /usr/libexec/vesper-llama-server. Nothing starts it
- by itself, there is no model in it, and it can't fetch one: it is built without
- HTTPS, without its chat page and without the parts that start other programs.
+ by itself, and there is no model in it. It is built without HTTPS, without its
+ chat page and without the parts that start other programs. It can still fetch
+ over plain HTTP, so whatever runs it has to keep it off the network.
  .
  With libggml1-backend-vulkan it uses the graphics card or chip.

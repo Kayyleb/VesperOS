@@ -85,7 +85,7 @@ check() {
 		echo "deb-version: the files above changed; $package $new needs a new version in debian/changelog, higher than $old" >&2
 		case $package in
 		vesper-search) echo 'deb-version: in Cargo.toml and Cargo.lock too' >&2 ;;
-		calamares | vesper-icons-fluent) ;;
+		calamares | vesper-icons-fluent | vesper-llama) ;;
 		*) echo "deb-version: this writes it: sh tools/build/new-version.sh $package \"What changed\"" >&2 ;;
 		esac
 		status=1
