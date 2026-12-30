@@ -1,0 +1,93 @@
+#!/bin/sh
+# vesper-security-updates [status|on|off]
+#
+# Whether Debian's security updates install by themselves, and turning that on or off (asks for
+# an administrator's password). `status` says:
+#
+#     security-updates: on | off
+#     last-done: 2026-12-29 | never         the day of the last run that went through
+#     restart-needed: yes | no              an update counts from the next start on
+#
+# The setting is Debian's own, the file that `dpkg-reconfigure unattended-upgrades` writes.
+#
+# VESPER_ROOT (default empty) prefixes the paths; tests use it, with a fake apt-config. As root
+# through pkexec it isn't there: pkexec passes no such variables on.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+export LC_ALL=C.UTF-8
+
+root=${VESPER_ROOT:-}
+file=$root/etc/apt/apt.conf.d/20auto-upgrades
+
+fail() {
+	echo "vesper-security-updates: $*" >&2
+	exit 1
+}
+
+# Sets `now` (on or off), and `lists` (0: nothing looks for updates by itself). Asked of apt, which
+# reads all of its files: another one may say otherwise. Without looking it is still on: it installs
+# what Discover has found.
+look() {
+	lists=0 upgrade=0
+	settings=$(apt-config shell lists APT::Periodic::Update-Package-Lists \
+		upgrade APT::Periodic::Unattended-Upgrade enable APT::Periodic::Enable) || fail "can't read apt's settings"
+	enable=1
+	eval "$settings"
+	case $enable:$upgrade in
+	0:* | *:0 | *:) now=off ;;
+	*) now=on ;;
+	esac
+}
+
+status() {
+	look
+	echo "security-updates: $now"
+	stamp=$root/var/lib/apt/periodic/upgrade-stamp
+	if [ -e "$stamp" ]; then
+		echo "last-done: $(date -r "$stamp" +%Y-%m-%d)"
+	else
+		echo 'last-done: never'
+	fi
+	# Written after a new kernel, and by some packages.
+	if [ -e "$root/run/reboot-required" ]; then
+		echo 'restart-needed: yes'
+	else
+		echo 'restart-needed: no'
+	fi
+}
+
+# The two settings at the end of Debian's file, where they count, after whatever else is in it.
+set_to() {
+	case $1 in on) number=1 ;; off) number=0 ;; esac
+	new=$(mktemp "$root/etc/apt/vesper-security-updates.XXXXXX")
+	trap 'rm -f "$new"' EXIT
+	if [ -e "$file" ]; then
+		grep -viE '^[[:space:]]*APT::Periodic::(Update-Package-Lists|Unattended-Upgrade)[[:space:]]+"[^"]*"[[:space:]]*;[[:space:]]*$' "$file" >"$new" ||
+			[ $? -eq 1 ] || fail "can't read $file"
+	fi
+	printf 'APT::Periodic::Update-Package-Lists "%s";\nAPT::Periodic::Unattended-Upgrade "%s";\n' "$number" "$number" >>"$new"
+	chmod 644 "$new"
+	mv "$new" "$file"
+	trap - EXIT
+	look
+	[ "$now" = "$1" ] || fail "still not $1: another file in $root/etc/apt/apt.conf.d says otherwise"
+	[ "$1" = off ] || [ "${lists:-0}" != 0 ] ||
+		fail "it is on, but another file in $root/etc/apt/apt.conf.d turns off looking for updates"
+}
+
+case $#:${1:-status} in
+0:status | 1:status) status ;;
+1:on | 1:off)
+	if [ -z "$root" ] && [ "$(id -u)" -ne 0 ]; then
+		exec pkexec /usr/bin/vesper-security-updates "$1"
+	fi
+	set_to "$1"
+	;;
+*)
+	echo 'usage: vesper-security-updates [status|on|off]' >&2
+	exit 2
+	;;
+esac

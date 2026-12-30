@@ -65,6 +65,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, when Discover first looks for updates, and that updates keep edited settings files without asking. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
+| `vesper-updates` | Debian's security updates install by themselves (#172): what, when, and `vesper-security-updates`, which turns it off and on | `unattended-upgrades`; `powermgmt-base` and `python3-gi`, with which it sees a battery and a metered connection |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -332,7 +333,27 @@ misses files that maintainer scripts create).
     that wasn't is the new one at its first use, opened by the old button. So what those two
     files pass each other doesn't change (`tests/shell/launcher_test.sh`).
   - Settings: an open window stays the old one, the next one is new.
-- Security updates: see "Decisions".
+- Security updates (#172, decided 2026-12-21): Debian's install by themselves, through Debian's
+  `unattended-upgrades`, everything else waits in Discover. Settled:
+  - only `trixie-security`. Debian's own setting has the point releases too, and one of these
+    changes hundreds of packages at once. A security update that needs a new package from a point
+    release waits until the user installs that;
+  - about 10 minutes after the start and then every four hours, at most once a day, plugged in only,
+    online and not on a metered connection (`updates-can-run`; apt itself looks on a metered one too,
+    and counts a day without a network as done). A network whose login page isn't filled in yet can
+    still cost a day. Debian's timers wait up to 12 hours at random and start again at every
+    boot, so a computer that is on for two hours in the evening would often miss them;
+  - looking for updates comes right before, from the same sources as Discover's (Debian, Brave);
+  - not in the live session;
+  - a change to the times themselves counts from the next start on: dpkg doesn't tell systemd;
+  - a shutdown waits for the package that is just being installed, not for all of them;
+  - on or off is Debian's own setting (`20auto-upgrades`), so `dpkg-reconfigure
+    unattended-upgrades` and other programs see the same. `vesper-security-updates on|off` changes
+    it after an administrator's password; a page in Settings comes next;
+  - it removes old kernels that are no longer needed, and what an update itself made unnecessary
+    (unattended-upgrades' own setting), nothing else;
+  - it never restarts the computer. `/run/reboot-required` says that an update counts from the next
+    start on, and nothing in Plasma shows that yet.
 
 ### 5. Testing the update path
 
@@ -393,8 +414,8 @@ release could change them on installed machines.
    `docs/plans/sources.md`); every later package follows that pattern. Now
    package the parts one at a time, the image installing each package in place of its
    files, with the boot test unchanged: `vesper-icons-fluent`, `vesper-theme`,
-   `vesper-branding`, `vesper-launcher`, `vesper-settings`, `vesper-welcome` and
-   `vesper-defaults` first (done), then KDE Connect's permission check (#245), the browser's
+   `vesper-branding`, `vesper-launcher`, `vesper-settings`, `vesper-welcome`,
+   `vesper-defaults` and `vesper-updates` first (done), then KDE Connect's permission check (#245), the browser's
    first-use install (#246) and the startup helpers (#247). Each gets its `Depends` and the ownership checks
    from the first.
 4. `vesper-desktop`, `vesper-archive-keyring`, the release and refresh workflows, the
@@ -405,7 +426,7 @@ release could change them on installed machines.
 
 ## Decisions for the owner
 
-1. **Security updates:** installed automatically (unattended-upgrades) or offered in
+1. **Security updates** (decided: Debian's, automatically; "What the user sees"): installed automatically (unattended-upgrades) or offered in
    Discover like the rest? Vesper's stable channel can't tell security fixes from other
    updates, and Brave's source doesn't either. So the choice is: all updates from Debian
    security, Brave and Vesper stable installed automatically; only Debian security
