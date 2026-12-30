@@ -65,7 +65,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | The defaults in `/etc/xdg` (look, fonts, default apps, file search by name), no hibernation, and when Discover first looks for updates. Later Vesper's apt source and preferences | `vesper-theme`, `fonts-noto-mono`; later `vesper-archive-keyring` |
-| `vesper-kdeconnect` | KDE Connect stays off until its user allows it: the check in the place of its program, `vesper-kdeconnect`, which asks and opens the firewall, the two launcher entries that run it, and the firewall's name for its ports | `ufw`, `kdialog`, `pkexec`, `procps`; recommends `kdeconnect` |
+| `vesper-kdeconnect` | KDE Connect stays off until its user allows it: the check in the place of its program, `vesper-kdeconnect`, which asks and opens the firewall, the two launcher entries that run it, and the firewall's name for its ports | `kdialog`, `pkexec`, `procps`; recommends `kdeconnect` and `ufw` |
 | `vesper-ai` | `vesper-ai-tier` now; the model manager later (M4) | |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
@@ -206,7 +206,10 @@ Rules:
   update of `kdeconnect`. Two of its launcher entries are diverted for ours, which ask; hook 0170
   fails the build when Debian's change. Removing the package closes the firewall again first. It only
   recommends `kdeconnect`: if it needed it, removing KDE Connect would take the check along, and
-  installing it again would bring back only the program. Who had allowed it still has: the
+  installing it again would bring back only the program. The same goes for the firewall: without
+  `ufw` the check stays, asks as before and says that there is no firewall. ufw keeps its rules when
+  it is removed, so each time it comes or goes a trigger of the package takes out what nobody
+  needs any more, and opens a new ufw for who is allowed. Who had allowed it still has: the
   permission and the firewall's rules stay until "Turn Off" or until this package is removed.
 - os-release (done): diverted by the package: `dpkg-divert --package vesper-branding
   --no-rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`,

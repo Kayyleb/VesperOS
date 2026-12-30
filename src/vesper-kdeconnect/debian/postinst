@@ -5,14 +5,28 @@
 # check starts it. When somebody has allowed it (kdeconnect-allow keeps a file for each), this is
 # an update, and what runs was started by the check.
 #
+# Then, and each time the firewall (ufw) comes or goes (debian/triggers), its rules are made to fit
+# who has allowed KDE Connect: ufw keeps them when it is removed, and knows none when it is new.
+#
 # Author: Kayyleb
 # Created: 2026-12-28
 # License: GPL-3.0-or-later
 set -e
 
-if [ "$1" = configure ]; then
-	set -- /var/lib/vesper/kdeconnect/[0-9]*
-	[ -e "$1" ] || pkill -x kdeconnectd || :
-fi
+case $1 in
+configure)
+	allowed=
+	for grant in /var/lib/vesper/kdeconnect/[0-9]*; do
+		[ ! -e "$grant" ] || allowed=yes
+	done
+	[ -n "$allowed" ] || pkill -x kdeconnectd || :
+	;;
+esac
 
+case $1 in
+configure | triggered)
+	/usr/lib/vesper/kdeconnect-allow --check ||
+		echo "vesper-kdeconnect: the firewall's rules for KDE Connect may be wrong; see: sudo ufw status" >&2
+	;;
+esac
 #DEBHELPER#

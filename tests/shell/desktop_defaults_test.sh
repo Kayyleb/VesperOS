@@ -288,7 +288,7 @@ as() {
 	shift
 	h=$work/home-$user
 	mkdir -p "$h"
-	env -u XDG_CONFIG_HOME -u PKEXEC_UID -u SUDO_UID HOME="$h" PATH="$wbin:$PATH" FAKE_USER="$user" FAKE_USERS="$work/users" \
+	env -u XDG_CONFIG_HOME -u PKEXEC_UID -u SUDO_UID HOME="$h" PATH="${path:-$wbin:$PATH}" FAKE_USER="$user" FAKE_USERS="$work/users" \
 		FAKE_LOG="$h/log" FAKE_ANSWER="${answer:-0}" FAKE_PKEXEC="${prompt:-0}" FAKE_RULES="$work/rules" FAKE_SLOW="${slow:-0}" \
 		FAKE_REFUSES="${refuses:-}" FAKE_KEEPS="${keeps:-}" FAKE_ON_ASK="${on_ask:-}" FAKE_AFTER_PKEXEC="${after_pkexec:-}" \
 		VESPER_ROOT="$machine" VESPER_LIB="$kdeconnect/usr/lib/vesper" VESPER_KDECONNECTD="$work/fake-daemon" "$@"
@@ -373,7 +373,7 @@ wrap one 0 126
 [ "$st" != 0 ] || fail 'cancel: reported success'
 [ "$ran" = 'pkexec kdeconnect-allow' ] || fail "cancel: ran: $ran"
 off one cancel
-said one 'firewall was not changed' cancel
+said one 'not confirmed.*stays off' cancel
 for refuses in 10.0.0.0/8 192.168.0.0/16 fd00::/8; do
 	wrap one 0 0
 	[ "$st" != 0 ] || fail "ufw refuses $refuses: reported success"
@@ -526,6 +526,114 @@ helper --remove-all && helper --remove-all || fail 'remove-all, twice'
 [ "$(ls "$grants")" = lock ] || fail "remove-all: still remembered: $(ls "$grants")"
 if helper --remove-all one; then fail 'remove-all: accepted a user'; fi
 : >"$work/rules"
+# --- Without the firewall: ufw is not installed, here nor where the wrapper looks for it. ---
+bare=$work/bare
+mkdir "$bare"
+for prog in awk basename cat chmod dirname env grep mkdir mv python3 rm sh sleep tr; do
+	ln -s "$(command -v "$prog")" "$bare/$prog"
+done
+for prog in "$wbin"/*; do
+	[ "${prog##*/}" = ufw ] || ln -s "$prog" "$bare/${prog##*/}"
+done
+rm -f "$work/home-one/log.ufw"
+mkdir -p "$machine/etc/ufw"
+: >"$machine/etc/ufw/user.rules" # What ufw keeps when it is removed, not purged.
+path=$bare
+off one 'no firewall, at first'
+wrap one 1 0
+[ "$st$ran" = 0 ] || fail "no firewall, not now: status and what ran: $st $ran"
+said one "firewall (ufw) isn't installed, so unless you use another one, nothing keeps others" 'no firewall'
+off one 'no firewall, not now'
+wrap one 0 126
+[ "$st" != 0 ] || fail 'no firewall, cancelled: reported success'
+off one 'no firewall, cancelled'
+wrap one 0 0
+[ "$st" = 0 ] || fail "no firewall, allow: failed: $(cat "$work/err" "$work/home-one/log.helper")"
+on one 'no firewall, allow'
+off two 'no firewall, allowed for one'
+wrap one 1 0 --off
+said one "reach this computer. Paired phones" 'no firewall, off'
+on one 'no firewall, off, cancelled'
+wrap one 0 126 --off
+[ "$st" = 0 ] || fail 'no firewall, off, prompt cancelled: nothing is open, but it complained'
+off one 'no firewall, off, prompt cancelled'
+wrap one 0 0 --off
+[ "$(ls "$grants")" = lock ] || fail "no firewall, off: still remembered: $(ls "$grants")"
+[ ! -e "$work/home-one/log.ufw" ] || fail "no firewall: called ufw: $(cat "$work/home-one/log.ufw")"
+# Removed while KDE Connect was on: off all the same. ufw's rules come back with it, and then the
+# check takes them out.
+for last in '--remove one' --remove-all; do
+	path=
+	helper one || fail 'kdeconnect-allow one'
+	path=$bare
+	# shellcheck disable=SC2086 # several arguments
+	helper $last 2>&1 || fail "no firewall, $last"
+	[ "$(ls "$grants" | tr '\n' ' ')" = 'lock rules ' ] || fail "no firewall, $last: remembered: $(ls "$grants")"
+	opened "no firewall, $last" # in ufw's own files, which nothing reads
+	path=
+	helper --check || fail "the firewall is back, $last"
+	closed "the firewall is back, $last"
+	[ "$(ls "$grants")" = lock ] || fail "the firewall is back, $last: still remembered: $(ls "$grants")"
+done
+# The package goes while ufw is gone: it says what ufw still has.
+helper one
+path=$bare
+as one env FAKE_ROOT=1 sh "$allow" --remove-all 2>"$work/err" || fail 'no firewall, --remove-all'
+grep -q 'saved rules let KDE Connect in' "$work/err" || fail "no firewall, --remove-all: said: $(cat "$work/err")"
+# Purged: there is nothing left to take out, and a rule that somebody makes later is theirs.
+rm "$machine/etc/ufw/user.rules"
+: >"$work/rules"
+as one env FAKE_ROOT=1 sh "$allow" --remove-all 2>"$work/err" && [ ! -s "$work/err" ] || fail "ufw purged: $(cat "$work/err")"
+[ "$(ls "$grants")" = lock ] || fail "ufw purged: still remembered: $(ls "$grants")"
+# Allowed without ufw, which is installed later, or anew: the rules are added, once.
+: >"$work/home-one/$mark"
+helper one && helper --check || fail 'no firewall, --check'
+on one 'no firewall, --check'
+path=
+helper --check && helper --check || fail 'a new firewall, --check'
+opened 'a new firewall'
+[ "$(cat "$grants/rules" | wc -l)" -eq 6 ] || fail "a new firewall: remembered: $(cat "$grants/rules")"
+on one 'a new firewall'
+# What an administrator closed since stays closed: one rule, then all.
+grep -v 'from 10\.0\.0\.0/8 ' "$work/rules" >"$work/fewer"
+[ "$(wc -l <"$work/fewer")" -eq $(($(wc -l <"$work/rules") - 1)) ] || fail 'the test did not take one rule out'
+cp "$work/fewer" "$work/rules"
+helper --check || fail '--check, one rule closed by hand'
+cmp "$work/fewer" "$work/rules" || fail '--check opened again what an administrator closed'
+: >"$work/rules"
+helper --check || fail '--check, all rules closed by hand'
+[ ! -s "$work/rules" ] || fail "--check opened again what an administrator closed: $(cat "$work/rules")"
+# Turned off and on again, everything is there.
+helper --remove one && helper one || fail 'off and on after the rules were closed by hand'
+opened 'off and on after the rules were closed by hand'
+helper --remove one || fail 'off after that'
+closed 'off after that'
+path=$bare
+helper one || fail 'no firewall, allowed again'
+path=
+refuses=fe80::/10
+if helper --check; then fail '--check passed though a rule was refused'; fi
+refuses=
+on one 'a rule was refused'
+helper --remove one || fail 'a new firewall, --remove'
+closed 'a new firewall, off'
+rm "$work/home-one/$mark"
+if helper --check one; then fail '--check: accepted a user'; fi
+echo 'PASS: without the firewall KDE Connect still asks and says so, and the rules fit when it is back'
+# With it in /usr/sbin, which is not in a user's PATH, the wrapper sees it.
+mkdir -p "$machine/usr/sbin"
+ln -s "$wbin/ufw" "$machine/usr/sbin/ufw"
+path=$bare
+wrap one 1 0
+said one "Vesper's firewall lets devices on local networks" 'the firewall is in /usr/sbin'
+# And so does the helper, from a root shell with a user's PATH.
+helper one || fail 'the firewall is in /usr/sbin: kdeconnect-allow'
+opened 'the firewall is in /usr/sbin'
+helper --remove one || fail 'the firewall is in /usr/sbin: --remove'
+closed 'the firewall is in /usr/sbin'
+path=
+rm "$machine/usr/sbin/ufw"
+
 echo 'PASS: kdeconnect-allow is root only, local networks only, all or nothing, and removes only its own rules'
 
 # --- The files behind the rest. ---
