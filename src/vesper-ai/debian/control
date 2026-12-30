@@ -11,6 +11,7 @@ Rules-Requires-Root: no
 Package: vesper-ai
 Architecture: all
 Depends:
+ ca-certificates,
  python3,
  ${misc:Depends},
 Description: Vesper's optional AI on this computer

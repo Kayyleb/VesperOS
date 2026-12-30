@@ -113,15 +113,27 @@ will run it; nothing does yet.
   test compares them. Still to come in it: the measured peak memory (with #191's results), vision
   files, the photo tagger and the fallbacks.
 - **Any server may send a file;** it is used only if size and SHA-256 match. HTTPS only, also after a
-  redirect. Hugging Face sees the computer's address and which file it asks for, nothing else; the
-  choice screen says so.
+  redirect. Hugging Face and the network that sends its files (at the moment Amazon's) see the computer's
+  address, which file it asks for, from which byte on, and that a Python program asks. The file tells the
+  tier, and so roughly what computer it is. No name, no account, no word of Vesper. The choice screen has
+  to say this in a sentence.
 - **A tier changes as a whole.** New files lie beside the old ones until all are checked. Then
   `current.json`, which the runtime reads, is replaced in one step, and what isn't needed any more is
-  deleted. A cut-off download goes on where it stopped; a damaged one starts again.
-- **For each person,** in `~/.local/share/vesper/ai-models`: no administrator password, and removing the
-  account removes them. Two people with AI have the files twice; sharing them would need a service
+  deleted. A cut-off download goes on where it stopped; a damaged one starts again. `get` also reads what is
+  here already, so it repairs a model that the disk has damaged.
+- **For each person,** in `~/.local/share/vesper/ai-models`: no administrator password, and they go with the
+  home folder. Two people with AI have the files twice; sharing them would need a service
   that runs as root and downloads.
 - **2 GB of the disk stay free** at least, checked before the download.
+- **For the runtime (#195):** a model can be replaced or removed while it is loaded, or just before. So it
+  looks at `current.json` before each load and once a second, unloads what isn't in it any more, and treats
+  a file that is gone as "no model". It doesn't check SHA-256; `check` and `get` do. After an update of the
+  list the old model stays in use until somebody downloads the new one, so what the runtime has to know about
+  a model (its peak memory) goes into `current.json` with it.
+- **For the windows (first login, Settings):** `--progress` gives lines of JSON with a state, and the ending
+  code tells no network (3), no room (4) and already running (5) apart. The download ends when its reader
+  does, so a window that may be closed has to run it as a service of its own, which also keeps the computer
+  awake. After about 30 seconds without a network it gives up; that service tries again later.
 
 ## Runtime
 

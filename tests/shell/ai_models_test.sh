@@ -14,7 +14,8 @@ cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 WORK=$work python3 - <<'PY'
-import contextlib, errno, hashlib, importlib.machinery, importlib.util, io, json, os, sys, unittest, urllib.error
+import contextlib, errno, hashlib, http.server, importlib.machinery, importlib.util, io, json, os, signal, ssl, subprocess, sys, threading
+import unittest, urllib.error
 from collections import namedtuple
 from http.client import IncompleteRead
 from pathlib import Path
@@ -60,8 +61,8 @@ class Server:
         return answer(CONTENT[name], start)
 
 
-def answer(data, start, cut=None, status=None, span=None, error=None):
-    """The rest of DATA from START; after CUT bytes the connection ends, or ERROR happens."""
+def answer(data, start, cut=None, status=None, span=None, error=None, length=None):
+    """The rest of DATA from START; after CUT bytes the connection ends, or ERROR happens. LENGTH: what it says it sends."""
     rest = io.BytesIO(data[start:][:cut])
 
     def read(count):
@@ -73,8 +74,9 @@ def answer(data, start, cut=None, status=None, span=None, error=None):
     reply.__enter__.return_value = reply
     reply.__exit__.return_value = False
     reply.status = status or (206 if start else 200)
-    reply.headers = {"Content-Range": span or f"bytes {start}-{len(data) - 1}/{len(data)}"} if reply.status == 206 else {}
-    reply.read = read
+    size = length or len(data)
+    reply.headers = {"Content-Range": span or f"bytes {start}-{size - 1}/{size}"} if reply.status == 206 else {"Content-Length": str(size)}
+    reply.read1 = read
     return reply
 
 
@@ -85,6 +87,7 @@ class Models(unittest.TestCase):
         self.list = self.home / "models.list"
         self.list.write_text("\n".join(LINES))
         self.waited = []
+        self.assertEqual(tool.KEEP_FREE, 2 * 10**9)
         for patch in (mock.patch.object(tool, "LIST", self.list), mock.patch.object(tool, "KEEP_FREE", 1),
                       mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.home / "data")}),
                       mock.patch.object(tool.time, "sleep", self.waited.append)):
@@ -99,10 +102,11 @@ class Models(unittest.TestCase):
             code = tool.main(list(arguments))
         return code, said.getvalue()
 
-    def refused(self, *arguments, server=None, words):
+    def refused(self, *arguments, server=None, words, code=1):
         with self.assertRaises(tool.Problem) as caught:
             self.run_tool(*arguments, server=server)
         self.assertIn(words, str(caught.exception))
+        self.assertEqual(caught.exception.code, code)
 
     def files(self):
         return sorted(f.name.partition("-")[2] or f.name for f in self.folder.iterdir() if f.name != "lock")
@@ -136,7 +140,7 @@ class Models(unittest.TestCase):
         self.assertEqual((rows[1]["in_use"], rows[1]["newest"], rows[1]["download"]), (True, False, 5000))
         self.assertIn("in use, an update is there", self.run_tool("list")[1])
         broken = Server([lambda data, start: answer(CONTENT["medium2"], start, cut=2000)] + [urllib.error.URLError("gone")] * 9)
-        self.refused("get", "standard", server=broken, words="there is no connection")
+        self.refused("get", "standard", server=broken, words="there is no connection", code=3)
         self.in_use("standard", "embed", "medium")
         self.run_tool("get", "standard", server=Server([lambda data, start: answer(CONTENT["medium2"], start)]))
         self.in_use("standard", "embed", "medium2")
@@ -145,7 +149,7 @@ class Models(unittest.TestCase):
     def test_the_old_tier_stays_until_all_is_checked(self):
         self.run_tool("get", "basic")
         bad = Server([lambda data, start: answer(b"x" * len(data), start)])
-        self.refused("get", "standard", server=bad, words="isn't the medium on our list")
+        self.refused("get", "standard", server=bad, words="isn't the medium on our list", code=3)
         self.in_use("basic", "embed", "small")
         self.assertEqual(self.files(), ["current.json", "embed.gguf", "small.gguf"])
         # A stop at the worst moment: all is there, but nothing says yet that it is used.
@@ -191,7 +195,7 @@ class Models(unittest.TestCase):
     def test_servers_that_never_go_on(self):
         """The same, each time they are asked for a part: then it has to begin again."""
         def other_part(data, start):
-            return answer(data, 0, status=206) if start else answer(data, 0, cut=1000 if len(server.asked) == 1 else None)
+            return answer(data, 5, status=206) if start else answer(data, 0, cut=1000 if len(server.asked) == 1 else None)
 
         def refuses(data, start):
             if start:
@@ -204,17 +208,65 @@ class Models(unittest.TestCase):
                 self.run_tool("get", "basic", server=server)
                 self.assertEqual(server.asked, [("embed", 0), ("embed", 1000), ("embed", 0), ("small", 0)])
 
+    def test_after_a_bad_piece_it_has_all_its_tries_again(self):
+        self.folder.mkdir(parents=True)
+        tool.part(tool.read_list(self.list.read_text())[0]).write_bytes(b"y" * 2999)
+        self.run_tool("get", "basic", server=Server([None] + [lambda data, start: answer(data, start, cut=300)] * 8))
+        self.in_use("basic", "embed", "small")
+
+    def test_an_error_page_does_not_touch_what_is_here(self):
+        def page(data, start):
+            return answer(b"<html>Please log in</html>", 0, status=200)
+
+        def odd(data, start):
+            return answer(data, start, status=206, span="bytes */3000")
+        piece = lambda data, start: answer(data, start, cut=2000)
+        server = Server([piece, page, odd, lambda data, start: answer(data, start, span=f"bytes {start}-2998/2999")])
+        self.run_tool("get", "basic", server=server)
+        self.assertEqual(server.asked, [("embed", 0)] + [("embed", 2000)] * 4 + [("small", 0)])
+        self.in_use("basic", "embed", "small")
+
+    def test_beginning_again_forever(self):
+        """A server that breaks off each time and then never goes on."""
+        def fault(data, start):
+            if start:
+                raise urllib.error.HTTPError("", 416, "", {}, None)
+            return answer(data, 0, cut=1000)
+        server = Server([fault] * 99)
+        self.refused("get", "basic", server=server, words="embed could not be downloaded", code=3)
+        self.assertLess(len(server.asked), 9)
+
+    def test_a_connection_that_is_not_safe(self):
+        for error in (urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate has expired")), ssl.SSLCertVerificationError(1, "x")):
+            server = Server([error])
+            self.refused("get", "basic", server=server, words="isn't safe", code=3)
+            self.assertEqual(len(server.asked), 1)
+
+    def test_a_folder_that_cannot_be_used(self):
+        """The disk's fault isn't taken for the network's."""
+        self.folder.mkdir(parents=True)
+        tool.part(tool.read_list(self.list.read_text())[0]).mkdir()
+        server = Server()
+        with self.assertRaises(OSError):
+            self.run_tool("get", "basic", server=server)
+        self.assertLessEqual(len(server.asked), 1)
+
+    def test_an_odd_data_folder(self):
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": "somewhere", "HOME": str(self.home)}):
+            self.assertEqual(tool.folder(), self.home / ".local/share/vesper/ai-models")
+
     def test_a_bad_piece_and_a_bad_server(self):
         self.folder.mkdir(parents=True)
         tool.part(tool.read_list(self.list.read_text())[0]).write_bytes(b"y" * 1000)
         server = Server([lambda data, start: answer(b"x" * len(data), start)] * 9)
-        self.refused("get", "basic", server=server, words="isn't the embed on our list")
+        self.refused("get", "basic", server=server, words="isn't the embed on our list", code=3)
         self.assertEqual(server.asked, [("embed", 1000), ("embed", 0)])
 
     def test_a_damaged_model_is_brought_again(self):
         self.run_tool("get", "basic")
-        for size in (0, 100, 9000):
+        for size in (0, 100, 9000, 4001):  # The last is as long as it should be.
             (self.folder / tool.current()["files"]["language"]["file"]).write_bytes(b"x" * size)
+            self.assertEqual(json.loads(self.run_tool("list", "--json")[1])[0]["download"], 4001 if size != 4001 else 0)
             server = Server()
             self.run_tool("get", "basic", server=server)
             self.assertEqual(server.asked, [("small", 0)])
@@ -256,10 +308,11 @@ class Models(unittest.TestCase):
                                      ([urllib.error.URLError("no name")] * 9, "there is no connection", 5),
                                      ([OSError(errno.ENETUNREACH, "")] * 9, "there is no connection", 5),
                                      ([lambda data, start: answer(data, start, cut=0)] * 9, "ended too early", 5),
-                                     ([lambda data, start: answer(data * 9, start)], "sent another file than embed", 1)):
+                                     ([lambda data, start: answer(data * 9, start)] * 9, "the server sends something else", 5),
+                                     ([lambda data, start: answer(data * 9, start, length=len(data))], "sent another file than embed", 1)):
             with self.subTest(words):
                 server = Server(faults)
-                self.refused("get", "basic", server=server, words=words)
+                self.refused("get", "basic", server=server, words=words, code=3)
                 self.assertEqual(len(server.asked), asked)
                 self.assertIsNone(tool.current())
                 self.assertEqual(sum(f.stat().st_size for f in self.folder.iterdir()), 0)
@@ -285,7 +338,7 @@ class Models(unittest.TestCase):
                     if fits:
                         self.run_tool("get", "basic", server=server)
                     else:
-                        self.refused("get", "basic", server=server, words="isn't enough room")
+                        self.refused("get", "basic", server=server, words="isn't enough room", code=4)
                         self.assertEqual(server.asked, [])
             # With all of it here no room is needed.
             with mock.patch.object(tool.shutil, "disk_usage", return_value=Usage(0, 0, 0)):
@@ -313,15 +366,28 @@ class Models(unittest.TestCase):
 
     def test_one_at_a_time(self):
         with tool.Alone():
-            self.refused("get", "basic", words="already")
-            self.refused("remove", words="already")
+            self.refused("get", "basic", words="already", code=5)
+            self.refused("remove", words="already", code=5)
 
     def test_progress(self):
         said = [json.loads(row) for row in self.run_tool("get", "basic", "--progress")[1].splitlines()]
         self.assertEqual({row["total"] for row in said}, {7001})
         self.assertEqual([row["done"] for row in said], sorted(row["done"] for row in said))
-        self.assertEqual(said[-1], {"done": 7001, "total": 7001, "checking": False})
-        self.assertEqual([row["done"] for row in said if row["checking"]], [3000, 7001])
+        self.assertEqual(said[-1], {"done": 7001, "total": 7001, "state": "done"})
+        self.assertEqual([row["done"] for row in said if row["state"] == "checking"], [3000, 7001])
+        self.assertEqual(len([row for row in said if row["state"] == "downloading"]), 2)  # Not one for each block.
+        self.run_tool("remove")
+        with mock.patch.object(tool.time, "monotonic", iter(range(1000)).__next__):  # Each block takes a second.
+            self.assertGreater(self.run_tool("get", "basic", "--progress")[1].count("downloading"), 10)
+        # What is here already counts.
+        said = [json.loads(row) for row in self.run_tool("get", "standard", "--progress")[1].splitlines()]
+        self.assertEqual([row["done"] for row in said if row["state"] == "downloading"], [3512])
+        self.run_tool("get", "basic")
+        # Also when there is nothing to do. And a wait for the network isn't silence.
+        self.assertEqual([json.loads(row)["state"] for row in self.run_tool("get", "basic", "--progress")[1].splitlines()], ["checking", "done"])
+        self.run_tool("remove")
+        said = self.run_tool("get", "basic", "--progress", server=Server([TimeoutError()]))[1]
+        self.assertEqual(json.loads(said.splitlines()[0]), {"done": 0, "total": 7001, "state": "waiting"})
 
     def test_a_damaged_note_counts_as_nothing(self):
         self.run_tool("get", "basic")
@@ -366,7 +432,9 @@ class Models(unittest.TestCase):
         with mock.patch.object(tool.urllib.request, "build_opener") as build:
             tool.ask("https://huggingface.co/x", 7)
             build.assert_called_with(tool.OnlyHttps)
-            self.assertEqual(build.return_value.open.call_args.args[0].headers["Range"], "bytes=7-")
+            call = build.return_value.open.call_args
+            self.assertEqual(call.args[0].headers, {"Range": "bytes=7-"})  # Nothing else is told about us.
+            self.assertEqual(call.kwargs, {"timeout": 30})  # Without one, a sleeping laptop would wait forever.
 
     def test_command_line(self):
         for wrong in ([], ["get"], ["get", "giant"], ["get", "basic", "x"], ["remove", "basic"], ["list", "x"], ["x"]):
@@ -375,6 +443,111 @@ class Models(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("Author", said)
         self.assertEqual(len(self.run_tool("list")[1].splitlines()), 4)
+
+
+class Real(unittest.TestCase):
+    """The program on its own, with a real connection."""
+
+    def setUp(self):
+        self.home = work / self.id()
+        self.home.mkdir()
+        self.asked = asked = []
+        self.data = {"embed": b"e" * 3000, "small": os.urandom(1 << 20) * 8}
+        data, self.stall = self.data, threading.Event()
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                whole = data[self.path.strip("/")]
+                start = int((self.headers["Range"] or "bytes=0-")[6:-1])
+                asked.append((self.path, start))
+                self.send_response(206 if start else 200)
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(whole) - 1}/{len(whole)}")
+                self.send_header("Content-Length", str(len(whole) - start))
+                self.end_headers()
+                try:
+                    if self.path == "/small":  # Slowly, and in pieces that aren't round.
+                        self.wfile.write(whole[start:start + 900_000])
+                        self.wfile.flush()
+                        test.stall.wait(20)
+                        start += 900_000
+                    self.wfile.write(whole[start:])
+                except OSError:
+                    pass
+
+            def log_message(self, *_):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.home / "list").write_text("\n".join(
+            f"{name} {job} {tiers} who/{name} {'a' * 40} {name}.gguf {len(data[name])} {hashlib.sha256(data[name]).hexdigest()} mit"
+            for name, job, tiers in (("embed", "embedding", "basic,standard,performance,plus"), ("small", "language", "basic,standard,performance,plus"))))
+        (self.home / "program.py").write_text(f"""
+import importlib.machinery, importlib.util, sys, urllib.request
+from pathlib import Path
+loader = importlib.machinery.SourceFileLoader("tool", {str(Path("src/vesper-ai/usr/bin/vesper-ai-models").resolve())!r})
+sys.dont_write_bytecode = True
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("tool", loader))
+loader.exec_module(tool)
+tool.LIST, tool.KEEP_FREE = Path({str(self.home / "list")!r}), 1
+def ask(address, start):
+    request = urllib.request.Request("http://127.0.0.1:{server.server_port}/" + address.split("/")[4], headers={{"Range": f"bytes={{start}}-"}} if start else {{}})
+    return urllib.request.urlopen(request, timeout=1)
+tool.ask = ask
+sys.exit(tool.run())
+""")
+        self.part = self.home / "data/vesper/ai-models" / f"{hashlib.sha256(data['small']).hexdigest()[:12]}-small.gguf.part"
+
+    def start(self, *arguments):
+        program = subprocess.Popen([sys.executable, str(self.home / "program.py"), *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env={**os.environ, "XDG_DATA_HOME": str(self.home / "data")})
+        self.addCleanup(program.stdout.close)
+        self.addCleanup(program.stderr.close)
+        self.addCleanup(program.wait)
+        self.addCleanup(program.kill)
+        return program
+
+    def until_part(self):
+        for _ in range(1000):
+            if self.part.exists() and self.part.stat().st_size == 900_000:
+                return
+            threading.Event().wait(0.01)
+        self.fail("what came before the pause isn't in the file")
+
+    def test_a_pause_loses_nothing(self):
+        program = self.start("get", "basic")
+        self.until_part()  # Not a round number, and the connection hasn't ended yet.
+        self.stall.set()
+        said = program.communicate(timeout=30)
+        self.assertEqual((program.returncode, said), (0, ("The models for basic are here and checked.\n", "")))
+        self.assertTrue(set(self.asked) <= {("/embed", 0), ("/small", 0), ("/small", 900_000)}, self.asked)
+
+    def test_the_window_is_closed(self):
+        program = self.start("get", "basic", "--progress")
+        self.until_part()
+        program.stdout.close()
+        self.stall.set()
+        self.assertEqual(program.wait(timeout=30), 130)
+        self.assertEqual(program.stderr.read(), "\nStopped. The next download goes on from here.\n")
+        self.assertLessEqual(len(self.asked), 4)
+
+    def test_what_it_ends_with(self):
+        first = self.start("get", "basic")
+        self.until_part()
+        second = self.start("remove")
+        self.assertEqual((second.wait(timeout=30), second.stderr.read()), (5, "Models are being downloaded or removed already.\n"))
+        self.assertIsNone(first.poll())
+
+    def test_stopped_by_a_signal(self):
+        program = self.start("get", "basic")
+        self.until_part()
+        program.send_signal(signal.SIGINT)
+        self.assertEqual(program.wait(timeout=30), 130)
+        self.assertEqual(self.part.stat().st_size, 900_000)
 
 
 result = unittest.main(argv=["ai_models_test"], exit=False, verbosity=0).result

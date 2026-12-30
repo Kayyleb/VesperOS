@@ -33,7 +33,9 @@ person() { runuser -u person -- env -u XDG_DATA_HOME HOME=/home/person https_pro
 ! [ -e /home/person/.local ] || fail 'a look at the list leaves something behind'
 code=0
 person get basic >"$work/said" 2>&1 || code=$?
-[ "$code" = 1 ] && grep -q 'there is no connection to the server' "$work/said" || fail "without a connection: $code, $(cat "$work/said")"
+[ "$code" = 3 ] && grep -q 'there is no connection to the server' "$work/said" || fail "without a connection: $code, $(cat "$work/said")"
+# That looks the same without certificates to check a server with, so they are looked for here.
+[ "$(python3 -Ic 'import ssl; print(len(ssl.create_default_context().get_ca_certs()) > 50)')" = True ] || fail 'Python finds no certificates'
 person remove || fail 'nothing to remove is no mistake'
 
 sh "$(dirname "$0")/upgrade.sh" "$deb"
