@@ -59,6 +59,11 @@ Kicker.DashboardWindow {
     // chosen. Nothing chooses it but a key, the pointer or a click.
     readonly property bool askShown: searching && !answering && asker.available
     property bool askSelected: false
+    onAskShownChanged: {
+        if (!askShown) {
+            askSelected = false;
+        }
+    }
     // The answer is there instead of the results, or on its way.
     readonly property bool answering: asker.question !== ""
     // The row was chosen, with the keys or the pointer, and isn't just the first.
@@ -109,6 +114,9 @@ Kicker.DashboardWindow {
         if (visible) {
             refreshChips();
             search.forceActiveFocus();
+            // The next letter begins another text.
+            search.selectAll();
+            tell();
             asker.look();
         }
     }
@@ -129,17 +137,28 @@ Kicker.DashboardWindow {
         askSelected = false;
         enterPending = false;
         asker.ask(search.text.trim());
-        say(i18n("Waiting for the answer…"));
     }
 
     // For a screen reader: the keyboard stays in the search field, so it wouldn't notice.
+    signal said(string what)
     function say(what) {
         if (visible) {
             search.Accessible.announce(what);
+            said(what);
         }
     }
 
-    readonly property string answerProblem: {
+    // How the question stands: that it waits, or the whole answer once it has ended. Called as the
+    // progress changes, when what is derived from it (busy) hasn't followed yet.
+    function tell() {
+        if (asker.progress === "waiting") {
+            say(i18n("Waiting for the answer…"));
+        } else if (["done", "cut", "failed"].includes(asker.progress)) {
+            say([asker.text, answerProblem()].filter(part => part !== "").join("\n"));
+        }
+    }
+
+    function answerProblem() {
         switch (asker.progress) {
         case "cut":
             return i18n("The answer got too long and ends here.");
@@ -487,19 +506,27 @@ Kicker.DashboardWindow {
 
         Ask {
             id: asker
-            onProgressChanged: {
-                if (progress === "done") {
-                    win.say(text);
-                } else if (win.answerProblem !== "") {
-                    win.say(text + "\n" + win.answerProblem);
+            onProgressChanged: win.tell()
+            onBusyChanged: {
+                if (!busy) {
+                    justEnded.restart();
                 }
             }
+        }
+
+        // "Stop" has just become "Ask again", perhaps under somebody's finger.
+        Timer {
+            id: justEnded
+            interval: 500
         }
 
         Timer {
             interval: 120000
             running: win.answering && !win.visible
-            onTriggered: asker.forget()
+            onTriggered: {
+                asker.forget();
+                search.text = "";
+            }
         }
 
         // Non-visual helpers live here: the window's default property is mainItem, so
@@ -1098,7 +1125,7 @@ Kicker.DashboardWindow {
                     QQC2.Label {
                         id: problem
                         visible: text !== ""
-                        text: win.answerProblem
+                        text: win.answerProblem()
                         font.pixelSize: 14
                         color: tokens.sub
                         wrapMode: Text.Wrap
@@ -1148,6 +1175,12 @@ Kicker.DashboardWindow {
                         QQC2.Button {
                             id: copyButton
                             visible: asker.text !== "" && !asker.busy
+                            onVisibleChanged: {
+                                // Not activeFocus: Qt has taken that away already.
+                                if (!visible && focus) {
+                                    search.forceActiveFocus();
+                                }
+                            }
                             icon.name: "edit-copy"
                             text: i18n("Copy")
                             focusPolicy: Qt.NoFocus
@@ -1174,7 +1207,7 @@ Kicker.DashboardWindow {
                                 if (asker.busy) {
                                     asker.forget();
                                     search.forceActiveFocus();
-                                } else {
+                                } else if (!justEnded.running) {
                                     win.ask();
                                 }
                             }

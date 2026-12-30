@@ -54,6 +54,21 @@ Item {
             const all = DBus.SessionBus.replies.filter(r => r.message.member === member);
             return all[all.length - 1];
         }
+        // What a screen reader is told from now on.
+        function hears(s) {
+            const heard = [];
+            s.win.said.connect(what => heard.push(what));
+            return heard;
+        }
+        // Right after the end it isn't taken.
+        function patient(s) {
+            const justEnded = Array.from(s.win.mainItem.data).find(o => o.interval === 500);
+            tryVerify(() => !justEnded.running, 5000);
+        }
+        function askAgain(s) {
+            patient(s);
+            mouseClick(button(s, "Ask again"));
+        }
         function press(s, ...keys) {
             for (const key of keys)
                 keyClick(key);
@@ -270,7 +285,9 @@ Item {
             const text = find(s.win.mainItem, i => i.readOnly === true && i.visible);
             compare(text.textFormat, TextEdit.PlainText);
             compare(text.text, "\u{1f305} Air <b>scatters</b> ![x](http://example.invalid/x.png)");
+            const heard = hears(s);
             reply("Read").answer(["", 57, "done", ""]);
+            compare(heard, [text.text]);
             compare(calls("Read").length, 4, "that was all");
             verify(shows(s, "Written by AI on this computer. It can be wrong."));
             verify(button(s, "Copy") && button(s, "Ask again") && !button(s, "Stop"));
@@ -293,11 +310,16 @@ Item {
         }
         function test_failures(data) {
             const s = asked();
+            const heard = hears(s);
             reply("Read").answer(["", 0, "failed", data.tag]);
             verify(shows(s, data.says));
+            compare(heard, [data.says]);
             verify(!shows(s, waiting) && !button(s, "Copy"));
             compare(calls("Read").length, 1);
             mouseClick(button(s, "Ask again"));
+            compare(calls("Ask").length, 1, "that may have been meant for Stop");
+            askAgain(s);
+            compare(heard, [data.says, waiting]);
             compare(calls("Ask").length, 2);
             verify(calls("Ask")[1].arguments[0] !== calls("Ask")[0].arguments[0], "under a name of its own");
             compare(calls("Ask")[1].arguments[1], "why is the sky blue");
@@ -308,11 +330,9 @@ Item {
         // The service ends by itself after a while, and AI may just have been switched off.
         function test_a_service_that_was_just_ending_is_asked_once_more() {
             const s = asked();
-            const said = [];
-            const asker = Array.from(s.win.mainItem.data).find(o => o.progress !== undefined);
-            asker.progressChanged.connect(() => said.push(s.win.answerProblem));
+            const heard = hears(s);
             reply("Read").answer(["", 0, "failed", "gone"]);
-            compare(said.join(""), "", "a screen reader doesn't hear of it");
+            compare(heard, [waiting], "no failure is told");
             compare(calls("Ask").length, 2);
             compare(calls("Ask")[1].arguments[1], "why is the sky blue");
             verify(calls("Ask")[1].arguments[0] !== calls("Ask")[0].arguments[0]);
@@ -334,10 +354,32 @@ Item {
         }
         function test_an_answer_that_ends_early(data) {
             const s = asked();
+            const heard = hears(s);
             reply("Read").answer(["Air", 3, "answering", ""]);
+            compare(heard, [], "not each word");
             reply("Read").answer(data.reply ?? "org.freedesktop.DBus.Error.NoReply", data.reply === null);
             verify(shows(s, "Air") && shows(s, data.says));
+            compare(heard, ["Air\n" + data.says]);
             verify(button(s, "Copy"));
+        }
+
+        function test_an_answer_without_a_word() {
+            const s = asked();
+            reply("Read").answer(["", 0, "done", ""]);
+            verify(shows(s, "The AI on this computer didn't answer."));
+        }
+
+        function test_AI_switched_off_while_the_row_is_chosen() {
+            const s = launcher("fire", ["Firefox"]);
+            press(s, Qt.Key_Down);
+            verify(s.win.askSelected);
+            const asker = Array.from(s.win.mainItem.data).find(o => o.progress !== undefined);
+            asker.look();
+            reply("Get").answer({ value: "inactive" });
+            compare(chosenRow(s), "Firefox");
+            press(s, Qt.Key_Return);
+            compare(calls("Ask").length, 0);
+            compare(s.rows.triggered, ["Firefox"]);
         }
 
         function test_a_service_that_does_not_know_the_question() {
@@ -401,17 +443,36 @@ Item {
             compare(calls("Stop").length, 0);
             reply("Read").answer(["Air", 3, "answering", ""]);
             compare(calls("Read").length, 2);
+            const heard = hears(s);
             s.it.toggle();
             compare(s.field.text, "why is the sky blue");
             verify(shows(s, "Air"));
+            compare(heard, [], "it is still being written");
+            s.win.dismiss();
             reply("Read").answer(["", 3, "done", ""]);
+            compare(heard, [], "nobody is there");
+            s.it.toggle();
+            compare(heard, ["Air"]);
             s.win.dismiss();
             const patience = find(s.win.mainItem, () => false) || Array.from(s.win.mainItem.data).find(o => o.interval === 120000);
             verify(patience.running);
             patience.triggered();
+            compare(s.field.text, "", "and KRunner has forgotten it too");
+            compare(s.runner.query, "");
             s.it.toggle();
-            compare(s.field.text, "");
             verify(!s.win.answering);
+        }
+
+        function test_typing_after_opening_again_is_another_text() {
+            const s = asked();
+            s.win.dismiss();
+            s.it.toggle();
+            tryVerify(() => s.win.active);
+            keyClick("f");
+            keyClick("i");
+            compare(s.field.text, "fi");
+            verify(!s.win.answering);
+            compare(calls("Stop").length, 1);
         }
 
         function test_two_minutes_after_closing_it_ends() {
@@ -447,6 +508,12 @@ Item {
             verify(button(s, "Copy").activeFocus);
             press(s, Qt.Key_Backtab);
             verify(s.field.activeFocus);
+            press(s, Qt.Key_Tab);
+            verify(button(s, "Copy").activeFocus);
+            askAgain(s);
+            verify(s.field.activeFocus, "the button that had the keyboard is gone");
+            reply("Ask").answer([]);
+            reply("Read").answer(["Air", 3, "done", ""]);
             press(s, Qt.Key_Backtab);
             verify(button(s, "Ask again").activeFocus);
             keyClick("n");
@@ -478,6 +545,7 @@ Item {
             const before = view.contentY;
             press(s, Qt.Key_Up);
             verify(view.contentY < before, "from a button, too");
+            patient(s);
             press(s, Qt.Key_Return);
             verify(button(s, "Stop").activeFocus);
             compare(view.contentY, 0, "the next answer from its start");

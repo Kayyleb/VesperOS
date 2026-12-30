@@ -124,6 +124,8 @@ QtObject {
             } else if (now === "failed") {
                 // "gone": the service was ended with everything it knew, as when AI is switched off.
                 fail(why !== "gone" ? why : text === "" ? "off" : "broken");
+            } else if (now === "done" && text === "") {
+                fail("failed");
             } else {
                 progress = now;
                 if (busy) {
