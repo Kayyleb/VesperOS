@@ -274,7 +274,11 @@ locate(grid, '}[key]')
 locate(grid, 'selected = Math.max(0, Math.min(n - 1, selected + step))')
 
 # Kicker registers DashboardWindow without QWindow's revisioned "active" property.
-assert 'onActiveChanged' not in window, 'DashboardWindow has no onActiveChanged in QML'
+# Any item can ask the window through the attached object: "Window.onActiveChanged".
+own = [i for i, t in enumerate(window) if t == 'onActiveChanged' and window[max(0, i - 2):i] != ['Window', '.']]
+assert not own, 'DashboardWindow has no onActiveChanged in QML'
+# The answer that came while the launcher was closed is read out on every opening, not on the first alone.
+locate(field, 'Window.onActiveChanged: win.tellIfActive()')
 scrim = body(window, 'mainItem: MouseArea')
 locate(direct(scrim), 'onClicked: win.dismiss()')
 panel = body(scrim, 'Kirigami.ShadowedRectangle')

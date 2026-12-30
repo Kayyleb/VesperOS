@@ -669,8 +669,9 @@ Kicker.DashboardWindow {
 
                     QQC2.TextField {
                         id: search
-                        // Here, as Plasma's window hides its own "active": with a handler there the launcher
-                        // wouldn't even load.
+                        // Not on the window: Plasma's hides its own "active", and with a handler there the
+                        // launcher wouldn't even load. Nor with windowActive above: as the launcher closes, the
+                        // window stops being active without a word, so on the next opening nothing changes there.
                         Window.onActiveChanged: win.tellIfActive()
                         Layout.fillWidth: true
                         background: null
