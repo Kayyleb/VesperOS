@@ -37,7 +37,11 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
      if there is one, must be new or formatted: an earlier Vesper left there may still hold
      the key that opens the disk. "Replace" and "alongside" are refused on an MBR disk, which
      has room for four primary partitions and now needs two for Vesper; Calamares would find out
-     after it has begun. Manual partitioning can use logical ones;
+     after it has begun. Manual partitioning can use logical ones. Without UEFI, GRUB on a GPT
+     disk needs a small partition with the `bios-grub` flag. Calamares only mentions it and forces
+     GRUB in, into files whose place on the disk it remembers: when they move, the computer no
+     longer starts. So such a plan is refused, with the way to make the partition. So is the flag
+     on a partition that is in use: GRUB goes by the flag alone and would write over it;
    - after mounting: `/` and `/boot` are really mounted, from the planned partitions.
      Calamares only logs a failed mount and goes on.
 4. **After the initrd is made**, a last check on an encrypted install: every initrd has the
@@ -75,5 +79,4 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 ## Not in this change
 
 A graphical passphrase
-screen, a nicer name than `luks-<uuid>` in the question, opening with the TPM. BIOS computers with
-a GPT disk that has no `bios_grub` partition: Calamares only warns in manual mode; not new.
+screen, a nicer name than `luks-<uuid>` in the question, opening with the TPM.

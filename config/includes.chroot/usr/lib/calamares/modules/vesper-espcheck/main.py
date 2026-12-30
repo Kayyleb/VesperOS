@@ -13,6 +13,12 @@
 # - "Replace a partition" or "Install alongside" on a disk with an old partition table (MBR),
 #   which has room for four partitions of the usual kind. Vesper needs two, and Calamares only
 #   finds out that there is no room after it has shrunk or deleted what was there.
+# - A computer without UEFI, and GRUB would go on a disk with a GPT partition table that has no
+#   small "bios-grub" partition for it. Calamares only mentions it (Manual mode) or says nothing,
+#   and forces GRUB in all the same: into files whose place on the disk it remembers. Once they
+#   move, after a repair or a copy of the file system, say, the computer no longer starts.
+# - The same, and the "bios-grub" flag is on a partition with something in it. GRUB goes by the
+#   flag alone and would write over its beginning.
 #
 # It runs twice (0400-installer.hook.chroot checks the order):
 #
@@ -32,11 +38,13 @@
 # replace, alongside or manual). But the Summary page, which nobody can skip, works out the
 # same list and writes it to the installer's log (FillGlobalStorageJob::createPartitionList;
 # the log always has these lines, whatever the debug level). So the first job reads the last
-# list there: each partition's disk, device (empty for a new one), mount point, whether it will
-# be formatted ("claimed"), and "luksMapperName:" for an encrypted one. The build fails if Calamares no longer has those texts (the
-# 0400-installer hook). Without a list, only "Erase disk" goes on, which always makes a new
-# ESP. With one it is checked too: a mount point given to another disk's partition in Manual
-# mode, before going back and choosing "Erase disk" on this one, is still in the plan.
+# list there: each partition's disk, device (empty for a new one), type, file system, mount point,
+# whether it will be formatted ("claimed"), and "luksMapperName:" for an encrypted one. Our patch of Calamares
+# adds each disk's kind of partition table and each partition's bios-grub flag. The build fails if
+# Calamares no longer has those texts (the 0400-installer hook). Without a list, only "Erase
+# disk" goes on, which always makes a new ESP. With one it is checked too: a mount point given to
+# another disk's partition in Manual mode, before going back and choosing "Erase disk" on this
+# one, is still in the plan.
 #
 # Both also check that exactly one partition is /, at most one /boot, and on UEFI exactly one
 # the ESP, and the second that they are the ones mounted under the target. BIOS installs have
@@ -92,6 +100,22 @@ MBR_STEPS = PLAN_AGAIN + (
     "Create an unencrypted ext4 partition of 2 GiB with the mount point /boot, and one with the "
     "mount point /. If the disk is out of primary partitions, make them logical ones."
 )
+BIOS_STEPS = PLAN_AGAIN + (
+    "Besides the other partitions, create one of 8 MiB on {}, \"unformatted\", without a mount "
+    "point, and give it the \"bios-grub\" flag. Or choose another disk under \"Install boot loader "
+    "on\". \"Erase disk\" needs no such partition, but deletes everything on that disk."
+)
+FLAG_STEPS = PLAN_AGAIN + (
+    "Take the \"bios-grub\" flag off that partition. Then create one of 8 MiB on {}, \"unformatted\", "
+    "without a mount point, and give that one the flag. Or, if nothing on the partition is needed any "
+    "more, edit it and choose \"Format\" and \"unformatted\"."
+)
+TABLE_STEPS = PLAN_AGAIN + (
+    "Choose another disk under \"Install boot loader on\", or make a \"New Partition Table\" on {}, "
+    "which deletes everything on it."
+)
+# The type of a partition on the disk that already is one for GRUB.
+BIOS_BOOT = "21686148-6449-6e6f-744e-656564454649"
 
 
 def pretty_name():
@@ -163,7 +187,8 @@ def log_file():
 
 def planned_partitions(log):
     """The last partition list in the log of the running installer: a list of dicts with disk,
-    device, mountPoint, claimed and encrypted. None if there is none, or it can't be understood."""
+    device, type, fs, mountPoint, claimed, encrypted and biosGrub. None if there is none, or it can't be
+    understood."""
     log = log.rpartition("=== START CALAMARES")[2]
     _, found, text = log.rpartition("Building partition information map")
     if not found:
@@ -176,13 +201,28 @@ def planned_partitions(log):
         disk = (re.findall(r'\bpartitions on "([^"\n]*)" *$', before, re.MULTILINE) or [disk])[-1]
         device = re.match(r'"([^"\n]*)" "', block)
         mount_point = re.search(r'^ +mountPoint: : +"([^"\n]*)" *$', block, re.MULTILINE)
+        kind = re.search(r'^ +parttype : +"([^"\n]*)" *$', block, re.MULTILINE)
+        fs = re.search(r'^ +fs: : +"([^"\n]*)" *$', block, re.MULTILINE)
         claimed = re.search(r'^ +claimed : +"(true|false)" *$', block, re.MULTILINE)
-        if not (device and mount_point and claimed):
+        bios_grub = re.search(r'^ +biosGrub: : +"true" *$', block, re.MULTILINE)
+        if not (device and kind and fs and mount_point and claimed):
             return None
         rows.append({"disk": disk, "device": device[1], "mountPoint": mount_point[1],
-                     "claimed": claimed[1] == "true",
+                     "type": kind[1].lower(), "fs": fs[1],
+                     "claimed": claimed[1] == "true", "biosGrub": bool(bios_grub),
                      "encrypted": bool(re.search(r"^ +luksMapperName: :", block, re.MULTILINE))})
     return rows or None
+
+
+def planned_loader(log):
+    """Where GRUB goes on a computer without UEFI, and the kind of partition table that disk will
+    have ("gpt", "msdos"). None for what the log of the running installer doesn't say."""
+    log = log.rpartition("=== START CALAMARES")[2]
+    paths = re.findall(r'\bPCM::setBootLoaderInstallPath "([^"\n]*)" *$', log, re.MULTILINE)
+    path = paths[-1] if paths else None
+    tables = re.findall(r'\bpartition table type "([^"\n]*)" on "([^"\n]*)" *$',
+                        log.rpartition("Building partition information map")[2], re.MULTILINE)
+    return path, {disk: table for table, disk in tables}.get(path)
 
 
 class StillMounted(Exception):
@@ -225,13 +265,13 @@ def device_has_debian_grub(device):
         os.rmdir(directory)
 
 
-def read_plan():
+def read_log():
     try:
         with open(log_file(), encoding="utf-8", errors="replace") as log:
-            return planned_partitions(log.read())
+            return log.read()
     except OSError as error:
         libcalamares.utils.warning("vesper-espcheck@plan: {}".format(error))
-        return None
+        return ""
 
 
 def twice(mount_point, rows):
@@ -286,13 +326,41 @@ def check_plan(gs, firmware):
     if firmware == "efi" and not esp_mount:
         return refuse("The installer didn't say where the EFI partition goes.")
     choice = (gs.value("partitionChoices") or {}).get("install")
-    plan = read_plan()
+    log = read_log()
+    plan = planned_partitions(log)
     if plan is None:
         if choice == "erase":
             libcalamares.utils.debug("vesper-espcheck@plan: erasing the disk makes new partitions")
             return None
         return refuse("Vesper couldn't check which partitions the installer would use.")
-    return check_plan_system(plan, choice) or (check_plan_esp(plan, esp_mount) if firmware == "efi" else None)
+    return check_plan_system(plan, choice) or (
+        check_plan_esp(plan, esp_mount) if firmware == "efi" else check_plan_bios(plan, *planned_loader(log)))
+
+
+def check_plan_bios(plan, loader, table):
+    # Somebody may choose to install no boot loader, or to put it into a partition.
+    if loader is not None and not loader.startswith("/dev/"):
+        return None
+    if table is None:
+        return refuse("Vesper couldn't check the disk that the computer would start from.", PLAN_AGAIN)
+    if table in ("", "none"):  # "none": a file system on the whole disk
+        return refuse("The boot loader would go on {}, which has no partition table.".format(loader),
+                      TABLE_STEPS.format(loader))
+    if table != "gpt":
+        return None
+    flagged = [p for p in plan if p["disk"] == loader and p["biosGrub"]]
+    for p in flagged:
+        # An existing one that already is GRUB's has no file system that Calamares knows.
+        empty = p["fs"] == "unformatted" or p["fs"] == "unknown" and p["type"] == BIOS_BOOT
+        if p["mountPoint"] or not empty:
+            name = p["device"] or p["mountPoint"] or "to be created on " + loader
+            return refuse("The partition {} has the \"bios-grub\" flag, but it may hold something else. The boot "
+                          "loader would write over it.".format(name), FLAG_STEPS.format(loader))
+    if not flagged:
+        return refuse("The disk {} has no \"bios-grub\" partition. This computer needs one to start from a disk with "
+                      "this kind of partition table (GPT). It might start at first, and stop starting "
+                      "later.".format(loader), BIOS_STEPS.format(loader))
+    return None
 
 
 def check_plan_esp(plan, esp_mount):
