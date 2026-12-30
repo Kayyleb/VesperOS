@@ -42,9 +42,11 @@ with an Index page) plus Fedora's defaults and macOS-style polish. The look is o
 
 ## Status
 
-Scaffold only. Nothing has been built or booted yet. Expect fixes to package names and
-live-build options on the first real build. The first job is Milestone 0 in
-`docs/ROADMAP.md`: get `make iso` to succeed, boot it in QEMU, and reach the desktop.
+The image is built and started in a virtual machine on every push that changes more than docs or
+the website. On `main`, and when a change touches the installer or the startup, it is installed
+there too. `README.md` says what works, `docs/ARCHITECTURE.md` how it fits together, and
+`docs/ROADMAP.md` which groups of issues and which steps come next: first a test release, then
+version 1.
 
 ## How we work
 
