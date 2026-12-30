@@ -21,7 +21,7 @@ this one stopped.
 "done", which is the last line}. If nobody reads it any more, the download stops.
 
 Standard error says what is wrong, and the command ends with 0 if all is well, 2 for a wrong command
-line, 3 if the network or the server is the reason (trying again later helps), 4 if there isn't enough
+line, 3 if there is no connection or the server has a problem (trying again later helps), 4 if there isn't enough
 room, 5 if a download or removal is running already, 130 if it was stopped, 1 for anything else.
 
 Files: ~/.local/share/vesper/ai-models (or $XDG_DATA_HOME/vesper/ai-models).
@@ -142,6 +142,15 @@ def current():
     return None
 
 
+def named():
+    """The files that current.json names, whole or not."""
+    try:
+        files = json.loads((folder() / "current.json").read_text(encoding="utf-8"))["files"]
+        return [str(entry["file"]) for entry in files.values()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 def settle(path):
     """Have the disk really hold it, so that a power cut can't leave a name without the content."""
     handle = os.open(path, os.O_RDONLY)
@@ -225,7 +234,7 @@ def receive(model, tell):
                 start += len(block)
                 if start > model.size:
                     file.truncate(0)
-                    raise Problem(f"The server sent another file than {model.name}. Nothing of it is used.", 3)
+                    raise Problem(f"The server sent another file than {model.name}. Nothing of it is used.")
                 rest = memoryview(block)
                 while rest:
                     try:
@@ -263,7 +272,7 @@ def fetch(model, tell):
                 if error.code == 416:  # "no such part": what is here can't be of this file
                     part(model).unlink()
                 elif error.code not in (408, 429) and error.code < 500:
-                    raise Problem(f"The server doesn't give us {model.name} (error {error.code}).", 3) from None
+                    raise Problem(f"The server doesn't give us {model.name} (error {error.code}).") from None
                 why = f"the server has a problem (error {error.code})"
             except (HTTPException, OSError) as error:
                 if isinstance(error, OSError) and error.filename:
@@ -284,7 +293,7 @@ def fetch(model, tell):
             break
         part(model).unlink()
         if fresh:
-            raise Problem(f"What the server sent isn't the {model.name} on our list. Nothing of it is used.", 3)
+            raise Problem(f"What the server sent isn't the {model.name} on our list. Nothing of it is used.")
         most, fresh = 0, True  # Perhaps the piece from an earlier time was bad: once more from the start.
     settle(part(model))
     part(model).replace(place(model))
@@ -337,10 +346,9 @@ def command_get(models, tier, progress):
                 done += model.size
             else:
                 missing.append(model)
-        # Pieces of other files are of no use any more. What is in use stays until the end.
-        now = current()
-        old = [entry["file"] for entry in now["files"].values()] if now else []
-        clean(old + ["current.json"] + [name for m in needed for name in (place(m).name, part(m).name)])
+        # Pieces of other files are of no use any more. What is in use stays until the end,
+        # also if only one of the two models is still whole.
+        clean(named() + ["current.json"] + [name for m in needed for name in (place(m).name, part(m).name)])
         to_come = sum(m.size - min(m.size, size_of(part(m))) for m in missing)
         free = shutil.disk_usage(folder()).free
         if missing and free < to_come + KEEP_FREE:

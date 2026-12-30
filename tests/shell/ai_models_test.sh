@@ -149,7 +149,7 @@ class Models(unittest.TestCase):
     def test_the_old_tier_stays_until_all_is_checked(self):
         self.run_tool("get", "basic")
         bad = Server([lambda data, start: answer(b"x" * len(data), start)])
-        self.refused("get", "standard", server=bad, words="isn't the medium on our list", code=3)
+        self.refused("get", "standard", server=bad, words="isn't the medium on our list")
         self.in_use("basic", "embed", "small")
         self.assertEqual(self.files(), ["current.json", "embed.gguf", "small.gguf"])
         # A stop at the worst moment: all is there, but nothing says yet that it is used.
@@ -259,7 +259,7 @@ class Models(unittest.TestCase):
         self.folder.mkdir(parents=True)
         tool.part(tool.read_list(self.list.read_text())[0]).write_bytes(b"y" * 1000)
         server = Server([lambda data, start: answer(b"x" * len(data), start)] * 9)
-        self.refused("get", "basic", server=server, words="isn't the embed on our list", code=3)
+        self.refused("get", "basic", server=server, words="isn't the embed on our list")
         self.assertEqual(server.asked, [("embed", 1000), ("embed", 0)])
 
     def test_a_damaged_model_is_brought_again(self):
@@ -271,6 +271,17 @@ class Models(unittest.TestCase):
             self.run_tool("get", "basic", server=server)
             self.assertEqual(server.asked, [("small", 0)])
             self.in_use("basic", "embed", "small")
+
+    def test_a_repair_costs_no_good_model(self):
+        """One of two is damaged, another tier is wanted, and there is no network."""
+        for damage in (b"x" * 3000, b"x"):
+            self.run_tool("get", "basic")
+            (self.folder / tool.current()["files"]["embedding"]["file"]).write_bytes(damage)
+            self.refused("get", "standard", server=Server([TimeoutError()] * 9), words="no connection", code=3)
+            self.assertIn("small.gguf", self.files())
+            server = Server()
+            self.run_tool("get", "basic", server=server)
+            self.assertEqual(server.asked, [("embed", 0)])
 
     def test_a_power_cut_finds_nothing_half_done(self):
         """Each file is really on the disk before it gets the name that counts."""
@@ -303,6 +314,7 @@ class Models(unittest.TestCase):
     def test_what_ends_it(self):
         def error(code):
             return urllib.error.HTTPError("", code, "", {}, None)
+        # Code 3 means that the same may work later. A download that is no use isn't made again and again.
         for faults, words, asked in (([error(404)], "doesn't give us embed (error 404)", 1),
                                      ([error(503)] * 9, "the server has a problem (error 503)", 5),
                                      ([urllib.error.URLError("no name")] * 9, "there is no connection", 5),
@@ -312,7 +324,7 @@ class Models(unittest.TestCase):
                                      ([lambda data, start: answer(data * 9, start, length=len(data))], "sent another file than embed", 1)):
             with self.subTest(words):
                 server = Server(faults)
-                self.refused("get", "basic", server=server, words=words, code=3)
+                self.refused("get", "basic", server=server, words=words, code=1 if asked == 1 else 3)
                 self.assertEqual(len(server.asked), asked)
                 self.assertIsNone(tool.current())
                 self.assertEqual(sum(f.stat().st_size for f in self.folder.iterdir()), 0)
@@ -393,8 +405,9 @@ class Models(unittest.TestCase):
         self.run_tool("get", "basic")
         note = self.folder / "current.json"
         good = note.read_text()
-        for bad in ("", "[]", "{", '{"tier": "basic"}', '{"tier": "basic", "files": {"embedding": 1, "language": 2}}'):
+        for bad in ("", "[]", "{", '{"tier": "basic"}', '{"tier": "basic", "files": {"embedding": 1, "language": 2}}', '{"files": []}'):
             note.write_text(bad)
+            self.assertEqual(tool.named(), [], bad)
             self.assertIsNone(tool.current(), bad)
             self.assertEqual(self.run_tool("list")[0], 0)
         self.run_tool("get", "basic", server=Server([AssertionError("nothing to download")]))
