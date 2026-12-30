@@ -112,20 +112,25 @@ mkdir -p /dev/disk/by-id
 ln -s ../../otherdisk /dev/disk/by-id/ata-Other_1
 ln -s ../../testdisk /dev/disk/by-id/ata-Test_2
 ln -s ../../testdisk /dev/disk/by-id/wwn-0x2
-writes_grub() { # FIRMWARE DISK: the installer's step; what it runs, with debconf for real
+writes_grub() { # FIRMWARE DISK [CODE]: the installer's step; what it runs, with debconf for real, or ending with CODE
 	echo PURGE | debconf-communicate grub-pc >/dev/null 2>&1 || :
-	python3 - "$module" "$1" "$2" >"$work/ran" <<'PY' || fail "the boot loader's step fails"
+	python3 - "$module" "$1" "$2" "${3:-}" >"$work/ran" <<'PY' || fail "the boot loader's step fails"
 import importlib.util, subprocess, sys, types
-module, firmware, disk = sys.argv[1:]
+module, firmware, disk, code = sys.argv[1:]
 values = {"bootLoader": {"installPath": disk or None}, "partitions": [{"mountPoint": "/", "fs": "ext4"}]}
 def run(command, stdin="", timeout=0):
     print(*command)
-    return subprocess.run(command, input=stdin, text=True).returncode if command[0] == "debconf-set-selections" else 0
+    if command[0] != "debconf-set-selections":
+        return 0
+    return int(code) if code else subprocess.run(command, input=stdin, text=True).returncode
+def must_run(command, *more):
+    if run(command, *more):
+        raise subprocess.CalledProcessError(1, command)
 lib = types.ModuleType("libcalamares")
 lib.job = types.SimpleNamespace(configuration={"grubInstall": "grub-install", "efiBootloaderId": "vesper"})
 lib.globalstorage = types.SimpleNamespace(value=values.get)
 lib.utils = types.ModuleType("libcalamares.utils")
-vars(lib.utils).update(target_env_call=run, check_target_env_call=run, debug=print, warning=print,
+vars(lib.utils).update(target_env_call=run, check_target_env_call=must_run, debug=print, warning=print,
                        gettext_path=lambda: None, gettext_languages=lambda: None)
 sys.modules.update({"libcalamares": lib, "libcalamares.utils": lib.utils})
 spec = importlib.util.spec_from_file_location("bootloader", module)
@@ -139,6 +144,15 @@ writes_grub bios /dev/testdisk
 [ "$(cat "$work/ran")" = 'grub-install --target=i386-pc --recheck --force /dev/testdisk
 debconf-set-selections' ] || fail "the boot loader's step ran: $(cat "$work/ran")"
 [ "$knows" = /dev/disk/by-id/ata-Test_2 ] || fail "grub-pc knows: $knows"
+# Answered, or an update in a terminal would ask all the same.
+[ "$(echo FGET grub-pc/install_devices seen | debconf-communicate grub-pc)" = '0 true' ] || fail 'grub-pc would still ask'
+# The disk's own name isn't a partition's. And without debconf the installation goes on.
+: >/dev/testdisk1
+ln -s ../../testdisk1 /dev/disk/by-id/ata-Test_2-part1
+writes_grub bios /dev/testdisk1
+[ "$knows" = /dev/disk/by-id/ata-Test_2-part1 ] || fail "for a partition grub-pc knows: $knows"
+writes_grub bios /dev/testdisk 1
+grep -q "^grub-pc doesn't know its disk" "$work/ran" || fail 'it does not say that debconf failed'
 rm -r /dev/disk/by-id
 writes_grub bios /dev/testdisk
 [ "$knows" = /dev/testdisk ] || fail "without a lasting name grub-pc knows: $knows"
@@ -147,7 +161,7 @@ writes_grub bios ''
 [ ! -s "$work/ran" ] && [ -z "$knows" ] || fail "without a boot loader: $knows"
 writes_grub efi ''
 grep -q '^grub-install --target=.*-efi' "$work/ran" && ! grep -q debconf "$work/ran" || fail "with UEFI: $(cat "$work/ran")"
-rm -f /dev/testdisk /dev/otherdisk
+rm -f /dev/testdisk /dev/testdisk1 /dev/otherdisk
 
 apt-get purge -y -qq calamares </dev/null >/dev/null 2>&1
 echo 'calamares: ok'

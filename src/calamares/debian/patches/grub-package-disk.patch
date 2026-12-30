@@ -22,7 +22,7 @@ Last-Update: 2026-12-30
  
 +    :param disk: The disk or partition, as grub-install got it
 +    """
-+    # The name that stays the same when a disk is added, chosen as the package does; or the plain one.
++    # A name that stays the same when a disk is added, of the kind the package uses; or the plain one.
 +    name = disk
 +    links = "/dev/disk/by-id"
 +    for link in sorted(os.listdir(links)) if os.path.isdir(links) else []:
