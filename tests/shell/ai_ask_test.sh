@@ -108,6 +108,9 @@ class Ask(unittest.TestCase):
         self.assertEqual(head.split("\r\n")[0], "POST /v1/chat/completions HTTP/1.1")
         self.assertEqual(set(body), {"stream", "max_tokens", "temperature", "top_p", "messages"})
         self.assertIs(body["stream"], True)
+        self.assertEqual(body["max_tokens"], 700)
+        self.assertIn("connection: close", head.lower())
+        self.assertGreater(self.desk.questions[":1.5", "a"].link.gettimeout(), 300)  # longer than loading may take
         said, question = body["messages"]
         self.assertEqual(question, {"role": "user", "content": "Why is the sky blue?"})
         self.assertEqual((said["role"], said["content"]),
@@ -239,10 +242,50 @@ class Ask(unittest.TestCase):
                 what()
                 until(lambda: self.desk.questions[":1.5", "a"].state == "failed")
                 self.assertEqual(self.read(), ("", 0, "failed", reason.strip()))
+                self.assertEqual(self.desk.questions, {})  # Told once, and forgotten.
         self.desk.ask(":1.5", "a", "?")
         broken(self.service.stream(), piece("Half an ans"))
         until(lambda: self.desk.questions[":1.5", "a"].state == "failed")
         self.assertEqual(self.read(), ("Half an ans", 11, "failed", "broken"))
+
+    def test_it_always_comes_to_an_end(self):
+        for what in ({"socket.socket": OSError("too many open files")}, {"http.client.HTTPConnection": RecursionError()}):
+            [(name, error)] = what.items()
+            with self.subTest(name), mock.patch.object(getattr(tool, name.split(".")[0]) if "http" not in name else
+                                                       tool.http.client, name.split(".")[-1], side_effect=error):
+                self.desk.ask(":1.5", "a", "?")
+                self.assertEqual(self.read()[2], "failed")
+
+    def test_an_answer_without_end(self):
+        self.desk.ask(":1.5", "a", "?")
+        link = self.service.stream()
+        for _ in range(21):
+            send(link, piece("x" * 1000))
+        until(lambda: self.desk.questions[":1.5", "a"].state == "cut")
+        self.assertEqual(self.read()[1], 21000)
+        self.desk.ask(":1.5", "a", "?")  # and a line without one
+        link = self.service.stream()
+        with mock.patch.object(tool, "LONGEST", 5000):
+            send(link, b"data: {" + b"x" * 6000)
+            until(lambda: self.desk.questions[":1.5", "a"].state == "failed")
+
+    def test_a_long_answer_is_not_given_up(self):
+        self.desk.ask(":1.5", "a", "?")
+        now = time.monotonic()
+        with mock.patch.object(tool.time, "monotonic", lambda: now + 14):
+            got = []
+            self.desk.read(":1.5", "a", 0, lambda *found: got.append(found))
+            self.desk.questions[":1.5", "a"].text = "Yes"
+            self.desk.look()
+            self.assertEqual(got, [("Yes", 3, "answering", "")])
+        with mock.patch.object(tool.time, "monotonic", lambda: now + 28):
+            self.assertTrue(self.desk.look())
+            self.desk.read(":1.5", "a", 9, lambda *found: got.append(found))  # beyond the end: nothing new
+            self.assertTrue(self.desk.look())
+            self.assertEqual(len(got), 1)
+            self.desk.questions[":1.5", "a"].state = "done"
+            self.desk.look()
+            self.assertEqual(got[1], ("", 9, "done", ""))
 
     def test_ai_is_off(self):
         self.service.close()
@@ -276,7 +319,7 @@ class Ask(unittest.TestCase):
         ask = unit(UNITS / "vesper-ai-ask.service")
         for line in ("BindReadOnlyPaths=%t/bus -%t/vesper-ai", "PartOf=vesper-ai.socket", "After=vesper-ai.socket", "BusName=" + tool.NAME,
                      "ExecStart=/usr/libexec/vesper-ai-ask", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
-                     "ProtectHome=tmpfs", "LimitCORE=0", "NoNewPrivileges=yes"):
+                     "ProtectHome=tmpfs", "MemoryMax=256M", "LimitCORE=0", "NoNewPrivileges=yes"):
             self.assertIn(line, ask)
         self.assertNotIn("[Install]", ask)  # Only the bus starts it.
         self.assertFalse([line for line in ask if line.startswith(("Requisite", "Condition"))])  # The app would wait 25 s.

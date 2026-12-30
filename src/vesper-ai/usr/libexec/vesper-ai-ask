@@ -13,7 +13,8 @@ The interface org.vesper.Ask1 of /org/vesper/Ask:
                       something, and answers at most ten times a second.
                       States: waiting (for its turn, for the model, or for the first word), answering, done, cut
                       (it got too long) and failed, with a reason: off, no_model, low_memory, too_long (the question),
-                      broken (the answer ended in the middle), failed, gone (there is no such question).
+                      broken (the answer ended in the middle), failed, gone (there is no such question, or not
+                      any more: a failure is told once). "gone" right after asking: ask once more.
   Stop(id)
 
 Only the app that asked can read or stop. Its question ends too when it leaves the bus, or doesn't read for 15
@@ -48,6 +49,7 @@ language of the question, in a few short sentences of plain text, without Markdo
 files or the internet, and you can't do anything on it. If you don't know something, say so. Today is {date}."""
 QUESTION = 2000  # characters
 ANSWER = 700  # tokens, about 500 words
+LONGEST = 20000  # characters, and bytes in a line, should the model's service not keep to that
 LOADING = 330  # seconds without a word from the model's service, which gives up loading after 300
 WAIT = 10  # for something new. The bus itself gives up on a reply after 25.
 UNREAD = 15
@@ -90,7 +92,8 @@ class Question:
 
     def close(self):
         with self.lock:
-            self.link.close()
+            if self.link:
+                self.link.close()
 
     def run(self):
         try:
@@ -104,7 +107,7 @@ class Question:
             return self.close()
         try:
             self.end(*self.answer())
-        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        except Exception:  # Whatever it is, the app has to hear of an end.
             self.end("failed", "broken" if self.text else "failed")
         finally:
             self.close()
@@ -122,7 +125,7 @@ class Question:
         if reply.status != 200:
             why = json.loads(reply.read(65536))["error"]["type"]
             return "failed", why if why in ("low_memory", "no_model") else "failed"
-        for line in reply:
+        while line := reply.readline(LONGEST):
             if not line.startswith(b"data: {"):
                 continue
             piece = json.loads(line[6:])["choices"]
@@ -131,6 +134,8 @@ class Question:
             self.add(piece[0].get("delta", {}).get("content") or "")
             if why := piece[0].get("finish_reason"):
                 return ("done" if why == "stop" else "cut"), ""
+            if len(self.text) > LONGEST:
+                return "cut", ""
         return "failed", "broken" if self.text else "failed"
 
     def add(self, text):
@@ -186,6 +191,8 @@ class Desk:
                 if len(text) > start or state in OVER or now - since >= WAIT:
                     question.reader, question.seen = None, now
                     reply(text[start:], max(start, len(text)), state, question.reason if state in OVER else "")
+                    if state == "failed":  # There is nothing more to say about it.
+                        self.stop(*key)
             elif now - question.seen >= UNREAD:
                 self.stop(*key)
         return bool(self.questions)
@@ -220,15 +227,12 @@ def main():
         timer["leaving"] = GLib.timeout_add_seconds(IDLE if desk.place.exists() else 1, leave)
 
     def leave():
-        """Without the name nobody asks here any more. Who did just before still gets an answer."""
+        """Unless somebody has just asked. Whoever does so between here and the end hears "gone", and asks again."""
         timer["leaving"] = 0
-        name_call("ReleaseName", (NAME,), "(s)")
         while context.pending():
             context.iteration(False)
         if not desk.questions:
-            loop.quit()
-        elif name_call("RequestName", (NAME, 4), "(su)") != 1:
-            loop.quit()
+            loop.quit()  # The bus takes the name back.
         return False
 
     def call(_bus, app, _path, _interface, method, arguments, invocation):

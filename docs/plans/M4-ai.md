@@ -201,7 +201,7 @@ Switched off until somebody chooses AI; nothing asks it yet.
 
 ## Asking from the launcher
 
-In two parts (#199): the service that asks the model is built (`vesper-ai-ask`), the launcher's row comes next.
+In two parts (#199): the service that asks the model (`vesper-ai-ask`), and the launcher's row.
 
 - **The row:** with AI on, the last row under the results says "Ask AI: …" with what was typed, whether or
   not anything was found. Somebody has to go there: with the arrow keys, the pointer or a click. Enter alone
@@ -227,7 +227,7 @@ In two parts (#199): the service that asks the model is built (`vesper-ai-ask`),
     ten times a second, or nothing after 10 s, well within the bus's own limit of 25 s. The states are
     `waiting` (for its turn, the model, or the first word; the server doesn't tell them apart), `answering`,
     `done`, `cut` (it got too long) and `failed`. The reason is a word (`off`, `no_model`, `low_memory`,
-    `too_long`, `broken`, `failed`, and `gone` for a question it doesn't know); the sentences are the launcher's, which can be translated.
+    `too_long`, `broken`, `failed`, and `gone` for a question it doesn't know; right after asking that means: ask once more); the sentences are the launcher's, which can be translated.
   - `Stop(id)`. A question also ends when its app leaves the bus or hasn't read for 15 s. Only the app that
     asked can read or stop. Replies go to it alone, where signals would go to everyone.
   - Turning AI off ends it. Called with AI off, it answers `off` and goes.

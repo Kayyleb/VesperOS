@@ -107,8 +107,7 @@ asker = subprocess.Popen(["/usr/libexec/vesper-ai-ask"])
 wait_for_name(app)
 call(app, "Ask", "(ss)", "c", "Anyone?")
 assert call(app, "Read", "(su)", "c", 0) == ("", 0, "failed", "off")
-call(app, "Stop", "(s)", "c")
-assert asker.wait(10) == 0
+assert asker.wait(10) == 0  # at once, or it wouldn't see AI being switched on
 PY
 rm -r "$run"
 

@@ -21,6 +21,7 @@ BusName=org.vesper.Ask
 ExecStart=/usr/libexec/vesper-ai-ask
 # A crash would leave what people wrote in a file.
 LimitCORE=0
+MemoryMax=256M
 
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
