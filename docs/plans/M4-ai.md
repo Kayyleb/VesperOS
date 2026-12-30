@@ -150,12 +150,15 @@ Switched off until somebody chooses AI; nothing asks it yet.
 - **On and off:** `systemctl --user enable --now vesper-ai.socket` after `vesper-ai-models get`, and
   `disable --now` for off, which ends the server at once, in the middle of an answer too, and frees its memory.
 - **Shut in:** upstream says that the server isn't made for input from strangers, and it will read people's
-  documents. The service has no network, sees no files but the models and its own cache, and none of the
-  session's or the system's other sockets.
-- **Loaded when asked, unloaded 60 s after the last answer.** An open connection alone keeps nothing loaded.
-  An app that hangs up cancels its request. Models are loaded one after the other.
+  documents. The service has no network, sees none of the person's files but the models and its own cache, no
+  other drives, no microphone or camera, and none of the session's or the system's other sockets. The
+  system's own programs and settings (`/usr`, `/etc`) stay readable.
+- **Loaded at the first request, unloaded 60 s after the last connection ends.** The server ends one itself
+  after 5 s without a question. An app that hangs up cancels its request; a load that has begun is finished,
+  for the next question. Models are loaded one after the other.
 - **Memory:** before a load, 4 GiB have to stay free beside the weights and 1 GiB for the rest (an estimate
-  until #191 measures it). If that isn't so, the other model goes first if nobody is using it. Below 4 GiB
+  until #191 measures it). If that isn't so, the other model goes first if nobody is using it and that is
+  enough. Below 4 GiB
   while loaded, the model goes at once. The weights lie in real memory, not mapped from the file, so that
   what is free can be trusted. A model that fits the graphics card with 1 GiB to spare only needs the 1 GiB.
 - **Telling people:** a request that can't be answered gets status 503 with a word for the app (`low_memory`,
@@ -163,7 +166,9 @@ Switched off until somebody chooses AI; nothing asks it yet.
   off in the middle was cut by one of these: asking again gives the reason.
 - **Thinking off,** unless a request asks for it (`chat_template_kwargs`). To be tested with #191: that one such
   request doesn't leave it on for the next.
-- **Not kept:** requests aren't logged, and the server keeps no earlier prompts in memory (`--cache-ram 0`).
+- **Not kept:** requests aren't logged, nor is anything the server prints, since some of its errors quote the
+  request. A crash leaves no memory dump. The server keeps the last text until the model is unloaded, but no
+  store of earlier ones (`--cache-ram 0`).
 - Left out of the first version: a shorter context before unloading, and memory stalls (PSI) as a sign.
 
 ## Background work

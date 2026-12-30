@@ -5,7 +5,8 @@ systemd starts it at the first request (vesper-ai.socket, vesper-ai.service). Th
 $XDG_RUNTIME_DIR/vesper-ai, language.sock and embedding.sock, which only this person can open. Behind each
 is llama.cpp's server with its usual HTTP interface (/v1/chat/completions, /v1/embeddings).
 
-- A model is loaded when a request comes, and unloaded a minute after the last answer. When none is
+- A model is loaded when a request comes, and unloaded a minute after the last connection to it ends.
+  llama.cpp's server ends one itself when nothing has been asked on it for 5 seconds. When no model is
   left, this program ends too.
 - 4 GiB of memory stay free for everything else. If a model doesn't fit, or memory gets short while it
   is loaded, it goes, and requests are answered with status 503 and a reason:
@@ -13,8 +14,9 @@ is llama.cpp's server with its usual HTTP interface (/v1/chat/completions, /v1/e
 - vesper-ai-models says which model is in use (current.json). When a tier has changed, the old model goes
   after its last answer; when the models are removed, at once.
 
-What people write goes through here, but is neither read nor kept, and llama.cpp logs only errors. The unit
-shuts all of it in: no network, no files but the models, none of the session's other sockets.
+What people write goes through here, but is neither read nor kept. llama.cpp's server prints nothing: some of
+its errors quote the request. The unit shuts all of it in: no network, none of the person's files but the
+models, none of the session's other sockets.
 
 Author: Kayyleb
 Created: 2026-12-29
@@ -23,6 +25,7 @@ License: GPL-3.0-or-later
 import json
 import os
 import re
+import select
 import signal
 import socket
 import subprocess
@@ -38,14 +41,18 @@ EXTRA = GIB
 # What stays free on a graphics card, for the desktop.
 CARD_FREE = GIB
 IDLE = 60
+ENDS = 5  # With no model loaded and nobody connected, this program too.
 LOADING = 300
-# An answer comes in pieces. After this long without one it is over, also if the connection stays open.
-PAUSE = 10
+# An app connects to ask something. If nothing comes for this long, the connection is closed.
+SILENT = 5
+# This many connections to a model. More wait to be let in, before this program runs out of files to open.
+LINKS = 64
 SERVER = "/usr/libexec/vesper-llama-server"
 JOBS = {
     # One conversation at a time; requests wait for each other. No thinking unless a request asks for it.
     "language": ["--ctx-size", "8192", "--parallel", "1", "--reasoning", "off"],
-    "embedding": ["--embeddings", "--pooling", "last", "--ctx-size", "8192", "--parallel", "1"],
+    # Texts are taken apart into pieces before they get here; 8192 would take most of EXTRA.
+    "embedding": ["--embeddings", "--pooling", "last", "--ctx-size", "2048", "--parallel", "1"],
 }
 
 
@@ -109,10 +116,8 @@ class Model:
         self.links, self.quiet = set(), 0
 
     def busy(self):
-        return any(link.server and link.busy() for link in list(self.links))
-
-    def quiet_since(self):
-        return max([self.quiet] + [link.last for link in list(self.links)])
+        """Is an app connected to it? The others wait for it to be loaded."""
+        return any(link.server for link in list(self.links))
 
     def stop(self):
         """Unload it. Whoever still waits for its answer gets none. The process is gone when this returns."""
@@ -138,23 +143,26 @@ class Model:
         size = file.stat().st_size
         # On a card that holds all of it, it only passes through the computer's own memory.
         need = EXTRA if card_free() >= size + EXTRA + CARD_FREE else size + EXTRA
-        if available() - need < KEEP_FREE:
-            for other in others:
-                if other.lock.acquire(blocking=False):
-                    try:
-                        if not other.busy():
-                            other.stop()
-                    finally:
-                        other.lock.release()
+        for other in others:
+            if available() - need < KEEP_FREE and other.lock.acquire(blocking=False):
+                try:
+                    # Not for nothing: only if there is enough room without it.
+                    if other.process and not other.busy() and available() + other.size() + EXTRA - need >= KEEP_FREE:
+                        other.stop()
+                finally:
+                    other.lock.release()
         if available() - need < KEEP_FREE:
             raise Refused("low_memory", "There isn't enough free memory for the AI model. Close something big, then try again.")
         self.file = file
         command = [SERVER, "--model", str(file), "--host", str(self.socket), "--offline", "--no-ui", "--no-slots",
                    "--alias", self.job,  # Or answers name the file, and with it the person.
-                   # Into real memory, so that what is free can be seen; and nothing of earlier texts is kept.
+                   # An app that stops in the middle of a request or an answer holds the model this long.
+                   "--timeout", "600",
+                   # Into real memory, so that what is free can be seen; and no store of earlier texts.
                    "--load-mode", "none", "--cache-ram", "0", "--log-verbosity", "1", *JOBS[self.job]]
         try:
-            self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=environment())
+            self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, env=environment())
         except OSError:
             raise Refused("failed", "The program that runs AI models is missing.") from None
         end = time.monotonic() + LOADING
@@ -168,8 +176,16 @@ class Model:
             if self.healthy():
                 return
             time.sleep(0.1)
+        if self.process and self.process.poll() is not None:
+            print(f"{self.job}: llama.cpp's server ended with {self.process.returncode}", file=sys.stderr)
         self.stop()
         raise Refused("failed", "The AI model didn't start.")
+
+    def size(self):
+        try:
+            return self.file.stat().st_size
+        except OSError:
+            return 0
 
     def healthy(self):
         try:
@@ -201,11 +217,16 @@ class Link:
 
     def __init__(self, client):
         self.client, self.server = client, None
-        self.last, self.waiting = time.monotonic(), True
 
-    def busy(self):
-        """An app waits for the answer, or is getting it. An open connection with nothing on it isn't busy."""
-        return self.waiting or time.monotonic() - self.last < PAUSE
+    def asks(self):
+        """Wait for a request. A connection alone loads nothing."""
+        try:
+            self.client.settimeout(SILENT)
+            first = self.client.recv(1, socket.MSG_PEEK)
+            self.client.settimeout(None)
+            return bool(first)
+        except OSError:
+            return False
 
     def cut(self):
         for end in (self.client, self.server):
@@ -215,10 +236,9 @@ class Link:
             except OSError:
                 pass
 
-    def copy(self, source, target, is_request):
+    def copy(self, source, target):
         try:
             while data := source.recv(65536):
-                self.waiting, self.last = is_request, time.monotonic()
                 target.sendall(data)
         except OSError:
             pass
@@ -238,18 +258,22 @@ class Link:
             pass
 
     def run(self, model, others):
-        model.links.add(self)
+        """The connection's whole life. It is one of the model's links already."""
         try:
-            model.open(self, others)
-            back = threading.Thread(target=self.copy, args=(self.server, self.client, False), daemon=True)
-            back.start()
-            self.copy(self.client, self.server, True)
-            back.join()
+            if self.asks():
+                model.open(self, others)
+                back = threading.Thread(target=self.copy, args=(self.server, self.client), daemon=True)
+                back.start()
+                self.copy(self.client, self.server)
+                back.join()
         except Refused as why:
             print(f"{model.job}: {why.kind}", file=sys.stderr)
             self.refuse(why)
+        except RuntimeError:
+            pass  # No room for another thread.
         finally:
-            model.quiet = time.monotonic()
+            if self.server:
+                model.quiet = time.monotonic()
             model.links.discard(self)
             for end in (self.client, self.server):
                 if end:
@@ -266,14 +290,29 @@ def look_after(models, now):
             if not model.process:
                 continue
             file = chosen(model.folder, model.job)
-            quiet = now - model.quiet_since()
             if short:
                 print(f"{model.job}: unloaded, memory is short", file=sys.stderr)
-            if short or not file or not model.busy() and (file != model.file or quiet >= IDLE):
+            if short or not file or not model.busy() and (file != model.file or now - model.quiet >= IDLE):
                 model.stop()
         finally:
             model.lock.release()
     return any(model.process or model.links or model.lock.locked() for model in models)
+
+
+def let_in(one, model, others):
+    """Take the connection that waits at the socket ONE, for MODEL."""
+    try:
+        client, _ = one.accept()
+    except OSError:  # It has gone again, or there are too many open files.
+        time.sleep(0.1)
+        return
+    link = Link(client)
+    model.links.add(link)
+    try:
+        threading.Thread(target=link.run, args=(model, others), daemon=True).start()
+    except RuntimeError:
+        model.links.discard(link)
+        client.close()
 
 
 def main():
@@ -289,20 +328,20 @@ def main():
         place = Path(one.getsockname())
         models.append(Model(place.stem, folder, place.parent))
 
-    def answer(one, model):
-        while True:
-            client, _ = one.accept()
-            link = Link(client)
-            threading.Thread(target=link.run, args=(model, [m for m in models if m is not model]), daemon=True).start()
-
-    for one, model in zip(listening, models):
-        threading.Thread(target=answer, args=(one, model), daemon=True).start()
-    used = time.monotonic()
-    while time.monotonic() - used < 5:
-        time.sleep(1)
-        if look_after(models, time.monotonic()):
-            used = time.monotonic()
-    return 0  # A request that comes now waits in the socket, and systemd starts this again.
+    used = looked = time.monotonic()
+    while True:
+        ready, _, _ = select.select([one for one, model in zip(listening, models) if len(model.links) < LINKS], [], [], 1)
+        now = time.monotonic()
+        for one, model in zip(listening, models):
+            if one in ready:
+                let_in(one, model, [other for other in models if other is not model])
+                used = now
+        if now - looked >= 1:
+            looked = now
+            if look_after(models, now):
+                used = now
+            elif now - used >= ENDS:
+                return 0  # A request that comes now waits in the socket, and systemd starts this again.
 
 
 if __name__ == "__main__":
