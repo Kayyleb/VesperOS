@@ -402,19 +402,28 @@ misses files that maintainer scripts create).
   written. A USB stick with Vesper is the way back (next point).
 - A Vesper that doesn't start any more, whatever the reason: `vesper-repair` in the live session, "Repair
   Vesper" in the launcher (#280). It finishes the update, makes the startup files of every kernel, writes the
-  boot loader as an update of GRUB does (`dpkg-reconfigure`), and makes the menu. What it has to get
+  boot loader and makes the menu. What it has to get
   right, and what people get wrong by hand:
   - an encrypted disk is opened under the name in the system's own `/etc/crypttab`. Under
     another name, `update-initramfs` leaves the passphrase question out of the startup files. It
     looks into each of them afterwards;
   - `/run` of the live session stays outside. With it, packages would start and stop the live
     session's services;
+  - it runs `grub-install` itself. The packages (`dpkg-reconfigure`) say that all is well when the boot
+    loader could not be written, and without UEFI they ask which disk it belongs on (#281). Without
+    UEFI it only writes where GRUB is already, never over Windows' start of the disk;
+  - Ctrl+C or closing the window doesn't stop it in the middle: half a boot loader is worse than an old one;
   - it looks for Vesper without writing anything, because another system on the computer may only
     be asleep. After a power cut `mount -o ro,noload` isn't enough for that: the kernel tidies up all the
     same, without the journal, and breaks the file system. A read-only loop device keeps it
     from that. What can't be read that way is only opened after a yes.
 
   It doesn't mend a damaged file system beyond what each start does (`fsck -p`), and says so.
+  Tried on small Debian 13 machines in QEMU, repaired from a second system: encrypted ones (arm64, UEFI)
+  whose systemd was half updated and whose startup files were gone, also under another name in
+  crypttab; ones whose power was cut in an update and that nobody started in between; and one without
+  UEFI (amd64) without its startup files, menu and GRUB's own files. All started again. Not tried:
+  btrfs, beside Windows, and Vesper's own live session on a real computer.
 
 ### 5. Testing the update path
 

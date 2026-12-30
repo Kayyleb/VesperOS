@@ -10,7 +10,8 @@
 #
 # Only the live session has this command; the installer removes it.
 #
-# Tests set VESPER_REPAIR_LIVE (where the live medium is) and VESPER_REPAIR_LOG.
+# Tests set VESPER_REPAIR_LIVE (where the live medium is), VESPER_REPAIR_LOG and
+# VESPER_REPAIR_FIRMWARE (a folder that is there when the computer started with UEFI).
 #
 # Author: Kayyleb
 # Created: 2026-12-29
@@ -24,6 +25,7 @@ stop() {
 	exit 1
 }
 medium=${VESPER_REPAIR_LIVE:-/run/live/medium}
+firmware=${VESPER_REPAIR_FIRMWARE:-/sys/firmware/efi}
 [ -d "$medium" ] || stop 'This repairs an installed Vesper from the USB stick. Start the computer from the stick, then try again.'
 [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
 
@@ -33,8 +35,11 @@ target=   # where the system is mounted
 opened=   # the name of the disk we opened
 bound=    # what of the live session is mounted in it
 failed=
+told=     # that something is still open
 
-inside() { chroot "$target" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@" </dev/null >>"$log" 2>&1; }
+# ask COMMAND...: run it in the system, for its answer. inside COMMAND...: all it says goes to the log.
+ask() { chroot "$target" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@" </dev/null 2>>"$log"; }
+inside() { ask "$@" >>"$log"; }
 # Close everything again, the last thing first. Never lazily: a disk that is still in use must not
 # look as if it could be switched off.
 close() {
@@ -42,16 +47,18 @@ close() {
 	# Somebody may have stopped it at the passphrase.
 	stty echo 2>/dev/null
 	if [ -n "$target" ]; then
-		sync
-		for folder in boot/efi boot $bound; do
+		for folder in boot/efi boot var $bound; do
 			! mountpoint -q "$target/$folder" || umount -R "$target/$folder" 2>>"$log"
 		done
 		bound=
 		! mountpoint -q "$target" || umount "$target" 2>>"$log"
 		rmdir "$target" 2>>"$log" && target=
 	fi
-	[ -z "$opened" ] || ! cryptsetup close "$opened" 2>>"$log" || opened=
-	[ -z "$target$opened" ]
+	# It isn't open if somebody stopped it just before.
+	[ -z "$opened" ] || { cryptsetup status "$opened" >/dev/null 2>&1 && ! cryptsetup close "$opened" 2>>"$log"; } || opened=
+	[ -n "$target$opened" ] || return 0
+	[ -n "$told" ] || say '' 'The disk is still in use. Shut the computer down from the menu, not with its button.' >&2
+	told=yes
 }
 trap close EXIT
 trap 'exit 130' INT TERM HUP
@@ -80,14 +87,14 @@ attach() {
 }
 is_vesper() { grep -qx 'ID="\{0,1\}vesper"\{0,1\}' "$target/etc/os-release" 2>/dev/null; }
 # look DEVICE: 0 if there is a Vesper on it, 1 if not, 2 if that can't be told without changing the disk:
-# after a power cut the newest changes are only in the file system's journal.
+# after a power cut the newest changes are only in the file system's journal, or it is damaged.
 # It writes nothing, or another system that is only asleep could lose files. "ro,noload" isn't enough
 # for that: the kernel tidies up all the same, and with the journal left out that does harm. Through a
 # read-only loop device it can't.
 look() {
 	case $(field "$1" FSTYPE) in
 	ext4) attach "$1" ro,noload,loop || return 2 ;;
-	btrfs) attach "$1" ro,rescue=nologreplay || return 1 ;;
+	btrfs) attach "$1" ro,rescue=nologreplay || return 2 ;;
 	*) return 1 ;;
 	esac
 	found=1
@@ -133,7 +140,9 @@ else
 fi
 # shellcheck disable=SC2086 # a list of names without spaces
 set -- $choices
-[ $# -gt 0 ] || stop 'No installed Vesper was found.'
+[ $# -gt 0 ] || stop 'No installed Vesper was found.' \
+	'It can be on a partition with ext4 or btrfs, encrypted or not. If it should be there, the disk may be' \
+	'damaged, or the computer may not see it: look for it in Files.'
 if [ $# -gt 1 ]; then
 	say '' 'There is more than one that could be it:'
 	n=0
@@ -159,15 +168,23 @@ if [ "$(field "$partition" FSTYPE)" = crypto_LUKS ]; then
 	say '' "$(describe "$partition") is encrypted."
 	passphrase=
 	# The terminal shows nothing of it, and it is never an argument others could see.
-	unlock() { printf '%s' "$passphrase" | cryptsetup open --key-file=- "$partition" "$name" 2>>"$log" && opened=$name; }
-	while [ -z "$opened" ]; do
+	unlock() {
+		opened=$name
+		printf '%s' "$passphrase" | cryptsetup open --key-file=- "$partition" "$name" 2>>"$log"
+	}
+	while :; do
 		printf 'Its passphrase (nothing is shown while you type; nothing at all to stop): '
 		stty -echo 2>/dev/null
 		IFS= read -r passphrase || passphrase=
 		stty echo 2>/dev/null
 		say ''
 		[ -n "$passphrase" ] || stop 'Stopped. Nothing was changed.'
-		unlock || say "That didn't open it. Check Caps Lock and the keyboard layout, and try again."
+		unlock
+		case $? in
+		0) break ;;
+		2) say "That didn't open it. Check Caps Lock and the keyboard layout, and try again." ;;
+		*) stop "$partition can't be opened, and not because of the passphrase. Nothing was changed. The details are in $log." ;;
+		esac
 	done
 	root=/dev/mapper/$name
 fi
@@ -175,8 +192,8 @@ look "$root"
 case $? in
 0) say '' "Vesper is on $(describe "$partition")." ;;
 1) stop "There is no Vesper on $(describe "$partition"). Nothing was changed." ;;
-2) say '' "$(describe "$partition") was in use when the computer went off, so it can't be read yet." \
-	'It may be the Vesper that does not start. If it is another system, say no.' ;;
+2) say '' "$(describe "$partition") can't be read without tidying up its file system first, as after a power cut." \
+	"It may be the Vesper that doesn't start. If it is another system, say no." ;;
 esac
 say \
 	'The repair finishes an update that was cut off, and makes everything new that the start needs.' \
@@ -191,11 +208,20 @@ echo '== file system' >>"$log"
 # 0: fine; 1 to 3: mended. More is nothing to decide here.
 fsck -T -p "$root" >>"$log" 2>&1 </dev/null
 [ $? -lt 4 ] || stop "The file system on $partition is damaged, and this command can't mend that." \
-	'Copy your files to another disk first: open the partition in Files.' "The details are in $log."
+	'Copy your files to another disk: open the partition in Files. Then install Vesper again.' "The details are in $log."
 attach "$root" rw || stop "$partition can't be opened for changes. The details are in $log."
 is_vesper || stop "There is no Vesper on $(describe "$partition"). Only its file system was tidied up, as at every start."
 if [ -n "$uuid" ]; then
-	wanted=$(awk -v uuid="UUID=$uuid" '$2 == uuid { print $1; exit }' "$target/etc/crypttab")
+	wanted=
+	while read -r listed device _; do
+		case $listed in '' | '#'*) continue ;; esac
+		# Somebody may have written it in another way than the installer does.
+		device=$(findfs "$device" 2>/dev/null) || continue
+		if [ "$(readlink -f "$device")" = "$(readlink -f "$partition")" ]; then
+			wanted=$listed
+			break
+		fi
+	done <"$target/etc/crypttab"
 	[ -n "$wanted" ] || stop "Vesper's own list of encrypted disks (/etc/crypttab) doesn't name $partition. Without that it can't start."
 	if [ "$wanted" != "$name" ]; then
 		{ umount "$target" && cryptsetup close "$name"; } 2>>"$log" || stop "$partition can't be closed. The details are in $log."
@@ -208,52 +234,96 @@ if [ -n "$uuid" ]; then
 fi
 # Not /run: with it, packages would start and stop services of the live session.
 for folder in dev proc sys; do
-	mount --rbind --make-rslave "/$folder" "$target/$folder" 2>>"$log" || stop "The details are in $log."
 	bound="$folder $bound"
+	mount --rbind --make-rslave "/$folder" "$target/$folder" 2>>"$log" ||
+		stop "The live session's /$folder can't be used in it, so nothing was repaired. The details are in $log."
 done
-for folder in /boot /boot/efi; do
-	inside findmnt --fstab "$folder" || continue
-	inside mount "$folder" || stop "Vesper's $folder can't be opened, so nothing more was done. The details are in $log."
+for folder in /var /boot /boot/efi; do
+	device=$(ask findmnt --fstab -nro SOURCE "$folder") || continue
+	# As at every start, too.
+	fsck -T -p "$(findfs "$device" 2>/dev/null || echo "$device")" >>"$log" 2>&1 </dev/null
+	inside mount "$folder" || stop "Vesper's $folder can't be opened, so nothing was repaired. The details are in $log."
 done
+[ -s "$target/var/lib/dpkg/status" ] || stop "Vesper's list of installed programs is missing, so nothing was repaired." \
+	'Copy your files to another disk: open the partition in Files. Then install Vesper again.'
 
-# 4. The repair.
+# 4. The repair. A boot loader that is written only half is worse than an old one, so Ctrl+C and closing the
+# window don't stop anything from here on; what runs in the system inherits that.
+trap '' INT TERM HUP
+say "Don't switch the computer off now."
 finish_update() {
 	# An earlier start may have given up on it.
 	inside rm -f /var/lib/vesper/finish-updates.failed
-	! inside /usr/lib/vesper/finish-updates check || inside /usr/lib/vesper/finish-updates
+	inside /usr/lib/vesper/finish-updates check
+	case $? in
+	0) inside /usr/lib/vesper/finish-updates ;;
+	1) ;; # nothing to finish
+	*) return 1 ;;
+	esac
+}
+# startup_file VERSION: for one kernel
+startup_file() {
+	inside update-initramfs -c -k "$1" || return 1
+	[ -n "$uuid" ] || return 0
+	inside sh -c 'unmkinitramfs "$1" /tmp/vesper-repair && grep -qs "^$2[[:space:]]" /tmp/vesper-repair/cryptroot/crypttab /tmp/vesper-repair/main/cryptroot/crypttab' \
+		sh "/boot/initrd.img-$1" "$name"
+	asks=$?
+	inside rm -rf /tmp/vesper-repair
+	[ "$asks" = 0 ] || echo "initrd.img-$1 doesn't know the encrypted disk" >>"$log"
+	return $asks
 }
 startup_files() {
+	result=1
 	for kernel in "$target"/boot/vmlinuz-*; do
+		# dpkg leaves such names behind when it is cut off.
+		case $kernel in *.dpkg-*) continue ;; esac
 		[ -e "$kernel" ] || return 1
-		version=${kernel##*/vmlinuz-}
-		inside update-initramfs -c -k "$version" || return 1
-		if [ -n "$uuid" ]; then
-			inside sh -c 'unmkinitramfs "$1" /tmp/vesper-repair && grep -rqs "$2" /tmp/vesper-repair/cryptroot/crypttab /tmp/vesper-repair/main/cryptroot/crypttab' \
-				sh "/boot/initrd.img-$version" "$uuid"
-			asks=$?
-			inside rm -rf /tmp/vesper-repair
-			[ "$asks" = 0 ] || { echo "initrd.img-$version doesn't know the encrypted disk" >>"$log"; return 1; }
-		fi
+		[ $result != 1 ] || result=0
+		# One that doesn't work must not keep the others from starting.
+		startup_file "${kernel##*/vmlinuz-}" || result=2
 	done
+	return $result
 }
+# shellcheck disable=SC2016 # dpkg-query fills it in, not the shell
+installed() { [ "$(ask dpkg-query -W -f '${db:Status-Status}' "$1")" = installed ]; }
+# Not through the packages (dpkg-reconfigure): they say that all is well when the boot loader could not be
+# written, and without UEFI they ask which disk it belongs on.
 boot_loader() {
-	arch=$(dpkg --print-architecture)
-	written=1
-	for package in "grub-efi-$arch" grub-pc; do
-		[ "$(chroot "$target" dpkg-query -W -f '${db:Status-Status}' "$package" 2>/dev/null)" = installed ] || continue
-		inside dpkg-reconfigure "$package" || return 1
-		written=0
-	done
-	return $written
+	arch=$(ask dpkg --print-architecture)
+	if installed "grub-efi-$arch"; then
+		efi=yes
+		target_name=$arch-efi
+		[ "$arch" != amd64 ] || target_name=x86_64-efi
+		set --
+		case $(ask debconf-show "grub-efi-$arch") in *'force_efi_extra_removable: true'*) set -- --force-extra-removable ;; esac
+		inside grub-install --target="$target_name" "$@"
+	elif installed grub-pc; then
+		disk=$(ask grub-probe --target=disk /boot) || return 1
+		# The start of the disk may belong to another system by now, for example a newer Windows.
+		if ! dd if="$disk" bs=512 count=1 2>>"$log" | LC_ALL=C grep -aq GRUB; then
+			other_loader=$disk
+			return 1
+		fi
+		inside grub-install --target=i386-pc "$disk"
+	else
+		echo 'no boot loader is installed' >>"$log"
+		return 1
+	fi
 }
+efi=
+other_loader=
 try 'Finishing the last update' finish_update
 try 'Making the startup files' startup_files
 try 'Writing the boot loader' boot_loader
 try 'Making the boot menu' inside update-grub
 
 cp "$log" "$target/var/log/vesper-repair.log" 2>/dev/null
-if ! close; then
-	say '' 'The disk is still in use. Shut the computer down from the menu, not with its button.'
+close
+if [ -n "$other_loader" ]; then
+	say '' "Another system starts from $other_loader, so its boot loader was left alone. Vesper can't be started from there."
+elif [ ! -d "$firmware" ] && [ -n "$efi" ]; then
+	say '' 'The stick was started in the old way ("Legacy", "CSM" or "BIOS"), but Vesper starts with UEFI. If the computer' \
+		"doesn't offer Vesper afterwards, choose the stick's UEFI entry in the boot menu and repair it once more."
 fi
 if [ -n "$failed" ]; then
 	stop 'Not everything worked, so Vesper may still not start.' "The details are in $log. It is gone when you switch off." \

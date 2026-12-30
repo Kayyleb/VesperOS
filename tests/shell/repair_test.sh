@@ -3,8 +3,8 @@
 #
 # vesper-repair, which repairs an installed Vesper from the USB stick, on a made-up computer: its
 # disks are folders, and one Python program stands in for lsblk, mount, cryptsetup and the rest. What
-# the command says, what it changes, and that nothing stays open. The repair of a real system that
-# didn't start is described in docs/plans/updates.md.
+# the command says, what it changes, and that nothing stays open. What was tried with real systems
+# is in docs/plans/updates.md.
 #
 # Author: Kayyleb
 # Created: 2026-12-29
@@ -33,8 +33,10 @@ def tree(device): return pc + '/fs/' + devices[device]['fs']
 fault = os.environ.get('FAULT', '')
 if name == 'id': end(0, '0')
 if name == 'stty' and args[0] == '-echo' and fault == 'interrupt': os.kill(os.getppid(), signal.SIGTERM)
-if name in ('sync', 'stty'): end()
-if name == 'dpkg': end(0, 'amd64')
+if name == 'stty': end()
+if name == 'findfs': end(0, state['specs'][args[0]]) if args[0] in state['specs'] else end(1)
+if name == 'readlink': end(0, args[1])
+if name == 'dd': end(0, state['sector'])
 if name == 'findmnt': end(0, '/dev/sdz1')
 if name == 'lsblk':
     options, columns, rest = args[0], None, args[1:]
@@ -47,7 +49,9 @@ if name == 'lsblk':
     end(0, '\n'.join({'MOUNTPOINT': next((t for t, dev, _ in mounts if devices.get(dev) is r), r.get('elsewhere', ''))}.get(columns) or
                      ('' if columns == 'MOUNTPOINT' else str(r.get(columns, columns if columns == 'NAME' else ''))) for r in rows))
 if name == 'mount':
-    if args[0] == '--rbind': mounts.append([args[3], '', 'bind']); end()
+    if args[0] == '--rbind':
+        if fault == 'bind': end(32)
+        mounts.append([args[3], '', 'bind']); end()
     options, device, target = args[1], args[2], args[3]
     if device not in devices or fault == 'mount-' + options: end(32)
     d = devices[device]
@@ -70,13 +74,17 @@ if name == 'umount':
             entry = os.path.join(target, entry); shutil.rmtree(entry) if os.path.isdir(entry) else os.remove(entry)
     end()
 if name == 'dumpe2fs': end(0, 'Filesystem features:      has_journal ' + ('needs_recovery ' if devices[args[1]].get('dirty') else '') + 'extent')
-if name == 'fsck': end(4 if fault == 'fsck' else 1)
+if name == 'fsck': end(4 if fault == 'fsck' and 'mapper' in args[-1] else 1)
 if name == 'cryptsetup':
     if args[0] == 'luksUUID': end(0, 'u-1')
+    if args[0] == 'status': end(0 if '/dev/mapper/' + args[1] in devices else 4)
     if args[0] == 'open':
+        if fault == 'device': end(4)
         if any('test' in a for a in args): sys.exit('the passphrase is an argument')
         if sys.stdin.read() != 'te st\\': end(2)
-        devices['/dev/mapper/' + args[3]] = {'FSTYPE': 'ext4', 'TYPE': 'crypt', 'fs': 'locked', 'inside': args[2], 'SIZE': '9G', 'NAME': args[3]}; end()
+        devices['/dev/mapper/' + args[3]] = {'FSTYPE': 'ext4', 'TYPE': 'crypt', 'fs': 'locked', 'inside': args[2], 'SIZE': '9G', 'NAME': args[3]}
+        if fault == 'opening': os.kill(os.getppid(), signal.SIGTERM)
+        end()
     if args[0] == 'close':
         device = '/dev/mapper/' + args[1]
         if any(dev == device for _, dev, _ in mounts): end(5)
@@ -86,30 +94,40 @@ if name == 'chroot':
     if args[:2] == ['/usr/bin/env', '-i']: args = [a for a in args[2:] if '=' not in a.split('/')[0]]
     line = ' '.join(args)
     if not any(t == target and o.startswith('rw') for t, _, o in mounts): sys.exit('not mounted: ' + line)
-    if args[0] == 'findmnt': end(0 if args[2] in state['fstab'] else 1)
+    if args[0] == 'findmnt': end(0, 'UUID=' + args[-1]) if args[-1] in state['fstab'] else end(1)
     if args[0] == 'mount':
         if fault == 'boot': end(32)
         mounts.append([target + args[1], '', 'inner']); end()
     if args[0] == 'dpkg-query': end(0, 'installed' if args[-1] == state['loader'] else 'config-files')
-    if line.endswith('finish-updates check'): end(0 if state['unfinished'] else 1)
-    if args[0] == 'update-initramfs' and fault == 'initrd': end(1)
-    if args[0] == 'sh' and fault == 'forgets': end(1)
+    if args[0] == 'dpkg': end(0, state['loader'].split('-')[-1] if 'efi' in state['loader'] else 'amd64')
+    if args[0] == 'debconf-show': end(0, '* grub2/force_efi_extra_removable: ' + state['removable'])
+    if args[0] == 'grub-probe': end(0, '/dev/sda')
+    if args[0] == 'grub-install' and fault == 'loader': end(1)
+    if line.endswith('finish-updates check'):
+        # Ctrl+C reaches every program in the window.
+        if fault == 'late': os.kill(os.getppid(), signal.SIGINT); os.kill(os.getppid(), signal.SIGHUP)
+        end(127 if fault == 'check' else 0 if state['unfinished'] else 1)
+    if line.endswith('finish-updates') and fault == 'update': end(1)
+    if args[0] == 'update-initramfs' and fault == 'initrd' and args[-1] == '6.1': end(1)
+    if args[0] == 'sh' and fault == 'forgets' and '6.1' in args[-2]: end(1)
     end()
 sys.exit('no such command: ' + name)
 END
-for name in dumpe2fs id sync stty dpkg findmnt lsblk mount mountpoint umount fsck cryptsetup chroot; do
+for name in dumpe2fs id stty dd findfs readlink findmnt lsblk mount mountpoint umount fsck cryptsetup chroot; do
 	printf '#!/bin/sh\nexec python3 -I -c "import sys; sys.argv = [\\"%s\\"] + sys.argv[1:]; exec(open(\\"%s\\").read())" "$@"\n' "$name" "$work/fake.py" >"$work/bin/$name"
 	chmod +x "$work/bin/$name"
 done
 # computer DEVICES [KEY=VALUE...]: DEVICES as JSON; the stick is always there, with a system of its own.
 computer() {
 	rm -rf "$work/pc"
-	mkdir -p "$work/pc/medium"
+	mkdir -p "$work/pc/medium" "$work/pc/firmware"
 	for fs in locked plain other btrfs/@; do
-		mkdir -p "$work/pc/fs/$fs/etc" "$work/pc/fs/$fs/boot" "$work/pc/fs/$fs/var/log"
+		mkdir -p "$work/pc/fs/$fs/etc" "$work/pc/fs/$fs/boot" "$work/pc/fs/$fs/var/log" "$work/pc/fs/$fs/var/lib/dpkg"
+		echo 'Package: base-files' >"$work/pc/fs/$fs/var/lib/dpkg/status"
 		echo 'ID=vesper' >"$work/pc/fs/$fs/etc/os-release"
 		echo kernel | tee "$work/pc/fs/$fs/boot/vmlinuz-6.1" >"$work/pc/fs/$fs/boot/vmlinuz-6.2"
-		echo 'luks-u-1 UUID=u-1 none luks' >"$work/pc/fs/$fs/etc/crypttab"
+		echo other >"$work/pc/fs/$fs/boot/vmlinuz-6.2.dpkg-new"
+		printf '%s\n' '# <name> <device>' '#old UUID=u-1 none luks' 'swap UUID=s-1 none swap' 'luks-u-1 UUID=u-1 none luks' >"$work/pc/fs/$fs/etc/crypttab"
 	done
 	echo 'ID=debian' >"$work/pc/fs/other/etc/os-release"
 	: >"$work/pc/calls"
@@ -118,8 +136,10 @@ import json, sys
 devices = {'/dev/sdz1': {'FSTYPE': 'ext4', 'TYPE': 'part', 'PKNAME': 'sdz', 'fs': 'plain', 'SIZE': '8G'}}
 for name, (kind, fs) in json.loads(sys.argv[2]).items():
     devices['/dev/' + name] = {'FSTYPE': kind, 'TYPE': 'part', 'PKNAME': name.rstrip('0123456789'), 'fs': fs, 'SIZE': '9G'}
-state = {'devices': devices, 'mounts': [], 'fstab': ['/boot', '/boot/efi'], 'loader': 'grub-efi-amd64', 'unfinished': True}
-state.update(json.loads(sys.argv[3]) if len(sys.argv) > 3 else {})
+state = {'devices': devices, 'mounts': [], 'fstab': ['/boot', '/boot/efi'], 'loader': 'grub-efi-amd64', 'unfinished': True, 'removable': 'false',
+         'sector': 'xGRUB Geom', 'specs': {'UUID=u-1': '/dev/sda3', '/dev/disk/by-partuuid/p-1': '/dev/sda3', 'UUID=s-1': '/dev/sda9', 'UUID=/var': '/dev/sda4', 'UUID=/boot': '/dev/sda2', 'UUID=/boot/efi': '/dev/sda1'}}
+changes = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+state['specs'].update(changes.pop('specs', {})); state.update(changes)
 json.dump(state, open(sys.argv[1], 'w'))
 END
 }
@@ -129,10 +149,13 @@ repair() {
 	shift
 	code=0
 	# shellcheck disable=SC2059 # the answers have the line ends in them
-	printf "$answers" | PATH="$work/bin:$PATH" PC="$work/pc" TMPDIR="$work" VESPER_REPAIR_LIVE="$work/pc/medium" VESPER_REPAIR_LOG="$work/log" \
+	printf "$answers" | PATH="$work/bin:$PATH" PC="$work/pc" TMPDIR="$work" VESPER_REPAIR_LIVE="$work/pc/medium" VESPER_REPAIR_LOG="$work/log" VESPER_REPAIR_FIRMWARE="$work/pc/firmware" \
 		sh "$command" "$@" >"$work/said" 2>&1 || code=$?
-	# Whatever happened: nothing stays mounted or open.
-	[ -n "${FAULT:-}" ] || python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(bool(s["mounts"]) or any("mapper" in d for d in s["devices"]))' \
+	# Whatever happened: nothing stays mounted or open, and it doesn't only look so ("lazy").
+	! grep -q '^umount.* -[a-zA-Z]*l' "$work/pc/calls" || fail 'a lazy umount'
+	# Nothing is mended that needs a decision.
+	! grep '^fsck' "$work/pc/calls" | grep -v '^fsck -T -p /dev/' || fail 'another fsck'
+	[ "${FAULT:-}" = busy ] || python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(bool(s["mounts"]) or any("mapper" in d for d in s["devices"]))' \
 		"$work/pc/state" || fail 'something stays open'
 	return "$code"
 }
@@ -147,26 +170,34 @@ repair 'no\nte st\\\ny\n' || fail 'an encrypted system'
 says "That didn't open it. Check Caps Lock"
 says 'Vesper is on /dev/sda3, 9G, on Test Disk.'
 says 'Done. Restart the computer without the stick.'
-[ "$(in_system | sed 's/unmkinitramfs.*crypttab sh/LOOK/')" = 'findmnt --fstab /boot
+[ "$(in_system | sed 's/unmkinitramfs.*crypttab sh/LOOK/')" = 'findmnt --fstab -nro SOURCE /var
+findmnt --fstab -nro SOURCE /boot
 mount /boot
-findmnt --fstab /boot/efi
+findmnt --fstab -nro SOURCE /boot/efi
 mount /boot/efi
 rm -f /var/lib/vesper/finish-updates.failed
 /usr/lib/vesper/finish-updates check
 /usr/lib/vesper/finish-updates
 update-initramfs -c -k 6.1
-sh -c LOOK /boot/initrd.img-6.1 u-1
+sh -c LOOK /boot/initrd.img-6.1 luks-u-1
 rm -rf /tmp/vesper-repair
 update-initramfs -c -k 6.2
-sh -c LOOK /boot/initrd.img-6.2 u-1
+sh -c LOOK /boot/initrd.img-6.2 luks-u-1
 rm -rf /tmp/vesper-repair
-dpkg-reconfigure grub-efi-amd64
+dpkg --print-architecture
+dpkg-query -W -f ${db:Status-Status} grub-efi-amd64
+debconf-show grub-efi-amd64
+grub-install --target=x86_64-efi
 update-grub' ] || fail "in the system it ran: $(in_system)"
 ran 'cryptsetup open --key-file=- /dev/sda3 luks-u-1'
 ! grep -q 'te st' "$work/log" "$work/said" || fail 'the passphrase is in the log or on the screen'
 [ "$(grep -c '^stty -echo' "$work/pc/calls")" = 2 ] && [ "$(grep ^stty "$work/pc/calls" | tail -n 1)" = 'stty echo' ] || fail 'the passphrase shows, or nothing does afterwards'
 ! grep -q 'still in use' "$work/said" || fail 'it says that the disk is in use'
 ! grep -q 'rbind.*/run' "$work/pc/calls" || fail "the live session's /run is in the system"
+[ "$(grep ^fsck "$work/pc/calls")" = 'fsck -T -p /dev/mapper/luks-u-1
+fsck -T -p /dev/sda2
+fsck -T -p /dev/sda1' ] || fail 'not every file system is looked at'
+! grep -q 'stick was started\|Another system' "$work/said" || fail 'it warns without a reason'
 [ -s "$work/pc/fs/locked/var/log/vesper-repair.log" ] || fail 'the system has no log of it'
 
 # Its own name for the disk: without it, the new startup files wouldn't ask for the passphrase.
@@ -174,6 +205,12 @@ computer '{"sda3": ["crypto_LUKS", ""]}'
 echo 'cryptroot UUID=u-1 none luks' >"$work/pc/fs/locked/etc/crypttab"
 repair 'te st\\\ny\n' || fail 'another name for the disk'
 [ "$(grep -c '^mount -o rw /dev/mapper/cryptroot' "$work/pc/calls")" = 1 ] || fail 'it is not opened under its name'
+[ "$(in_system | grep -cF 'grep -qs "^$2[[:space:]]" /tmp/vesper-repair/cryptroot/crypttab')" = 2 ] &&
+	[ "$(in_system | grep -c '/boot/initrd.img-6.* cryptroot$')" = 2 ] || fail "it doesn't look for that name"
+computer '{"sda3": ["crypto_LUKS", ""]}'
+echo 'mine /dev/disk/by-partuuid/p-1 none luks' >"$work/pc/fs/locked/etc/crypttab"
+repair 'te st\\\ny\n' || fail 'a disk named in another way'
+ran 'cryptsetup open --key-file=- /dev/sda3 mine'
 computer '{"sda3": ["crypto_LUKS", ""]}'
 echo '# nothing' >"$work/pc/fs/locked/etc/crypttab"
 if repair 'te st\\\ny\n'; then fail 'a system that has no line for the disk'; fi
@@ -184,17 +221,48 @@ echo 'PASS: an encrypted system, under its own name'
 computer '{"sda1": ["ext4", "other"], "sda2": ["ext4", "plain"]}' '{"unfinished": false, "loader": "grub-pc", "fstab": []}'
 repair 'y\n' || fail 'a system without encryption'
 says 'Vesper is on /dev/sda2'
-[ "$(in_system | grep -v ^findmnt)" = 'rm -f /var/lib/vesper/finish-updates.failed
+[ "$(in_system | grep -v '^findmnt\|^dpkg')" = 'rm -f /var/lib/vesper/finish-updates.failed
 /usr/lib/vesper/finish-updates check
 update-initramfs -c -k 6.1
 update-initramfs -c -k 6.2
-dpkg-reconfigure grub-pc
+grub-probe --target=disk /boot
+grub-install --target=i386-pc /dev/sda
 update-grub' ] || fail "in the system it ran: $(in_system)"
 # "loop" matters: without it the kernel tidies up on the disk itself, although it is mounted read-only.
 [ "$(grep '^mount.*/dev/sda1' "$work/pc/calls" | cut -d ' ' -f 1-4)" = 'mount -o ro,noload,loop /dev/sda1' ] || fail 'the other system may have been changed'
 computer '{"sda2": ["btrfs", "btrfs"]}'
 repair 'y\n' || fail 'btrfs'
+grep -q '^mount -o ro,rescue=nologreplay /dev/sda2' "$work/pc/calls" || fail 'btrfs may be changed by looking'
 ran "$(grep '^mount -o rw,subvol=@ /dev/sda2' "$work/pc/calls")"
+
+# The boot loader. Windows was installed later, without UEFI: its start of the disk stays.
+computer '{"sda2": ["ext4", "plain"]}' '{"loader": "grub-pc", "sector": "Missing operating system"}'
+if repair 'y\n'; then fail "Windows' start of the disk: all is well"; fi
+says "Another system starts from /dev/sda, so its boot loader was left alone."
+! in_system | grep -q grub-install || fail "it overwrote Windows' start of the disk"
+# The stick was started without UEFI.
+computer '{"sda2": ["ext4", "plain"]}'
+rmdir "$work/pc/firmware"
+repair 'y\n' || fail 'the stick without UEFI'
+says "choose the stick's UEFI entry"
+computer '{"sda2": ["ext4", "plain"]}' '{"loader": "grub-pc"}'
+rmdir "$work/pc/firmware"
+repair 'y\n' || fail 'all without UEFI'
+! grep -q 'UEFI entry' "$work/said" || fail 'it asks for UEFI on a computer without'
+computer '{"sda2": ["ext4", "plain"]}' '{"loader": "grub-efi-arm64", "removable": "true"}'
+repair 'y\n' || fail 'arm64'
+in_system | grep -qx 'grub-install --target=arm64-efi --force-extra-removable' || fail "the boot loader: $(in_system)"
+computer '{"sda2": ["ext4", "plain"]}' '{"loader": "none"}'
+if repair 'y\n'; then fail 'no boot loader: all is well'; fi
+# /var on a partition of its own; and a system without a list of programs.
+computer '{"sda2": ["ext4", "plain"]}' '{"fstab": ["/var"]}'
+repair 'y\n' || fail '/var of its own'
+in_system | grep -qx 'mount /var' || fail '/var is not there'
+computer '{"sda2": ["ext4", "plain"]}'
+: >"$work/pc/fs/plain/var/lib/dpkg/status"
+if repair 'y\n'; then fail 'no list of programs: all is well'; fi
+says 'list of installed programs is missing'
+echo 'PASS: the boot loader, and where the rest of the system is'
 
 # After a power cut it can't be read without a change, so somebody has to say yes first.
 # dirty DEVICE HOW: "mount", it can't be opened; "read", the file that says what it is can't be read.
@@ -208,7 +276,7 @@ for how in mount read; do
 	computer '{"sda2": ["ext4", "plain"]}'
 	dirty /dev/sda2 $how
 	repair 'y\n' || fail "after a power cut ($how)"
-	says '/dev/sda2, 9G, on Test Disk was in use when the computer went off'
+	says "/dev/sda2, 9G, on Test Disk can't be read without tidying up its file system first"
 	says 'Done.'
 	computer '{"sda2": ["ext4", "plain"]}'
 	dirty /dev/sda2 $how
@@ -228,7 +296,7 @@ repair 'y\n' || fail 'beside a disk for files'
 says 'Vesper is on /dev/sda2'
 
 # Two that could be it.
-computer '{"sda2": ["ext4", "plain"], "sdb3": ["crypto_LUKS", ""]}'
+computer '{"sda2": ["ext4", "plain"], "sdb3": ["crypto_LUKS", ""]}' '{"specs": {"UUID=u-1": "/dev/sdb3"}}'
 repair '2\nte st\\\ny\n' || fail 'the second of two'
 says '  1  /dev/sda2, 9G, on Test Disk'
 says '  2  /dev/sdb3, 9G, on Test Disk, encrypted'
@@ -255,6 +323,10 @@ done
 computer '{"sda3": ["crypto_LUKS", ""]}'
 if repair '\n'; then fail 'no passphrase'; fi
 untouched 'no passphrase'
+computer '{"sda3": ["crypto_LUKS", ""]}'
+if repair 'wrong\n\n'; then fail 'given up'; fi
+untouched 'given up'
+! grep -q 'still in use' "$work/said" || fail 'it says that a disk is open that never was'
 computer '{"sda1": ["ext4", "other"], "sda2": ["ntfs", "other"]}'
 if repair 'y\n'; then fail 'nothing there'; fi
 says 'No installed Vesper was found.'
@@ -284,16 +356,30 @@ code=0
 FAULT=interrupt repair 'te st\\\ny\n' || code=$?
 [ "$code" = 130 ] && [ "$(grep ^stty "$work/pc/calls" | tail -n 1)" = 'stty echo' ] || fail "ended at the passphrase: code $code"
 untouched 'ended at the passphrase'
+# Just while the disk is opened.
+computer '{"sda3": ["crypto_LUKS", ""]}'
+if FAULT=opening repair 'te st\\\ny\n'; then fail 'ended while opening'; fi
+untouched 'ended while opening'
+# In the middle of the repair nothing ends it.
+computer '{"sda3": ["crypto_LUKS", ""]}'
+FAULT=late repair 'te st\\\ny\n' || fail 'ended in the middle of the repair'
+says 'Done.'
 
 # What goes wrong is said, and the rest is done all the same.
-for case in 'fsck:is damaged' "boot:/boot can't be opened" 'initrd:Not everything worked' 'forgets:Not everything worked' 'busy:still in use'; do
+for case in 'fsck:is damaged' "boot:/boot can't be opened" "bind:/dev can't be used" 'device:not because of the passphrase' \
+	'initrd:Not everything worked' 'forgets:Not everything worked' 'check:Not everything worked' 'update:Not everything worked' \
+	'loader:Not everything worked' 'busy:still in use'; do
 	computer '{"sda3": ["crypto_LUKS", ""]}'
 	code=0
 	FAULT=${case%%:*} repair 'te st\\\ny\n' || code=$?
 	says "${case#*:}"
 	case $case in
-	initrd* | forgets*) ran "$(grep ' update-grub$' "$work/pc/calls")" ;;
-	fsck* | boot*) ! grep -q 'update-initramfs\|update-grub' "$work/pc/calls" || fail "${case%%:*}: it went on" ;;
+	initrd* | forgets* | check* | update* | loader*)
+		[ "$(grep -c 'this did not work' "$work/said")" = 1 ] || fail "${case%%:*}: what didn't work"
+		in_system | grep -qx 'update-initramfs -c -k 6.2' || fail "${case%%:*}: the newest kernel is left out"
+		ran "$(grep ' update-grub$' "$work/pc/calls")"
+		;;
+	fsck* | boot* | bind* | device*) ! grep -q 'update-initramfs\|update-grub' "$work/pc/calls" || fail "${case%%:*}: it went on" ;;
 	esac
 	case $case in busy*) ;; *) [ "$code" = 1 ] || fail "${case%%:*}: code $code" ;; esac
 done
