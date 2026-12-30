@@ -265,9 +265,8 @@ class Ask(unittest.TestCase):
         self.assertEqual(self.read()[1], 21000)
         self.desk.ask(":1.5", "a", "?")  # and a line without one
         link = self.service.stream()
-        with mock.patch.object(tool, "LONGEST", 5000):
-            send(link, b"data: {" + b"x" * 6000)
-            until(lambda: self.desk.questions[":1.5", "a"].state == "failed")
+        send(link, b"data: {".ljust(tool.LONGEST, b"x"))
+        until(lambda: self.desk.questions[":1.5", "a"].state == "failed")
 
     def test_a_long_answer_is_not_given_up(self):
         self.desk.ask(":1.5", "a", "?")

@@ -227,7 +227,8 @@ def main():
         timer["leaving"] = GLib.timeout_add_seconds(IDLE if desk.place.exists() else 1, leave)
 
     def leave():
-        """Unless somebody has just asked. Whoever does so between here and the end hears "gone", and asks again."""
+        """Unless somebody has just asked. Whoever does so between here and the end hears "gone", or
+        has the call fail if there is no time left even for that, and asks again."""
         timer["leaving"] = 0
         while context.pending():
             context.iteration(False)
