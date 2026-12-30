@@ -76,8 +76,8 @@ if encrypted != "everything":
 lib = types.ModuleType("libcalamares")
 lib.job = types.SimpleNamespace(configuration=yaml.safe_load(open(conf)))
 lib.globalstorage = types.SimpleNamespace(value=values.get)
-# The system has no dracut, no plymouth and no mkinitcpio.
-lib.utils = types.SimpleNamespace(target_env_call=lambda command: 1, debug=print, warning=print,
+# The system has plymouth (vesper-startup-screen), and no dracut or mkinitcpio.
+lib.utils = types.SimpleNamespace(target_env_call=lambda command: 0 if "plymouth" in str(command) else 1, debug=print, warning=print,
                                   gettext_path=lambda: None, gettext_languages=lambda: None)
 sys.modules["libcalamares"] = lib
 spec = importlib.util.spec_from_file_location("grubcfg", module)
@@ -95,13 +95,13 @@ gets() {
 }
 is() { said=$(gets); [ "$said" = "$1" ] || fail "GRUB gets: $said, not $1"; }
 settings root
-is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper||5'
+is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 splash loglevel=3|Vesper||5'
 printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="nomodeset loglevel=7"' 'GRUB_TIMEOUT=9' >"$grub/grub"
-is 'nomodeset loglevel=7 cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2|Vesper||9'
+is 'nomodeset loglevel=7 cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 splash|Vesper||9'
 settings everything
-is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper|y|5'
+is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 splash loglevel=3|Vesper|y|5'
 settings nothing
-is 'quiet loglevel=3|Vesper||5'
+is 'quiet splash loglevel=3|Vesper||5'
 
 apt-get purge -y -qq calamares </dev/null >/dev/null 2>&1
 echo 'calamares: ok'

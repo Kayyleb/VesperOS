@@ -171,7 +171,7 @@ def start():
     state["picked"] = False
     state["tablet"] = ("virtio-tablet-pci" in options(args, "-device")
                        and "unix:live.qmp,server=on,wait=off" in options(args, "-qmp"))
-    state.update(page="app" if live else "question", lines=1, focus="", fields={}, encrypt=False, selected=False, typed="",
+    state.update(page="app" if live else "question", note=False, focus="", fields={}, encrypt=False, selected=False, typed="",
                  confirmed=False, chosen=False, popup=False, guest=bool(guest), installed=installed,
                  checks=[], report="opt/org.vesper.boot-profile" in given)
     if state["starts"] == 2 and guest:
@@ -206,7 +206,7 @@ def start():
     if fault == "grub-asks":
         write("serial", "Enter passphrase for hd0,gpt2 (e93ca2ec-be80-4e59-969a-4a6eca2d9530): ")
     if fault == "no-question" or not installed["passphrase"]:
-        state["lines"] = 0
+        state["page"] = "dead"
 
 
 def tell(*lines):
@@ -225,7 +225,8 @@ def later():
     what = state.pop("pending")
     (sim / "pending").unlink()
     if what == "opened":
-        state["lines"] += 1
+        state["page"] = "greeter"
+        tell("on: installed", "opened: 1 s ago", "on: greeter")
         return
     if what == "users":
         log("WARNING: libpwquality error -20 No password supplied ")
@@ -338,6 +339,9 @@ def move(step):
 
 
 def press(name):
+    if name == "backspace" and state["page"] == "question":
+        state["typed"] = state.get("typed", "")[:-1]
+        return
     page = state["page"]
     if page == "app":  # Welcome to Vesper
         if name == "tab":
@@ -452,20 +456,21 @@ def press(name):
             off()
         elif page == "question" and fault != "deaf-question":
             if fault == "slow-disk" and entered == state["installed"]["passphrase"]:
+                state["page"] = "dead"
                 pending("opened", 35)
                 return
-            state["lines"] += 1 if fault == "echo" else 3
+            state["note"] = fault != "no-note"
             if fault == "one-try":  # "maximum number of tries exceeded", and a shell
                 state["page"] = "dead"
             elif entered == state["installed"]["passphrase"] and fault != "wrong-phrase":
                 state["page"] = "greeter"
-                state["lines"] -= 2
                 if fault == "logged-in":  # Nobody typed a password, and there is a desktop.
                     state["page"] = "desktop"
                     tell("on: installed", "lost: greeter")
                 elif fault != "asks-again":
                     # The firmware's last colors stand before the guest's first word.
-                    tell("\x1b[0m\x1b[30m\x1b[2J\x1b[001;001H\x1b[37m\x1b[40mon: installed", "on: greeter")
+                    tell("\x1b[0m\x1b[30m\x1b[2J\x1b[001;001H\x1b[37m\x1b[40mon: installed",
+                         *([] if fault == "no-time" else ["opened: 2 s ago"]), "on: greeter")
         elif page == "greeter" and entered and "pending" not in state:
             if entered == state["installed"]["password"] and not (fault == "refuse-once" and not state.get("refused")):
                 pending("desktop", 200 if fault == "slow-login" else 7)
@@ -474,16 +479,20 @@ def press(name):
                 tell("on: refused")
 
 
-def console(path, lines):
-    """A picture of a console with that many lines of text, and a cursor that blinks."""
-    width, height = 128, 400
-    state["blink"] = not state.get("blink")
-    rows = [bytes(1 + width * 3)] * height
-    for line in range(lines):
-        for y in range(line * 16 + 2, line * 16 + 12):
-            rows[y] = b"\0" + b"\xaa" * 30 + bytes(width * 3 - 30)
-    if state["blink"]:
-        rows[lines * 16 + 14] = rows[lines * 16 + 15] = b"\0" + bytes(60) + b"\xaa" * 24 + bytes(width * 3 - 84)
+def startup_screen(path, dots, note):
+    """Vesper's startup screen: the field, a dot for each letter, and a line below it or not."""
+    width, height, middle, top = 1280, 800, 640, 438
+    back, field, white = b"\x17\x18\x1b", b"\x27\x28\x2b", b"\xf2\xf3\xf5"
+    rows = [b"\0" + back * width] * height
+    asks = b"\0" + back * (middle - 160) + field * 320 + back * (width - middle - 160)
+    rows[top:top + 44] = [asks] * 44
+    typed = bytearray(asks)
+    for dot in range(dots):
+        at = 1 + 3 * (middle + 13 * dot - 13 * dots // 2)
+        typed[at:at + 21] = white * 7
+    rows[top + 19:top + 26] = [bytes(typed)] * 7
+    if note:
+        rows[top + 66:top + 76] = [b"\0" + back * 560 + white * 160 + back * 560] * 10
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -505,6 +514,8 @@ def key(name, char=None):
         return
     if state["page"] in ("question", "greeter") and char:
         state["typed"] = state.get("typed", "") + char
+        # The first letter takes the line about the last try away.
+        state["note"] = False
     elif char:
         type_in(char)
     else:
@@ -546,12 +557,13 @@ def simulate(request):
             for char in rest:
                 key(None, char)
         else:
-            if rest == "screendump lines.png -f png":
-                console(Path("lines.png"), state["lines"] if state["page"] in ("question", "greeter", "dead") else 0)
+            if rest == "screendump question.png -f png":
+                if state["page"] == "question":
+                    startup_screen(Path("question.png"), min(22, len(state.get("typed", ""))), state["note"])
+                else:
+                    Path("question.png").write_text("picture of " + state["page"])
                 return
             assert rest == "screendump frame.png -f png", rest
-            # What is typed at a console nobody reads from is on the screen.
-            assert state["page"] != "question" or state.get("typed", "") == "", "a passphrase in a picture"
             words = [state["fields"].get(name) for name in ("word1", "pass1")]
             shown = [state["fields"].get(name) for name in ("name", "login", "host")]
             assert state["page"] != "users" or not set(filter(None, words)) & set(shown), "a password in a picture"
@@ -1474,8 +1486,9 @@ job refused not-ticked '"Encrypt system" is not ticked from the start'
 for fault in closed-boot luks1 swap-partition; do job refused "$fault" 'the plan on the Summary page is not the one asked for'; done
 job refused no-question 'did not ask for the passphrase'
 job refused grub-asks 'GRUB asked for the passphrase too' 1
-for fault in deaf-question echo one-try; do job refused "$fault" 'it does not ask again after a wrong passphrase' 1; done
-job refused slow-disk 'the disk was not open 20 s after' 1
+for fault in deaf-question no-note one-try; do job refused "$fault" 'it does not ask again after a wrong passphrase' 1; done
+job refused slow-disk ' s after the right passphrase' 1
+job refused no-time 'does not say when its disk was opened' 1
 job wrong_phrase
 job refused asks-again 'does it ask again?' 1
 job bad_check

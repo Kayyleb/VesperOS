@@ -53,6 +53,9 @@ package; the logo icon is in `src/vesper-branding/usr`, the `vesper-branding` pa
   has one again: for a wallpaper on which the icons and the clock are hard to read.
 - `tools/gen/bootsplash.py` writes the boot menu splash (dark scene, logo, "Vesper", version) and
   the GRUB and isolinux menu colors.
+- `tools/gen/startupscreen.py` draws the startup screen's pictures and writes its colors into
+  `vesper.script` (`src/vesper-startup-screen`, a Plymouth theme). It is always dark: the mode
+  somebody chose is on the disk that isn't open yet.
 
 CI fails if `make gen` would change a committed file.
 

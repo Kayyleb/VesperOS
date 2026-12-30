@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+# rules
+#
+# How vesper-startup-screen's Debian package is built.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+
+export PYTHONDONTWRITEBYTECODE := 1
+theme = usr/share/plymouth/themes/vesper
+
+%:
+	dh $@
+
+# The pictures and colors are the ones this source makes from design/tokens.json.
+override_dh_auto_build:
+	python3 tools/gen/startupscreen.py --script $(theme)/vesper.script --out debian/generated
+	set -e; for file in debian/generated/*; do diff $$file $(theme)/$${file##*/}; done
+
+execute_after_dh_install:
+	sh pictures.sh debian/vesper-startup-screen/$(theme)

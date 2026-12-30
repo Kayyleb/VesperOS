@@ -53,6 +53,9 @@ vesper-branding)
 	;;
 vesper-icons-fluent) pin=fetch-fluent.sh ;;
 vesper-launcher) outside='LICENSE design/tokens.json tools/gen/launcher.py tools/gen/tokens.py' ;;
+vesper-startup-screen)
+	outside='LICENSE design/tokens.json tools/gen/logo.py tools/gen/startupscreen.py tools/gen/tokens.py tools/gen/wallpaper.py'
+	;;
 vesper-theme)
 	outside='LICENSE default-wallpapers design/tokens.json tools/default-wallpapers.py tools/gen/colorschemes.py
 		tools/gen/lookandfeel.py tools/gen/plasmatheme.py tools/gen/tokens.py tools/gen/wallpaper.py'

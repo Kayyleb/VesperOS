@@ -21,7 +21,7 @@ set -eu
 
 root=${VESPER_ROOT:-}
 debs=${VESPER_DEBS:-$root/packages}
-packages=${VESPER_PACKAGES:-calamares vesper-branding vesper-icons-fluent vesper-launcher vesper-search vesper-settings vesper-theme vesper-welcome}
+packages=${VESPER_PACKAGES:-calamares vesper-branding vesper-icons-fluent vesper-launcher vesper-search vesper-settings vesper-startup-screen vesper-theme vesper-welcome}
 
 fail() {
 	echo "0970-vesper-packages: $*" >&2

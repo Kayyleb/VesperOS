@@ -157,6 +157,7 @@ computer's boot menu next to the other system.
 | `src/vesper-icons-fluent/` | How the [Fluent](https://github.com/vinceliuice/Fluent-icon-theme) icons become a package: upstream's release, pinned in `tools/build/fetch-fluent.sh`, with Vesper's changes |
 | `src/calamares/` | The installer, [Calamares](https://calamares.io): Debian's package with a few changes of ours to the page where the disk is divided (`debian/patches`) |
 | `src/vesper-theme/` | The look as a package: global themes, color schemes, the Plasma theme, wallpapers and the login screen, mostly made by `make gen` |
+| `src/vesper-startup-screen/` | The screen while the computer starts, with the field for the disk's passphrase, as a package |
 | `src/vesper-launcher/` | The launcher and the top bar's search button as a package |
 | `src/vesper-settings/` | Vesper Settings and `vesper-appearance` as a package |
 | `src/vesper-welcome/` | Welcome to Vesper, the window that opens in the live session, as a package |

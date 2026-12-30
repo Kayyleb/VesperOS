@@ -1,0 +1,15 @@
+# vesper.plymouth
+#
+# Names the startup screen for Plymouth, which shows vesper.script.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+[Plymouth Theme]
+Name=Vesper
+Description=Vesper's logo while the computer starts, and the question for the disk's passphrase
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/vesper
+ScriptFile=/usr/share/plymouth/themes/vesper/vesper.script

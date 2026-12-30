@@ -26,7 +26,7 @@ the build hooks (`config/hooks/live`), and the packages the image needs are list
   Settings' tiles, Discover, flatpak, ufw...).
 - Live-session and installer files: Calamares branding and modules, `vesper-install`,
   live-config, the USB stick's boot menu and splash (`config/bootloaders`). These matter
-  only on the USB stick; installed systems have no boot splash.
+  only on the USB stick.
 
 A fix to any of these reaches only new installs. Until this plan is done, testers
 reinstall from a new ISO to get one (said in the README).
@@ -61,6 +61,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-theme` | Color schemes, global themes, Plasma theme, wallpapers (rendered at build, with the pictures of `default-wallpapers/`), a `vesper` SDDM theme | `breeze`, `fonts-inter`, `sddm-theme-breeze`, `vesper-icons-fluent` |
 | `vesper-icons-fluent` | The pinned Fluent release, versioned by that pin only, so a theme release doesn't change it; the pinned archive is the `.orig` of its source package (GPL-3.0) | `kf6-breeze-icon-theme` (inherited; trixie's `breeze-icon-theme` is an empty package) |
 | `vesper-branding` | Logo icon, the os-release divert and `LOGO=`, GRUB settings | `hicolor-icon-theme` (`base-files` is on every system, so Debian's rules leave it out) |
+| `vesper-startup-screen` | The screen while the computer starts, which asks for the disk's passphrase: a Plymouth theme, made the default by diverting Debian's `plymouthd.defaults` | `plymouth`, `plymouth-label`, `fonts-inter` |
 | `vesper-launcher` | The launcher and search-button plasmoids | `plasma-workspace`, the QML modules it imports, `baloo6` (the file index), `vesper-branding` (its icon) |
 | `vesper-settings` | Vesper Settings, `vesper-settings`, `vesper-appearance` | `plasma-desktop` and `systemsettings` (most KDE settings pages its tiles open), `vesper-theme` (the color schemes). Only recommended: what costs a single tile when it is removed (`bluedevil`, `kinfocenter`, `kscreen`, `plasma-discover`, `plasma-nm`, `plasma-pa`, `powerdevil`, `vesper-search`); Settings leaves that tile out |
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |

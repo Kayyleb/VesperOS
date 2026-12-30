@@ -57,6 +57,7 @@ local system dpkg-db-backup.timer logrotate.timer man-db.timer systemd-tmpfiles-
 local system e2scrub_all.timer e2scrub_reap.service fstrim.timer smartmontools.service - disks
 local system snapper-boot.timer snapper-cleanup.timer snapper-timeline.timer snapperd.service - btrfs snapshots
 local system cron.service - runs the cron entries below
+local system plymouth-start.service plymouth-read-write.service plymouth-quit.service plymouth-quit-wait.service plymouth-switch-root.service plymouth-switch-root-initramfs.service plymouth-halt.service plymouth-kexec.service plymouth-poweroff.service plymouth-reboot.service - the startup and shutdown screen: a local socket, nothing on the network
 local system accounts-daemon.service dbus.service dbus.socket power-profiles-daemon.service switcheroo-control.service udisks2.service - desktop services
 local system uuidd.socket systemd-oomd.service systemd-oomd.socket zramswap.service grub-common.service - system services
 local system console-setup.service keyboard-setup.service getty@tty1.service getty-static.service - the text console

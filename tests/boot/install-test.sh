@@ -12,10 +12,10 @@
 #    was asked for. At the end "Done" restarts the machine, which ends QEMU.
 # 2. The same disk and firmware settings start without the ISO. The firmware must start
 #    Vesper's own entry (\EFI\vesper\shimx64.efi: the firmware and GRUB show what they do on
-#    the first serial port). GRUB asks nothing. Linux asks for the passphrase on a screen of
-#    plain text, which is all that can be seen of it from outside: its lines are counted. Two
-#    wrong ones are typed and then the right one, and nothing asks for it again. Then the
-#    login screen, the password, and the desktop.
+#    the first serial port). GRUB asks nothing. Vesper's startup screen asks for the
+#    passphrase, and frame_color.py reads it: a dot for each letter, and a line below the field
+#    after a wrong one. Two wrong ones are typed and then the right one, and nothing asks for
+#    it again. Then the login screen, the password, and the desktop.
 # 3. On the installed system install-guest.sh checks what is there and what must not be, and
 #    boot-profile writes the report that check-privacy.sh and check-build-id.sh read
 #    (OUTDIR/installed-profile.txt).
@@ -187,36 +187,23 @@ await() {
 }
 need() { await "$1" "$2" "$3" || fail "$4"; }
 
-# ---- the text console ----
-# How many lines of text the screen shows; 0 if it shows anything else.
-text_lines() {
-	echo 'do screendump lines.png -f png' | python3 -I "$hmp" "$tmp/$phase.sock" "$pid" 2>/dev/null &&
-		python3 -I "$here/frame_color.py" --lines "$tmp/lines.png" 2>/dev/null || echo 0
-}
-# settled SECONDS: until the screen has shown the same lines of text for a while, which is
-# when it waits for an answer. Sets $lines. Fails at once if the system has started.
-settled() {
+# ---- the startup screen ----
+# asks SECONDS WHAT: until it asks for the passphrase and shows WHAT, a pattern for what
+# frame_color.py --question prints after "asks". Fails at once if the system has started.
+asks() {
 	end=$(($(now) + $1))
-	lines=0
-	same=0
-	while [ "$same" -lt 4 ]; do
+	until question && printf '%s\n' "$seen" | grep -Eqx "asks $2"; do
 		alive || fail "QEMU ended by itself ($phase; see $phase-qemu.txt)"
 		[ "$(now)" -lt "$end" ] || return 1
 		! has "$phase-status" '^on: ' || return 1
 		sleep 1
-		seen=$(text_lines)
-		if [ "$seen" -gt 0 ] && [ "$seen" = "$lines" ]; then same=$((same + 1)); else same=0; fi
-		lines=$seen
 	done
 }
-# more_lines SECONDS: until there are more than $before, or the system has started.
-more_lines() {
-	end=$(($(now) + $1))
-	until [ "$(text_lines)" -gt "$before" ] || has "$phase-status" '^on: '; do
-		alive || fail "QEMU ended by itself ($phase; see $phase-qemu.txt)"
-		[ "$(now)" -lt "$end" ] || return 1
-		sleep 1
-	done
+# question: sets $seen.
+question() {
+	seen=none
+	echo 'do screendump question.png -f png' | python3 -I "$hmp" "$tmp/$phase.sock" "$pid" 2>/dev/null &&
+		seen=$(python3 -I "$here/frame_color.py" --question "$tmp/question.png" 2>/dev/null) || seen=none
 }
 
 # ---- the machine ----
@@ -635,41 +622,44 @@ start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profi
 	-smbios type=11,value=io.systemd.credential:vesper.boot-profile=1
 need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
 	"the firmware did not start Vesper's own entry (installed-serial.txt)"
-settled 120 || fail 'the installed system did not ask for the passphrase'
+asks 120 0 || fail 'the installed system did not ask for the passphrase'
 note "installed: asks for the passphrase after $(since) s"
 shot passphrase
-# After a wrong one the screen has three more lines: two about it, and the question again.
-# With fewer the keys were lost, or nobody was asking.
+# After a wrong one the field is empty again, with a line below it. The first letter of the next
+# try takes that away.
 for wrong in one two; do
 	for try in 1 2 3 none; do
-		[ "$try" != none ] || fail 'it does not ask again after a wrong passphrase'
-		before=$lines
+		[ "$try" != none ] || fail "it does not ask again after a wrong passphrase (it shows \"$seen\")"
 		words "wrong $wrong"
+		asks 10 '[1-9][0-9]*' || continue
 		keys ret
-		if more_lines 30 && settled 30 && [ $((lines - before)) -ge 3 ]; then break; fi
-		settled 30 || fail 'it stopped asking after a wrong passphrase'
+		if asks 30 '0 note'; then break; fi
 	done
 done
 shot passphrase-refused
-# No pictures from here to the login screen: a console nobody reads from shows what is typed.
-private=yes
-# Once only: typed again it could land in a system that is starting, or at its login screen.
-before=$lines
+# Only dots can be seen of it; their number says whether a key was lost.
+length=$(sed -n 's/^passphrase=//p' "$tmp/typed" | tr -d '\n' | wc -c)
+for try in 1 2 3 none; do
+	[ "$try" != none ] || fail "the passphrase has $((length)) letters, but the screen shows \"$seen\""
+	secret passphrase
+	! asks 10 "$((length))" || break
+	# shellcheck disable=SC2046  # a key for each letter
+	keys $(yes backspace | head -n "$((length))")
+done
 asked_at=$(now)
-secret passphrase
 keys ret
-# A lost Enter looks the same as a slow disk, and a slow disk must not pass.
-more_lines 20 || fail 'the disk was not open 20 s after the right passphrase'
-note "installed: the disk was open $(($(now) - asked_at)) s after the passphrase"
 need 180 installed-status '^on: installed$' \
 	'the installed system did not start after the passphrase; was it refused, or does it ask again?'
+need 30 installed-status '^opened: [0-9]+ s ago$' 'the installed system does not say when its disk was opened'
+opened=$(($(now) - asked_at - $(plain <"$tmp/installed-status.raw" | sed -n 's/^opened: \([0-9]*\) s ago$/\1/p')))
+[ "$opened" -le 20 ] || fail "the disk was open only $opened s after the right passphrase"
+note "installed: the disk was open $opened s after the passphrase"
 from=0
 ! has installed-serial 'Enter passphrase for' || fail 'GRUB asked for the passphrase too'
 note "installed: started after $(since) s"
 need 150 installed-status '^on: greeter$' 'no login screen'
 note "installed: login screen after $(since) s"
 sleep 3
-private=
 shot login
 # The guest says when SDDM refuses a login, and only then is the password typed again. If it
 # says nothing, Enter may have been lost: that is safe to press again anywhere.

@@ -602,11 +602,16 @@ bad('something behind the xz archive', inside(pack=lambda data: lzma.compress(da
 bad('an archive behind the xz archive', inside(pack=lambda data: lzma.compress(data) + lzma.compress(cpio({'late': ELF}))), NOT_OURS + '/late')
 bad('an altered script without a first line', inside({'scripts/functions': b'panic() { :; }\n'}), NOT_OURS + '/scripts/functions')
 bad('a setting nobody writes', inside({'conf/conf.d/mine': b'x=1\n'}), NOT_OURS + '/conf/conf.d/mine')
-for name, data in (('etc/nsswitch.conf', b'hosts: evil\n'), ('conf/arch.conf', b'DPKG_ARCH=amd64\nevil\n'), ('etc/ld.so.cache', b'other'),
+for name, data in (('etc/nsswitch.conf', b'hosts: evil\n'), ('etc/nsswitch.conf', b'hosts: files dns\npasswd: evil\n'),
+                   ('etc/passwd', b'root:x:0:0:root:/root:/bin/sh\nevil::0:0::/:/bin/sh\n'), ('conf/arch.conf', b'DPKG_ARCH=amd64\nevil\n'), ('etc/ld.so.cache', b'other'),
                    ('usr/lib/modules/6.1/modules.dep', b'#!/bin/sh\nevil\n'), ('usr/lib/modules/6.1/modules.evil', b'evil')):
     bad(f'another {name}', inside({name: data}), NOT_OURS + '/' + re.escape(name))
 bad('a program under a second name', inside({'bin/a': ELF + b'only here', 'bin/b': ('hard', 'bin/a')}), NOT_OURS + '/bin/a ', NOT_OURS.replace('.*\\n +', '') + r'(.*\n)* +/bin/b ', only=2)
 bad('a program in an archive with sums', lambda w: w.initrd(INSIDE, pack=lambda data: gzip.compress(cpio({'late': ELF}, magic=b'070702') + data)), NOT_OURS + '/late')
+# With a startup screen, plymouth's hook adds to one and makes the other.
+world = World()
+inside({'etc/nsswitch.conf': b'hosts: files dns\npasswd: files\n', 'etc/passwd': b'root:x:0:0:root:/root:/bin/sh\n'})(world)
+good(world.run(), "plymouth's two files")
 world = World()
 world.initrd(INSIDE, pack=lambda data: lzma.compress(data) + bytes(8) + lzma.compress(cpio({'etc/nsswitch.conf': b'hosts: files dns\n'})) + bytes(4))
 good(world.run(), 'two archives packed with xz')

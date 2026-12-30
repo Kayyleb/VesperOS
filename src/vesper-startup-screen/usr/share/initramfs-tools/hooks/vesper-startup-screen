@@ -1,0 +1,19 @@
+#!/bin/sh
+# vesper-startup-screen
+#
+# initramfs-tools hook: the startup screen's font goes into the files Linux starts from.
+# Plymouth's own hook takes the theme along, but only the system's standard font.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+case ${1:-} in
+prereqs)
+	echo plymouth
+	exit 0
+	;;
+esac
+. /usr/share/initramfs-tools/hook-functions
+
+font=/usr/share/fonts/opentype/inter/Inter-Regular.otf
+if [ -e "$font" ] && [ ! -e "$DESTDIR$font" ]; then copy_file font "$font"; fi

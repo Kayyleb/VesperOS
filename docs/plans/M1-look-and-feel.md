@@ -57,7 +57,7 @@ floating dock, and light/dark plus five accents selectable in System Settings. T
 ## Out of scope for M1
 
 Custom window decoration (18px radius, 46px titlebar), QML launcher, our Settings app, AI pill
-plasmoid, dock icon-size slider, custom icon set, Plymouth splash.
+plasmoid, dock icon-size slider, custom icon set.
 
 ## Order
 

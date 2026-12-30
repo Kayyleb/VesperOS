@@ -1,0 +1,27 @@
+Source: vesper-startup-screen
+Section: misc
+Priority: optional
+Maintainer: Vesper <vesper@example.invalid>
+Build-Depends:
+ debhelper-compat (= 13),
+ librsvg2-bin,
+ python3,
+Standards-Version: 4.7.2
+Homepage: https://github.com/Kayyleb/VesperOS
+Rules-Requires-Root: no
+
+Package: vesper-startup-screen
+Architecture: all
+# plymouth-label writes the words.
+Depends:
+ fonts-inter,
+ plymouth,
+ plymouth-label,
+ ${misc:Depends},
+Description: Vesper's screen while the computer starts
+ Shows Vesper's logo while the computer starts and stops, and a field for the
+ passphrase of an encrypted disk. A graphics card that can't show it gets the
+ question as text.
+ .
+ It becomes Plymouth's default. Another theme can still be chosen in
+ /etc/plymouth/plymouthd.conf, and removing this package brings Debian's back.

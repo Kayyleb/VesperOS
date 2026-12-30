@@ -151,6 +151,7 @@ for package in packages:
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
+             "vesper-startup-screen": {"fonts-inter", "plymouth", "plymouth-label"},
              "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"},
              "vesper-welcome": {"dbus-bin", "kde-cli-tools", "libkf6config-bin", "libkf6kcmutils-bin", "plasma-workspace",
                                 "qt6-svg-plugins", "vesper-settings"}}.get(package, set())
@@ -172,7 +173,7 @@ for package in packages:
 
     check(Path(f"tests/packages/{package}.sh").is_file(), "no installation test in tests/packages")
 
-assert [made[f"vesper-{name}"] for name in ("theme", "branding", "launcher", "welcome")] == [5, 1, 1, 2], made
+assert [made[f"vesper-{name}"] for name in ("theme", "branding", "launcher", "startup-screen", "welcome")] == [5, 1, 1, 1, 2], made
 
 # The Makefile: the file list is made on this computer; only fetching has the network.
 def make(*args):

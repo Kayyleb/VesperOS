@@ -284,41 +284,75 @@ if diff_of desktop signature >"$work/out" 2>"$work/error" || [ -s "$work/out" ];
     echo 'FAIL: --diff accepted a file that is not a PNG' >&2
     exit 1
 fi
-# --lines: a text console's lines, and 0 for anything else.
+# --question: Vesper's startup screen, as the VM shows it, and other pictures.
 python3 -I - "$work" <<'PY'
 import struct
 import sys
 import zlib
 from pathlib import Path
 
+BACK, FIELD, WHITE = b"\x17\x18\x1b", b"\x27\x28\x2b", b"\xf2\xf3\xf5"
 
-def frame(name, height, *lit):
-    """200 wide and black, with gray from column 0: (first row, rows, pixels)."""
-    rows = [bytes(601)] * height
-    for top, count, wide in lit:
-        rows[top:top + count] = [b"\0" + b"\xaa" * wide * 3 + bytes(600 - wide * 3)] * count
+
+def frame(name, dots=None, note=False, size=(1280, 800), back=BACK, field=FIELD, wide=320, up=0):
+    width, height = size
+    middle, top = width // 2, int(height * 0.4 + 118)
+    rows = [bytearray(b"\0" + back * width) for _ in range(height)]
+
+    def box(x, y, w, h, color):
+        for row in rows[y:y + h]:
+            row[1 + x * 3:1 + (x + w) * 3] = color * w
+    box(middle - 60, top - 160, 100, 100, b"\xcb\xbe\xf7")
+    if dots is not None:
+        box(middle - wide // 2, top, wide, 44, field)
+        for dot in range(dots):
+            box(middle + 13 * dot - 13 * dots // 2 + 3, top + 19, 7, 7, WHITE)
+    if note:
+        box(middle - 80, top + 66 - up, 160, 10, WHITE)
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     (Path(sys.argv[1]) / (name + ".png")).write_bytes(
-        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 200, height, 8, 2, 0, 0, 0))
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 
-text = [(2, 10, 20), (18, 10, 30), (34, 10, 20)]
-frame("lines-none", 400)
-frame("lines-three", 400, *text)
-frame("lines-cursor", 400, *text, (62, 2, 8))
-frame("lines-last", 400, *text, (390, 10, 20))
-frame("lines-box", 400, *text, (100, 61, 1))
-frame("lines-picture", 400, *text, (100, 60, 60))
+frame("q-logo")
+frame("q-empty", 0)
+frame("q-five", 5)
+frame("q-full", 22)
+frame("q-refused", 0, note=True)
+frame("q-both", 3, note=True)
+frame("q-message", note=True)
+frame("q-small", 4, size=(800, 600))
+frame("q-window", 0, wide=600)
+frame("q-light", 0, back=b"\xee\xee\xee")
+frame("q-gray", 0, back=b"\x60\x60\x60", field=b"\x70\x70\x70")
+# Bigger pictures, which the reader doesn't know; and a line that is too near to be the note.
+frame("q-big", 0, size=(2560, 1440))
+frame("q-near", 0, note=True, up=16)
+frame("q-tiny", size=(320, 200))
 PY
-for case in 'none 0' 'three 3' 'cursor 3' 'last 4' 'box 0' 'picture 0'; do
-    set -- $case
-    actual=$(python3 -I tests/boot/frame_color.py --lines "$work/lines-$1.png")
-    [ "$actual" = "$2" ] || { echo "FAIL: --lines for $1 says $actual, not $2" >&2; exit 1; }
-done
-echo 'PASS: --lines counts lines of text, not the cursor, a menu in a box or a picture'
+while read -r name expected; do
+    actual=$(python3 -I tests/boot/frame_color.py --question "$work/q-$name.png")
+    [ "$actual" = "$expected" ] || { echo "FAIL: --question for $name says '$actual', not '$expected'" >&2; exit 1; }
+done <<'END'
+logo none
+empty asks 0
+five asks 5
+full asks 22
+refused asks 0 note
+both asks 3 note
+message none
+small asks 4
+window none
+light none
+gray none
+big none
+near asks 0
+tiny none
+END
+echo 'PASS: --question reads the startup screen: the field, its dots and the line below'
 echo 'PASS: --diff reports the changed-pixel share, compares channels strictly above 24, rejects mismatched frames'
 
 ovmf=$work/ovmf
