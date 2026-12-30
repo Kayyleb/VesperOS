@@ -270,6 +270,8 @@ check_boot_files() (
 	folders=$(names "$efi") || wrong 'cannot read the EFI partition'
 	[ "$(printf %s "$folders" | tr '[:upper:]' '[:lower:]')" = "boot ${neighbour_table:+microsoft }vesper " ] || wrong "in EFI: $folders"
 	cmp -s "$efi/vesper/shimx64.efi" "$root/usr/lib/shim/shimx64.efi.signed" || wrong 'EFI/vesper has another shim'
+	[ "$(iconv -f UTF-16LE -t UTF-8 "$efi/vesper/BOOTX64.CSV")" = 'shimx64.efi,vesper,,This is the boot entry for vesper' ] ||
+		wrong 'a boot entry that is made again would not be called vesper'
 	if [ -n "${neighbour_table:-}" ]; then
 		# EFI/BOOT is the other system's (check_neighbour looks at its files).
 		[ ! -e "$efi/vesper/fallback.sha256" ] || wrong "Vesper counts the other system's EFI/BOOT as its own"

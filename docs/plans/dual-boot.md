@@ -122,6 +122,9 @@ disk has changed. Its log has the same layout before that, from the Summary page
    - Two Vespers on one ESP share `EFI/vesper` and the record. A refresh acts only while
      `EFI/vesper` holds that system's own shim and GRUB, so the older one doesn't put its
      files back.
+   - The entry that shim's fallback program makes again has its name from
+     `EFI/vesper/BOOTX64.CSV`, which is "debian" in Debian's shim. The same script writes
+     "vesper" there, at install and after each apt run, also beside another system (#155).
    - A fallback that can't be written, on a full ESP say, is left out and logged. Vesper's
      own entry is in place by then, so the install goes on.
    - Reinstalling Vesper on the same ESP finds the record and updates the set. A Vesper

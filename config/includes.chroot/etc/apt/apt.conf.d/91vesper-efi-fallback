@@ -1,8 +1,9 @@
 // 91vesper-efi-fallback
 //
 // After a GRUB or shim update, copy the new boot loader to the UEFI fallback path too, if
-// that is Vesper's own (/usr/lib/vesper/efi-fallback says when). Does nothing in the live
-// session and on computers without UEFI.
+// that is Vesper's own, and give a boot entry that is made again Vesper's name
+// (/usr/lib/vesper/efi-fallback says when). Does nothing in the live session and on computers
+// without UEFI.
 //
 // Author: Kayyleb
 // Created: 2026-12-23
