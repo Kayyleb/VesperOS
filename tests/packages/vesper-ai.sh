@@ -39,6 +39,79 @@ code=0
 /usr/libexec/vesper-ai-serve 2>/dev/null || code=$?
 [ "$code" = 2 ] || fail "vesper-ai-serve without systemd: $code"
 
+# vesper-ai-ask on a real bus, with a stand-in for the model's service. (There is no systemd to start it.)
+apt-get install -y -qq --no-install-recommends dbus-daemon </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+run=$work/run
+mkdir -p "$run/vesper-ai"
+XDG_RUNTIME_DIR=$run timeout 60 dbus-run-session -- python3 -I - <<'PY' || fail 'vesper-ai-ask on the bus'
+import os, socket, subprocess, threading, time
+from gi.repository import Gio, GLib
+
+here = socket.socket(socket.AF_UNIX)
+here.bind(os.environ["XDG_RUNTIME_DIR"] + "/vesper-ai/language.sock")
+here.listen()
+hung_up = threading.Event()
+
+
+def service():
+    link = here.accept()[0]
+    link.recv(65536)
+    link.sendall(b'HTTP/1.1 200 OK\r\n\r\ndata: {"choices": [{"delta": {"content": "Good "}}]}\n\n')
+    time.sleep(1)
+    link.sendall(b'data: {"choices": [{"delta": {"content": "morning"}, "finish_reason": "stop"}]}\n\n')
+    link.close()
+    link = here.accept()[0]
+    while link.recv(65536):
+        pass
+    hung_up.set()
+
+
+def connect():
+    kind = Gio.DBusConnectionFlags
+    return Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"],
+        kind.AUTHENTICATION_CLIENT | kind.MESSAGE_BUS_CONNECTION, None, None)
+
+
+def call(bus, method, kind, *arguments):
+    return bus.call_sync("org.vesper.Ask", "/org/vesper/Ask", "org.vesper.Ask1", method, GLib.Variant(kind, arguments),
+                         None, Gio.DBusCallFlags.NO_AUTO_START, 20000, None).unpack()
+
+
+def wait_for_name(bus):
+    for _ in range(100):
+        if bus.call_sync("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner",
+                         GLib.Variant("(s)", ("org.vesper.Ask",)), None, 0, -1, None).unpack()[0]:
+            break
+        time.sleep(0.1)
+
+
+threading.Thread(target=service, daemon=True).start()
+asker, app, other = subprocess.Popen(["/usr/libexec/vesper-ai-ask"]), connect(), connect()
+wait_for_name(app)
+call(app, "Ask", "(ss)", "a", "Hello?")
+found = [call(app, "Read", "(su)", "a", 0)]
+assert call(other, "Read", "(su)", "a", 0) == ("", 0, "failed", "gone")
+while found[-1][2] != "done":
+    found.append(call(app, "Read", "(su)", "a", found[-1][1]))
+assert found[0] == ("Good ", 5, "answering", "") and "".join(f[0] for f in found) == "Good morning", found
+call(app, "Ask", "(ss)", "b", "And now?")
+app.close_sync(None)
+assert hung_up.wait(5), "the app has gone, and its question goes on"
+started = time.monotonic()
+assert asker.wait(40) == 0
+assert time.monotonic() - started > 20, "it ended too soon"
+
+os.unlink(os.environ["XDG_RUNTIME_DIR"] + "/vesper-ai/language.sock")  # AI off
+app = connect()
+asker = subprocess.Popen(["/usr/libexec/vesper-ai-ask"])
+wait_for_name(app)
+call(app, "Ask", "(ss)", "c", "Anyone?")
+assert call(app, "Read", "(su)", "c", 0) == ("", 0, "failed", "off")
+call(app, "Stop", "(s)", "c")
+assert asker.wait(10) == 0
+PY
+rm -r "$run"
+
 # The models belong to a person.
 code=0
 vesper-ai-models list >"$work/said" 2>&1 || code=$?

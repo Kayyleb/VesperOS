@@ -1,0 +1,263 @@
+#!/usr/bin/python3 -I
+"""vesper-ai-ask: put one question to the AI on this computer and hand its answer to the app, as it is written.
+
+For apps that can't talk to the model's socket themselves, as the launcher. The session bus starts it when it
+is called (org.vesper.Ask, vesper-ai-ask.service) and it ends 30 seconds after the last question. Switching AI
+off ends it at once. Called with AI off, it says so and ends.
+
+The interface org.vesper.Ask1 of /org/vesper/Ask:
+
+  Ask(id, question)   The app makes up the id. Its earlier question, if there is one, ends.
+  Read(id, from) -> text, next, state, reason
+                      What is new. from is 0, then the last reply's next. It waits up to 10 seconds for
+                      something, and answers at most ten times a second.
+                      States: waiting (for its turn, for the model, or for the first word), answering, done, cut
+                      (it got too long) and failed, with a reason: off, no_model, low_memory, too_long (the question),
+                      broken (the answer ended in the middle), failed, gone (there is no such question).
+  Stop(id)
+
+Only the app that asked can read or stop. Its question ends too when it leaves the bus, or doesn't read for 15
+seconds. Nothing is kept or logged. The model gets the question, the date and INSTRUCTION, nothing else.
+
+Author: Kayyleb
+Created: 2026-12-30
+License: GPL-3.0-or-later
+"""
+import datetime
+import http.client
+import json
+import os
+import socket
+import sys
+import threading
+import time
+import unicodedata
+from pathlib import Path
+
+NAME, OBJECT, INTERFACE = "org.vesper.Ask", "/org/vesper/Ask", "org.vesper.Ask1"
+XML = f"""<node><interface name="{INTERFACE}">
+<method name="Ask"><arg type="s" name="id" direction="in"/><arg type="s" name="question" direction="in"/></method>
+<method name="Read"><arg type="s" name="id" direction="in"/><arg type="u" name="from" direction="in"/>
+<arg type="s" name="text" direction="out"/><arg type="u" name="next" direction="out"/>
+<arg type="s" name="state" direction="out"/><arg type="s" name="reason" direction="out"/></method>
+<method name="Stop"><arg type="s" name="id" direction="in"/></method>
+</interface></node>"""
+
+INSTRUCTION = """You answer questions that people type into the search field of their computer. Answer in the \
+language of the question, in a few short sentences of plain text, without Markdown. You can't see this computer, its \
+files or the internet, and you can't do anything on it. If you don't know something, say so. Today is {date}."""
+QUESTION = 2000  # characters
+ANSWER = 700  # tokens, about 500 words
+LOADING = 330  # seconds without a word from the model's service, which gives up loading after 300
+WAIT = 10  # for something new. The bus itself gives up on a reply after 25.
+UNREAD = 15
+IDLE = 30
+STEP = 0.1
+OVER = ("done", "cut", "failed")
+
+
+class Question:
+    """One question. A thread of its own reads the answer. The other one only looks at text, state and reason."""
+
+    def __init__(self, text, place):
+        self.question, self.place = text.strip(), place
+        self.text, self.state, self.reason = "", "waiting", ""
+        self.link = None
+        self.lock = threading.Lock()  # The connection is ended by one thread and closed by the other.
+        self.stopped = False
+        self.seen = time.monotonic()  # when its app last had to do with it
+        self.reader = None  # (from, since, reply), while the app waits for something new
+
+    def start(self):
+        if len(self.question) > QUESTION:
+            self.end("failed", "too_long")
+        else:
+            threading.Thread(target=self.run, daemon=True).start()
+
+    def end(self, state, reason=""):
+        self.reason = reason  # First: whoever sees the state reads this too.
+        self.state = state
+
+    def stop(self):
+        """The model stops writing when the connection ends."""
+        with self.lock:
+            self.stopped = True
+            try:
+                if self.link:
+                    self.link.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # It has ended already, or there isn't one yet.
+
+    def close(self):
+        with self.lock:
+            self.link.close()
+
+    def run(self):
+        try:
+            self.link = socket.socket(socket.AF_UNIX)
+            self.link.settimeout(LOADING)
+            self.link.connect(str(self.place))
+        except OSError:
+            self.close()
+            return self.end("failed", "off")
+        if self.stopped:  # before there was a connection to end
+            return self.close()
+        try:
+            self.end(*self.answer())
+        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            self.end("failed", "broken" if self.text else "failed")
+        finally:
+            self.close()
+
+    def answer(self):
+        """Ask, and collect the answer. Returns the state and the reason at its end."""
+        server = http.client.HTTPConnection("localhost")
+        server.sock = self.link
+        server.request("POST", "/v1/chat/completions", json.dumps({
+            "stream": True, "max_tokens": ANSWER, "temperature": 0.7, "top_p": 0.8,
+            "messages": [{"role": "system", "content": INSTRUCTION.format(date=datetime.date.today().strftime("%A, %Y-%m-%d"))},
+                         {"role": "user", "content": self.question}],
+        }), {"Content-Type": "application/json", "Connection": "close"})
+        reply = server.getresponse()
+        if reply.status != 200:
+            why = json.loads(reply.read(65536))["error"]["type"]
+            return "failed", why if why in ("low_memory", "no_model") else "failed"
+        for line in reply:
+            if not line.startswith(b"data: {"):
+                continue
+            piece = json.loads(line[6:])["choices"]
+            if not piece:
+                continue
+            self.add(piece[0].get("delta", {}).get("content") or "")
+            if why := piece[0].get("finish_reason"):
+                return ("done" if why == "stop" else "cut"), ""
+        return "failed", "broken" if self.text else "failed"
+
+    def add(self, text):
+        # Half a character, which the bus wouldn't take, and control characters.
+        text = text.encode("utf-8", "replace").decode()
+        text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc")
+        text = text if self.text else text.lstrip()
+        self.text += text
+
+
+class Desk:
+    """The questions of all apps, by the app's name on the bus and its id. Used by one thread only."""
+
+    def __init__(self, place):
+        self.place = place
+        self.questions = {}
+
+    def ask(self, app, name, text):
+        self.leave(app)
+        self.questions[app, name] = question = Question(text, self.place)
+        question.start()
+
+    def read(self, app, name, start, reply):
+        """REPLY is called with what is new, once there is something."""
+        question = self.questions.get((app, name))
+        if not question:
+            return reply("", start, "failed", "gone")
+        if question.reader:  # One at a time. The earlier one hears that there is nothing.
+            before, _, answer = question.reader
+            answer("", before, "answering" if question.text else "waiting", "")
+        question.reader = (start, time.monotonic(), reply)
+
+    def stop(self, app, name):
+        if question := self.questions.pop((app, name), None):
+            question.stop()
+            if question.reader:
+                question.reader[2]("", question.reader[0], "failed", "gone")
+
+    def leave(self, app):
+        """The app has gone, or asks something else."""
+        for key in [key for key in self.questions if key[0] == app]:
+            self.stop(*key)
+
+    def look(self):
+        """Ten times a second while there are questions: who gets something, and which app has given up?"""
+        now = time.monotonic()
+        for key, question in list(self.questions.items()):
+            if question.reader:
+                start, since, reply = question.reader
+                state, text = question.state, question.text  # The state first: at the end the text is whole.
+                if text and state == "waiting":
+                    state = "answering"
+                if len(text) > start or state in OVER or now - since >= WAIT:
+                    question.reader, question.seen = None, now
+                    reply(text[start:], max(start, len(text)), state, question.reason if state in OVER else "")
+            elif now - question.seen >= UNREAD:
+                self.stop(*key)
+        return bool(self.questions)
+
+
+def main():
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    desk = Desk(Path(os.environ["XDG_RUNTIME_DIR"]) / "vesper-ai/language.sock")
+    loop, context = GLib.MainLoop(), GLib.MainContext.default()
+    apps, timer = {}, {"looking": 0, "leaving": 0}
+
+    def name_call(method, arguments, kind):
+        return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
+                             GLib.Variant(kind, arguments), None, Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+
+    def look():
+        if desk.look():
+            return True
+        for watch in apps.values():
+            Gio.bus_unwatch_name(watch)
+        apps.clear()
+        timer["looking"] = 0
+        wait_to_leave()
+        return False
+
+    def wait_to_leave():
+        # With AI off it goes at once. It couldn't see AI being switched on (the unit's folders).
+        timer["leaving"] = GLib.timeout_add_seconds(IDLE if desk.place.exists() else 1, leave)
+
+    def leave():
+        """Without the name nobody asks here any more. Who did just before still gets an answer."""
+        timer["leaving"] = 0
+        name_call("ReleaseName", (NAME,), "(s)")
+        while context.pending():
+            context.iteration(False)
+        if not desk.questions:
+            loop.quit()
+        elif name_call("RequestName", (NAME, 4), "(su)") != 1:
+            loop.quit()
+        return False
+
+    def call(_bus, app, _path, _interface, method, arguments, invocation):
+        name, *rest = arguments.unpack()
+        if method == "Read":
+            desk.read(app, name, rest[0], lambda *found: invocation.return_value(GLib.Variant("(suss)", found)))
+        else:
+            if method == "Ask":
+                desk.ask(app, name, rest[0])
+                if app not in apps:
+                    apps[app] = Gio.bus_watch_name_on_connection(bus, app, Gio.BusNameWatcherFlags.NONE, None,
+                                                                 lambda _bus, gone: desk.leave(gone))
+            else:
+                desk.stop(app, name)
+            invocation.return_value(None)
+        if desk.questions and not timer["looking"]:
+            timer["looking"] = GLib.timeout_add(int(STEP * 1000), look)
+            if timer["leaving"]:
+                GLib.source_remove(timer["leaving"])
+                timer["leaving"] = 0
+
+    bus.register_object(OBJECT, Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], call, None, None)
+    if name_call("RequestName", (NAME, 4), "(su)") != 1:  # 4: don't wait in line behind another one
+        print(f"vesper-ai-ask: somebody else has the name {NAME}", file=sys.stderr)
+        return 1
+    wait_to_leave()
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

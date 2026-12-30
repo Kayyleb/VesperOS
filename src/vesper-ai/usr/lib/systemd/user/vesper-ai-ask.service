@@ -1,0 +1,43 @@
+# vesper-ai-ask.service
+#
+# Hands questions from apps to the AI on this computer, and its answers back (vesper-ai-ask). The session
+# bus starts it when an app calls org.vesper.Ask, and switching AI off ends it. No Requisite= on the socket:
+# the bus isn't told about that failure, and the app would wait 25 seconds. It sees neither the network nor the person's files. It does reach the session bus, through which a
+# program that had taken it over could ask systemd for anything; what reads the question's text is the
+# model's server, which doesn't (vesper-ai.service).
+#
+# Author: Kayyleb
+# Created: 2026-12-30
+# License: GPL-3.0-or-later
+
+[Unit]
+Description=Questions to Vesper's AI on this computer
+PartOf=vesper-ai.socket
+After=vesper-ai.socket
+
+[Service]
+Type=dbus
+BusName=org.vesper.Ask
+ExecStart=/usr/libexec/vesper-ai-ask
+# A crash would leave what people wrote in a file.
+LimitCORE=0
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=tmpfs
+InaccessiblePaths=-/media -/mnt -/srv -/var
+PrivateDevices=yes
+TemporaryFileSystem=/run:mode=0755
+BindReadOnlyPaths=%t/bus -%t/vesper-ai
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077

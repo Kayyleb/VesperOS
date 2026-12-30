@@ -10,15 +10,14 @@ Rules-Requires-Root: no
 
 Package: vesper-ai
 Architecture: all
+# gi: for vesper-ai-ask, and so that the computer doesn't go to sleep by itself in the middle of a download.
 Depends:
  ca-certificates,
+ gir1.2-glib-2.0,
  python3,
+ python3-gi,
  vesper-llama (>= 1.1.0),
  ${misc:Depends},
-# So that the computer doesn't go to sleep by itself in the middle of a download.
-Recommends:
- gir1.2-glib-2.0,
- python3-gi,
 Description: Vesper's optional AI on this computer
  Nothing in it starts by itself, and there is no model in it.
  .
@@ -31,3 +30,4 @@ Description: Vesper's optional AI on this computer
  .
  Once a person has switched it on (vesper-ai.socket), a model is loaded when an
  app asks for it, without any way to the network, and unloaded after a minute.
+ vesper-ai-ask passes questions from apps such as the launcher on to it.

@@ -1,0 +1,13 @@
+# org.vesper.Ask.service
+#
+# Lets the session bus start vesper-ai-ask when an app calls org.vesper.Ask.
+#
+# Author: Kayyleb
+# Created: 2026-12-30
+# License: GPL-3.0-or-later
+
+[D-BUS Service]
+Name=org.vesper.Ask
+# Only through systemd, which shuts it in.
+Exec=/bin/false
+SystemdService=vesper-ai-ask.service

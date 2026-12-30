@@ -65,7 +65,7 @@ pattern for the rest ("How a package is made", below):
 | `vesper-welcome` | Welcome to Vesper, with its icon and its copies of the logo, and `raise-window`, which the browser's first window uses too | `plasma-nm`, `vesper-settings`, the QML modules it imports. Its login entry is a conffile: programs that start at login are only read from `/etc` |
 | `vesper-defaults` | `/etc/xdg` defaults, AppArmor and ufw checks, default apps, Vesper's apt source and preferences, the Flathub remote, Discover's settings | `ufw`, `apparmor`, `flatpak`, `plasma-discover` (it carries the PackageKit backend in trixie), `vesper-archive-keyring` |
 | `vesper-llama` | llama.cpp's server, `/usr/libexec/vesper-llama-server` | `libggml1`; recommends `libggml1-backend-vulkan` |
-| `vesper-ai` | `vesper-ai`, the choice of a tier or Off; `vesper-ai-tier` and `vesper-ai-models` with its list of models; the service that runs them (`vesper-ai-serve`) and the one that sets them up, both switched off | `python3`, `ca-certificates`, `vesper-llama` |
+| `vesper-ai` | `vesper-ai`, the choice of a tier or Off; `vesper-ai-tier` and `vesper-ai-models` with its list of models; the service that runs them (`vesper-ai-serve`), the one that sets them up and the one that passes questions on (`vesper-ai-ask`), all switched off | `python3`, `python3-gi`, `ca-certificates`, `vesper-llama` |
 | `vesper-desktop` | Nothing itself. Depends on all of the above and the desktop's core packages; Recommends the apps (Marknote, Kate...), but not Brave, which must stay out of the image. Carries the product release number | |
 | `vesper-archive-keyring` | The repository's public signing keys, so a key can be added or rotated by an update | |
 
