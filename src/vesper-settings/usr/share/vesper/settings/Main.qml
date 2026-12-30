@@ -2,8 +2,8 @@
 //
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
-// System Settings, unchanged; File Search, Updates and About open Vesper's own pages
-// (FileSearch.qml, Updates.qml, About.qml) in this window. Nothing in KDE is hidden or patched.
+// System Settings, unchanged; File Search, AI, Updates and About open Vesper's own pages
+// (FileSearch.qml, Ai.qml, Updates.qml, About.qml) in this window. Nothing in KDE is hidden or patched.
 //
 // Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
@@ -44,7 +44,7 @@ Kirigami.ApplicationWindow {
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
 
     // id: a KDE settings page (kcm_*) opened with kcmshell6, a special command, or
-    // "filesearch", "updates" and "about" (Vesper's pages, in this window).
+    // "filesearch", "ai", "updates" and "about" (Vesper's pages, in this window).
     // keywords: other words people search for. One tile per line (the build hook reads it).
     readonly property var tiles: [
         { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network", keywords: "wifi wireless internet ethernet vpn hotspot" },
@@ -63,6 +63,7 @@ Kirigami.ApplicationWindow {
         { id: "kcm_componentchooser", name: "Default Apps", icon: "preferences-desktop-default-applications", keywords: "browser email applications open with" },
         { id: "kcm_notifications", name: "Notifications", icon: "preferences-desktop-notification", keywords: "alerts do not disturb" },
         { id: "filesearch", name: "File Search", icon: "preferences-desktop-baloo", keywords: "search indexing index files documents text content launcher baloo vesper privacy" },
+        { id: "ai", name: "AI", icon: "cpu", keywords: "artificial intelligence local model llm assistant download privacy" },
         { id: "updates", name: "Updates", icon: "system-software-update", keywords: "upgrade software packages security automatic discover" },
         { id: "about", name: "About", icon: "help-about", keywords: "system version build information hardware processor memory bug report" },
         { id: "all", name: "All settings", icon: "preferences-system", keywords: "more advanced kde system settings" }
@@ -104,7 +105,7 @@ Kirigami.ApplicationWindow {
     property int opened: 0
 
     // Vesper's own pages, by their tile's id.
-    readonly property var ownPages: ({ filesearch: fileSearch, updates: updates, about: about })
+    readonly property var ownPages: ({ filesearch: fileSearch, ai: ai, updates: updates, about: about })
 
     function showOwn(own) {
         if (pageStack.currentItem === own)
@@ -140,6 +141,14 @@ Kirigami.ApplicationWindow {
         onCurrentChanged: root.ownMoved("filesearch", current)
         onBack: root.closeOwn(fileSearch)
         onOpenSettingsPage: id => root.open(id)
+    }
+
+    Ai {
+        id: ai
+        visible: false
+        current: root.pageStack.currentItem === ai
+        onCurrentChanged: root.ownMoved("ai", current)
+        onBack: root.closeOwn(ai)
     }
 
     Updates {

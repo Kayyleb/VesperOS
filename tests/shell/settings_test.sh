@@ -37,6 +37,7 @@ appearance = launcher.with_name('vesper-appearance')
 file_search = qml.with_name('FileSearch.qml')
 about = qml.with_name('About.qml')
 updates = qml.with_name('Updates.qml')
+ai = qml.with_name('Ai.qml')
 own_page = qml.with_name('OwnPage.qml')
 vesper_switch = qml.with_name('VesperSwitch.qml')
 desktop = Path('usr/share/applications/org.vesper.settings.qml.desktop')
@@ -82,12 +83,12 @@ class Settings(unittest.TestCase):
             for key in ('id', 'name', 'icon', 'keywords'):
                 self.assertIsInstance(tile.get(key), str, tile)
                 self.assertTrue(tile[key].strip(), tile)
-            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates|filesearch|about)$')
+            self.assertRegex(tile['id'], r'^(?:kcm_[a-z0-9_-]+|all|updates|filesearch|ai|about)$')
         for key in ('id', 'name'):
             values = [tile[key] for tile in tiles]
             self.assertCountEqual(values, set(values), f'duplicate tile {key}')
         ids = {tile['id'] for tile in tiles}
-        self.assertFalse({'all', 'updates', 'filesearch', 'about'} - ids, 'missing required tile')
+        self.assertFalse({'all', 'updates', 'filesearch', 'ai', 'about'} - ids, 'missing required tile')
 
         def function(name):
             match = re.search(r'\bfunction\s+' + name + r'\s*\(\s*id\s*\)\s*\{([^{}]*)\}', source)
@@ -139,7 +140,7 @@ class Settings(unittest.TestCase):
                                 ('date time', 'kcm_clock'), ('battery', 'kcm_powerdevilprofilesconfig'),
                                 ('browser', 'kcm_componentchooser'), ('file search', 'filesearch'),
                                 ('indexing', 'filesearch'), ('version', 'about'), ('memory', 'about'),
-                                ('security', 'updates'), ('zzzz', None)]:
+                                ('security', 'updates'), ('local model', 'ai'), ('zzzz', None)]:
             with self.subTest(query=query):
                 q = squash(query)
                 first = next((t['id'] for t in tiles if q in squash(t['name']) or q in squash(t['keywords'])), None)
@@ -167,6 +168,7 @@ class Settings(unittest.TestCase):
         stub.chmod(0o755)
         env = dict(os.environ, VESPER_ROOT=str(root), PATH=str(stub.parent) + os.pathsep + os.environ['PATH'])
         env.pop('VESPER_QML', None)
+        env['XDG_CONFIG_HOME'] = str(work / 'installed config')
 
         def run(*args):
             return subprocess.run(['sh', str(package / launcher), *args], cwd=work, env=env, text=True,
@@ -198,6 +200,20 @@ class Settings(unittest.TestCase):
         self.assertEqual(run()[-4:], ['discover', 'updates', 'filesearch', 'all'])
         add('usr/bin/vesper-security-updates', 0o755)
         self.assertEqual(run()[-5:], ['discover', 'securityupdates', 'updates', 'filesearch', 'all'])
+        # AI, once it is here and something uses it.
+        add('usr/bin/vesper-ai', 0o755)
+        self.assertEqual(run()[-2:], ['filesearch', 'all'])
+        add('usr/share/vesper/ai/uses/a.txt')
+        add('usr/share/vesper/ai/uses/b.txt')
+        self.assertEqual(run()[-3:], ['filesearch', 'ai', 'all'])
+        # Or somebody chose before: the way to Off stays.
+        shutil.rmtree(root / 'usr/share/vesper/ai/uses')
+        choice = work / 'installed config/vesper/ai.json'
+        choice.parent.mkdir(parents=True)
+        choice.touch()
+        self.assertEqual(run()[-3:], ['filesearch', 'ai', 'all'])
+        (root / 'usr/bin/vesper-ai').unlink()
+        self.assertEqual(run()[-2:], ['filesearch', 'all'])
 
     def test_only_installed_tiles(self):
         shown = re.search(r'shownTiles: tiles\.filter\((.*?)\)\n', source, re.S)
@@ -231,7 +247,7 @@ class Settings(unittest.TestCase):
 
     def test_build_hook(self):
         root = work / 'image root'
-        for path in (qml, file_search, updates, about, own_page, vesper_switch, launcher, appearance, desktop):
+        for path in (qml, file_search, ai, updates, about, own_page, vesper_switch, launcher, appearance, desktop):
             (root / path.parent).mkdir(parents=True, exist_ok=True)
             shutil.copy2(package / path, root / path)
 
@@ -293,7 +309,7 @@ class Settings(unittest.TestCase):
         run_hook('keep each tile on one line')
         (root / qml).write_text(source)
 
-        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, updates, about, own_page,
+        for path in [plugins[0], *binaries, *imports, engine, qml, file_search, ai, updates, about, own_page,
                      vesper_switch, launcher, appearance, baloo, distro, desktop]:
             with self.subTest(missing=str(path)):
                 (root / path).rename(work / 'removed')
@@ -313,7 +329,7 @@ class Settings(unittest.TestCase):
                 (root / qml).write_text(changed)
                 run_hook(bad_id)
 
-        for special in ('updates', 'all', 'filesearch', 'about'):
+        for special in ('updates', 'all', 'filesearch', 'ai', 'about'):
             with self.subTest(missing_tile=special):
                 changed, count = re.subn(r'^\s*\{ id: "' + special + r'".*?\},?\s*$', '', source, flags=re.M)
                 self.assertEqual(count, 1)

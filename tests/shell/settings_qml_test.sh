@@ -43,7 +43,8 @@ mkdir -p "$HOME/chosen folder" "$TMPDIR" "$work/bin" "$work/qml" "$XDG_DATA_HOME
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 cp src/vesper-settings/usr/share/vesper/settings/*.qml tests/qml/settings/tst_FileSearch.qml \
     tests/qml/settings/tst_VesperSwitch.qml tests/qml/settings/tst_Settings.qml \
-    tests/qml/settings/tst_About.qml tests/qml/settings/tst_Updates.qml "$work/qml/"
+    tests/qml/settings/tst_About.qml tests/qml/settings/tst_Updates.qml \
+    tests/qml/settings/tst_Ai.qml "$work/qml/"
 cp tests/qml/settings/vesper-file-search "$work/bin/"
 chmod +x "$work/bin/vesper-file-search"
 # The programs that tiles open (tst_Settings.qml).
@@ -72,7 +73,18 @@ esac
 [ "$code" = 0 ] || exit "$code"
 sed "s/^security-updates: .*/security-updates: $1/" security >security-new && mv security-new security
 FAKE
-chmod +x "$work/bin/kcmshell6" "$work/bin/plasma-discover" "$work/bin/vesper-about" "$work/bin/vesper-security-updates"
+# And tst_Ai.qml's: a choice or a deletion makes ai.after the state.
+cat >"$work/bin/vesper-ai" <<'FAKE'
+#!/bin/sh
+cd "$SETTINGS_TEST_DIR" || exit 1
+echo "$*" >>ai-asked
+sleep 0.1
+case $1 in
+tiers | state) cat "ai.$1" ;;
+*) cp ai.after ai.state ;;
+esac
+FAKE
+chmod +x "$work/bin/vesper-ai" "$work/bin/kcmshell6" "$work/bin/plasma-discover" "$work/bin/vesper-about" "$work/bin/vesper-security-updates"
 export PATH="$work/bin:$PATH"
 
 # A real activating call wakes the fixture even after it releases the search
