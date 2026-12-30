@@ -153,7 +153,7 @@ runs there).
    a click only marks a card, since the arrow keys pass over several: the main button, then **Download and
    continue**, makes it so. **Continue** without a choice keeps AI unchosen (nothing runs; Settings offers it,
    without reminders). The download goes on when Welcome closes; back on the page, the card says how far it
-   is or what is wrong. The small print says who sees the download, and on a disk that isn't encrypted what
+   is or what is wrong, and one whose models are here has nothing to download. The small print says who sees the download, and on a disk that isn't encrypted what
    that means for what AI saves. A computer that can't run any tier gets a sentence saying why.
    The page is left out while no feature has put its file into `/usr/share/vesper/ai/uses`.
 6. **Apps and updates** (built). Discover is the app store, with Flathub. **Open Discover** and LibreOffice with
@@ -186,7 +186,7 @@ were wrong in both directions):
 | The same notifier's Flatpak part | after login, and after waking from sleep | Flathub |
 | Clock (`systemd-timesyncd`) | when a network comes up | Debian's NTP pool |
 | Firmware metadata (`fwupd-refresh.timer`) | hourly, with up to an hour's delay; **off from PR #45** (owner decision 7) | the LVFS |
-| After an AI choice (M4) | when the model downloads | the manifest's mirrors |
+| After an AI choice (M4) | when the model downloads | Hugging Face, and the network that sends its files (`docs/plans/M4-ai.md`) |
 
 The installer isn't in the list: an earlier version had its time-zone guess from KDE's GeoIP
 server, but that is in Calamares' sample `locale.conf`, which Debian doesn't ship (checked
@@ -333,7 +333,7 @@ the page says "connected to a network", never "online".
      words itself from each `--disk-state` answer.
 4. **AI page**, with M4's "tier detection and the AI choice at first login". M4 defines
    the detector's output and the command that records a choice; QML tests feed fake
-   detector output: no preselection, Off always offered, unknown hardware (Off and Basic
+   detector output: no preselection, Off always offered beside a tier, unknown hardware (Off and Basic
    only), a failing detector (Off and "decide later" only), the detector not run before
    the page is reached and only with `--files-only`, no other AI command run before a
    pick.

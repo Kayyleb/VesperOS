@@ -34,10 +34,13 @@ ColumnLayout {
 
     readonly property bool known: offer !== undefined && now !== undefined
     readonly property var tiers: (offer?.tiers ?? []).filter(tier => tier.fits !== "no")
+    // Off is there too when AI is on, though this computer can't be looked at or can't run it any more.
+    readonly property var cards: tiers.length > 0 || !["", "off"].includes(now?.choice ?? "") ? [{ tier: "off", room: true, download: 0 }].concat(tiers) : []
     // One that was chosen earlier is shown as such.
     readonly property string shown: picked || (now?.choice ?? "")
     // What the main button has to do: "" if nothing. Choosing the same again tries again.
     readonly property string wish: picked !== "" && (picked !== now?.choice || troubled) ? picked : ""
+    readonly property bool here: tiers.some(tier => tier.tier === wish && tier.download === 0)
     readonly property bool atWork: ["checking", "downloading", "waiting", "offline"].includes(now?.step)
     readonly property bool troubled: ["offline", "space", "unfit", "failed"].includes(now?.step)
 
@@ -45,7 +48,7 @@ ColumnLayout {
     readonly property var about: ({ off: "Everything in Vesper works without it.",
                                     basic: "The smallest and quickest.",
                                     standard: "Better answers.",
-                                    performance: "Better still, on your graphics card.",
+                                    performance: "Even better answers.",
                                     plus: "The best, and by far the largest." })
 
     // A card has the keyboard focus: it has to be in view, also in a small window.
@@ -57,7 +60,7 @@ ColumnLayout {
 
     // What is special about a tier's card, or what it is.
     function words(tier) {
-        if (now?.tier === tier.tier && now.step !== "" && picked === "") {
+        if (now?.tier === tier.tier && now.step !== "") {
             switch (now.step) {
             case "downloading": return "Downloading, " + Math.floor(100 * now.done / Math.max(1, now.total)) + "%. It goes on when you close Welcome.";
             case "checking": return "Getting ready. It goes on when you close Welcome.";
@@ -68,10 +71,10 @@ ColumnLayout {
             default: return "That didn't work. Choose it again to try once more.";
             }
         }
-        if (!tier.room)
-            return "There isn't enough room on the disk for it.";
         if (now?.choice === tier.tier && now.ready === tier.tier && now.step === "")
             return "It is on.";
+        if (!tier.room)
+            return "There isn't enough room on the disk for it.";
         return tier.fits === "unknown" ? "On your graphics card, if it has enough memory." : about[tier.tier];
     }
 
@@ -91,7 +94,7 @@ ColumnLayout {
     readonly property string note: {
         if (!known || tiers.length === 0)
             return "";
-        const download = "The download comes from Hugging Face, which sees this computer's address and which file it gets.";
+        const download = "The download comes from Hugging Face. It and the network that sends its files see this computer's address and which file it gets.";
         if (offer.disk !== "unencrypted" && offer.disk !== "partly")
             return download;
         return download + " This disk isn't " + (offer.disk === "partly" ? "all " : "")
@@ -103,10 +106,16 @@ ColumnLayout {
         helperRuns.connectSource(command);
     }
 
+    // All of it when the page or the window comes back: Settings may have changed the choice, and what is
+    // here and how much room there is changes too. While a download runs, only how far it is.
     function refresh() {
         if (visible && asking === "")
-            ask(helper + (offer === undefined ? " tiers; " + helper : "") + " state");
+            ask(helper + " tiers; " + helper + " state");
     }
+    readonly property bool inFront: Window.active
+    onInFrontChanged: if (inFront)
+        refresh()
+    onAtWorkChanged: Qt.callLater(refresh)
 
     // The main button was pressed. The answer comes when the choice is written down, so what follows
     // is about the new one.
@@ -153,7 +162,8 @@ ColumnLayout {
         interval: 1000
         repeat: true
         running: ai.visible && ai.atWork
-        onTriggered: ai.refresh()
+        onTriggered: if (ai.asking === "")
+            ai.ask(ai.helper + " state")
     }
 
     // Also when the page comes back: it goes on meanwhile.
@@ -164,7 +174,7 @@ ColumnLayout {
 
     ColumnLayout {
         objectName: "aiChoices"
-        visible: ai.tiers.length > 0
+        visible: ai.cards.length > 0
         spacing: Math.round(ai.unit * 0.3)
         Layout.fillWidth: true
         Accessible.role: Accessible.Grouping
@@ -172,26 +182,28 @@ ColumnLayout {
 
         Repeater {
             // The same card for Off as for the others.
-            model: ai.tiers.length > 0 ? [{ tier: "off", room: true, size: 0 }].concat(ai.tiers) : []
+            model: ai.cards
             Choice {
                 id: card
                 required property var modelData
                 required property int index
                 readonly property bool best: modelData.tier === ai.offer.recommended && modelData.tier !== "off"
                 readonly property string details: modelData.tier === "off" ? ai.about.off : ai.words(modelData)
-                readonly property string size: modelData.size > 0 ? ai.gigabytes(modelData.size) : ""
+                readonly property string size: modelData.download > 0 ? ai.gigabytes(modelData.download) : ""
                 objectName: "ai-" + modelData.tier
                 colors: ai.colors
                 onReached: choice => ai.reached(choice)
                 text: ai.names[modelData.tier]
                 Accessible.description: [best ? "Recommended for this computer." : "", details, size ? "Download: " + size + "." : ""].filter(part => part !== "").join(" ")
-                enabled: modelData.room
+                // The chosen one can be chosen again, to try once more.
+                enabled: usable(modelData)
+                function usable(tier) { return tier.room || tier.tier === ai.now?.choice; }
                 picked: ai.shown === modelData.tier
-                only: ai.shown === "" && index === 0
+                only: index === 0 && !ai.cards.some(tier => tier.tier === ai.shown && usable(tier))
                 radius: ai.colors.cardRadius
                 Layout.fillWidth: true
                 implicitHeight: Math.max(row.implicitHeight + ai.unit * 0.6, ai.unit * 2.4)
-                onClicked: ai.picked = modelData.tier
+                onClicked: ai.picked = modelData.tier === ai.now?.choice && !ai.troubled ? "" : modelData.tier
 
                 background: Rectangle {
                     radius: card.radius

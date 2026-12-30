@@ -1301,6 +1301,69 @@ Item {
                 compare(words("basic"), "The smallest and quickest.")
             }
 
+            // Its models are here: nothing to download, whatever the disk has room for.
+            function test_ai_that_is_here() {
+                const some = JSON.parse(JSON.stringify(someTiers))
+                Object.assign(some.tiers[0], { download: 0, newest: true })
+                some.tiers[1].download = 2740000000
+                openAi(some, { choice: "off", ready: "basic" }, { choice: "basic", ready: "basic" })
+                verify(button("ai-basic").Accessible.description.indexOf("Download") < 0)
+                verify(button("ai-standard").Accessible.description.indexOf("Download: 2.7 GB") > 0, "only what is still to come")
+                mouseClick(button("ai-basic"))
+                compare(button("pageButton0").text, "Switch on and continue")
+                // In use, and a newer one that there is no room for.
+                Object.assign(some.tiers[0], { download: 1900000000, newest: false, room: false })
+                openAi(some, { choice: "basic", ready: "basic" })
+                compare(words("basic"), "It is on.")
+                verify(button("ai-basic").enabled && button("ai-basic").activeFocusOnTab)
+            }
+
+            // What it says about the chosen one stays when somebody clicks it, or another and back.
+            function test_ai_clicks_on_the_chosen_one() {
+                openAi(someTiers, { choice: "basic", step: "downloading", done: 30, total: 200, tier: "basic" })
+                mouseClick(button("ai-basic"))
+                verify(words("basic").startsWith("Downloading, 15%"))
+                mouseClick(button("ai-standard"))
+                verify(words("basic").startsWith("Downloading, 15%"))
+                compare(button("pageButton0").text, "Download and continue")
+                mouseClick(button("ai-basic"))
+                compare(ai.picked, "")
+                put("ai.state", aiState({ choice: "basic", step: "failed", tier: "basic" }))
+                tryVerify(() => words("basic").indexOf("didn't work") > 0, 5000)
+                compare(button("pageButton0").text, "Continue", "it doesn't change by itself")
+            }
+
+            function test_ai_keyboard_when_the_chosen_one_is_gone_data() {
+                return [{ tag: "no room", tier: { room: false }, first: "ai-basic" },
+                        { tag: "it doesn't run here", tier: { fits: "no" }, first: "ai-off" }]
+            }
+            function test_ai_keyboard_when_the_chosen_one_is_gone(data) {
+                const some = JSON.parse(JSON.stringify(someTiers))
+                Object.assign(some.tiers[0], data.tier)
+                openAi(some, { choice: "basic", step: "space", tier: "basic" })
+                app.focusHeading()
+                settle()
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, data.first)
+                keyClick(Qt.Key_Backtab)
+                verify(!app.activeFocusItem.objectName.startsWith("ai-"), "one stop for Tab")
+            }
+
+            // Settings has the same choice.
+            function test_ai_changed_elsewhere() {
+                openAi(someTiers, { choice: "basic", ready: "basic" })
+                put("ai.state", aiState({ choice: "off", ready: "basic" }))
+                const fewer = JSON.parse(JSON.stringify(someTiers))
+                fewer.tiers[0].download = 0
+                put("ai.tiers", fewer)
+                app.go("look")
+                app.go("ai")
+                tryVerify(() => button("ai-off").picked && ai.offer.tiers[0].download === 0, 5000)
+                put("ai.state", aiState({ choice: "basic", ready: "basic" }))
+                ai.inFrontChanged() // As when the window is active again.
+                tryVerify(() => ai.now.choice === "basic", 5000)
+            }
+
             function test_ai_what_is_wrong_data() {
                 return [
                     { tag: "offline", state: { choice: "basic", step: "offline", tier: "basic" }, word: "goes on by itself" },
@@ -1365,6 +1428,12 @@ Item {
                 verify(!button("aiSentence").Accessible.ignored)
                 compare(button("aiSentence").text, "This computer can't run it: the processor lacks AVX2.")
                 verify(spoken().indexOf("Hugging Face") < 0)
+                verify(spoken().indexOf("It runs on this computer") < 0)
+                verify(spoken().indexOf("Everything in Vesper works without it.") >= 0)
+                // Unless it is on: then there is Off.
+                openAi(weak, { choice: "basic", ready: "basic" })
+                mouseClick(button("ai-off"))
+                compare(button("pageButton0").text, "Continue without AI")
                 for (const broken of ["", "sh: vesper-ai: not found", "[]", "null", { tiers: [], disk: "unknown", recommended: "off" }]) {
                     openAi(broken, {})
                     compare(button("ai-off"), null)

@@ -277,12 +277,13 @@ QQC2.ApplicationWindow {
         if (id === "ai") {
             const uses = aiCards.item?.offer?.uses ?? [];
             const wish = aiCards.item?.wish ?? "";
+            const none = aiCards.item?.known && aiCards.item.tiers.length === 0;
             return { icon: "", title: "AI, if you want it",
-                     lines: ["It runs on this computer. Nothing you write or ask leaves it."]
-                            .concat(uses.length > 0 ? ["It helps to " + uses.join(", and to ") + "."] : []),
+                     lines: none ? ["Everything in Vesper works without it."]
+                            : ["It runs on this computer. Nothing you write or ask leaves it."].concat(uses.length > 0 ? ["It helps to " + uses.join(", and to ") + "."] : []),
                      note: aiCards.item?.note ?? "",
                      buttons: [wish === "" ? { text: "Continue", command: "next" }
-                                           : { text: wish === "off" ? "Continue without AI" : "Download and continue", command: "choose" }] };
+                                           : { text: wish === "off" ? "Continue without AI" : aiCards.item.here ? "Switch on and continue" : "Download and continue", command: "choose" }] };
         }
         if (id === "apps")
             return { icon: "", title: "Apps and updates",

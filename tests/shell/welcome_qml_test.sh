@@ -108,7 +108,6 @@ chmod +x "$work/office"
 # state.
 cat >"$work/ai" <<'FAKE'
 #!/bin/sh
-echo "$*" >>"$WELCOME_TEST_DIR/ai.log"
 sleep 0.1
 case $1 in
 tiers) cat "$WELCOME_TEST_DIR/ai.tiers" ;;
