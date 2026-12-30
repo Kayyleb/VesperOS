@@ -47,32 +47,40 @@ number() {
 	case $n in '' | *[!0-9]*) echo 0 ;; *) echo "$n" ;; esac
 }
 
-# holds BYTES SIZE: is that a computer or card sold with SIZE GB? Firmware and kernel keep some of it,
-# so nine tenths are enough.
+# holds BYTES SIZE [PERCENT]: is that a computer sold with SIZE GB? Firmware, graphics and kernel keep
+# some of it, on laptops often a whole GB, so four fifths are enough. The next smaller size sold is
+# still below that. A card shows nearly all of its own.
 holds() {
-	[ $(($1 * 10)) -ge $(($2 * 9 * 1073741824)) ]
+	[ $(($1 * 100)) -ge $(($2 * ${3:-80} * 1073741824)) ]
 }
+card_holds() { holds "$card" "$1" 95; }
 
 # --- Processor and memory. A processor of another maker, or one that doesn't name its cores, counts
 # as unknown: it gets the smallest tier at most.
-read -r threads cores avx2 known_maker <<EOF
+read -r threads cores avx2 known amd <<EOF
 $(cat "$root/proc/cpuinfo" 2>/dev/null | awk -F '[ \t]*:[ \t]*' '
 	$1 == "processor" { threads++ }
-	$1 == "vendor_id" && ($2 == "AuthenticAMD" || $2 == "GenuineIntel") { known++ }
+	$1 == "vendor_id" && $2 == "AuthenticAMD" { amd++ }
+	$1 == "vendor_id" && $2 == "GenuineIntel" { intel++ }
 	$1 == "physical id" { socket = $2 }
 	$1 == "core id" && !((socket, $2) in seen) { seen[socket, $2] = 1; cores++ }
 	$1 == "flags" && " " $2 " " ~ / avx2 / { avx2++ }
-	END { print threads + 0, cores + 0, (threads && avx2 == threads) + 0, (threads && known == threads) + 0 }')
+	END {
+		print threads + 0, cores + 0, (threads && avx2 == threads) + 0,
+			(cores && (amd == threads || intel == threads)) + 0, (threads && amd == threads) + 0
+	}')
 EOF
 memory=$(cat "$root/proc/meminfo" 2>/dev/null | awk '/^MemTotal:/ { kb = $2 } END { printf "%.0f\n", kb * 1024 }')
 
 # --- Graphics. card: the memory of the largest graphics card. chip: AMD graphics in the processor that
-# is fast enough. shared: the memory set aside for it, which is missing from MemTotal.
+# is fast enough. shared: the memory set aside for it, which is missing from MemTotal. other: graphics that
+# aren't counted because we don't know what they can do.
 card=0
 chip=
 halo=
 shared=0
 nvidia=
+other=
 graphics=
 for device in "$root"/sys/bus/pci/devices/*; do
 	class=
@@ -85,14 +93,13 @@ for device in "$root"/sys/bus/pci/devices/*; do
 	0x10de) nvidia=1 ;;
 	0x1002)
 		# The version tells a card from a chip; the kernel has the same list (amdgpu_discovery.c, AMD_IS_APU).
-		# RDNA2 is 10.3, RDNA3 is 11, RDNA4 is 12. Older ones don't name theirs, and new ones have to be
-		# added here first.
+		# RDNA1 is 10.1, RDNA2 is 10.3, RDNA3 is 11, RDNA4 is 12. New ones have to be added here first.
 		core=$device/ip_discovery/die/0/GC/0
 		version=$(number "$core/major").$(number "$core/minor").$(number "$core/revision")
 		own=$(number "$device/mem_info_vram_total")
 		graphics="$graphics $version $own"
 		case $version in
-		10.3.[0245] | 11.0.[023] | 12.0.[01])
+		10.1.1 | 10.1.2 | 10.1.10 | 10.3.[0245] | 11.0.[023] | 12.0.[01])
 			[ "$own" -le "$card" ] || card=$own
 			;;
 		10.3.[13] | 11.0.[14] | 11.5.[012])
@@ -100,8 +107,14 @@ for device in "$root"/sys/bus/pci/devices/*; do
 			shared=$own
 			[ "$version" != 11.5.1 ] || halo=1 # Strix Halo
 			;;
-		10.3.[67]) shared=$own ;; # two compute units only, for a picture on the screen
+		# Too slow: Vega in many Ryzen laptops, and the two compute units of desktop Ryzens.
+		9.3.0 | 10.3.[67]) shared=$own ;;
+		*) other=1 ;;
 		esac
+		;;
+	0x8086)
+		# Those in the processor are always in this place. An Intel card doesn't say how much memory it has.
+		case $device in */0000:00:02.0) ;; *) other=1 ;; esac
 		;;
 	esac
 done
@@ -118,6 +131,14 @@ all=$((memory + shared))
 
 # --- The tiers. Each needs what the smaller ones need, except for what does the work.
 unknown="unknown, the NVIDIA card's memory is checked after you choose"
+# needs_card SIZE
+needs_card() {
+	if [ -n "$other" ]; then
+		echo "no, this computer's graphics aren't ones we know"
+	else
+		echo "no, needs a graphics card with $1 GB of its own memory"
+	fi
+}
 if [ "$avx2" = 0 ]; then
 	basic='no, the processor lacks AVX2'
 elif [ "$threads" -lt 4 ]; then
@@ -130,31 +151,31 @@ fi
 
 if [ "${basic%%,*}" = no ]; then
 	standard=$basic performance=$basic plus=$basic
-elif [ "$known_maker" = 0 ]; then
+elif [ "$known" = 0 ]; then
 	standard="no, this processor isn't one we know" performance=$standard plus=$standard
 else
 	if [ -n "$halo" ] && holds "$all" 64; then
 		plus='yes, on the graphics chip'
 	elif ! holds "$all" 32; then
 		plus='no, needs 32 GB of memory'
-	elif holds "$card" 20; then
+	elif card_holds 20; then
 		plus='yes, on the graphics card'
 	elif [ -n "$nvidia" ]; then
 		plus=$unknown
 	else
-		plus='no, needs a graphics card with 20 GB of its own memory'
+		plus=$(needs_card 20)
 	fi
 
 	if [ "$plus" = 'yes, on the graphics chip' ]; then
 		performance=$plus
 	elif ! holds "$all" 16; then
 		performance='no, needs 16 GB of memory'
-	elif holds "$card" 8; then
+	elif card_holds 8; then
 		performance='yes, on the graphics card'
 	elif [ -n "$nvidia" ]; then
 		performance=$unknown
 	else
-		performance='no, needs a graphics card with 8 GB of its own memory'
+		performance=$(needs_card 8)
 	fi
 
 	if ! holds "$all" 16; then
@@ -163,12 +184,15 @@ else
 		standard=$performance
 	elif [ -n "$chip" ]; then
 		standard='yes, on the graphics chip'
-	elif [ "$cores" -ge 8 ] && holds "$memory" 16; then
+	elif [ "$amd" = 1 ] && [ "$cores" -ge 8 ] && holds "$memory" 16; then
 		standard='yes, on the processor'
 	elif [ -n "$nvidia" ]; then
 		standard=$unknown
+	elif [ "$amd" = 0 ]; then
+		# Many of their cores are slow ones, and nobody has measured it (docs/plans/M4-ai.md).
+		standard="no, Intel processors haven't been tried for it yet"
 	else
-		standard='no, needs a processor with 8 cores or newer AMD graphics'
+		standard='no, needs a processor with 8 cores or faster AMD graphics'
 	fi
 fi
 
@@ -179,7 +203,7 @@ recommended=off
 [ "${plus%%,*}" != yes ] || recommended=plus
 
 [ -z "$verbose" ] ||
-	echo "found: memory $memory, shared $shared, threads $threads, cores $cores, avx2 $avx2, card $card, graphics${graphics:- none}"
+	echo "found: memory $memory, shared $shared, threads $threads, cores $cores, avx2 $avx2, known $known, card $card, graphics${graphics:- none}"
 cat <<EOF
 off: yes
 basic: $basic

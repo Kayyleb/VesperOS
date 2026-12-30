@@ -57,12 +57,18 @@ Models change every few months: pick again when M4 starts.
   Vulkan (or CUDA) backend lists the device (comes with the runtime, #195). Output: one line per
   tier with pass or the reason it fails, then the recommended tier. No model and no benchmark.
 - **How it reads them:**
-  - Firmware and kernel keep part of the memory, so nine tenths of a size count as that size.
-  - AMD graphics from RDNA2 on give their version in `ip_discovery`, and the kernel's list says
-    which of them are part of the processor. A version the detector doesn't know counts for nothing.
-    That leaves out older cards, such as an 8 GB RX 580, and new ones until they are added.
-  - The two compute units in desktop Ryzens (10.3.6) and the smallest laptop ones (10.3.7) don't count as
-    graphics for Standard.
+  - Firmware, integrated graphics and the kernel keep part of the memory, so four fifths of a size count
+    as that size; for a card's own memory it is 95 percent.
+  - AMD graphics from RDNA1 on give their version in `ip_discovery`, and the kernel's list says
+    which of them are part of the processor. Graphics the detector doesn't know count for nothing, and it
+    says so; the processor still counts. That leaves out older AMD cards, such as an 8 GB RX 580,
+    new ones until they are added, and Intel's cards, which don't say how much memory they have.
+  - Basic on an 8 GB computer that keeps a whole GB for itself hasn't been measured. The check before
+    every load (below, "Memory") decides there, and the 0.8B model is the way out.
+  - Standard on the processor alone is only recommended for AMD's: Intel's isn't measured yet (below),
+    and many of their cores are slow ones.
+  - Vega in Ryzen laptops (9.3.0), the two compute units in desktop Ryzens (10.3.6) and the smallest laptop
+    ones (10.3.7) don't count as graphics for Standard.
   - Memory set aside for integrated graphics counts as memory, but not where the processor does the
     work.
   - Whether memory is DDR5 can't be read without root, so Plus without a GPU isn't detected.
@@ -75,7 +81,7 @@ Models change every few months: pick again when M4 starts.
   runs once the user has picked a tier, before the download; if the device isn't listed,
   Vesper offers the next lower tier and says why.
 - **Fixtures** (tested with fake `/proc` and `/sys` trees): boundaries of each row; 16 GB with
-  a 780M and an 8 GB dGPU (Performance); 32 GB without GPU (Standard if 8 cores, else
+  a 780M and an 8 GB dGPU (Performance); 32 GB without GPU (Standard if 8 AMD cores, else
   Basic); Strix Halo 32 GB (Standard) and 64 GB (Plus); a 20 GB GPU; no AVX2 (Off only);
   Vulkan not usable (with #195); unknown hardware (Off and Basic, never higher).
 - **After the user picks** a tier and its download finishes, the first real requests are

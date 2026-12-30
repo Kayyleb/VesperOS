@@ -19,6 +19,7 @@ export TMPDIR="$PWD" HOME="$PWD/zzsentinelhome" XDG_CACHE_HOME="$PWD/cache"
 export USER=zzsentineluser LOGNAME=zzsentineluser
 
 python3 -I -B - "$repo" <<'PY'
+import argparse
 import contextlib
 import fcntl
 import gzip
@@ -1091,6 +1092,20 @@ class Commands(Case):
                 run = bench.report["run"]
                 self.assertEqual(run["tier"], tier)
                 self.assertIn("vesper-ai-tier said " + word, run["tier_source"])
+
+    def test_detector_missing_or_failing(self):
+        # A bench that only decides: nothing is downloaded or measured.
+        bench = argparse.Namespace(args=argparse.Namespace(tier=None))
+        for answer, tier, said in [((0, "off: yes\nrecommended: plus\n"), "plus", "said plus"),
+                                   ((0, "low\n"), "basic", "gave no tier"), ((0, "recommended: huge\n"), "basic", "gave no tier"),
+                                   ((1, "recommended: plus\n"), "basic", "gave no tier"), ((0, None), "basic", "gave no tier")]:
+            with self.subTest(answer=answer), patch.dict(os.environ, PATH=str(BIN)):
+                bench.reg = argparse.Namespace(run=lambda *a, **k: answer)
+                got, source = m.Bench.resolve_tier(bench)
+                self.assertEqual(got, tier)
+                self.assertIn(said, source)
+        with patch.dict(os.environ, PATH=str(self.dir)):
+            self.assertEqual(m.Bench.resolve_tier(bench)[0], "basic")
 
     def test_clean(self):
         sibling = write(CACHE.parent, "keep", "sibling")
