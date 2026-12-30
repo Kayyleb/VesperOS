@@ -24,6 +24,7 @@ launcher=usr/share/applications/calamares-install-debian.desktop
 icon=usr/share/icons/hicolor/scalable/apps/vesper-installer.svg
 os_release=usr/lib/os-release
 sources=usr/share/calamares/helpers/calamares-sources-final
+loader=usr/share/calamares/helpers/calamares-bootloader-config
 baseline=$work/debian
 mkdir -p "$baseline/etc" "$baseline/usr/lib" "$baseline/$(dirname "$launcher")" "$baseline/$(dirname "$icon")"
 cp -R "$includes/etc/calamares" "$baseline/etc/"
@@ -31,9 +32,11 @@ cp "$includes/$icon" "$baseline/$icon"
 printf '%s\n' 'VERSION_ID="0.1"' >"$baseline/$os_release"
 
 espcheck=usr/lib/calamares/modules/vesper-espcheck
+diskname=usr/lib/calamares/modules/vesper-diskname
 fallback=usr/lib/vesper/efi-fallback
 unlock=usr/lib/vesper/disk-unlock
-for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock"; do
+for file in usr/local/bin/vesper-install "$espcheck/module.desc" "$espcheck/main.py" "$diskname/module.desc" "$diskname/main.py" \
+    "$fallback" "$unlock"; do
     mkdir -p "$baseline/$(dirname "$file")"
     cp -p "$includes/$file" "$baseline/$file"
 done
@@ -366,6 +369,36 @@ EOF
 exit 0
 SCRIPT
 chmod +x "$baseline/$sources"
+cat >"$baseline/$loader" <<'SCRIPT'
+#!/bin/bash
+
+CHROOT=$(mount | grep proc | grep calamares | awk '{print $3}' | sed -e "s#/proc##g")
+
+# Install luks utilities if needed.
+# Also, set secure permissions for the initramfs if we're configuring
+# full-disk-encryption. The initramfs is re-generated later in the
+# installation process so we only set the permissions snippet without
+# regenerating the initramfs right now:
+if [ "$(mount | grep $CHROOT" " | cut -c -16)" = "/dev/mapper/luks" ]; then
+    echo "UMASK=0077" > $CHROOT/etc/initramfs-tools/conf.d/initramfs-permissions
+    chroot $CHROOT apt-get -y install cryptsetup-initramfs cryptsetup keyutils
+fi
+
+echo "Running bootloader-config..."
+
+if [ -d /sys/firmware/efi/efivars ]; then
+    echo " * Installing grub-efi (uefi)..."
+    DEBIAN_FRONTEND=noninteractive chroot $CHROOT apt-get -y install grub-efi
+else
+    echo " * install grub... (bios)"
+    DEBIAN_FRONTEND=noninteractive chroot $CHROOT apt-get -y install grub-pc
+fi
+
+# Re-enable os-prober:
+sed -i "s/#GRUB_DISABLE_OS_PROBER=false/# OS_PROBER re-enabled by Debian Calamares installation:\nGRUB_DISABLE_OS_PROBER=false/g" $CHROOT/etc/default/grub
+chroot $CHROOT /usr/sbin/update-grub
+SCRIPT
+chmod +x "$baseline/$loader"
 
 run_hook() {
     VESPER_ROOT="$1" sh "$hook"
@@ -382,6 +415,9 @@ check_success() {
     sed -e 's/^branding: debian$/branding: vesper/' \
         -e '/^- exec:$/a\
   - vesper-espcheck@plan
+' \
+        -e '/^  - mount$/i\
+  - vesper-diskname
 ' \
         -e '/^  - mount$/a\
   - vesper-espcheck
@@ -552,15 +588,51 @@ installed_sources() {
     diff -u "$work/sources.expected" "$work/calamares-root-sources/etc/apt/sources.list"
 }
 
+# Debian's script, edited by the hook, installs what asks for the passphrase on an encrypted disk
+# whatever its name is, and only there. Run up to there: the rest needs a real system.
+passphrase_programs() {
+    target=$work/loader
+    cp -R "$baseline" "$target"
+    run_hook "$target"
+    run_hook "$target"
+    diff "$baseline/$loader" "$target/$loader" >"$work/loader.diff" || :
+    [ "$(grep -c '^[<>]' "$work/loader.diff")" -eq 2 ]
+    bin=$work/loader-bin made_up=$work/calamares-root-loader
+    export made_up
+    mkdir -p "$bin" "$made_up/etc/initramfs-tools/conf.d"
+    printf '#!/bin/sh\necho "$disk on $made_up type ext4 (rw)"; echo "proc on $made_up/proc type proc (rw)"\n' >"$bin/mount"
+    # The real one adds a btrfs subvolume to the disk, unless it gets -v.
+    printf '#!/bin/sh\ncase $* in "-nvro SOURCE $made_up") echo "$disk" ;; *) echo "$disk[/@]" ;; esac\n' >"$bin/findmnt"
+    printf '#!/bin/sh\n[ "$*" = "-ndro TYPE $disk" ] && echo "$type"\n' >"$bin/lsblk"
+    printf '#!/bin/sh\necho "$*" >>"$made_up/ran"\n' >"$bin/chroot"
+    chmod +x "$bin"/*
+    sed '/^echo "Running bootloader-config/,$d' "$target/$loader" >"$work/loader-start"
+    for case in crypt:/dev/mapper/Vesper crypt:/dev/mapper/luks-1234 part:/dev/sda2 lvm:/dev/mapper/luks; do
+        type=${case%%:*} disk=${case#*:}
+        export type disk
+        rm -f "$made_up/ran" "$made_up/etc/initramfs-tools/conf.d/initramfs-permissions"
+        PATH="$bin:$PATH" bash "$work/loader-start"
+        if [ "$type" = crypt ]; then
+            [ "$(cat "$made_up/ran")" = "$made_up apt-get -y install cryptsetup-initramfs cryptsetup keyutils" ] &&
+                [ "$(cat "$made_up/etc/initramfs-tools/conf.d/initramfs-permissions")" = UMASK=0077 ]
+        else
+            [ ! -e "$made_up/ran" ] && [ ! -e "$made_up/etc/initramfs-tools/conf.d/initramfs-permissions" ]
+        fi || { echo "wrong for $case" >&2; return 1; }
+    done
+}
+
 reject_hook() {
     target=$work/$1
-    if [ "$1" = missing-helper ]; then target=$target-${3##*/}; fi
+    if [ "$1" = missing-helper ]; then target=$target-$(printf %s "$3" | tr / -); fi
     cp -R "$baseline" "$target"
     settings=$target/etc/calamares/settings.conf
     case $1 in
         missing-settings) rm "$settings" ;;
-        no-mount|duplicate-mount|late-mount-with-espcheck|unpack-first|misplaced-espcheck|late-plan)
+        no-mount|duplicate-mount|late-mount-with-espcheck|unpack-first|misplaced-espcheck|late-plan|late-diskname)
             case $1 in
+                late-diskname) edit='/^  - mount$/a\
+  - vesper-diskname
+' ;;
                 no-mount) edit='/^  - mount$/d' ;;
                 duplicate-mount) edit='/^  - mount$/p' ;;
                 late-mount-with-espcheck) edit='/^  - mount$/a\
@@ -665,6 +737,9 @@ EOF
             sed "$edit" "$target/$sources" >"$work/sources.edited"
             if cmp -s "$target/$sources" "$work/sources.edited"; then echo 'nothing edited' >&2; return 1; fi
             cat "$work/sources.edited" >"$target/$sources" ;;
+        other-loader)
+            sed 's/cut -c -16/cut -c 1-16/' "$target/$loader" >"$work/loader.edited"
+            cat "$work/loader.edited" >"$target/$loader" ;;
         missing-version) printf '%s\n' 'ID=vesper' >"$target/$os_release" ;;
         version-with-space) printf '%s\n' 'VERSION_ID="0.1 beta"' >"$target/$os_release" ;;
         version-with-slash) printf '%s\n' 'VERSION_ID="0.1/beta"' >"$target/$os_release" ;;
@@ -803,7 +878,7 @@ PY
     while IFS= read -r file; do
         [ ! -e "$file" ] && [ ! -L "$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done <"$work/live-files"
-    for file in "$component" usr/local/bin/vesper-install "$espcheck" "$unlock"; do
+    for file in "$component" usr/local/bin/vesper-install "$espcheck" "$diskname" "$unlock"; do
         [ ! -e "$target/$file" ] || { printf 'cleanup left %s\n' "$file" >&2; return 1; }
     done
     grep -Fxq keep "$target/usr/lib/vesper/unrelated"
@@ -872,7 +947,9 @@ run_case 'installer: rejects a later duplicate mount step with vesper-espcheck a
 run_case 'installer: rejects unpackfs before mount' reject_hook unpack-first "install steps don't start"
 run_case 'installer: rejects a misplaced existing vesper-espcheck' reject_hook misplaced-espcheck "install steps don't start"
 run_case 'installer: rejects a plan check after the partition step' reject_hook late-plan "install steps don't start"
-for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" "$fallback" "$unlock" \
+run_case 'installer: rejects a disk that gets its name after it was mounted' reject_hook late-diskname "install steps don't start"
+for file in usr/local/bin/vesper-install usr/bin/kdialog "$espcheck/module.desc" "$espcheck/main.py" \
+    "$diskname/module.desc" "$diskname/main.py" "$fallback" "$unlock" \
     etc/calamares/modules/vesper-espcheck-plan.conf etc/calamares/modules/partition.conf \
     etc/calamares/modules/shellprocess_vesper_crypttab.conf etc/calamares/modules/shellprocess_vesper_unlock_check.conf; do
     run_case "installer: requires $file" reject_hook missing-helper "$file" "$file"
@@ -915,6 +992,9 @@ run_case 'installer: rejects package sources with a line missing' reject_hook so
 run_case 'installer: rejects package sources with a line more' reject_hook sources-one-more 'not eight package sources'
 run_case 'installer: rejects package sources with a line twice' reject_hook sources-duplicate 'no single deb-src line with contrib for trixie-updates'
 run_case 'installer: rejects package sources written elsewhere' reject_hook sources-other-file "doesn't write etc/apt/sources.list once"
+run_case 'installer: an encrypted disk gets what asks for the passphrase, whatever its name' passphrase_programs
+run_case 'installer: requires the script before the boot loader step' reject_hook missing-helper "$loader" "$loader"
+run_case 'installer: rejects another way to find out about encryption' reject_hook other-loader 'finds out in another way'
 run_case 'installer: rejects missing VERSION_ID' reject_hook missing-version 'no VERSION_ID'
 run_case 'installer: rejects a space in VERSION_ID' reject_hook version-with-space "unexpected VERSION_ID '0.1 beta'"
 run_case 'installer: rejects a slash in VERSION_ID' reject_hook version-with-slash "unexpected VERSION_ID '0.1/beta'"

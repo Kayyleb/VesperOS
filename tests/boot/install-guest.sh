@@ -159,7 +159,7 @@ check_installer_gone() (
 	nothing 'still installed' "$packages" '^installed (calamares.*|live-(boot|config|tools).*)$'
 	left=
 	for file in usr/local/bin/vesper-install usr/lib/calamares/modules/vesper-espcheck \
-		usr/lib/vesper/disk-unlock usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
+		usr/lib/calamares/modules/vesper-diskname usr/lib/vesper/disk-unlock usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
 		usr/share/applications/calamares-install-debian.desktop; do
 		[ ! -e "$root/$file" ] || left="$left /$file"
 	done
@@ -180,6 +180,8 @@ check_identity() (
 check_encryption() (
 	source=$(findmnt -nro SOURCE /) || wrong 'cannot tell where / is'
 	[ "$(lsblk -ndo TYPE "$source")" = crypt ] || wrong "/ is on $source, which is not encrypted"
+	# The name in the question for the passphrase (vesper-diskname).
+	[ "$source" = /dev/mapper/Vesper ] || wrong "the encrypted disk is called ${source#/dev/mapper/}, not Vesper"
 	disk=$(cryptsetup status "$source" | sed -n 's/^ *device: *//p') && [ -n "$disk" ] || wrong "cannot tell which disk $source is on"
 	header=$(cryptsetup luksDump "$disk") && [ -n "$header" ] || wrong "cannot read how $disk is encrypted"
 	printf '%s\n' "$header" | grep -Eq '^Version:[[:space:]]+2$' || wrong 'it is not LUKS2'

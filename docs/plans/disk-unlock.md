@@ -43,12 +43,19 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 4. **After the initrd is made**, a last check on an encrypted install: every initrd has the
    mapping of `/` and what opens it, and there is no key file on the disk or in an initrd.
    A failure stops the install, with the disk already written but nothing pretending to work.
-5. **Hibernation is turned off** (`sleep.conf.d`): nothing would find the saved memory at the
+5. **A name instead of a code** (2026-12-28): Calamares opens the disk as `luks-<uuid>`, and that is
+   what the question would show. Between `partition` and `mount`, `vesper-diskname` renames it to
+   `Vesper` (`dmsetup rename`) and tells Calamares, whose later steps then write that name to
+   `fstab`, `crypttab` and GRUB. If it can't, the long name stays. Systems installed earlier
+   keep theirs. Debian's `calamares-bootloader-config` installs `cryptsetup-initramfs` only if
+   the name begins with `luks`; the 0400-installer hook makes it look at the kind of disk.
+6. **Hibernation is turned off** (`sleep.conf.d`): nothing would find the saved memory at the
    next start, and it would be lost.
 
 ## Tests
 
 - `make test`: settings and order of the steps, both checks, the `crypttab` step, the last check.
+- `tests/shell/disk_name_test.sh`: the disk's name.
 - The install test: the plan is ESP, `/boot` ext4 not encrypted, `/` LUKS2, no swap partition.
   GRUB asks nothing. Two wrong passphrases, then the right one, in one start; time from
   Enter to the opened disk. Installed: `/` encrypted with Argon2id and one key slot, `/boot`
@@ -74,6 +81,5 @@ the hook without a key (`initramfscfg`) and writes `none` for `/` in `crypttab` 
 
 ## Not in this change
 
-A graphical passphrase
-screen, a nicer name than `luks-<uuid>` in the question, opening with the TPM. BIOS computers with
+A graphical passphrase screen, opening with the TPM. BIOS computers with
 a GPT disk that has no `bios_grub` partition: Calamares only warns in manual mode; not new.
