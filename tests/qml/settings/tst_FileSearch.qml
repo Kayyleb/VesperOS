@@ -1245,6 +1245,9 @@ Item {
                 // And all the while it is read again: the button below stays where it is.
                 const use = buttonAt(page, "Use Baloo")
                 const top = () => use.mapToItem(page, 0, 0).y
+                // A page that was only just opened may still be finding its places.
+                let place = NaN
+                tryVerify(() => { wait(100); const same = top() === place; place = top(); return same }, 5000)
                 const before = top()
                 let still = true
                 const look = () => still = still && shown(said) && top() === before
