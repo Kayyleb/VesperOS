@@ -1,3 +1,11 @@
+vesper-launcher (0.1.8-1+deb13) trixie; urgency=medium
+
+  * With AI switched on, the last row under the results asks the AI on this
+    computer what was typed, and the launcher shows its answer. Without AI
+    nothing changes
+
+ -- Vesper <vesper@example.invalid>  Wed, 30 Dec 2026 09:30:00 +0000
+
 vesper-launcher (0.1.7-1+deb13) trixie; urgency=medium
 
   * The top bar's icons and clock can be read on every wallpaper: on others

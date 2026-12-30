@@ -165,7 +165,8 @@ locate(window, 'rowHeight: tokens.rowIconSize + 18')
 # The remaining 90 pixels allow for the label, margins and separators.
 locate(window, """visibleRows: Math.max(1, Math.min(tokens.maxResults,
                   Math.floor((scrim.height - panel.y - tokens.dockReserve
-                              - header.height - footer.height - 90) / rowHeight)))""")
+                              - header.height - footer.height - 90) / rowHeight)
+                              - (askShown ? 1 : 0)))""")
 locate(window, 'property bool enterPending: false')
 field = body(window, 'QQC2.TextField')
 changed = body(field, 'onTextChanged:')
@@ -255,8 +256,8 @@ locate(grid_view, 'Math.max(1, Math.floor(room / cellHeight)) * cellHeight')
 keys = body(field, 'Keys.onPressed: event =>')
 assert keys[:len(tokens('if (inputMethodComposing) { return; }'))] == tokens('if (inputMethodComposing) { return; }')
 switch = body(keys, 'switch (event.key)')
-locate(switch, 'case Qt.Key_Return: case Qt.Key_Enter: win.runSelected(); event.accepted = true; break;')
-locate(switch, 'case Qt.Key_Escape: win.dismiss(); event.accepted = true; break;')
+locate(switch, 'case Qt.Key_Return: case Qt.Key_Enter: win.enter(event.isAutoRepeat); event.accepted = true; break;')
+locate(switch, 'case Qt.Key_Escape: win.giveUp(); event.accepted = true; break;')
 locate(switch, 'default: event.accepted = win.moveSelection(event.key, event.isAutoRepeat)')
 assert not {'Key_Left', 'Key_Right', 'Key_Up', 'Key_Down'}.intersection(switch), 'arrows must reach moveSelection'
 move = body(window, 'function moveSelection(key, repeated)')
@@ -304,6 +305,9 @@ if shutil.which('node'):
     js = """
         let selected = 4, chosen = false, hit = 1, lastPointer = {x: -1, y: -1};
         const search = {forceActiveFocus() {}};
+        // Without AI: that row has tests of its own (tests/qml/launcher/tst_Ask.qml).
+        const askShown = false, answering = false;
+        let askSelected = false;
         function itemIndexAt() { return hit; }
         function pointerAt(position) { POINTER_BODY }
         let searching = true, resultsCurrent = false, rowsCurrent = false, enterPending = false, resultCount = 5;

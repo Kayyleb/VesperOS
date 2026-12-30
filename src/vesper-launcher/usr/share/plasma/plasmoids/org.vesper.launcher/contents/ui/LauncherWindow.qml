@@ -1,7 +1,8 @@
 // LauncherWindow.qml
 //
 // The launcher: a full-screen window on the dock's screen, dimmed (scrim), with a
-// centered panel. Empty query: category chips and an app grid. Typing: KRunner results.
+// centered panel. Empty query: category chips and an app grid. Typing: KRunner results. With
+// AI on, a last row asks it what was typed (Ask.qml), and the answer takes the results' place.
 // Layout and sizes follow docs/PROTOTYPE-SPEC.md section 3; colors come from the color
 // scheme (accent) and Tokens.qml (generated from design/tokens.json).
 //
@@ -36,7 +37,7 @@ Kicker.DashboardWindow {
     readonly property int rowHeight: tokens.rowIconSize + 18
     readonly property int visibleRows: Math.max(1, Math.min(tokens.maxResults,
         Math.floor((scrim.height - panel.y - tokens.dockReserve - header.height - footer.height
-                    - 90) / rowHeight)))  // the header label, margins and separators
+                    - 90) / rowHeight) - (askShown ? 1 : 0)))  // the header label, margins and separators
     // The query for the text in the field has finished. KRunner compares queries without
     // surrounding spaces, and so does this.
     readonly property bool resultsCurrent: results !== null && !results.querying
@@ -54,6 +55,12 @@ Kicker.DashboardWindow {
     property bool enterPending: false
     // The selected tile or row; -1 when the chosen result is out of sight.
     property int selected: 0
+    // The row that asks AI. It isn't one of the results: those can still come and go while it is
+    // chosen. Nothing chooses it but a key, the pointer or a click.
+    readonly property bool askShown: searching && !answering && asker.available
+    property bool askSelected: false
+    // The answer is there instead of the results, or on its way.
+    readonly property bool answering: asker.question !== ""
     // The row was chosen, with the keys or the pointer, and isn't just the first.
     property bool chosen: false
     // Rows that arrive later may land above the selected one, so what is held is the result
@@ -73,6 +80,7 @@ Kicker.DashboardWindow {
     // bar too. A button at the bottom needs that itself, and passes letters on (footer).
     keyEventProxy: buttonSelected ? null : search
     readonly property bool buttonSelected: filesButton.activeFocus || powerButton.activeFocus
+                                           || copyButton.activeFocus || stopButton.activeFocus
 
     readonly property color accent: scrim.Kirigami.Theme.highlightColor
     // Not "onAccent": beside a property named accent, QML takes that for the handler of its
@@ -91,18 +99,70 @@ Kicker.DashboardWindow {
         }
     }
 
-    // Opening clears the query and selection; the chosen chip stays.
+    // Opening clears the query and selection; the chosen chip stays. So does a question to AI for
+    // two minutes: a model takes a while to load, and a click elsewhere closes the launcher.
     onVisibleChanged: {
-        search.text = "";
+        search.text = asker.question;
+        askSelected = false;
         selected = 0;
         lastPointer = Qt.point(-1, -1);
         if (visible) {
             refreshChips();
             search.forceActiveFocus();
+            asker.look();
         }
     }
-    onKeyEscapePressed: dismiss()
+    onKeyEscapePressed: giveUp()
 
+    // Escape: whoever presses it doesn't want the answer either.
+    function giveUp() {
+        asker.forget();
+        dismiss();
+    }
+
+    function selectAsk() {
+        askSelected = true;
+        enterPending = false;
+    }
+
+    function ask() {
+        askSelected = false;
+        enterPending = false;
+        asker.ask(search.text.trim());
+        say(i18n("Waiting for the answer…"));
+    }
+
+    // For a screen reader: the keyboard stays in the search field, so it wouldn't notice.
+    function say(what) {
+        if (visible) {
+            search.Accessible.announce(what);
+        }
+    }
+
+    readonly property string answerProblem: {
+        switch (asker.progress) {
+        case "cut":
+            return i18n("The answer got too long and ends here.");
+        case "failed":
+            break;
+        default:
+            return "";
+        }
+        switch (asker.reason) {
+        case "off":
+            return i18n("AI has been switched off.");
+        case "no_model":
+            return i18n("There is no AI model on this computer.");
+        case "low_memory":
+            return i18n("There isn't enough free memory for the AI model. Close something big, then try again.");
+        case "too_long":
+            return i18n("The question is too long.");
+        case "broken":
+            return i18n("The answer broke off here.");
+        default:
+            return i18n("The AI on this computer didn't answer.");
+        }
+    }
 
     function refreshChips() {
         const current = chip < chips.count ? chips.get(chip).label : "";
@@ -263,8 +323,11 @@ Kicker.DashboardWindow {
         const index = itemIndexAt(position);
         if (index >= 0) {
             search.forceActiveFocus(); // One thing is selected at a time.
+            askSelected = false;
             selected = index;
             chosen = true;
+        } else if (askShown && askRow.contains(askRow.mapFromItem(null, position.x, position.y))) {
+            selectAsk();
         }
     }
 
@@ -283,7 +346,21 @@ Kicker.DashboardWindow {
     }
 
 
+    /// repeated: the key is being held down. Then it opens a result, as ever, but asks nothing.
+    function enter(repeated) {
+        if (!(repeated && askSelected)) {
+            runSelected();
+        }
+    }
+
     function runSelected() {
+        if (answering) {
+            return;
+        }
+        if (askSelected) {
+            ask();
+            return;
+        }
         let ran = false;
         if (searching) {
             if (!rowsCurrent) {
@@ -312,11 +389,46 @@ Kicker.DashboardWindow {
         }
     }
 
+    // Typing searches while a button is selected, too.
+    function typeFromButton(event) {
+        event.accepted = event.text >= " " && event.text !== "\u007f"
+            && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
+        if (event.accepted) {
+            search.forceActiveFocus();
+            search.insert(search.length, event.text);
+        }
+    }
+
     /// repeated: the key is being held down
     function moveSelection(key, repeated) {
+        if (answering) {
+            // Left and Right move the text caret.
+            const line = 40;
+            const step = { [Qt.Key_Up]: -line, [Qt.Key_Down]: line, [Qt.Key_PageUp]: -answerView.height + line,
+                           [Qt.Key_PageDown]: answerView.height - line }[key];
+            if (step === undefined) {
+                return false;
+            }
+            answerView.contentY = Math.max(0, Math.min(answerView.contentHeight - answerView.height, answerView.contentY + step));
+            return true;
+        }
         if (searching) {
             followSelected();
             const n = resultCount;
+            if (askShown && (key === Qt.Key_Down || key === Qt.Key_Up)) {
+                // Below the last result, and with the way round, above the first.
+                const down = key === Qt.Key_Down;
+                if (askSelected && n > 0) {
+                    askSelected = false;
+                    selected = down ? 0 : n - 1;
+                    chosen = true;
+                    return true;
+                }
+                if (n === 0 || selected === (down ? n - 1 : 0)) {
+                    selectAsk();
+                    return true;
+                }
+            }
             if (n === 0) {
                 return false;
             }
@@ -371,6 +483,23 @@ Kicker.DashboardWindow {
             if (!windowActive && win.visible) {
                 win.dismiss();
             }
+        }
+
+        Ask {
+            id: asker
+            onProgressChanged: {
+                if (progress === "done") {
+                    win.say(text);
+                } else if (win.answerProblem !== "") {
+                    win.say(text + "\n" + win.answerProblem);
+                }
+            }
+        }
+
+        Timer {
+            interval: 120000
+            running: win.answering && !win.visible
+            onTriggered: asker.forget()
         }
 
         // Non-visual helpers live here: the window's default property is mainItem, so
@@ -514,6 +643,10 @@ Kicker.DashboardWindow {
                         Accessible.name: i18n("Search")
 
                         onTextChanged: {
+                            // Another question, or none. (The launcher puts it back when it opens.)
+                            if (win.answering && text.trim() !== asker.question) {
+                                asker.forget();
+                            }
                             // KRunner takes no notice of a space before or after the text:
                             // it is the same query, and its rows stay good.
                             if (text.trim() === win.asked) {
@@ -528,6 +661,7 @@ Kicker.DashboardWindow {
                             win.chosen = false;
                             win.rowsCurrent = false;
                             win.selected = 0;
+                            win.askSelected = false;
                             win.enterPending = false;
                             win.slow = false;
                             patience.restart();
@@ -546,18 +680,21 @@ Kicker.DashboardWindow {
                             switch (event.key) {
                             case Qt.Key_Return:
                             case Qt.Key_Enter:
-                                win.runSelected();
+                                win.enter(event.isAutoRepeat);
                                 event.accepted = true;
                                 break;
                             case Qt.Key_Escape:
-                                win.dismiss();
+                                win.giveUp();
                                 event.accepted = true;
                                 break;
                             case Qt.Key_Tab:
                             case Qt.Key_Backtab:
                                 // Through the categories, then the buttons at the bottom, and
-                                // round again.
-                                if (!win.searching) {
+                                // round again. With an answer, to its buttons.
+                                if (win.answering) {
+                                    const last = event.key === Qt.Key_Backtab || !copyButton.visible;
+                                    (last ? stopButton : copyButton).forceActiveFocus(Qt.TabFocusReason);
+                                } else if (!win.searching) {
                                     const next = win.chip + (event.key === Qt.Key_Tab ? 1 : -1);
                                     if (next < 0) {
                                         powerButton.forceActiveFocus(Qt.BacktabFocusReason);
@@ -715,7 +852,7 @@ Kicker.DashboardWindow {
                 // List mode: results
                 ColumnLayout {
                     id: resultRows
-                    visible: win.searching
+                    visible: win.searching && !win.answering
                     Layout.fillWidth: true
                     Layout.margins: 10
                     Layout.bottomMargin: 6
@@ -786,7 +923,7 @@ Kicker.DashboardWindow {
                             }
                             background: Rectangle {
                                 radius: tokens.rowRadius
-                                color: row.index === win.selected ? win.selectionColor : "transparent"
+                                color: row.index === win.selected && !win.askSelected ? win.selectionColor : "transparent"
                             }
                             contentItem: RowLayout {
                                 spacing: 14
@@ -833,6 +970,212 @@ Kicker.DashboardWindow {
                                     font.pixelSize: 12
                                     color: tokens.sub
                                     textFormat: Text.PlainText
+                                }
+                            }
+                        }
+                    }
+
+                    // The question to AI. As high as a result.
+                    QQC2.AbstractButton {
+                        id: askRow
+                        visible: win.askShown
+                        Layout.fillWidth: true
+                        focusPolicy: Qt.NoFocus
+                        hoverEnabled: true
+                        padding: 9
+                        leftPadding: 12
+                        rightPadding: 12
+                        text: i18n("Ask AI: %1", search.text.trim())
+                        Accessible.name: text
+                        Accessible.description: askNote.text
+                        readonly property bool chosen: visible && win.askSelected
+                        onChosenChanged: {
+                            if (chosen) {
+                                win.say(text);
+                            }
+                        }
+                        onClicked: win.ask()
+                        background: Rectangle {
+                            radius: tokens.rowRadius
+                            color: win.askSelected ? win.selectionColor : "transparent"
+                        }
+                        contentItem: RowLayout {
+                            spacing: 14
+                            Rectangle {
+                                Layout.preferredWidth: tokens.rowIconSize
+                                Layout.preferredHeight: tokens.rowIconSize
+                                radius: 10
+                                color: tokens.hover
+                                Kirigami.Icon {
+                                    anchors.centerIn: parent
+                                    width: 22
+                                    height: 22
+                                    source: "tools-wizard-symbolic"
+                                    isMask: true
+                                    color: win.accent
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                QQC2.Label {
+                                    text: askRow.text
+                                    font.pixelSize: 15
+                                    font.weight: Font.Medium
+                                    color: tokens.text
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                }
+                                QQC2.Label {
+                                    id: askNote
+                                    text: i18n("Answered on this computer")
+                                    font.pixelSize: 13
+                                    color: tokens.sub
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            QQC2.Label {
+                                text: i18n("AI")
+                                font.pixelSize: 12
+                                color: tokens.sub
+                            }
+                        }
+                    }
+                }
+
+                // The answer
+                ColumnLayout {
+                    visible: win.answering
+                    Layout.fillWidth: true
+                    Layout.margins: 18
+                    Layout.leftMargin: 22
+                    Layout.rightMargin: 22
+                    spacing: 12
+
+                    QQC2.Label {
+                        visible: asker.progress === "waiting"
+                        text: asker.slow ? i18n("Still waiting. The first answer after a while can take a minute.")
+                                         : i18n("Waiting for the answer…")
+                        font.pixelSize: 14
+                        color: tokens.sub
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    Flickable {
+                        id: answerView
+                        visible: asker.text !== ""
+                        Layout.fillWidth: true
+                        // Up to what fits above the dock; then it scrolls.
+                        Layout.preferredHeight: Math.min(contentHeight, Math.max(60,
+                            scrim.height - panel.y - tokens.dockReserve - header.height - footer.height
+                            - answerButtons.height - (problem.visible ? problem.height + 12 : 0) - 110))
+                        contentHeight: answerText.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: answerBar }
+
+                        // Never as Markdown or HTML: a picture named in it would come from the internet.
+                        TextEdit {
+                            id: answerText
+                            width: answerView.width - (answerBar.visible ? answerBar.width + 4 : 0)
+                            text: asker.text
+                            textFormat: TextEdit.PlainText
+                            readOnly: true
+                            selectByMouse: true
+                            activeFocusOnPress: false
+                            wrapMode: TextEdit.Wrap
+                            font.pixelSize: 15
+                            color: tokens.text
+                            selectionColor: win.accent
+                            selectedTextColor: win.accentText
+                            Accessible.name: i18n("Answer")
+                        }
+                    }
+
+                    QQC2.Label {
+                        id: problem
+                        visible: text !== ""
+                        text: win.answerProblem
+                        font.pixelSize: 14
+                        color: tokens.sub
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    RowLayout {
+                        id: answerButtons
+                        spacing: 8
+
+                        // As at the bottom (footer): the keys of these two.
+                        Keys.onPressed: event => {
+                            const other = stopButton.activeFocus ? copyButton : stopButton;
+                            event.accepted = true;
+                            switch (event.key) {
+                            case Qt.Key_Return:
+                            case Qt.Key_Enter:
+                                if (!event.isAutoRepeat) {
+                                    (copyButton.activeFocus ? copyButton : stopButton).click();
+                                }
+                                break;
+                            case Qt.Key_Left:
+                            case Qt.Key_Right:
+                                if (other.visible) {
+                                    other.forceActiveFocus(Qt.TabFocusReason);
+                                }
+                                break;
+                            case Qt.Key_Tab:
+                            case Qt.Key_Backtab:
+                                if (other.visible && copyButton.activeFocus === (event.key === Qt.Key_Tab)) {
+                                    other.forceActiveFocus(Qt.TabFocusReason);
+                                } else {
+                                    search.forceActiveFocus();
+                                }
+                                break;
+                            case Qt.Key_Up:
+                            case Qt.Key_Down:
+                            case Qt.Key_PageUp:
+                            case Qt.Key_PageDown:
+                                win.moveSelection(event.key, event.isAutoRepeat);
+                                break;
+                            default:
+                                win.typeFromButton(event);
+                            }
+                        }
+
+                        QQC2.Button {
+                            id: copyButton
+                            visible: asker.text !== "" && !asker.busy
+                            icon.name: "edit-copy"
+                            text: i18n("Copy")
+                            focusPolicy: Qt.NoFocus
+                            // What is marked with the pointer, or all of it.
+                            onClicked: {
+                                const marked = answerText.selectedText !== "";
+                                if (!marked) {
+                                    answerText.selectAll();
+                                }
+                                answerText.copy();
+                                if (!marked) {
+                                    answerText.deselect();
+                                }
+                                win.say(i18n("Copied"));
+                            }
+                        }
+                        // One button, which keeps the keyboard when the answer is finished.
+                        QQC2.Button {
+                            id: stopButton
+                            icon.name: asker.busy ? "media-playback-stop" : "view-refresh"
+                            text: asker.busy ? i18n("Stop") : i18n("Ask again")
+                            focusPolicy: Qt.NoFocus
+                            onClicked: {
+                                if (asker.busy) {
+                                    asker.forget();
+                                    search.forceActiveFocus();
+                                } else {
+                                    win.ask();
                                 }
                             }
                         }
@@ -892,13 +1235,7 @@ Kicker.DashboardWindow {
                             }
                             break;
                         default:
-                            // Typing searches from here, too.
-                            event.accepted = event.text >= " " && event.text !== "\u007f"
-                                && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
-                            if (event.accepted) {
-                                search.forceActiveFocus();
-                                search.insert(search.length, event.text);
-                            }
+                            win.typeFromButton(event);
                         }
                     }
 
@@ -967,13 +1304,14 @@ Kicker.DashboardWindow {
                     // List mode: keys, and how many results in how long
                     QQC2.Label {
                         visible: win.searching
-                        text: i18n("↑ ↓ to move · Enter to open")
+                        text: win.answering ? (asker.text !== "" ? i18n("Written by AI on this computer. It can be wrong.") : "")
+                              : win.askSelected ? i18n("↑ ↓ to move · Enter to ask") : i18n("↑ ↓ to move · Enter to open")
                         font.pixelSize: 12
                         color: tokens.sub
                         Layout.fillWidth: true
                     }
                     QQC2.Label {
-                        visible: win.searching && (win.resultsCurrent || (win.waiting && win.resultCount > 0))
+                        visible: win.searching && !win.answering && (win.resultsCurrent || (win.waiting && win.resultCount > 0))
                         text: !win.resultsCurrent ? i18n("Searching…")
                               : i18np("%1 result", "%1 results", win.resultCount)
                                 + (win.finishedMs >= 0 ? " · " + i18n("%1 ms", win.finishedMs) : "")

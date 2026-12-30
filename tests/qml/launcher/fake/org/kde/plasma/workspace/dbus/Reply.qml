@@ -13,11 +13,14 @@ QtObject {
     property bool isFinished: false
     property bool isError: false
     property var value
+    // The module hands over each value as { value: x }.
+    property var values
     signal finished
 
     // It is there now.
     function answer(what, error = false) {
         value = what;
+        values = Array.isArray(what) ? what.map(v => ({ value: v })) : [{ value: what }];
         isError = error;
         isFinished = true;
         finished();
