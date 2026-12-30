@@ -1130,7 +1130,7 @@ bad screen_reader 'the login screen had it' login_reader=on
 said=$(answer screen_reader reader=on login_reader=on GUEST_FAULT=reader READER_OWNER=root)
 case $said in 'bad: screen_reader: its setting belongs to root'*) ;; *) fail "a setting of root's: $said" ;; esac
 # What the login screen's part of it goes by, looked at before anybody logs in.
-login_reader() { env "$@" READER_WAIT=1 PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; look_for_reader; echo "$login_reader"' "$repo/tests/boot/install-guest.sh"; }
+login_reader() { env "$@" READER_WAIT=1 READER_STAYS=0 PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; look_for_reader; echo "$login_reader"' "$repo/tests/boot/install-guest.sh"; }
 [ "$(login_reader reader=on GUEST_FAULT=login-reader)" = on ] || fail "the login screen's screen reader isn't seen"
 [ "$(login_reader GUEST_FAULT=login-reader)" = on ] || fail "a screen reader that nobody turned on isn't seen"
 [ "$(login_reader reader=on)$(login_reader GUEST_FAULT=x)" = offoff ] || fail 'a silent login screen counts as speaking'

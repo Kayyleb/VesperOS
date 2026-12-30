@@ -451,7 +451,9 @@ login_screen() { greeter && ! desktop; }
 
 # Whether the login screen has its screen reader, for check_screen_reader: it ends at the login.
 look_for_reader() {
-	[ "${reader:-}" != on ] || wait_for "${READER_WAIT:-30}" pgrep -u sddm -x orca >/dev/null
+	if [ "${reader:-}" = on ] && wait_for "${READER_WAIT:-30}" pgrep -u sddm -x orca >/dev/null; then
+		sleep "${READER_STAYS:-5}" # One that can't be used ends again.
+	fi
 	pgrep -u sddm -x orca >/dev/null
 	case $? in 0) login_reader=on ;; 1) login_reader=off ;; *) login_reader='not to be found out' ;; esac
 }
