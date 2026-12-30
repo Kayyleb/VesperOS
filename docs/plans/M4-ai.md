@@ -51,11 +51,22 @@ Models change every few months: pick again when M4 starts.
 
 ## Choosing a tier
 
-- **Detector inputs** (`vesper-ai-tier`, rewritten): `MemTotal` in bytes; logical CPUs; the
-  `avx2` CPU flag; each GPU's vendor, whether it is integrated, and usable VRAM in bytes
-  (amdgpu `mem_info_vram_total`, NVIDIA through the driver); whether llama.cpp's Vulkan
-  (or CUDA) backend lists the device. Output: one line per tier with pass or the reason it
-  fails, then the recommended tier. No model and no benchmark.
+- **Detector inputs** (`vesper-ai-tier`): `MemTotal` in bytes; logical CPUs and cores; the
+  processor's maker and its `avx2` flag; each GPU's vendor, whether it is integrated, and usable
+  VRAM in bytes (amdgpu `mem_info_vram_total`, NVIDIA through the driver); whether llama.cpp's
+  Vulkan (or CUDA) backend lists the device (comes with the runtime, #195). Output: one line per
+  tier with pass or the reason it fails, then the recommended tier. No model and no benchmark.
+- **How it reads them:**
+  - Firmware and kernel keep part of the memory, so nine tenths of a size count as that size.
+  - AMD graphics from RDNA2 on give their version in `ip_discovery`, and the kernel's list says
+    which of them are part of the processor. A version the detector doesn't know counts for nothing.
+    That leaves out older cards, such as an 8 GB RX 580, and new ones until they are added.
+  - The two compute units in desktop Ryzens (10.3.6) and the smallest laptop ones (10.3.7) don't count as
+    graphics for Standard.
+  - Memory set aside for integrated graphics counts as memory, but not where the processor does the
+    work.
+  - Whether memory is DDR5 can't be read without root, so Plus without a GPU isn't detected.
+    That route is deferred anyway (below).
 - **Before the choice, files only.** The first-login page (`docs/plans/welcome.md`) runs
   `vesper-ai-tier --files-only`: `/proc` and `/sys` alone (NVIDIA VRAM from sysfs where
   the driver exposes it; otherwise unknown, and a tier that needs it is never recommended,
@@ -66,7 +77,7 @@ Models change every few months: pick again when M4 starts.
 - **Fixtures** (tested with fake `/proc` and `/sys` trees): boundaries of each row; 16 GB with
   a 780M and an 8 GB dGPU (Performance); 32 GB without GPU (Standard if 8 cores, else
   Basic); Strix Halo 32 GB (Standard) and 64 GB (Plus); a 20 GB GPU; no AVX2 (Off only);
-  Vulkan not usable; unknown hardware (Off and Basic, never higher).
+  Vulkan not usable (with #195); unknown hardware (Off and Basic, never higher).
 - **After the user picks** a tier and its download finishes, the first real requests are
   timed. If they miss the gates below, Vesper offers the next lower tier (Basic offers
   the 0.8B); it never switches tiers by itself.
@@ -180,9 +191,8 @@ fail, inconclusive or unmeasured**; a route stays deferred until it has been mea
   first look; `--qualify` (20 trials per case, the full embedding run, separate AC and
   battery runs on laptops) for a tier decision. Only `--qualify` results can pass a gate.
 - `--tier basic|standard|performance|plus` picks models from the tier table. Without it,
-  `vesper-ai-tier`'s answer is mapped: low to Basic (noted as below the Basic minimum),
-  mid to Basic, high to Standard; Performance and Plus are never detected and must be
-  chosen. The mapping and its source are printed and recorded. The Basic 2B and its 0.8B
+  the tier that `vesper-ai-tier` recommends is taken; Off is measured as Basic, noted as below its
+  minimum. The tier and its source are printed and recorded. The Basic 2B and its 0.8B
   fallback, and each Plus option, are separate rows.
 
 **Downloads**

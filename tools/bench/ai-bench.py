@@ -98,11 +98,6 @@ TIERS = {
                     "backends": ["vulkan"]},
     "plus": {"gen_min": 15, "rows": [("qwen3.6-35b-a3b", "full")], "backends": ["vulkan"]},
 }
-# vesper-ai-tier (config/includes.chroot/usr/local/bin) prints low, mid or high; the
-# benchmark tier each maps to, with a note for the summary.
-DETECTED_TIERS = {"low": ("basic", ", below the Basic minimum"),
-                  "mid": ("basic", ""),
-                  "high": ("standard", "; choose --tier performance or --tier plus to test those")}
 EMBED_MODEL = "qwen3-embedding-0.6b"
 TINY_MODEL = "qwen3.5-0.8b"   # the CUDA preflight runs this before any large download
 
@@ -2237,20 +2232,17 @@ class Bench:
         return parse_nvidia_gpus(self.nvidia_smi("gpus"))
 
     def resolve_tier(self):
-        """(tier, source). vesper-ai-tier prints the shipped hardware tiers low, mid or high;
-        they map to the benchmark's: low -> basic (below the Basic minimum), mid -> basic,
-        high -> standard. Performance and Plus are never detected: choose them with --tier."""
+        """(tier, source). The last line of vesper-ai-tier (config/includes.chroot/usr/local/bin)
+        is "recommended: TIER"; "off" is measured as basic, below its minimum."""
         if self.args.tier:
             return self.args.tier, "chosen with --tier"
         if shutil.which("vesper-ai-tier"):
             rc, out = self.reg.run(["vesper-ai-tier"], timeout=20)
-            words = re.findall(r"[a-z]+", (out or "").lower()) if rc == 0 else []
-            for w in reversed(words):
-                if w in DETECTED_TIERS:
-                    tier, note = DETECTED_TIERS[w]
-                    return tier, f"vesper-ai-tier said {w}{note}"
-                if w in TIERS:
-                    return w, f"vesper-ai-tier said {w}"
+            found = re.search(r"^recommended: ([a-z]+)$", out or "", re.M) if rc == 0 else None
+            if found and found[1] == "off":
+                return "basic", "vesper-ai-tier said off, below the Basic minimum"
+            if found and found[1] in TIERS:
+                return found[1], f"vesper-ai-tier said {found[1]}"
         return "basic", "default (vesper-ai-tier gave no tier)"
 
     # ---- downloads

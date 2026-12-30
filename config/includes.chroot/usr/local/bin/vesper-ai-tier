@@ -1,46 +1,190 @@
 #!/bin/sh
 # vesper-ai-tier
 #
-# Prints the hardware tier used to decide which AI features to offer:
-#   low  - no local model; classic keyword search only
-#   mid  - small on-device models (about 1-4B parameters, quantized)
-#   high - larger on-device models
-# Use --verbose to see the numbers behind the decision.
-# Thresholds are a first guess; tune them against real machines.
+# Says which sizes of on-device AI ("tiers", docs/plans/M4-ai.md) this computer can run. It only
+# looks: it downloads, loads and measures nothing. One line per tier, smallest first, then the
+# largest that fits:
+#
+#   off: yes
+#   basic: yes, on the processor
+#   standard: yes, on the graphics chip
+#   performance: unknown, the NVIDIA card's memory is checked after you choose
+#   plus: no, needs 32 GB of memory
+#   recommended: standard
+#
+# Programs read the word before the colon and the first word after it; the rest is for people.
+# "unknown" is never recommended.
+#
+#   --files-only  read only /proc and /sys, as before somebody has chosen AI. Without it,
+#                 nvidia-smi is asked how much memory an NVIDIA card has, which loads its driver.
+#   --verbose     also print what was found
+#
+# Whether the graphics can really be used (Vulkan) is for llama.cpp to say, once it is there (#195).
 #
 # Author: Kayyleb
 # Created: 2026-12-05
 # License: GPL-3.0-or-later
 
-mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-mem_gb=$(( (mem_kb + 524288) / 1048576 ))
-cores=$(nproc 2>/dev/null || echo 1)
-
-gpu=none
-for dev in /sys/class/drm/card[0-9]*/device; do
-	[ -r "$dev/vendor" ] || continue
-	vendor=$(cat "$dev/vendor")
-	case "$vendor" in
-	0x10de) gpu=discrete ;;
-	0x1002)
-		vram=$(cat "$dev/mem_info_vram_total" 2>/dev/null || echo 0)
-		if [ "$vram" -ge 3221225472 ]; then gpu=discrete
-		elif [ "$gpu" = none ]; then gpu=integrated; fi
+# Tests define VESPER_ROOT.
+root=${VESPER_ROOT:-}
+files_only=
+verbose=
+for option; do
+	case $option in
+	--files-only) files_only=1 ;;
+	--verbose) verbose=1 ;;
+	*)
+		echo 'usage: vesper-ai-tier [--files-only] [--verbose]' >&2
+		exit 2
 		;;
-	*) [ "$gpu" = none ] && gpu=integrated ;;
 	esac
 done
 
-if [ "$mem_gb" -lt 8 ] || [ "$cores" -lt 4 ]; then
-	tier=low
-elif [ "$gpu" = discrete ] || [ "$mem_gb" -ge 16 ]; then
-	tier=high
+# number FILE: the whole number in it, or 0.
+number() {
+	n=
+	{ read -r n <"$1"; } 2>/dev/null
+	case $n in '' | *[!0-9]*) echo 0 ;; *) echo "$n" ;; esac
+}
+
+# holds BYTES SIZE: is that a computer or card sold with SIZE GB? Firmware and kernel keep some of it,
+# so nine tenths are enough.
+holds() {
+	[ $(($1 * 10)) -ge $(($2 * 9 * 1073741824)) ]
+}
+
+# --- Processor and memory. A processor of another maker, or one that doesn't name its cores, counts
+# as unknown: it gets the smallest tier at most.
+read -r threads cores avx2 known_maker <<EOF
+$(cat "$root/proc/cpuinfo" 2>/dev/null | awk -F '[ \t]*:[ \t]*' '
+	$1 == "processor" { threads++ }
+	$1 == "vendor_id" && ($2 == "AuthenticAMD" || $2 == "GenuineIntel") { known++ }
+	$1 == "physical id" { socket = $2 }
+	$1 == "core id" && !((socket, $2) in seen) { seen[socket, $2] = 1; cores++ }
+	$1 == "flags" && " " $2 " " ~ / avx2 / { avx2++ }
+	END { print threads + 0, cores + 0, (threads && avx2 == threads) + 0, (threads && known == threads) + 0 }')
+EOF
+memory=$(cat "$root/proc/meminfo" 2>/dev/null | awk '/^MemTotal:/ { kb = $2 } END { printf "%.0f\n", kb * 1024 }')
+
+# --- Graphics. card: the memory of the largest graphics card. chip: AMD graphics in the processor that
+# is fast enough. shared: the memory set aside for it, which is missing from MemTotal.
+card=0
+chip=
+halo=
+shared=0
+nvidia=
+graphics=
+for device in "$root"/sys/bus/pci/devices/*; do
+	class=
+	{ read -r class <"$device/class"; } 2>/dev/null
+	case $class in 0x03*) ;; *) continue ;; esac
+	vendor=
+	{ read -r vendor <"$device/vendor"; } 2>/dev/null
+	graphics="$graphics $vendor"
+	case $vendor in
+	0x10de) nvidia=1 ;;
+	0x1002)
+		# The version tells a card from a chip; the kernel has the same list (amdgpu_discovery.c, AMD_IS_APU).
+		# RDNA2 is 10.3, RDNA3 is 11, RDNA4 is 12. Older ones don't name theirs, and new ones have to be
+		# added here first.
+		core=$device/ip_discovery/die/0/GC/0
+		version=$(number "$core/major").$(number "$core/minor").$(number "$core/revision")
+		own=$(number "$device/mem_info_vram_total")
+		graphics="$graphics $version $own"
+		case $version in
+		10.3.[0245] | 11.0.[023] | 12.0.[01])
+			[ "$own" -le "$card" ] || card=$own
+			;;
+		10.3.[13] | 11.0.[14] | 11.5.[012])
+			chip=1
+			shared=$own
+			[ "$version" != 11.5.1 ] || halo=1 # Strix Halo
+			;;
+		10.3.[67]) shared=$own ;; # two compute units only, for a picture on the screen
+		esac
+		;;
+	esac
+done
+if [ -n "$nvidia" ] && [ -z "$files_only" ]; then
+	own=$(timeout 10 nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null |
+		awk '/^[0-9]+$/ && $1 > most { most = $1 } END { printf "%.0f\n", most * 1048576 }')
+	if [ "${own:-0}" -gt 0 ]; then
+		nvidia=
+		[ "$own" -le "$card" ] || card=$own
+	fi
+fi
+# The chip's share is memory too, but not for what runs on the processor.
+all=$((memory + shared))
+
+# --- The tiers. Each needs what the smaller ones need, except for what does the work.
+unknown="unknown, the NVIDIA card's memory is checked after you choose"
+if [ "$avx2" = 0 ]; then
+	basic='no, the processor lacks AVX2'
+elif [ "$threads" -lt 4 ]; then
+	basic='no, needs a processor with 4 threads'
+elif ! holds "$memory" 8; then
+	basic='no, needs 8 GB of memory'
 else
-	tier=mid
+	basic='yes, on the processor'
 fi
 
-if [ "$1" = "--verbose" ]; then
-	echo "memory_gb=$mem_gb cores=$cores gpu=$gpu tier=$tier"
+if [ "${basic%%,*}" = no ]; then
+	standard=$basic performance=$basic plus=$basic
+elif [ "$known_maker" = 0 ]; then
+	standard="no, this processor isn't one we know" performance=$standard plus=$standard
 else
-	echo "$tier"
+	if [ -n "$halo" ] && holds "$all" 64; then
+		plus='yes, on the graphics chip'
+	elif ! holds "$all" 32; then
+		plus='no, needs 32 GB of memory'
+	elif holds "$card" 20; then
+		plus='yes, on the graphics card'
+	elif [ -n "$nvidia" ]; then
+		plus=$unknown
+	else
+		plus='no, needs a graphics card with 20 GB of its own memory'
+	fi
+
+	if [ "$plus" = 'yes, on the graphics chip' ]; then
+		performance=$plus
+	elif ! holds "$all" 16; then
+		performance='no, needs 16 GB of memory'
+	elif holds "$card" 8; then
+		performance='yes, on the graphics card'
+	elif [ -n "$nvidia" ]; then
+		performance=$unknown
+	else
+		performance='no, needs a graphics card with 8 GB of its own memory'
+	fi
+
+	if ! holds "$all" 16; then
+		standard='no, needs 16 GB of memory'
+	elif [ "${performance%%,*}" = yes ]; then
+		standard=$performance
+	elif [ -n "$chip" ]; then
+		standard='yes, on the graphics chip'
+	elif [ "$cores" -ge 8 ] && holds "$memory" 16; then
+		standard='yes, on the processor'
+	elif [ -n "$nvidia" ]; then
+		standard=$unknown
+	else
+		standard='no, needs a processor with 8 cores or newer AMD graphics'
+	fi
 fi
+
+recommended=off
+[ "${basic%%,*}" != yes ] || recommended=basic
+[ "${standard%%,*}" != yes ] || recommended=standard
+[ "${performance%%,*}" != yes ] || recommended=performance
+[ "${plus%%,*}" != yes ] || recommended=plus
+
+[ -z "$verbose" ] ||
+	echo "found: memory $memory, shared $shared, threads $threads, cores $cores, avx2 $avx2, card $card, graphics${graphics:- none}"
+cat <<EOF
+off: yes
+basic: $basic
+standard: $standard
+performance: $performance
+plus: $plus
+recommended: $recommended
+EOF

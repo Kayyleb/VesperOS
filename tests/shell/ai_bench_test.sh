@@ -104,7 +104,7 @@ for name, value in {"plasmashell": "plasmashell 6.3.5 /home/zzsentineluser/x",
                     "kwin_wayland": "kwin 6.3.5", "kscreen-doctor": "1:1920x1080@60*",
                     "powerprofilesctl": "balanced"}.items():
     write(BIN, name, "#!/bin/sh\nprintf '%s\\n' '" + value + "'").chmod(0o755)
-write(BIN, "vesper-ai-tier", '#!/bin/sh\necho "${BENCH_TIER:-mid}"').chmod(0o755)
+write(BIN, "vesper-ai-tier", '#!/bin/sh\necho "off: yes"; echo "plus: no, too small"; echo "recommended: ${BENCH_TIER:-basic}"').chmod(0o755)
 brave = BIN / "brave"
 shutil.copyfile(FIXTURES / "brave.py", brave)
 brave.chmod(0o755)
@@ -1080,7 +1080,8 @@ class Commands(Case):
 
     def test_detector_tiers(self):
         args = m.parse_args(["--root", str(ROOT), "--backend", "cpu", "--first-use"])
-        for word, tier in [("low", "basic"), ("mid", "basic"), ("high", "standard")]:
+        for word, tier in [("off", "basic"), ("basic", "basic"), ("standard", "standard"),
+                           ("performance", "performance"), ("plus", "plus")]:
             with self.subTest(word=word), patch.dict(os.environ, PATH=str(BIN), BENCH_TIER=word):
                 bench = m.Bench(args)
                 bench.cache = self.dir
@@ -1291,7 +1292,7 @@ class Integration(Case):
                                  f"private data in {p.name}")
         self.assertCountEqual([r["config"] for r in report["results"]], MODELS)
         self.assertEqual(report["run"]["tier"], "basic")
-        self.assertIn("said mid", report["run"]["tier_source"])
+        self.assertIn("said basic", report["run"]["tier_source"])
         self.assertEqual(report["baseline"]["pages_loaded"], 10)
         self.assertEqual(report["baseline"]["browser"], "lost" if scenario == "lost" else "measured")
         self.assertTrue(report["run"]["caps"])
