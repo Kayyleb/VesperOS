@@ -191,8 +191,10 @@ def start():
         state["page"] = "dead"
         return
     if state["bios"]:  # It says nothing of its own on the serial port.
-        if fault == "no-question" or fault == "update-breaks" and state["starts"] >= 3:
+        if fault == "no-question" or fault == "update-blank" and state["starts"] >= 3:
             state["lines"] = 0
+        if fault == "update-breaks" and state["starts"] >= 3:  # GRUB's rescue prompt
+            state["page"], state["lines"] = "dead", 2
         return
     vesper = '"vesper" from HD(1,GPT,0F2C,0x1000,0x96000)/\\EFI\\vesper\\shimx64.efi'
     other = '"UEFI Misc Device" from PciRoot(0x0)/Pci(0x4,0x0)'
@@ -1147,6 +1149,7 @@ bios_guest() {
 	ln -s ../../vda "$guest/dev/disk/by-id/virtio-install-test"
 	ln -s ../../vdb "$guest/dev/disk/by-id/virtio-other"
 	touch -t 202601010000 "$guest/boot/grub/i386-pc/core.img"
+	printf 'menuentry x {\n\tlinux /vmlinuz\n}\n' >"$guest/boot/grub/grub.cfg"
 }
 bios=yes
 export bios
@@ -1165,6 +1168,11 @@ done
 bios_guest
 echo Windows >"$guest/dev/vda"
 bad boot_files 'GRUB is not at the start'
+bios_guest
+echo 'cryptomount -u 1' >>"$guest/boot/grub/grub.cfg"
+bad boot_files 'GRUB would ask for the passphrase too'
+rm "$guest/boot/grub/grub.cfg"
+bad boot_files 'cannot read the boot menu'
 bios_guest
 mkdir -p "$guest/sys/firmware/efi"
 bad boot_files 'the machine has UEFI'
@@ -1513,13 +1521,14 @@ bios_cases() {
     job bios_pass refuse-once
     job bios_refused update-fails 'the installed system is not as it should be'
     job bios_refused update-breaks 'it does not start any more after GRUB was written again'
+    job bios_refused update-blank 'it does not start any more after GRUB was written again'
     job bios_refused bad-check 'the installed system is not as it should be'
     job bios_refused efi-partition 'the plan on the Summary page'
     job bios_refused no-question 'did not ask for the passphrase'
     job caught_mutant install-test.sh 's/required="[$]required grub_update"/:/' 'did not pass' bios_pass
     job caught_mutant install-guest.sh '/checks="[$]checks grub_update"/d' 'did not pass' bios_pass
     job caught_mutant install-test.sh '/^echo "bios=/d' 'did not pass' bios_pass
-    job caught_mutant install-test.sh "/settled 120 .* written again/d" 'passes with the fault update-breaks' bios_refused update-breaks 'written again'
+    job caught_mutant install-test.sh "/need 180 updated-status/d" 'passes with the fault update-breaks' bios_refused update-breaks 'written again'
 }
 replace_cases() {
     for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab; do job replace_pass "$fault"; done

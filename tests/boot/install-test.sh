@@ -734,11 +734,15 @@ if [ -n "$beside" ]; then
 	! plain <forgotten-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail 'the firmware has not forgotten Vesper'
 fi
 if [ -n "$bios" ]; then
-	# The question comes from what GRUB loads, so GRUB, its menu, the kernel and the startup files are fine.
+	# Text that stands still could also be GRUB's rescue prompt, so the disk is opened as well.
 	start_machine updated updated-third -nic none
 	settled 120 || fail 'it does not start any more after GRUB was written again'
 	shot updated
+	private=yes
+	secret passphrase
+	keys ret
+	need 180 updated-status '^on: installed$' 'it does not start any more after GRUB was written again (updated picture)'
 	stop_machine
-	note "updated: asks for the passphrase after $(since) s"
+	note "updated: started after $(since) s"
 fi
 reason='pass, installed and started from the disk'

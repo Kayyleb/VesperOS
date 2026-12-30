@@ -285,6 +285,9 @@ check_boot_files() (
 	if [ -n "${bios:-}" ]; then
 		[ ! -e "$root/sys/firmware/efi" ] || wrong 'the machine has UEFI'
 		[ -z "$(findmnt -nro FSTYPE /boot/efi)" ] || wrong 'there is an EFI partition'
+		# The harness can't see GRUB's question here: it isn't on a serial port.
+		grep -q '^[[:space:]]*linux' "$root/boot/grub/grub.cfg" || wrong 'cannot read the boot menu'
+		! grep -q cryptomount "$root/boot/grub/grub.cfg" || wrong 'GRUB would ask for the passphrase too'
 		dd if="$root$(boot_disk)" bs=512 count=1 2>/dev/null | LC_ALL=C grep -aq GRUB || wrong 'GRUB is not at the start of the disk'
 		[ "$(dpkg-query -W -f='${db:Status-Status}' grub-pc)" = installed ] || wrong "GRUB's package for this machine is not installed"
 		return
