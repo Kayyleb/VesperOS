@@ -1349,6 +1349,22 @@ Item {
                 verify(!app.activeFocusItem.objectName.startsWith("ai-"), "one stop for Tab")
             }
 
+            // The end of a download changes what the cards say; the one with the keyboard stays.
+            function test_ai_new_numbers_keep_the_keyboard() {
+                openAi(someTiers, { choice: "basic", step: "downloading", done: 30, total: 200, tier: "basic" })
+                app.focusHeading()
+                keyClick(Qt.Key_Tab)
+                const card = button("ai-basic")
+                verify(card.activeFocus)
+                const some = JSON.parse(JSON.stringify(someTiers))
+                Object.assign(some.tiers[0], { download: 0, newest: true })
+                put("ai.tiers", some)
+                put("ai.state", aiState({ choice: "basic", ready: "basic" }))
+                tryVerify(() => ai.tiers[0].download === 0 && words("basic") === "It is on.", 5000)
+                verify(card.activeFocus && app.activeFocusItem === card)
+                verify(card.Accessible.description.indexOf("Download") < 0)
+            }
+
             // Settings has the same choice.
             function test_ai_changed_elsewhere() {
                 openAi(someTiers, { choice: "basic", ready: "basic" })
@@ -1434,6 +1450,13 @@ Item {
                 openAi(weak, { choice: "basic", ready: "basic" })
                 mouseClick(button("ai-off"))
                 compare(button("pageButton0").text, "Continue without AI")
+                // It couldn't be switched off: that is said, and can be tried again.
+                openAi(weak, { choice: "off", step: "failed", tier: "off" })
+                verify(button("aiSentence").text.indexOf("couldn't be switched off") > 0)
+                mouseClick(button("ai-off"))
+                compare(button("pageButton0").text, "Continue without AI")
+                openAi("", { choice: "basic", ready: "basic" })
+                verify(button("ai-off").visible && button("aiSentence").text.indexOf("nothing else to choose") > 0)
                 for (const broken of ["", "sh: vesper-ai: not found", "[]", "null", { tiers: [], disk: "unknown", recommended: "off" }]) {
                     openAi(broken, {})
                     compare(button("ai-off"), null)

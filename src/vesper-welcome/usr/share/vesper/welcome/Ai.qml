@@ -35,7 +35,8 @@ ColumnLayout {
     readonly property bool known: offer !== undefined && now !== undefined
     readonly property var tiers: (offer?.tiers ?? []).filter(tier => tier.fits !== "no")
     // Off is there too when AI is on, though this computer can't be looked at or can't run it any more.
-    readonly property var cards: tiers.length > 0 || !["", "off"].includes(now?.choice ?? "") ? [{ tier: "off", room: true, download: 0 }].concat(tiers) : []
+    readonly property bool stillOn: !["", "off"].includes(now?.choice ?? "") || now?.tier === "off" && now.step === "failed"
+    readonly property var cards: tiers.length > 0 || stillOn ? [{ tier: "off", room: true, download: 0 }].concat(tiers) : []
     // One that was chosen earlier is shown as such.
     readonly property string shown: picked || (now?.choice ?? "")
     // What the main button has to do: "" if nothing. Choosing the same again tries again.
@@ -81,12 +82,12 @@ ColumnLayout {
     readonly property string sentence: {
         if (!known)
             return " ";
-        if (offer.tiers.length === 0)
-            return "This computer couldn't be looked at, so there is nothing to choose now.";
-        if (tiers.length === 0)
-            return "This computer can't run it: " + offer.tiers[0].why + ".";
         if (now.tier === "off" && now.step === "failed")
             return "AI couldn't be switched off. Choose Off again to try once more.";
+        if (offer.tiers.length === 0)
+            return "This computer couldn't be looked at, so there is nothing " + (stillOn ? "else " : "") + "to choose now.";
+        if (tiers.length === 0)
+            return "This computer can't run it: " + offer.tiers[0].why + ".";
         return " ";
     }
 
@@ -182,28 +183,31 @@ ColumnLayout {
 
         Repeater {
             // The same card for Off as for the others.
-            model: ai.cards
+            // Only their names: with anything that changes in it, every card would be made anew, and the
+            // keyboard focus would go with the old one.
+            model: ai.cards.map(tier => tier.tier)
             Choice {
                 id: card
-                required property var modelData
+                required property string modelData
+                readonly property var tier: ai.cards.find(tier => tier.tier === modelData) ?? { tier: modelData, room: true, download: 0 }
                 required property int index
-                readonly property bool best: modelData.tier === ai.offer.recommended && modelData.tier !== "off"
-                readonly property string details: modelData.tier === "off" ? ai.about.off : ai.words(modelData)
-                readonly property string size: modelData.download > 0 ? ai.gigabytes(modelData.download) : ""
-                objectName: "ai-" + modelData.tier
+                readonly property bool best: tier.tier === ai.offer?.recommended && tier.tier !== "off"
+                readonly property string details: tier.tier === "off" ? ai.about.off : ai.words(tier)
+                readonly property string size: tier.download > 0 ? ai.gigabytes(tier.download) : ""
+                objectName: "ai-" + tier.tier
                 colors: ai.colors
                 onReached: choice => ai.reached(choice)
-                text: ai.names[modelData.tier]
+                text: ai.names[tier.tier]
                 Accessible.description: [best ? "Recommended for this computer." : "", details, size ? "Download: " + size + "." : ""].filter(part => part !== "").join(" ")
                 // The chosen one can be chosen again, to try once more.
-                enabled: usable(modelData)
+                enabled: usable(tier)
                 function usable(tier) { return tier.room || tier.tier === ai.now?.choice; }
-                picked: ai.shown === modelData.tier
+                picked: ai.shown === tier.tier
                 only: index === 0 && !ai.cards.some(tier => tier.tier === ai.shown && usable(tier))
                 radius: ai.colors.cardRadius
                 Layout.fillWidth: true
                 implicitHeight: Math.max(row.implicitHeight + ai.unit * 0.6, ai.unit * 2.4)
-                onClicked: ai.picked = modelData.tier === ai.now?.choice && !ai.troubled ? "" : modelData.tier
+                onClicked: ai.picked = tier.tier === ai.now?.choice && !ai.troubled ? "" : tier.tier
 
                 background: Rectangle {
                     radius: card.radius
@@ -219,7 +223,7 @@ ColumnLayout {
                         opacity: card.enabled ? 1 : 0.6
 
                         Mark {
-                            objectName: "mark-ai-" + card.modelData.tier
+                            objectName: "mark-ai-" + card.tier.tier
                             unit: ai.unit
                             fill: card.picked ? ai.colors.text : "transparent"
                             ink: card.picked ? ai.colors.window : "transparent"
@@ -240,7 +244,7 @@ ColumnLayout {
                                 Accessible.ignored: true // The card's name and description.
                             }
                             QQC2.Label {
-                                objectName: "words-ai-" + card.modelData.tier
+                                objectName: "words-ai-" + card.tier.tier
                                 text: card.details
                                 color: ai.colors.sub
                                 wrapMode: Text.Wrap
