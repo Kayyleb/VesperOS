@@ -928,7 +928,6 @@ case "$tool $*" in
     echo /dev/zram0
     if fault plain-swap; then echo /dev/vda3; elif ! fault no-swap; then echo /swapfile; fi ;;
 'journalctl '*) if fault asked-again; then echo 'Please unlock disk vda3_crypt'; elif fault journal-secret; then echo 'got word5ecret'; else echo 'nothing'; fi
-    [ -z "${LOGIN_SPOKE:-}" ] || echo 'Started vesper-login-screen-reader.service - [systemd-run] /bin/orca.'
     ! fault no-journal ;;
 'grep -rlF '*) echo 'grep: /var/log/x: Input/output error' >&2; exit 2 ;; # only with the fault grep-fails
 'efibootmgr ')
@@ -947,6 +946,7 @@ case "$tool $*" in
     ! fault no-user-bus || { echo 'Failed to connect to user scope bus' >&2; exit 1; } ;;
 'timeout 180 systemctl is-system-running --wait') if fault unit; then echo degraded; else echo running; fi ;;
 'systemctl --failed '*) echo 'y.service loaded failed failed' ;;
+'pgrep -u sddm -x orca') if fault no-pgrep; then exit 3; fi; fault login-reader ;;
 'pgrep -u tester -x orca') if fault no-pgrep; then exit 3; fi; fault reader ;;
 'stat -c '*) echo "${READER_OWNER:-tester}" ;;
 'pgrep -f /usr/share/vesper/welcome/Main.qml') if fault no-pgrep; then exit 3; fi; fault welcome ;;
@@ -990,7 +990,7 @@ answer() {
 	asked=$1
 	shift
 	: >"$guest/dev/ttyS1"
-	env "$@" PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; user=tester password=word5ecret passphrase=phrase5ecret; check "$1"' \
+	env login_reader=off "$@" PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; user=tester password=word5ecret passphrase=phrase5ecret; check "$1"' \
 		"${harness:-$repo/tests/boot}/install-guest.sh" "$asked"
 	sed -n '/^ok: /p; /^bad: /p' "$guest/dev/ttyS1"
 }
@@ -1122,13 +1122,19 @@ broken no_secrets 'there is no /var/log' 'mv var/log var/logs'
 broken encryption 'no initrd' 'mv boot/initrd.img-6.12 boot/other'
 broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
 new_guest
-said=$(answer screen_reader reader=on GUEST_FAULT=reader LOGIN_SPOKE=yes)
+said=$(answer screen_reader reader=on login_reader=on GUEST_FAULT=reader)
 [ "$said" = 'ok: screen_reader' ] || fail "the screen reader stayed on: $said"
 bad screen_reader 'is off now' reader=on READER_WAIT=1
-bad screen_reader 'came up without it' reader=on GUEST_FAULT=reader
-bad screen_reader 'the login screen had it' LOGIN_SPOKE=yes
-said=$(answer screen_reader reader=on GUEST_FAULT=reader LOGIN_SPOKE=yes READER_OWNER=root)
+bad screen_reader 'came up without it' reader=on login_reader=off GUEST_FAULT=reader
+bad screen_reader 'the login screen had it' login_reader=on
+said=$(answer screen_reader reader=on login_reader=on GUEST_FAULT=reader READER_OWNER=root)
 case $said in 'bad: screen_reader: its setting belongs to root'*) ;; *) fail "a setting of root's: $said" ;; esac
+# What the login screen's part of it goes by, looked at before anybody logs in.
+login_reader() { env "$@" READER_WAIT=1 PATH="$GUEST_BIN:$PATH" sh -c '. "$0"; look_for_reader; echo "$login_reader"' "$repo/tests/boot/install-guest.sh"; }
+[ "$(login_reader reader=on GUEST_FAULT=login-reader)" = on ] || fail "the login screen's screen reader isn't seen"
+[ "$(login_reader GUEST_FAULT=login-reader)" = on ] || fail "a screen reader that nobody turned on isn't seen"
+[ "$(login_reader reader=on)$(login_reader GUEST_FAULT=x)" = offoff ] || fail 'a silent login screen counts as speaking'
+case $(login_reader GUEST_FAULT=no-pgrep) in on | off) fail 'a login screen that cannot be looked at' ;; esac
 broken screen_reader 'set to start' "mkdir home/tester/.config; printf '[ScreenReader]\nEnabled=true\n' >home/tester/.config/kaccessrc"
 broken installer_gone '/usr/lib/vesper/keep-screen-reader' 'touch usr/lib/vesper/keep-screen-reader'
 broken installer_gone '/usr/lib/vesper/disk-unlock' 'touch usr/lib/vesper/disk-unlock'

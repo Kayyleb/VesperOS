@@ -110,6 +110,8 @@ import runpy
 import sys
 import types
 
+custom = sys.argv[1]
+
 
 def module(name, **content):
     made = types.ModuleType(name)
@@ -129,19 +131,75 @@ class Dialog(Window):
     pass
 
 
-# Every way Orca 48 shows a window with; Gtk.Window has them all.
-ways = ["present", "present_with_time", "show", "show_all", "show_now"]
-for way in ways:
-    setattr(Window, way, lambda self, *_: opened.append(self))
-gtk = module("gi.repository.Gtk", Window=Window, Dialog=Dialog, show_uri=lambda *_: opened.append("help"))
-module("gi").repository = module("gi.repository", Gtk=gtk)
-settings = module("orca.settings", enableKeyEcho=True)
-module("orca").settings = settings
-runpy.run_path(sys.argv[1])
+class Menu:
+    pass
+
+
+class LearnModePresenter:
+    # As Orca's own: its command holds on to the function.
+    def __init__(self):
+        self.get_handlers(True)
+
+    def get_handlers(self, refresh=False):
+        if refresh:
+            self.command = self.start
+        return self.command
+
+    def start(self, script=None, event=None):
+        opened.append("learn mode")
+
+
+# Every way GTK 3 shows a window or a menu with.
+ways = {Dialog: ["present", "present_with_time", "show", "show_all", "show_now"],
+        Menu: ["popup", "popup_at_pointer", "popup_at_rect", "popup_at_widget"]}
+
+
+def orca():
+    opened.clear()
+    for kind, names in ways.items():
+        for name in names:
+            setattr(Window if kind is Dialog else kind, name, lambda self, *_: opened.append(self))
+    gtk = module("gi.repository.Gtk", Window=Window, Dialog=Dialog, Menu=Menu, show_uri=lambda *_: opened.append("help"))
+    module("gi").repository = module("gi.repository", Gtk=gtk)
+    learn = module("orca.learn_mode_presenter", LearnModePresenter=type("LearnModePresenter", (LearnModePresenter,), {}))
+    presenter = learn.LearnModePresenter()
+    learn.get_presenter = lambda: presenter
+    settings = module("orca.settings", enableKeyEcho=True)
+    module("orca", settings=settings, learn_mode_presenter=learn)
+    return gtk, settings, learn
+
+
+gtk, settings, learn = orca()
+runpy.run_path(custom)
 assert settings.enableKeyEcho is False, "keys are spoken"
 gtk.show_uri(None, "help:orca", 0)
-for way in ways:
-    getattr(Dialog(), way)(*[0] * (way == "present_with_time"))
+learn.get_presenter().command(None, None)
+for kind, names in ways.items():
+    for name in names:
+        getattr(kind(), name)(0, 0)
 assert not opened, f"opened: {opened}"
+
+
+# An Orca or a GTK that has changed: Orca must not start. It goes on after an Exception.
+def without(break_it):
+    parts = orca()
+    break_it(*parts)
+    try:
+        runpy.run_path(custom)
+    except Exception as error:
+        raise AssertionError(f"Orca would go on after {error!r}")
+    except SystemExit as end:
+        assert "none on the login screen" in end.code, end.code
+    else:
+        raise AssertionError("it says nothing")
+
+
+without(lambda gtk, settings, learn: sys.modules.update({"orca.settings": None}) or delattr(sys.modules["orca"], "settings"))
+without(lambda gtk, settings, learn: delattr(settings, "enableKeyEcho"))
+without(lambda gtk, settings, learn: delattr(learn, "LearnModePresenter"))
+without(lambda gtk, settings, learn: delattr(gtk, "show_uri"))
+for kind, names in ways.items():
+    for name in names:
+        without(lambda *_: delattr(Window if kind is Dialog else kind, name))
 PY
-echo "PASS: the login screen's Orca speaks no keys and opens nothing"
+echo "PASS: the login screen's Orca speaks no keys and opens nothing, or it doesn't start"

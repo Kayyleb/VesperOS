@@ -5,6 +5,7 @@
  * read. Meta+Alt+S turns Orca on and off here, as on the desktop
  * (/usr/lib/vesper/login-screen-reader). Breeze's page alone doesn't say whose password it asks
  * for, that the password was wrong, or, to Orca, where the keyboard is.
+ * SDDM shows this page on every screen at once, and the keyboard is on one of them.
  *
  * Author: Kayyleb
  * Created: 2026-12-29
@@ -21,6 +22,9 @@ BreezeMain {
     // accounts) the name is typed, and there is nobody to announce.
     property Item people: null
     readonly property string person: people?.currentItem?.name ?? ""
+
+    // To be read out at once.
+    signal said(string message)
 
     function describe() {
         let list = null;
@@ -57,7 +61,12 @@ BreezeMain {
     onFocusedChanged: describe()
     // Another one was picked with the arrow keys, and the keyboard stayed in the password field.
     onPersonChanged: describe()
-    Component.onCompleted: reader("start")
+    onSaid: message => focused?.Accessible.announce(message, Accessible.Assertive)
+    Component.onCompleted: {
+        if (primaryScreen) {
+            reader("start");
+        }
+    }
 
     // Qt writes its own description when a screen reader connects.
     Connections {
@@ -81,11 +90,16 @@ BreezeMain {
         id: failed
 
         interval: 300
-        onTriggered: page.focused?.Accessible.announce(page.notificationMessage, Accessible.Assertive)
+        onTriggered: {
+            if (page.Window.active) {
+                page.said(page.notificationMessage);
+            }
+        }
     }
 
+    // For its own window only: two of them for the whole program, and Qt would obey neither.
     Shortcut {
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         sequence: "Meta+Alt+S"
         onActivated: page.reader("toggle")
     }

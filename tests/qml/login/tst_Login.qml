@@ -34,6 +34,31 @@ TestCase {
             anchors.fill: parent
         }
     }
+    Component {
+        id: secondScreen
+
+        Window {
+            property alias page: page
+
+            // On its own, as SDDM's are, not a dialog of the test's window.
+            transientParent: null
+            width: 200
+            height: 200
+            visible: true
+
+            Main {
+                id: page
+
+                anchors.fill: parent
+                primaryScreen: false
+            }
+        }
+    }
+    SignalSpy {
+        id: said
+
+        signalName: "said"
+    }
 
     function init() {
         page = createTemporaryObject(main, test);
@@ -94,11 +119,42 @@ TestCase {
         compare(page.password.text, "");
     }
 
-    // That it is spoken can only be heard with a screen reader; here, that saying it is no error.
+    // That it is spoken can only be heard with a screen reader; here, that it is said, without an
+    // error.
     function test_a_wrong_password() {
         failOnWarning(/./);
+        said.target = page;
+        said.clear();
         page.notificationMessage = "Login Failed";
         page.sddm.loginFailed();
+        tryCompare(said, "count", 1);
+        compare(said.signalArguments[0][0], "Login Failed");
+    }
+
+    function test_two_screens() {
+        const other = createTemporaryObject(secondScreen, test);
+        const here = test.Window.window;
+        here.requestActivate();
+        tryCompare(here, "active", true);
+        tryCompare(other, "active", false);
+        compare(other.page.commands, []); // One screen reader is enough.
+
+        keyClick(Qt.Key_S, Qt.MetaModifier | Qt.AltModifier);
+        tryCompare(page.commands, "length", 2);
+        compare(page.commands[1], helper + "toggle");
+        compare(other.page.commands, []);
+
+        // The one without the keyboard says nothing.
+        said.target = other.page;
+        said.clear();
+        other.page.sddm.loginFailed();
         wait(400);
+        compare(said.count, 0);
+
+        // It can be the one with the keyboard.
+        other.requestActivate();
+        tryCompare(other, "active", true);
+        other.page.sddm.loginFailed();
+        tryCompare(said, "count", 1);
     }
 }

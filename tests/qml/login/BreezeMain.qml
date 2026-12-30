@@ -2,7 +2,7 @@
  * BreezeMain.qml
  *
  * What Vesper's login page needs of Breeze's Main.qml: a page with a list of people and a
- * password field, one without the list, and SDDM's signal.
+ * password field, one without the list, and SDDM's signal and its word for the main screen.
  *
  * Author: Kayyleb
  * Created: 2026-12-29
@@ -15,6 +15,7 @@ Item {
     id: root
 
     property var commands: []
+    property bool primaryScreen: true
     property string notificationMessage
     property alias stack: stack
     property alias list: list

@@ -417,18 +417,15 @@ check_screen_reader() (
 	running=$?
 	[ "$running" -le 1 ] || wrong 'cannot tell whether the screen reader runs'
 	saved=$(read_all "$root/home/$user/.config/kaccessrc") || wrong 'cannot read its setting'
-	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
-	# What login-screen-reader starts; systemd notes it by the unit's name.
-	spoke=$(printf '%s\n' "$journal" | grep -c 'Started vesper-login-screen-reader\.service')
 	if [ "${reader:-}" = on ]; then
 		[ "$running" = 0 ] || wrong 'it was on during the installation and is off now'
 		owner=$(stat -c %U "$root/home/$user/.config" "$root/home/$user/.config/kaccessrc" | sort -u)
 		[ "$owner" = "$user" ] || wrong "its setting belongs to $owner"
-		[ "$spoke" -gt 0 ] || wrong 'the login screen came up without it'
+		[ "${login_reader:-}" = on ] || wrong 'the login screen came up without it'
 	else
 		[ "$running" = 1 ] || wrong 'it is on, and nobody turned it on'
 		nothing 'it is set to start' "$saved" '^Enabled=true$'
-		[ "$spoke" = 0 ] || wrong 'the login screen had it, and nobody turned it on'
+		[ "${login_reader:-}" = off ] || wrong 'the login screen had it, and nobody turned it on'
 	fi
 )
 
@@ -452,6 +449,13 @@ refusals() { journalctl -b -t sddm-helper --no-pager -o cat | grep -c 'pam_unix(
 # The login screen is there and nobody is logged in: the only place for the password.
 login_screen() { greeter && ! desktop; }
 
+# Whether the login screen has its screen reader, for check_screen_reader: it ends at the login.
+look_for_reader() {
+	[ "${reader:-}" != on ] || wait_for "${READER_WAIT:-30}" pgrep -u sddm -x orca >/dev/null
+	pgrep -u sddm -x orca >/dev/null
+	case $? in 0) login_reader=on ;; 1) login_reader=off ;; *) login_reader='not to be found out' ;; esac
+}
+
 give_up() {
 	say "lost: $1"
 	journalctl -b --no-pager | tail -n 200 | tell
@@ -463,6 +467,7 @@ installed() {
 	wait_for 120 login_screen || give_up greeter
 	sleep 3
 	login_screen || give_up greeter
+	look_for_reader
 	say 'on: greeter'
 	refused=0
 	left=300
