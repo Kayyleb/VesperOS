@@ -124,28 +124,28 @@ Item {
                 compare(pageIds(), ["live", "network"], "live keeps the Network page even when connected")
                 reset(modes.first, 4)
                 compare(app.mode, "first-login")
-                compare(pageIds(), ["welcome", "look", "tour"], "connected first login leaves the Network page out")
+                compare(pageIds(), ["welcome", "look", "apps", "tour"], "connected first login leaves the Network page out")
                 for (const state of [0, 1, 2, 3]) {
                     reset(modes.first, state)
-                    compare(pageIds(), ["welcome", "network", "look", "tour"], "connectivity " + state)
+                    compare(pageIds(), ["welcome", "network", "look", "apps", "tour"], "connectivity " + state)
                 }
                 reset(modes.reopened, 4)
-                compare(pageIds(), ["welcome", "network", "look", "tour"], "reopened by hand shows every page")
+                compare(pageIds(), ["welcome", "network", "look", "apps", "tour"], "reopened by hand shows every page")
                 reset(modes.first, 4)
                 compare(app.reopened, false)
             }
 
             function test_connectivity_changes_live() {
                 reset(modes.first, 4)
-                compare(pageIds(), ["welcome", "look", "tour"])
+                compare(pageIds(), ["welcome", "look", "apps", "tour"])
                 PlasmaNM.FakeState.connectivity = 1
-                compare(pageIds(), ["welcome", "network", "look", "tour"])
+                compare(pageIds(), ["welcome", "network", "look", "apps", "tour"])
                 app.go("network")
                 PlasmaNM.FakeState.connectivity = 4
-                compare(pageIds(), ["welcome", "network", "look", "tour"], "the page isn't taken from under the reader")
+                compare(pageIds(), ["welcome", "network", "look", "apps", "tour"], "the page isn't taken from under the reader")
                 compare(app.currentId, "network")
                 app.go("tour")
-                compare(pageIds(), ["welcome", "look", "tour"], "and goes once left")
+                compare(pageIds(), ["welcome", "look", "apps", "tour"], "and goes once left")
             }
 
             function test_buttons_move_between_pages() {
@@ -161,8 +161,13 @@ Item {
                 compare(app.currentId, "look")
                 settle()
                 mouseClick(button("pageButton0"))
+                compare(app.currentId, "apps")
+                settle()
+                mouseClick(button("pageButton0"))
                 compare(app.currentId, "tour")
                 settle()
+                mouseClick(back)
+                compare(app.currentId, "apps")
                 mouseClick(back)
                 compare(app.currentId, "look")
                 mouseClick(back)
@@ -196,6 +201,8 @@ Item {
                         const does = app.page.buttons.map(b => b.command)
                         if (!app.first)
                             does.push("back")
+                        if (button("officeButton") && button("officeButton").visible)
+                            does.push("office")
                         compare(new Set(does).size, does.length, id + ": " + does)
                         const labels = allButtons().map(b => b.text)
                         compare(labels.length, does.length, id + ": a button for each, and no other: " + labels)
@@ -236,11 +243,11 @@ Item {
 
             function test_dots_follow_the_pages() {
                 reset(modes.first, 1)
-                compare(button("dots").Accessible.name, "Page 1 of 4")
+                compare(button("dots").Accessible.name, "Page 1 of 5")
                 app.next()
-                compare(button("dots").Accessible.name, "Page 2 of 4")
+                compare(button("dots").Accessible.name, "Page 2 of 5")
                 reset(modes.first, 4)
-                compare(button("dots").Accessible.name, "Page 1 of 3")
+                compare(button("dots").Accessible.name, "Page 1 of 4")
             }
 
             function test_alt_arrows() {
@@ -251,9 +258,12 @@ Item {
                 keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "look")
                 keyClick(Qt.Key_Right, Qt.AltModifier)
+                compare(app.currentId, "apps")
+                keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "tour")
                 keyClick(Qt.Key_Right, Qt.AltModifier)
                 compare(app.currentId, "tour", "no page after the last")
+                keyClick(Qt.Key_Left, Qt.AltModifier)
                 keyClick(Qt.Key_Left, Qt.AltModifier)
                 keyClick(Qt.Key_Left, Qt.AltModifier)
                 compare(app.currentId, "network")
@@ -524,7 +534,7 @@ Item {
                         verify(page.lines.length >= 1 && page.lines.length <= 2, id + ": one or two lines")
                         for (const line of page.lines)
                             verify(line.length <= 110, id + ": short: " + line)
-                        compare(page.icon === "", id === "look", id + ": a picture, or the cards")
+                        compare(page.icon === "", id === "look" || id === "apps", id + ": a picture, or the cards")
                         for (const dead of ["USB", "stick"])
                             verify(spoken().indexOf(dead) < 0, id + ": it may be a virtual machine")
                     }
@@ -1038,6 +1048,145 @@ Item {
                 tryCompare(look, "mode", "light", 5000)
             }
 
+            // The page about apps, with a stand-in for welcome-libreoffice: what it says is in a
+            // file, and "install" makes that what is in another one.
+            property Item office: null
+            function officeSays(now, after) {
+                app.run("{ echo '" + now + "' >\"$WELCOME_TEST_DIR/office.now\"; echo '" + (after || now) + "' >\"$WELCOME_TEST_DIR/office.after\"; }")
+                wait(300)
+            }
+            function openApps(now, after, args) {
+                app.officeHelper = "\"$WELCOME_TEST_DIR/office\""
+                officeSays(now, after)
+                reset(args || modes.reopened, 4)
+                app.height = app.unit * 28
+                app.go("apps")
+                office = button("office").item
+                tryCompare(office, "asking", "", 5000)
+                office.refresh()
+                tryCompare(office, "asking", "", 5000)
+                settle()
+            }
+
+            function test_apps_page_words() {
+                openApps("available")
+                compare(app.page.title, "Apps and updates")
+                verify(spoken().indexOf("Vesper's own parts don't update this way yet") > 0)
+                mouseClick(button("pageButton1"))
+                compare(ran.signalArguments[0][0], "plasma-discover")
+                // Once Vesper's packages have a software source.
+                openApps("available", "", modes.reopened.concat("--vesper-updates"))
+                verify(spoken().indexOf("don't update") < 0)
+                verify(spoken().indexOf("Vesper's own updates") > 0)
+            }
+
+            function test_office_installs() {
+                openApps("available", "installing 12")
+                const install = button("officeButton"), status = button("officeStatus"), bar = button("officeProgress")
+                verify(office.opacity === 1 && install.visible && !bar.visible)
+                verify(install.text.indexOf("Flathub") > 0, "it says what it contacts")
+                verify(status.text.indexOf("1 GB") > 0, "and how much that is")
+                mouseClick(install)
+                compare(office.stage, "installing", "shown at once")
+                verify(!install.visible && bar.visible)
+                tryCompare(office, "percent", 12, 5000)
+                compare(bar.Accessible.role, Accessible.ProgressBar)
+                compare(bar.Accessible.name, "LibreOffice, 12 percent")
+                const earlier = bar.children[0].width
+                officeSays("installing 63")
+                tryCompare(office, "percent", 63, 5000, "it asks again by itself")
+                verify(bar.children[0].width > earlier * 3)
+                office.answered("installing 0")
+                compare(office.percent, 63, "never back")
+                // On another page nobody asks; back here, it is up to date.
+                app.go("tour")
+                officeSays("installed")
+                wait(1500)
+                compare(office.stage, "installing")
+                app.go("apps")
+                tryCompare(office, "stage", "installed", 5000)
+                verify(!install.visible && !bar.visible)
+                verify(status.text.indexOf("launcher") > 0)
+            }
+
+            function test_office_says_what_went_wrong_data() {
+                return [{ tag: "offline", word: "Flathub couldn't be reached" }, { tag: "space", word: "room on the disk" },
+                        { tag: "refused", word: "administrator" }, { tag: "other", word: "Discover" }]
+            }
+            function test_office_says_what_went_wrong(data) {
+                openApps("available", "failed " + data.tag)
+                mouseClick(button("officeButton"))
+                tryCompare(office, "stage", "failed", 5000)
+                const status = button("officeStatus")
+                verify(status.text.indexOf(data.word) >= 0, status.text)
+                compare(status.Accessible.role, Accessible.AlertMessage)
+                verify(button("officeButton").visible, "and it can be tried again")
+                officeSays("failed " + data.tag, "installing 5")
+                mouseClick(button("officeButton"))
+                tryCompare(office, "percent", 5, 5000)
+                compare(status.Accessible.role, Accessible.StaticText)
+            }
+
+            function test_office_with_the_keyboard() {
+                openApps("available", "installing 7")
+                app.height = app.unit * 20
+                app.focusHeading()
+                settle()
+                const flick = office.parent.parent.parent.parent.parent
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, "officeButton")
+                const top = office.mapToItem(flick, 0, 0).y
+                verify(top >= 0 && top + office.height <= flick.height, "scrolled to the card")
+                keyClick(Qt.Key_Return)
+                compare(app.activeFocusItem.objectName, "officeStatus", "the focus isn't lost with the button")
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, "pageButton0")
+            }
+
+            // Closed right after the click: the program stays until the installation has started.
+            function test_office_starts_when_welcome_closes() {
+                openApps("available", "installing 4")
+                let quits = 0
+                app.quit = () => quits++
+                mouseClick(button("officeButton"))
+                app.close()
+                verify(!app.visible, "the window goes at once")
+                compare(quits, 0, "the program doesn't")
+                tryVerify(() => quits === 1, 5000)
+                compare(office.percent, 4, "it had started by then")
+                app.leaving = false
+                app.visible = true
+                settle()
+                // From then on it goes on by itself.
+                app.close()
+                verify(!app.visible && !app.leaving)
+                app.visible = true
+            }
+
+            function test_office_without_flathub() {
+                openApps("unavailable")
+                compare(office.opacity, 0)
+                verify(!office.enabled && office.Accessible.ignored)
+                verify(!button("officeStatus").visible, "a screen reader doesn't find its words")
+                app.focusHeading()
+                keyClick(Qt.Key_Tab)
+                compare(app.activeFocusItem.objectName, "pageButton0", "Tab passes it by")
+                office.answered("sh: welcome-libreoffice: not found")
+                compare(office.opacity, 0)
+            }
+
+            // An answer from before the click must not bring the button back.
+            function test_office_takes_no_late_answer() {
+                openApps("available", "installing 3")
+                office.refresh()
+                office.install()
+                for (let i = 0; i < 20; i++) {
+                    verify(office.stage === "installing")
+                    wait(50)
+                }
+                compare(office.percent, 3)
+            }
+
             function test_tour_page() {
                 reset(modes.reopened, 4)
                 app.go("tour")
@@ -1048,10 +1197,10 @@ Item {
             }
 
             function test_commands_are_fixed_strings() {
-                const allowed = /^(kioclient exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|kcmshell6 kcm_clock|vesper-settings)$/
+                const allowed = /^(kioclient exec \/usr\/share\/applications\/calamares-install-debian\.desktop|kcmshell6 kcm_networkmanagement|kcmshell6 kcm_clock|vesper-settings|plasma-discover)$/
                 for (const setup of [[modes.live, 1], [modes.reopened, 1], [modes.noZone, 1]]) {
                     reset(setup[0], setup[1])
-                    for (const id of ["live", "network", "welcome", "look", "tour"]) {
+                    for (const id of ["live", "network", "welcome", "look", "apps", "tour"]) {
                         app.currentId = id
                         for (const b of app.page.buttons)
                             verify(b.command === "next" || b.command === "close" || allowed.test(b.command), id + ": " + b.command)
