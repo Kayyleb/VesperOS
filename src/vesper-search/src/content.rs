@@ -56,6 +56,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_ite
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
+use crate::extract::Group;
 use crate::never_read::NeverRead;
 use crate::query::{Filters, Query};
 use crate::rules::Rules;
@@ -378,7 +379,7 @@ pub enum DocState {
 }
 
 impl DocState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             DocState::Ok => "ok",
             DocState::Partial => "partial",
@@ -430,8 +431,101 @@ pub type Pick<'a> = dyn Fn(&[u8]) -> Option<(&'static str, i64)> + 'a;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Counts {
     pub texts: u64,
+    /// Those of [`Counts::unread`] that the helper broke on.
     pub failed: u64,
     pub waiting: u64,
+    /// Files that can't be found by their text, those with a reason ([`Unread`]). The others
+    /// ([`UnreadFiles::unnamed`]) aren't in it: any app may ask for this number, and could keep a
+    /// file out to see whether it was one of them.
+    pub unread: u64,
+}
+
+/// Why a file can't be found by its text, as far as the user is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// It has a password, or a shop's lock.
+    Locked,
+    /// There is nothing to read in it: only pictures, perhaps.
+    NoText,
+    /// Larger than the files that are read.
+    TooBig,
+    /// It was read, but newer texts needed the room.
+    NoRoom,
+    /// The program that reads it broke on it.
+    Broken,
+}
+
+impl Unread {
+    const ALL: [Unread; 5] = [
+        Unread::Locked,
+        Unread::NoText,
+        Unread::TooBig,
+        Unread::NoRoom,
+        Unread::Broken,
+    ];
+
+    /// Its name on the bus.
+    pub fn name(self) -> &'static str {
+        match self {
+            Unread::Locked => "locked",
+            Unread::NoText => "no-text",
+            Unread::TooBig => "too-big",
+            Unread::NoRoom => "no-room",
+            Unread::Broken => "broken",
+        }
+    }
+
+    /// As one says it, before the file's path.
+    pub fn words(self) -> &'static str {
+        match self {
+            Unread::Locked => "has a password",
+            Unread::NoText => "has no text, only pictures perhaps",
+            Unread::TooBig => "is too big",
+            Unread::NoRoom => "no room for its text",
+            Unread::Broken => "couldn't be read",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Unread> {
+        Self::ALL.into_iter().find(|u| u.name() == name)
+    }
+
+    /// SQL for a row of `docs`: this name; `''` for a file that isn't named to the user, as it may
+    /// hold a secret (`documents::keep` has one state for these and others); NULL for one whose
+    /// text can be found, or that is just empty. That a file is too big says nothing about what
+    /// is in it: it wasn't opened.
+    fn sql() -> String {
+        let most = Group::ALL.map(|g| format!("WHEN '{}' THEN {}", g.name(), g.max_file()));
+        format!(
+            "CASE state
+                 WHEN 'ok' THEN NULL
+                 WHEN 'partial' THEN NULL
+                 WHEN 'empty' THEN iif(grp = '{text}', NULL, '{no_text}')
+                 WHEN 'evicted' THEN '{no_room}'
+                 WHEN 'locked' THEN '{locked}'
+                 WHEN 'skipped' THEN iif(size > CASE grp {most} END, '{too_big}', '')
+                 ELSE '{broken}' END",
+            most = most.join(" "),
+            text = Group::Text.name(),
+            no_text = Unread::NoText.name(),
+            no_room = Unread::NoRoom.name(),
+            locked = Unread::Locked.name(),
+            too_big = Unread::TooBig.name(),
+            broken = Unread::Broken.name(),
+        )
+    }
+}
+
+/// The files that can't be found by their text ([`Store::unread_documents`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UnreadFiles {
+    pub files: Vec<(PathBuf, Unread)>,
+    /// How many more there are with a reason.
+    pub more: u64,
+    /// How many aren't named: they aren't such documents after all, have too much in them or an
+    /// encoding that isn't read, or may hold passwords or keys. Which it is, the index doesn't
+    /// know. Of all files, also those that `shown` keeps out: they aren't looked up.
+    pub unnamed: u64,
 }
 
 /// What a re-key did.
@@ -2139,19 +2233,73 @@ impl Store {
     /// How many files have a text, how many the helper broke on, and how many wait to be read.
     pub fn content_counts(&self) -> Result<Counts> {
         Ok(self.conn.query_row(
-            "SELECT count(*) FILTER (WHERE bytes > 0),
-                    count(*) FILTER (WHERE state NOT IN ('ok', 'partial', 'empty', 'skipped', 'evicted')),
-                    (SELECT count(*) FROM content.pending)
-             FROM content.docs WHERE entry IS NOT NULL",
+            &format!(
+                "SELECT count(*) FILTER (WHERE bytes > 0),
+                        count(*) FILTER (WHERE why = '{}'),
+                        (SELECT count(*) FROM content.pending),
+                        count(*) FILTER (WHERE why != '')
+                 FROM (SELECT bytes, {} AS why FROM content.docs WHERE entry IS NOT NULL)",
+                Unread::Broken.name(),
+                Unread::sql()
+            ),
             [],
             |r| {
                 Ok(Counts {
                     texts: r.get::<_, i64>(0)? as u64,
                     failed: r.get::<_, i64>(1)? as u64,
                     waiting: r.get::<_, i64>(2)? as u64,
+                    unread: r.get::<_, i64>(3)? as u64,
                 })
             },
         )?)
+    }
+
+    /// The files that can't be found by their text, by path: `most` at most, those that were
+    /// looked at last. Only those that `shown` lets through; the others aren't in `more` either,
+    /// but for those that there is no place for: they aren't looked up. Nothing after a names
+    /// rebuild until the re-key: the ids are other files' then.
+    pub fn unread_documents(&self, most: usize, shown: &mut dyn FnMut(&Path) -> bool) -> Result<UnreadFiles> {
+        self.snapshot(|| {
+            if self.content_current()? {
+                self.unread_now(most, shown)
+            } else {
+                Ok(UnreadFiles::default())
+            }
+        })
+    }
+
+    fn unread_now(&self, most: usize, shown: &mut dyn FnMut(&Path) -> bool) -> Result<UnreadFiles> {
+        let docs = format!(
+            "(SELECT id, entry, {} AS why FROM content.docs WHERE entry IS NOT NULL)",
+            Unread::sql()
+        );
+        let unnamed: i64 =
+            self.conn
+                .query_row(&format!("SELECT count(*) FROM {docs} WHERE why = ''"), [], |r| {
+                    r.get(0)
+                })?;
+        let mut found = UnreadFiles {
+            unnamed: unnamed as u64,
+            ..Default::default()
+        };
+        let mut cache = HashMap::new();
+        let mut rows = self.conn.prepare(&format!(
+            "SELECT entry, why FROM {docs} WHERE why != '' ORDER BY id DESC"
+        ))?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            if found.files.len() >= most {
+                found.more += 1;
+                continue;
+            }
+            let why = Unread::from_name(row.get_ref(1)?.as_str().unwrap_or_default());
+            let path = self.path_of(row.get(0)?, &mut cache)?;
+            if let (Some(why), Some(path)) = (why, path.filter(|p| shown(p))) {
+                found.files.push((path, why));
+            }
+        }
+        found.files.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
     }
 
     /// Documents with text, and the bytes of their text, without those still to be deleted

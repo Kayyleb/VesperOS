@@ -22,7 +22,13 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::extract::{MAX_READ, Skip};
-use crate::zip::{MAX_MEMBER, Source, Zip, size_of};
+use crate::zip::{MAX_MEMBER, Source, Zip, holds, size_of};
+
+/// How the files start in which Microsoft's programs put a document with a password, and its old
+/// formats too.
+const COMPOUND: [u8; 4] = [0xD0, 0xCF, 0x11, 0xE0];
+/// What such a file calls the document in it, as it is written there.
+const LOCKED_PART: &str = "EncryptedPackage";
 
 /// Elements inside each other. Real documents have a few dozen.
 const MAX_DEPTH: usize = 256;
@@ -43,6 +49,13 @@ pub fn read(source: &(impl Source + ?Sized), most: u64) -> Result<(String, bool)
             return Err(Skip::Unreadable);
         }
         how?
+    } else if start == COMPOUND {
+        let name: Vec<u8> = LOCKED_PART.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        return Err(match holds(source, &name) {
+            Ok(true) => Skip::Locked,
+            Ok(false) => Skip::Binary,
+            Err(_) => Skip::Unreadable,
+        });
     } else {
         let all = || BufReader::new(All { source, at: 0 }.take(MAX_MEMBER));
         // One XML file, as LibreOffice writes `.fodt`.
@@ -108,10 +121,11 @@ fn archive<S: Source + ?Sized>(zip: &Zip<'_, S>, out: &mut Out) -> Result<Walked
         if !kind.starts_with(OPEN_DOCUMENT) {
             return Err(Skip::Binary);
         }
-        // Not there, or encrypted: then it isn't XML.
+        // Not there, or encrypted: then it isn't XML. The archive's own list says which.
         let content = || part(b"content.xml").ok_or(Skip::Binary);
-        if root(content()?).is_none_or(|(name, _)| name != b"document-content") {
-            return Err(Skip::Binary);
+        if !content().is_ok_and(|c| root(c).is_some_and(|(name, _)| name == b"document-content")) {
+            let locked = part(b"META-INF/manifest.xml").is_some_and(names_a_key);
+            return Err(if locked { Skip::Locked } else { Skip::Binary });
         }
         let mut how = walk(content()?, out, open_document_rule(&kind));
         // Headers and footers. A presentation has only "Click to add text" there.
@@ -231,6 +245,19 @@ fn root(part: impl BufRead) -> Option<(Vec<u8>, String)> {
             return Some((e.local_name().as_ref().to_vec(), mime));
         }
     }
+}
+
+/// Whether an OpenDocument's list says of a part how it is encrypted.
+fn names_a_key(list: impl BufRead) -> bool {
+    let mut xml = Xml::new(list);
+    while let Ok(Some(event)) = xml.next() {
+        if let Event::Start(e) | Event::Empty(e) = event {
+            if e.local_name().as_ref() == b"encryption-data" {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 // ---- XML ----

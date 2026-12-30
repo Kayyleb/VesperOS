@@ -458,7 +458,7 @@ fn a_book_without_a_chapter_keeps_the_others() {
         Ok((format!("{title}one\ntwo"), true))
     );
     assert_eq!(locked(lock(&["OEBPS/a%20b"])), Ok((format!("{title}two"), false)));
-    assert_eq!(locked(lock(&["OEBPS/a%20b", "OEBPS/b"])), Err(Skip::Binary));
+    assert_eq!(locked(lock(&["OEBPS/a%20b", "OEBPS/b"])), Err(Skip::Locked));
 }
 
 #[test]
@@ -491,7 +491,7 @@ fn a_book_of_pictures_is_skipped_and_one_with_some_is_whole() {
     let picture = "<html><head><title>1</title></head><body><img src='1.jpg' alt='x'/></body></html>";
     assert_eq!(
         read_book(&book(&[("a", picture), ("b", picture)])),
-        Err(Skip::Binary)
+        Err(Skip::NoText)
     );
     let text = "The Heron & I\nAda Moss\none";
     assert_eq!(

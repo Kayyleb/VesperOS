@@ -102,6 +102,11 @@ Kirigami.ScrollablePage {
     // changes or no folder is unwatched. A reply counts only for the same token.
     property var unwatched: null
     property int unwatchedToken: 0
+    // UnreadDocuments(), in the same way: { files: [{ path, why }], more, unnamed }, and the count
+    // it was asked for at.
+    property var unread: null
+    property int unreadToken: 0
+    property int unreadAt: 0
 
     readonly property bool idle: action === "" && switchingTo === ""
     // Search inside documents: its settings and its state, null while unknown or when the
@@ -121,6 +126,8 @@ Kirigami.ScrollablePage {
     ]
     // The note on unwatched folders, and so the list it expands.
     readonly property bool unwatchedShown: status !== null && status.unwatched > 0
+    // Some documents can't be found by their text, and this daemon says which.
+    readonly property bool unreadShown: documentsOn(policy) && documentsStatus !== null && documentsStatus.unread > 0
     // Vesper's controls: nothing in flight, and Vesper's search confirmed on this visit.
     readonly property bool canAct: idle && confirmed && choice === "vesper"
     readonly property string home: {
@@ -172,12 +179,17 @@ Kirigami.ScrollablePage {
 
     // The page is longer than its window: it follows the keyboard's focus. Not the mouse's:
     // a page that moves under a pressed button loses the click.
-    readonly property Item focused: current ? Window.activeFocusItem : null
+    readonly property Item focused: {
+        const item = current ? Window.activeFocusItem : null;
+        // Of the list of files, all of it: its rows move in it.
+        return item && item.parent === unreadList.contentItem ? unreadList : item;
+    }
     // What the keyboard focused last. Its control is disabled during its action and has the focus
     // again after it, but then no longer as the keyboard's.
     property Item byKeyboard: null
     onFocusedChanged: {
-        if (focused && focused.visualFocus === true)
+        // The list only gets it by the keyboard, but doesn't say so.
+        if (focused && (focused === unreadList || focused.visualFocus === true))
             byKeyboard = focused;
         else if (focused && focused.focusReason === Qt.MouseFocusReason)
             byKeyboard = null;
@@ -298,13 +310,15 @@ Kirigami.ScrollablePage {
                 docs: count(m.content_docs),
                 pending: count(m.content_pending),
                 failed: count(m.content_failed),
+                // Those that couldn't be read and have a reason. An older daemon gives only `failed`.
+                unread: count(m.content_unread),
                 bytes: count(m.content_bytes),
                 maxBytes: count(m.content_max_bytes)
             };
             if (d.reason === undefined)
                 d.reason = "";
             if (typeof d.state !== "string" || typeof d.reason !== "string"
-                || [d.docs, d.pending, d.failed, d.bytes, d.maxBytes].includes(null))
+                || [d.docs, d.pending, d.failed, d.unread, d.bytes, d.maxBytes].includes(null))
                 return null;
             d.reason = shownReason(d.reason);
             s.documents = d;
@@ -426,9 +440,53 @@ Kirigami.ScrollablePage {
         const parts = [plural(d.docs, "document", "documents") + ", " + size(d.bytes) + " of " + size(d.maxBytes)];
         if (d.pending > 0)
             parts.push(plural(d.pending, "waits", "wait") + " to be read");
-        if (d.failed > 0)
-            parts.push(Number(d.failed).toLocaleString(Qt.locale(), "f", 0) + " couldn't be read");
+        const unread = Math.max(d.failed, d.unread);
+        if (unread > 0)
+            parts.push(Number(unread).toLocaleString(Qt.locale(), "f", 0) + " couldn't be read");
         return parts.join(" · ");
+    }
+
+    // Why a document couldn't be read, by UnreadDocuments' word for it.
+    function unreadReason(why) {
+        switch (why) {
+        case "locked":
+            return "Has a password";
+        case "no-text":
+            return "No text in it, only pictures perhaps";
+        case "too-big":
+            return "Too big";
+        case "no-room":
+            return "No room left for its text";
+        case "broken":
+            return "The file may be damaged";
+        default:
+            return "Couldn't be read";
+        }
+    }
+
+    // What the list leaves out, or "".
+    function unreadRest(list) {
+        const parts = [];
+        if (list.more > 0)
+            parts.push("And " + plural(list.more, "more file", "more files") + ".");
+        // The index doesn't know which it is, so that it isn't a list of files with secrets.
+        if (list.unnamed > 0)
+            parts.push(list.unnamed === 1
+                ? "1 file isn't named here: it isn't a document after all, has too much in it, uses an encoding that isn't read, or may hold passwords or keys."
+                : plural(list.unnamed, "", "files aren't named here: they aren't documents after all, have too much in them, use an encoding that isn't read, or may hold passwords or keys."));
+        return parts.join(" ");
+    }
+
+    // UnreadDocuments() as plain values, or null.
+    function normaliseUnread(raw) {
+        const m = map(raw);
+        const paths = m ? strings(m.paths) : null;
+        const reasons = m ? strings(m.reasons) : null;
+        const more = m ? count(m.more) : null;
+        const unnamed = m ? count(m.unnamed) : null;
+        if (paths === null || reasons === null || paths.length !== reasons.length || more === null || unnamed === null)
+            return null;
+        return { files: paths.map((path, i) => ({ path: path, why: reasons[i] })), more: more, unnamed: unnamed };
     }
 
     function statusText(s) {
@@ -561,11 +619,17 @@ Kirigami.ScrollablePage {
         policyError = "";
         readError = "";
         clearUnwatched();
+        clearUnread();
     }
 
     function clearUnwatched() {
         unwatched = null;
         unwatchedToken++;
+    }
+
+    function clearUnread() {
+        unread = null;
+        unreadToken++;
     }
 
     // Reads which search the launcher uses again. Vesper's controls stop working at once
@@ -697,9 +761,11 @@ Kirigami.ScrollablePage {
                 const p = normalisePolicy(reply.value);
                 policyError = "";
                 if (p) {
-                    // The unwatched folders were for the old settings.
-                    if (JSON.stringify(p) !== JSON.stringify(policy))
+                    // The lists were for the old settings.
+                    if (JSON.stringify(p) !== JSON.stringify(policy)) {
                         clearUnwatched();
+                        clearUnread();
+                    }
                     policy = p;
                     readError = "";
                 } else {
@@ -725,6 +791,11 @@ Kirigami.ScrollablePage {
                     status = s;
                     if (s.unwatched === 0)
                         clearUnwatched();
+                    if (!s.documents || s.documents.unread === 0)
+                        clearUnread();
+                    // Not under the hands of somebody who goes through the list: when they left it.
+                    else if (unread !== null && s.documents.unread !== unreadAt && focused !== unreadList)
+                        showUnread();
                     if (policy || policyError)
                         readError = "";
                 } else {
@@ -892,6 +963,41 @@ Kirigami.ScrollablePage {
                 note = { type: Kirigami.MessageType.Error, text: "Vesper's search sent a reply this page doesn't understand." };
             else
                 unwatched = list;
+        });
+    }
+
+    function showUnread() {
+        if (!canAct || owner === "" || documentsStatus === null)
+            return;
+        const token = ++unreadToken;
+        unreadAt = documentsStatus.unread;
+        call(owner, "UnreadDocuments", undefined, "", null, reply => {
+            if (token !== unreadToken)
+                return;
+            const list = reply.isError ? null : normaliseUnread(reply.value);
+            if (list === null) {
+                note = {
+                    type: Kirigami.MessageType.Error,
+                    text: reply.isError ? readErrorText(reply) : "Vesper's search sent a reply this page doesn't understand."
+                };
+            } else if (list.files.length === 0 && list.more === 0 && list.unnamed === 0) {
+                // The index is being opened or made again.
+                if (unread === null)
+                    note = { type: Kirigami.MessageType.Information, text: "The list isn't ready yet. Try again in a moment." };
+                unread = null;
+            } else {
+                // A new list starts at its top: back to the file somebody was at, and to where that
+                // was in view. (Files may have come in before it.)
+                const old = unread !== null ? unread.files : [];
+                const was = Math.max(0, unreadList.currentIndex);
+                const at = unread !== null ? unreadList.contentY : 0;
+                unread = list;
+                unreadList.forceLayout();
+                const now = was < old.length ? list.files.findIndex(f => f.path === old[was].path) : -1;
+                unreadList.currentIndex = now >= 0 ? now : Math.min(was, list.files.length - 1);
+                unreadList.contentY = Math.max(0, Math.min(at + (now >= 0 ? now - was : 0) * unreadList.rowHeight,
+                                                           unreadList.contentHeight - unreadList.height));
+            }
         });
     }
 
@@ -1525,6 +1631,88 @@ Kirigami.ScrollablePage {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             text: page.documentsStatus ? page.documentsCount(page.documentsStatus) : ""
+                        }
+                        QQC2.Button {
+                            visible: page.unreadShown
+                            enabled: page.canAct
+                            text: page.unread === null ? "Show Files That Couldn't Be Read" : "Hide Files That Couldn't Be Read"
+                            onClicked: page.unread === null ? page.showUnread() : page.clearUnread()
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                        }
+                        // Only with its button, as the list of unwatched folders. There may be hundreds: a
+                        // part of them shows at a time, and Tab stops here once. The arrow keys go on.
+                        ListView {
+                            id: unreadList
+                            objectName: "unreadList"
+                            readonly property real rowHeight: Math.ceil(nameSize.height + reasonSize.height)
+                                + Kirigami.Units.smallSpacing * 2
+                            visible: count > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(count * rowHeight, Kirigami.Units.gridUnit * 15)
+                            clip: true
+                            activeFocusOnTab: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            // Sliding, it would come seconds after somebody who holds a key.
+                            highlightMoveDuration: 0
+                            model: page.unreadShown && page.unread !== null ? page.unread.files : []
+                            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                            Accessible.role: Accessible.List
+                            Accessible.name: "Files that couldn't be read"
+
+                            FontMetrics {
+                                id: nameSize
+                                font: Kirigami.Theme.defaultFont
+                            }
+                            FontMetrics {
+                                id: reasonSize
+                                font: Kirigami.Theme.smallFont
+                            }
+                            delegate: QQC2.Control {
+                                id: unreadFile
+                                required property var modelData
+                                width: ListView.view.width
+                                height: ListView.view.rowHeight
+                                topPadding: Kirigami.Units.smallSpacing
+                                bottomPadding: Kirigami.Units.smallSpacing
+                                leftPadding: Kirigami.Units.smallSpacing
+                                rightPadding: Kirigami.Units.gridUnit
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: name.text + ", " + reason.text
+                                background: Rectangle {
+                                    color: "transparent"
+                                    radius: Kirigami.Units.cornerRadius
+                                    border.width: unreadFile.activeFocus ? 1 : 0
+                                    border.color: Kirigami.Theme.focusColor
+                                }
+                                contentItem: ColumnLayout {
+                                    spacing: 0
+
+                                    QQC2.Label {
+                                        id: name
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideMiddle
+                                        // A file name is anyone's text: never markup.
+                                        textFormat: Text.PlainText
+                                        text: page.label(unreadFile.modelData.path)
+                                    }
+                                    QQC2.Label {
+                                        id: reason
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        font: Kirigami.Theme.smallFont
+                                        opacity: 0.8
+                                        textFormat: Text.PlainText
+                                        text: page.unreadReason(unreadFile.modelData.why)
+                                    }
+                                }
+                            }
+                        }
+                        QQC2.Label {
+                            visible: page.unreadShown && page.unread !== null && text !== ""
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: page.unread !== null ? page.unreadRest(page.unread) : ""
                         }
                         QQC2.Button {
                             visible: page.documentsStatus !== null

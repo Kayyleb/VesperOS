@@ -82,7 +82,10 @@ impl Gate {
 
     /// `f` with the connection, opened if it isn't yet. None while the gate is closed. After an
     /// error (in words for the log) the next one opens it again.
-    fn with<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Option<std::result::Result<T, String>> {
+    pub(crate) fn with<T>(
+        &self,
+        f: impl FnOnce(&Store) -> Result<T>,
+    ) -> Option<std::result::Result<T, String>> {
         let mut inside = self.lock();
         if !inside.open {
             return None;

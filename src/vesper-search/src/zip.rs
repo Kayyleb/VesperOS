@@ -81,6 +81,27 @@ pub fn size_of(source: &(impl Source + ?Sized), most: u64) -> io::Result<Option<
     Ok((low <= most).then_some(low))
 }
 
+/// Whether `bytes` (at least one, and far fewer than 64 KiB) are anywhere in `source`.
+pub fn holds(source: &(impl Source + ?Sized), bytes: &[u8]) -> io::Result<bool> {
+    let mut part = vec![0; 1 << 16];
+    // What is kept of the part before: the start of `bytes` may be there.
+    let mut kept = 0;
+    let mut at = 0;
+    loop {
+        let n = source.read_at(&mut part[kept..], at)?;
+        if n == 0 {
+            return Ok(false);
+        }
+        at += n as u64;
+        let filled = kept + n;
+        if part[..filled].windows(bytes.len()).any(|w| w == bytes) {
+            return Ok(true);
+        }
+        kept = filled.min(bytes.len() - 1);
+        part.copy_within(filled - kept..filled, 0);
+    }
+}
+
 struct Listed {
     name: Vec<u8>,
     encrypted: bool,

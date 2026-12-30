@@ -1,3 +1,10 @@
+vesper-settings (0.1.8-1+deb13) trixie; urgency=medium
+
+  * File Search lists the documents that couldn't be read, each with the
+    reason
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 12:16:24 +0000
+
 vesper-settings (0.1.5-1+deb13) trixie; urgency=medium
 
   * Without vesper-search, the File Search tile is left out: the command its

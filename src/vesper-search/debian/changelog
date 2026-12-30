@@ -1,3 +1,13 @@
+vesper-search (0.1.20-1+deb13) trixie; urgency=medium
+
+  * "vesper-search ctl content unread" lists the documents that can't be found
+    by their text, each with the reason. Those that may hold passwords or keys
+    are only counted, together with others that aren't named
+  * Documents with a password are told from those that aren't documents. PDFs,
+    office documents and EPUB books are read once more for that
+
+ -- Vesper <vesper@example.invalid>  Tue, 29 Dec 2026 13:01:00 +0000
+
 vesper-search (0.1.19-1+deb13) trixie; urgency=medium
 
   * The command vesper-file-search, which switches the launcher between this

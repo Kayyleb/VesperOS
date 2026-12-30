@@ -131,7 +131,7 @@ mod real {
     }
 
     #[test]
-    fn a_locked_damaged_or_false_pdf_is_skipped() {
+    fn a_damaged_or_false_pdf_is_skipped_and_a_password_is_known() {
         if !possible() {
             return;
         }
@@ -140,8 +140,9 @@ mod real {
             "/ID [<00> <00>] /Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <{zeros}> /U <{zeros}> >>"
         );
         let normal = pages(&["An okapi"], "");
+        let locked = pages(&["An okapi"], &locked);
+        assert_eq!(read(&locked), Outcome::Skipped(Skip::Locked));
         for (what, bytes) in [
-            ("locked with a password", pages(&["An okapi"], &locked)),
             ("cut off in its first page", normal[..200].to_vec()),
             ("no PDF", b"An okapi, just called a PDF".to_vec()),
             ("empty", Vec::new()),

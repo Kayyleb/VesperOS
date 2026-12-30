@@ -158,10 +158,13 @@ impl Group {
 
     /// Its reader's version. One that would read a file otherwise, or take another text for a
     /// secret ([`Group::holds_secret`]), gets a new number, and the group's files are read
-    /// again.
+    /// again. So does one with a new answer in the protocol: during an update the older daemon,
+    /// which doesn't know it, takes it for a broken helper and notes that.
     pub fn version(self) -> i64 {
         match self {
-            Group::Text | Group::Office | Group::Ebook | Group::Html | Group::Pdf => 1,
+            Group::Text | Group::Html => 1,
+            // 2: they tell a password, and a file without any text, from no such document.
+            Group::Office | Group::Ebook | Group::Pdf => 2,
         }
     }
 }
@@ -173,8 +176,12 @@ pub enum Skip {
     NotAFile,
     /// Over [`Group::max_file`], or with more in it than any document has.
     TooBig,
-    /// Not text, or not such a document, whatever its name says. Or an encrypted one.
+    /// Not text, or not such a document, whatever its name says.
     Binary,
+    /// It can't be read without a password or a shop's key.
+    Locked,
+    /// Such a document, but with nothing to read in it: only pictures, perhaps.
+    NoText,
     /// In an encoding that isn't read.
     Encoding,
     /// Its text holds a key, a password export or a token.
@@ -227,7 +234,7 @@ pub enum End {
 }
 
 impl End {
-    const NUMBERS: [(End, u8); 8] = [
+    const NUMBERS: [(End, u8); 10] = [
         (End::All, 0),
         (End::Partial, 1),
         (End::Skipped(Skip::Binary), 2),
@@ -236,6 +243,8 @@ impl End {
         (End::Skipped(Skip::Unknown), 5),
         (End::Skipped(Skip::Secret), 6),
         (End::Skipped(Skip::TooBig), 7),
+        (End::Skipped(Skip::Locked), 8),
+        (End::Skipped(Skip::NoText), 9),
     ];
 
     pub(crate) fn frame(self) -> Vec<u8> {

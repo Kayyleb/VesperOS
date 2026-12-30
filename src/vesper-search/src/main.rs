@@ -36,7 +36,7 @@ const USAGE: &str = "usage:
   vesper-search daemon [--db FILE] [--own-helpers]
   vesper-search ctl COMMAND (status, policy, pause, resume, reindex, on, off,
                     add PATH, remove PATH, exclude PATH, include PATH,
-                    hidden on|off, reset, content on|off|now,
+                    hidden on|off, reset, content on|off|now|unread,
                     content limit MIB, content types LIST|all,
                     content snippets on|off,
                     content exclude PATH, content include PATH)

@@ -117,6 +117,7 @@ fn parse_accepts_every_command() {
     assert_eq!(p(&["opens", "off"]), Request::Edit(Edit::RememberOpens(false)));
     assert_eq!(p(&["forget-opens"]), Request::ForgetOpens);
     assert_eq!(p(&["content", "now"]), Request::ReadContent);
+    assert_eq!(p(&["content", "unread"]), Request::UnreadContent);
     assert_eq!(p(&["content", "on"]), Request::Edit(Edit::Content(true)));
     assert_eq!(p(&["content", "off"]), Request::Edit(Edit::Content(false)));
     assert_eq!(
@@ -214,6 +215,7 @@ fn parse_errors_are_usage_errors() {
         &["content", "maybe"],
         &["content", "on", "extra"],
         &["content", "now", "extra"],
+        &["content", "unread", "extra"],
         &["content", "limit"],
         &["content", "limit", "big"],
         &["content", "limit", "-64"],
@@ -709,7 +711,13 @@ fn off_with_the_writer_held_elsewhere_saves_the_policy_but_keeps_the_index() {
 fn pause_resume_and_reindex_need_the_daemon() {
     let t = TempDir::new();
     let p = places(&t);
-    for words in [&["pause"][..], &["resume"], &["reindex"], &["content", "now"]] {
+    for words in [
+        &["pause"][..],
+        &["resume"],
+        &["reindex"],
+        &["content", "now"],
+        &["content", "unread"],
+    ] {
         let m = failed(&p, words);
         assert!(m.contains("not running"), "{m}");
         let o = binary(&t, words);
