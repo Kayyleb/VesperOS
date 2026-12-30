@@ -159,7 +159,7 @@ check_installer_gone() (
 	nothing 'still installed' "$packages" '^installed (calamares.*|live-(boot|config|tools).*)$'
 	left=
 	for file in usr/local/bin/vesper-install usr/lib/calamares/modules/vesper-espcheck \
-		usr/lib/vesper/disk-unlock usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
+		usr/lib/vesper/disk-unlock usr/local/bin/vesper-repair usr/share/applications/vesper-repair.desktop usr/lib/live/config/2000-vesper-session etc/live/config.conf.d/vesper.conf \
 		usr/share/applications/calamares-install-debian.desktop; do
 		[ ! -e "$root/$file" ] || left="$left /$file"
 	done
