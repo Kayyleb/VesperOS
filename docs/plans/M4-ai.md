@@ -187,7 +187,7 @@ Switched off until somebody chooses AI; nothing asks it yet.
 - **Memory:** before a load, 4 GiB have to stay free beside the weights and 1 GiB for the rest (an
   estimate until #191 measures it; 400 MiB for the embedding model, which was measured). If that isn't so, the
   other model goes first if nobody is using it and that is enough. Below 4 GiB while loaded, the model goes at once. The weights lie in real memory, not mapped from the file, so that
-  what is free can be trusted. A model that fits the graphics card with 1 GiB to spare only needs the 1 GiB.
+  what is free can be trusted. A model that fits the graphics card with 1 GiB to spare only needs what is beside the weights.
 - **Telling people:** a request that can't be answered gets status 503 with a word for the app (`low_memory`,
   `no_model`, `failed`) and a sentence for the person. The app that asked shows it. An answer that breaks
   off in the middle was cut by one of these: asking again gives the reason.

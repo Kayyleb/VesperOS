@@ -336,6 +336,17 @@ class Serve(Made):
                 said = self.ask(self.language)
                 self.assertEqual(said if answer else isinstance(said, int), answer or True)
 
+    def test_a_card_that_holds_the_small_model(self):
+        # 1 GiB of model, 400 MiB beside it, and 1 GiB that stays free on the card.
+        beside = 400 << 20
+        for card, memory, fits in ((2 * GIB + beside - 1, 4 * GIB + beside, False),
+                                   (2 * GIB + beside, 4 * GIB + beside - 1, False),
+                                   (2 * GIB + beside, 4 * GIB + beside, True)):
+            self.free = memory
+            with mock.patch.object(tool, "card_free", lambda: card):
+                said = self.ask(self.embedding)
+                self.assertTrue(isinstance(said, int) if fits else said == "low_memory", (card, memory, said))
+
     def test_a_small_computer_has_one_model_at_a_time(self):
         first = self.ask(self.embedding)
         with mock.patch.object(tool, "available", lambda: 7 * GIB if not self.embedding.process else 6 * GIB):

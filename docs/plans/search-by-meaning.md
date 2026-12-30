@@ -1,7 +1,8 @@
 # Plan: search by meaning
 
-Status: draft v2, 2026-12-30, before any code. Issue #197. v2 takes up an independent critique of v1, whose
-second file beside the text index was the cause of most ways to go wrong.
+Status: draft v3, 2026-12-30. Issue #197. v2 took up an independent critique of v1, whose second file beside the
+text index was the cause of most ways to go wrong; v3 takes up a second one, with the code of the text index in
+hand.
 
 Finds documents by what they are about, not only by their words: "end the lease" finds the letter that
 says "I am giving notice on the apartment", in another language too. It uses the small embedding model of
@@ -45,7 +46,7 @@ So the newest documents come first, and an answer says how many of them are done
 
 Each is a pull request that does something by itself, or changes nothing yet that anybody sees.
 
-1. `vesper-ai-serve` keeps a memory reserve of its own for the embedding model: 400 MB beside the weights instead of
+1. `vesper-ai-serve` keeps a memory reserve of its own for the embedding model: 400 MiB beside the weights instead of
    1 GiB, so 5 GiB of free memory are needed instead of 5.6. With this plan.
 2. **Deleting, before there is anything to delete:** the table, every way it goes, the setting, `ctl meaning on|off|forget`,
    and `vesper-ai choose off`.
@@ -61,14 +62,19 @@ Each is a pull request that does something by itself, or changes nothing yet tha
 index), and 256 bytes for each passage. Not in a file of its own: there would be a second one to delete in
 every place where the text index goes (off, reset, without a daemon, a damaged index), a second WAL, and the crash
 between the two. In the same file, a document's vectors go in the transaction in which its text goes
-(`delete_text_row`), overwritten (`secure_delete`), and the checkpoints that empty the WAL are there already.
+(`delete_text_row`), overwritten (`secure_delete`), and the checkpoints that empty the WAL are there already. A trigger in
+the file deletes them with a document's row, whoever deletes that: an older version of vesper-search opens this
+index too, and knows nothing of them. What it left all the same goes when the index is opened.
 
 - Vectors give something away of a text, so they are treated like the text.
 - Only the writer writes it. It is made when an index without it is opened: a new schema version would have every
-  document read again.
+  document read again. If that fails (a full disk), search by words goes on without it.
 - `meta` says what made the vectors: the way of cutting, and the model's file. If one is another now, all vectors go.
-  The server doesn't tell its file; `current.json` in the folder of the models does.
-- The size limit of the text index counts them too: 51 MB for 200,000 passages, the most there may be.
+  The server doesn't tell its file; `current.json` in the folder of the models does. `meta` holds whole numbers only, and
+  takes anything else for damage, so it is the first 12 hex digits of the file's name, as a number.
+- The size limit of the text index counts them too: 51 MB for 200,000 passages, the most there may be. **They never push a
+  text out:** nothing is added while the index is full, or so near it that the next document would have to make
+  room. At 200,000 passages the oldest documents' vectors make room for a new one's.
 
 **What was planned apart** (`M4-ai.md`: "AI data is stored apart from the document text index") was meant to keep
 text search working when AI goes. A table of its own does that too.
@@ -81,8 +87,13 @@ text search working when AI goes. A table of its own does that too.
   `vesper-ai-serve` is installed. A socket that is only missing now (after the login, during an update) deletes nothing.
   - `vesper-ai choose off` stops and disables the socket first, then calls `vesper-search ctl meaning forget`, which ends
     what is under way, deletes, empties the WAL and only then answers. Without a daemon it does that itself, under the
-    writer's lock, as `ctl content off` does. Without `vesper-search` there is nothing to delete. If it fails, that is kept
+    writer's lock, as `ctl forget-opens` does. Without `vesper-search` there is nothing to delete. If it fails, that is kept
     where `vesper-ai state` finds it, or Settings would show that all is well.
+  - Deleted a few hundred documents at a time, the WAL emptied in between: in one go it would grow by as much as is
+    deleted, which a full disk hasn't got.
+  - It says that it is done only if the WAL is empty. A question being answered ends first, as it would keep that from
+    happening. If the daemon has closed the text index after an error, it opens the file for this alone; one that is
+    damaged is deleted whole. No text index is ever made to delete from it.
   - The daemon looks itself when it starts, before each pass, and once a day, for a socket disabled by hand or a
     package that was removed.
 
@@ -98,7 +109,8 @@ starts a new count, and late answers are dropped.
   for the model's 2,048 (to be checked with every script). Cutting again finds the same places, so they aren't stored.
 - **Which documents:** letters, books, notes, web pages and PDFs. Of the plain-text files only text, Markdown and the like:
   thousands of source files would push everything else out, and this model catches their meaning badly. Newest first.
-- **When:** on AC power with nobody at the computer, after all reading is done, at the lowest priority. After a pass the next one
+- **When:** on AC power with nobody at the computer, after all reading is done. The thread's own work has the lowest priority, the model's that of
+  `vesper-ai.service` (`Nice=10`), which it has for everybody. After a pass the next one
   begins an hour later at the earliest, so that a note changed now and then doesn't load the model each time.
 - **Stopped within two seconds** by a key, the battery, `ctl`, a changed setting, a question, or the end of the daemon: the
   connection is cut from outside, and what was done of the document is thrown away. The thread looks once more right after
@@ -116,12 +128,14 @@ same question), `off`, `none` (no document is done yet), `low_memory`, `no_model
 before. It is asked at once, whatever failed in the background before.
 
 1. The question (its first 500 characters) becomes a vector. A passage under way is cut off for it.
-2. All vectors are compared, on a thread and with a connection of their own (a second `Gate`: the one of the search by
-   words is held during each search, which must not wait). 200,000 took 21 ms on a fast computer; no special index is
+2. All vectors are compared, on a thread and with a connection of their own. The `Gate` of the search by words is held
+   during each search, which must not wait, so there is a second one; the writer then closes both before it lets go of
+   the file, and hears of damage from both (today a store knows one gate). 200,000 took 21 ms on a fast computer; no special index is
    needed.
 3. The best passage counts for its document. Shown is only what a search by words would show too: the document still has its file
-   (`entry` isn't NULL, which it is from the moment a file changes or goes, long before the row does), the index
-   belongs to these names, and the rules allow the file now.
+   (`entry` is NULL as soon as the daemon has seen the change, two seconds later at most, long before the row goes), the
+   index belongs to these names, and the rules allow the file now. As at most five are shown, each file is looked at once
+   more: one that isn't the one that was read is left out.
 4. Up to five, and none that is much further away than the best; how much, the test in part 6 decides. With path, name and the start of
    the passage, unless the setting hides the text of documents (`content_snippets`).
 
@@ -140,7 +154,7 @@ crates: HTTP over a Unix socket is a few lines, and the server hands out vectors
   reply that never ends, one that is too long, a connection cut in the middle.
 - Cutting: every script, no letter lost or cut in half, the same places each time, a text without any space.
 - Deleting: after each of the ways above, with and without a daemon, no row and none of its bytes is left in the index or its
-  WAL. A changed, moved or excluded document is never shown, from the first moment. A late answer never lands on
+  WAL. A changed, moved or excluded document is never shown. A late answer never lands on
   another document.
 - On Debian with the real model: battery and a key press stop it within two seconds; words are as fast while it works;
   no AI process with AI off.
