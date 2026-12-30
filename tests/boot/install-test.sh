@@ -59,7 +59,7 @@ beside=
 choice='Config::Erase "erase"'
 # What install-guest.sh must have checked on the installed system. Its own list says what it
 # does; this one says what counts, so that neither can lose a check alone.
-required='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+required='identity accounts sudo installer_gone encryption no_secrets boot_files packages wallet welcome units'
 reason='unexpected error'
 pid=
 tmp=
@@ -522,6 +522,7 @@ start_machine live calamares -cdrom live.iso -nic none \
 	${beside:+-device virtio-tablet-pci -qmp unix:live.qmp,server=on,wait=off}
 need 300 live-status '^on: welcome$' 'the live session did not come up with Welcome'
 note "live: Welcome open after $(since) s"
+need 160 live-status '^on: wallet$' "the first program that needs KDE's wallet would open a window with questions"
 sleep 3
 shot live
 for try in 1 2 3 none; do

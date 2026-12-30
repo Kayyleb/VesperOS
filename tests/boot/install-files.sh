@@ -44,6 +44,8 @@ while IFS= read -r file; do
 		config/includes.chroot/usr/lib/sddm/* | config/includes.chroot/etc/pam.d/* | \
 		config/includes.chroot/etc/sudoers* | src/vesper-theme/usr/lib/sddm/* | \
 		src/vesper-theme/usr/share/sddm/*) ;;
+	# The wallet for passwords, which a login makes.
+	src/vesper-defaults/usr/lib/vesper/wallet-open | src/vesper-defaults/etc/xdg/autostart/*) ;;
 	# The package with the boot files.
 	src/vesper-branding/*) ;;
 	# Welcome, whose first button starts the installer, and how it opens at login.

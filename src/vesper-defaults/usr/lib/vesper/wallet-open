@@ -1,0 +1,60 @@
+#!/bin/sh
+# wallet-open
+#
+# After an automatic login, give a new person's KDE wallet no password.
+#
+# Programs keep secrets (Wi-Fi passwords, a browser's key) in KDE's wallet. pam_kwallet makes it
+# at the first login and locks it with the password typed there. When the login is automatic, as
+# in the live session, nobody types one, and the first program that needs the wallet opens a
+# window that asks about "blowfish" and "GPG". So here KDE's own service makes the wallet with an
+# empty password; such a wallet opens without a question. What is in it is then protected by the
+# disk's encryption and the file's permissions only.
+#
+# It does nothing after any other login, when there is a wallet already, or when wallets are
+# switched off. Runs at login (/etc/xdg/autostart/org.vesper.wallet.desktop); what it says is in
+# the journal.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -u
+
+fail() {
+	echo "wallet-open: $*" >&2
+	exit 1
+}
+
+# SDDM has a login service of its own for this.
+service=$(loginctl show-session "${XDG_SESSION_ID:-}" -p Service --value 2>/dev/null)
+[ "$service" = sddm-autologin ] || exit 0
+[ "$(kreadconfig6 --file kwalletrc --group Wallet --key Enabled --default true 2>/dev/null)" != false ] || exit 0
+
+folder=${XDG_DATA_HOME:-$HOME/.local/share}/kwalletd
+for wallet in "$folder"/*.kwl; do
+	[ ! -s "$wallet" ] || exit 0
+done
+
+# The service reads the salt from this file. One that is there without a wallet is from a try
+# that was cut off, and so is an empty wallet, which the service could not open.
+umask 077
+mkdir -p "$folder" || exit 1
+salt=$folder/kdewallet.salt
+rm -f "$folder/kdewallet.kwl"
+if [ "$(cat "$salt" 2>/dev/null | wc -c)" -ne 56 ]; then
+	head -c 56 /dev/urandom >"$salt.new" && [ "$(wc -c <"$salt.new")" -eq 56 ] && mv "$salt.new" "$salt" || {
+		rm -f "$salt.new"
+		fail "cannot write $salt"
+	}
+fi
+
+# It takes the key made from the password, here an empty one, as pam_kwallet makes it.
+key=$(openssl kdf -keylen 56 -kdfopt digest:SHA512 -kdfopt pass: -kdfopt iter:50000 \
+	-kdfopt "hexsalt:$(od -An -v -tx1 "$salt" | tr -d ' \n')" -binary PBKDF2 | od -An -v -tu1)
+# shellcheck disable=SC2086  # 56 numbers, each an argument
+set -- $key
+[ $# -eq 56 ] || fail 'cannot make the key'
+# A slow stick may need long to start the service. It answers when the wallet is there.
+busctl --user --timeout=100 call org.kde.kwalletd6 /modules/kwalletd6 org.kde.KWallet pamOpen sayi kdewallet 56 "$@" 0 ||
+	fail "KDE's wallet service doesn't answer"
+[ -s "$folder/kdewallet.kwl" ] || fail "KDE's wallet service made no wallet"
+echo 'wallet-open: made a wallet without a password'

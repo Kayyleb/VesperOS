@@ -52,6 +52,12 @@ live_welcome() {
 	grep -qsx Shown=1 "$root"/home/*/.config/vesper-welcomerc
 }
 
+# KDE's wallet, for the one person in the live system: no program has to ask about it.
+live_wallet() {
+	for wallet in "$root"/home/*/.local/share/kwalletd/kdewallet.kwl; do [ ! -s "$wallet" ] || return 0; done
+	return 1
+}
+
 # How the install is doing, for a run that has to be judged from its log.
 progress() {
 	printf 'load %s; ' "$(cut -d ' ' -f 1-3 "$root/proc/loadavg")"
@@ -68,6 +74,7 @@ live() {
 		return
 	fi
 	say 'on: welcome'
+	if wait_for 130 live_wallet; then say 'on: wallet'; else say 'lost: wallet'; fi
 	wait_for 600 runs calamares || return
 	say 'on: calamares'
 	wait_for 60 test -s "$calamares_log" || say 'lost: calamares-log'
@@ -371,6 +378,14 @@ check_welcome() (
 	nothing 'Welcome counts as seen, though it never opened' "$seen" '^Shown=1$'
 )
 
+# Nobody has to answer questions about a wallet, and the login password locks it.
+check_wallet() (
+	wait_for "${GUEST_PATIENCE:-60}" test -s "$root/home/$user/.local/share/kwalletd/kdewallet.kwl" ||
+		wrong 'the login made no wallet'
+	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
+	nothing 'the wallet has no password' "$journal" '^wallet-open: made a wallet'
+)
+
 check_units() (
 	state=$(timeout 180 systemctl is-system-running --wait)
 	[ "$state" = running ] || wrong "the system is ${state:-not answering}
@@ -382,7 +397,7 @@ $(systemctl --failed --no-legend --plain)"
 greeter() { pgrep -f sddm-greeter >/dev/null; }
 desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
-checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages welcome units'
+checks='identity accounts sudo installer_gone encryption no_secrets boot_files packages wallet welcome units'
 [ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
 
 # Logins that SDDM has refused since the start.

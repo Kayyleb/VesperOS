@@ -1,0 +1,13 @@
+# org.vesper.wallet.desktop
+#
+# After an automatic login: a KDE wallet that asks no questions (/usr/lib/vesper/wallet-open).
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Vesper's wallet setup
+Exec=/usr/lib/vesper/wallet-open
+OnlyShowIn=KDE;
+NoDisplay=true

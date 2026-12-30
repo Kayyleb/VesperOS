@@ -86,7 +86,8 @@ for package in packages:
     # else: GRUB's settings, and the programs that start at login.
     # And what KDE starts with, which an administrator may change there.
     in_etc = {"vesper-branding": ["etc/default/grub.d/vesper.cfg"],
-              "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
+              "vesper-defaults": [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "autostart/org.vesper.wallet.desktop",
+                                                                 "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
@@ -147,7 +148,7 @@ for package in packages:
 
     # What it can't work without and no tool would notice.
     needs = {"calamares": {"os-prober"},
-             "vesper-defaults": {"fonts-noto-mono", "vesper-theme"},
+             "vesper-defaults": {"fonts-noto-mono", "libkf6config-bin", "libpam-kwallet5", "openssl", "vesper-theme"},
              "vesper-icons-fluent": {"hicolor-icon-theme", "kf6-breeze-icon-theme"},
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",

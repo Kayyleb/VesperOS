@@ -11,9 +11,13 @@ Rules-Requires-Root: no
 Package: vesper-defaults
 Architecture: all
 # The look that kdeglobals names (vesper-theme, with the Inter font) and its font for code
-# (Noto Mono, in fonts-noto-mono).
+# (Noto Mono, in fonts-noto-mono). wallet-open reads a setting with kreadconfig6
+# and makes a key with openssl; libpam-kwallet5 locks the wallet at every other login.
 Depends:
  fonts-noto-mono,
+ libkf6config-bin,
+ libpam-kwallet5,
+ openssl,
  vesper-theme,
  ${misc:Depends},
 # Debian's desktop-base, which GNOME and others bring along, has an /etc/xdg/kcm-about-distrorc
@@ -24,5 +28,8 @@ Description: Vesper's default settings
  What a new user of Vesper starts with: the look and the fonts, the default
  browser, file search by name, and when Discover first looks for updates.
  Everybody's own settings always win.
+ .
+ After an automatic login it gives a new user's KDE wallet no password, so
+ that no program has to ask for one.
  .
  Also turns hibernation off, which Vesper's disk layout can't use.

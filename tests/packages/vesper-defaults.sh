@@ -67,6 +67,35 @@ XDG_RUNTIME_DIR=$work SYSTEMD_UNIT_PATH="$work/units:/usr/lib/systemd/user" \
 sh -c "$(sed -n "s#^ExecStart=/bin/sh -c '\(.*\)'\$#\1#p" "/usr/lib/systemd/user/$unit.d/10-vesper.conf")"
 [ "$(cat "$work/ran")" = '--check-delay 300' ] || fail "Discover's notifier runs with: $(cat "$work/ran")"
 
+# KDE's real wallet service: after an automatic login a program gets the wallet at once.
+# Without wallet-open the service would wait for an answer to its questions.
+install kwallet6 dbus
+cat >"$work/wallet.sh" <<'SH'
+set -eu
+opens() {
+	timeout 10 busctl --user --timeout=8 call org.kde.kwalletd6 /modules/kwalletd6 org.kde.KWallet open sxs kdewallet 0 test
+}
+# It keeps its name on the bus until it is gone.
+stop() { pkill -x kwalletd6; while pgrep -x kwalletd6 >/dev/null; do sleep 0.2; done; }
+! opens >/dev/null 2>&1 || { echo 'the wallet opened without wallet-open: is it still needed?' >&2; exit 1; }
+stop
+/usr/lib/vesper/wallet-open
+opens | grep -qE '^i [1-9][0-9]*$'
+# The next login: another service, the same wallet.
+stop
+/usr/lib/vesper/wallet-open
+opens | grep -qE '^i [1-9][0-9]*$'
+stop
+SH
+install procps
+# The container has no login. Say it was an automatic one.
+mkdir "$work/bin"
+printf '#!/bin/sh\necho sddm-autologin\n' >"$work/bin/loginctl"
+chmod 755 "$work/bin/loginctl"
+mkdir -m 700 "$work/person" "$work/run"
+PATH=$work/bin:$PATH HOME=$work/person XDG_RUNTIME_DIR=$work/run QT_QPA_PLATFORM=offscreen \
+	dbus-run-session -- sh "$work/wallet.sh" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail "the wallet doesn't open by itself"; }
+
 sh "$(dirname "$0")/upgrade.sh" "$deb"
 
 # An administrator changed one of the files: an update keeps that, and asks nothing as long as
