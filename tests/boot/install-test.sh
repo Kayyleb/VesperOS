@@ -407,7 +407,7 @@ partitions() {
 		mark calamares
 		secret passphrase
 		keys tab
-		# Calamares plans the disk again as soon as the two are the same, and is deaf for a
+		# Calamares plans the disk again soon after the two are the same, and is deaf for a
 		# moment then. If that is before the last letter, the first one lacks it.
 		secret passphrase start
 		if ! await 3 calamares "$same"; then secret passphrase last; else mark calamares; fi
