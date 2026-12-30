@@ -41,6 +41,7 @@
 /etc/systemd/system/graphical.target.wants/power-profiles-daemon.service
 /etc/systemd/system/graphical.target.wants/switcheroo-control.service
 /etc/systemd/system/graphical.target.wants/udisks2.service
+/etc/systemd/system/graphical.target.wants/vesper-finish-updates.service
 /etc/systemd/system/hibernate.target.wants/grub-common.service
 /etc/systemd/system/hybrid-sleep.target.wants/grub-common.service
 /etc/systemd/system/multi-user.target.wants/ModemManager.service

@@ -89,7 +89,7 @@ for package in packages:
               "vesper-defaults": ["etc/apt/apt.conf.d/85vesper-updates"] +
                                  [f"etc/xdg/{name}" for name in ("QtProject/qtlogging.ini", "baloofilerc", "dolphinrc",
                                                                  "kcm-about-distrorc", "kdeglobals", "mimeapps.list", "plasmarc")],
-              "vesper-updates": ["etc/apt/apt.conf.d/51vesper-security-updates"],
+              "vesper-updates": ["etc/apt/apt.conf.d/51vesper-security-updates", "etc/grub.d/11_vesper_startable"],
               "vesper-welcome": ["etc/xdg/autostart/org.vesper.welcome.qml.desktop"]}.get(package, [])
     for name in ("install", "links", "dirs"):
         if (debian / name).exists():

@@ -1,0 +1,99 @@
+#!/bin/sh
+# finish-updates [check|early|stopped]
+#
+# After the power went out in the middle of an update: finishes it before anybody logs in.
+# Otherwise programs may be half old and half new, and neither Discover nor apt installs anything
+# until somebody has typed the right commands. vesper-finish-updates.service runs this at the start.
+#
+#   check   exit 0 if there is something to finish, 1 if not: nearly always, and within moments
+#   early   from the startup files, where less works: what fails there is tried again by the service
+#   stopped the service has ended: remembers it if that was for the time limit, and not because
+#           somebody switched the computer off meanwhile
+#
+# What is needed was downloaded before the update began, so it works without a network. It never
+# removes a package. What can't be finished, or takes too long, is tried again only once other
+# packages are half done, or every start would take minutes. The journal has the details.
+#
+# VESPER_ROOT (default empty) prefixes /var and /dev; tests use it, with fake commands.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+dpkg=${VESPER_ROOT:-}/var/lib/dpkg
+gave_up=${VESPER_ROOT:-}/var/lib/vesper/finish-updates.failed
+
+# The packages that are neither installed nor removed, as dpkg wrote them down. While dpkg works
+# it also keeps notes in files with numbers for names, and merges them when it ends.
+half_done() {
+	awk '/^Package:/ { name = $2 }
+		/^Status:/ && $4 !~ /^(installed|config-files|not-installed)$/ { print name, $4 }' "$dpkg/status"
+}
+notes() {
+	for note in "$dpkg/updates"/[0-9]*; do [ ! -e "$note" ] || return 0; done
+	return 1
+}
+unfinished() { notes || [ -n "$(half_done)" ]; }
+# All of that, to see whether it is still the same.
+state() {
+	half_done
+	(cd "$dpkg/updates" && ls)
+}
+
+if [ "${1:-}" = check ]; then
+	if ! unfinished; then
+		# Somebody may have finished it by hand. In the startup files the disk is read-only.
+		rm -f "$gave_up" 2>/dev/null || :
+		exit 1
+	fi
+	[ ! -e "$gave_up" ] || [ "$(state)" != "$(cat "$gave_up")" ]
+	exit
+fi
+
+remember() {
+	mkdir -p "${gave_up%/*}"
+	state >"$gave_up"
+}
+if [ "${1:-}" = stopped ]; then
+	if [ "${SERVICE_RESULT:-}" = timeout ] && unfinished; then remember; fi
+	exit 0
+fi
+
+# The startup screen says why it takes longer, or the console, if there is none.
+say() {
+	if plymouth --ping 2>/dev/null; then
+		plymouth display-message --text="$1" || :
+	elif [ -n "$1" ]; then
+		{ echo "$1" >"${VESPER_ROOT:-}/dev/console"; } 2>/dev/null || :
+	fi
+}
+say 'Finishing an update that was cut off. This can take a few minutes.'
+echo 'an update was cut off:'
+half_done
+# dpkg's list of things to do at the end ("make the menu again") isn't written as safely as the rest.
+# After a power cut it can hold zeros, and then dpkg does nothing at all any more. Nobody knows what
+# was in it, so everything that anyone can ask for is done.
+todo=$dpkg/triggers/Unincorp
+if [ -e "$todo" ] && [ "$(tr -dc '\0' <"$todo" | wc -c)" -gt 0 ]; then
+	echo "$todo is damaged"
+	: >"$todo"
+	# At once: if the power goes again, nothing says any more that something was lost.
+	{
+		for file in "$dpkg/triggers"/*; do
+			case ${file##*/} in File | Unincorp | Lock | '*') ;; *) echo "${file##*/}" ;; esac
+		done
+		cut -d ' ' -f 1 "$dpkg/triggers/File"
+	} | sort -u | while read -r trigger; do dpkg-trigger --by-package=vesper-updates --no-await "$trigger" || :; done
+fi
+# Settings files that somebody edited stay as they are, as in every update.
+dpkg --force-confdef --force-confold --configure -a || :
+apt-get -y -f --no-remove --no-download -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install || :
+say ''
+if unfinished; then
+	[ "${1:-}" = early ] || remember
+	echo 'not everything could be finished' >&2
+	exit 1
+fi
+rm -f "$gave_up"
+echo 'finished'

@@ -1,0 +1,8 @@
+# triggers
+#
+# The startup files hold a script of this package, so they are made again when it comes or goes.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+activate-noawait update-initramfs
