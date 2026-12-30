@@ -8,7 +8,8 @@ The pictures in this folder are Vesper's backgrounds.
 | `dark.jpg` or `dark.png` | The default background in dark mode, also shown behind the login screen (its text is white, so pick a dark picture) |
 | any other `.jpg` or `.png` | An extra choice in Settings, Wallpaper, under the file's name (`misty-lake.jpg` becomes "Misty Lake") |
 
-With only one of `light` and `dark`, both modes use it. With neither, the default stays the
+With only one of `light` and `dark`, both modes use it, and the clock and icons at its top can be
+hard to read in the other one. With neither, the default stays the
 moon and ridges drawn from `design/tokens.json`; once there is a default here, that one is
 offered as "Vesper Moon".
 
