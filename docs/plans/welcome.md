@@ -146,17 +146,16 @@ runs there).
    `vesper-appearance --list`; picking one applies it at once (`--mode`, `--accent`), and
    the window follows. The current state comes from `vesper-appearance` (light and
    Neutral on a new account).
-5. **AI** (lands with M4, step 4 below). Runs the detector only when this page is
-   reached, and only `vesper-ai-tier --files-only` (M4 plan, "Before the choice, files
-   only"): `/proc` and `/sys`, no llama.cpp, Vulkan or CUDA code. It shows each tier this
-   computer can run, with what it does, its download and its disk space, and **Off** as an
-   equal card. Nothing is preselected. **Continue** without a choice is allowed and keeps AI
-   unchosen (nothing runs; Settings offers it, without reminders). Choosing a tier records it through M4's
-   command; M4 then checks the GPU backend and downloads when there is a network, and the
-   page says so. On an unencrypted disk the page says the AI index is as readable as the
-   files. If the choice was already made (another user, or Settings), the page shows it
-   and points to Settings. Welcome only shows and records; tiers, downloads and state
-   belong to M4.
+5. **AI** (built; shown once something uses AI). `vesper-ai` (`docs/plans/M4-ai.md`, "The choice") says what
+   there is, and is only asked when this page is reached: it then runs `vesper-ai-tier --files-only`, which
+   reads `/proc` and `/sys` and starts no llama.cpp, Vulkan or CUDA code. **Off** and each tier this
+   computer can run are equal cards, with what they are and their download. Nothing is picked in advance, and
+   a click only marks a card, since the arrow keys pass over several: the main button, then **Download and
+   continue**, makes it so. **Continue** without a choice keeps AI unchosen (nothing runs; Settings offers it,
+   without reminders). The download goes on when Welcome closes; back on the page, the card says how far it
+   is or what is wrong. The small print says who sees the download, and on a disk that isn't encrypted what
+   that means for what AI saves. A computer that can't run any tier gets a sentence saying why.
+   The page is left out while no feature has put its file into `/usr/share/vesper/ai/uses`.
 6. **Apps and updates** (built). Discover is the app store, with Flathub. **Open Discover** and LibreOffice with
    **Install from Flathub** (owner decision). `welcome-libreoffice` installs it for everyone, as
    Discover does, which then updates it; an administrator isn't asked for a password, others are.

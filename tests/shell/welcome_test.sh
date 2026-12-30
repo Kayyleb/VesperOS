@@ -95,7 +95,7 @@ run() {
 	env -i PATH="$bin" HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run" \
 		FAKE_LOG="$log" FAKE_SCRIPT="$work/raise.js" FAKE_LOCKED="$locked" FAKE_QML_STATUS="${qml_status:-0}" \
 		VESPER_QML=/fake/Main.qml VESPER_APPS="$work/apps" VESPER_LIB="$lib" VESPER_LOCALTIME="$work/localtime" \
-		VESPER_SOURCES="$work/vesper.sources" \
+		VESPER_SOURCES="$work/vesper.sources" VESPER_AI_USES="$work/uses" \
 		sh -c 'export "$1"; shift; exec sh "$0" "$@"' "$cmd" "$@" >"$work/out" 2>&1 || status=$?
 }
 calls() { grep -c "^$1 " "$log" || :; }
@@ -177,6 +177,21 @@ same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened 
 rm "$work/vesper.sources"
 run
 same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened" "and without"
+
+# ---- AI: once there is a choice, and something that uses it ----
+mkdir "$work/uses"
+printf '#!/bin/sh\n' >"$bin/vesper-ai" && chmod +x "$bin/vesper-ai"
+run
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened" "AI that nothing uses"
+touch "$work/uses/a.txt" "$work/uses/b.txt"
+run
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened --ai" "AI that something uses"
+run --live
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --live --reopened" "no AI in the live session"
+rm "$bin/vesper-ai"
+run
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened" "uses without vesper-ai"
+rm -r "$work/uses"
 
 # ---- --autostart: once per user ----
 # The first login of an installed system.
@@ -447,7 +462,7 @@ hook() {
 }
 hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
-	usr/share/vesper/welcome/NetworkProbe.qml usr/share/vesper/welcome/Look.qml usr/share/vesper/welcome/Office.qml usr/lib/vesper/welcome-libreoffice usr/bin/vesper-appearance usr/share/vesper/welcome/mark-light.svg \
+	usr/share/vesper/welcome/NetworkProbe.qml usr/share/vesper/welcome/Look.qml usr/share/vesper/welcome/Choice.qml usr/share/vesper/welcome/Mark.qml usr/share/vesper/welcome/Ai.qml usr/share/vesper/welcome/Office.qml usr/lib/vesper/welcome-libreoffice usr/bin/vesper-appearance usr/share/vesper/welcome/mark-light.svg \
 	usr/share/vesper/welcome/mark-dark.svg "$qt/plugins/imageformats/libqsvg.so" usr/share/applications/org.vesper.welcome.qml.desktop \
 	usr/bin/vesper-welcome usr/bin/vesper-settings usr/local/bin/vesper-install \
 	"$installer" etc/xdg/autostart/org.vesper.welcome.qml.desktop usr/lib/vesper/raise-window usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \

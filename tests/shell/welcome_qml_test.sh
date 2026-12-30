@@ -104,6 +104,19 @@ install) cp "$WELCOME_TEST_DIR/office.after" "$WELCOME_TEST_DIR/office.now" ;;
 esac
 FAKE
 chmod +x "$work/office"
+# And one for the choice of AI: it says what ai.tiers and ai.state have, and a choice makes ai.after the
+# state.
+cat >"$work/ai" <<'FAKE'
+#!/bin/sh
+echo "$*" >>"$WELCOME_TEST_DIR/ai.log"
+sleep 0.1
+case $1 in
+tiers) cat "$WELCOME_TEST_DIR/ai.tiers" ;;
+state) cat "$WELCOME_TEST_DIR/ai.state" ;;
+choose) cp "$WELCOME_TEST_DIR/ai.after" "$WELCOME_TEST_DIR/ai.state" ;;
+esac
+FAKE
+chmod +x "$work/ai"
 export WELCOME_TEST_DIR="$work" PATH="$work/bin:$PATH"
 
 # suite FOLDER IMPORTS: runs it. Qt only warns about a binding loop, whether it is in Main.qml
