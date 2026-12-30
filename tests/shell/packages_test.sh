@@ -145,7 +145,8 @@ for package in packages:
              "vesper-launcher": {"baloo6", "powerdevil", "systemsettings", "vesper-branding"},
              "vesper-settings": {"libkf6config-bin", "libkf6kcmutils-bin", "plasma-desktop", "plasma-workspace",
                                  "systemsettings", "vesper-theme"},
-             "vesper-theme": {"breeze", "fonts-inter", "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
+             "vesper-theme": {"breeze", "fonts-inter", "qml6-module-org-kde-plasma-plasma5support",
+                              "sddm-theme-breeze", "vesper-icons-fluent"}}.get(package, set())
     depends = set(re.findall(r"^ ([\w.+-]+)", re.search(r"^Depends:\n((?: .*\n)+)", control, re.M).group(1), re.M))
     check(needs <= depends, f"Depends lacks {needs - depends}")
     if package == "vesper-settings":

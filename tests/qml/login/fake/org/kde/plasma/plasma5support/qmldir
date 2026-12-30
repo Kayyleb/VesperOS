@@ -1,0 +1,9 @@
+# qmldir
+#
+# The part of Plasma that starts programs for the login page, as a stand-in (tst_Login.qml).
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+module org.kde.plasma.plasma5support
+DataSource 1.0 DataSource.qml

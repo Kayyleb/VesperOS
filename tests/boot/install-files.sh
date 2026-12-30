@@ -43,7 +43,8 @@ while IFS= read -r file; do
 		config/includes.chroot/usr/lib/live/* | config/includes.chroot/etc/sddm* | \
 		config/includes.chroot/usr/lib/sddm/* | config/includes.chroot/etc/pam.d/* | \
 		config/includes.chroot/etc/sudoers* | src/vesper-theme/usr/lib/sddm/* | \
-		src/vesper-theme/usr/share/sddm/*) ;;
+		src/vesper-theme/usr/share/sddm/* | src/vesper-theme/usr/lib/vesper/login-* | \
+		src/vesper-theme/usr/share/vesper/login-*) ;;
 	# The package with the boot files.
 	src/vesper-branding/*) ;;
 	# Welcome, whose first button starts the installer, and how it opens at login.

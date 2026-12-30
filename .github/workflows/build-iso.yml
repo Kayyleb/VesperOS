@@ -140,7 +140,8 @@ jobs:
   # engine (plasma-workspace), a fake vesper-search daemon (python3-dbus, with python3-gi
   # for its main loop) and a fake switch helper. Welcome to Vesper's window is tested here
   # too (tests/shell/welcome_qml_test.sh): a fake plasma-nm module, no bus needed. And so is the
-  # launcher's search field (tests/shell/launcher_qml_test.sh), with fakes for Plasma's modules.
+  # launcher's search field (tests/shell/launcher_qml_test.sh), with fakes for Plasma's modules,
+  # and the login screen's page (tests/shell/login_qml_test.sh).
   settings-qml:
     runs-on: ubuntu-latest
     # The suite takes about two minutes; a hang (a dialog left open) must not run for hours.
@@ -171,6 +172,9 @@ jobs:
         run: sh tests/shell/welcome_qml_test.sh
       - name: Test the launcher's search field
         run: sh tests/shell/launcher_qml_test.sh
+      # With stand-ins for Breeze's page and for what starts programs.
+      - name: Test the login screen's page
+        run: sh tests/shell/login_qml_test.sh
 
       # The window shown while Brave Origin installs itself, with a fake systemctl.
       - name: Test the browser's first-use window

@@ -1,8 +1,8 @@
 #!/bin/sh
 # keep-screen-reader ROOT USER
 #
-# An installation made with the screen reader on: turn it on for the new account too, or the
-# first login would be silent. The installer runs this in the live session
+# An installation made with the screen reader on: turn it on for the new account and the login
+# screen too, or the first login would be silent. The installer runs this in the live session
 # (shellprocess_vesper_screen_reader.conf), with the folder the new system is in and the name of
 # the account it made. With the screen reader off it does nothing.
 #
@@ -26,4 +26,8 @@ home=$(awk -F: -v user="$2" '$1 == user { print $6 }' "$1/etc/passwd")
 # As the account itself, so that the file and its folder belong to it.
 chroot "$1" runuser -u "$2" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
 	kwriteconfig6 --file kaccessrc --group ScreenReader --key Enabled true || fail 'cannot save the setting'
-echo "keep-screen-reader: on for $2"
+home=$(awk -F: '$1 == "sddm" { print $6 }' "$1/etc/passwd")
+[ -n "$home" ] || fail 'there is no account of the login screen'
+chroot "$1" runuser -u sddm -- env -u XDG_STATE_HOME HOME="$home" \
+	/usr/lib/vesper/login-screen-reader remember || fail 'cannot turn it on for the login screen'
+echo "keep-screen-reader: on for $2 and the login screen"

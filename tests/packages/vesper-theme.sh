@@ -50,6 +50,8 @@ for file in "$breeze"/*; do
 	name=${file##*/}
 	case $name in
 	theme.conf | theme.conf.user | metadata.desktop | preview.png | default-logo.svg) ;;
+	# Main.qml is ours, and shows Breeze's.
+	Main.qml) [ "$(readlink -f $vesper/BreezeMain.qml)" = "$file" ] || fail "BreezeMain.qml isn't Breeze's Main.qml" ;;
 	*) [ "$(readlink -f "$vesper/$name")" = "$file" ] || fail "the vesper login theme has no link to Breeze's $name" ;;
 	esac
 done
@@ -63,6 +65,7 @@ greeter() {
 	HOME=$work/run XDG_RUNTIME_DIR=$work/run QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 \
 		timeout 15 sddm-greeter-qt6 --test-mode --theme $vesper >"$work/log" 2>&1 || :
 	grep -q 'Loading file://.*/vesper/Main.qml' "$work/log" || { cat "$work/log" >&2; fail 'the greeter did not start'; }
+	! grep 'vesper/Main.qml:.*\(Error\|not\)' "$work/log" || fail "the login screen's own page has a fault"
 	! grep -q 'Fallback to embedded theme' "$work/log" || { cat "$work/log" >&2; fail 'the greeter refuses the theme'; }
 }
 greeter
