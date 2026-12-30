@@ -116,7 +116,8 @@ Kicker.DashboardWindow {
             search.forceActiveFocus();
             // The next letter begins another text.
             search.selectAll();
-            tell();
+            untold = true;
+            tellIfActive();
             asker.look();
         }
     }
@@ -145,6 +146,15 @@ Kicker.DashboardWindow {
         if (visible) {
             search.Accessible.announce(what);
             said(what);
+        }
+    }
+
+    // On opening, only once the window has the keyboard: the change of window cuts off what is being said.
+    property bool untold: false
+    function tellIfActive() {
+        if (search.Window.active && untold) {
+            untold = false;
+            tell();
         }
     }
 
@@ -659,6 +669,9 @@ Kicker.DashboardWindow {
 
                     QQC2.TextField {
                         id: search
+                        // Here, as Plasma's window hides its own "active": with a handler there the launcher
+                        // wouldn't even load.
+                        Window.onActiveChanged: win.tellIfActive()
                         Layout.fillWidth: true
                         background: null
                         padding: 0

@@ -91,11 +91,15 @@ QtObject {
         progress = "waiting";
         count += 1;
         const mine = name = Date.now().toString(36) + "-" + count;
+        const asked = Date.now();
         tell("Ask", "(ss)", [mine, what], reply => {
             if (mine !== name) {
                 return;
             }
-            if (reply.isError) {
+            if (reply.isError && !again && Date.now() - asked < 5000) {
+                progress = "";
+                ask(what, true);
+            } else if (reply.isError) {
                 fail("failed");
             } else {
                 read(mine, !again);

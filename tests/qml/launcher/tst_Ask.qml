@@ -385,7 +385,11 @@ Item {
         function test_a_service_that_does_not_know_the_question() {
             const s = launcher("fire", ["Firefox"]);
             press(s, Qt.Key_Down, Qt.Key_Return);
+            reply("Ask").answer("org.freedesktop.DBus.Error.NoReply", true);
+            compare(calls("Ask").length, 2, "it may have been ending just then");
+            verify(shows(s, waiting));
             reply("Ask").answer("org.freedesktop.DBus.Error.ServiceUnknown", true);
+            compare(calls("Ask").length, 2, "not for ever");
             verify(shows(s, "The AI on this computer didn't answer."));
             compare(calls("Read").length, 0);
         }
@@ -452,6 +456,7 @@ Item {
             reply("Read").answer(["", 3, "done", ""]);
             compare(heard, [], "nobody is there");
             s.it.toggle();
+            tryCompare(heard, "length", 1);
             compare(heard, ["Air"]);
             s.win.dismiss();
             const patience = find(s.win.mainItem, () => false) || Array.from(s.win.mainItem.data).find(o => o.interval === 120000);
