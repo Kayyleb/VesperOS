@@ -51,6 +51,9 @@ printf '#!/bin/sh\n' >/usr/local/bin/vesper-install
 chmod 755 /usr/local/bin/vesper-install
 sh "$repo/config/hooks/live/0450-vesper-welcome.hook.chroot" || fail "the image's check of Welcome"
 
+# No Flathub here, so there is nothing to install LibreOffice from; the page leaves it out.
+[ "$(XDG_RUNTIME_DIR=$work /usr/lib/vesper/welcome-libreoffice state)" = unavailable ] || fail 'welcome-libreoffice state'
+
 # The command itself, with KDE's real tools: --shown records, and then a login doesn't open the
 # window.
 welcome() { HOME=$work XDG_CONFIG_HOME=$work/config XDG_RUNTIME_DIR=$work/run VESPER_CMDLINE='quiet' vesper-welcome "$@"; }

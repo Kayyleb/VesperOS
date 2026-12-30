@@ -95,6 +95,7 @@ run() {
 	env -i PATH="$bin" HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run" \
 		FAKE_LOG="$log" FAKE_SCRIPT="$work/raise.js" FAKE_LOCKED="$locked" FAKE_QML_STATUS="${qml_status:-0}" \
 		VESPER_QML=/fake/Main.qml VESPER_APPS="$work/apps" VESPER_LIB="$lib" VESPER_LOCALTIME="$work/localtime" \
+		VESPER_SOURCES="$work/vesper.sources" \
 		sh -c 'export "$1"; shift; exec sh "$0" "$@"' "$cmd" "$@" >"$work/out" 2>&1 || status=$?
 }
 calls() { grep -c "^$1 " "$log" || :; }
@@ -168,6 +169,14 @@ done
 rm "$work/localtime"
 run
 same "$status $(calls qml6) $(zone_flag)" "0 1 0" "no /etc/localtime"
+
+# ---- updates for Vesper's own packages: once their software source is there ----
+touch "$work/vesper.sources"
+run
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened --vesper-updates" "with Vesper's software source"
+rm "$work/vesper.sources"
+run
+same "$(grep '^qml6 ' "$log")" "qml6 /fake/Main.qml -- --first-login --reopened" "and without"
 
 # ---- --autostart: once per user ----
 # The first login of an installed system.
@@ -394,7 +403,7 @@ mkdir -p "$image/usr/share/vesper/welcome" "$image/usr/share/applications" "$ima
 cp "$share"/vesper/welcome/*.qml "$share"/vesper/welcome/*.svg "$image/usr/share/vesper/welcome/"
 cp "$entry" "$image/usr/share/applications/"
 cp "$autostart" "$image/etc/xdg/autostart/"
-cp "$lib/raise-window" "$image/usr/lib/vesper/"
+cp "$lib/raise-window" "$lib/welcome-libreoffice" "$image/usr/lib/vesper/"
 installer=usr/share/applications/calamares-install-debian.desktop
 printf '[Desktop Entry]\nType=Application\nName=Install Vesper\nExec=vesper-install\n' >"$image/$installer"
 cp "$cmd" "$image/usr/bin/vesper-welcome"
@@ -438,7 +447,7 @@ hook() {
 }
 hook
 for path in usr/share/vesper/welcome/Main.qml usr/share/vesper/welcome/Tokens.qml \
-	usr/share/vesper/welcome/NetworkProbe.qml usr/share/vesper/welcome/Look.qml usr/bin/vesper-appearance usr/share/vesper/welcome/mark-light.svg \
+	usr/share/vesper/welcome/NetworkProbe.qml usr/share/vesper/welcome/Look.qml usr/share/vesper/welcome/Office.qml usr/lib/vesper/welcome-libreoffice usr/bin/vesper-appearance usr/share/vesper/welcome/mark-light.svg \
 	usr/share/vesper/welcome/mark-dark.svg "$qt/plugins/imageformats/libqsvg.so" usr/share/applications/org.vesper.welcome.qml.desktop \
 	usr/bin/vesper-welcome usr/bin/vesper-settings usr/local/bin/vesper-install \
 	"$installer" etc/xdg/autostart/org.vesper.welcome.qml.desktop usr/lib/vesper/raise-window usr/bin/qml6 usr/bin/flock usr/bin/dbus-send \
