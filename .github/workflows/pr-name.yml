@@ -1,0 +1,37 @@
+# pr-name.yml
+#
+# Checks a pull request's title and branch name (CONTRIBUTING.md), also after the title was edited.
+#
+# Author: Kayyleb
+# Created: 2026-12-28
+# License: GPL-3.0-or-later
+
+name: Pull request name
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+# Reads the repository, nothing else.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-name:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Whoever opens a pull request writes these two, so they are handed over as variables. Put
+      # into the command itself, they could run as part of it.
+      - name: Check the title and the branch name
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: sh tools/build/pr-name.sh
