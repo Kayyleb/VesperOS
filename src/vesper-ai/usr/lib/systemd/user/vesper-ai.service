@@ -35,7 +35,7 @@ ProtectHome=tmpfs
 InaccessiblePaths=-/media -/mnt -/srv -/var
 # Of the devices only the graphics card.
 PrivateDevices=yes
-BindPaths=-/dev/dri -/dev/nvidia0 -/dev/nvidiactl -/dev/nvidia-modeset -/dev/nvidia-uvm
+BindPaths=-/dev/dri -/dev/nvidia0 -/dev/nvidia1 -/dev/nvidia2 -/dev/nvidia3 -/dev/nvidiactl -/dev/nvidia-modeset -/dev/nvidia-uvm
 BindReadOnlyPaths=-%D/vesper/ai-models
 BindPaths=%C/vesper-ai
 TemporaryFileSystem=/run:mode=0755

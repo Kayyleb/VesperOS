@@ -71,6 +71,9 @@ def serve(link):
         if not request.startswith(b"POST "):
             link.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")  # Something of it is missing.
             break
+        if path == b"/long":
+            link.settimeout(30)
+            link.sendall(b"HTTP/1.1 200 OK\r\n\r\n" + b"x" * 5_000_000)
         link.sendall(b"HTTP/1.1 200 OK\r\n\r\n%d" % os.getpid())
     open(work + "/hung-up", "w").close()
     link.close()
@@ -262,6 +265,21 @@ class Serve(Made):
             time.sleep(0.4)
             (work / "thought").touch()
             self.assertIsInstance(self.answer(app), int)
+
+    def test_an_app_that_stops_reading_keeps_nothing(self):
+        with mock.patch.object(tool, "STUCK", 1):
+            app = self.connect(self.language, "/long")
+            app.recv(100)
+            until(lambda: not self.language.links)
+            self.look(later=61)
+            self.assertFalse(alive(self.started()[0]["pid"]))
+            # One that waits for its answer isn't cut off, however long that takes.
+            app = self.connect(self.language, "/think")
+            until((work / "thinking").exists)
+            time.sleep(1.5)
+            (work / "thought").touch()
+            self.assertIsInstance(self.answer(app), int)
+        self.assertEqual(tool.STUCK, 60)
 
     def test_an_app_that_hangs_up_is_noticed(self):
         app = self.connect(self.language)
@@ -602,7 +620,8 @@ for line in SocketMode=0600 DirectoryMode=0700 'ListenStream=%t/vesper-ai/langua
 done
 [ "$(grep -c '^Listen' "$units/vesper-ai.socket")" = 2 ] || fail 'vesper-ai.socket listens to something else as well'
 for line in PrivateNetwork=yes RestrictAddressFamilies=AF_UNIX ProtectHome=tmpfs ProtectSystem=strict 'TemporaryFileSystem=/run:mode=0755' \
-	'InaccessiblePaths=-/media -/mnt -/srv -/var' PrivateDevices=yes LimitCORE=0 KillMode=mixed \
+	'InaccessiblePaths=-/media -/mnt -/srv -/var' PrivateDevices=yes \
+	'BindPaths=-/dev/dri -/dev/nvidia0 -/dev/nvidia1 -/dev/nvidia2 -/dev/nvidia3 -/dev/nvidiactl -/dev/nvidia-modeset -/dev/nvidia-uvm' LimitCORE=0 KillMode=mixed \
 	NoNewPrivileges=yes 'BindReadOnlyPaths=-%D/vesper/ai-models' Requires=vesper-ai.socket; do
 	grep -qxF "$line" "$units/vesper-ai.service" || fail "vesper-ai.service has no $line"
 done

@@ -28,6 +28,7 @@ import re
 import select
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -45,6 +46,8 @@ ENDS = 5  # With no model loaded and nobody connected, this program too.
 LOADING = 300
 # An app connects to ask something. If nothing comes for this long, the connection is closed.
 SILENT = 5
+# An app that takes nothing of its answer for this long has given up. It would keep the model loaded.
+STUCK = 60
 # This many connections to a model. More wait to be let in, before this program runs out of files to open.
 LINKS = 64
 SERVER = "/usr/libexec/vesper-llama-server"
@@ -224,6 +227,8 @@ class Link:
             self.client.settimeout(SILENT)
             first = self.client.recv(1, socket.MSG_PEEK)
             self.client.settimeout(None)
+            # Only for sending: an app may wait much longer for its answer.
+            self.client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", STUCK, 0))
             return bool(first)
         except OSError:
             return False

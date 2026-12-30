@@ -155,7 +155,8 @@ Switched off until somebody chooses AI; nothing asks it yet.
   system's own programs and settings (`/usr`, `/etc`) stay readable.
 - **Loaded at the first request, unloaded 60 s after the last connection ends.** The server ends one itself
   after 5 s without a question. An app that hangs up cancels its request; a load that has begun is finished,
-  for the next question. Models are loaded one after the other.
+  for the next question. One that takes nothing of its answer for a minute has given up. Models are loaded one
+  after the other.
 - **Memory:** before a load, 4 GiB have to stay free beside the weights and 1 GiB for the rest (an estimate
   until #191 measures it). If that isn't so, the other model goes first if nobody is using it and that is
   enough. Below 4 GiB
