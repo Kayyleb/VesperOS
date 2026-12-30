@@ -35,9 +35,8 @@ called **Vesper**.
   settings (Wi-Fi, display, sound, colors and accent, power, users, updates and more).
   Each tile opens KDE's page for it; "All settings" opens KDE System Settings. File Search
   shows which search the launcher uses and lets you try Vesper's own.
-- **Switching appearance:** the accent from Settings, Colors & Accent (pick the Vesper
-  scheme for the current mode), and light or dark mode (colors and icons together) from a
-  terminal or KRunner:
+- **Switching appearance:** the accent, light and dark from Settings, Colors & Accent (pick a
+  Vesper scheme; the icons follow), or from a terminal or KRunner:
   `vesper-appearance --mode dark` (or `light`, `toggle`), `--accent sage`, `--list`.
 
 <p>

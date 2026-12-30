@@ -308,3 +308,83 @@ fi
 printf 'PASS: %s\n' "$label"
 
 echo 'PASS: changes preserve wallpaper and applet layout without applying a global theme'
+
+VESPER_CHANGEICONS='' # sh keeps what was set for a function
+export XDG_STATE_HOME="$work/state"
+seen=$XDG_STATE_HOME/vesper/icons-mode
+settings() { printf '[General]\nColorScheme=%s\n[Icons]\nTheme=%s\n[KDE]\nLookAndFeelPackage=%s\n' "$1" "$2" "$3"; }
+# In place of its wait of a second: no wait, and what somebody changes meanwhile ($work/meanwhile), once.
+cat >"$work/bin/sleep" <<EOF
+#!/bin/sh
+[ "\$*" = 1 ] || { echo "waits '\$*', not a second" >&2; exit 1; }
+[ ! -f "$work/meanwhile" ] || mv "$work/meanwhile" "$kdeglobals"
+EOF
+chmod +x "$work/bin/sleep"
+
+# check_follow WHAT LAST SCHEME ICONS THEME: the mode seen last (- for none), and the settings after a
+# choice elsewhere; then ICONS THEME as they must be, and the mode it must remember.
+check_follow() {
+    label="--follow: $1"
+    rm -rf "$XDG_STATE_HOME"
+    mkdir -p "${seen%/*}"
+    [ "$2" = - ] || echo "$2" >"$seen"
+    settings "$3" "$4" "$5" >"$kdeglobals"
+    run_appearance --follow
+    expect_success
+    [ ! -s "$work/stdout" ] && [ ! -s "$work/stderr" ] || fail "$label says something"
+    settings "$3" "$6" "$7" >"$work/expected"
+    diff -u "$work/expected" "$kdeglobals" || fail "$label"
+    [ "$(cat "$seen" 2>/dev/null || echo -)" = "$8" ] || fail "$label remembers $(cat "$seen")"
+    # Not even the same value again: each write is a change for every KDE program.
+    [ "$4 $5" != "$6 $7" ] || expect_no_writes
+    run_appearance --follow
+    expect_success
+    expect_no_writes
+    printf 'PASS: %s\n' "$label"
+}
+light=org.vesper.desktop.light
+dark=org.vesper.desktop
+check_follow 'a dark scheme chosen in light mode' light VesperDarkSage Fluent-light $light Fluent-dark $dark dark
+check_follow 'a light scheme chosen in dark mode' dark VesperLightNeutral Fluent-dark $dark Fluent-light $light light
+check_follow 'another accent of the same mode' light VesperLightAmber Fluent-light $light Fluent-light $light light
+check_follow 'icons somebody chose stay in the other mode' light VesperDarkSage Papirus $light Papirus $dark dark
+check_follow "Vesper's dark icons, chosen in light mode" light VesperLightSage Fluent-dark $light Fluent-dark $light light
+check_follow "Vesper's light icons, chosen in dark mode" dark VesperDarkSage Fluent-light $dark Fluent-light $dark dark
+check_follow 'the first time it only remembers' - VesperDarkSage Fluent-light $light Fluent-light $light dark
+check_follow 'a scheme that is not from Vesper' dark BreezeDark Fluent-dark $dark Fluent-dark $dark dark
+check_follow 'another global theme' light VesperDarkSage breeze org.kde.breeze.desktop breeze org.kde.breeze.desktop dark
+# KDE's theme page and its light and dark buttons write the theme first, the scheme later.
+check_follow 'a global theme whose scheme is still to come' light VesperLightSage Fluent-light $dark Fluent-light $dark light
+check_follow 'a global theme, icons still to come' light VesperDarkNeutral Fluent-light $dark Fluent-light $dark dark
+check_follow "only the icons of Vesper's dark theme" light VesperLightSage Fluent-dark $dark Fluent-dark $dark light
+
+# check_meanwhile WHAT, SCHEME ICONS THEME when it starts in light mode, the same three as somebody
+# changes them while it runs, and ICONS THEME as they must be in the end.
+check_meanwhile() {
+    label="--follow: $1"
+    echo light >"$seen"
+    settings "$2" "$3" "$4" >"$kdeglobals"
+    settings "$5" "$6" "$7" >"$work/meanwhile"
+    run_appearance --follow
+    expect_success
+    [ ! -e "$work/meanwhile" ] || fail "$label doesn't wait"
+    settings "$5" "$8" "$9" >"$work/expected"
+    diff -u "$work/expected" "$kdeglobals" || fail "$label"
+    printf 'PASS: %s\n' "$label"
+}
+check_meanwhile 'dark, and light again at once' VesperDarkSage Fluent-light $light VesperLightSage Fluent-dark $dark Fluent-light $light
+check_meanwhile 'a scheme chosen while it ran for something else' VesperLightSage Fluent-light $light VesperDarkSage Fluent-light $light Fluent-dark $dark
+check_meanwhile "KDE's dark button" VesperLightSage Fluent-light $dark VesperDarkSage Fluent-dark $dark Fluent-dark $dark
+rm "$work/bin/sleep"
+check_error 'vesper-appearance' --follow --mode dark
+
+# What runs it: a watch on KDE's settings, on in every graphical session.
+units=src/vesper-settings/usr/lib/systemd/user
+grep -qx 'PathChanged=%E/kdeglobals' $units/vesper-icons.path && grep -qx 'PartOf=graphical-session.target' $units/vesper-icons.path &&
+    grep -qx 'Wants=vesper-icons.service' $units/vesper-icons.path ||
+    fail 'vesper-icons.path must watch kdeglobals while the session lasts'
+grep -qx '/usr/lib/systemd/user/vesper-icons.path /usr/lib/systemd/user/graphical-session.target.wants/vesper-icons.path' \
+    src/vesper-settings/debian/links || fail 'vesper-icons.path is not on'
+grep -qx 'ExecStart=/usr/bin/vesper-appearance --follow' $units/vesper-icons.service &&
+    grep -qx 'StartLimitIntervalSec=0' $units/vesper-icons.service || fail 'vesper-icons.service'
+echo 'PASS: a new color scheme starts it'

@@ -189,6 +189,7 @@
 /usr/lib/systemd/user/default.target.wants/drkonqi-coredump-cleanup.service
 /usr/lib/systemd/user/default.target.wants/drkonqi-sentry-postman.path
 /usr/lib/systemd/user/graphical-session-pre.target.wants/ssh-agent.service
+/usr/lib/systemd/user/graphical-session.target.wants/vesper-icons.path
 /usr/lib/systemd/user/plasma-core.target.wants/drkonqi-coredump-pickup.service
 /usr/lib/systemd/user/plasma-core.target.wants/drkonqi-sentry-postman.path
 /usr/lib/systemd/user/plasma-core.target.wants/drkonqi-sentry-postman.timer
