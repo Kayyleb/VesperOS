@@ -101,8 +101,20 @@ class Settings(unittest.TestCase):
                          r'launcher\.connectSource\(\s*command\(\s*id\s*\)\s*\+\s*" >/dev/null 2>&1 & '
                          r'sleep 3; kill -0 \$! 2>/dev/null \|\| wait \$! # " \+ opened \+ " " \+ id\);$')
 
+    # Two words of ours reach the shell, nothing else; closing the window doesn't stop it halfway.
+    def test_mode_command(self):
+        def function(name):
+            return self.qml_block(r'function ' + name + r'\([^)]*\)').strip()
+        self.assertRegex(function('setDark'), r'^wantedMode = on \? "dark" : "light";')
+        self.assertRegex(function('changeMode'),
+                         r'settingMode = wantedMode;\s*opened\+\+;\s*'
+                         r'modeChanger\.connectSource\("timeout 30 vesper-appearance --mode " \+ settingMode \+ '
+                         r'" >/dev/null 2>&1 & wait \$! # " \+ opened\);$')
+        self.assertEqual(source.count('modeChanger.connectSource'), 1)
+        self.assertEqual(len(re.findall(r'\b(?:wantedMode|settingMode) = ', source)), 4)
+
     def test_keyboard(self):
-        field = self.qml_block(r'contentItem:\s*Kirigami\.SearchField')
+        field = self.qml_block(r'Kirigami\.SearchField')
         self.assertRegex(field, r'(?m)^\s*autoAccept:\s*false\s*;?\s*$')
         self.assertNotRegex(field, r'\bonAccepted\s*:')
         delegate = self.qml_block(r'delegate:\s*QQC2\.ItemDelegate')
