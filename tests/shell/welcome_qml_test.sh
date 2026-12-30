@@ -108,11 +108,11 @@ chmod +x "$work/office"
 # state.
 cat >"$work/ai" <<'FAKE'
 #!/bin/sh
-sleep 0.1
 case $1 in
-tiers) cat "$WELCOME_TEST_DIR/ai.tiers" ;;
-state) cat "$WELCOME_TEST_DIR/ai.state" ;;
-choose) cp "$WELCOME_TEST_DIR/ai.after" "$WELCOME_TEST_DIR/ai.state" ;;
+tiers) sleep 0.1; cat "$WELCOME_TEST_DIR/ai.tiers" ;;
+# Looked at first, then said: a choice can come between.
+state) said=$(cat "$WELCOME_TEST_DIR/ai.state"); sleep 0.1; echo "$said" ;;
+choose) sleep 0.4; cp "$WELCOME_TEST_DIR/ai.after" "$WELCOME_TEST_DIR/ai.state" ;;
 esac
 FAKE
 chmod +x "$work/ai"

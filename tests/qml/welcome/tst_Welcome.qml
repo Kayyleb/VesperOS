@@ -1204,7 +1204,7 @@ Item {
             }
             function openAi(tiers, state, after) {
                 put("ai.tiers", tiers)
-                put("ai.state", aiState(state))
+                put("ai.state", typeof state === "string" ? state : aiState(state))
                 put("ai.after", aiState(after))
                 app.aiHelper = "\"$WELCOME_TEST_DIR/ai\""
                 app.aiReached = false
@@ -1398,6 +1398,12 @@ Item {
                 // The same again tries again, if there is anything to try.
                 mouseClick(button("ai-basic"))
                 compare(button("pageButton0").text, data.tag === "checking" || data.tag === "waiting" ? "Continue" : "Download and continue")
+                if (data.tag !== "offline")
+                    return
+                // The connection is back before the button is pressed: nothing to do any more.
+                put("ai.state", aiState({ choice: "basic", step: "downloading", done: 1, total: 10, tier: "basic" }))
+                tryVerify(() => words("basic").startsWith("Downloading"), 5000)
+                compare(button("pageButton0").text, "Continue")
             }
 
             function test_ai_off_did_not_work() {
@@ -1405,6 +1411,12 @@ Item {
                 verify(button("aiSentence").text.indexOf("couldn't be switched off") > 0)
                 mouseClick(button("ai-off"))
                 compare(button("pageButton0").text, "Continue without AI")
+            }
+
+            function test_ai_state_that_cannot_be_read() {
+                openAi(someTiers, "sh: something went wrong")
+                verify(button("ai-off").visible && !button("ai-off").picked)
+                compare(button("pageButton0").text, "Continue")
             }
 
             function test_ai_no_room() {
@@ -1513,7 +1525,9 @@ Item {
             function test_ai_takes_no_late_answer() {
                 openAi(someTiers, {}, { choice: "basic", step: "checking", tier: "basic" })
                 ai.picked = "basic"
+                tryVerify(() => ai.asking === "", 5000)
                 ai.refresh()
+                verify(ai.asking !== "")
                 ai.choose()
                 for (let i = 0; i < 20; i++) {
                     verify(ai.now.choice === "basic" && ai.now.step === "checking")
