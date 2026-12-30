@@ -418,7 +418,8 @@ check_screen_reader() (
 	[ "$running" -le 1 ] || wrong 'cannot tell whether the screen reader runs'
 	saved=$(read_all "$root/home/$user/.config/kaccessrc") || wrong 'cannot read its setting'
 	if [ "${reader:-}" = on ]; then
-		[ "$running" = 0 ] || wrong 'it was on during the installation and is off now'
+		[ "$running" = 0 ] || wrong "it was on during the installation and is off now
+$(journalctl -b --no-pager -o short-precise | grep -i -e orca -e kaccess -e at-spi -e speech | tail -n 40)"
 		owner=$(stat -c %U "$root/home/$user/.config" "$root/home/$user/.config/kaccessrc" | sort -u)
 		[ "$owner" = "$user" ] || wrong "its setting belongs to $owner"
 		[ "${login_reader:-}" = on ] || wrong 'the login screen came up without it'
