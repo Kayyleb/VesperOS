@@ -1193,6 +1193,28 @@ Item {
                 verify(!page.textsUnconfirmed && !shown(said))
             }
 
+            // Plasma's engine still has the answer of a command that ended just now.
+            function test_everyReadingIsNew() {
+                fixture({choice: "none"})
+                openPage()
+                settled()
+                let times = 0, waited = false
+                const again = () => {
+                    if (page.checking || times++ > 0)
+                        return
+                    page.refresh()
+                    waited = page.checking
+                }
+                page.checkingChanged.connect(again)
+                page.refresh()
+                tryVerify(() => times > 0, 5000)
+                page.checkingChanged.disconnect(again)
+                verify(waited, "it took the answer from before")
+                tryCompare(page, "checking", false, 5000)
+                traffic(0, [helper(), helper(), helper()])
+                compare(page.choice, "none")
+            }
+
             // The page says what happens to the texts also where it can't know whether there are any.
             function test_textsMayBeDeletedUnknown_data() { return [{tag: "both"}, {tag: "none"}, {tag: "damaged"}, {tag: "stopped"}, {tag: "silent"}, {tag: "older"}] }
 
@@ -1224,6 +1246,9 @@ Item {
                 // And all the while it is read again: the button below stays where it is.
                 const use = buttonAt(page, "Use Baloo")
                 const top = () => use.mapToItem(page, 0, 0).y
+                // A page that was only just opened may still be finding its places.
+                let place = NaN
+                tryVerify(() => { wait(100); const same = top() === place; place = top(); return same }, 5000)
                 const before = top()
                 let still = true
                 const look = () => still = still && shown(said) && top() === before
