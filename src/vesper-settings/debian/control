@@ -30,13 +30,15 @@ Depends:
  systemsettings,
  vesper-theme,
  ${misc:Depends},
-# One tile each: Bluetooth, About, Display, Updates, Wi-Fi & Network, Sound and Power. Whoever
-# removes one loses that tile, not Settings. The File Search page runs vesper-search's
+# One tile each: Bluetooth, Display, Updates, Wi-Fi & Network, Sound and Power; with
+# kinfocenter one button of the About page, and with pciutils its Graphics line. Whoever
+# removes one loses that, not Settings. The File Search page runs vesper-search's
 # vesper-file-search, so it goes with that package.
 Recommends:
  bluedevil,
  kinfocenter,
  kscreen,
+ pciutils,
  plasma-discover,
  plasma-nm,
  plasma-pa,
@@ -48,4 +50,5 @@ Description: Vesper Settings, everyday settings in one window
  KDE's System Settings is one click away.
  .
  Also vesper-appearance, a command that switches between light and dark mode
- and sets the accent color.
+ and sets the accent color, and vesper-about, which says which Vesper this is
+ and what it runs on, for a bug report.

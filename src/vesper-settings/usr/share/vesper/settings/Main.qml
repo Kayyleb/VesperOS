@@ -2,8 +2,8 @@
 //
 // Vesper Settings: a short list of everyday settings pages, as tiles. Each tile opens one
 // KDE settings page on its own (kcmshell6, no sidebar); "All settings" opens KDE's full
-// System Settings, unchanged; File Search opens Vesper's own page (FileSearch.qml) in
-// this window. Nothing in KDE is hidden or patched.
+// System Settings, unchanged; File Search and About open Vesper's own pages (FileSearch.qml,
+// About.qml) in this window. Nothing in KDE is hidden or patched.
 //
 // Run by Qt's qml runtime (/usr/bin/vesper-settings). Commands are fixed strings
 // below, run by Plasma's "executable" engine; nothing the user types reaches them.
@@ -40,11 +40,11 @@ Kirigami.ApplicationWindow {
     minimumWidth: Kirigami.Units.gridUnit * 22
     minimumHeight: Kirigami.Units.gridUnit * 18
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
-    // One page at a time, also in a wide window: File Search replaces the tiles.
+    // One page at a time, also in a wide window: Vesper's own pages replace the tiles.
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
 
     // id: a KDE settings page (kcm_*) opened with kcmshell6, a special command, or
-    // "filesearch" (Vesper's page, in this window).
+    // "filesearch" and "about" (Vesper's pages, in this window).
     // keywords: other words people search for. One tile per line (the build hook reads it).
     readonly property var tiles: [
         { id: "kcm_networkmanagement", name: "Wi-Fi & Network", icon: "preferences-system-network", keywords: "wifi wireless internet ethernet vpn hotspot" },
@@ -64,7 +64,7 @@ Kirigami.ApplicationWindow {
         { id: "kcm_notifications", name: "Notifications", icon: "preferences-desktop-notification", keywords: "alerts do not disturb" },
         { id: "filesearch", name: "File Search", icon: "preferences-desktop-baloo", keywords: "search indexing index files documents text content launcher baloo vesper privacy" },
         { id: "updates", name: "Updates", icon: "system-software-update", keywords: "upgrade software packages" },
-        { id: "kcm_about-distro", name: "About", icon: "help-about", keywords: "system version information hardware" },
+        { id: "about", name: "About", icon: "help-about", keywords: "system version build information hardware processor memory bug report" },
         { id: "all", name: "All settings", icon: "preferences-system", keywords: "more advanced kde system settings" }
     ]
 
@@ -86,8 +86,8 @@ Kirigami.ApplicationWindow {
     }
 
     function open(id) {
-        if (id === "filesearch")
-            return showFileSearch();
+        if (id in ownPages)
+            return showOwn(ownPages[id]);
         // Detached, so the page stays when this window closes. The shell looks again after three
         // seconds: a program that ended by then with an error (127: there is none) didn't open,
         // and onNewData says so. The number makes each click a command of its own, so a tile can
@@ -97,27 +97,30 @@ Kirigami.ApplicationWindow {
     }
     property int opened: 0
 
-    function showFileSearch() {
-        if (pageStack.currentItem === fileSearch)
+    // Vesper's own pages, by their tile's id.
+    readonly property var ownPages: ({ filesearch: fileSearch, about: about })
+
+    function showOwn(own) {
+        if (pageStack.currentItem === own)
             return;
         // Never twice in the row (Kirigami's Back moves back without removing the page).
         if (pageStack.depth > 1)
             pageStack.pop(page);
-        pageStack.push(fileSearch);
+        pageStack.push(own);
     }
 
-    // Back from File Search (its Back button, Escape, or Kirigami's Back: Alt+Left).
-    function closeFileSearch() {
-        if (pageStack.currentItem === fileSearch)
+    // Back from one of them (its Back button, Escape, or Kirigami's Back: Alt+Left).
+    function closeOwn(own) {
+        if (pageStack.currentItem === own)
             pageStack.pop(page);
     }
 
     // Once the page is shown, Back has focus; on leaving it, focus returns to its tile.
-    function fileSearchMoved(shown) {
+    function ownMoved(id, shown) {
         if (shown)
-            Qt.callLater(fileSearch.focusBack);
+            Qt.callLater(ownPages[id].focusBack);
         else
-            Qt.callLater(page.focusTile, "filesearch");
+            Qt.callLater(page.focusTile, id);
     }
 
     // Made once and kept: replies still on their way after Back reach a live page, which
@@ -128,8 +131,18 @@ Kirigami.ApplicationWindow {
         // From the page row itself, so every way of leaving or reaching the page runs the
         // page's start and stop the same way.
         current: root.pageStack.currentItem === fileSearch
-        onCurrentChanged: root.fileSearchMoved(current)
-        onBack: root.closeFileSearch()
+        onCurrentChanged: root.ownMoved("filesearch", current)
+        onBack: root.closeOwn(fileSearch)
+        onOpenSettingsPage: id => root.open(id)
+    }
+
+    About {
+        id: about
+        visible: false
+        current: root.pageStack.currentItem === about
+        moreInstalled: root.installedAt < 0 || root.words.indexOf("kcm_about-distro", root.installedAt + 1) > 0
+        onCurrentChanged: root.ownMoved("about", current)
+        onBack: root.closeOwn(about)
         onOpenSettingsPage: id => root.open(id)
     }
 
