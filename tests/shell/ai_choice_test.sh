@@ -73,7 +73,7 @@ printf '#!/bin/sh\necho "server $*" >>"$W/calls"\ncat "$W/devices"\n' >"$work/se
 chmod 755 "$work"/bin/* "$work/server"
 
 WORK=$work python3 - <<'PY' || fail 'vesper-ai'
-import contextlib, importlib.machinery, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, threading, time, types, unittest
+import contextlib, fcntl, importlib.machinery, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, threading, time, types, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -143,7 +143,8 @@ class Made(unittest.TestCase):
             real_write(path, what)
 
         for patch in (mock.patch.dict(os.environ, env), mock.patch.object(tool, "SERVER", str(work / "server")),
-                      mock.patch.object(tool, "SWAPS", self.w / "swaps"), mock.patch.object(tool, "BTRFS", self.w / "btrfs"), mock.patch.object(tool, "write", write),
+                      mock.patch.object(tool, "SWAPS", self.w / "swaps"), mock.patch.object(tool, "BTRFS", self.w / "btrfs"),
+                      mock.patch.object(tool, "USES", self.w / "uses"), mock.patch.object(tool, "write", write),
                       mock.patch.object(tool, "stay_awake", lambda: Awake(self.steps)),
                       mock.patch.object(os, "geteuid", lambda: 1000)):  # In a container the tests run as root.
             patch.start()
@@ -218,6 +219,15 @@ class Looking(Made):
                          [("basic", "yes", "on the processor", 2), ("standard", "yes", "on the graphics chip", 4),
                           ("performance", "unknown", "the NVIDIA card's memory is checked after you choose", 7),
                           ("plus", "no", "needs 32 GB of memory", 24)])
+
+    def test_uses(self):
+        self.assertEqual(self.said("tiers")["uses"], [])
+        (self.w / "uses").mkdir()
+        self.put("uses/search.txt", "# Whose file this is\n\nfind files by what they mean\n")
+        self.put("uses/a.txt", "answer questions\n")
+        self.put("uses/empty.txt", "")
+        self.put("uses/readme", "not one\n")
+        self.assertEqual(self.said("tiers")["uses"], ["answer questions", "find files by what they mean"])
 
     def test_a_computer_that_cannot_be_looked_at(self):
         (self.w / "tier--files-only").unlink()
@@ -393,6 +403,10 @@ class Choosing(Made):
         code, _, err = self.run_("setup")  # Standard never got here.
         self.assertEqual((code, err), (4, "vesper-ai: plus: unfit: needs 32 GB of memory\n"))
         self.state(choice="off", ready="basic", step="unfit")
+        # Nor does one whose models are here count, if it was off and wasn't switched on again yet.
+        self.run_("choose", "basic")
+        self.assertEqual(self.choose("plus"), 4)
+        self.state(choice="off", ready="basic", step="unfit")
         # The same with one in use: it stays in use, and is still what was chosen.
         self.put("code", "0")
         self.assertEqual(self.choose("basic"), 0)
@@ -467,9 +481,27 @@ class Choosing(Made):
             with self.subTest(f"{tier}, then {choice}"):
                 self.put("meanwhile", f"echo '{{\"choice\": \"{choice}\"}}' >\"$XDG_CONFIG_HOME/vesper/ai.json\"\n")
                 self.assertEqual(self.choose(tier), 0)
-                self.assertEqual(tool.chosen(), choice)
-                self.assertFalse(self.on())
-                self.assertNotIn("disable vesper-ai-setup.service", self.calls())  # It belongs to the new choice.
+                self.assertEqual("enable --now vesper-ai.socket" in self.calls(), choice != "off")
+                self.state(choice=choice, step="", **({} if choice == "off" else {"ready": choice}))
+                (self.w / "meanwhile").unlink()
+                self.run_("choose", "off")
+
+    def test_a_decision_waits_for_somebody_who_chooses(self):
+        """The one about a tier that doesn't fit, and the one at the end."""
+        holder = ("import fcntl, os, time\nfile = open(os.environ['XDG_RUNTIME_DIR'] + '/vesper-ai.lock', 'w')\n"
+                  "fcntl.flock(file, fcntl.LOCK_EX)\nopen(os.environ['W'] + '/held', 'w').close()\ntime.sleep(0.5)\n"
+                  "print('released', file=open(os.environ['W'] + '/calls', 'a'), flush=True)\n")
+        self.put("holder.py", holder)
+        self.put("meanwhile", f'"{sys.executable}" "$W/holder.py" >/dev/null 2>&1 &\nwhile [ ! -e "$W/held" ]; do sleep 0.01; done\nrm "$W/meanwhile"\n')
+        kept = (self.w / "meanwhile").read_text()
+        for tier, decision in (("basic", "enable --now vesper-ai.socket"), ("plus", "disable vesper-ai-setup.service")):
+            with self.subTest(tier):
+                (self.w / "held").unlink(missing_ok=True)
+                self.put("meanwhile", kept)
+                self.put("tier", ALL)
+                self.choose(tier)
+                calls = self.calls()
+                self.assertLess(calls.index("released"), calls.index(decision), calls)
 
     def test_one_at_a_time(self):
         """While somebody chooses, another choice, "remove" and the setup's decisions wait."""
@@ -509,6 +541,8 @@ class Choosing(Made):
         self.run_("choose", "basic")
 
         def ended():
+            with open(tool.lock_file(), "a") as file:  # And nobody can start it at this moment.
+                self.assertRaises(BlockingIOError, fcntl.flock, file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             tool.step_file().unlink(missing_ok=True)
             return False
 

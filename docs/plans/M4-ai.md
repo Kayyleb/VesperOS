@@ -156,6 +156,9 @@ only show what it says and pass on what somebody picks. Those pages come next.
 - **`vesper-ai choose off`** ends a download and every answer at once and switches the sockets off. The models
   stay, for somebody who only wants to try without; `vesper-ai remove` deletes them. If Off didn't work,
   `state` says that too.
+- **Offered only when something uses it:** each feature with AI leaves a file in `/usr/share/vesper/ai/uses` that
+  says what it is good for. Without one, Welcome and Settings don't offer AI: nobody should download gigabytes
+  for nothing.
 - **Without a choice** there is no file, no service and no question to anybody. `tiers` and `state` only read,
   and `state` asks systemd about the download if there is one.
 

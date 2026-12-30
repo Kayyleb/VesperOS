@@ -13,10 +13,13 @@ read files, start no graphics driver and contact nobody (docs/plans/M4-ai.md).
 
 "tiers" prints a line of JSON:
   {"recommended": "basic" or "off", "disk": "encrypted", "partly", "unencrypted" or "unknown",
+   "uses": ["find files by what they mean", ...],
    "tiers": [{"tier": "basic", "fits": "yes", "no" or "unknown", "why": "on the processor",
               "size": BYTES, "download": BYTES still to come, "room": is there enough on the disk,
               "newest": are these the models in use}, ...]}
-"tiers" is empty if the computer can't be looked at: then only Off can be offered.
+"tiers" is empty if the computer can't be looked at: then only Off can be offered. "uses" is what AI is
+good for on this system: whatever uses it leaves a file NAME.txt in /usr/share/vesper/ai/uses, whose last
+line says it in words that go on after "It helps to". While there is none, Welcome and Settings offer no AI.
 
 "state" prints a line of JSON:
   {"choice": "" (never chosen), "off" or a tier, "ready": "" or the tier whose models are in use,
@@ -57,6 +60,7 @@ SETUP = "vesper-ai-setup.service"
 SERVER = "/usr/libexec/vesper-llama-server"
 SWAPS = Path("/proc/swaps")
 BTRFS = Path("/sys/fs/btrfs")
+USES = Path("/usr/share/vesper/ai/uses")
 KEEP_FREE = 2 * 10**9  # As vesper-ai-models has it.
 # What "setup" ends with. The unit starts it again after AGAIN only.
 AGAIN = 3
@@ -117,17 +121,6 @@ def alone():
     with open(lock_file(), "w") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         yield
-
-
-def somebody_decides():
-    try:
-        with open(lock_file()) as file:
-            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    except OSError:
-        pass
-    return False
 
 
 def chosen():
@@ -231,6 +224,16 @@ def free_space():
     return shutil.disk_usage(place).free
 
 
+def uses():
+    found = []
+    for file in sorted(USES.glob("*.txt")):
+        try:
+            found.append(file.read_text(encoding="utf-8").strip().splitlines()[-1])
+        except (OSError, ValueError, IndexError):
+            pass
+    return found
+
+
 def command_tiers():
     found, recommended = verdicts("--files-only")
     try:
@@ -244,7 +247,7 @@ def command_tiers():
              "newest": models[tier]["in_use"] and models[tier]["newest"]}
             for tier in TIERS if tier in found and tier in models]
     print(json.dumps({"recommended": recommended if any(row["tier"] == recommended for row in rows) else "off",
-                      "disk": disk(), "tiers": rows}))
+                      "disk": disk(), "uses": uses(), "tiers": rows}))
 
 
 def at_work():
@@ -254,13 +257,20 @@ def at_work():
 
 def step_now():
     """What the setup is doing, or how it ended."""
-    while True:
-        step = read(step_file())
-        # Before it is started, somebody is still choosing.
-        if step.get("step") not in ("checking", "downloading", "waiting", "offline") or at_work() or somebody_decides():
+    under_way = ("checking", "downloading", "waiting", "offline")
+    step = read(step_file())
+    if step.get("step") not in under_way:
+        return step
+    # Under the lock, so that nobody is about to start it.
+    with open(lock_file(), "a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
             return step
-        if read(step_file()) == step:  # Else it has just ended.
-            return {"step": "failed", "tier": step.get("tier", "")}
+        if at_work():
+            return step
+        step = read(step_file())  # It may have ended just now.
+        return {"step": "failed", "tier": step.get("tier", "")} if step.get("step") in under_way else step
 
 
 def command_state():
@@ -285,9 +295,9 @@ def command_choose(tier):
 def choose(tier):
     now = chosen()
     # What counts again if this one doesn't fit: not one that never got here itself.
-    before = now if now in ("off", ready()) else read(choice_file()).get("before", "")
+    before = now if now == "off" or now == ready() and switched_on() else read(choice_file()).get("before", "")
     write(choice_file(), {"choice": tier, "before": before})
-    # A download that can't be stopped notices at its end that something else was chosen.
+    # One that can't be stopped notices at its end that something else was chosen, and does that.
     stopped = systemctl("stop", SETUP)
     if tier == "off":
         # Each on its own, so that one that fails doesn't leave the other running.
@@ -359,7 +369,7 @@ def give_up(tier, step, why):
 
 def set_up(tier):
     """Bring the tier's models here, then switch AI on. Whoever chooses something else in the meantime stops
-    this; what it decides, it decides only if that hasn't happened."""
+    this. If that didn't work, it decides nothing for the old choice and turns to the new one."""
     def say(step, **more):
         write(step_file(), {"step": step, "tier": tier, **more})
 
@@ -368,13 +378,13 @@ def set_up(tier):
     why = "" if tier == ready() else unfit(tier)
     if why:
         with alone():
-            if chosen() != tier:
-                return 0
-            before = read(choice_file()).get("before", "")
-            # A tier counts again only if it is still here; else nothing is chosen, or Off if that was.
-            write(choice_file(), {"choice": before if before == "off" or before == ready() else ""})
-            systemctl("disable", SETUP)
-            return give_up(tier, "unfit", why)
+            if chosen() == tier:
+                before = read(choice_file()).get("before", "")
+                # A tier counts again only if it is still here; else nothing is chosen, or Off if that was.
+                write(choice_file(), {"choice": before if before == "off" or before == ready() else ""})
+                systemctl("disable", SETUP)
+                return give_up(tier, "unfit", why)
+        return command_setup()
 
     awake, asked = stay_awake(), time.monotonic()
     with subprocess.Popen(("vesper-ai-models", "get", tier, "--progress"), stdin=subprocess.DEVNULL,
@@ -392,13 +402,13 @@ def set_up(tier):
     if models.returncode:
         return give_up(tier, "space" if models.returncode == 4 else "failed", why)
     with alone():
-        if chosen() != tier:
+        if chosen() == tier:
+            if not systemctl("enable", "--now", SOCKET):
+                return give_up(tier, "failed", "AI could not be switched on")
+            systemctl("disable", SETUP)
+            step_file().unlink(missing_ok=True)
             return 0
-        if not systemctl("enable", "--now", SOCKET):
-            return give_up(tier, "failed", "AI could not be switched on")
-        systemctl("disable", SETUP)
-        step_file().unlink(missing_ok=True)
-    return 0
+    return command_setup()
 
 
 def main(arguments):
