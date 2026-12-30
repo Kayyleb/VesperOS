@@ -81,6 +81,8 @@ echo "$*" >>ai-asked
 sleep 0.1
 case $1 in
 tiers | state) cat "ai.$1" ;;
+# The first of two choices, if it takes long.
+choose) if [ -e "ai.$2" ]; then sleep 0.8; cp "ai.$2" ai.state; else cp ai.after ai.state; fi ;;
 *) cp ai.after ai.state ;;
 esac
 FAKE

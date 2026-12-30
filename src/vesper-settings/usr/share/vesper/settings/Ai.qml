@@ -31,7 +31,9 @@ OwnPage {
     property string picked: ""
 
     readonly property bool failed: asked > 0 && !busy && now === null
-    readonly property var tiers: (offer?.tiers ?? []).filter(tier => tier.fits !== "no")
+    // Once nothing on this system uses AI any more, there is only what somebody chose before, and Off.
+    readonly property bool used: (offer?.uses ?? []).length > 0
+    readonly property var tiers: (offer?.tiers ?? []).filter(tier => tier.fits !== "no" && (used || tier.tier === now?.choice))
     readonly property string step: now?.step ?? ""
     readonly property string shown: picked || (now?.choice || "off")
     readonly property bool atWork: ["checking", "downloading", "waiting", "offline"].includes(step)
@@ -49,6 +51,7 @@ OwnPage {
 
     onCurrentChanged: {
         picked = "";
+        wanted = "";
         if (current)
             ask(program + " tiers; " + program + " state");
     }
@@ -72,6 +75,8 @@ OwnPage {
     // What is wrong, for people. Empty if nothing is.
     readonly property string trouble: {
         const name = names[now?.tier] ?? "";
+        if (wanted !== "" && !busy)
+            return wanted === "remove" ? "The files couldn't be deleted." : "The choice couldn't be saved. Is the disk full?";
         switch (step) {
         case "offline": return "The download can't be reached right now. It goes on by itself.";
         case "space": return "There wasn't enough room on the disk for " + name + ".";
@@ -95,6 +100,9 @@ OwnPage {
         return (count / 1e9).toFixed(1) + " GB";
     }
 
+    // What a button was pressed for, a tier, "off" or "remove", until the answer shows that it is so.
+    property string wanted: ""
+
     // A button that was pressed turns gray or goes: the keyboard goes on from the marked one.
     function focusMarked() {
         for (let i = 0; i < choices.count; i++) {
@@ -106,6 +114,7 @@ OwnPage {
     function choose(tier) {
         const keyboard = apply.activeFocus;
         picked = "";
+        wanted = tier;
         now = Object.assign({}, now, { choice: tier, step: tier === "off" ? "" : "checking", tier: tier });
         ask(program + " choose " + tier + "; " + program + " tiers; " + program + " state");
         if (keyboard)
@@ -113,8 +122,9 @@ OwnPage {
     }
 
     // A line of JSON for each question.
-    function answered(text) {
-        let state = null;
+    function answered(text, poll) {
+        // One answer that can't be read, while a download runs: the next one comes in a second.
+        let state = poll ? now : null;
         for (const line of text.trim().split("\n")) {
             let found = null;
             try {
@@ -126,6 +136,10 @@ OwnPage {
             else if (typeof found?.choice === "string")
                 state = found;
         }
+        if (!poll)
+            offer = offer ?? { tiers: [], disk: "unknown", recommended: "off", uses: [] };
+        if (wanted === "remove" ? state?.kept <= 1e6 : state?.choice === wanted || state?.step === "unfit")
+            wanted = "";
         // Done: which models are in use is in the other answer.
         const finished = atWork && state !== null && state.step === "";
         now = state;
@@ -141,7 +155,7 @@ OwnPage {
             if (!command.endsWith(" # " + page.asked))
                 return;
             page.busy = false;
-            page.answered(data.stdout);
+            page.answered(data.stdout, command.startsWith(page.program + " state"));
         }
     }
 
@@ -172,7 +186,8 @@ OwnPage {
 
         QQC2.Label {
             text: "It runs on this computer. Nothing you write or ask leaves it."
-                  + (page.offer?.uses?.length > 0 ? " It helps to " + page.offer.uses.join(", and to ") + "." : "")
+                  + (page.used ? " It helps to " + page.offer.uses.join(", and to ") + "."
+                     : page.offer?.tiers.length > 0 ? " Nothing in Vesper uses it at the moment." : "")
             wrapMode: Text.Wrap
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
@@ -201,33 +216,36 @@ OwnPage {
                         return;
                     }
                 }
-                model: [{ tier: "off", fits: "yes", room: true, download: 0 }].concat(page.tiers)
+                // Only their names: with anything that changes in it, every button would be made anew, and the
+                // keyboard focus would go with the old one.
+                model: ["off"].concat(page.tiers.map(tier => tier.tier))
                 QQC2.RadioButton {
                     id: choice
-                    required property var modelData
+                    required property string modelData
+                    readonly property var tier: page.tiers.find(tier => tier.tier === modelData) ?? { tier: modelData, fits: "yes", room: true, download: 0 }
                     required property int index
                     // One stop for Tab: the marked one, or Off if that isn't here any more.
-                    activeFocusOnTab: checked || modelData.tier === "off" && page.shown !== "off" && !page.tiers.some(tier => tier.tier === page.shown)
+                    activeFocusOnTab: checked || tier.tier === "off" && page.shown !== "off" && !page.tiers.some(tier => tier.tier === page.shown)
                     Keys.onReturnPressed: click()
                     Keys.onEnterPressed: click()
                     Keys.onUpPressed: choices.move(index, -1)
                     Keys.onDownPressed: choices.move(index, 1)
-                    readonly property bool best: modelData.tier !== "off" && modelData.tier === page.offer.recommended
-                    readonly property string details: !modelData.room && page.now?.ready !== modelData.tier ? "There isn't enough room on the disk for it."
-                        : modelData.fits === "unknown" ? "On your graphics card, if it has enough memory."
-                        : page.about[modelData.tier]
-                    objectName: "ai-" + modelData.tier
+                    readonly property bool best: tier.tier !== "off" && page.used && tier.tier === page.offer?.recommended
+                    readonly property string details: !tier.room && !(page.now?.choice === tier.tier && page.now.ready === tier.tier) ? "There isn't enough room on the disk for it."
+                        : tier.fits === "unknown" ? "On your graphics card, if it has enough memory."
+                        : page.about[tier.tier]
+                    objectName: "ai-" + tier.tier
                     // The chosen one can be chosen again, to try once more.
-                    enabled: modelData.room || modelData.tier === page.now?.choice
-                    checked: page.shown === modelData.tier
-                    text: page.names[modelData.tier] + (best ? "  ·  Recommended" : "")
-                          + (modelData.download > 0 ? "  ·  " + page.gigabytes(modelData.download) : "")
+                    enabled: tier.room || tier.tier === page.now?.choice
+                    checked: page.shown === tier.tier
+                    text: page.names[tier.tier] + (best ? "  ·  Recommended" : "")
+                          + (tier.download > 0 ? "  ·  " + page.gigabytes(tier.download) : "")
                     Accessible.description: details
                     Layout.fillWidth: true
                     // What is marked, whoever marked it: a click must not cut the button off from that.
                     onToggled: {
-                        page.picked = modelData.tier;
-                        checked = Qt.binding(() => page.shown === modelData.tier);
+                        page.picked = tier.tier;
+                        checked = Qt.binding(() => page.shown === tier.tier);
                     }
                     onVisualFocusChanged: if (visualFocus)
                         page.reveal(choice)
@@ -255,7 +273,7 @@ OwnPage {
             }
         }
         QQC2.Label {
-            visible: page.offer !== null && page.tiers.length === 0
+            visible: page.offer !== null && page.offer.tiers.every(tier => tier.fits === "no")
             text: page.offer?.tiers.length > 0 ? "This computer can't run it: " + page.offer.tiers[0].why + "."
                                                : "This computer couldn't be looked at, so there is nothing else to choose."
             wrapMode: Text.Wrap
@@ -338,13 +356,15 @@ OwnPage {
             id: remove
             objectName: "aiRemove"
             // Off keeps them, for somebody who only tries what it is like without.
-            visible: page.now !== null && page.now.choice === "off" && page.now.kept > 1e6
+            // So can what is left of one that was never finished.
+            visible: page.now !== null && (page.now.choice || "off") === "off" && page.now.kept > 1e6
             text: "Delete the Downloaded Files (" + page.gigabytes(page.now?.kept ?? 0) + ")"
             icon.name: "edit-delete"
             Layout.leftMargin: Kirigami.Units.largeSpacing
             onClicked: {
                 if (activeFocus)
                     page.focusMarked();
+                page.wanted = "remove";
                 page.ask(page.program + " remove; " + page.program + " tiers; " + page.program + " state");
             }
             Keys.onReturnPressed: click()

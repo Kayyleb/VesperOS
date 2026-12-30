@@ -150,11 +150,13 @@ Item {
                 compare(part("aiProgress").text, "Downloading Standard: 1.0 GB of 3.4 GB")
                 verify(!part("aiApply").enabled)
                 compare(app.activeFocusItem.objectName, "ai-standard", "the keyboard isn't lost with the button")
+                const marked = app.activeFocusItem
                 // It asks again by itself until it is done, then once more what is here, and no more.
                 put("ai.tiers", withBasic({}))
                 put("ai.state", aiState({ choice: "standard", ready: "standard", kept: 3380088480 }))
                 tryVerify(() => !page.atWork, 5000)
                 tryVerify(() => !page.busy && page.offer.tiers[0].download === 0, 5000)
+                verify(marked.activeFocus, "nor with the new numbers")
                 const before = asked().length
                 wait(1500)
                 compare(asked().length, before)
@@ -176,12 +178,20 @@ Item {
                 mouseClick(part("ai-off"))
                 verify(!part("aiApply").enabled)
                 verify(part("aiRemove").text.indexOf("1.9 GB") > 0)
+                // The first time it doesn't work.
+                mouseClick(part("aiRemove"))
+                tryVerify(() => !page.busy, 5000)
+                compare(page.trouble, "The files couldn't be deleted.")
                 put("ai.after", aiState({ choice: "off" }))
+                put("ai.tiers", someTiers)
                 part("aiRemove").forceActiveFocus(Qt.TabFocusReason)
                 keyClick(Qt.Key_Return)
                 compare(app.activeFocusItem.objectName, "ai-off")
                 tryVerify(() => !page.busy, 5000)
                 verify(asked().includes("remove") && !part("aiRemove").visible)
+                compare(page.trouble, "")
+                verify(part("ai-basic").text.indexOf("1.9 GB") > 0, "to be downloaded again")
+                compare(app.activeFocusItem.objectName, "ai-off")
             }
 
             function test_a_newer_model() {
@@ -265,12 +275,62 @@ Item {
 
             function test_the_last_of_two_choices_counts() {
                 openPage(someTiers, {}, { choice: "off" })
+                put("ai.basic", aiState({ choice: "basic", ready: "basic" }))
                 page.choose("basic")
                 page.choose("off")
-                for (let i = 0; i < 15; i++) {
+                for (let i = 0; i < 40; i++) {
                     compare(page.now.choice, "off")
                     wait(50)
                 }
+                verify(asked().includes("choose basic"))
+                run("{ rm \"$SETTINGS_TEST_DIR/ai.basic\"; }")
+            }
+
+            function test_what_could_not_be_saved() {
+                openPage(someTiers, { choice: "off" }, { choice: "off" })
+                page.choose("basic")
+                compare(page.trouble, "")
+                tryVerify(() => part("aiTrouble").visible, 5000)
+                compare(part("aiTrouble").text, "The choice couldn't be saved. Is the disk full?")
+                verify(part("ai-off").checked)
+            }
+
+            // A download that was stopped halfway, for one that then didn't fit.
+            function test_what_is_left_can_be_deleted() {
+                openPage(someTiers, { choice: "", kept: 900000000, step: "unfit", tier: "standard", why: "needs more" })
+                verify(part("aiRemove").visible && part("aiRemove").text.indexOf("0.9 GB") > 0)
+            }
+
+            // Chosen before, and what used AI is gone: nobody should download anything for nothing.
+            function test_nothing_uses_it() {
+                openPage(Object.assign(withBasic({}), { uses: [] }), { choice: "basic", ready: "basic" })
+                verify(part("ai-basic").checked && part("ai-off").visible && part("ai-standard") === null)
+                verify(texts(page).indexOf("Nothing in Vesper uses it at the moment.") > 0)
+                verify(texts(page).indexOf("can't run it") < 0)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !page.current, 5000)
+                openPage(Object.assign(withBasic({}), { uses: [] }), { choice: "off", ready: "basic" })
+                compare(part("ai-basic"), null)
+            }
+
+            function test_no_room_for_a_newer_one() {
+                openPage(withBasic({ download: 2000000000, newest: false, room: false }), { choice: "off", ready: "basic" })
+                verify(!part("ai-basic").enabled && part("ai-basic").Accessible.description.indexOf("enough room") > 0)
+            }
+
+            function test_one_answer_that_cannot_be_read() {
+                openPage(someTiers, { choice: "basic", step: "downloading", done: 1000000000, total: 1919986432, tier: "basic" })
+                put("ai.state", "")
+                wait(1500)
+                verify(page.atWork && !page.failed && part("ai-basic").checked)
+                put("ai.state", aiState({ choice: "basic", ready: "basic" }))
+                tryVerify(() => !page.atWork, 5000, "it goes on asking")
+            }
+
+            function test_the_computer_cannot_be_looked_at() {
+                openPage("", { choice: "off" })
+                verify(!page.failed && part("ai-off").checked)
+                verify(texts(page).indexOf("couldn't be looked at") > 0)
             }
 
             function test_a_small_window() {
