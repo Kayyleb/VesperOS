@@ -268,9 +268,10 @@ the page says "connected to a network", never "online".
   over: by itself Qt finds it there only with `dbus-x11` installed, which the image doesn't have.
   Limits, which the README states: Orca's own key commands may not work in every app (KWin
   has the accessibility keyboard interface they need on Wayland only from Plasma 6.4; trixie
-  has 6.3), and neither the question for the disk's passphrase nor the login screen speaks. On
-  while Vesper is installed, it is on at the first login of the installed system
-  (`keep-screen-reader`).
+  has 6.3), and the question for the disk's passphrase isn't spoken. On while Vesper is
+  installed, it is on at the installed system's first login screen and login
+  (`keep-screen-reader`). The login screen has its own Orca, which speaks no keys and opens no
+  windows (`vesper-theme`: `login-screen-reader`).
 - **Contrast and color:** colors come from the Vesper color schemes (Kirigami.Theme),
   which `make gen` already checks at 4.5:1. Preview cards and swatches come from a
   `Tokens.qml` written by the launcher's generator (`tools/gen/launcher.py`, extended

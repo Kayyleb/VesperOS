@@ -1,0 +1,61 @@
+#!/bin/sh
+# login-screen-reader start|toggle|remember
+#
+# The screen reader on the login screen. "toggle" (Meta+Alt+S there) turns Orca on or off and
+# remembers it; "start", when the login screen appears, turns it on if it was on last time;
+# "remember" has it on from the next login screen (the installer, keep-screen-reader).
+# Runs as the login screen's own account (sddm), so what it remembers is nobody's setting.
+#
+# Author: Kayyleb
+# Created: 2026-12-29
+# License: GPL-3.0-or-later
+set -eu
+
+unit=vesper-login-screen-reader
+custom=/usr/share/vesper/login-orca-customizations.py
+state=${XDG_STATE_HOME:-$HOME/.local/state}/vesper/login-screen-reader
+orca=${XDG_DATA_HOME:-$HOME/.local/share}/orca
+
+remember() {
+	mkdir -p "${state%/*}"
+	: >"$state"
+}
+
+# One from the login screen before may still be there, without a screen.
+off() {
+	systemctl --user stop "$unit" 2>/dev/null || :
+}
+
+# In a unit of its own: the login screen would wait for a program it started itself. After a login
+# Orca has lost its screen and doesn't end when asked, hence the time limit.
+on() {
+	off
+	mkdir -p "$orca"
+	# Without it Orca would open its windows here: rather no screen reader then.
+	[ -s "$custom" ]
+	ln -sf "$custom" "$orca/orca-customizations.py"
+	systemd-run --user --quiet --collect --unit="$unit" --property=TimeoutStopSec=2 \
+		--setenv=DISPLAY --setenv=XAUTHORITY orca
+}
+
+case ${1:-} in
+start)
+	[ ! -e "$state" ] || on
+	;;
+toggle)
+	if systemctl --user --quiet is-active "$unit"; then
+		rm -f "$state"
+		off
+	else
+		remember
+		on
+	fi
+	;;
+remember)
+	remember
+	;;
+*)
+	echo 'usage: login-screen-reader start|toggle|remember' >&2
+	exit 2
+	;;
+esac

@@ -2,8 +2,9 @@
 # 0160-login.hook.chroot
 #
 # Check the login screen (package vesper-theme: /usr/lib/sddm/sddm.conf.d/vesper.conf and
-# /usr/share/sddm/themes/vesper, whose files are links to Breeze's) in the built image, so a
-# missing theme, background or a competing theme setting fails the build.
+# /usr/share/sddm/themes/vesper, most of whose files are links to Breeze's) in the built image,
+# so a missing theme, background or a competing theme setting fails the build. So does a missing
+# part of its screen reader.
 #
 # Author: Kayyleb
 # Created: 2026-12-06
@@ -20,7 +21,11 @@ fail() {
 }
 
 [ -f "$theme/theme.conf" ] || fail "no $theme/theme.conf (package vesper-theme)"
-[ -f "$theme/Main.qml" ] || fail "Breeze SDDM theme missing (package sddm-theme-breeze)"
+[ -f "$theme/Main.qml" ] || fail "no $theme/Main.qml (package vesper-theme)"
+[ -f "$theme/BreezeMain.qml" ] || fail "Breeze SDDM theme missing (package sddm-theme-breeze)"
+[ -x "$root/usr/lib/vesper/login-screen-reader" ] || fail 'no /usr/lib/vesper/login-screen-reader'
+[ -s "$root/usr/share/vesper/login-orca-customizations.py" ] ||
+	fail 'no /usr/share/vesper/login-orca-customizations.py: Orca could open windows'
 bg=$(sed -n 's/^background=//p' "$theme/theme.conf")
 [ -n "$bg" ] || fail "no background= in $theme/theme.conf"
 # Without a slash in front it is a file in the theme's folder.

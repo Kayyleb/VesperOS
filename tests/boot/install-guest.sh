@@ -409,7 +409,7 @@ check_welcome() (
 )
 
 # $reader is "on" when it was on while the system was installed. It is then on now, at the first
-# login; and otherwise nothing of it is there.
+# login, and was on the login screen; and otherwise nothing of it is there.
 check_screen_reader() (
 	# It may start a little later than the desktop.
 	[ "${reader:-}" != on ] || wait_for "${READER_WAIT:-30}" pgrep -u "$user" -x orca >/dev/null
@@ -417,13 +417,18 @@ check_screen_reader() (
 	running=$?
 	[ "$running" -le 1 ] || wrong 'cannot tell whether the screen reader runs'
 	saved=$(read_all "$root/home/$user/.config/kaccessrc") || wrong 'cannot read its setting'
+	journal=$(journalctl -b --no-pager -o cat) && [ -n "$journal" ] || wrong 'cannot read the journal'
+	# What login-screen-reader starts; systemd notes it by the unit's name.
+	spoke=$(printf '%s\n' "$journal" | grep -c 'Started vesper-login-screen-reader\.service')
 	if [ "${reader:-}" = on ]; then
 		[ "$running" = 0 ] || wrong 'it was on during the installation and is off now'
 		owner=$(stat -c %U "$root/home/$user/.config" "$root/home/$user/.config/kaccessrc" | sort -u)
 		[ "$owner" = "$user" ] || wrong "its setting belongs to $owner"
+		[ "$spoke" -gt 0 ] || wrong 'the login screen came up without it'
 	else
 		[ "$running" = 1 ] || wrong 'it is on, and nobody turned it on'
 		nothing 'it is set to start' "$saved" '^Enabled=true$'
+		[ "$spoke" = 0 ] || wrong 'the login screen had it, and nobody turned it on'
 	fi
 )
 

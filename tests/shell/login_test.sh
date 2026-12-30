@@ -20,6 +20,8 @@ package=src/vesper-theme
 sddm_config=usr/lib/sddm/sddm.conf.d/vesper.conf
 theme_dir=usr/share/sddm/themes/vesper
 theme_config=$theme_dir/theme.conf
+reader=usr/lib/vesper/login-screen-reader
+orca=usr/share/vesper/login-orca-customizations.py
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
@@ -82,8 +84,9 @@ echo 'PASS: obsolete etc/sddm.conf.d/vesper.conf is absent'
 
 # The rest of the theme is links to Breeze's files (tests/packages/vesper-theme.sh compares
 # them with the real ones and shows the greeter).
-grep -qx "$(echo $theme_dir | sed 's/vesper$/breeze/')/Main.qml $theme_dir/Main.qml" "$package/debian/links" ||
+grep -qx "$(echo $theme_dir | sed 's/vesper$/breeze/')/Main.qml $theme_dir/BreezeMain.qml" "$package/debian/links" ||
     fail "the package must link Breeze's Main.qml"
+grep -q '^BreezeMain {' "$package/$theme_dir/Main.qml" || fail "Vesper's Main.qml must be Breeze's page"
 grep -Eq '^ sddm-theme-breeze,$' "$package/debian/control" || fail 'the package must depend on sddm-theme-breeze'
 echo 'PASS: the vesper theme uses Breeze'
 
@@ -95,7 +98,11 @@ case $background in /*) ;; *) background=/$theme_dir/$background ;; esac
 mkdir -p "$base/${sddm_config%/*}" "$base/etc/sddm.conf.d" "$base/$theme_dir" "${base}${background%/*}"
 cp "$package/$sddm_config" "$base/$sddm_config"
 cp "$package/$theme_config" "$base/$theme_config"
-printf 'Item {}\n' >"$base/$theme_dir/Main.qml"
+mkdir -p "$base/usr/lib/vesper" "$base/usr/share/vesper"
+cp "$package/$theme_dir/Main.qml" "$base/$theme_dir/Main.qml"
+printf 'Item {}\n' >"$base/$theme_dir/BreezeMain.qml"
+cp "$package/$reader" "$base/$reader"
+cp "$package/$orca" "$base/$orca"
 printf 'wallpaper fixture\n' >"$base$background"
 
 new_root() {
@@ -129,7 +136,19 @@ check_hook 'complete login fixture succeeds'
 
 new_root missing-main
 rm "$root/$theme_dir/Main.qml"
-check_hook 'missing Main.qml fails and names the Breeze package' 'sddm-theme-breeze'
+check_hook 'missing Main.qml fails and names our package' 'vesper-theme'
+
+new_root missing-breeze
+rm "$root/$theme_dir/BreezeMain.qml"
+check_hook "missing Breeze page fails and names Breeze's package" 'sddm-theme-breeze'
+
+new_root missing-reader
+chmod -x "$root/$reader"
+check_hook 'a screen reader helper that cannot run fails' "$reader"
+
+new_root missing-orca-settings
+rm "$root/$orca"
+check_hook "missing settings for the login screen's Orca fail" "$orca"
 
 new_root missing-setting
 sed '/^background=/d' "$base/$theme_config" >"$root/$theme_config"

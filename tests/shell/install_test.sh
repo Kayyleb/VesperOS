@@ -928,6 +928,7 @@ case "$tool $*" in
     echo /dev/zram0
     if fault plain-swap; then echo /dev/vda3; elif ! fault no-swap; then echo /swapfile; fi ;;
 'journalctl '*) if fault asked-again; then echo 'Please unlock disk vda3_crypt'; elif fault journal-secret; then echo 'got word5ecret'; else echo 'nothing'; fi
+    [ -z "${LOGIN_SPOKE:-}" ] || echo 'Started vesper-login-screen-reader.service - [systemd-run] /bin/orca.'
     ! fault no-journal ;;
 'grep -rlF '*) echo 'grep: /var/log/x: Input/output error' >&2; exit 2 ;; # only with the fault grep-fails
 'efibootmgr ')
@@ -1121,10 +1122,12 @@ broken no_secrets 'there is no /var/log' 'mv var/log var/logs'
 broken encryption 'no initrd' 'mv boot/initrd.img-6.12 boot/other'
 broken encryption 'in /crypto_keyfile.bin' 'touch crypto_keyfile.bin'
 new_guest
-said=$(answer screen_reader reader=on GUEST_FAULT=reader)
+said=$(answer screen_reader reader=on GUEST_FAULT=reader LOGIN_SPOKE=yes)
 [ "$said" = 'ok: screen_reader' ] || fail "the screen reader stayed on: $said"
 bad screen_reader 'is off now' reader=on READER_WAIT=1
-said=$(answer screen_reader reader=on GUEST_FAULT=reader READER_OWNER=root)
+bad screen_reader 'came up without it' reader=on GUEST_FAULT=reader
+bad screen_reader 'the login screen had it' LOGIN_SPOKE=yes
+said=$(answer screen_reader reader=on GUEST_FAULT=reader LOGIN_SPOKE=yes READER_OWNER=root)
 case $said in 'bad: screen_reader: its setting belongs to root'*) ;; *) fail "a setting of root's: $said" ;; esac
 broken screen_reader 'set to start' "mkdir home/tester/.config; printf '[ScreenReader]\nEnabled=true\n' >home/tester/.config/kaccessrc"
 broken installer_gone '/usr/lib/vesper/keep-screen-reader' 'touch usr/lib/vesper/keep-screen-reader'

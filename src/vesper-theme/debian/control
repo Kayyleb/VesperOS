@@ -15,14 +15,19 @@ Rules-Requires-Root: no
 Package: vesper-theme
 Architecture: all
 # What the themes name: Breeze's cursors, widgets and window frames, the login screen the
-# "vesper" one is made of, the font and the icons. The desktop layout also puts Vesper's
+# "vesper" one is made of and what it starts the screen reader with, the font and the icons. The desktop layout also puts Vesper's
 # launcher in the dock; that isn't a package yet.
 Depends:
  breeze,
  fonts-inter,
+ qml6-module-org-kde-plasma-plasma5support,
+ qml6-module-qtquick,
  sddm-theme-breeze,
  vesper-icons-fluent,
  ${misc:Depends},
+# What the login screen speaks with (/usr/lib/vesper/login-screen-reader).
+Recommends:
+ orca,
 Description: Vesper's look for KDE Plasma
  The Vesper Light and Vesper Dark global themes with their dock and top bar,
  ten color schemes, the Plasma theme, the wallpapers and the login screen.
