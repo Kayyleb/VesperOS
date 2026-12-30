@@ -188,7 +188,9 @@ Rules:
     `/boot/grub/grub.cfg` exists, and again on purge. Never `GRUB_DISTRIBUTOR`: the
     installer sets it, and grub's postinst picks the EFI folder from it. What the installer
     sets is in `/etc/default/grub.d/00calamares.cfg`. `/etc/default/grub` stays as GRUB's
-    package wrote it, so an update of it asks nothing.
+    package wrote it, so an update of it asks nothing. Without UEFI, `grub-pc` also has to know
+    the disk that GRUB is on, or its updates fail where nobody can answer; the installer fills
+    that in (`grub-package-disk.patch`, #281).
 - os-release (done): diverted by the package: `dpkg-divert --package vesper-branding
   --no-rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release` in `preinst`,
   kept on upgrade, removed in `postrm` on remove and on a failed first install

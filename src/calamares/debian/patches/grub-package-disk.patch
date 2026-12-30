@@ -1,0 +1,47 @@
+Description: Tell the grub-pc package which disk GRUB is on
+ On a computer without UEFI, Debian's package writes GRUB again at each update, to the disk in its
+ own settings. Calamares installs the package before there is a GRUB and then writes GRUB itself, so
+ the settings stay empty: an update asks, and where nobody can answer it fails.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-30
+
+--- a/src/modules/bootloader/main.py	2026-12-29 18:04:33
++++ b/src/modules/bootloader/main.py	2026-12-29 18:04:58
+@@ -603,8 +603,28 @@
+         # The input file /etc/default/grub should already be filled out by the
+         # grubcfg job module.
+         check_target_env_call([libcalamares.job.configuration["grubMkconfig"], "-o", output_file])
++
+ 
++def tell_grub_package(disk):
++    """
++    Writes the disk that GRUB is on into the settings of Debian's grub-pc package, which writes GRUB there
++    again at each update. The package was installed before there was a GRUB, so it doesn't know the
++    disk, and an update without anybody to ask would fail.
+ 
++    :param disk: The disk or partition, as grub-install got it
++    """
++    # The name that stays the same when a disk is added, chosen as the package does; or the plain one.
++    name = disk
++    links = "/dev/disk/by-id"
++    for link in sorted(os.listdir(links)) if os.path.isdir(links) else []:
++        if os.path.realpath(os.path.join(links, link)) == os.path.realpath(disk):
++            name = os.path.join(links, link)
++            break
++    answer = "grub-pc grub-pc/install_devices multiselect " + name + "\n"
++    if libcalamares.utils.target_env_call(["debconf-set-selections"], answer) != 0:
++        libcalamares.utils.warning("grub-pc doesn't know its disk " + name)
++
++
+ def run_grub_install(fw_type, partitions, efi_directory):
+     """
+     Runs grub-install in the target environment
+@@ -656,6 +676,7 @@
+                                    "--recheck",
+                                    "--force",
+                                    boot_loader["installPath"]])
++        tell_grub_package(boot_loader["installPath"])
+ 
+ 
+ def install_grub(efi_directory, fw_type):

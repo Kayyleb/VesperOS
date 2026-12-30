@@ -103,5 +103,51 @@ is 'quiet cryptdevice=UUID=2:luks-2 root=/dev/mapper/luks-2 loglevel=3|Vesper|y|
 settings nothing
 is 'quiet loglevel=3|Vesper||5'
 
+# Without UEFI: Debian's grub-pc package learns the disk that GRUB was written to, by the name that
+# stays the same. Otherwise its next update has to ask, and fails where nobody can answer.
+module=$(dpkg -L calamares | grep '/bootloader/main\.py$')
+mkdir -p /dev/disk/by-id
+: >/dev/testdisk
+: >/dev/otherdisk
+ln -s ../../otherdisk /dev/disk/by-id/ata-Other_1
+ln -s ../../testdisk /dev/disk/by-id/ata-Test_2
+ln -s ../../testdisk /dev/disk/by-id/wwn-0x2
+writes_grub() { # FIRMWARE DISK: the installer's step; what it runs, with debconf for real
+	echo PURGE | debconf-communicate grub-pc >/dev/null 2>&1 || :
+	python3 - "$module" "$1" "$2" >"$work/ran" <<'PY' || fail "the boot loader's step fails"
+import importlib.util, subprocess, sys, types
+module, firmware, disk = sys.argv[1:]
+values = {"bootLoader": {"installPath": disk or None}, "partitions": [{"mountPoint": "/", "fs": "ext4"}]}
+def run(command, stdin="", timeout=0):
+    print(*command)
+    return subprocess.run(command, input=stdin, text=True).returncode if command[0] == "debconf-set-selections" else 0
+lib = types.ModuleType("libcalamares")
+lib.job = types.SimpleNamespace(configuration={"grubInstall": "grub-install", "efiBootloaderId": "vesper"})
+lib.globalstorage = types.SimpleNamespace(value=values.get)
+lib.utils = types.ModuleType("libcalamares.utils")
+vars(lib.utils).update(target_env_call=run, check_target_env_call=run, debug=print, warning=print,
+                       gettext_path=lambda: None, gettext_languages=lambda: None)
+sys.modules.update({"libcalamares": lib, "libcalamares.utils": lib.utils})
+spec = importlib.util.spec_from_file_location("bootloader", module)
+step = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(step)
+step.run_grub_install(firmware, values["partitions"], "/boot/efi" if firmware == "efi" else None)
+PY
+	knows=$(echo GET grub-pc/install_devices | debconf-communicate grub-pc 2>/dev/null | sed -n 's/^0 //p')
+}
+writes_grub bios /dev/testdisk
+[ "$(cat "$work/ran")" = 'grub-install --target=i386-pc --recheck --force /dev/testdisk
+debconf-set-selections' ] || fail "the boot loader's step ran: $(cat "$work/ran")"
+[ "$knows" = /dev/disk/by-id/ata-Test_2 ] || fail "grub-pc knows: $knows"
+rm -r /dev/disk/by-id
+writes_grub bios /dev/testdisk
+[ "$knows" = /dev/testdisk ] || fail "without a lasting name grub-pc knows: $knows"
+# No boot loader wanted, and UEFI: nothing to tell.
+writes_grub bios ''
+[ ! -s "$work/ran" ] && [ -z "$knows" ] || fail "without a boot loader: $knows"
+writes_grub efi ''
+grep -q '^grub-install --target=.*-efi' "$work/ran" && ! grep -q debconf "$work/ran" || fail "with UEFI: $(cat "$work/ran")"
+rm -f /dev/testdisk /dev/otherdisk
+
 apt-get purge -y -qq calamares </dev/null >/dev/null 2>&1
 echo 'calamares: ok'
