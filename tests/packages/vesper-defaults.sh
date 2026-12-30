@@ -12,6 +12,7 @@ dir=$(cd "$1" && pwd)
 deb=$(ls "$dir"/vesper-defaults_*_all.deb)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
+export LC_ALL=C.UTF-8 # Else KDE's commands complain about the container's.
 work=$(mktemp -d)
 apt-get update -qq
 install() { apt-get install -y -qq --no-install-recommends "$@" </dev/null >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }; }
@@ -47,6 +48,51 @@ is plasmarc Theme name Vesper
 printf '[General]\nBrowserApplication=other.desktop\n' >"$work/config/kdeglobals"
 is kdeglobals General BrowserApplication other.desktop
 is kdeglobals KDE LookAndFeelPackage org.vesper.desktop.light
+
+# The screen reader, as the shortcut left it (dconf) and as KDE reads it at login (kaccessrc).
+# login: what Plasma does with the file before it starts a session.
+login() {
+	HOME=$work XDG_CONFIG_HOME=$work/config PATH=${1:-$PATH} /bin/sh -ec '. "$0" >/dev/null; echo on' \
+		/etc/xdg/plasma-workspace/env/vesper-screen-reader.sh >"$work/log" 2>&1 || :
+	[ "$(cat "$work/log")" = on ] || fail "the session would not start: $(cat "$work/log")"
+}
+left() {
+	mkdir -p "$work/config/dconf" "$work/keys"
+	printf '[org/gnome/desktop/a11y/applications]\nscreen-reader-enabled=%s\n' "$1" >"$work/keys/reader"
+	dconf compile "$work/config/dconf/user" "$work/keys"
+}
+reader() { is kaccessrc ScreenReader Enabled "$1"; }
+login
+[ ! -e "$work/config/kaccessrc" ] || fail 'a new account gets a setting for the screen reader'
+# Turned on by the installer (keep-screen-reader), before any session.
+printf '[ScreenReader]\nEnabled=true\n' >"$work/config/kaccessrc"
+login
+reader true
+left false
+login
+reader false
+touch -d '2001-01-01' "$work/config/kaccessrc"
+login
+[ -z "$(find "$work/config/kaccessrc" -newermt 2002-01-01)" ] || fail 'written again without a change'
+left true
+login
+reader true
+rm -r "$work/config/dconf"
+echo broken >"$work/config/dconf"
+login
+reader true
+# Without dconf, and with a kwriteconfig6 that can't write.
+login /nowhere
+rm "$work/config/dconf"
+left false
+mkdir "$work/broken"
+printf '#!/bin/sh\necho false\n' >"$work/broken/dconf"
+printf '#!/bin/sh\necho tried >>"%s/tried"\nexit 1\n' "$work" >"$work/broken/kwriteconfig6"
+chmod 755 "$work/broken/dconf" "$work/broken/kwriteconfig6"
+login "$work/broken"
+[ -s "$work/tried" ] || fail 'the setting was not even tried'
+reader true
+rm -r "$work/config/dconf" "$work/config/kaccessrc"
 
 systemd-analyze cat-config systemd/sleep.conf | grep -qx 'AllowHibernation=no' || fail 'hibernation is on'
 
