@@ -1,9 +1,10 @@
 #!/bin/sh
-# install-pair.sh ISO BESIDE-SHOTS REPLACE-SHOTS: the two install tests on disks that have
-# another system, at the same time, which saves ten minutes. In BESIDE-SHOTS go the pictures and
-# logs of the installation in room the other system gives up, in REPLACE-SHOTS those of the one in
-# the place of a third system. Fails if either fails; both are always waited for, and stopped if
-# this is stopped. After 40 minutes each is told to end, while there is still time for its pictures.
+# install-pair.sh [--bios] ISO SHOTS OTHER-SHOTS: two install tests at the same time, which saves
+# ten minutes. In SHOTS go the pictures and logs of the first one, in OTHER-SHOTS the other's.
+#   --bios     on an empty disk: the first with UEFI, the other without it
+#   otherwise  on disks that have another system: the first in room that it gives up, the other in
+#              the place of a third system
+# Fails if either fails; both are always waited for, and stopped if this is stopped. After 40 minutes each is told to end, while there is still time for its pictures.
 #
 # INSTALL_TEST (default install-test.sh beside this script) is what runs, and INSTALL_LIMIT
 # (default 2400) its seconds; the tests use both.
@@ -12,10 +13,15 @@
 # Created: 2026-12-28
 # License: GPL-3.0-or-later
 set -u
-[ $# = 3 ] || { echo "usage: $0 ISO BESIDE-SHOTS REPLACE-SHOTS" >&2; exit 2; }
+one=--beside other=--replace one_is='beside another system' other_is='in the place of an old Linux'
+if [ "${1:-}" = --bios ]; then
+	one='' other=--bios one_is='with UEFI' other_is='without UEFI'
+	shift
+fi
+[ $# = 3 ] || { echo "usage: $0 [--bios] ISO SHOTS OTHER-SHOTS" >&2; exit 2; }
 test=${INSTALL_TEST:-$(dirname "$0")/install-test.sh}
 log=$(mktemp "${TMPDIR:-/tmp}/install-pair.XXXXXX") || exit 1
-beside='' replace='' guard=''
+first='' second='' guard=''
 trap 'rm -f "$log"; [ -z "$guard" ] || kill "$guard" 2>/dev/null' EXIT
 
 # after SECONDS SIGNAL PID...: not timeout, which passes signals on in one version and not in
@@ -36,15 +42,15 @@ after() {
 stop() {
 	[ -z "$guard" ] || kill "$guard" 2>/dev/null
 	guard=''
-	if [ -n "$beside$replace" ]; then
+	if [ -n "$first$second" ]; then
 		# shellcheck disable=SC2086 # one or two numbers
-		kill -TERM $beside $replace 2>/dev/null
+		kill -TERM $first $second 2>/dev/null
 		# shellcheck disable=SC2086
-		after 60 KILL $beside $replace &
+		after 60 KILL $first $second &
 		guard=$!
 		trap '' HUP INT TERM # not before: what is started then can't be ended by TERM
 		# shellcheck disable=SC2086
-		wait $beside $replace
+		wait $first $second
 	fi
 	cat "$log"
 	echo 'install-pair: interrupted, or not done in time' >&2
@@ -52,18 +58,18 @@ stop() {
 }
 trap stop HUP INT TERM
 
-sh "$test" --replace "$1" "$3" >"$log" 2>&1 &
-replace=$!
-sh "$test" --beside "$1" "$2" &
-beside=$!
+sh "$test" "$other" "$1" "$3" >"$log" 2>&1 &
+second=$!
+sh "$test" ${one:+"$one"} "$1" "$2" &
+first=$!
 after "${INSTALL_LIMIT:-2400}" TERM $$ &
 guard=$!
 code=0
-wait "$beside" || { code=$?; echo "install-pair: beside another system: exit $code" >&2; }
+wait "$first" || { code=$?; echo "install-pair: $one_is: exit $code" >&2; }
 # Its words come after the other's, not mixed with them.
 status=0
-wait "$replace" || status=$?
-echo '--- in the place of an old Linux:'
+wait "$second" || status=$?
+echo "--- $other_is:"
 cat "$log"
-[ "$status" = 0 ] || { code=$status; echo "install-pair: in the place of another system: exit $status" >&2; }
+[ "$status" = 0 ] || { code=$status; echo "install-pair: $other_is: exit $status" >&2; }
 exit "$code"

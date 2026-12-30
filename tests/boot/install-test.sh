@@ -2,7 +2,7 @@
 # install-test.sh
 #
 # Install Vesper as a person would, and start it from the disk.
-# Usage: tests/boot/install-test.sh [--beside|--replace] ISO OUTDIR
+# Usage: tests/boot/install-test.sh [--beside|--replace|--bios] ISO OUTDIR
 #
 # 1. The ISO starts in QEMU (UEFI) with an empty disk and no network. "Install Vesper" in
 #    Welcome is pressed, and the installer is driven by keyboard through all its pages: Erase
@@ -31,6 +31,10 @@
 # With --replace that disk also has an old Linux, and "Replace a partition" is chosen: that
 # partition is picked, and Vesper takes its place. C: must keep its size. The rest is the same.
 #
+# With --bios the machine has no UEFI, like computers from before about 2012. Then the disk has no EFI
+# partition, and GRUB is at its start. install-guest.sh also lets GRUB's package write it again, as
+# an update does when nobody can answer it, and the machine must still start after that.
+#
 # Name, password and passphrase are made up for each run, and typed from a file that is
 # deleted at the end. OUTDIR is public in CI, and so is the log. So while it runs this prints
 # only its own words, no picture is taken while a password could be seen, and OUTDIR is filled
@@ -38,7 +42,7 @@
 # secret is in any of it. The password is typed only at the login screen, and a second time
 # only after SDDM has refused it.
 #
-# Not tried here: real firmware, Secure Boot, BIOS, other languages and keyboards, a network
+# Not tried here: real firmware, Secure Boot, another system without UEFI, other languages and keyboards, a network
 # during the install, an encrypted partition replaced, one of the old system kept for /home, its
 # folder on the EFI partition and its entry in the firmware, real Windows (BitLocker, a disk it has not let go
 # of), more than one kernel. It needs /dev/kvm: without it an install takes hours.
@@ -61,6 +65,7 @@ neighbour=${INSTALL_TEST_NEIGHBOUR:-$here/install-neighbour.sh}
 kvm=${INSTALL_TEST_KVM:-/dev/kvm}
 beside= # another system is on the disk and stays there
 replace= # and Vesper takes the place of a third one
+bios= # the machine has no UEFI
 choice='Config::Erase "erase"'
 # What install-guest.sh must have checked on the installed system. Its own list says what it
 # does; this one says what counts, so that neither can lose a check alone.
@@ -239,13 +244,19 @@ UNIT
 	) || fail 'cannot prepare the unit'
 	wants=$(printf '[Unit]\nWants=vesper-install-test.service\n' |
 		python3 -I -c 'import base64, sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')
+	if [ -n "$bios" ]; then
+		# With a serial number, as real disks have, so that it has a name that stays the same.
+		set -- "$@" -drive file=disk.qcow2,format=qcow2,if=none,id=disk,cache=unsafe,discard=unmap \
+			-device virtio-blk-pci,drive=disk,serial=install-test
+	else
+		set -- "$@" -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
+			-drive if=pflash,format=raw,file=vars.fd \
+			-drive file=disk.qcow2,format=qcow2,if=virtio,cache=unsafe,discard=unmap
+	fi
 	started=$(now)
 	shot_due=$((started + 30))
 	from=0
 	qemu-system-x86_64 "$@" -enable-kvm -cpu host -machine q35 -m 4096 -smp 4 \
-		-drive "if=pflash,format=raw,readonly=on,file=$firmware" \
-		-drive if=pflash,format=raw,file=vars.fd \
-		-drive file=disk.qcow2,format=qcow2,if=virtio,cache=unsafe,discard=unmap \
 		-vga none -device virtio-vga,xres=1280,yres=800 -device virtio-keyboard-pci \
 		-display none -no-reboot \
 		-monitor "unix:$phase.sock,server=on,wait=off" \
@@ -497,7 +508,7 @@ users() {
 
 # The plan Calamares logged for its Summary page: this disk and no other, a new EFI partition
 # (or the one that is there, as it is), an unencrypted /boot, and everything else encrypted the
-# way GRUB can't open. Of the other system nothing is formatted or mounted. An old Linux isn't in
+# way GRUB can't open. Without UEFI there is no EFI partition. Of the other system nothing is formatted or mounted. An old Linux isn't in
 # the plan any more: the two new ones have its place.
 check_plan() {
 	planned=$(plain <"$tmp/calamares.raw" | python3 -I -c '
@@ -513,14 +524,14 @@ for block in text.split("mapping for ")[1:]:
     if row[2] != "unknown":
         found.append(row)
 want = [["", "/boot", "ext4", "ext4", "true"], ["", "/", "ext4", "luks2", "true"]]
-if sys.argv[1:]:
+if sys.argv[1:] == ["beside"]:
     want = [["/dev/vda1", "/boot/efi", "fat32", "fat32", "false"], ["/dev/vda3", "", "ntfs", "ntfs", "false"],
             *want, ["/dev/vda4", "", "ntfs", "ntfs", "false"]]
-else:
+elif sys.argv[1:] != ["bios"]:
     want = [["", "/boot/efi", "fat32", "fat32", "true"], *want]
 if disks != ["/dev/vda"] or found != want:
     print(f"the installer plans {found} on {disks}")
-' ${beside:+beside} 2>&1)
+' ${beside:+beside} ${bios:+bios} 2>&1)
 	[ -z "$planned" ] || fail 'the plan on the Summary page is not the one asked for (calamares.txt)' "$planned"
 }
 
@@ -538,12 +549,11 @@ neighbour_starts() {
 case ${1:-} in
 --beside) beside=yes choice='Config::Alongside "alongside"' ;;
 --replace) beside=yes replace=yes choice='Config::Replace "replace"' ;;
+--bios) bios=yes required="$required grub_update" ;;
 esac
-if [ -n "$beside" ]; then
-	required="$required neighbour"
-	shift
-fi
-if [ $# != 2 ] || [ ! -f "$1" ] || [ -z "$2" ]; then fail 'usage: install-test.sh [--beside|--replace] ISO OUTDIR'; fi
+[ -z "$beside" ] || required="$required neighbour"
+[ -z "$beside$bios" ] || shift
+if [ $# != 2 ] || [ ! -f "$1" ] || [ -z "$2" ]; then fail 'usage: install-test.sh [--beside|--replace|--bios] ISO OUTDIR'; fi
 for tool in qemu-system-x86_64 qemu-img python3; do
 	command -v "$tool" >/dev/null || fail "$tool is missing"
 done
@@ -560,9 +570,9 @@ for suffix in _4M ''; do
 		break
 	fi
 done
-[ -n "$firmware" ] || fail 'no UEFI firmware (package ovmf)'
+[ -n "$firmware$bios" ] || fail 'no UEFI firmware (package ovmf)'
 tmp=$(mktemp -d) && chmod 700 "$tmp" && cd "$tmp" && mkdir public || fail 'no temporary directory'
-cp "$vars" vars.fd && chmod u+w vars.fd && ln -s "$iso" live.iso || fail 'cannot prepare the machine'
+{ [ -n "$bios" ] || { cp "$vars" vars.fd && chmod u+w vars.fd; }; } && ln -s "$iso" live.iso || fail 'cannot prepare the machine'
 : >guest-neighbour
 if [ -n "$beside" ]; then
 	sh "$neighbour" ${replace:+--old} disk.img guest-neighbour says && [ -s guest-neighbour ] && [ "$(wc -l <says)" -eq 2 ] &&
@@ -629,11 +639,12 @@ await_end 180 ret || fail 'the machine did not restart after the installer'
 note "live: restarted after $(since) s"
 
 cat typed guest-neighbour >>guest-values
+echo "bios=$bios" >>guest-values
 # A network that leads nowhere, so that what listens once there is one does it here.
 start_machine installed installed-profile -fw_cfg name=opt/org.vesper.boot-profile,string=1 \
 	-nic user,model=virtio-net-pci,restrict=on \
 	-smbios type=11,value=io.systemd.credential:vesper.boot-profile=1
-need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
+[ -n "$bios" ] || need 90 installed-serial 'BdsDxe: starting Boot[0-9A-F]+ "vesper" from HD\(1,GPT.*\\EFI\\vesper\\shimx64\.efi' \
 	"the firmware did not start Vesper's own entry (installed-serial.txt)"
 settled 120 || fail 'the installed system did not ask for the passphrase'
 note "installed: asks for the passphrase after $(since) s"
@@ -721,5 +732,17 @@ if [ -n "$beside" ]; then
 	cp "$vars" vars.fd || fail 'cannot reset the firmware'
 	neighbour_starts forgotten
 	! plain <forgotten-serial.raw | grep -aEq 'BdsDxe: starting Boot[0-9A-F]+ "vesper"' || fail 'the firmware has not forgotten Vesper'
+fi
+if [ -n "$bios" ]; then
+	# Text that stands still could also be GRUB's rescue prompt, so the disk is opened as well.
+	start_machine updated updated-third -nic none
+	settled 120 || fail 'it does not start any more after GRUB was written again'
+	shot updated
+	private=yes
+	secret passphrase
+	keys ret
+	need 180 updated-status '^on: installed$' 'it does not start any more after GRUB was written again (updated picture)'
+	stop_machine
+	note "updated: started after $(since) s"
 fi
 reason='pass, installed and started from the disk'

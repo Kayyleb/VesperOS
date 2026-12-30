@@ -290,12 +290,12 @@ jobs:
       - name: Check the firewall and AppArmor in the booted image
         run: sh tests/boot/check-privacy.sh boot-shots/boot-profile.txt
 
-      # The installer on an empty disk, encrypted, and the installed system from there. In this
-      # job, because the ISO must not leave the runner (see above).
+      # The installer on an empty disk, encrypted, and the installed system from there: with UEFI and
+      # without, at the same time. In this job, because the ISO must not leave the runner (see above).
       - name: Install to a disk and start from it
         if: needs.check.outputs.install == 'yes'
         timeout-minutes: 45
-        run: sh tests/boot/install-test.sh "$(ls -1 *.iso | head -n 1)" install-shots
+        run: sh tests/boot/install-pair.sh --bios "$(ls -1 *.iso | head -n 1)" install-shots bios-shots
 
       - name: Upload the install test's screenshots and logs
         if: always() && needs.check.outputs.install == 'yes'
@@ -303,6 +303,15 @@ jobs:
         with:
           name: install-shots
           path: install-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the screenshots and logs of the one without UEFI
+        if: always() && needs.check.outputs.install == 'yes'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bios-shots
+          path: bios-shots/
           if-no-files-found: ignore
           retention-days: 14
 

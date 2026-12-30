@@ -145,6 +145,9 @@ def start():
     kept = {("nvram" if drive.get("if") == "pflash" else "disk"): str(Path.cwd() / drive["file"])
             for drive in drives if drive.get("readonly") != "on" and drive.get("snapshot") != "on"}
     state["nvram"], state["disk"] = kept.get("nvram"), kept.get("disk")
+    state["bios"] = not any(drive.get("if") == "pflash" for drive in drives)
+    if state["bios"]:  # The disk needs its device, and a serial number.
+        assert "virtio-blk-pci,drive=disk,serial=install-test" in options(args, "-device"), "no disk"
     # The guest runs the script that a unit from SMBIOS names, if fw_cfg has it.
     given = dict(option.removeprefix("name=").split(",", 1) for option in options(args, "-fw_cfg"))
     units = {}
@@ -186,6 +189,12 @@ def start():
     if not installed or not installed.get("password"):
         write("serial", "BdsDxe: No bootable option or device was found.")
         state["page"] = "dead"
+        return
+    if state["bios"]:  # It says nothing of its own on the serial port.
+        if fault == "no-question" or fault == "update-blank" and state["starts"] >= 3:
+            state["lines"] = 0
+        if fault == "update-breaks" and state["starts"] >= 3:  # GRUB's rescue prompt
+            state["page"], state["lines"] = "dead", 2
         return
     vesper = '"vesper" from HD(1,GPT,0F2C,0x1000,0x96000)/\\EFI\\vesper\\shimx64.efi'
     other = '"UEFI Misc Device" from PciRoot(0x0)/Pci(0x4,0x0)'
@@ -250,6 +259,8 @@ def later():
         answers.remove("ok: neighbour")
     if fault == "bad-neighbour":
         answers[answers.index("ok: neighbour")] = "bad: neighbour: changed partition"
+    if fault == "update-fails":
+        answers[answers.index("ok: grub_update")] = "bad: grub_update: the update fails"
     if fault == "alignment":
         tell("| not aligned: /sys/class/block/vda5/start 12345")
     tell(*answers)
@@ -271,6 +282,8 @@ def plan():
     rows = [("", "unknown", "unknown", "false"), ("/boot/efi", "fat32", "fat32", "true"),
             ("/boot", "ext4", "luks2" if fault == "closed-boot" else "ext4", "true"),
             ("/", "ext4", {"plain": "ext4", "luks1": "luks"}.get(fault, "luks2" if state["confirmed"] else "ext4"), "true")]
+    if state["bios"] and fault != "efi-partition":
+        rows = [row for row in rows if row[0] != "/boot/efi"]
     if fault == "swap-partition":
         rows.append(("", "linuxswap", "luks2", "true"))
     devices = [""] * len(rows)
@@ -594,7 +607,7 @@ run() {
     simulator=$!
     status=0
 	env PATH="$work/bin:$PATH" OVMF_DIR="$work/ovmf" INSTALL_TEST_HMP="$SIM/machine.py" FAULT= LOST= "$@" \
-		INSTALL_TEST_NEIGHBOUR="$work/neighbour" INSTALL_TEST_KVM="$work/kvm" sh "${harness:-$repo/tests/boot}/install-test.sh" ${beside:+--beside} ${replace:+--replace} "$work/a vesper.iso" "$work/shots" >"$work/said" 2>&1 || status=$?
+		INSTALL_TEST_NEIGHBOUR="$work/neighbour" INSTALL_TEST_KVM="$work/kvm" sh "${harness:-$repo/tests/boot}/install-test.sh" ${beside:+--beside} ${replace:+--replace} ${bios:+--bios} "$work/a vesper.iso" "$work/shots" >"$work/said" 2>&1 || status=$?
 	kill "$simulator"
 	wait "$simulator" 2>/dev/null || :
 	simulator=
@@ -923,9 +936,19 @@ case "$tool $*" in
 'dpkg --audit') if fault audit; then echo 'packages are only half configured'; fi ;;
 'apt-get check') ! fault apt ;;
 'findmnt -nro SOURCE /') if fault no-findmnt; then exit 1; elif fault plain-root; then echo /dev/vda2; else echo /dev/mapper/luks-1; fi ;;
-'findmnt -nro FSTYPE /boot/efi') echo vfat ;;
+'findmnt -nro FSTYPE /boot/efi') if [ -z "${bios:-}" ] || fault has-efi; then echo vfat; fi ;;
 'findmnt -nro FSTYPE /boot') if ! fault no-boot; then echo ext4; fi ;;
-'lsblk -ndpo PKNAME /dev/vda5') echo /dev/vda ;;
+'lsblk -ndpo PKNAME /dev/vda'[25]) echo /dev/vda ;;
+'dpkg-query -W -f=${db:Status-Status} grub-pc') if fault no-grub-pc; then printf config-files; else printf installed; fi ;;
+'debconf-show grub-pc')
+    printf '%s\n' '  grub-pc/install_devices_empty: false' '* grub2/linux_cmdline_default: quiet'
+    if fault untold; then echo '  grub-pc/install_devices:'; elif fault plain-name; then echo '* grub-pc/install_devices: /dev/vda'
+    elif fault other-disk; then echo '* grub-pc/install_devices: /dev/disk/by-id/virtio-other'
+    else echo '* grub-pc/install_devices: /dev/disk/by-id/virtio-install-test'; fi ;;
+'dpkg-reconfigure grub-pc')
+    [ "${DEBIAN_FRONTEND:-}" = noninteractive ] || exit 1
+    if fault update-fails; then echo 'You must correct your GRUB install devices'; exit 1; fi
+    fault writes-nothing || touch "$GUEST_ROOT/boot/grub/i386-pc/core.img" ;;
 'sfdisk --dump /dev/vda') cat "$GUEST_ROOT/dump" ;;
 'mount -t ntfs-3g -o ro /dev/vda'[34]' '*)
     case $6 in "$TMPDIR"/*) ;; *) exit 1 ;; esac
@@ -983,7 +1006,7 @@ esac
 SH
 chmod +x "$GUEST_BIN/stub"
 ln -s stub "$GUEST_BIN/stub-grep"
-for tool in sfdisk mount umount dpkg-query dpkg apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep id; do
+for tool in sfdisk mount umount dpkg-query dpkg dpkg-reconfigure apt-get findmnt lsblk swapon journalctl cryptsetup dmsetup lsinitramfs busctl du df efibootmgr debconf-show runuser timeout systemctl pgrep id; do
 	ln -s stub "$GUEST_BIN/$tool"
 done
 new_guest() {
@@ -1116,6 +1139,46 @@ broken grub_settings "cannot read the kernel's" ': >proc/cmdline'
 broken welcome 'counts as seen' 'mkdir home/tester/.config; echo Shown=1 >home/tester/.config/vesper-welcomerc'
 echo 'PASS: install-guest.sh notices each fault in a made-up system'
 
+# The same without UEFI.
+bios_guest() {
+	new_guest
+	rm -r "$guest/boot/efi"
+	mkdir -p "$guest/boot/grub/i386-pc" "$guest/dev/disk/by-id"
+	printf 'x\0GRUB \0y' >"$guest/dev/vda"
+	: >"$guest/dev/vdb"
+	ln -s ../../vda "$guest/dev/disk/by-id/virtio-install-test"
+	ln -s ../../vdb "$guest/dev/disk/by-id/virtio-other"
+	touch -t 202601010000 "$guest/boot/grub/i386-pc/core.img"
+	printf 'menuentry x {\n\tlinux /vmlinuz\n}\n' >"$guest/boot/grub/grub.cfg"
+}
+bios=yes
+export bios
+for name in boot_files grub_update; do
+	bios_guest
+	said=$(answer "$name")
+	[ "$said" = "ok: $name" ] || fail "a good system without UEFI: $said"
+done
+for case in 'boot_files:there is an EFI partition:has-efi' "boot_files:GRUB's package:no-grub-pc" 'boot_files:two more kernels need 244000:full-boot' \
+	'grub_update:nobody told it:untold' 'grub_update:writes to\: /dev/vda:plain-name' 'grub_update:and GRUB is on /dev/vda:other-disk' \
+	'grub_update:must correct your GRUB:update-fails' 'grub_update:did not write GRUB:writes-nothing'; do
+	bios_guest
+	rest=${case#*:}
+	bad "${case%%:*}" "$(printf %s "${rest%:*}" | tr -d '\\')" "GUEST_FAULT=${rest##*:}"
+done
+bios_guest
+echo Windows >"$guest/dev/vda"
+bad boot_files 'GRUB is not at the start'
+bios_guest
+echo 'cryptomount -u 1' >>"$guest/boot/grub/grub.cfg"
+bad boot_files 'GRUB would ask for the passphrase too'
+rm "$guest/boot/grub/grub.cfg"
+bad boot_files 'cannot read the boot menu'
+bios_guest
+mkdir -p "$guest/sys/firmware/efi"
+bad boot_files 'the machine has UEFI'
+unset bios
+echo 'PASS: install-guest.sh on a made-up system without UEFI'
+
 }
 
 files_test() {
@@ -1162,7 +1225,7 @@ if : | sh tests/boot/install-files.sh; then fail 'install-files.sh: no files'; f
 sh tests/boot/install-files.sh <"$work/matter" >"$work/covered"
 diff "$work/matter" "$work/covered" || fail 'install-files.sh leaves out the files above'
 flow=.github/workflows/build-iso.yml
-[ "$(grep -c "needs.check.outputs.install == 'yes'" "$flow")" = 6 ] && grep -q 'sh tests/boot/install-files.sh' "$flow" ||
+[ "$(grep -c "needs.check.outputs.install == 'yes'" "$flow")" = 7 ] && grep -q 'sh tests/boot/install-files.sh' "$flow" ||
 	fail 'build-iso.yml must ask install-files.sh'
 echo 'PASS: install-files.sh covers the installer, the boot loader and the login'
 }
@@ -1440,6 +1503,33 @@ beside_cases() {
     job caught_mutant install-guest.sh 's/sector % 2048/sector % 1/' 'sector 66510850' neighbour_guest grid
     job caught_mutant hmp.py 's/(True, False)/(False, True)/' AssertionError monitor_test qmp
 }
+bios_pass() {
+	bios=yes
+	passes "without UEFI (${1:-})" FAULT="${1:-}"
+	screenshots
+	set -- "$work/shots/"[0-9][0-9]-updated.png
+	[ -s "$1" ] || fail 'no picture after the update of GRUB'
+	kept_secret || fail 'a secret in the output or on the command line'
+	[ "$("$REAL_PYTHON" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["starts"])' "$SIM/state")" = 3 ] || fail 'it did not start once more'
+}
+bios_refused() {
+	bios=yes
+	refused "$1" "$2" 1
+}
+bios_cases() {
+    job bios_pass
+    job bios_pass refuse-once
+    job bios_refused update-fails 'the installed system is not as it should be'
+    job bios_refused update-breaks 'it does not start any more after GRUB was written again'
+    job bios_refused update-blank 'it does not start any more after GRUB was written again'
+    job bios_refused bad-check 'the installed system is not as it should be'
+    job bios_refused efi-partition 'the plan on the Summary page'
+    job bios_refused no-question 'did not ask for the passphrase'
+    job caught_mutant install-test.sh 's/required="[$]required grub_update"/:/' 'did not pass' bios_pass
+    job caught_mutant install-guest.sh '/checks="[$]checks grub_update"/d' 'did not pass' bios_pass
+    job caught_mutant install-test.sh '/^echo "bios=/d' 'did not pass' bios_pass
+    job caught_mutant install-test.sh "/need 180 updated-status/d" 'passes with the fault update-breaks' bios_refused update-breaks 'written again'
+}
 replace_cases() {
     for fault in normal high-bar low-bar drop-pass1 drop-pass2 drop-user-tab; do job replace_pass "$fault"; done
     job replace_refused no-replace 'did not take the choice Config::Replace'
@@ -1488,7 +1578,7 @@ job logged_in
 job slow_desktop
 job refused_password
 for leak in failure:calamares check:installed-status journal:installed-profile; do job leak_case "$leak"; done
-job mutant 'the plan on the Summary page' install-test.sh '/-drive file=disk\.qcow2/d'
+job mutant 'the plan on the Summary page' install-test.sh 's/-drive file=disk\.qcow2.*if=virtio.*//'
 job mutant '"Encrypt system" is not ticked from the start' install-test.sh 's/keys tab x backspace/keys tab backspace/'
 job mutant 'the plan on the Summary page' install-test.sh 's/^	shot encrypted$/	keys alt-c alt-c spc/'
 job mutant "did not start Vesper's own entry" install-test.sh 's/^\(	*\)start_machine installed /\1: >disk.qcow2; start_machine installed /'
@@ -1504,6 +1594,7 @@ job guest_test
 job files_test
 beside_cases
 replace_cases
+bios_cases
 }
 
 job() { printf '%s\n' "$@" ''; }

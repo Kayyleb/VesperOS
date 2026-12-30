@@ -7,6 +7,7 @@
 # disk. The harness puts these lines above it:
 #   user=...  password=...  passphrase=...   (the last two only for the installed system)
 #   neighbour_...=...   if there is another system on the disk (install-neighbour.sh)
+#   bios=yes            if the machine has no UEFI
 #
 # It only looks; the installer is driven by keyboard from outside. It answers on the second
 # serial port, a line each:
@@ -239,6 +240,22 @@ check_no_secrets() (
 	[ $? -eq 1 ] || wrong 'the passphrase or password is in the journal'
 )
 
+boot_disk() { lsblk -ndpo PKNAME "$(findmnt -nro SOURCE /boot)"; }
+
+# GRUB's package, as at an update that nobody can answer: it knows the disk, by a name that stays the
+# same, and writes GRUB there again. Only without UEFI. The harness starts the machine once more.
+check_grub_update() (
+	disk=$(boot_disk) && [ -n "$disk" ] || wrong 'cannot tell which disk this is'
+	known=$(debconf-show grub-pc | sed -n 's/^[* ]*grub-pc\/install_devices: //p')
+	case $known in /dev/disk/by-id/*) ;; *) wrong "grub-pc writes to: ${known:-nobody told it}" ;; esac
+	[ "$(readlink -f "$root$known")" = "$(readlink -f "$root$disk")" ] || wrong "grub-pc writes to $known, and GRUB is on $disk"
+	before=$(mktemp) || wrong 'no temporary file'
+	said=$(DEBIAN_FRONTEND=noninteractive dpkg-reconfigure grub-pc 2>&1 </dev/null) || wrong "the update fails: $said"
+	new=$(find "$root/boot/grub/i386-pc/core.img" -newer "$before")
+	rm "$before"
+	[ -n "$new" ] || wrong "it did not write GRUB: $said"
+)
+
 # EFI/BOOT is Vesper's whole set, and in its record. For check_boot_files.
 own_fallback() {
 	record=
@@ -258,13 +275,24 @@ own_fallback() {
 
 # As /usr/lib/vesper/efi-fallback describes: Vesper's entry was used, EFI/BOOT is Vesper's
 # (or all the other system's), GRUB's packages leave it alone, and a refresh changes nothing.
+# Without UEFI there is only GRUB at the start of the disk, and a package that can write it.
 check_boot_files() (
-	[ "$(findmnt -nro FSTYPE /boot/efi)" = vfat ] || wrong 'the EFI partition is not mounted'
 	# An update puts a kernel beside those that are there, and makes each initrd anew first.
 	need=$(du -ckL "$root"/boot/vmlinuz-* "$root"/boot/initrd.img-* | awk 'END { print 2 * $1 }') && [ "$need" -gt 0 ] ||
 		wrong 'cannot tell how big a kernel is'
 	free=$(df -kP "$root/boot" | awk 'NR == 2 { print $4 }') && [ -n "$free" ] || wrong 'cannot tell how much room /boot has'
 	[ "$free" -gt "$need" ] || wrong "/boot has $free KB free, and two more kernels need $need"
+	if [ -n "${bios:-}" ]; then
+		[ ! -e "$root/sys/firmware/efi" ] || wrong 'the machine has UEFI'
+		[ -z "$(findmnt -nro FSTYPE /boot/efi)" ] || wrong 'there is an EFI partition'
+		# The harness can't see GRUB's question here: it isn't on a serial port.
+		grep -q '^[[:space:]]*linux' "$root/boot/grub/grub.cfg" || wrong 'cannot read the boot menu'
+		! grep -q cryptomount "$root/boot/grub/grub.cfg" || wrong 'GRUB would ask for the passphrase too'
+		dd if="$root$(boot_disk)" bs=512 count=1 2>/dev/null | LC_ALL=C grep -aq GRUB || wrong 'GRUB is not at the start of the disk'
+		[ "$(dpkg-query -W -f='${db:Status-Status}' grub-pc)" = installed ] || wrong "GRUB's package for this machine is not installed"
+		return
+	fi
+	[ "$(findmnt -nro FSTYPE /boot/efi)" = vfat ] || wrong 'the EFI partition is not mounted'
 	efi=$root/boot/efi/EFI
 	# FAT doesn't tell upper and lower case apart, and Linux may show either.
 	folders=$(names "$efi") || wrong 'cannot read the EFI partition'
@@ -294,7 +322,7 @@ check_boot_files() (
 # the same, and Vesper's boot menu has it. Vesper lies in the room that C: gave up, so C:
 # ends sooner; or, with $neighbour_old, in the place of that partition, which is gone.
 check_neighbour() (
-	disk=$(lsblk -ndpo PKNAME "$(findmnt -nro SOURCE /boot)") && [ -n "$disk" ] || wrong 'cannot tell which disk this is'
+	disk=$(boot_disk) && [ -n "$disk" ] || wrong 'cannot tell which disk this is'
 	table=$(sfdisk --dump "$disk" | sed -n 's/^.*\([0-9]\) : /\1,/p' | tr -d ' ') && [ -n "$table" ] || wrong "cannot read the partitions of $disk"
 	said=$(printf '%s\n=\n%s\n' "$neighbour_table" "$table" | awk -F, -v old="${neighbour_old:-}" '
 		function size() { split($3, part, "="); return part[2] + 0 }
@@ -410,6 +438,7 @@ desktop() { pgrep -u "$user" -x plasmashell >/dev/null; }
 
 checks='identity accounts sudo installer_gone encryption no_secrets boot_files grub_settings packages welcome units'
 [ -z "${neighbour_table:-}" ] || checks="$checks neighbour"
+[ -z "${bios:-}" ] || checks="$checks grub_update"
 
 # Logins that SDDM has refused since the start.
 refusals() { journalctl -b -t sddm-helper --no-pager -o cat | grep -c 'pam_unix(sddm:auth): authentication failure'; }
