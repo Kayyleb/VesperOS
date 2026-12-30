@@ -1,0 +1,518 @@
+Description: The partition to install beside can be chosen with the keyboard
+ On the page of "Install alongside" and "Replace a partition" the bar took the keyboard, showed
+ nothing of it, and a typed "/" chose any partition, also those that a click can't. Now the arrows
+ choose a partition there, and the size in the bar below (Page Up and Page Down in larger steps,
+ Home and End for all there is), both show that they have the keyboard, and tell a screen reader
+ what is chosen. Pictures are passed over by Tab.
+ "Install alongside" keeps the partition and the size when the page is left and opened again,
+ both keep the chosen EFI system partition, and no size is less than what the partition holds.
+Author: Vesper <vesper@example.invalid>
+Forwarded: no
+Last-Update: 2026-12-29
+
+--- a/src/modules/partition/gui/ChoicePage.cpp
++++ b/src/modules/partition/gui/ChoicePage.cpp
+@@ -54,6 +54,7 @@
+ #include <QFutureWatcher>
+ #include <QLabel>
+ #include <QListView>
++#include <QTextDocumentFragment>
+ #include <QtConcurrent/QtConcurrent>
+ 
+ using Calamares::Partition::findPartitionByPath;
+@@ -449,6 +450,7 @@
+     {
+         m_lastSelectedDeviceIndex = m_drivesCombo->currentIndex();
+         m_bootLoaderChoice.forget();
++        m_efiChoice.clear();
+         showBootLoader();
+         m_config->setInstallChoice( m_config->initialInstallChoice() );
+         checkInstallChoiceRadioButton( m_config->installChoice() );
+@@ -498,8 +500,25 @@
+     cDebug() << "InstallChoice" << choice << Config::installChoiceNames().find( choice );
+     m_beforePartitionBarsView->selectionModel()->disconnect( SIGNAL( currentRowChanged( QModelIndex, QModelIndex ) ) );
+     auto priorSelection = m_beforePartitionBarsView->selectionModel()->currentIndex();
++    const qint64 priorSize = m_afterPartitionSplitterWidget ? m_afterPartitionSplitterWidget->splitPartitionSize() : -1;
+     m_beforePartitionBarsView->selectionModel()->clearSelection();
+     m_beforePartitionBarsView->selectionModel()->clearCurrentIndex();
++    // Maintain the selection for alongside, and the size. This needs the new splitter widget.
++    auto reselect = [ this, prior = QPersistentModelIndex( priorSelection ), priorSize ]
++    {
++        if ( m_config->installChoice() == InstallChoice::Alongside && prior.isValid()
++             && PartUtils::canBeResized(
++                 static_cast< Partition* >( prior.data( PartitionModel::PartitionPtrRole ).value< void* >() ),
++                 Logger::Once() ) )
++        {
++            m_beforePartitionBarsView->selectionModel()->setCurrentIndex( prior, QItemSelectionModel::Select );
++            if ( priorSize >= 0 )
++            {
++                m_afterPartitionSplitterWidget->resizeTo( priorSize );
++            }
++        }
++    };
++    const bool reverts = needsRevert();
+ 
+     switch ( choice )
+     {
+@@ -574,11 +593,12 @@
+                         QMutexLocker locker( &m_coreMutex );
+                         m_core->revertDevice( selectedDevice() );
+                     } ),
+-                [ this ]
++                [ this, reselect ]
+                 {
+                     // We need to reupdate after reverting because the splitter widget is
+                     // not a true view.
+                     updateActionChoicePreview( m_config->installChoice() );
++                    reselect();
+                     updateNextEnabled();
+                 },
+                 this );
+@@ -609,6 +629,10 @@
+     }
+     updateNextEnabled();
+     updateActionChoicePreview( choice );
++    if ( !reverts )
++    {
++        reselect();
++    }
+ }
+ 
+ void
+@@ -643,10 +667,12 @@
+ 
+     qint64 requiredStorageB = Calamares::GiBtoBytes( requiredStorageGB + 0.1 + 2.0 );
+ 
+-    m_afterPartitionSplitterWidget->setSplitPartition( part->partitionPath(),
+-                                                       qRound64( part->used() * 1.1 ),
+-                                                       part->capacity() - requiredStorageB,
+-                                                       part->capacity() / 2 );
++    // Never less than what is used, also not at first. canBeResized() asks for so much free space
++    // that maxSize is more than that, but the tenth on top may not fit any more.
++    const qint64 maxSize = part->capacity() - requiredStorageB;
++    const qint64 minSize = qMin( qRound64( part->used() * 1.1 ), maxSize );
++    m_afterPartitionSplitterWidget->setSplitPartition(
++        part->partitionPath(), minSize, maxSize, qMax( minSize, part->capacity() / 2 ) );
+ 
+     if ( m_isEfi )
+     {
+@@ -786,6 +812,8 @@
+         Partition* candidate = findPartitionByPath( { dev }, path );
+         if ( candidate )
+         {
++            cDebug() << "Install alongside leaves" << m_afterPartitionSplitterWidget->splitPartitionSize()
++                     << "bytes for" << path;
+             qint64 firstSector = candidate->firstSector();
+             qint64 oldLastSector = candidate->lastSector();
+             qint64 newLastSector
+@@ -1071,6 +1099,7 @@
+     case InstallChoice::Replace:
+     case InstallChoice::Alongside:
+         m_beforePartitionBarsView->setSelectionMode( QAbstractItemView::SingleSelection );
++        m_beforePartitionBarsView->setFocusPolicy( Qt::StrongFocus );
+         m_beforePartitionLabelsView->setSelectionMode( QAbstractItemView::SingleSelection );
+         break;
+     case InstallChoice::NoChoice:
+@@ -1166,6 +1195,7 @@
+                              .arg( Calamares::BytesToMiB( size ) )
+                              .arg( Calamares::BytesToMiB( sizeNext ) )
+                              .arg( Calamares::Branding::instance()->shortProductName() ) );
++                     m_afterPartitionSplitterWidget->setAccessibleName( sizeLabel->text() );
+                  } );
+ 
+         m_previewAfterFrame->show();
+@@ -1265,6 +1295,8 @@
+         efiLayout->addWidget( m_efiComboBox );
+         m_efiLabel->setBuddy( m_efiComboBox );
+         m_efiComboBox->hide();
++        // Only this signal means a person: the box also changes by itself.
++        connect( m_efiComboBox, &QComboBox::textActivated, this, [ this ]( const QString& path ) { m_efiChoice = path; } );
+         efiLayout->addStretch();
+     }
+ 
+@@ -1283,6 +1315,11 @@
+     }
+ 
+     m_beforePartitionBarsView->setSelectionMode( previewSelectionMode );
++    // The keyboard gets there only when there is something to choose
++    const bool canSelect = previewSelectionMode != QAbstractItemView::NoSelection;
++    m_beforePartitionBarsView->setFocusPolicy( canSelect ? Qt::StrongFocus : Qt::NoFocus );
++    m_beforePartitionBarsView->setPurpose(
++        canSelect ? QTextDocumentFragment::fromHtml( m_selectLabel->text() ).toPlainText() : QString() );
+     m_beforePartitionLabelsView->setSelectionMode( previewSelectionMode );
+ 
+     updateNextEnabled();
+@@ -1317,7 +1354,6 @@
+     {
+         m_efiComboBox->show();
+         m_efiLabel->setText( tr( "EFI system partition:", "@label" ) );
+-        const QString chosen = m_efiComboBox->currentText();
+         m_efiComboBox->clear();
+         for ( int i = 0; i < efiSystemPartitions.count(); ++i )
+         {
+@@ -1330,8 +1366,8 @@
+                 m_efiComboBox->setCurrentIndex( i );
+             }
+         }
+-        // Each plan comes by here. What was chosen before it stays.
+-        if ( const int i = m_efiComboBox->findText( chosen ); i >= 0 )
++        // Each plan comes by here, and each return to the page. What was chosen before stays.
++        if ( const int i = m_efiComboBox->findText( m_efiChoice ); i >= 0 && !m_efiChoice.isEmpty() )
+         {
+             m_efiComboBox->setCurrentIndex( i );
+         }
+@@ -1605,6 +1641,14 @@
+             cDebug() << "The plan for replace is not ready";
+             return false;
+         }
++        // Without both sizes, onLeave() would make no plan.
++        if ( m_config->installChoice() == InstallChoice::Alongside
++             && ( !m_afterPartitionSplitterWidget || m_afterPartitionSplitterWidget->splitPartitionSize() < 0
++                  || m_afterPartitionSplitterWidget->newPartitionSize() < 0 ) )
++        {
++            cDebug() << "No size for alongside";
++            return false;
++        }
+         break;
+     case InstallChoice::Erase:
+     case InstallChoice::Manual:
+@@ -1722,6 +1766,7 @@
+ ChoicePage::setLastSelectedDeviceIndex( int index )
+ {
+     m_bootLoaderChoice.forget();
++    m_efiChoice.clear();
+     m_lastSelectedDeviceIndex = index;
+     m_drivesCombo->setCurrentIndex( m_lastSelectedDeviceIndex );
+ }
+--- a/src/modules/partition/gui/ChoicePage.h
++++ b/src/modules/partition/gui/ChoicePage.h
+@@ -171,6 +171,7 @@
+     QPointer< PartitionSplitterWidget > m_afterPartitionSplitterWidget;
+     QPointer< QComboBox > m_bootloaderComboBox;
+     BootLoaderChoice m_bootLoaderChoice;
++    QString m_efiChoice;  // the EFI system partition that somebody chose, for each new box
+     QPointer< QLabel > m_efiLabel;
+     QPointer< QComboBox > m_efiComboBox;
+ 
+--- a/src/modules/partition/gui/PartitionBarsView.cpp
++++ b/src/modules/partition/gui/PartitionBarsView.cpp
+@@ -49,6 +49,7 @@
+     setFrameStyle( QFrame::NoFrame );
+     setSelectionBehavior( QAbstractItemView::SelectRows );
+     setSelectionMode( QAbstractItemView::SingleSelection );
++    setFocusPolicy( Qt::NoFocus );  // most of these are pictures; ChoicePage changes it
+ 
+     // Debug
+     connect( this,
+@@ -92,6 +93,16 @@
+     painter.save();
+     drawPartitions( &painter, partitionsRect, QModelIndex() );
+     painter.restore();
++
++    if ( hasFocus() )
++    {
++        // The second one, in the window's color, keeps it apart from the partitions' colors
++        painter.setBrush( Qt::NoBrush );
++        painter.setPen( QPen( palette().highlight().color(), 2 ) );
++        painter.drawRoundedRect( partitionsRect.adjusted( 1, 1, -1, -1 ), CORNER_RADIUS, CORNER_RADIUS );
++        painter.setPen( QPen( palette().window().color(), 2 ) );
++        painter.drawRoundedRect( partitionsRect.adjusted( 3, 3, -3, -3 ), CORNER_RADIUS, CORNER_RADIUS );
++    }
+ }
+ 
+ void
+@@ -389,10 +400,81 @@
+     this->canBeSelected = canBeSelected;
+ }
+ 
++/// Those that a click would select, from left to right
++QModelIndexList
++PartitionBarsView::selectableIndexes( const QModelIndex& parent ) const
++{
++    QModelIndexList indexes;
++    if ( !model() )
++    {
++        return indexes;
++    }
++    const auto items = computeItemsVector( parent ).first;
++    for ( const auto& item : items )
++    {
++        if ( canBeSelected( item.index ) )
++        {
++            indexes.append( item.index );
++        }
++        if ( m_nestedPartitionsMode == DrawNestedPartitions && model()->hasChildren( item.index ) )
++        {
++            indexes.append( selectableIndexes( item.index ) );
++        }
++    }
++    return indexes;
++}
++
+ QModelIndex
+-PartitionBarsView::moveCursor( CursorAction, Qt::KeyboardModifiers )
++PartitionBarsView::moveCursor( CursorAction action, Qt::KeyboardModifiers )
+ {
+-    return QModelIndex();
++    const QModelIndexList indexes = selectableIndexes( QModelIndex() );
++    if ( indexes.isEmpty() || selectionMode() == QAbstractItemView::NoSelection )
++    {
++        return QModelIndex();
++    }
++    const auto now = indexes.indexOf( currentIndex() );  // -1 for none
++    switch ( action )
++    {
++    case MoveLeft:
++    case MoveUp:
++        return now < 0 ? indexes.last() : indexes.at( qMax( now - 1, decltype( now )( 0 ) ) );
++    case MoveRight:
++    case MoveDown:
++        return indexes.at( qMin( now + 1, indexes.count() - 1 ) );
++    case MoveHome:
++        return indexes.first();
++    case MoveEnd:
++        return indexes.last();
++    default:
++        // MoveNext too: Qt asks for it when the keyboard only arrives here, and that chooses nothing.
++        return QModelIndex();
++    }
++}
++
++void
++PartitionBarsView::setPurpose( const QString& purpose )
++{
++    m_purpose = purpose;
++    setAccessibleDescription( purpose );
++    currentChanged( currentIndex(), QModelIndex() );
++}
++
++void
++PartitionBarsView::currentChanged( const QModelIndex& current, const QModelIndex& previous )
++{
++    QAbstractItemView::currentChanged( current, previous );
++    if ( !current.isValid() )
++    {
++        setAccessibleName( m_purpose );
++        return;
++    }
++    QStringList words { current.data( PartitionModel::OsproberNameRole ).toString() };
++    for ( int column : { PartitionModel::NameColumn, PartitionModel::SizeColumn, PartitionModel::FileSystemColumn } )
++    {
++        words.append( current.sibling( current.row(), column ).data().toString() );
++    }
++    words.removeAll( QString() );
++    setAccessibleName( words.join( QStringLiteral( ", " ) ) );
+ }
+ 
+ bool
+--- a/src/modules/partition/gui/PartitionBarsView.h
++++ b/src/modules/partition/gui/PartitionBarsView.h
+@@ -53,6 +53,9 @@
+ 
+     void setSelectionFilter( SelectionFilter canBeSelected );
+ 
++    /// What to choose here, for a screen reader; after a choice, it hears that instead
++    void setPurpose( const QString& purpose );
++
+ protected:
+     // QAbstractItemView API
+     QRegion visualRegionForSelection( const QItemSelection& selection ) const override;
+@@ -60,6 +63,9 @@
+     int verticalOffset() const override;
+     bool isIndexHidden( const QModelIndex& index ) const override;
+     QModelIndex moveCursor( CursorAction cursorAction, Qt::KeyboardModifiers modifiers ) override;
++    void currentChanged( const QModelIndex& current, const QModelIndex& previous ) override;
++    /// A typed letter chooses nothing: Qt would also take partitions that can't be selected
++    void keyboardSearch( const QString& ) override {}
+     void setSelection( const QRect& rect, QItemSelectionModel::SelectionFlags flags ) override;
+ 
+     void mouseMoveEvent( QMouseEvent* event ) override;
+@@ -85,6 +91,9 @@
+         QModelIndex index;
+     };
+     inline QPair< QVector< Item >, qreal > computeItemsVector( const QModelIndex& parent ) const;
++    QModelIndexList selectableIndexes( const QModelIndex& parent ) const;
++
++    QString m_purpose;
+     QPersistentModelIndex m_hoveredIndex;
+ };
+ 
+--- a/src/modules/partition/gui/PartitionLabelsView.cpp
++++ b/src/modules/partition/gui/PartitionLabelsView.cpp
+@@ -50,6 +50,7 @@
+     setFrameStyle( QFrame::NoFrame );
+     setSelectionBehavior( QAbstractItemView::SelectRows );
+     setSelectionMode( QAbstractItemView::SingleSelection );
++    setFocusPolicy( Qt::NoFocus );  // the bar beside it takes the keyboard, and has the same selection
+     this->setObjectName( "partitionLabel" );
+     setMouseTracking( true );
+ }
+--- a/src/modules/partition/gui/PartitionSplitterWidget.cpp
++++ b/src/modules/partition/gui/PartitionSplitterWidget.cpp
+@@ -17,6 +17,7 @@
+ #include "utils/Logger.h"
+ 
+ #include "utils/Gui.h"
++#include "utils/Units.h"
+ 
+ #include <kpmcore/core/device.h>
+ #include <kpmcore/core/partition.h>
+@@ -239,6 +240,7 @@
+     m_itemMinSize = minSize;
+     m_itemMaxSize = maxSize;
+     m_itemPrefSize = preferredSize;
++    setFocusPolicy( Qt::StrongFocus );  // before, there was nothing to do here
+ 
+     for ( int i = 0; i < m_items.count(); ++i )
+     {
+@@ -324,6 +326,17 @@
+     painter.setRenderHint( QPainter::Antialiasing );
+ 
+     drawPartitions( &painter, rect(), m_items );
++
++    if ( hasFocus() )
++    {
++        painter.setClipping( false );
++        // As in PartitionBarsView
++        painter.setBrush( Qt::NoBrush );
++        painter.setPen( QPen( palette().highlight().color(), 2 ) );
++        painter.drawRoundedRect( rect().adjusted( 1, 1, -1, -1 ), CORNER_RADIUS, CORNER_RADIUS );
++        painter.setPen( QPen( palette().window().color(), 2 ) );
++        painter.drawRoundedRect( rect().adjusted( 3, 3, -3, -3 ), CORNER_RADIUS, CORNER_RADIUS );
++    }
+ }
+ 
+ void
+@@ -393,34 +406,7 @@
+         qreal mx = event->position().x() * bpp - start;
+ #endif
+ 
+-        // make sure we are within resize range
+-        mx = qBound( static_cast< qreal >( m_itemMinSize ), mx, static_cast< qreal >( m_itemMaxSize ) );
+-
+-        qint64 span = m_itemPrefSize;
+-        qreal percent = mx / span;
+-        qint64 oldsize = m_itemToResize.size;
+-
+-        m_itemToResize.size = qRound64( span * percent );
+-        m_itemToResizeNext.size -= m_itemToResize.size - oldsize;
+-        countTransform( m_items,
+-                        [ this ]( PartitionSplitterItem& item ) -> bool
+-                        {
+-                            if ( item.status == PartitionSplitterItem::Resizing )
+-                            {
+-                                item.size = m_itemToResize.size;
+-                                return true;
+-                            }
+-                            else if ( item.status == PartitionSplitterItem::ResizingNext )
+-                            {
+-                                item.size = m_itemToResizeNext.size;
+-                                return true;
+-                            }
+-                            return false;
+-                        } );
+-
+-        repaint();
+-
+-        Q_EMIT partitionResized( itemPath, m_itemToResize.size, m_itemToResizeNext.size );
++        resizeTo( qRound64( mx ) );
+     }
+     else
+     {
+@@ -440,6 +426,76 @@
+             }
+         }
+     }
++}
++
++void
++PartitionSplitterWidget::resizeTo( qint64 size )
++{
++    if ( !m_itemToResize || !m_itemToResizeNext )
++    {
++        return;
++    }
++
++    // make sure we are within resize range
++    size = qMax( m_itemMinSize, qMin( size, m_itemMaxSize ) );
++
++    m_itemToResizeNext.size -= size - m_itemToResize.size;
++    m_itemToResize.size = size;
++    countTransform( m_items,
++                    [ this ]( PartitionSplitterItem& item ) -> bool
++                    {
++                        if ( item.status == PartitionSplitterItem::Resizing )
++                        {
++                            item.size = m_itemToResize.size;
++                            return true;
++                        }
++                        else if ( item.status == PartitionSplitterItem::ResizingNext )
++                        {
++                            item.size = m_itemToResizeNext.size;
++                            return true;
++                        }
++                        return false;
++                    } );
++
++    repaint();
++
++    Q_EMIT partitionResized( m_itemToResize.itemPath, m_itemToResize.size, m_itemToResizeNext.size );
++}
++
++/// One GiB with an arrow, ten with Page Up and Page Down, all there is with Home and End
++void
++PartitionSplitterWidget::keyPressEvent( QKeyEvent* event )
++{
++    using namespace Calamares::Units;
++
++    const qint64 size = m_itemToResize.size;
++    switch ( event->key() )
++    {
++    case Qt::Key_Left:
++    case Qt::Key_Down:
++        resizeTo( size - 1_GiB );
++        break;
++    case Qt::Key_Right:
++    case Qt::Key_Up:
++        resizeTo( size + 1_GiB );
++        break;
++    case Qt::Key_PageDown:
++        resizeTo( size - 10_GiB );
++        break;
++    case Qt::Key_PageUp:
++        resizeTo( size + 10_GiB );
++        break;
++    case Qt::Key_Home:
++        resizeTo( m_itemMinSize );
++        break;
++    case Qt::Key_End:
++        resizeTo( m_itemMaxSize );
++        break;
++    default:
++        QWidget::keyPressEvent( event );
++        return;
++    }
++    cDebug() << "The keyboard chose" << m_itemToResize.size << "bytes";
+ }
+ 
+ void
+--- a/src/modules/partition/gui/PartitionSplitterWidget.h
++++ b/src/modules/partition/gui/PartitionSplitterWidget.h
+@@ -50,6 +50,9 @@
+ 
+     void setSplitPartition( const QString& path, qint64 minSize, qint64 maxSize, qint64 preferredSize );
+ 
++    /// The size of the partition that is split, as near as it may get
++    void resizeTo( qint64 size );
++
+     qint64 splitPartitionSize() const;
+     qint64 newPartitionSize() const;
+ 
+@@ -64,6 +67,7 @@
+     void mousePressEvent( QMouseEvent* event ) override;
+     void mouseMoveEvent( QMouseEvent* event ) override;
+     void mouseReleaseEvent( QMouseEvent* event ) override;
++    void keyPressEvent( QKeyEvent* event ) override;
+ 
+ private:
+     void setupItems( const QVector< PartitionSplitterItem >& items );

@@ -290,28 +290,38 @@ check_boot_files() (
 		wrong "the firmware started: $(printf '%s\n' "$entries" | grep "^Boot$entry")"
 )
 
-# The other system on the disk: its partitions are where they were, only C: ends sooner, what
-# is on them is the same to the last bit, and Vesper's boot menu has it.
+# The other system on the disk: its partitions are where they were, the files we know on them are
+# the same, and Vesper's boot menu has it. Vesper lies in the room that C: gave up, so C:
+# ends sooner; or, with $neighbour_old, in the place of that partition, which is gone.
 check_neighbour() (
 	disk=$(lsblk -ndpo PKNAME "$(findmnt -nro SOURCE /boot)") && [ -n "$disk" ] || wrong 'cannot tell which disk this is'
 	table=$(sfdisk --dump "$disk" | sed -n 's/^.*\([0-9]\) : /\1,/p' | tr -d ' ') && [ -n "$table" ] || wrong "cannot read the partitions of $disk"
-	said=$(printf '%s\n=\n%s\n' "$neighbour_table" "$table" | awk -F, '
+	said=$(printf '%s\n=\n%s\n' "$neighbour_table" "$table" | awk -F, -v old="${neighbour_old:-}" '
 		function size() { split($3, part, "="); return part[2] + 0 }
 		function start() { split($2, part, "="); return part[2] + 0 }
-		/^=$/ { now = 1; next }
+		function uuid() { return match($0, /uuid=[^,]*/) ? substr($0, RSTART, RLENGTH) : "" }
+		/^=$/ {
+			now = 1
+			if (old != "") { end = from[old]; room = end + long[old]; delete was[old]; count-- }
+			next
+		}
+		!now && $1 == old { gone = uuid() }
 		!now { was[$1] = $0; from[$1] = start(); long[$1] = size(); count++; next }
 		{ seen++; is[$1] = 1 }
-		$1 == 3 {
+		gone != "" && uuid() == gone { print "partition " $1 " is still the old one" }
+		old == "" && $1 == 3 {
 			room = from[3] + long[3]
 			if (size() >= long[3]) print "C: is as big as before"
 			end = start() + size()
 			sub(/size=[0-9]*/, "size=" long[3])
 		}
 		$1 in was { if ($0 != was[$1]) print "partition " $1 " was " was[$1] " and is " $0; next }
-		start() < end || start() + size() > room { print "partition " $1 " is not in the room C: gave up: " $0 }
+		start() < end || start() + size() > room { print "partition " $1 " is not in the room for Vesper: " $0 }
+		{ end = start() + size(); used += size() }
 		END {
 			for (number in was) if (!(number in is)) print "partition " number " is gone"
 			if (seen != count + 2) print seen " partitions"
+			if (old != "" && used < 0.99 * long[old]) print "Vesper has only " used " of the " long[old] " sectors of the old one"
 		}') || wrong 'cannot compare the partitions'
 	[ -z "$said" ] || wrong "$said"
 	said=$(cd "$root/boot/efi" && printf '%s\n' "$neighbour_efi" | sha256sum -c - 2>&1) || wrong "on the EFI partition: $said"
