@@ -11,7 +11,7 @@
 mod common;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
@@ -341,7 +341,11 @@ extern "C" fn helper() {
             "all memory" => loop {
                 std::mem::forget(std::hint::black_box(Vec::<u8>::with_capacity(64 << 20)));
             },
-            "spin" => spin(),
+            "spin" => {
+                // The test that ends this sees by the file's position that it has got here.
+                let _ = { file }.read(&mut [0]);
+                spin()
+            }
             // As if the computer were too busy for it: no processor time goes by.
             #[cfg(target_os = "linux")]
             "wait" => loop {
@@ -528,14 +532,22 @@ fn a_file_is_not_blamed_when_somebody_ends_the_helper() {
     ] {
         let mut helper = start("spin").unwrap();
         let pid = helper.pid() as i32;
+        let file = some_file(&dir, "a");
+        // The helper gets this same open file, so its reading moves the position here too.
+        let mut same = file.try_clone().unwrap();
         let sender = std::thread::spawn(move || {
-            // Time to get the file.
-            std::thread::sleep(Duration::from_millis(200));
+            let until = Instant::now() + FILE_TIME;
+            while same.stream_position().unwrap() == 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let has_read = same.stream_position().unwrap() > 0;
             // SAFETY: the child is this test's, and not waited for until it is gone.
-            unsafe { libc::kill(pid, signal) }
+            (has_read, unsafe { libc::kill(pid, signal) })
         });
-        let got = helper.read(&some_file(&dir, "a"), Group::Text, FILE_TIME);
-        assert_eq!(sender.join().unwrap(), 0);
+        let got = helper.read(&file, Group::Text, FILE_TIME);
+        let (has_read, sent) = sender.join().unwrap();
+        assert!(has_read, "the helper never read the file");
+        assert_eq!(sent, 0);
         assert_eq!(got, want, "signal {signal}");
     }
 }
