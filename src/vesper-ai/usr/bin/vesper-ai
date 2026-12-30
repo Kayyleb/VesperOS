@@ -19,7 +19,8 @@ read files, start no graphics driver and contact nobody (docs/plans/M4-ai.md).
               "newest": are these the models in use}, ...]}
 "tiers" is empty if the computer can't be looked at: then only Off can be offered. "uses" is what AI is
 good for on this system: whatever uses it leaves a file NAME.txt in /usr/share/vesper/ai/uses, whose last
-line says it in words that go on after "It helps to". While there is none, Welcome and Settings offer no AI.
+line says it in words that go on after "It helps to". While there is none, Welcome and Settings offer no AI; whoever
+chose before still finds it in Settings.
 
 "state" prints a line of JSON:
   {"choice": "" (never chosen), "off" or a tier, "ready": "" or the tier whose models are in use,

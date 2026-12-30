@@ -158,7 +158,7 @@ only show what it says and pass on what somebody picks. Those pages come next.
   `state` says that too.
 - **Offered only when something uses it:** each feature with AI leaves a file in `/usr/share/vesper/ai/uses` that
   says what it is good for. Without one, Welcome and Settings don't offer AI: nobody should download gigabytes
-  for nothing.
+  for nothing. Settings has its page all the same once somebody has chosen, so there is always a way to Off.
 - **Without a choice** there is no file, no service and no question to anybody. `tiers` and `state` only read,
   and `state` asks systemd about the download if there is one.
 
