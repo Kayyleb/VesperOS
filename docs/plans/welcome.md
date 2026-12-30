@@ -324,9 +324,9 @@ the page says "connected to a network", never "online".
      passes it on), and else on St Helena (`etc/calamares/modules/locale.conf` says why): nobody
      takes that for their own, and left alone the clock shows UTC. The first login's first page
      points it out while `/etc/localtime` still leads to `Atlantic/St_Helena`.
-   - **3b, the pages:** Welcome, Network and Tour are there, and open at an account's first
+   - **3b, the pages:** Welcome, Network, Look and Tour are there, and open at an account's first
      login on an installed system (the install test checks the first login, the second and that of
-     a second account). Still to come: Privacy, Look, Apps and updates; `--disk-state`;
+     a second account). Still to come: Privacy, Apps and updates; `--disk-state`;
      LibreOffice's button. QML tests with fakes on `PATH`: Look sends `--accent sage` and shows the state the fake reports,
      with as many swatches as the fake lists; the Network page is left out for Full and
      kept for every other state; Updates picks its text from a fake sources file; Privacy
